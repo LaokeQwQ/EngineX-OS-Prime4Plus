@@ -125,6 +125,8 @@ var (
 	uiUIScales       = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	uiPioneerFxModes = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space"}
 	uiShadowModes    = []string{"auto", "engine", "cdj"}
+	// #181: how the pitch fader takes the tempo back. stock is Engine's own pickup.
+	uiPitchPickups = []string{"stock", "cdj"}
 )
 
 const (
@@ -191,6 +193,7 @@ type uiSettings struct {
 	StemsEqMode         bool   `json:"stemsEqMode"`
 	BeatJumpPads        bool   `json:"beatJumpPads"`
 	PioneerFx           string `json:"pioneerFx"`
+	PitchPickup         string `json:"pitchPickup"` // stock or cdj (#181)
 	FXSelectorAvailable bool   `json:"fxSelectorAvailable"`
 
 	RelayURL          string `json:"relayUrl"`
@@ -277,7 +280,7 @@ func (s *Server) loadUI() uiSettings {
 	v := uiSettings{
 		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true,
 		TracklistWaveform: true, CueCountdown: true,
-		StreamSortRole: "default", StreamSortOrder: "asc", LedBrightness: 100, PioneerFx: "off", UIScale: 100,
+		StreamSortRole: "default", StreamSortOrder: "asc", LedBrightness: 100, PioneerFx: "off", PitchPickup: "stock", UIScale: 100,
 	}
 	b, _ := os.ReadFile(filepath.Join(s.uiDir(), "settings.conf"))
 	for _, line := range strings.Split(string(b), "\n") {
@@ -406,6 +409,10 @@ func (s *Server) loadUI() uiSettings {
 			if slices.Contains(uiPioneerFxModes, val) {
 				v.PioneerFx = val
 			}
+		case "pitch_pickup":
+			if slices.Contains(uiPitchPickups, val) {
+				v.PitchPickup = val
+			}
 		}
 	}
 	if saved { // services added since the file was written start enabled; ones turned off stay off
@@ -533,6 +540,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !s.fxSelectorAvailable() && v.PioneerFx != "" && v.PioneerFx != "off" {
 		text += "pioneer_fx=" + v.PioneerFx + "\n"
+	}
+	if v.PitchPickup == "cdj" {
+		text += "pitch_pickup=cdj\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -699,7 +709,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("scope", q.Get("scope"), uiServices) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) {
+	if bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("scope", q.Get("scope"), uiServices) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("pitchPickup", q.Get("pitchPickup"), uiPitchPickups) {
 		s.uiMu.Unlock()
 		fail(w, 400, errors.New("invalid setting"))
 		return
@@ -836,6 +846,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("pioneerFx") {
 		v.PioneerFx = q.Get("pioneerFx")
+	}
+	if q.Has("pitchPickup") {
+		v.PitchPickup = q.Get("pitchPickup")
 	}
 	var (
 		hasBroadcast bool

@@ -6,7 +6,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 
 ---
 
-## Regression Table (27 Rows)
+## Regression Table (28 Rows)
 
 | # | Behaviour that must keep working | Issue / commit that fixed it | How it is checked (automated test name, or exact real-deck / sandbox step) | Release gate / deck acceptance / recording coverage |
 | --- | --- | --- | --- | --- |
@@ -37,6 +37,7 @@ Rows marked **`[NO AUTOMATED TEST]`** in the verification column do not yet have
 | 25 | **2nd-Gen data-bundle activation** (`SC LIVE 4`, `PRIME 4+` `JC11S` `data` partition + `fscrypt`, `enginex-*.service` isolation without `KillMode=process`, and 64-bit `AZ04` positive `sxtw` qrc offset `data + 0x20000000..0x7fffffff`) | `#61`, `#116`, `#129`, `#132`, `#139`, `#169` | `JC11S_ROOTFS=... bash tools/az01-packer/test_sclive4_bootstrap.sh`, `AZ04=1 bash tools/az01-packer/test_sclive4_bootstrap.sh`, `tools/ui-mod/test_az04_hook.c`, `cmd/enginex-installer` tests, `tools/az01-packer/test_data_bundle.py` | Release workflow Step 2 2nd-gen bootstrap & installer suites |
 | 26 | **Legacy rekordbox 5 Device Library `export.pdb` compatibility** (unanalyzed BPM `0xFFFFFFFF → 0`, orphaned playlist entries ignored, duplicate playlist names) and read-only HFS+ safety (`edisksd-hook`) | `#20–#24`, `#101`, `#182` (PR `#183`), `3a2d5d1` | `pkg/rekordbox`, `pkg/enginedb`, `pkg/prolink` tests; `tools/edisksd-hook/test_edisksd_hook.c --mounts`; `tests/test_rootfs_overlay.sh` (`ok 01`, `ok 02`); `tools/az01-packer/release-gate.sh` (`rb-bridge converts a Rekordbox export`) | Release workflow Step 2 Go/C/overlay suites; Release gate `new` stage |
 | 27 | **Web Console verbose log toggle (`QT_LOGGING_CONF=/data/logging.ini`), sanitized log export** (redacting tokens, ARLs, passwords, cookies, signed URLs, access codes), and Mod archive executable bit preservation (`mode & 0111`) | `#134`, `#137`, `#170` | `pkg/webui/logs_test.go`, `pkg/mods/mods_test.go::TestInstallPreservesExecutableBits`, `docs/mods/test_mods.py` | Release workflow Step 2 Go/Python suites; Real-deck `A9` (`A9-valid-redacted-export.mp4`) |
+| 28 | **Pitch fader pickup**: with `Pitch Fader Pickup = Stock` (the default) the pitch fader, its deferral timer and every other soft-takeover input behave exactly as stock; with `CDJ` the fader never moves the tempo before it reaches or passes the deck's current tempo (after Sync off, a `Pitch Range` change, an on-screen tempo change, a layer switch or a tempo-resetting load), takes over in one pass in either direction, and a tempo that moved between two fader samples is not a pickup | `#181` | `tools/az01-packer/test_ui_mod.py::PitchPickupTest` (`test_off_is_stock` compares stock and patched `ValueOutput.qml` call for call), `pkg/webui/ui_settings_test.go::TestUISettingsPitchPickup` | Real deck: SC5000 pitch fader plus `Layer A/B` in both modes; PRIME 2 / PRIME 4 not yet validated |
 
 ---
 

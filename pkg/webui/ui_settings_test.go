@@ -75,6 +75,53 @@ func splitLines(b []byte) []string {
 	return out
 }
 
+// #181: Pitch Fader Pickup is stock unless the DJ picks CDJ, and only CDJ is written.
+func TestUISettingsPitchPickup(t *testing.T) {
+	dir := t.TempDir()
+	cfg := Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}
+	srv := httptest.NewServer(New(cfg, nil))
+	defer srv.Close()
+	conf := filepath.Join(dir, "settings.conf")
+	reload := func() string { return New(cfg, nil).loadUI().PitchPickup }
+	if got := reload(); got != "stock" {
+		t.Fatalf("default: %q", got)
+	}
+	for _, mode := range []string{"cdj", "stock", "cdj"} {
+		if code, v := uiPost(t, srv.URL, "pitchPickup="+mode); code != 200 || v.PitchPickup != mode {
+			t.Fatalf("%s: %d %q", mode, code, v.PitchPickup)
+		}
+		data, err := os.ReadFile(conf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if has := slices.Contains(splitLines(data), "pitch_pickup=cdj"); has != (mode == "cdj") || (mode == "stock" && strings.Contains(string(data), "pitch_pickup")) {
+			t.Fatalf("%s: settings.conf %q", mode, data)
+		}
+		if got := reload(); got != mode {
+			t.Fatalf("reload %s: %q", mode, got)
+		}
+	}
+	// Another setting keeps it, a bad value changes nothing.
+	if code, v := uiPost(t, srv.URL, "swapLoopOrder=1"); code != 200 || v.PitchPickup != "cdj" {
+		t.Fatalf("other setting: %d %q", code, v.PitchPickup)
+	}
+	for _, bad := range []string{"pioneer", "direct", "CDJ", ""} {
+		if code, _ := uiPost(t, srv.URL, "pitchPickup="+bad); code != 400 {
+			t.Fatalf("%q: %d", bad, code)
+		}
+	}
+	if got := reload(); got != "cdj" {
+		t.Fatalf("bad value changed the mode: %q", got)
+	}
+	// A value this build does not know reads as stock.
+	if err := os.WriteFile(conf, []byte("lang=en\npitch_pickup=pioneer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := reload(); got != "stock" {
+		t.Fatalf("unknown saved value: %q", got)
+	}
+}
+
 func TestUISettingsRejectBadValues(t *testing.T) {
 	dir := t.TempDir()
 	srv := httptest.NewServer(New(Config{AccessToken: "code", UIDir: dir, StateDir: t.TempDir()}, nil))

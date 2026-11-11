@@ -34,8 +34,9 @@
 | **#182 / PR #183**（旧版 rekordbox 5 Device Library `export.pdb` U 盘兼容） | `pkg/rekordbox/pdb.go`<br>`pkg/rekordbox/library.go`<br>`pkg/rekordbox/sqlite.go`<br>`pkg/prolink/engine_bridge.go` | **原因**：旧版 rekordbox 5 Device Library 导出的 `export.pdb` 中存在未分析曲目 BPM（`0xFFFFFFFF`）、指向不存在曲目的孤立歌单条目、同名歌单及断链父目录，导致导入报错中断。<br>**修法**：在解析边界将未分析 BPM（`0xFFFFFFFF`）记为 `0`，忽略孤立的歌单条目，兼容同名歌单与断链父文件夹，并在共享 PDB writer 边界保持校验。 | `go test -race ./pkg/rekordbox/... ./pkg/enginedb/... ./pkg/prolink/...` |
 | **详细日志与脱敏下载** | `pkg/webui/logs.go`<br>`pkg/webui/ui_settings.go`<br>`pkg/webui/index.html`<br>`rootfs-overlay/etc/systemd/system/engine.service.d/60-ui-hook.conf` | **原因**：现场用户遇到问题时不便开启 SSH 抓日志，且全量 `*.debug=true` 会产生海量 Qt 内部渲染日志。<br>**修法**：为一代与二代 Engine 服务配置 `QT_LOGGING_CONF=/data/logging.ini`；Web 控制台新增 `详细日志` 开关（开启时原子写入 `*.debug=true` + `qt.*.debug=false` 并重启 Engine，关闭时删除文件）与 `下载日志` 按钮（导出最近 30 分钟、最多 5,000 条 / 2 MiB 的已脱敏纯文本日志，自动遮盖令牌、ARL、密码、Cookie、签名 URL 与本机访问码）。 | `go test -race ./pkg/webui/...`（`logs_test.go`）、`test_rootfs_overlay.sh`、armhf 与 AZ04 沙箱实测 |
 | **流媒体缓存隔离、Beatport 冷缓存与性能调优** | `pkg/providers/`<br>`pkg/deemixclient/`<br>`pkg/webui/`<br>`rootfs-overlay/usr/local/bin/sc5000-perf-tune`<br>`tools/ui-mod/build_packs.py` | **原因**：① 跨平台同名曲目缓存需按音源隔离，Beatport 冷缓存下无损升级需保持命中；② 搜索并发过高或后台自动批量分析会争抢线程，QML 2 轨启动时 `scGcCheck` 在 Deck 1 未就绪前访问空属性，且 `sc5000-perf-tune` 30 秒轮询每个线程 fork 子进程带来偶发帧延迟。<br>**修法**：① 独立各平台下载缓存命名空间（网易云「Deemix 优先」与 Deezer 共享无损缓存），修复 Beatport 冷缓存无损升级，并在 `stream-sync` 已监听 6595 时让 `deemixd` 以状态码 `0` 退出；② 限制并发搜索工作线程、挂起不安全的自动批量盘分析、修复 `scGcCheck` 等待 Deck 1 构建完成并加空属性保护、将 `sc5000-perf-tune` 改为纯 shell 零 fork 扫描。 | `go test -race ./...`、`test_rootfs_overlay.sh`、`test_ui_mod.py` |
+| **#181**（CDJ 式变速推子接管，默认关闭） | `tools/ui-mod/build_packs.py`（`ValueOutput.qml`、`SpeedSlider.qml`、`GlobalAssignmentConfig.qml`、`PlaybackTabContent.qml`）<br>`tools/ui-mod/i18n.tsv`<br>`pkg/webui/ui_settings.go` | **原因**：在沙箱里对真实 5.3.0 Engine 的 `Speed` translator 实测，原厂接管本身按「越过当前速度」判定，但速度被别处改过（关 Sync、换 `Pitch Range`、屏幕改速度）后的第一个推子采样只要落在推子行程约 ±5% 以内就立即接管，速度跳到推子位置（±8% 时最多约 0.8%，±100% 时最多约 10%），所以手感时灵时不灵。<br>**修法**：`Settings → Playback → Pitch Fader Pickup`（`Stock` / `CDJ`，默认 `Stock`，`settings.conf` 键 `pitch_pickup=cdj`）。`CDJ` 只作用于变速推子：推子不是该轨速度的最后写入者或不在该速度上时一律停靠，只走原厂 `setSoftValue`（接管箭头照常）；只有相邻两个采样夹住当前速度（或正好到达）才在当前速度处接管，期间速度变过或采样来自另一层 / Sync 锁定时，上一个采样作废。`Stock` 下原厂语句与定时器一行不变。控制器 QML 每 10 秒读一次设置，无需重启。 | `tools/az01-packer/test_ui_mod.py::PitchPickupTest`（12 项：在构建出的 `ValueOutput.qml` 上跑行为测试，含上/下越过、越过前不接管、目标附近抖动、目标移动、切层、换变速范围、关 Sync、延迟采样、`Stock` 与原厂逐调用一致、三语运行时翻译）；`pkg/webui/ui_settings_test.go::TestUISettingsPitchPickup`；`shadow-twin` 沙箱对真实 Engine 实测 |
 
-> **范围说明**：`#162`（Beat FX 毫秒模式切换）、`#172`（高频滚降补偿）、`#181`（CDJ 风格变速推子软接管解锁）、`#168` 的按拍精确同步，以及原厂 `Sync` 要求超过 `+100%` 变速时影子副本卡在 `+100%` 的跨倍速扩展推迟至 `5.3.0.5`，本次不列入新功能；`#179` 因不合规（未经同意转移数据）已拒绝，不列入。
+> **范围说明**：`#162`（Beat FX 毫秒模式切换）、`#172`（高频滚降补偿）、`#168` 的按拍精确同步，以及原厂 `Sync` 要求超过 `+100%` 变速时影子副本卡在 `+100%` 的跨倍速扩展推迟至 `5.3.0.5`，本次不列入新功能；`#179` 因不合规（未经同意转移数据）已拒绝，不列入。
 
 ---
 
@@ -75,6 +76,7 @@
   8. **Web 控制台详细日志开关与脱敏日志下载**：已在隔离 rootfs 沙箱验证 `QT_LOGGING_CONF` 与 `journalctl` 脱敏导出，待一代机与 AZ04 真机核验重启恢复。
   9. **旧版 rekordbox 5 Device Library `export.pdb` 兼容（#182 / PR #183）**：已通过样本库与边界回归单测，尚未用报告人的真实 U 盘在真机上插盘验证。
   10. **PRIME 4+（JC11S）激活校验（#169）与一代机 / SC LIVE 4 / Mixstream Pro Go 安装器 USB 线刷修复（#161、#164）**：NH08S 已由报告人真机刷入验证；JC11S 仍待报告人回传诊断报告，一代机与 JP21/NH10 更新后的安装器自动线刷流程待实机抽验。
+  11. **CDJ 式变速推子接管（#181，默认关闭）**：已在 `shadow-twin` 沙箱对真实 5.3.0 Engine 验证接管逻辑与设置页，待维护者在 SC5000 上用变速推子加 Layer A/B 实测手感；PRIME 2 / PRIME 4（报告人机型）尚无实机验证。
 
 ---
 

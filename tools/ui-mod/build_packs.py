@@ -1940,6 +1940,7 @@ SERVICES_MAIN = """
 	property bool scBeatJumpPads: false
 	property bool scMixstreamSweepOpen: false
 	property string scPioneerFx: "off"
+	property string scPitchPickup: "stock" // #181: "cdj" parks the pitch fader until it crosses the pitch
 	property bool scFxSelectorAvailable: false
 	property bool scFxMasterBypassed: false
 	// Offers this model's release image to EngineX's online updater.
@@ -2386,6 +2387,8 @@ SERVICES_MAIN = """
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
 			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
 			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
+			if (v.pitchPickup !== undefined) scPitchPickup = v.pitchPickup === "cdj" ? "cdj" : "stock"
+			else if (v.pitch_pickup !== undefined) scPitchPickup = v.pitch_pickup === "cdj" ? "cdj" : "stock"
 		}
 		if (scHasStemsEq && scStemsEqMode && !scStemsEqApplied) {
 			scStemsEqApplied = true
@@ -2431,6 +2434,7 @@ SERVICES_MAIN = """
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
+			else if (key === "pitch_pickup") root.scPitchPickup = val === "cdj" ? "cdj" : "stock"
 		}
 	}
 	function scSyncBroadcastMeta() {
@@ -3029,6 +3033,51 @@ PLAYBACK_ENTRIES = """
 			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
 			onSelected: function(index) { root.scCall("pioneerFx=" + ids[index]) }
 		},
+		EntryBase.ListEntry {
+			text: "Pitch Fader Pickup"
+			readonly property var ids: ["stock", "cdj"]
+			values: ["Stock", "CDJ"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scPitchPickup))]
+			onSelected: function(index) { root.scCall("pitchPickup=" + ids[index]) }
+		},
+"""
+
+# #181: CDJ-style pitch fader pickup, added to stock ValueOutput.qml and switched on only by
+# SpeedSlider.qml. With scCdjPickup false (the default) no stock statement changes.
+#
+# What the Engine 5.3.0 Speed translator does on its own (measured on the real binary):
+# the fader owns the pitch while lastTakeOverType() is its id and softValue equals value;
+# after its soft value moved away it needs two consecutive samples around the pitch;
+# but the first sample after anyone else wrote the pitch (Sync, Pitch Range, the screen)
+# takes over at once when it lies within 0.05 of the fader travel, so the pitch jumps there.
+PITCH_PICKUP = """
+	// EngineX #181: CDJ-style pitch fader pickup. Off unless SpeedSlider turns it on.
+	property bool scCdjPickup: false
+	// What the previous sample of this fader saw: its target, that target's value and the sample.
+	property var scSeenTarget: null
+	property real scSeenAt: 0
+	property real scSeenSoft: 0
+	// The fader owns the pitch only while it wrote it last and still sits on it. Otherwise it
+	// is parked: samples only move the soft value (stock's parked route, which drives the
+	// pickup arrows) until one reaches the pitch or two consecutive ones lie around it.
+	// Two samples are consecutive only if nothing happened between them: the pitch did not
+	// move (Sync, Pitch Range, the screen) and no sample came in on another route (other
+	// layer, Sync on). Anything else makes this sample the new starting point.
+	function scPickup(t, value) {
+		const mine = privateData.takeoverType, pitch = t.value, last = t.softValue, eps = 1e-6
+		let take = (t.lastTakeOverType() === mine && Math.abs(last - pitch) < eps) || Math.abs(value - pitch) < eps
+		if(!take && scSeenTarget === t && Math.abs(scSeenAt - pitch) < eps && Math.abs(scSeenSoft - last) < eps
+				&& (last - pitch) * (value - pitch) <= 0) {
+			// The fader passed through the pitch: take over there, so nothing jumps.
+			t.setValue(pitch, mine, 0)
+			take = true
+		}
+		if(take) t.setValue(value, mine, 0)
+		else t.setSoftValue(value)
+		scSeenTarget = t
+		scSeenAt = take ? value : pitch
+		scSeenSoft = value
+	}
 """
 
 BEAT_JUMP_ENTRIES = """
@@ -5350,6 +5399,7 @@ def edits(dev: bool):
             '    objectName: "Global Assignment Config"\n'
             '    property real scPadBrightness: 1\n'
             '    property bool scSwapLoopOrder: false\n'
+            '    property bool scCdjPickup: false\n'
             '    Timer {\n'
             '        interval: 10000; running: true; repeat: true; triggeredOnStart: true\n'
             '        onTriggered: {\n'
@@ -5361,12 +5411,23 @@ def edits(dev: bool):
             '                    const n = parseInt(j.ledBrightness)\n'
             '                    if (n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100\n'
             '                    scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
+            '                    scGlobalConfig.scCdjPickup = j.pitchPickup === "cdj"\n'
             '                } catch (e) {}\n'
             '            }\n'
             '            x.open("GET", "http://127.0.0.1:8080/v1/sc5000/ui")\n'
             '            x.send()\n'
             '        }\n'
             '    }\n')]
+        scaled["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"] = [(
+            '                useSoftTakeover: true\n',
+            '                useSoftTakeover: true\n'
+            '                scCdjPickup: !!(typeof globalConfig !== "undefined" && globalConfig && globalConfig.scCdjPickup)\n')]
+        scaled["airAssignments/InputAssignment/ValueOutput.qml"] = [
+            ('\tproperty bool sendSoftWhenDisabled: false;\n', '\tproperty bool sendSoftWhenDisabled: false;\n' + PITCH_PICKUP),
+            ('\t\t\t\t\t\t\t\tt.setValue(value, privateData.takeoverType, 0)\n',
+             '\t\t\t\t\t\t\t\tif(scCdjPickup) scPickup(t, value)\n'
+             '\t\t\t\t\t\t\t\telse t.setValue(value, privateData.takeoverType, 0)\n'),
+        ]
         pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
         # #135: Swap Loop / Beat Jump: the Auto Loop knob beat-jumps unshifted and resizes the loop with Shift.
         scaled["ControlSurfaceModules/ControlSurfaceModules/private/AutoLoopKnob.qml"] = [(
