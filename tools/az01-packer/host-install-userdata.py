@@ -41,9 +41,18 @@ def fail(msg):
     raise SystemExit(f'host-install-userdata: {msg}')
 
 
+def _q(path):
+    """Quote a path for debugfs commands, rejecting embedded quotes or control chars."""
+    s = str(path)
+    if any(c in s for c in '"\n\r\x00'):
+        fail(f'unsafe debugfs path: {s!r}')
+    return f'"{s}"'
+
+
 def image_kind(img, rel):
     """'directory', 'symlink', 'regular' or None for /rel inside the image."""
-    out = subprocess.run(['debugfs', '-R', f'stat /{rel}', str(img)], capture_output=True, text=True).stdout
+    target = '/' + str(rel).replace('\\', '/').strip('/')
+    out = subprocess.run(['debugfs', '-R', f'stat {_q(target)}', str(img)], capture_output=True, text=True).stdout
     m = re.search(r'Type: (\w+)', out)
     return m.group(1) if m else None
 
@@ -67,18 +76,18 @@ def generate_debugfs_script(files_to_write, dirs_to_create, links=(), removes=()
     # Create directories in hierarchical order
     for d in sorted(dirs_to_create, key=lambda x: (len(x.parts), x)):
         target = '/' + str(d).replace('\\', '/').strip('/')
-        lines.append(f'mkdir {target}')
+        lines.append(f'mkdir {_q(target)}')
     for rel in removes:
         target = '/' + str(rel).replace('\\', '/').strip('/')
-        lines.append(f'rm {target}')
+        lines.append(f'rm {_q(target)}')
     # Write files
     for src_path, target_rel, mode in files_to_write:
         target = '/' + str(target_rel).replace('\\', '/').strip('/')
-        lines.append(f'rm {target}')
-        lines.append(f'write "{src_path}" "{target}"')
-        lines.append(f'set_inode_field {target} mode 0{mode:o}')
+        lines.append(f'rm {_q(target)}')
+        lines.append(f'write {_q(src_path)} {_q(target)}')
+        lines.append(f'set_inode_field {_q(target)} mode 0{mode:o}')
     for path, target in links:
-        lines.append(f'symlink {path} {target}')
+        lines.append(f'symlink {_q(path)} {_q(target)}')
     return '\n'.join(lines) + '\n'
 
 
@@ -102,7 +111,7 @@ def read_back(img, files, links, tmp):
     script = tmp / 'readback.txt'
     lines = []
     for i, (_, target, _) in enumerate(files):
-        lines.append(f'dump -p "/{str(target).replace(os.sep, "/").strip("/")}" "{out / str(i)}"\n')
+        lines.append(f'dump -p {_q("/" + str(target).replace(os.sep, "/").strip("/"))} {_q(out / str(i))}\n')
     script.write_text(''.join(lines))
     subprocess.run(['debugfs', '-f', str(script), str(img)], capture_output=True, text=True)
     bad = []
@@ -115,7 +124,7 @@ def read_back(img, files, links, tmp):
         elif got.stat().st_mode & 0o7777 != mode & 0o7777:
             bad.append(f'/{target} has mode {got.stat().st_mode & 0o7777:04o}, not {mode & 0o7777:04o}')
     for path, target in links:
-        st = subprocess.run(['debugfs', '-R', f'stat {path}', str(img)], capture_output=True, text=True).stdout
+        st = subprocess.run(['debugfs', '-R', f'stat {_q(path)}', str(img)], capture_output=True, text=True).stdout
         if 'Type: symlink' not in st or f'dest: "{target}"' not in st:
             bad.append(f'{path} is not a link to {target}')
     return bad
@@ -148,6 +157,7 @@ def inject(img_path, bundle_tar, check=True, ssh_key=None):
         sums_file = broot / 'SHA256SUMS'
         if not sums_file.is_file():
             fail('SHA256SUMS missing in bundle')
+        broot_resolved = broot.resolve()
         for line in sums_file.read_text().splitlines():
             line = line.strip()
             if not line:
@@ -156,7 +166,14 @@ def inject(img_path, bundle_tar, check=True, ssh_key=None):
             if len(parts) != 2:
                 continue
             sha, rel = parts
-            target_f = broot / rel
+            rel_path = Path(rel)
+            if rel.startswith(('/', '\\')) or rel_path.is_absolute() or '..' in rel_path.parts:
+                fail(f'unsafe path in SHA256SUMS: {rel!r}')
+            target_f = (broot / rel_path).resolve()
+            try:
+                target_f.relative_to(broot_resolved)
+            except ValueError:
+                fail(f'unsafe path in SHA256SUMS: {rel!r}')
             if not target_f.is_file():
                 fail(f'corrupted bundle: {rel} missing')
             h = hashlib.sha256(target_f.read_bytes()).hexdigest()
@@ -275,13 +292,13 @@ def inject(img_path, bundle_tar, check=True, ssh_key=None):
             fail(f'debugfs failed with code {wr.returncode} on {img}:\n' + '\n'.join(notes[-20:]))
         # debugfs exits 0 even when a write failed (full image, bad path): read back.
         for rel in (f'{root}/version.txt', f'{root}/bundle/bin/enginex-suite', f'{root}/gen2-unlocked'):
-            st = subprocess.run(['debugfs', '-R', f'stat /{rel}', str(img)], capture_output=True, text=True).stdout
+            st = subprocess.run(['debugfs', '-R', f'stat {_q("/" + rel)}', str(img)], capture_output=True, text=True).stdout
             if 'Type: regular' not in st:
                 fail(f'/{rel} is not in {img} after writing (image full?)')
-        unlocked_val = subprocess.run(['debugfs', '-R', f'cat /{root}/gen2-unlocked', str(img)], capture_output=True, text=True).stdout
+        unlocked_val = subprocess.run(['debugfs', '-R', f'cat {_q("/" + root + "/gen2-unlocked")}', str(img)], capture_output=True, text=True).stdout
         if unlocked_val != '1\n':
             fail(f'/{root}/gen2-unlocked did not read back as 1 in {img}')
-        locked_st = subprocess.run(['debugfs', '-R', f'stat /{root}/gen2-locked', str(img)], capture_output=True, text=True).stdout
+        locked_st = subprocess.run(['debugfs', '-R', f'stat {_q("/" + root + "/gen2-locked")}', str(img)], capture_output=True, text=True).stdout
         if 'Type:' in locked_st:
             fail(f'/{root}/gen2-locked still present in {img} after unlock')
         if check:

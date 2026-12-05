@@ -58,7 +58,7 @@ func record(m []byte) []byte { return append([]byte(fmt.Sprintf("aac=%d\n\n", le
 func TestPackWriterSendsAACRecordsAsFrames(t *testing.T) {
 	var out bytes.Buffer
 	var got [][]byte
-	pw := newPackWriter(frameWriter{&out})
+	pw := newPackWriter(&frameWriter{w: &out})
 	pw.aac = func(m []byte) error { got = append(got, append([]byte(nil), m...)); return nil }
 	stems := make([]float32, 8*4)
 	for i := range stems {

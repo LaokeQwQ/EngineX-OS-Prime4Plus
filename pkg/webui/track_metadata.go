@@ -46,7 +46,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("metadata field is too long"))
 		return
 	}
-	driveDir, drive, err := s.resolveTrackMetadataDrive(req)
+	driveDir, drive, err := s.resolveTrackMetadataDrive(r.Context(), req)
 	if err != nil {
 		if req.StockEdit && (req.Drive == "" || !strings.ContainsAny(req.Drive, `/\\`)) {
 			respond(w, trackMetadataResponse{Drive: req.Drive, TrackID: req.TrackID, Genre: req.Genre, Comment: req.Comment, Label: req.Label, Pending: true})
@@ -57,7 +57,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	trackID := req.TrackID
 	if trackID <= 0 {
-		trackID, err = findTrackID(context.Background(), driveDir, req.TrackURI, req.NetworkPath)
+		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
 		if err != nil {
 			fail(w, http.StatusConflict, err)
 			return
@@ -125,7 +125,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 	if err != nil {
 		return false
 	}
@@ -134,7 +134,7 @@ func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
 	return db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&one) == nil && one == 1
 }
 
-func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, string, error) {
+func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadataPostReq) (string, string, error) {
 	if req.Drive != "" {
 		dir, err := validateDrive(s.mediaRoot(), req.Drive)
 		if err != nil {
@@ -154,12 +154,12 @@ func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, st
 				continue
 			}
 			dbPath := filepath.Join(dir, "Engine Library", "Database2", "m.db")
-			db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)")
+			db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 			if err != nil {
 				continue
 			}
 			var found int
-			_ = db.QueryRow(`SELECT 1 FROM Track WHERE id=? LIMIT 1`, req.TrackID).Scan(&found)
+			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, req.TrackID).Scan(&found)
 			_ = db.Close()
 			if found != 1 {
 				continue
@@ -178,7 +178,7 @@ func (s *Server) resolveTrackMetadataDrive(req trackMetadataPostReq) (string, st
 		if err != nil {
 			continue
 		}
-		if _, err := findTrackID(context.Background(), dir, req.TrackURI, req.NetworkPath); err == nil {
+		if _, err := findTrackID(ctx, dir, req.TrackURI, req.NetworkPath); err == nil {
 			return dir, entry, nil
 		}
 	}
@@ -198,12 +198,13 @@ func (s *Server) mediaEntries() []string {
 
 func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (int64, error) {
 	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)")
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 	if err != nil {
 		return 0, err
 	}
 	defer db.Close()
 	var id int64
+	likeEsc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	for _, identity := range []string{trackURI, networkPath} {
 		identity = strings.TrimSpace(identity)
 		if identity == "" {
@@ -215,7 +216,8 @@ func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (i
 		}
 		path, _ = url.PathUnescape(path)
 		base := filepath.Base(path)
-		if err := db.QueryRowContext(ctx, `SELECT id FROM Track WHERE path=? OR filename=? OR path LIKE ? ORDER BY id DESC LIMIT 1`, path, base, "%"+base).Scan(&id); err == nil {
+		likeBase := "%" + likeEsc.Replace(base)
+		if err := db.QueryRowContext(ctx, `SELECT id FROM Track WHERE path=? OR filename=? OR path LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 1`, path, base, likeBase).Scan(&id); err == nil {
 			return id, nil
 		}
 	}

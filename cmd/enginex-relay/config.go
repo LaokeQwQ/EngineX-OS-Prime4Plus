@@ -89,7 +89,10 @@ func loadConfig(path string) (*configStore, error) {
 		if err := writeFileAtomic(initial, []byte(pw+"\n"), 0o600); err != nil {
 			return nil, err
 		}
-		h, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+		h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
+		if err != nil {
+			return nil, err
+		}
 		cs.c.PasswordHash = string(h)
 		changed = true
 		log.Printf("config: initial console password written to %s; change it in the console", initial)
@@ -223,7 +226,15 @@ func (cs *configStore) validCookie(v string) bool {
 }
 
 func isHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	if r.TLS != nil {
+		return true
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && trustedProxy(ip) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 // passwordFromRequest returns the password presented by an API client.

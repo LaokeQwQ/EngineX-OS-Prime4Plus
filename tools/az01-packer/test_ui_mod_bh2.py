@@ -11,7 +11,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parent.parent.parent
 BUILD_PACKS = REPO / "tools" / "ui-mod" / "build_packs.py"
-LAB = Path(legacy.LAB)
+LAB = legacy.lab_path()
 
 
 def load_build_packs():

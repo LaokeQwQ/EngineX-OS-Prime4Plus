@@ -1,6 +1,7 @@
 package dbhealer
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha1"
@@ -20,6 +21,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const (
@@ -54,33 +57,196 @@ func (c *ctxReader) Read(p []byte) (int, error) {
 
 func thumbnail(ctx context.Context, src image.Image) (image.Image, error) {
 	b := src.Bounds()
-	scale := math.Min(1, float64(artworkTargetMaxDim)/float64(max(b.Dx(), b.Dy())))
-	w, h := max(1, int(math.Round(float64(b.Dx())*scale))), max(1, int(math.Round(float64(b.Dy())*scale)))
+	srcW, srcH := b.Dx(), b.Dy()
+	scale := math.Min(1, float64(artworkTargetMaxDim)/float64(max(srcW, srcH)))
+	w, h := max(1, int(math.Round(float64(srcW)*scale))), max(1, int(math.Round(float64(srcH)*scale)))
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+
+	maxX, maxY := srcW-1, srcH-1
+	x0s := make([]int, w)
+	x1s := make([]int, w)
+	wx0s := make([]float64, w)
+	wx1s := make([]float64, w)
+	for x := 0; x < w; x++ {
+		sx := math.Max(0, (float64(x)+0.5)/scale-0.5)
+		x0 := int(sx)
+		dx := sx - float64(x0)
+		x0s[x] = b.Min.X + min(x0, maxX)
+		x1s[x] = b.Min.X + min(x0+1, maxX)
+		wx0s[x] = 1 - dx
+		wx1s[x] = dx
+	}
+
+	switch s := src.(type) {
+	case *image.YCbCr:
+		for y := 0; y < h; y++ {
+			if y&31 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			py0 := b.Min.Y + min(y0, maxY)
+			py1 := b.Min.Y + min(y0+1, maxY)
+			wy0, wy1 := 1-dy, dy
+			dstOff := y * dst.Stride
+			for x := 0; x < w; x++ {
+				px0, px1 := x0s[x], x1s[x]
+				wx0, wx1 := wx0s[x], wx1s[x]
+				w00, w10 := wx0*wy0, wx1*wy0
+				w01, w11 := wx0*wy1, wx1*wy1
+
+				ci00 := s.COffset(px0, py0)
+				r00, g00, b00 := color.YCbCrToRGB(s.Y[s.YOffset(px0, py0)], s.Cb[ci00], s.Cr[ci00])
+				ci10 := s.COffset(px1, py0)
+				r10, g10, b10 := color.YCbCrToRGB(s.Y[s.YOffset(px1, py0)], s.Cb[ci10], s.Cr[ci10])
+				ci01 := s.COffset(px0, py1)
+				r01, g01, b01 := color.YCbCrToRGB(s.Y[s.YOffset(px0, py1)], s.Cb[ci01], s.Cr[ci01])
+				ci11 := s.COffset(px1, py1)
+				r11, g11, b11 := color.YCbCrToRGB(s.Y[s.YOffset(px1, py1)], s.Cb[ci11], s.Cr[ci11])
+
+				rr := float64(r00)*w00 + float64(r10)*w10 + float64(r01)*w01 + float64(r11)*w11
+				gg := float64(g00)*w00 + float64(g10)*w10 + float64(g01)*w01 + float64(g11)*w11
+				bb := float64(b00)*w00 + float64(b10)*w10 + float64(b01)*w01 + float64(b11)*w11
+
+				p := dstOff + x*4
+				dst.Pix[p] = uint8(math.Round(rr))
+				dst.Pix[p+1] = uint8(math.Round(gg))
+				dst.Pix[p+2] = uint8(math.Round(bb))
+				dst.Pix[p+3] = 255
+			}
+		}
+		return dst, nil
+
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			if y&31 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			row0 := (b.Min.Y + min(y0, maxY) - s.Rect.Min.Y) * s.Stride
+			row1 := (b.Min.Y + min(y0+1, maxY) - s.Rect.Min.Y) * s.Stride
+			wy0, wy1 := 1-dy, dy
+			dstOff := y * dst.Stride
+			for x := 0; x < w; x++ {
+				ox0 := (x0s[x] - s.Rect.Min.X) * 4
+				ox1 := (x1s[x] - s.Rect.Min.X) * 4
+				wx0, wx1 := wx0s[x], wx1s[x]
+				w00, w10 := wx0*wy0, wx1*wy0
+				w01, w11 := wx0*wy1, wx1*wy1
+
+				i00, i10 := row0+ox0, row0+ox1
+				i01, i11 := row1+ox0, row1+ox1
+				inv00 := 255 - int(s.Pix[i00+3])
+				inv10 := 255 - int(s.Pix[i10+3])
+				inv01 := 255 - int(s.Pix[i01+3])
+				inv11 := 255 - int(s.Pix[i11+3])
+
+				rr := float64(int(s.Pix[i00])+inv00)*w00 + float64(int(s.Pix[i10])+inv10)*w10 + float64(int(s.Pix[i01])+inv01)*w01 + float64(int(s.Pix[i11])+inv11)*w11
+				gg := float64(int(s.Pix[i00+1])+inv00)*w00 + float64(int(s.Pix[i10+1])+inv10)*w10 + float64(int(s.Pix[i01+1])+inv01)*w01 + float64(int(s.Pix[i11+1])+inv11)*w11
+				bb := float64(int(s.Pix[i00+2])+inv00)*w00 + float64(int(s.Pix[i10+2])+inv10)*w10 + float64(int(s.Pix[i01+2])+inv01)*w01 + float64(int(s.Pix[i11+2])+inv11)*w11
+
+				p := dstOff + x*4
+				dst.Pix[p] = uint8(math.Round(rr))
+				dst.Pix[p+1] = uint8(math.Round(gg))
+				dst.Pix[p+2] = uint8(math.Round(bb))
+				dst.Pix[p+3] = 255
+			}
+		}
+		return dst, nil
+
+	case *image.NRGBA:
+		nrgbaOverWhite := func(pix []byte, off int) (float64, float64, float64) {
+			a := uint32(pix[off+3])
+			if a == 255 {
+				return float64(pix[off]) * 257, float64(pix[off+1]) * 257, float64(pix[off+2]) * 257
+			}
+			a16 := a | a<<8
+			inv := 65535 - a16
+			r16 := (uint32(pix[off])*257*a)/255 + inv
+			g16 := (uint32(pix[off+1])*257*a)/255 + inv
+			b16 := (uint32(pix[off+2])*257*a)/255 + inv
+			return float64(r16), float64(g16), float64(b16)
+		}
+		for y := 0; y < h; y++ {
+			if y&31 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			row0 := (b.Min.Y + min(y0, maxY) - s.Rect.Min.Y) * s.Stride
+			row1 := (b.Min.Y + min(y0+1, maxY) - s.Rect.Min.Y) * s.Stride
+			wy0, wy1 := 1-dy, dy
+			dstOff := y * dst.Stride
+			for x := 0; x < w; x++ {
+				ox0 := (x0s[x] - s.Rect.Min.X) * 4
+				ox1 := (x1s[x] - s.Rect.Min.X) * 4
+				wx0, wx1 := wx0s[x], wx1s[x]
+				w00, w10 := wx0*wy0, wx1*wy0
+				w01, w11 := wx0*wy1, wx1*wy1
+
+				r00, g00, b00 := nrgbaOverWhite(s.Pix, row0+ox0)
+				r10, g10, b10 := nrgbaOverWhite(s.Pix, row0+ox1)
+				r01, g01, b01 := nrgbaOverWhite(s.Pix, row1+ox0)
+				r11, g11, b11 := nrgbaOverWhite(s.Pix, row1+ox1)
+
+				rr := r00*w00 + r10*w10 + r01*w01 + r11*w11
+				gg := g00*w00 + g10*w10 + g01*w01 + g11*w11
+				bb := b00*w00 + b10*w10 + b01*w01 + b11*w11
+
+				p := dstOff + x*4
+				dst.Pix[p] = uint8(math.Round(rr / 257))
+				dst.Pix[p+1] = uint8(math.Round(gg / 257))
+				dst.Pix[p+2] = uint8(math.Round(bb / 257))
+				dst.Pix[p+3] = 255
+			}
+		}
+		return dst, nil
+	}
+
 	for y := 0; y < h; y++ {
 		if y&31 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
+		sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+		y0 := int(sy)
+		dy := sy - float64(y0)
+		py0 := b.Min.Y + min(y0, maxY)
+		py1 := b.Min.Y + min(y0+1, maxY)
+		wy0, wy1 := 1-dy, dy
+		dstOff := y * dst.Stride
 		for x := 0; x < w; x++ {
-			sx, sy := (float64(x)+0.5)/scale-0.5, (float64(y)+0.5)/scale-0.5
-			sx = math.Max(0, sx)
-			sy = math.Max(0, sy)
-			x0, y0 := int(sx), int(sy)
-			dx, dy := sx-float64(x0), sy-float64(y0)
-			var channels [3]float64
-			for j := 0; j < 2; j++ {
-				for i := 0; i < 2; i++ {
-					weight := []float64{1 - dx, dx}[i] * []float64{1 - dy, dy}[j]
-					r, g, bb, a := src.At(b.Min.X+min(x0+i, b.Dx()-1), b.Min.Y+min(y0+j, b.Dy()-1)).RGBA()
-					// Composite transparent artwork over white before JPEG encoding.
-					channels[0] += float64(r+65535-a) * weight
-					channels[1] += float64(g+65535-a) * weight
-					channels[2] += float64(bb+65535-a) * weight
-				}
-			}
-			dst.SetRGBA(x, y, color.RGBA{uint8(math.Round(channels[0] / 257)), uint8(math.Round(channels[1] / 257)), uint8(math.Round(channels[2] / 257)), 255})
+			px0, px1 := x0s[x], x1s[x]
+			wx0, wx1 := wx0s[x], wx1s[x]
+			w00, w10 := wx0*wy0, wx1*wy0
+			w01, w11 := wx0*wy1, wx1*wy1
+
+			r00, g00, b00, a00 := src.At(px0, py0).RGBA()
+			r10, g10, b10, a10 := src.At(px1, py0).RGBA()
+			r01, g01, b01, a01 := src.At(px0, py1).RGBA()
+			r11, g11, b11, a11 := src.At(px1, py1).RGBA()
+
+			// Composite transparent artwork over white before JPEG encoding.
+			rr := float64(r00+65535-a00)*w00 + float64(r10+65535-a10)*w10 + float64(r01+65535-a01)*w01 + float64(r11+65535-a11)*w11
+			gg := float64(g00+65535-a00)*w00 + float64(g10+65535-a10)*w10 + float64(g01+65535-a01)*w01 + float64(g11+65535-a11)*w11
+			bb := float64(b00+65535-a00)*w00 + float64(b10+65535-a10)*w10 + float64(b01+65535-a01)*w01 + float64(b11+65535-a11)*w11
+
+			p := dstOff + x*4
+			dst.Pix[p] = uint8(math.Round(rr / 257))
+			dst.Pix[p+1] = uint8(math.Round(gg / 257))
+			dst.Pix[p+2] = uint8(math.Round(bb / 257))
+			dst.Pix[p+3] = 255
 		}
 	}
 	return dst, nil
@@ -920,6 +1086,47 @@ func readAlbumArtBlobCapped(ctx context.Context, db *sql.DB, id int64) ([]byte, 
 	return blob, true, nil
 }
 
+// loadOnDemandArtworkGuard checks whether this volume is an OnDemand Rekordbox drive
+// (snapshot Mode == ModeOnDemand) and parses A-rows from .rb-bridge-browse to identify
+// DirectArtworkHash filenames served directly from PIONEER/Artwork/... by the UI hook.
+func loadOnDemandArtworkGuard(ctx context.Context, libDir string) (onDemandMode bool, directFiles map[string]bool) {
+	dbDir := filepath.Join(libDir, "Database2")
+	if hdr, err := rbstate.ReadHeader(dbDir); err == nil && hdr.Mode == rbstate.ModeOnDemand {
+		onDemandMode = true
+	}
+	browsePath := filepath.Join(dbDir, rbstate.BrowseIndexName)
+	st, err := os.Lstat(browsePath)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > 64<<20 {
+		return onDemandMode, nil
+	}
+	f, err := os.Open(browsePath)
+	if err != nil {
+		return onDemandMode, nil
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 4096), 256<<10)
+	if !sc.Scan() || !strings.HasPrefix(sc.Text(), "RBB1 ") {
+		return onDemandMode, nil
+	}
+	directFiles = make(map[string]bool)
+	for lines := 0; sc.Scan(); lines++ {
+		if lines&255 == 0 && ctx.Err() != nil {
+			break
+		}
+		line := sc.Text()
+		if !strings.HasPrefix(line, "A\t") {
+			continue
+		}
+		rest := line[2:]
+		stem, _, ok := strings.Cut(rest, "\t")
+		if ok && stem != "" {
+			directFiles[stem+".jpg"] = true
+		}
+	}
+	return onDemandMode, directFiles
+}
+
 func reconcileUnresolvedHashRow(
 	ctx context.Context,
 	db *sql.DB,
@@ -927,6 +1134,7 @@ func reconcileUnresolvedHashRow(
 	c artCandidate,
 	resizedIDs map[int64]bool,
 	extractEmbedded func(context.Context, string) ([]byte, error),
+	onDemandMode bool,
 	cache *artworkDirCache,
 	flusher *artHashFlusher,
 	r *Report,
@@ -936,22 +1144,24 @@ func reconcileUnresolvedHashRow(
 		return err
 	}
 	if len(blob) == 0 {
-		if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c.id, extractEmbedded, r); ok {
-			h := sha1.Sum(jpegBytes)
-			sum := h[:]
-			fname := artworkFileName(sum)
-			if fi, exists := cache.files[fname]; exists && !fi.regular {
-				appendWarningUnique(r, fmt.Sprintf("Artwork %s: non-regular file skipped", fname))
-				return nil
-			}
-			if fi, exists := cache.files[fname]; !exists || fi.size == 0 {
-				if err := cache.writeAtomic(libDir, artDir, fname, jpegBytes); err != nil {
-					appendWarningUnique(r, fmt.Sprintf("Artwork %s: write skipped: %v", fname, err))
+		if !onDemandMode {
+			if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c.id, extractEmbedded, r); ok {
+				h := sha1.Sum(jpegBytes)
+				sum := h[:]
+				fname := artworkFileName(sum)
+				if fi, exists := cache.files[fname]; exists && !fi.regular {
+					appendWarningUnique(r, fmt.Sprintf("Artwork %s: non-regular file skipped", fname))
 					return nil
 				}
+				if fi, exists := cache.files[fname]; !exists || fi.size == 0 {
+					if err := cache.writeAtomic(libDir, artDir, fname, jpegBytes); err != nil {
+						appendWarningUnique(r, fmt.Sprintf("Artwork %s: write skipped: %v", fname, err))
+						return nil
+					}
+				}
+				r.ArtworkReconciled++
+				return flusher.add(ctx, c.id, sum)
 			}
-			r.ArtworkReconciled++
-			return flusher.add(ctx, c.id, sum)
 		}
 		if ctx.Err() == nil && c.kind == artKindNumeric {
 			appendWarningUnique(r, fmt.Sprintf("AlbumArt %d: cleared invalid numeric hash", c.id))
@@ -993,12 +1203,19 @@ func reconcileValidHashRow(
 	c artCandidate,
 	resizedIDs map[int64]bool,
 	extractEmbedded func(context.Context, string) ([]byte, error),
+	onDemandMode bool,
+	directFiles map[string]bool,
 	cache *artworkDirCache,
 	flusher *artHashFlusher,
 	probeBuf []byte,
 	r *Report,
 ) error {
 	fname := artworkFileName(c.sum)
+	if directFiles[fname] {
+		// OnDemand direct-read artwork is redirected from PIONEER/Artwork/... by the UI hook;
+		// never materialize duplicate JPEGs in Engine Library/Artwork/.
+		return nil
+	}
 	fi, exists := cache.files[fname]
 	if exists && !fi.regular {
 		appendWarningUnique(r, fmt.Sprintf("Artwork %s: non-regular file skipped", fname))
@@ -1053,6 +1270,12 @@ func reconcileValidHashRow(
 		return nil
 	}
 
+	if onDemandMode {
+		// OnDemand sticks intentionally keep AlbumArt.albumArt = NULL without duplicating
+		// covers from audio files into Engine Library/Artwork/.
+		return nil
+	}
+
 	// AlbumArt.albumArt is NULL (post-5.0 migrated): recover from embedded audio tags if available.
 	if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c.id, extractEmbedded, r); ok {
 		if err := cache.writeAtomic(libDir, artDir, fname, jpegBytes); err != nil {
@@ -1077,7 +1300,8 @@ func reconcileValidHashRow(
 //     AlbumArt blobs or from referenced tracks' embedded tags under the mount ctx budget;
 //   - upgrades legacy 40-char hex TEXT hashes to 20-byte BLOB hashes once the JPEG exists,
 //     rehashes invalid/numeric/NULL-with-blob rows, and clears unrecoverable numeric hashes;
-//   - preserves the stock id=1 NULL sentinel and image://streaming/ / image://fileart/ rows.
+//   - preserves the stock id=1 NULL sentinel, image://streaming/ / image://fileart/ rows,
+//     and OnDemand DirectArtworkHash rows served via .rb-bridge-browse.
 func reconcileArtwork(ctx context.Context, db *sql.DB, mount string, resizedIDs map[int64]bool, extractEmbedded func(context.Context, string) ([]byte, error), cache *artworkDirCache, r *Report) error {
 	if ctx.Err() != nil {
 		return nil
@@ -1116,6 +1340,8 @@ func reconcileArtwork(ctx context.Context, db *sql.DB, mount string, resizedIDs 
 		return nil
 	}
 
+	onDemandMode, directFiles := loadOnDemandArtworkGuard(ctx, libDir)
+
 	ok, err := cache.ensureScanned(ctx, artDir, r)
 	if err != nil || !ok {
 		if ctx.Err() != nil {
@@ -1136,9 +1362,9 @@ func reconcileArtwork(ctx context.Context, db *sql.DB, mount string, resizedIDs 
 			break
 		}
 		if len(c.sum) != 20 {
-			err = reconcileUnresolvedHashRow(ctx, db, mount, libDir, artDir, c, resizedIDs, extractEmbedded, cache, flusher, r)
+			err = reconcileUnresolvedHashRow(ctx, db, mount, libDir, artDir, c, resizedIDs, extractEmbedded, onDemandMode, cache, flusher, r)
 		} else {
-			err = reconcileValidHashRow(ctx, db, mount, libDir, artDir, c, resizedIDs, extractEmbedded, cache, flusher, probeBuf, r)
+			err = reconcileValidHashRow(ctx, db, mount, libDir, artDir, c, resizedIDs, extractEmbedded, onDemandMode, directFiles, cache, flusher, probeBuf, r)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

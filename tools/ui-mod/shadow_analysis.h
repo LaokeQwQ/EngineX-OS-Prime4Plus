@@ -1,6 +1,7 @@
 #ifndef SC_SHADOW_ANALYSIS_H
 #define SC_SHADOW_ANALYSIS_H
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -151,7 +152,10 @@ static int sc_shadow_analysis_staged(const char *path) {
 static int sc_shadow_perf_valid(const char *path) {
     char perf[640];
     if (!sc_shadow_regrid_path(path, perf, sizeof perf, ".perf")) return 0;
-    int fd = open(perf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd;
+    do {
+        fd = open(perf, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
     struct stat st;
     int ok = 0;
@@ -160,7 +164,11 @@ static int sc_shadow_perf_valid(const char *path) {
         unsigned char *b = malloc(size);
         while (b && got < size) {
             ssize_t n = read(fd, b + got, size - got);
-            if (n <= 0) break;
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (n == 0) break;
             got += (size_t)n;
         }
         if (b && got == size && !memcmp(b, "EXPF", 4)) {
@@ -360,7 +368,10 @@ static int sc_shadow_analysis_fill_ex(const struct sc_shadow_sqlite *q, void *db
     char sidecar[640];
     if ((size_t)snprintf(sidecar, sizeof sidecar, "%s/%s.analysis", root, rel) >= sizeof sidecar) return 0;
     int filled = 0;
-    int fd = open(sidecar, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd;
+    do {
+        fd = open(sidecar, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
     if (fd >= 0) {
         struct stat st;
         if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= SC_SHADOW_MAX) {
@@ -368,7 +379,11 @@ static int sc_shadow_analysis_fill_ex(const struct sc_shadow_sqlite *q, void *db
             unsigned char *b = malloc(size);
             while (b && at < size) {
                 ssize_t got = read(fd, b + at, size - at);
-                if (got <= 0) break;
+                if (got < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (got == 0) break;
                 at += (size_t)got;
             }
             if (b && at == size) {

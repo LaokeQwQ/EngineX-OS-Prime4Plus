@@ -22,6 +22,12 @@ static void rate_original(void *handler, const void *event) {
     ++rate_calls;
 }
 static void rate_destroy(void *owner) { assert(owner); }
+static void reset_px_routes(void) {
+    assert(sc_pfx_routes_init());
+    struct sc_pfx_route *p = sc_pfx_routes_ptr();
+    memset(p, 0, SC_PFX_UNITS * sizeof *p);
+    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) p[i].dsp.ms = &p[i].ms;
+}
 static void test_px_rate_events(void) {
     int owner[2], effect[2];
     unsigned char handler[24] = {0}, event[40] = {0}, saved[40];
@@ -32,7 +38,7 @@ static void test_px_rate_events(void) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    reset_px_routes();
     px_rate_original = (void *)rate_original;
     rate_handler = handler; rate_event = event; rate_calls = 0;
     fx_selector_supported = 1;
@@ -80,7 +86,7 @@ static double render_px_rate(unsigned index) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    reset_px_routes();
     sc_pfx_select(0, SC_PFX_SPIRAL); assert(sc_pfx_bind(0, &owner, &effect));
     sc_pfx_control(&owner, 0, 0.7f); sc_pfx_control(&owner, 1, 0.4f);
     rate_handler = handler; rate_event = event;
@@ -95,7 +101,7 @@ static double render_px_rate(unsigned index) {
             l[i] = right[i] = (float)((int)((block * 128 + i) % 1009) - 504) / 4096.0f;
         r->input_a = in;
         sc_pfx_instance_prepare(&r->dsp);
-        if (pfx_time_ms) sc_ms_prepare(&r->dsp.ms);
+        if (pfx_time_ms) sc_ms_prepare(&r->ms);
         hook_flanger(&effect, in, (float *const *)2, 128);
         for (unsigned i = 0; i < 128; ++i) energy += (double)l[i] * l[i];
     }
@@ -126,7 +132,7 @@ static void test_px_off_on_reset(void) {
     unsigned char handler[24] = {0}, event[64] = {0};
     uint32_t address = (uint32_t)(uintptr_t)&owner;
     memcpy(handler + 12, &address, 4);
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    reset_px_routes();
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     fx_selector_supported = 1;
     dsp_originals[DSP_TURN_OFF] = dsp_originals[DSP_TURN_ON] = dsp_originals[DSP_ENABLE] = (void *)transition_original;
@@ -140,7 +146,7 @@ static void test_double_reset_dry(void) {
     int owner, effect;
     float l[128], right[128], dry_l[128], dry_r[128];
     float *in[] = {l, right};
-    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    reset_px_routes();
     struct sc_pfx_route *r = &sc_pfx_routes[0];
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     r->input_a = in; r->mix = sc_pfx_bits(0.8f); r->parameter = sc_pfx_bits(0.5f);

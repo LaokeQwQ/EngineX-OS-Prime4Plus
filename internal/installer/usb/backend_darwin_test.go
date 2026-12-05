@@ -173,7 +173,7 @@ func TestDarwinInjectedCancelDrains(t *testing.T) {
 		}
 		return 0
 	})
-	table[30] = purego.NewCallback(func(_ *darwinCOM, _ uint8) int32 { return 0 })
+	table[45] = purego.NewCallback(func(_ *darwinCOM, _ uint8) int32 { return 0 })
 	it, _ := parseConfiguration(configurationFixture())
 	d := &darwinDevice{s: newSession(), object: object, it: it[0], pipes: map[uint8]uint8{2: 2}}
 	_, err := d.WriteBulk(ctx, 2, []byte{1})
@@ -193,7 +193,7 @@ func TestDarwinNativeTimeoutResetsWithoutReplay(t *testing.T) {
 		status := uint32(0xe00002d6)
 		return int32(status)
 	})
-	table[30] = purego.NewCallback(func(_ *darwinCOM, pipe uint8) int32 {
+	table[45] = purego.NewCallback(func(_ *darwinCOM, pipe uint8) int32 {
 		if !drained || pipe != 2 {
 			t.Error("reset before drain or on another pipe")
 		}

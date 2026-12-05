@@ -117,12 +117,39 @@ class Presets(unittest.TestCase):
         self.assertGreater(at(1249, 740), 100)              # 4: stem
         self.assertEqual(at(1238, 735), 10)                 # 4: open left of the diagonal
         self.assertLessEqual(max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(720, 780)), 126)
-        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7"):
+        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7", "5.4.0.2", "5.4.0.3", "5.4.6.8", "5.4.9.0"):
             st.render_splash(fake_stock(10), v)
+
+    def test_all_digits_and_540_stock_versions(self):
+        # 5.4.0 stock splash places "4" (not "3") at columns 1172..1207. Put a bright
+        # sentinel value (240) there to prove rendering "3" never blits from stock 5.4.0 "4".
+        w, h, px = fake_stock(10)
+        for y in range(727, 775):
+            for x in range(1172, 1207):
+                px[(y * W + x) * 4:(y * W + x) * 4 + 4] = bytes((240, 240, 240, 255))
+        stock_540 = (w, h, px)
+
+        # Render 5.4.0.2 and 5.4.0.3 cleanly on 5.4.0 stock art.
+        for ver in ("5.4.0.2", "5.4.0.3", "5.4.0.6", "5.4.0.8", "5.4.0.9"):
+            c = st.render_splash(stock_540, ver)
+            self.assertEqual(len(st.encode_bin(W, H, c)), 4096000)
+            # Last digit sits in x=1228..1258 and must be drawn with <= DIGIT_GREY (never the 240 sentinel).
+            last_max = max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(727, 775))
+            self.assertGreater(last_max, 100, ver)
+            self.assertLessEqual(last_max, st.DIGIT_GREY, ver)
+
+        # Every single digit 0-9 and '.' renders without error and paints distinct pixels.
+        rendered = {}
+        for d in "0123456789":
+            c = st.render_splash(stock_540, d)
+            patch = bytes(c[(y * W + x) * 4] for y in range(727, 775) for x in range(1228, 1258))
+            self.assertTrue(any(v > 60 for v in patch), d)
+            rendered[d] = patch
+        self.assertEqual(len(set(rendered.values())), 10)
 
     def test_unknown_version_glyph(self):
         with self.assertRaises(ValueError):
-            st.render_splash(fake_stock(10), "5.3.2")
+            st.render_splash(fake_stock(10), "5.3.x")
         with self.assertRaises(SystemExit):  # no stale default version
             st.main(["render", "--preset", "enginex", "--stock", "x.bin", "--bin", "y.bin"])
 

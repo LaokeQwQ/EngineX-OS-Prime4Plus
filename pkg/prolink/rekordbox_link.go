@@ -80,7 +80,7 @@ func RekordboxPort(ctx context.Context, ip net.IP) (int, error) {
 }
 
 func rekordboxPort(ctx context.Context, ip net.IP, queryPort int) (int, error) {
-	var d net.Dialer
+	d := net.Dialer{Timeout: rbxTimeout}
 	q, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), strconv.Itoa(queryPort)))
 	if err != nil {
 		return 0, err
@@ -112,7 +112,7 @@ func dialRekordbox(ctx context.Context, ip net.IP, queryPort int, player byte) (
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
+	d := net.Dialer{Timeout: rbxTimeout}
 	c, err := d.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), strconv.Itoa(n)))
 	if err != nil {
 		return nil, err
@@ -310,7 +310,7 @@ func (l *RekordboxLink) Metadata(id uint32) ([]RekordboxItem, error) { return l.
 
 // blob asks for analysis data, which rekordbox answers as: request, status (0 ok, 50 none),
 // length, bytes. nil means it has none for the track.
-func (l *RekordboxLink) blob(kind uint16, menu byte, args ...uint32) ([]byte, error) {
+func (l *RekordboxLink) blob(kind, replyKind uint16, menu byte, args ...uint32) ([]byte, error) {
 	fields := []dbField{dbNumber(l.where(menu))}
 	for _, a := range args {
 		fields = append(fields, dbNumber(a))
@@ -319,8 +319,14 @@ func (l *RekordboxLink) blob(kind uint16, menu byte, args ...uint32) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	if len(r.args) < 4 || r.args[3].tag != 0x14 {
-		return nil, fmt.Errorf("prolink: rekordbox answered 0x%04x to 0x%04x without data", r.kind, kind)
+	if r.tx != l.tx || r.kind != replyKind || len(r.args) < 4 ||
+		r.args[0].tag != 0x11 || r.args[0].n != uint32(kind) ||
+		r.args[1].tag != 0x11 || r.args[2].tag != 0x11 ||
+		r.args[3].tag != 0x14 || r.args[2].n != uint32(len(r.args[3].data)) {
+		return nil, fmt.Errorf("prolink: malformed rekordbox reply 0x%04x to 0x%04x", r.kind, kind)
+	}
+	if r.args[1].n != 0 {
+		return nil, nil
 	}
 	return r.args[3].data, nil
 }
@@ -337,7 +343,10 @@ func (l *RekordboxLink) Artwork(art uint32) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if r.tx != l.tx || r.kind != 0x4002 || len(r.args) < 4 || r.args[0].n != 0x2003 || r.args[3].tag != 0x14 || r.args[2].n != uint32(len(r.args[3].data)) {
+	if r.tx != l.tx || r.kind != 0x4002 || len(r.args) < 4 ||
+		r.args[0].tag != 0x11 || r.args[0].n != 0x2003 ||
+		r.args[1].tag != 0x11 || r.args[2].tag != 0x11 ||
+		r.args[3].tag != 0x14 || r.args[2].n != uint32(len(r.args[3].data)) {
 		return nil, fmt.Errorf("prolink: malformed rekordbox artwork reply 0x%04x", r.kind)
 	}
 	if r.args[1].n != 0 {
@@ -347,27 +356,31 @@ func (l *RekordboxLink) Artwork(art uint32) ([]byte, error) {
 }
 
 // BeatGrid is the track's beat grid, as 0x2204 gives it.
-func (l *RekordboxLink) BeatGrid(id uint32) ([]byte, error) { return l.blob(0x2204, rbxDataMenu, id) }
+func (l *RekordboxLink) BeatGrid(id uint32) ([]byte, error) {
+	return l.blob(0x2204, 0x4602, rbxDataMenu, id)
+}
 
 // WaveformPreview is the track's overview waveform (0x2004).
 func (l *RekordboxLink) WaveformPreview(id uint32) ([]byte, error) {
-	return l.blob(0x2004, rbxDataMenu, 4, id, 0)
+	return l.blob(0x2004, 0x4402, rbxDataMenu, 4, id, 0)
 }
 
 // WaveformDetail is the track's scrolling waveform (0x2904).
 func (l *RekordboxLink) WaveformDetail(id uint32) ([]byte, error) {
-	return l.blob(0x2904, rbxMainMenu, id, 0)
+	return l.blob(0x2904, 0x4a02, rbxMainMenu, id, 0)
 }
 
 // Cues are the track's memory and hot cues (0x2104), CuesExtended their coloured form (0x2b04).
-func (l *RekordboxLink) Cues(id uint32) ([]byte, error) { return l.blob(0x2104, rbxDataMenu, id) }
+func (l *RekordboxLink) Cues(id uint32) ([]byte, error) {
+	return l.blob(0x2104, 0x4702, rbxDataMenu, id)
+}
 func (l *RekordboxLink) CuesExtended(id uint32) ([]byte, error) {
-	return l.blob(0x2b04, rbxDataMenu, id, 0)
+	return l.blob(0x2b04, 0x4e02, rbxDataMenu, id, 0)
 }
 
 // Analysis is one tag of the track's ANLZ files, e.g. ("PWV5", "EXT"): 0x2c04 hands the
 // tag out alone, in the file's own byte layout.
 func (l *RekordboxLink) Analysis(id uint32, tag, file string) ([]byte, error) {
 	le := func(s string) uint32 { return binary.LittleEndian.Uint32(append([]byte(s), 0, 0, 0, 0)[:4]) }
-	return l.blob(0x2c04, rbxMainMenu, id, le(tag), le(file))
+	return l.blob(0x2c04, 0x4f02, rbxMainMenu, id, le(tag), le(file))
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -125,6 +126,20 @@ type LANStreamer struct {
 	bytesSent atomic.Int64
 	lastTry   time.Time // of opening the socket
 	err       string    // why the socket is not open; "" once it is
+	writeErrs int       // consecutive UDP write errors on the current socket
+}
+
+// lanWriteErrThreshold is the number of consecutive non-fatal UDP write errors
+// before the socket is closed and scheduled for reconnect.
+const lanWriteErrThreshold = 3
+
+func isFatalLANWriteErr(err error) bool {
+	return errors.Is(err, syscall.ENETUNREACH) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.ENETDOWN) ||
+		errors.Is(err, syscall.EADDRNOTAVAIL) ||
+		errors.Is(err, net.ErrClosed)
 }
 
 // dialUDP opens the stream's socket; a test stands in for a network that is not up yet.
@@ -205,7 +220,7 @@ func (s *LANStreamer) connectLocked() error {
 		s.err = err.Error()
 		return err
 	}
-	s.conn, s.err = conn, ""
+	s.conn, s.err, s.writeErrs = conn, "", 0
 	return nil
 }
 
@@ -341,8 +356,22 @@ func (s *LANStreamer) Push(pcm []byte) error {
 		if n > 0 {
 			s.bytesSent.Add(int64(n))
 		}
-		if err != nil && firstErr == nil {
-			firstErr = err
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			s.writeErrs++
+			if isFatalLANWriteErr(err) || s.writeErrs >= lanWriteErrThreshold {
+				_ = s.conn.Close()
+				s.conn = nil
+				s.writeErrs = 0
+				s.err = fmt.Sprintf("write udp %s: %v", s.targetUDP.String(), err)
+				s.lastTry = time.Now()
+				return firstErr
+			}
+		} else {
+			s.writeErrs = 0
+			s.err = ""
 		}
 	}
 	return firstErr

@@ -90,6 +90,9 @@ func Main(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	local := func(in io.Reader, out io.Writer) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// Only the deck's own separator is CPU-heavy: split it off on the deck, never at the audio's expense.
 		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's
 		// bytes (decode and resampling stay in Engine), and Engine's audio threads are real-time (SCHED_RR
@@ -99,7 +102,7 @@ func Main(args []string) int {
 		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
 			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
 		}
-		return stems.LocalRender(in, out)
+		return stems.LocalRenderContext(ctx, in, out)
 	}
 	if err := runTarget(ctx, target, client, lanFinder, local, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -157,6 +160,9 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 // auto (Server -> LAN -> On Deck), lan (LAN -> On Deck), server (Server -> On Deck),
 // or local (On Deck directly without probing Server or LAN).
 func runTarget(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	target = normalizeStemsTarget(target)
 	if target == stemsTargetLocal {
 		if err := local(in, out); err != nil {
@@ -167,6 +173,9 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 	src := newStdinMux(in)
 	next := func(err error, v *view) bool {
 		v.abandon()
+		if ctx.Err() != nil {
+			return false
+		}
 		if errors.Is(err, stems.ErrUnreachable) {
 			return true
 		}
@@ -199,14 +208,23 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 				return nil
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		nextStep := "rendering locally"
 		if tryLAN {
 			nextStep = "trying the LAN"
 		}
 		fmt.Fprintf(os.Stderr, "remote stems (%s): %v; %s\n", client.Source, err, nextStep)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if tryLAN && findLAN != nil {
 		if st, ok := findLAN(ctx); ok {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			err := basic(st.Backend)
 			if err == nil {
 				v := src.view()
@@ -217,8 +235,14 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 					return nil
 				}
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			fmt.Fprintf(os.Stderr, "LAN stems (%s): %v; rendering locally\n", st.Endpoint, err)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)

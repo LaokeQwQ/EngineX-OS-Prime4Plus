@@ -9,6 +9,94 @@ SUITE = 'sc5000-suite'  # Older bundle executable.
 IMAGE_DIR = '/etc/sc5000'  # Version and release-tag reader.
 
 
+def path_is_dir(path):
+    """Like Path(path).is_dir(), returning False on PermissionError (non-root probing /root/...)."""
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
+def path_is_file(path):
+    """Like Path(path).is_file(), returning False on PermissionError (non-root probing /root/...)."""
+    try:
+        return Path(path).is_file()
+    except OSError:
+        return False
+
+
+def path_exists(path):
+    """Like Path(path).exists(), returning False on PermissionError (non-root probing /root/...)."""
+    try:
+        return Path(path).exists()
+    except OSError:
+        return False
+
+
+def qrc_dir(version='5.4.0', lab=None):
+    """Return the QRC directory for *version*, honoring ENGINEX_QRC_DIR (and ENGINEX_TEST_QRC) for 5.4.0."""
+    if version == '5.4.0':
+        env_qrc = os.environ.get('ENGINEX_QRC_DIR') or os.environ.get('ENGINEX_TEST_QRC')
+        if env_qrc:
+            p = LabPath(env_qrc)
+            if p.is_dir():
+                return p
+    return lab_path(lab) / version / 'qrc'
+
+
+class LabPath(type(Path())):
+    """Path subclass that treats PermissionError as absent (non-root probing /root/...)
+    and redirects <lab>/5.4.0/qrc[...] to ENGINEX_QRC_DIR when set."""
+    _lab_root = None
+
+    @classmethod
+    def for_root(cls, root):
+        obj = cls(root)
+        obj._lab_root = str(Path(root))
+        return obj
+
+    def _remap(self, result):
+        env_qrc = os.environ.get('ENGINEX_QRC_DIR') or os.environ.get('ENGINEX_TEST_QRC')
+        if env_qrc and self._lab_root:
+            prefix = self._lab_root.rstrip('/') + '/5.4.0/qrc'
+            s = str(result)
+            if s == prefix:
+                return LabPath(env_qrc)
+            if s.startswith(prefix + '/'):
+                return LabPath(env_qrc) / s[len(prefix) + 1:]
+        if isinstance(result, LabPath):
+            result._lab_root = self._lab_root
+        return result
+
+    def __truediv__(self, other):
+        return self._remap(super().__truediv__(other))
+
+    def joinpath(self, *other):
+        return self._remap(super().joinpath(*other))
+
+    def is_dir(self):
+        try:
+            return super().is_dir()
+        except PermissionError:
+            return False
+
+    def is_file(self):
+        try:
+            return super().is_file()
+        except PermissionError:
+            return False
+
+    def exists(self, *args, **kwargs):
+        try:
+            return super().exists(*args, **kwargs)
+        except PermissionError:
+            return False
+
+
+def lab_path(root=None):
+    return LabPath.for_root(LAB if root is None else root)
+
+
 def managed_paths(managed):
     """Clear upper-layer files left by old released images before installing ours."""
     managed += sorted({p.replace('enginex', 'sc5000') for p in managed} - set(managed))

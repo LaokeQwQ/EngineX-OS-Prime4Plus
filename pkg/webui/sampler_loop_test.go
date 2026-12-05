@@ -239,10 +239,12 @@ func TestLoopToSamplerPadFFmpegFallback(t *testing.T) {
 
 	stateDir := t.TempDir()
 	uiDir := t.TempDir()
-	s := New(Config{StateDir: stateDir, UIDir: uiDir}, nil)
+	mediaDir := t.TempDir()
+	s := New(Config{StateDir: stateDir, UIDir: uiDir, MediaRoot: mediaDir}, nil)
 
-	// Create a dummy MP3 file
-	mp3File := filepath.Join(t.TempDir(), "audio.mp3")
+	// Create a dummy MP3 file inside MediaRoot
+	mp3File := filepath.Join(mediaDir, "USB1", "audio.mp3")
+	_ = os.MkdirAll(filepath.Dir(mp3File), 0o755)
 	_ = os.WriteFile(mp3File, []byte("fake mp3 audio stream content"), 0o644)
 
 	body := map[string]any{

@@ -133,14 +133,20 @@ func nativeWinCalls() (winCalls, error) {
 			return winProc(p["WinUsb_SetPipePolicy"], handle, uintptr(ep), 3, 4, uintptr(unsafe.Pointer(&ms)))
 		},
 		transfer: func(handle uintptr, ep uint8, control bool, data *byte, size uint32, setup uint64, done *uint32, overlap *windows.Overlapped) error {
+			// WinUSB requires LengthTransferred to be NULL when Overlapped is non-NULL;
+			// the transferred byte count is always retrieved via WinUsb_GetOverlappedResult.
+			var donePtr uintptr
+			if overlap == nil {
+				donePtr = uintptr(unsafe.Pointer(done))
+			}
 			if control {
-				return winProc(p["WinUsb_ControlTransfer"], handle, uintptr(setup), uintptr(unsafe.Pointer(data)), uintptr(size), uintptr(unsafe.Pointer(done)), uintptr(unsafe.Pointer(overlap)))
+				return winProc(p["WinUsb_ControlTransfer"], handle, uintptr(setup), uintptr(unsafe.Pointer(data)), uintptr(size), donePtr, uintptr(unsafe.Pointer(overlap)))
 			}
 			proc := p["WinUsb_WritePipe"]
 			if ep&0x80 != 0 {
 				proc = p["WinUsb_ReadPipe"]
 			}
-			return winProc(proc, handle, uintptr(ep), uintptr(unsafe.Pointer(data)), uintptr(size), uintptr(unsafe.Pointer(done)), uintptr(unsafe.Pointer(overlap)))
+			return winProc(proc, handle, uintptr(ep), uintptr(unsafe.Pointer(data)), uintptr(size), donePtr, uintptr(unsafe.Pointer(overlap)))
 		},
 		result: func(handle uintptr, overlap *windows.Overlapped, done *uint32) error {
 			return winProc(p["WinUsb_GetOverlappedResult"], handle, uintptr(unsafe.Pointer(overlap)), uintptr(unsafe.Pointer(done)), 1)
@@ -278,6 +284,19 @@ func winInterfaces(guids []string, instance string) ([]string, error) {
 	return result, nil
 }
 
+func readGUIDValues(key registry.Key, name string) []string {
+	if ids, _, err := key.GetStringsValue(name); err == nil {
+		return ids
+	} else if errors.Is(err, registry.ErrUnexpectedType) {
+		if single, _, serr := key.GetStringValue(name); serr == nil {
+			if single = strings.TrimSpace(single); single != "" {
+				return []string{single}
+			}
+		}
+	}
+	return nil
+}
+
 func registeredGUIDs(set windows.DevInfo, device *windows.DevInfoData) []string {
 	result := []string{"{4866319A-F4D6-4374-93B9-DC2DEB361BA9}", "{F72FE0D4-CBCB-407D-8814-9ED673D0DD6B}", "{A5DCBF10-6530-11D2-901F-00C04FB951ED}"}
 	handle, err := windows.SetupDiOpenDevRegKey(set, device, windows.DICS_FLAG_GLOBAL, 0, windows.DIREG_DEV, windows.KEY_READ)
@@ -286,17 +305,13 @@ func registeredGUIDs(set windows.DevInfo, device *windows.DevInfoData) []string 
 	}
 	key := registry.Key(handle)
 	defer key.Close()
-	if ids, _, err := key.GetStringsValue("DeviceInterfaceGUIDs"); err == nil {
-		result = append(result, ids...)
-	}
+	result = append(result, readGUIDValues(key, "DeviceInterfaceGUIDs")...)
 	parameters, err := registry.OpenKey(key, "Device Parameters", registry.QUERY_VALUE)
 	if err != nil {
 		return result
 	}
 	defer parameters.Close()
-	if ids, _, err := parameters.GetStringsValue("DeviceInterfaceGUIDs"); err == nil {
-		result = append(result, ids...)
-	}
+	result = append(result, readGUIDValues(parameters, "DeviceInterfaceGUIDs")...)
 	return result
 }
 
@@ -560,7 +575,7 @@ func (d *windowsDevice) exchange(parent context.Context, ep uint8, data []byte, 
 	pin.Pin(overlap)
 	pin.Pin(&done)
 	defer pin.Unpin()
-	err = d.calls.transfer(d.handle, ep, control, buffer, uint32(len(data)), setup, &done, overlap)
+	err = d.calls.transfer(d.handle, ep, control, buffer, uint32(len(data)), setup, nil, overlap)
 	defer func() {
 		if !control && pipeNeedsReset(transferErr) {
 			transferErr = errors.Join(transferErr, winError("reset pipe after transfer", d.calls.reset(d.handle, ep), false))
@@ -581,6 +596,8 @@ func (d *windowsDevice) exchange(parent context.Context, ep uint8, data []byte, 
 				err = errors.Join(err, cancelError)
 			}
 		}
+	} else if err == nil {
+		err = d.calls.result(d.handle, overlap, &done)
 	}
 	if done > uint32(len(data)) {
 		return 0, fault("transfer", Protocol, write, errors.New("native transfer length exceeds buffer"))

@@ -69,7 +69,8 @@ def make_fit(payload):
     total = strings_off + len(strings)
     header = struct.pack('>10I', 0xd00dfeed, total, off, strings_off, 40, 17, 16, 0,
                          len(strings), len(tree))
-    return header + b'\0' * 16 + tree + strings + payload
+    pad = ((total + 3) & ~3) - total
+    return header + b'\0' * 16 + tree + strings + b'\0' * pad + payload
 
 
 class AZ04Tests(unittest.TestCase):
@@ -102,9 +103,11 @@ class AZ04Tests(unittest.TestCase):
     def test_external_data_and_update(self):
         fit = make_fit(b'old data')
         total = struct.unpack_from('>I', fit, 4)[0]
-        self.assertEqual(az.fit_external_data(fit)['ramdisk'], (total, 8))
+        base = (total + 3) & ~3
+        self.assertNotEqual(total, base)  # exercises non-4-byte-aligned FDT totalsize
+        self.assertEqual(az.fit_external_data(fit)['ramdisk'], (base, 8))
         changed = az.replace_fit_data(fit, 'ramdisk', b'new data')
-        self.assertEqual(changed[total:], b'new data')
+        self.assertEqual(changed[base:], b'new data')
         self.assertIn(hashlib.sha256(b'new data').digest(), changed[:total])
         with self.assertRaises(az.SafetyError):
             az.replace_fit_data(fit, 'ramdisk', b'wrong length')
@@ -233,7 +236,7 @@ class AZ04Tests(unittest.TestCase):
         fdt_total = struct.unpack_from('>I', fit, 4)[0]
         aligned_total = (fdt_total + 3) & ~3
         fit_aligned = (fit[:4] + struct.pack('>I', aligned_total) + fit[8:fdt_total] +
-                       b'\0' * (aligned_total - fdt_total) + fit[fdt_total:])
+                       b'\0' * (aligned_total - fdt_total) + fit[aligned_total:])
         resized = ub_patch.update_fit_image_hash(fit_aligned, 'ramdisk', b'longer new payload', allow_resize=True)
         self.assertEqual(ub_patch.fit_images(resized)['ramdisk'], b'longer new payload')
 

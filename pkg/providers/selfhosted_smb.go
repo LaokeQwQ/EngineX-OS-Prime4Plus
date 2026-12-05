@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -115,6 +116,12 @@ func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir s
 	info, err := f.Stat()
 	if err != nil {
 		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("smb: target is not a regular file")
+	}
+	if info.Size() <= 0 {
+		return "", errors.New("smb: empty file")
 	}
 	if maxBytes > 0 && info.Size() > maxBytes {
 		return "", ErrDownloadTooLarge

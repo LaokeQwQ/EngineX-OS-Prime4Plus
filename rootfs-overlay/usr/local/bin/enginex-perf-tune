@@ -33,6 +33,8 @@ write_lpm_battery() {
     return 0
 }
 set_wifi_ps() {
+    _ps_self_suite="$(dirname "$0")/enginex-suite"
+    _ps_bundle_suite=${ENGINEX_SUITE:-/data/enginex/bundle/bin/enginex-suite}
     for wdir in "$SYS"/class/net/wlan*; do
         [ -d "$wdir" ] || continue
         wdev=${wdir##*/}
@@ -40,6 +42,12 @@ set_wifi_ps() {
             iw dev "$wdev" set power_save "$1" 2>/dev/null || :
         elif command -v enginex-suite-exec >/dev/null 2>&1; then
             enginex-suite-exec iw dev "$wdev" set power_save "$1" 2>/dev/null || :
+        elif [ -n "${ENGINEX_SUITE:-}" ] && [ -x "$ENGINEX_SUITE" ]; then
+            "$ENGINEX_SUITE" iw dev "$wdev" set power_save "$1" 2>/dev/null || :
+        elif [ -x "$_ps_self_suite" ]; then
+            "$_ps_self_suite" iw dev "$wdev" set power_save "$1" 2>/dev/null || :
+        elif [ -x "$_ps_bundle_suite" ]; then
+            "$_ps_bundle_suite" iw dev "$wdev" set power_save "$1" 2>/dev/null || :
         fi
     done
 }

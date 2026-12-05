@@ -5,6 +5,8 @@
 //   drmgrab [/dev/dri/card0] > shot.raw     (stderr: "WxH pitch fourcc")
 //
 // Needs root (GETFB returns a handle only to CAP_SYS_ADMIN). No libdrm.
+#define _FILE_OFFSET_BITS 64
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -13,6 +15,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+
+_Static_assert(sizeof(off_t) >= 8, "64-bit off_t required for DRM dumb-buffer mmap offset");
 
 #define DRM_IOCTL_BASE 'd'
 #define DRM_IOWR(nr, type) _IOWR(DRM_IOCTL_BASE, nr, type)
@@ -43,8 +47,9 @@ int main(int argc, char **argv) {
     struct drm_mode_get_plane_res res = {0};
     if (ioctl(fd, GETPLANERESOURCES, &res) || !res.count_planes) { perror("planes"); return 1; }
     uint32_t *ids = calloc(res.count_planes, sizeof *ids);
+    if (!ids) { perror("calloc"); return 1; }
     res.plane_id_ptr = (uintptr_t)ids;
-    if (ioctl(fd, GETPLANERESOURCES, &res)) { perror("planes"); return 1; }
+    if (ioctl(fd, GETPLANERESOURCES, &res)) { free(ids); perror("planes"); return 1; }
     struct drm_mode_fb_cmd fb = {0};
     for (uint32_t i = 0; i < res.count_planes; i++) {
         struct drm_mode_get_plane p = {.plane_id = ids[i]};
@@ -53,6 +58,7 @@ int main(int argc, char **argv) {
         if (ioctl(fd, GETFB, &fb) == 0 && fb.handle) break;
         fb.handle = 0;
     }
+    free(ids);
     if (!fb.handle) { fprintf(stderr, "no scanned-out framebuffer with a handle\n"); return 1; }
     struct drm_mode_map_dumb map = {.handle = fb.handle};
     if (ioctl(fd, MAP_DUMB, &map)) { perror("map"); return 1; }
@@ -62,7 +68,15 @@ int main(int argc, char **argv) {
     fprintf(stderr, "%ux%u pitch=%u bpp=%u fb=%u\n", fb.width, fb.height, fb.pitch, fb.bpp, fb.fb_id);
     for (size_t off = 0; off < size;) {
         ssize_t n = write(STDOUT_FILENO, (char *)px + off, size - off);
-        if (n <= 0) { perror("write"); return 1; }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            perror("write");
+            return 1;
+        }
+        if (n == 0) {
+            fprintf(stderr, "write: short write (0 bytes)\n");
+            return 1;
+        }
         off += (size_t)n;
     }
     munmap(px, size);

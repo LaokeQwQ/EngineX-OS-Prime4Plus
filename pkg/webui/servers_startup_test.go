@@ -91,7 +91,7 @@ func nasFileState(uiDir string) string {
 func editorsRefuse(t *testing.T, s *Server, uiDir string) {
 	t.Helper()
 	before, mounts := nasFileState(uiDir), len(s.loadMounts())
-	mountPoint := filepath.Join(t.TempDir(), "Share")
+	mountPoint := filepath.Join(s.mediaRoot(), "Other")
 	for _, c := range []struct {
 		name         string
 		h            http.HandlerFunc

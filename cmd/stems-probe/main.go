@@ -56,6 +56,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: stems-probe [-seconds N] [-block N] <client>")
 		os.Exit(2)
 	}
+	if *block <= 0 || *block > 65536 {
+		fmt.Fprintf(os.Stderr, "invalid -block %d (must be 1..65536)\n", *block)
+		os.Exit(2)
+	}
+	if *seconds < 0 || math.IsNaN(*seconds) || math.IsInf(*seconds, 0) {
+		fmt.Fprintf(os.Stderr, "invalid -seconds %v (must be >= 0)\n", *seconds)
+		os.Exit(2)
+	}
 	if err := runProbe(flag.Arg(0), []string{"-s", "-hv", "1.0.0", "-pv", "1.6.0"}, *seconds, *block, os.Stdout); err != nil {
 		fail(err)
 	}
@@ -68,6 +76,12 @@ var paceMS float64
 var childEnv []string
 
 func runProbe(bin string, args []string, seconds float64, block int, report io.Writer) error {
+	if block <= 0 || block > 65536 {
+		return fmt.Errorf("invalid block size %d", block)
+	}
+	if seconds < 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return fmt.Errorf("invalid duration %v", seconds)
+	}
 	const rate, channels = 44100, 2
 	cmd := exec.Command(bin, args...)
 	cmd.Env = append(os.Environ(), childEnv...)
@@ -109,8 +123,8 @@ func runProbe(bin string, args []string, seconds float64, block int, report io.W
 				continue
 			}
 			n, err := strconv.Atoi(v)
-			if err != nil {
-				return 0, err
+			if err != nil || n < 0 || n > 1<<20 {
+				return 0, fmt.Errorf("invalid returnFrames %q", v)
 			}
 			if _, err = io.CopyN(io.Discard, out, int64(n)*4*channels*4); err != nil {
 				return 0, err

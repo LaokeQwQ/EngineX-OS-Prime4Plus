@@ -4,16 +4,17 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"golang.org/x/sys/unix"
 )
 
 const defaultUSBPreparingPath = "/run/enginex-usb-preparing"
@@ -63,7 +64,7 @@ func detectMediaKind(mount, procMountsPath string) string {
 		if len(fields) < 2 {
 			continue
 		}
-		mp := strings.ReplaceAll(fields[1], `\040`, " ")
+		mp := decodeMountField(fields[1])
 		mp = filepath.Clean(mp)
 		if cleanMount == mp || strings.HasPrefix(cleanMount, mp+"/") {
 			if len(mp) > bestLen {
@@ -114,9 +115,17 @@ func newDriveReporter(mount string) *usbLoadingReporter {
 func (r *usbLoadingReporter) locked(f func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if l, err := os.OpenFile(r.path+".lock", os.O_CREATE|os.O_RDWR, 0o600); err == nil {
-		defer l.Close()
-		_ = syscall.Flock(int(l.Fd()), syscall.LOCK_EX)
+	if fd, err := unix.Open(r.path+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600); err == nil {
+		defer unix.Close(fd)
+		for {
+			err = unix.Flock(fd, unix.LOCK_EX)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		if err != nil {
+			return
+		}
 	}
 	f()
 }

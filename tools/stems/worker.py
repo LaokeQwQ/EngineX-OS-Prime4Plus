@@ -110,6 +110,8 @@ class ReadAhead(Input):
         super().__init__(stream)
         self._cond = threading.Condition()
         self._chunks, self._queued, self._eof, self._limit = deque(), 0, False, limit
+        self._err = None
+        self._need_more = False
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -121,14 +123,22 @@ class ReadAhead(Input):
                         break
                     self._chunks.append(chunk)
                     self._queued += len(chunk)
+                    self._need_more = False
                     self._cond.notify_all()
-                    while self._queued >= self._limit:
+                    while self._queued >= self._limit and not self._need_more:
                         self._cond.wait()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            with self._cond:
+                self._err = exc
         with self._cond:
             self._eof = True
             self._cond.notify_all()
+
+    def _release(self, n):
+        if n > 0:
+            with self._cond:
+                self._queued = max(0, self._queued - n)
+                self._cond.notify_all()
 
     def _fill(self):
         if self.pos:
@@ -136,14 +146,27 @@ class ReadAhead(Input):
             self.pos = 0
         with self._cond:
             while not self._chunks and not self._eof:
+                self._need_more = True
+                self._cond.notify_all()
                 self._cond.wait()
+            self._need_more = False
             if not self._chunks:
+                if self._err is not None:
+                    raise self._err
                 return False
             while self._chunks:
                 self.buf += self._chunks.popleft()
-            self._queued = 0
-            self._cond.notify_all()
         return True
+
+    def readline(self, limit):
+        line = super().readline(limit)
+        self._release(len(line))
+        return line
+
+    def read(self, count):
+        chunk = super().read(count)
+        self._release(len(chunk))
+        return chunk
 
     def waiting(self):
         with self._cond:
@@ -171,10 +194,11 @@ def header_read(stream):
         fields[key] = value
 
 
-def header_write(stream, **fields):
+def header_write(stream, flush=True, **fields):
     stream.write(b''.join(str(k).encode() + b'=' + str(v).encode() + b'\n'
                           for k, v in fields.items()) + b'\n')
-    stream.flush()
+    if flush:
+        stream.flush()
 
 
 def read_exact(stream, count):
@@ -792,7 +816,7 @@ def serve(src, dst, backend='hpss'):
             if len(message) >= 24 and message[0] == ord('P'):
                 pts, dur = struct.unpack_from('<qq', message, 8)
                 encoder_last_end[0] = pts + dur
-            header_write(dst, aac=len(message))
+            header_write(dst, flush=False, aac=len(message))
             dst.write(message)
             if flushing[0]:
                 dst.flush()
@@ -809,6 +833,8 @@ def serve(src, dst, backend='hpss'):
         try:
             for m in (encoder.finish() if chunk is None else encoder.encode(chunk)):
                 record(m)
+        except (BrokenPipeError, OSError):
+            raise
         except Exception as e:  # the deck then encodes the rest itself
             print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
             record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0))
@@ -819,9 +845,9 @@ def serve(src, dst, backend='hpss'):
         t = time.monotonic()
         with lock:
             if omit_pcm:
-                header_write(dst, returnFrames=chunk.shape[-1], pcm=0)
+                header_write(dst, flush=False, returnFrames=chunk.shape[-1], pcm=0)
             else:
-                header_write(dst, returnFrames=chunk.shape[-1])
+                header_write(dst, flush=False, returnFrames=chunk.shape[-1])
                 dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
             if flushing[0]:
                 dst.flush()
@@ -830,23 +856,55 @@ def serve(src, dst, backend='hpss'):
     # On GPUs (cuda/mps/mlx), GPU inference and C PyAV encoding overlap across threads;
     # on CPU-only hosts inline stays the default unless STEMS_ENCODE_THREAD is set explicitly.
     jobs = queue.Queue(maxsize=256)
+    encode_err = [None]
+    encode_dead = threading.Event()
 
     def encoding():
+        try:
+            while True:
+                item = jobs.get()
+                try:
+                    if item is None:
+                        encode(None)
+                        return
+                    mode, chunk = item
+                    if mode == 'zero':
+                        write_reply_bytes(chunk, False)
+                        continue
+                    encode(chunk)
+                    if mode == 'nopcm':
+                        write_reply_bytes(chunk, encoder is not None)
+                finally:
+                    jobs.task_done()
+        except BaseException as exc:
+            encode_err[0] = exc
+            encode_dead.set()
+            while True:
+                try:
+                    jobs.get_nowait()
+                except queue.Empty:
+                    break
+                else:
+                    jobs.task_done()
+
+    def put_job(item):
         while True:
-            item = jobs.get()
+            if encode_dead.is_set():
+                raise encode_err[0]
             try:
-                if item is None:
-                    encode(None)
+                jobs.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                continue
+
+    def join_jobs():
+        while True:
+            if encode_dead.is_set():
+                raise encode_err[0]
+            with jobs.all_tasks_done:
+                if not jobs.unfinished_tasks:
                     return
-                mode, chunk = item
-                if mode == 'zero':
-                    write_reply_bytes(chunk, False)
-                    continue
-                encode(chunk)
-                if mode == 'nopcm':
-                    write_reply_bytes(chunk, encoder is not None)
-            finally:
-                jobs.task_done()
+                jobs.all_tasks_done.wait(timeout=0.1)
 
     env_thread = os.environ.get('STEMS_ENCODE_THREAD')
     if env_thread is not None and env_thread.strip():
@@ -865,12 +923,14 @@ def serve(src, dst, backend='hpss'):
 
     def reply(frames):
         nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at
+        if encode_dead.is_set():
+            raise encode_err[0]
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
         n = chunk.shape[-1]
         if n == 0:
             if pcm_omitted and encoder_thread and encoder_thread.is_alive():
-                jobs.put(('zero', chunk))
+                put_job(('zero', chunk))
                 return
             write_reply_bytes(chunk, False)
             if not encoder_thread:
@@ -880,7 +940,7 @@ def serve(src, dst, backend='hpss'):
             return
         if win_tracker is not None and not pcm_omitted and win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
             if encoder_thread:
-                jobs.join()  # flush check-window AAC packets before switching to pcm=0
+                join_jobs()  # flush check-window AAC packets before switching to pcm=0
             with lock:
                 last_end = encoder_last_end[0]
             if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
@@ -888,7 +948,7 @@ def serve(src, dst, backend='hpss'):
                 pcm_omitted_at = sent_frames / sample_rate
         if pcm_omitted:
             if encoder_thread:
-                jobs.put(('nopcm', chunk))
+                put_job(('nopcm', chunk))
             else:
                 encode(chunk)
                 write_reply_bytes(chunk, encoder is not None)
@@ -902,7 +962,7 @@ def serve(src, dst, backend='hpss'):
         write_reply_bytes(chunk, False)
         if encoder:
             if encoder_thread:
-                jobs.put(('pcm', chunk))
+                put_job(('pcm', chunk))
             else:
                 encode(chunk)
         if not encoder_thread:
@@ -948,8 +1008,10 @@ def serve(src, dst, backend='hpss'):
             while queued.shape[-1]:
                 reply(max_block)
             if encoder_thread:
-                jobs.put(None)  # the tail and the end message, after every packet
+                put_job(None)  # the tail and the end message, after every packet
                 encoder_thread.join()
+                if encode_dead.is_set():
+                    raise encode_err[0]
             else:
                 encode(None)
             reply(0)

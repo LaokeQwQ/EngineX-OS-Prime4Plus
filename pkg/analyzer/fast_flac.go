@@ -19,13 +19,56 @@ var (
 )
 
 type flacBitReader struct {
-	r   io.Reader
-	buf []byte
-	pos int
-	end int
-	acc uint64
-	nb  int
-	eof bool
+	r         io.Reader
+	buf       []byte
+	pos       int
+	end       int
+	acc       uint64
+	nb        int
+	eof       bool
+	crc       uint16
+	crcPos    int
+	crcActive bool
+}
+
+var flacCRC16Table = func() [256]uint16 {
+	var tab [256]uint16
+	for i := 0; i < 256; i++ {
+		c := uint16(i) << 8
+		for j := 0; j < 8; j++ {
+			if c&0x8000 != 0 {
+				c = (c << 1) ^ 0x8005
+			} else {
+				c <<= 1
+			}
+		}
+		tab[i] = c
+	}
+	return tab
+}()
+
+func flacCRC16Update(crc uint16, p []byte) uint16 {
+	for _, b := range p {
+		crc = (crc << 8) ^ flacCRC16Table[byte(crc>>8)^b]
+	}
+	return crc
+}
+
+func (b *flacBitReader) startFrameCRC() {
+	b.alignByte()
+	b.crc = 0
+	b.crcPos = b.pos - b.nb/8
+	b.crcActive = true
+}
+
+func (b *flacBitReader) finishFrameCRC() uint16 {
+	b.alignByte()
+	cur := b.pos - b.nb/8
+	if b.crcActive && cur > b.crcPos {
+		b.crc = flacCRC16Update(b.crc, b.buf[b.crcPos:cur])
+	}
+	b.crcActive = false
+	return b.crc
 }
 
 func newFLACBitReader(r io.Reader) *flacBitReader {
@@ -33,9 +76,21 @@ func newFLACBitReader(r io.Reader) *flacBitReader {
 }
 
 func (b *flacBitReader) refill() error {
-	if b.pos < b.end {
-		n := copy(b.buf, b.buf[b.pos:b.end])
-		b.pos = 0
+	// Keep up to 8 bytes before b.pos so b.pos - b.nb/8 always remains a valid
+	// index in b.buf for exact frame CRC-16 accounting.
+	keep := min(b.pos, 8)
+	drop := b.pos - keep
+	if b.crcActive {
+		if drop > b.crcPos {
+			b.crc = flacCRC16Update(b.crc, b.buf[b.crcPos:drop])
+			b.crcPos = 0
+		} else {
+			b.crcPos -= drop
+		}
+	}
+	if drop < b.end {
+		n := copy(b.buf, b.buf[drop:b.end])
+		b.pos = keep
 		b.end = n
 	} else {
 		b.pos = 0
@@ -348,7 +403,7 @@ func computeFLACPeaksFast(r io.Reader, ticker Ticker) (*OverviewPeaks, error) {
 			break
 		}
 	}
-	if !haveInfo || ch < 1 || ch > 2 || bps < 8 || bps > 31 || sr < 8000 || sr > 384000 {
+	if !haveInfo || ch < 1 || ch > 2 || bps < 8 || bps > 24 || sr < 8000 || sr > 384000 {
 		return nil, errFastFLACFallback
 	}
 	if total <= 0 {
@@ -371,7 +426,7 @@ func computeFLACPeaksFast(r io.Reader, ticker Ticker) (*OverviewPeaks, error) {
 				return nil, err
 			}
 		}
-		b.alignByte()
+		b.startFrameCRC()
 		sync, err := b.readBits(16)
 		if err == io.EOF {
 			break
@@ -469,7 +524,7 @@ func computeFLACPeaksFast(r io.Reader, ticker Ticker) (*OverviewPeaks, error) {
 			if (chAss == 8 && c == 1) || (chAss == 9 && c == 0) || (chAss == 10 && c == 1) {
 				sbps++
 			}
-			if sbps > 31 {
+			if sbps > 25 {
 				return nil, errFastFLACFallback
 			}
 			sh, err := b.readBits(8)
@@ -637,14 +692,18 @@ func computeFLACPeaksFast(r io.Reader, ticker Ticker) (*OverviewPeaks, error) {
 			bank.feedInt32(sub[0][:bs], nil)
 		}
 
-		b.alignByte()
-		if _, err := b.readBits(16); err != nil { // frame CRC-16
+		gotCRC := b.finishFrameCRC()
+		wantCRC, err := b.readBits(16) // frame CRC-16
+		if err != nil {
 			return nil, err
+		}
+		if uint16(wantCRC) != gotCRC {
+			return nil, errFastFLACFallback
 		}
 	}
 
 	if bank.sampleIdx != total {
-		return nil, errFastFLACFallback
+		return nil, errors.New("analyzer: truncated FLAC samples")
 	}
 	return bank.finish("flac")
 }

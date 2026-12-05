@@ -522,22 +522,83 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 	if err != nil || cfg.Width*cfg.Height > rbxArtPixels || format != "jpeg" && format != "png" {
 		return nil
 	}
-	img, err := png.Decode(bytes.NewReader(data))
 	if format == "jpeg" {
-		_, err = jpeg.Decode(bytes.NewReader(data)) // a truncated picture is no cover
-		img = nil
+		if !validCompleteJPEG(data) {
+			return nil
+		}
+		return data
 	}
+	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
 	}
-	if img != nil {
-		var b bytes.Buffer
-		if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) != nil || b.Len() > maxArtBytes {
-			return nil
-		}
-		data = b.Bytes()
+	var b bytes.Buffer
+	if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) != nil || b.Len() > maxArtBytes {
+		return nil
 	}
-	return data
+	return b.Bytes()
+}
+
+// validCompleteJPEG verifies a JPEG stream's segment framing and trailing EOI
+// marker (FF D9) without decoding a full RGBA pixel buffer in RAM.
+func validCompleteJPEG(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return false
+	}
+	i := 2
+	sawSOS := false
+	for i < len(data) {
+		if data[i] != 0xff {
+			return false
+		}
+		for i < len(data) && data[i] == 0xff {
+			i++
+		}
+		if i >= len(data) {
+			return false
+		}
+		marker := data[i]
+		i++
+		if marker == 0xd9 { // EOI
+			return sawSOS
+		}
+		if marker == 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker == 0x01 {
+			continue
+		}
+		if i+2 > len(data) {
+			return false
+		}
+		segLen := int(data[i])<<8 | int(data[i+1])
+		if segLen < 2 || i+segLen > len(data) {
+			return false
+		}
+		i += segLen
+		if marker == 0xda { // SOS: scan entropy-coded data until next non-stuffed, non-RST marker
+			sawSOS = true
+			for i < len(data) {
+				if data[i] != 0xff {
+					i++
+					continue
+				}
+				j := i + 1
+				for j < len(data) && data[j] == 0xff {
+					j++
+				}
+				if j >= len(data) {
+					return false
+				}
+				next := data[j]
+				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
+					i = j + 1
+					continue
+				}
+				// Reached a real marker (EOI or next segment header).
+				i = j - 1
+				break
+			}
+		}
+	}
+	return false
 }
 
 // rbxPath is a path of the computer as one slash-separated absolute path, whichever its system.

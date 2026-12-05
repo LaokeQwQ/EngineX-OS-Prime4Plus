@@ -192,8 +192,10 @@ static void test_erase(void) {
     static const char *const wiped[] = {
         "AppDataUser/x.db", "Engine Library/m.db", "StreamingAccounts.json", "Wi-Fi Drop/a.wav", "az01-update.img",
         "enginex/state/tokens.json", "enginex/mods/m1/mod.json", "enginex/Stream/track.flac", "enginex/shadow-v3/a",
+        "enginex/rb-stage/lib/index", "enginex/rekordbox-imports/1-2-beat", "enginex/settings-copy/snap.json",
         "enginex/ui-scale.env", "enginex/ui/settings.conf", "enginex/ui/views.json",
-        "enginex/ui/mods-overlay/a.qml", "enginex/ui/mods-quarantined/b", "enginex/ui/safe-mode", "enginex/ui/boot-count",
+        "enginex/ui/mods-overlay/a.qml", "enginex/ui/mods-quarantined/b", "enginex/ui/qml-cache/Main.qmlc",
+        "enginex/ui/safe-mode", "enginex/ui/boot-count",
         "enginex/ui/boot-token", "enginex/ui/last-crash", "enginex/ui/running-sentinel"};
     static const char *const kept[] = {
         "enginex/bundle/boot-activate.sh", "enginex/bundle/bin/enginex-suite", "enginex/ui/packs/a/Main.qml", "enginex/ui/icons/x.svg",
@@ -304,10 +306,61 @@ static void test_apply_uses_the_upgrade_guard(void) {
     puts("#234: USB image apply uses the upgrade guard and a refusal leaves data unchanged: PASS");
 }
 
+static void test_apply_hardened_extraction(void) {
+    char dir[] = "/tmp/gen2-harden-XXXXXX", cmd[PATH_MAX * 3], img[PATH_MAX], hex[65] = {0};
+    assert(mkdtemp(dir));
+    board(dir, "inmusic,jp21");
+    setenv("ENGINEX_TEST_DATA_ROOT", dir, 1);
+    put(dir, "enginex/bundle/bin/enginex-suite",
+        "#!/bin/sh\n[ \"$1 $2\" = 'leave install' ] || exit 2\nexec sh \"$3/install.sh\"\n");
+    snprintf(cmd, sizeof cmd, "chmod +x %s/enginex/bundle/bin/enginex-suite", dir);
+    assert(system(cmd) == 0);
+
+    // 1. Archive with >1 top-level entry must be rejected instead of passing multiple args.
+    put(dir, "pkg_multi/a/install.sh", "#!/bin/sh\nprintf bad > \"$ENGINEX_CUSTOM/multi.txt\"\n");
+    put(dir, "pkg_multi/b/extra", "x\n");
+    snprintf(cmd, sizeof cmd, "tar -C %s/pkg_multi -czf %s/multi.tar.gz a b", dir, dir);
+    assert(system(cmd) == 0);
+    snprintf(cmd, sizeof cmd, "sha256sum < %s/multi.tar.gz", dir);
+    FILE *p = popen(cmd, "r"); assert(p && fread(hex, 1, 64, p) == 64); pclose(p);
+    uint8_t head[ENGINEX_IMG_HEADER] = {0};
+    snprintf((char *)head, sizeof head, ENGINEX_IMG_MAGIC "%s\nSCLIVE4\n5.3.0.4\n", hex);
+    snprintf(img, sizeof img, "%s/multi.img", dir);
+    FILE *f = fopen(img, "wb"); assert(f && fwrite(head, 1, sizeof head, f) == sizeof head && !fclose(f));
+    snprintf(cmd, sizeof cmd, "cat %s/multi.tar.gz >> %s", dir, img);
+    assert(system(cmd) == 0);
+    assert(az01_apply_image(img, 0) == -1 && !exists(dir, "enginex/multi.txt"));
+
+    // 2. Valid hash over non-gzip payload must fail tar extraction cleanly.
+    make_img(dir, "badgz.img", "not-a-gzip-archive-at-all", NULL, 0);
+    snprintf(img, sizeof img, "%s/badgz.img", dir);
+    assert(az01_apply_image(img, 0) == -1);
+
+    // 3. Single top-level dir containing a space must extract and pass safely quoted.
+    put(dir, "pkg_space/top dir/install.sh", "#!/bin/sh\nprintf ok > \"$ENGINEX_CUSTOM/space-ok.txt\"\n");
+    snprintf(cmd, sizeof cmd, "tar -C %s/pkg_space -czf %s/space.tar.gz 'top dir'", dir, dir);
+    assert(system(cmd) == 0);
+    snprintf(cmd, sizeof cmd, "sha256sum < %s/space.tar.gz", dir);
+    p = popen(cmd, "r"); assert(p && fread(hex, 1, 64, p) == 64); pclose(p);
+    memset(head, 0, sizeof head);
+    snprintf((char *)head, sizeof head, ENGINEX_IMG_MAGIC "%s\nSCLIVE4\n5.3.0.4\n", hex);
+    snprintf(img, sizeof img, "%s/space.img", dir);
+    f = fopen(img, "wb"); assert(f && fwrite(head, 1, sizeof head, f) == sizeof head && !fclose(f));
+    snprintf(cmd, sizeof cmd, "cat %s/space.tar.gz >> %s", dir, img);
+    assert(system(cmd) == 0);
+    assert(az01_apply_image(img, 0) == 0 && exists(dir, "enginex/space-ok.txt"));
+
+    unsetenv("ENGINEX_TEST_DATA_ROOT");
+    snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+    assert(system(cmd) == 0);
+    puts("OTA extraction hardening (fd-based, multi-dir rejected, bad gzip rejected, spaces safe): PASS");
+}
+
 int main(void) {
     test_sha256();
     test_open_verify();
     test_apply_uses_the_upgrade_guard();
+    test_apply_hardened_extraction();
     test_other_model_refused();
     test_erase();
     test_erase_reports_failure();

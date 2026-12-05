@@ -50,20 +50,58 @@ func (s *Server) stemsFile() string {
 	return filepath.Join(s.cfg.StateDir, "streaming-stems.json")
 }
 
+type stemsFileCache struct {
+	ready bool
+	path  string
+	sig   fileStatSig
+	val   map[string][]stemmedTrack
+}
+
+func cloneStemmedMap(src map[string][]stemmedTrack) map[string][]stemmedTrack {
+	out := make(map[string][]stemmedTrack, len(src))
+	for k, v := range src {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
 // readStemmed decodes streaming-stems.json in full; s.stemsMu must be held. A
 // missing file is empty; one that cannot be read, or does not decode in full, is
 // an error, never an empty or partial map (#335).
 func (s *Server) readStemmed() (map[string][]stemmedTrack, error) {
+	p := s.stemsFile()
+	if p == "" {
+		s.stemsCache = stemsFileCache{}
+		return map[string][]stemmedTrack{}, nil
+	}
+	st, statErr := os.Stat(p)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		s.stemsCache = stemsFileCache{}
+		return map[string][]stemmedTrack{}, nil
+	}
+	var sig fileStatSig
+	if statErr == nil && st.Mode().IsRegular() {
+		sig = statSigOf(st)
+		if s.stemsCache.ready && s.stemsCache.path == p && s.stemsCache.sig == sig {
+			return cloneStemmedMap(s.stemsCache.val), nil
+		}
+	}
 	all := map[string][]stemmedTrack{}
-	data, err := readState(s.stemsFile())
+	data, err := readState(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		s.stemsCache = stemsFileCache{}
 		return all, nil
 	}
 	if err != nil {
+		s.stemsCache = stemsFileCache{}
 		return nil, err
 	}
 	if err := json.Unmarshal(data, &all); err != nil {
+		s.stemsCache = stemsFileCache{}
 		return nil, err
+	}
+	if statErr == nil && st.Mode().IsRegular() {
+		s.stemsCache = stemsFileCache{ready: true, path: p, sig: sig, val: cloneStemmedMap(all)}
 	}
 	return all, nil
 }
@@ -108,6 +146,7 @@ func (s *Server) scrubStems() {
 	for _, list := range all {
 		for _, e := range list {
 			if stripTrackAuth(e.Track).CoverURL != e.Track.CoverURL {
+				s.stemsCache = stemsFileCache{}
 				if err := saveState(s.stemsFile(), stripStemsAuth(all)); err != nil {
 					log.Printf("webui: Stems lists not saved (%T)", err)
 				}
@@ -153,6 +192,7 @@ func (s *Server) addStemmedAt(scope string, t stemmedTrack, gen uint64) error {
 	}
 	list := slices.DeleteFunc(all[scope], func(e stemmedTrack) bool { return sameTrack(e.Track, t.Track) })
 	all[scope] = append([]stemmedTrack{t}, list[:min(len(list), maxStemmed-1)]...)
+	s.stemsCache = stemsFileCache{}
 	return saveState(s.stemsFile(), stripStemsAuth(all))
 }
 
@@ -172,6 +212,7 @@ func (s *Server) resetNASStemsLocked(root string) {
 	if !dropNASStems(all) {
 		return
 	}
+	s.stemsCache = stemsFileCache{}
 	if err := saveState(s.stemsFile(), stripStemsAuth(all)); err != nil {
 		log.Printf("webui: NAS changed: Stems lists not saved; the old NAS entries stay unused (%T)", err)
 	}
@@ -320,7 +361,7 @@ func (s *Server) sweepStemsSources(ctx context.Context, root string) {
 		files, _ := os.ReadDir(dir)
 		for _, f := range files {
 			p := filepath.Join(dir, f.Name())
-			if !f.Type().IsRegular() || !onDevice(p, dev) {
+			if !f.Type().IsRegular() || (!onDevice(p, dev) && (!sameOverlayFS(root, p) || mountedAt(p))) {
 				continue
 			}
 			if real, err := filepath.EvalSymlinks(p); !recorded[p] && (err != nil || !recorded[real]) {

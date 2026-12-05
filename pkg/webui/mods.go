@@ -1,8 +1,12 @@
 package webui
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -10,6 +14,18 @@ import (
 	"path/filepath"
 
 	"github.com/Cd1s/EngineX-OS/pkg/mods"
+)
+
+const (
+	modMaxCompressedBytes = 16 << 20
+	modMaxUnpackedBytes   = 64 << 20
+	modMaxArchiveEntries  = 512
+	modFreeReserveBytes   = 32 << 20
+)
+
+var (
+	modsFreeSpace = freeSpace
+	modsReserve   = int64(modFreeReserveBytes)
 )
 
 type modItemResponse struct {
@@ -190,6 +206,67 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func validateModArchiveLimits(compressed []byte) (int64, error) {
+	if len(compressed) > modMaxCompressedBytes {
+		return 0, errors.New("archive exceeds 16 MiB")
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return 0, err
+	}
+	defer gz.Close()
+	limited := &io.LimitedReader{R: gz, N: modMaxUnpackedBytes + 1}
+	tr := tar.NewReader(limited)
+	var entries int
+	var total int64
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		entries++
+		if entries > modMaxArchiveEntries {
+			return 0, fmt.Errorf("archive exceeds %d entries", modMaxArchiveEntries)
+		}
+		if h.Size < 0 || h.Size > modMaxUnpackedBytes-total {
+			return 0, errors.New("archive contents exceed unpacked size limit")
+		}
+		total += h.Size
+	}
+	if _, err := io.Copy(io.Discard, limited); err != nil {
+		return 0, err
+	}
+	if limited.N == 0 {
+		return 0, errors.New("archive expands beyond unpacked size limit")
+	}
+	return total, nil
+}
+
+func (s *Server) checkModsFreeSpace(need int64) error {
+	if modsFreeSpace == nil {
+		return nil
+	}
+	root := filepath.Join(filepath.Dir(s.uiDir()), "mods")
+	probe := root
+	if _, err := os.Stat(probe); err != nil {
+		probe = filepath.Dir(root)
+		if _, err := os.Stat(probe); err != nil {
+			probe = s.uiDir()
+		}
+	}
+	free, _, readOnly, err := modsFreeSpace(probe)
+	if err != nil {
+		return nil
+	}
+	if readOnly || free < modsReserve+need {
+		return errors.New("insufficient free space to install mod")
+	}
+	return nil
+}
+
 func (s *Server) handleModsUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, (16<<20)+(1<<20))
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -215,8 +292,22 @@ func (s *Server) handleModsUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 415, errors.New("unsupported content type"))
 		return
 	}
+	compressed, err := io.ReadAll(io.LimitReader(input, modMaxCompressedBytes+1))
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	unpackedBytes, err := validateModArchiveLimits(compressed)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if err := s.checkModsFreeSpace(unpackedBytes); err != nil {
+		fail(w, http.StatusInsufficientStorage, err)
+		return
+	}
 	mgr := s.modsManager()
-	mod, err := mgr.InstallArchive(input)
+	mod, err := mgr.InstallArchive(bytes.NewReader(compressed))
 	if err != nil {
 		fail(w, 400, err)
 		return

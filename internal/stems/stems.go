@@ -176,6 +176,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
 		}
+		if link != nil && pipe.hasZeroFrames() {
+			link.drainForFallback()
+		}
 		at, ok := pipe.goLocal()
 		if !ok {
 			return why
@@ -367,10 +370,17 @@ func (t tap) Read(p []byte) (int, error) {
 	return n, e
 }
 
-type frameWriter struct{ w io.Writer }
+type frameWriter struct {
+	w   io.Writer
+	buf []byte
+}
 
-func (f frameWriter) frame(kind byte, p []byte) error {
-	b := make([]byte, 5+len(p))
+func (f *frameWriter) frame(kind byte, p []byte) error {
+	need := 5 + len(p)
+	if cap(f.buf) < need {
+		f.buf = make([]byte, need)
+	}
+	b := f.buf[:need]
 	b[0] = kind
 	binary.BigEndian.PutUint32(b[1:], uint32(len(p)))
 	copy(b[5:], p)
@@ -378,7 +388,7 @@ func (f frameWriter) frame(kind byte, p []byte) error {
 	return e
 }
 
-func (f frameWriter) Write(p []byte) (int, error) {
+func (f *frameWriter) Write(p []byte) (int, error) {
 	for done := 0; done < len(p); {
 		n := min(len(p)-done, maxFrame)
 		if e := f.frame('D', p[done:done+n]); e != nil {
@@ -620,6 +630,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Hour)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, b.Worker[0], b.Worker[1:]...)
+	configureWorkerCmd(cmd)
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		http.Error(w, "worker pipe", 500)
@@ -677,13 +688,14 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		done <- err
 	}()
 	var dst io.Writer = &flushWriter{w: w, body: body}
+	var fw *frameWriter
 	if framed {
-		dst = frameWriter{dst}
+		fw = &frameWriter{w: dst}
+		dst = fw
 	}
 	if framing == "2" {
 		pw := newPackWriter(dst)
 		if aac {
-			fw := dst.(frameWriter)
 			pw.aac = func(m []byte) error { return fw.frame('A', m) }
 			pw.allowNoPCM = enc == EncodeAAC2
 		}
@@ -700,13 +712,13 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = "ok"
 	}
 	if framed {
-		frameWriter{&flushWriter{w: w}}.frame('E', []byte(status))
+		(&frameWriter{w: &flushWriter{w: w}}).frame('E', []byte(status))
 	}
 	w.Header().Set("X-Stems-Status", status)
 	cancel()
 	body.stop()
-	r.Body.Close()
 	<-done
+	r.Body.Close()
 	if e != nil && b.Log != nil {
 		var ne net.Error
 		if copyErr != nil && (errors.Is(copyErr, os.ErrDeadlineExceeded) || errors.As(copyErr, &ne) && ne.Timeout()) {

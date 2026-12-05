@@ -206,7 +206,7 @@ func MatchNearby(source providers.Track, candidates []providers.Track, tolerance
 		if gap < 0 {
 			gap = -gap
 		}
-		if c.ID == "" || title == "" || source.DurationMS <= 0 || c.DurationMS <= 0 || gap > toleranceMS || SearchTitle(c.Title) != title || version(SearchTitle(c.Title)) != version(title) {
+		if c.ID == "" || title == "" || source.DurationMS <= 0 || c.DurationMS <= 0 || gap > toleranceMS || SearchTitle(c.Title) != title || version(c.Title) != version(source.Title) {
 			continue
 		}
 		shared := false

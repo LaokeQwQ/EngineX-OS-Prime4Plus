@@ -132,7 +132,7 @@ func (g *Guard) Run(ctx context.Context, fn func(t *Throttle) error) error {
 		g.mu.Lock()
 		g.last = rep
 		g.mu.Unlock()
-		if g.cfg.StrictCPU && (len(rep.CPUs) != 1 || rep.CPUs[0] != g.cfg.CPU) {
+		if g.cfg.StrictCPU && !g.cfg.Disabled && (len(rep.CPUs) != 1 || rep.CPUs[0] != g.cfg.CPU) {
 			done <- fmt.Errorf("resourceguard: dedicated CPU%d unavailable: %s", g.cfg.CPU, rep.String())
 			return
 		}

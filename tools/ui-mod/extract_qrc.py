@@ -11,8 +11,10 @@ qRegisterResourceData call is captured exactly as Engine sees it; it then aborts
 the missing hardware config. Nothing from the image runs natively on the host.
 """
 import argparse
+import grp
 import json
 import os
+import pwd
 import shutil
 import struct
 import subprocess
@@ -80,7 +82,17 @@ def run_engine(tree, preload, dump):
     engine = tree / 'usr/Engine/Engine'
     if not engine.is_file():
         raise SystemExit('no usr/Engine/Engine in ' + str(tree))
-    os.chmod(dump, 0o777)
+    os.chmod(dump, 0o700)
+    if os.geteuid() == 0:
+        try:
+            uid = pwd.getpwnam('nobody').pw_uid
+        except KeyError:
+            uid = 65534
+        try:
+            gid = grp.getgrnam('nogroup').gr_gid
+        except KeyError:
+            gid = 65534
+        os.chown(dump, uid, gid)
     env = {'PATH': '/usr/bin:/bin', 'HOME': str(dump), 'QT_QPA_PLATFORM': 'offscreen'}
     with open(engine, 'rb') as f:
         aarch64 = f.read(20)[18:20] == b'\xb7\x00'  # EM_AARCH64: AZ04 (PRIME 4 G2, SYSTEM ONE)
@@ -100,8 +112,11 @@ def unpack_tree(image, work):
                    check=True, stdout=subprocess.DEVNULL)
     tree = work / 'tree'
     tree.mkdir()
+    tree_text = str(tree)
+    if any(c in tree_text for c in '\\"\n\r') or not all(ord(c) >= 32 for c in tree_text):
+        raise ValueError('unsafe debugfs dump path: %r' % tree_text)
     # The whole root: Engine stops before registering its QML without /etc and /usr/share.
-    subprocess.run(['debugfs', '-R', 'rdump / %s' % tree, str(out / 'rootfs.ext2')],
+    subprocess.run(['debugfs', '-R', 'rdump / "%s"' % tree_text, str(out / 'rootfs.ext2')],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (out / 'rootfs.ext2').unlink()
     return tree

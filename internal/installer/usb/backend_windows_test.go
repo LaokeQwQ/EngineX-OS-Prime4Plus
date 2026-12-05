@@ -48,30 +48,46 @@ func winTestDevice(calls winCalls) *windowsDevice {
 func TestWindowsInjectedZLPAndShortRead(t *testing.T) {
 	writes := 0
 	policies := 0
-	d := winTestDevice(winCalls{policy: func(uintptr, uint8, uint32) error { policies++; return nil }, transfer: func(_ uintptr, ep uint8, _ bool, data *byte, size uint32, _ uint64, done *uint32, overlap *windows.Overlapped) error {
-		if overlap.HEvent == 0 {
-			t.Fatal("no overlapped event")
-		}
-		if ep == 2 {
-			if size != 0 || data == nil {
-				t.Fatal("incorrect ZLP")
+	results := 0
+	var lastLen uint32
+	d := winTestDevice(winCalls{
+		policy: func(uintptr, uint8, uint32) error { policies++; return nil },
+		transfer: func(_ uintptr, ep uint8, _ bool, data *byte, size uint32, _ uint64, done *uint32, overlap *windows.Overlapped) error {
+			if overlap == nil || overlap.HEvent == 0 {
+				t.Fatal("no overlapped event")
 			}
-			writes++
-			*done = 0
-		} else {
-			*data = 7
-			*done = 1
-		}
-		return nil
-	}})
+			if done != nil {
+				t.Fatal("overlapped WinUSB transfer must pass NULL LengthTransferred")
+			}
+			if ep == 2 {
+				if size != 0 || data == nil {
+					t.Fatal("incorrect ZLP")
+				}
+				writes++
+				lastLen = 0
+			} else {
+				*data = 7
+				lastLen = 1
+			}
+			return nil
+		},
+		result: func(_ uintptr, overlap *windows.Overlapped, done *uint32) error {
+			if overlap == nil || overlap.HEvent == 0 {
+				t.Fatal("missing overlap in GetOverlappedResult")
+			}
+			results++
+			*done = lastLen
+			return nil
+		},
+	})
 	n, err := d.WriteBulk(context.Background(), 2, nil)
-	if n != 0 || err != nil || writes != 1 {
-		t.Fatalf("n=%d err=%v writes=%d", n, err, writes)
+	if n != 0 || err != nil || writes != 1 || results != 1 {
+		t.Fatalf("n=%d err=%v writes=%d results=%d", n, err, writes, results)
 	}
 	b := make([]byte, 64)
 	n, err = d.ReadBulk(context.Background(), 0x81, b)
-	if n != 1 || err != nil || b[0] != 7 || policies != 2 {
-		t.Fatalf("n=%d err=%v", n, err)
+	if n != 1 || err != nil || b[0] != 7 || policies != 2 || results != 2 {
+		t.Fatalf("n=%d err=%v results=%d", n, err, results)
 	}
 }
 func TestWindowsInjectedCancelDrains(t *testing.T) {
@@ -103,16 +119,22 @@ func TestWindowsInjectedCancelDrains(t *testing.T) {
 	}
 }
 func TestWindowsInjectedControlSetup(t *testing.T) {
-	d := winTestDevice(winCalls{policy: func(uintptr, uint8, uint32) error { return nil }, transfer: func(_ uintptr, ep uint8, control bool, _ *byte, size uint32, setup uint64, done *uint32, _ *windows.Overlapped) error {
-		want := uint64(0xc1) | uint64(7)<<8 | uint64(0x1234)<<16 | uint64(3)<<32 | uint64(4)<<48
-		if !control || ep != 0 || size != 4 || setup != want {
-			t.Errorf("bad setup %016x", setup)
-		}
-		*done = 4
-		return nil
-	}})
-	if _, err := d.Control(context.Background(), 0xc1, 7, 0x1234, 3, make([]byte, 4)); err != nil {
-		t.Fatal(err)
+	d := winTestDevice(winCalls{
+		policy: func(uintptr, uint8, uint32) error { return nil },
+		transfer: func(_ uintptr, ep uint8, control bool, _ *byte, size uint32, setup uint64, done *uint32, _ *windows.Overlapped) error {
+			want := uint64(0xc1) | uint64(7)<<8 | uint64(0x1234)<<16 | uint64(3)<<32 | uint64(4)<<48
+			if !control || ep != 0 || size != 4 || setup != want || done != nil {
+				t.Errorf("bad setup %016x done=%v", setup, done)
+			}
+			return nil
+		},
+		result: func(_ uintptr, _ *windows.Overlapped, done *uint32) error {
+			*done = 4
+			return nil
+		},
+	})
+	if n, err := d.Control(context.Background(), 0xc1, 7, 0x1234, 3, make([]byte, 4)); err != nil || n != 4 {
+		t.Fatalf("n=%d err=%v", n, err)
 	}
 	if _, err := d.Control(context.Background(), 0xc1, 7, 0x1234, 4, nil); err == nil {
 		t.Fatal("control escaped interface")

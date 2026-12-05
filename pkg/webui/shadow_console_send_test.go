@@ -143,7 +143,9 @@ func TestConsoleSendGivesItsDecksOnlyToAPlayerThatAsks(t *testing.T) {
 	pl := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer pl.Close()
 	w := httptest.NewRecorder()
-	pl.peerDecksGet(w, httptest.NewRequest("GET", "/peer/decks?console=1", nil))
+	preq := httptest.NewRequest("GET", "/peer/decks?console=1", nil)
+	preq.RemoteAddr = "192.168.1.20:1234"
+	pl.peerDecksGet(w, preq)
 	if pl.shadow.hears.Load() || len(pl.shadow.askers) != 0 {
 		t.Fatal("a player listens for no ask")
 	}

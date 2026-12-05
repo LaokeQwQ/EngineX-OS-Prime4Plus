@@ -109,8 +109,9 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// stream-sync runs SCHED_IDLE, nice 19 and pinned to the background CPU; mod daemons must not
-	// inherit that. Reset best-effort inside the child before handing over to the script.
-	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 0-3 $$ >/dev/null 2>&1; exec /bin/sh "$@"`
+	// inherit that, but must stay off CPU0 (real-time ALSA audio core). Reset best-effort inside
+	// the child before handing over to the script.
+	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; n=$(nproc 2>/dev/null || echo 4); if [ "$n" -gt 1 ] 2>/dev/null; then taskset -pc "1-$((n-1))" $$ >/dev/null 2>&1; fi; exec /bin/sh "$@"`
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", reset, "sh", filepath.Join(mod.Dir, mod.Script), action)
 	cmd.Env = append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
 	// Own process group: a timeout kills the script's children too, not just sh.
@@ -127,8 +128,8 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 // because the enabled flag survives reboots but the daemons do not. Failures are logged only.
 func (m *Manager) StartEnabled() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	list, err := m.discoverLocked()
+	m.mu.Unlock()
 	if err != nil {
 		log.Printf("mods: start enabled: %v", err)
 		return
@@ -211,11 +212,8 @@ func modDigest(dir string) (string, error) {
 	}
 	sig := sha256.New()
 	for _, f := range files {
-		var ino uint64
-		if st, ok := f.info.Sys().(*syscall.Stat_t); ok {
-			ino = st.Ino
-		}
-		fmt.Fprintf(sig, "%q %v %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), ino)
+		dev, ino, ctimSec, ctimNsec := statSignature(f.info)
+		fmt.Fprintf(sig, "%q %v %d %d %d %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), dev, ino, ctimSec, ctimNsec)
 	}
 	key := hex.EncodeToString(sig.Sum(nil))
 	digestCacheMu.Lock()
@@ -237,6 +235,9 @@ func modDigest(dir string) (string, error) {
 			fh.Close()
 			if err != nil {
 				return "", err
+			}
+			if n != f.info.Size() {
+				return "", fmt.Errorf("file %q changed while hashing", f.rel)
 			}
 			fmt.Fprintf(h, "%d\n", n)
 		case f.info.Mode()&fs.ModeSymlink != 0:
@@ -396,7 +397,10 @@ func validateScript(modDir, evalModDir, script string) error {
 			return fmt.Errorf("script %q escapes mod directory via symlink", script)
 		}
 		st, err := os.Stat(evalScript)
-		if err == nil && !st.Mode().IsRegular() {
+		if err != nil {
+			return fmt.Errorf("cannot stat script %q: %w", script, err)
+		}
+		if !st.Mode().IsRegular() {
 			return fmt.Errorf("script %q is not a regular file", script)
 		}
 	} else {
@@ -675,6 +679,9 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 		if err != nil {
 			return nil, err
 		}
+		if h.Typeflag == tar.TypeXGlobalHeader { // git archive / GitHub tarballs start with a pax global header
+			continue
+		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
@@ -688,8 +695,6 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 			if err := os.MkdirAll(path, 0755); err != nil {
 				return nil, err
 			}
-		case tar.TypeXGlobalHeader: // git archive / GitHub tarballs start with a pax global header
-			continue
 		case tar.TypeReg, tar.TypeRegA:
 			if h.Size < 0 || h.Size > limit-total {
 				return nil, errors.New("archive contents exceed 16 MiB")
@@ -734,7 +739,7 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 	if len(manifests) != 1 {
 		return nil, errors.New("archive must contain exactly one root or first-level manifest")
 	}
-	data, err := os.ReadFile(manifests[0])
+	data, err := readManifestFile(manifests[0])
 	if err != nil {
 		return nil, err
 	}
@@ -783,6 +788,7 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 	}
 	list, err := m.discoverLocked()
 	if err != nil {
+		_ = os.RemoveAll(dest)
 		return nil, err
 	}
 	for i := range list {
@@ -790,6 +796,7 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 			return &list[i], nil
 		}
 	}
+	_ = os.RemoveAll(dest)
 	return nil, errors.New("installed mod could not be discovered")
 }
 
@@ -813,35 +820,43 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 	if err := os.Rename(old.Dir, backup); err != nil {
 		return nil, err
 	}
+	rollback := func() {
+		_ = os.RemoveAll(old.Dir)
+		_ = os.Rename(backup, old.Dir)
+	}
 	if err := os.Rename(staged, old.Dir); err != nil {
 		_ = os.Rename(backup, old.Dir)
 		return nil, err
 	}
 	list, err := m.discoverLocked()
 	if err != nil {
+		rollback()
 		return nil, err
 	}
 	for i := range list {
 		if list[i].ID != id {
 			continue
 		}
-		if enabled && (!list[i].Valid || m.isSafeModeQuarantinedLocked(state) || m.lifecycle(list[i], "start") != nil) {
-			if list[i].Valid && !m.isSafeModeQuarantinedLocked(state) {
+		if enabled && (!list[i].Valid || list[i].Quarantined || m.lifecycle(list[i], "start") != nil) {
+			if list[i].Valid && !list[i].Quarantined {
 				log.Printf("mods: upgrade %s: the new version did not start; left disabled", id)
 				ms := state.Mods[id]
 				ms.Enabled = false
 				state.Mods[id] = ms
 				if err := m.saveStateLocked(state); err != nil {
+					rollback()
 					return nil, err
 				}
 				list[i].Enabled = false
 			}
 		}
 		if err := m.applyActiveOverlayLocked(""); err != nil {
+			rollback()
 			return nil, err
 		}
 		return &list[i], nil
 	}
+	rollback()
 	return nil, errors.New("upgraded mod could not be discovered")
 }
 
@@ -1261,11 +1276,8 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 		return err
 	}
 
-	_ = os.RemoveAll(overlayDir)
-	if err := os.Rename(stagingDir, overlayDir); err != nil {
-		if err := copyDir(stagingDir, overlayDir); err != nil {
-			return err
-		}
+	if err := atomicSwapDir(stagingDir, overlayDir); err != nil {
+		return err
 	}
 
 	if activePackDir != "" {
@@ -1277,26 +1289,81 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	return nil
 }
 
+func backupSwapDir(stagingDir, targetDir string) error {
+	backupDir := stagingDir + ".old"
+	hadOld := false
+	if _, err := os.Lstat(targetDir); err == nil {
+		if err := os.Rename(targetDir, backupDir); err != nil {
+			return err
+		}
+		hadOld = true
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		if err2 := copyDir(stagingDir, targetDir); err2 != nil {
+			_ = os.RemoveAll(targetDir)
+			if hadOld {
+				_ = os.Rename(backupDir, targetDir)
+			}
+			return err2
+		}
+	}
+	if hadOld {
+		_ = os.RemoveAll(backupDir)
+	}
+	return nil
+}
+
+const maxOverlayCopyBytes = 512 << 10
+
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
-	in, err := os.Open(src)
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
 
+	st, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", filepath.Base(src))
+	}
+	if st.Size() > maxOverlayCopyBytes {
+		return fmt.Errorf("%s: exceeds 512 KiB limit", filepath.Base(src))
+	}
+
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
 	}
-	defer out.Close()
-
-	if _, err := io.Copy(out, in); err != nil {
-		return err
+	n, copyErr := io.Copy(out, io.LimitReader(in, maxOverlayCopyBytes+1))
+	if copyErr == nil && n > maxOverlayCopyBytes {
+		copyErr = fmt.Errorf("%s: exceeds 512 KiB limit", filepath.Base(src))
 	}
-	return out.Sync()
+	var syncErr error
+	if copyErr == nil {
+		syncErr = out.Sync()
+	}
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if syncErr != nil {
+		_ = os.Remove(dst)
+		return syncErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return nil
 }
 
 func copyDir(src, dst string) error {

@@ -2,7 +2,6 @@ package broadcast
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -77,14 +76,14 @@ func findAACEncoder() (string, error) {
 }
 
 // encoderCommand builds the encoder's command line; tests replace it with a fake encoder.
-type encoderCommand func(args ...string) (*exec.Cmd, error)
+type encoderCommand func(ctx context.Context, args ...string) (*exec.Cmd, error)
 
-func defaultEncoderCommand(args ...string) (*exec.Cmd, error) {
+func defaultEncoderCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	path, err := findAACEncoder()
 	if err != nil {
 		return nil, err
 	}
-	return exec.Command(path, args...), nil
+	return exec.CommandContext(ctx, path, args...), nil
 }
 
 // shoutcastLogin returns the DNAS source login line: a numeric Username is a
@@ -208,37 +207,48 @@ func (t *tailBuffer) lastLine() string {
 
 // aacEncoder is one running enginex-aacenc.
 type aacEncoder struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr *tailBuffer
-	once   sync.Once
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   *tailBuffer
+	termOnce sync.Once
+	waitOnce sync.Once
 }
 
 // startEncoder checks that the stock encoder opens, then starts it at kbps.
-func (b *Broadcaster) startEncoder(kbps int) (*aacEncoder, error) {
+func (b *Broadcaster) startEncoder(ctx context.Context, kbps int) (*aacEncoder, error) {
 	command := b.encoderCmd
 	if command == nil {
 		command = defaultEncoderCommand
 	}
 	// The check exits within milliseconds; it keeps a deck without the encoder from logging in to
 	// the server and dropping the connection again on every retry.
-	check, err := command("--check")
+	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	check, err := command(checkCtx, "--check")
 	if err != nil {
 		return nil, err
 	}
-	if out, err := runWithTimeout(check, 10*time.Second); err != nil {
+	check.WaitDelay = time.Second
+	if out, err := check.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		msg := strings.TrimSpace(string(out))
 		if i := strings.LastIndexByte(msg, '\n'); i >= 0 {
 			msg = msg[i+1:]
 		}
 		if msg == "" {
-			msg = err.Error()
+			if errors.Is(checkCtx.Err(), context.DeadlineExceeded) {
+				msg = "timed out"
+			} else {
+				msg = err.Error()
+			}
 		}
 		return nil, errors.New("AAC encoder unavailable: " + strings.TrimPrefix(msg, aacEncoderName+": "))
 	}
 
-	cmd, err := command(strconv.Itoa(kbps))
+	cmd, err := command(ctx, strconv.Itoa(kbps))
 	if err != nil {
 		return nil, err
 	}
@@ -260,30 +270,21 @@ func (b *Broadcaster) startEncoder(kbps int) (*aacEncoder, error) {
 	return enc, nil
 }
 
-// runWithTimeout runs cmd and returns its combined output, killing it after d.
-func runWithTimeout(cmd *exec.Cmd, d time.Duration) ([]byte, error) {
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		return nil, err
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		return out.Bytes(), err
-	case <-time.After(d):
-		_ = cmd.Process.Kill()
-		<-done
-		return out.Bytes(), errors.New("timed out")
-	}
+// terminate closes stdin and kills the encoder so pipe readers see EOF, without
+// calling cmd.Wait (which closes StdoutPipe and must run after readers finish).
+func (e *aacEncoder) terminate() {
+	e.termOnce.Do(func() {
+		_ = e.stdin.Close()
+		if e.cmd.Process != nil {
+			_ = e.cmd.Process.Kill()
+		}
+	})
 }
 
-// stop ends the encoder and waits for it.
+// stop ends the encoder and waits for it. Callers reading stdout must finish before stop.
 func (e *aacEncoder) stop() {
-	e.once.Do(func() {
-		_ = e.stdin.Close()
-		_ = e.cmd.Process.Kill()
+	e.terminate()
+	e.waitOnce.Do(func() {
 		_ = e.cmd.Wait()
 	})
 }
@@ -332,8 +333,9 @@ func (b *Broadcaster) streamAAC(ctx context.Context, conn net.Conn, feed <-chan 
 	var wg sync.WaitGroup
 	defer func() {
 		cancel()
-		enc.stop() // unblocks both goroutines: their pipes close
+		enc.terminate() // unblocks both goroutines before cmd.Wait closes StdoutPipe
 		wg.Wait()
+		enc.stop()
 	}()
 	errc := make(chan error, 2)
 	frames := make(chan []byte, aacQueueFrames)

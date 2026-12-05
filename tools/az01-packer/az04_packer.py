@@ -135,8 +135,9 @@ def fit_external_data(data):
             pos, size = props[name]
             az.require(size == 4, 'unsupported FIT data field')
             return struct.unpack_from('>I', data, pos)[0]
-        offset, length = total + value('data-offset'), value('data-size')
-        az.require(offset >= total and offset + length <= len(data), 'FIT data out of bounds')
+        base = (total + 3) & ~3
+        offset, length = base + value('data-offset'), value('data-size')
+        az.require(offset >= base and offset + length <= len(data), 'FIT data out of bounds')
         result[path.rsplit('/', 1)[1]] = (offset, length)
     return result
 

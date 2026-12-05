@@ -199,7 +199,7 @@ func pcmToFLAC(src string) (string, error) {
 			os.Remove(out.Name())
 		}
 	}()
-	w := seekingBuffer{bufio.NewWriterSize(out, 1<<20), out}
+	w := seekingBuffer{bufio.NewWriterSize(out, 64<<10), out}
 	frames := p.length / int64(p.frameBytes())
 	info := &meta.StreamInfo{BlockSizeMin: flacBlock, BlockSizeMax: flacBlock, SampleRate: uint32(p.rate), NChannels: uint8(p.channels), BitsPerSample: uint8(p.bits), NSamples: uint64(frames)}
 	enc, err := flac.NewEncoder(w, info)
@@ -211,26 +211,48 @@ func pcmToFLAC(src string) (string, error) {
 	// unary residuals by >200,000x. analyzeSubframe64 performs 64-bit analysis instead.
 	enc.EnablePredictionAnalysis(false)
 	channels := frame.Channels(p.channels - 1) // independent channels, in order
-	r := bufio.NewReaderSize(io.NewSectionReader(in, p.offset, p.length), 1<<20)
+	r := bufio.NewReaderSize(io.NewSectionReader(in, p.offset, p.length), 64<<10)
 	raw := make([]byte, flacBlock*p.frameBytes())
 	resBuf := make([]int32, flacBlock)
+	sampleBacking := make([][]int32, p.channels)
+	riceBuf := make([]frame.RiceSubframe, p.channels)
+	f := &frame.Frame{
+		Header: frame.Header{
+			HasFixedBlockSize: false,
+			SampleRate:        uint32(p.rate),
+			Channels:          channels,
+			BitsPerSample:     uint8(p.bits),
+		},
+		Subframes: make([]*frame.Subframe, p.channels),
+	}
+	for c := 0; c < p.channels; c++ {
+		sampleBacking[c] = make([]int32, flacBlock)
+		riceBuf[c] = frame.RiceSubframe{PartOrder: 0, Partitions: make([]frame.RicePartition, 1)}
+		f.Subframes[c] = &frame.Subframe{SubHeader: frame.SubHeader{Pred: frame.PredVerbatim}}
+	}
+	width := p.bits / 8
 	for left := frames; left > 0; {
 		n := int(min(left, flacBlock))
+		if left > flacBlock && left < flacBlock+16 {
+			// Split the final two blocks so neither falls below RFC 9639's 16-sample minimum.
+			n = int(left / 2)
+		}
 		if _, err := io.ReadFull(r, raw[:n*p.frameBytes()]); err != nil {
 			return "", errors.New("audio: truncated PCM data")
 		}
-		f := &frame.Frame{Header: frame.Header{HasFixedBlockSize: true, BlockSize: uint16(n), SampleRate: uint32(p.rate), Channels: channels, BitsPerSample: uint8(p.bits)}}
+		f.Header.BlockSize = uint16(n)
 		for c := 0; c < p.channels; c++ {
-			f.Subframes = append(f.Subframes, &frame.Subframe{SubHeader: frame.SubHeader{Pred: frame.PredVerbatim}, Samples: make([]int32, n), NSamples: n})
+			sf := f.Subframes[c]
+			sf.Samples = sampleBacking[c][:n]
+			sf.NSamples = n
 		}
-		width := p.bits / 8
 		for i := 0; i < n; i++ {
 			for c := 0; c < p.channels; c++ {
 				f.Subframes[c].Samples[i] = pcmSample(raw[(i*p.channels+c)*width:], width, p.bigEndian, p.unsigned)
 			}
 		}
 		for c := 0; c < p.channels; c++ {
-			analyzeSubframe64(f.Subframes[c], uint(p.bits), resBuf)
+			analyzeSubframe64(f.Subframes[c], uint(p.bits), resBuf, &riceBuf[c])
 		}
 		if err := enc.WriteFrame(f); err != nil {
 			return "", err
@@ -241,6 +263,9 @@ func pcmToFLAC(src string) (string, error) {
 		return "", err
 	}
 	if err := w.Flush(); err != nil {
+		return "", err
+	}
+	if err := out.Sync(); err != nil {
 		return "", err
 	}
 	if err := out.Close(); err != nil {
@@ -273,7 +298,7 @@ func pcmSample(b []byte, width int, bigEndian, unsigned bool) int32 {
 // analyzeSubframe64 selects constant, fixed (orders 0..4 with Rice1/Rice2), or
 // verbatim encoding using uint64 bit-cost accumulation so 24-bit and high-residual
 // blocks never overflow 32-bit int on armhf.
-func analyzeSubframe64(sf *frame.Subframe, bps uint, resBuf []int32) {
+func analyzeSubframe64(sf *frame.Subframe, bps uint, resBuf []int32, riceBuf *frame.RiceSubframe) {
 	samples := sf.Samples
 	n := len(samples)
 	if n < 2 {
@@ -367,8 +392,7 @@ func analyzeSubframe64(sf *frame.Subframe, bps uint, resBuf []int32) {
 	} else {
 		sf.ResidualCodingMethod = frame.ResidualCodingMethodRice1
 	}
-	sf.RiceSubframe = &frame.RiceSubframe{
-		PartOrder:  0,
-		Partitions: []frame.RicePartition{{Param: bestK}},
-	}
+	riceBuf.PartOrder = 0
+	riceBuf.Partitions[0] = frame.RicePartition{Param: bestK}
+	sf.RiceSubframe = riceBuf
 }

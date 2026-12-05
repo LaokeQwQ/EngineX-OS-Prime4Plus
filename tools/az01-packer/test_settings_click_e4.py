@@ -28,7 +28,7 @@ import legacy_names as legacy
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_PACKS = REPO / "tools" / "ui-mod" / "build_packs.py"
-LAB = Path(legacy.LAB)
+LAB = legacy.lab_path()
 
 
 def load_build_packs():
@@ -2718,7 +2718,7 @@ for (const [group, rows] of Object.entries(p.groups)) {
                 run_matrix(driver, f"build_packs/{fw}")
 
         # 2. When the firmware QRC lab is present, also build the real 5.4.0 pack and run matrix + shadow check.
-        lab = Path(os.environ.get("ENGINEX_LAB", str(LAB)))
+        lab = legacy.lab_path(os.environ.get("ENGINEX_LAB", str(LAB)))
         if (lab / "5.4.0" / "qrc").is_dir():
             with tempfile.TemporaryDirectory(prefix="e4-matrix-packs-") as td:
                 for ver in ("5.4.0",):

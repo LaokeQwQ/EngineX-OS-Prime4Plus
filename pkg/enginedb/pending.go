@@ -15,11 +15,15 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const PendingFile = "enginex-pending.json"
+
+var errNoHotCueData = errors.New("no hot cue data")
 
 // PendingCue is one Hot Cue edit: label and colour always, the position only
 // when given (milliseconds).
@@ -192,6 +196,9 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 			if err != nil {
+				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+					continue
+				}
 				return 0, err
 			}
 			if k, _ := r.RowsAffected(); k == 1 {
@@ -205,6 +212,8 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		}
 		if err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS); err == nil {
 			n++
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errNoHotCueData) {
+			return 0, err
 		}
 	}
 	for _, m := range p.TrackMetadata {
@@ -279,7 +288,7 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	}
 	raw, err := QUncompress(blob, 64<<10)
 	if err != nil || len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
-		return errors.New("no hot cue data")
+		return errNoHotCueData
 	}
 	out := append([]byte(nil), raw[:8]...)
 	off := 8
@@ -296,7 +305,14 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 		pos := raw[end-12 : end-4]
 		lbl := []byte(label)
 		if len(lbl) > 255 {
-			lbl = lbl[:255]
+			n := 255
+			for n > 0 && !utf8.RuneStart(lbl[n]) {
+				n--
+			}
+			lbl = lbl[:n]
+			for len(lbl) > 0 && !utf8.Valid(lbl) {
+				lbl = lbl[:len(lbl)-1]
+			}
 		}
 		out = append(out, byte(len(lbl)))
 		out = append(out, lbl...)

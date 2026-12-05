@@ -237,19 +237,21 @@ func replaceCaseInsensitive(s, old, repl string) string {
 	if old == "" {
 		return s
 	}
-	lo := strings.ToLower(s)
-	lold := strings.ToLower(old)
+	sr := []rune(s)
+	n := len([]rune(old))
+	if n > len(sr) {
+		return s
+	}
 	var out strings.Builder
-	i := 0
-	for {
-		idx := strings.Index(lo[i:], lold)
-		if idx < 0 {
-			out.WriteString(s[i:])
-			break
+	out.Grow(len(s))
+	for i := 0; i < len(sr); {
+		if i+n <= len(sr) && strings.EqualFold(string(sr[i:i+n]), old) {
+			out.WriteString(repl)
+			i += n
+			continue
 		}
-		out.WriteString(s[i : i+idx])
-		out.WriteString(repl)
-		i += idx + len(lold)
+		out.WriteRune(sr[i])
+		i++
 	}
 	return out.String()
 }

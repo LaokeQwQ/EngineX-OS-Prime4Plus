@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -51,9 +54,9 @@ func lookupTimesyncOwner() (int, int) {
 	return timesyncUID, timesyncGID
 }
 
-func chownTimesync(path string) {
+func chownTimesyncFD(fd int) {
 	if uid, gid := lookupTimesyncOwner(); uid >= 0 && gid >= 0 {
-		_ = os.Chown(path, uid, gid)
+		_ = unix.Fchown(fd, uid, gid)
 	}
 }
 
@@ -83,65 +86,106 @@ func ensureNotSymlink(path string) error {
 	return nil
 }
 
+func setFDModTime(fd int, dirFD int, name string, wall time.Time) error {
+	ts := unix.NsecToTimespec(wall.UnixNano())
+	times := []unix.Timespec{ts, ts}
+	err := unix.UtimesNanoAt(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", fd), times, 0)
+	if err != nil && errors.Is(err, unix.ENOENT) {
+		err = unix.UtimesNanoAt(dirFD, name, times, unix.AT_SYMLINK_NOFOLLOW)
+	}
+	return err
+}
+
 // advanceClockFile updates path's mtime to wall if wall is strictly newer than
 // the existing mtime, creating the file atomically when absent. It never moves
-// mtime backwards and refuses symlinks.
+// mtime backwards and refuses symlinks without path-based TOCTOU races.
 func advanceClockFile(path string, wall time.Time) (bool, error) {
 	wall = wall.Round(0)
 	if path == "" || wall.Unix() < minSaneClockUnix {
 		return false, nil
 	}
 	dir := filepath.Dir(path)
+	base := filepath.Base(path)
 	for _, p := range []string{filepath.Dir(dir), dir} {
 		if err := ensureNotSymlink(p); err != nil {
 			return false, err
 		}
 	}
-	info, err := os.Lstat(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	dirFD, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return false, fmt.Errorf("refusing symlink path: %s", dir)
+		}
+		return false, err
+	}
+	defer unix.Close(dirFD)
+
+	fd, err := unix.Openat(dirFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		defer unix.Close(fd)
+		var st unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			return false, err
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
 			return false, fmt.Errorf("refusing non-regular clock file: %s", path)
 		}
-		if !wall.After(info.ModTime()) {
+		existing := time.Unix(int64(st.Mtim.Sec), int64(st.Mtim.Nsec))
+		if !wall.After(existing) {
 			return false, nil
 		}
-		if err := os.Chtimes(path, wall, wall); err != nil {
+		if err := setFDModTime(fd, dirFD, base, wall); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	if !os.IsNotExist(err) {
+	if errors.Is(err, unix.ELOOP) {
+		return false, fmt.Errorf("refusing non-regular clock file: %s", path)
+	}
+	if !errors.Is(err, unix.ENOENT) {
 		return false, err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return false, err
-	}
-	if err := ensureNotSymlink(dir); err != nil {
-		return false, err
-	}
-	chownTimesync(dir)
+
+	chownTimesyncFD(dirFD)
 	tmp, err := os.CreateTemp(dir, ".clock-*")
 	if err != nil {
 		return false, err
 	}
 	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
+	tmpBase := filepath.Base(tmpName)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = unix.Unlinkat(dirFD, tmpBase, 0)
+		}
+	}()
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
+	chownTimesyncFD(int(tmp.Fd()))
+	if err := setFDModTime(int(tmp.Fd()), dirFD, tmpBase, wall); err != nil {
+		_ = tmp.Close()
+		return false, err
+	}
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
+	var dstSt unix.Stat_t
+	if err := unix.Fstatat(dirFD, base, &dstSt, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if dstSt.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return false, fmt.Errorf("refusing symlink path: %s", path)
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
 		return false, err
 	}
-	chownTimesync(tmpName)
-	if err := os.Chtimes(tmpName, wall, wall); err != nil {
+	if err := unix.Renameat(dirFD, tmpBase, dirFD, base); err != nil {
 		return false, err
 	}
-	if err := ensureNotSymlink(path); err != nil {
-		return false, err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return false, err
-	}
+	cleanup = false
 	return true, nil
 }
 

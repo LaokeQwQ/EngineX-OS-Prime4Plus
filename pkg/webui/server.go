@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
@@ -34,6 +35,27 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/skip2/go-qrcode"
 )
+
+type fileStatSig struct {
+	dev       uint64
+	ino       uint64
+	size      int64
+	mtimeNano int64
+	ctimeNano int64
+}
+
+func statSigOf(st os.FileInfo) fileStatSig {
+	sig := fileStatSig{
+		size:      st.Size(),
+		mtimeNano: st.ModTime().UnixNano(),
+	}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys != nil {
+		sig.dev = uint64(sys.Dev)
+		sig.ino = uint64(sys.Ino)
+		sig.ctimeNano = sys.Ctim.Nano()
+	}
+	return sig
+}
 
 //go:embed index.html
 var assets embed.FS
@@ -163,22 +185,26 @@ type Server struct {
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
 
-	mu            sync.Mutex
-	sessions      map[string]*Session
-	pending       map[string]pending
-	mux           *http.ServeMux
-	tidal         *tidalGateway
-	uiMu          sync.Mutex
-	copyMu        sync.Mutex
-	copyIncoming  *copyPeerRequest
-	copyOutgoing  *copyPeerRequest
-	copyReceived  *copyBundle
-	logsMu        sync.Mutex
-	fxMu          sync.Mutex // transient FX commands never hold the settings lock
-	stemsMu       sync.Mutex // streaming-stems.json
-	stemsRoot     string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
-	stemsImportMu sync.Mutex // one streamed row at a time is named, recorded and swept
-	serverState              // the WebDAV and NAS servers' connections
+	mu             sync.Mutex
+	sessions       map[string]*Session
+	pending        map[string]pending
+	mux            *http.ServeMux
+	tidal          *tidalGateway
+	uiMu           sync.Mutex
+	copyMu         sync.Mutex
+	copyIncoming   *copyPeerRequest
+	copyOutgoing   *copyPeerRequest
+	copyReceived   *copyBundle
+	logsMu         sync.Mutex
+	fxMu           sync.Mutex // transient FX commands never hold the settings lock
+	stemsMu        sync.Mutex // streaming-stems.json
+	stemsRoot      string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
+	stemsCache     stemsFileCache
+	stemsImportMu  sync.Mutex // one streamed row at a time is named, recorded and swept
+	serverState               // the WebDAV and NAS servers' connections
+	nasCache       nasFileCache
+	nasTransportMu sync.Mutex
+	nasTransport   *http.Transport
 	// slotUnknown: at start-up nas.json could not be read, or named no server in the
 	// NAS slot, so nothing says which root the slot's saved rows, downloads and Stems
 	// belong to. They are kept as saved and the slot is not served, until a save names
@@ -209,6 +235,8 @@ type Server struct {
 	prolinkExport   *prolink.Exporter
 	prolinkWake     chan struct{}
 	prolinkRetryWG  sync.WaitGroup
+	closeMu         sync.Mutex
+	isClosed        bool
 	closed          chan struct{}
 	closeOnce       sync.Once
 	lanProbeWG      sync.WaitGroup
@@ -825,9 +853,27 @@ func (s *Server) tryExport() bool {
 	return true
 }
 
+// addWG increments wg unless Server.Close() has already begun.
+func (s *Server) addWG(wg *sync.WaitGroup) bool {
+	if s == nil || wg == nil {
+		return false
+	}
+	s.closeMu.Lock()
+	if s.isClosed {
+		s.closeMu.Unlock()
+		return false
+	}
+	wg.Add(1)
+	s.closeMu.Unlock()
+	return true
+}
+
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
+	s.closeMu.Lock()
+	s.isClosed = true
 	s.closeOnce.Do(func() { close(s.closed) })
+	s.closeMu.Unlock()
 	s.prolinkRetryWG.Wait()
 	s.spotifyMDNSMu.Lock()
 	if s.spotifyMDNSStop != nil {
@@ -850,7 +896,7 @@ func (s *Server) Close() {
 		p.Close()
 	}
 	if s.tidal != nil {
-		s.tidal.saveTracks() // the IDs Engine still lists, for the next run (#73)
+		s.tidal.close() // cancel pending save timer and flush track IDs once (#73)
 	}
 	if s.prolinkExport != nil {
 		s.prolinkExport.Close()
@@ -859,9 +905,14 @@ func (s *Server) Close() {
 	delete(postedDevices, s)
 	prolinkMu.Unlock()
 	s.closeBroadcast()
+	tunnelRoutesRegistered.Delete(s)
 	if m, ok := tunnelManagers.LoadAndDelete(s); ok {
 		m.(*TunnelManager).Stop() // its helper process does not outlive the server
 	}
+	s.serverMu.Lock()
+	s.serverConns = nil
+	s.serverMu.Unlock()
+	s.closeNASTransport()
 	s.stopHTTPS(true)
 	s.httpsWG.Wait()
 	s.stopRekordboxOnDemand()
@@ -1015,14 +1066,29 @@ type authStrike struct {
 	first, until time.Time
 }
 
+func normalizeAuthIP(ip net.IP) string {
+	if ip.To4() == nil {
+		return ip.Mask(net.CIDRMask(64, 128)).String()
+	}
+	return ip.String()
+}
+
 // authKey groups IPv6 clients by /64, so rotating privacy addresses do not reset the count.
+// For Cloudflare Tunnel traffic arriving from loopback with a Cf-Ray header, bucket by
+// Cf-Connecting-Ip so one remote attacker cannot lock out all tunnel clients (including the owner).
 func authKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return ip.Mask(net.CIDRMask(64, 128)).String()
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip != nil && ip.IsLoopback() && strings.TrimSpace(r.Header.Get("Cf-Ray")) != "" {
+		if cfIP := net.ParseIP(strings.TrimSpace(r.Header.Get("Cf-Connecting-Ip"))); cfIP != nil {
+			return "cf:" + normalizeAuthIP(cfIP)
+		}
+	}
+	if ip != nil {
+		return normalizeAuthIP(ip)
 	}
 	return host
 }
@@ -1055,6 +1121,19 @@ func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bo
 				if now.Sub(v.first) > authWindow && now.After(v.until) {
 					delete(s.authFails, k)
 				}
+			}
+			for len(s.authFails) >= 4096 {
+				var oldestKey string
+				var oldestTime time.Time
+				for k, v := range s.authFails {
+					if oldestKey == "" || v.first.Before(oldestTime) {
+						oldestKey, oldestTime = k, v.first
+					}
+				}
+				if oldestKey == "" {
+					break
+				}
+				delete(s.authFails, oldestKey)
 			}
 		}
 		f = &authStrike{first: now}

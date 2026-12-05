@@ -45,27 +45,172 @@ func capCover(data []byte, mime string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", errors.New("cover: decode failed")
 	}
+	return resizeCover(src)
+}
+
+func capCoverDecoded(data []byte, mime string, cfg image.Config, src image.Image) ([]byte, string, error) {
+	if cfg.Width <= 512 && cfg.Height <= 512 && len(data) <= 256<<10 {
+		return data, mime, nil
+	}
+	return resizeCover(src)
+}
+
+func resizeCover(src image.Image) ([]byte, string, error) {
 	b := src.Bounds()
-	scale := math.Min(1, 512/float64(max(b.Dx(), b.Dy())))
-	w, h := max(1, int(math.Round(float64(b.Dx())*scale))), max(1, int(math.Round(float64(b.Dy())*scale)))
+	srcW, srcH := b.Dx(), b.Dy()
+	scale := math.Min(1, 512/float64(max(srcW, srcH)))
+	w, h := max(1, int(math.Round(float64(srcW)*scale))), max(1, int(math.Round(float64(srcH)*scale)))
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			sx, sy := (float64(x)+0.5)/scale-0.5, (float64(y)+0.5)/scale-0.5
-			sx, sy = math.Max(0, sx), math.Max(0, sy)
-			x0, y0 := int(sx), int(sy)
-			dx, dy := sx-float64(x0), sy-float64(y0)
-			var ch [3]float64
-			for j := 0; j < 2; j++ {
-				for i := 0; i < 2; i++ {
-					weight := []float64{1 - dx, dx}[i] * []float64{1 - dy, dy}[j]
-					r, g, bb, a := src.At(b.Min.X+min(x0+i, b.Dx()-1), b.Min.Y+min(y0+j, b.Dy()-1)).RGBA()
-					ch[0] += float64(r+65535-a) * weight
-					ch[1] += float64(g+65535-a) * weight
-					ch[2] += float64(bb+65535-a) * weight
-				}
+	maxX, maxY := srcW-1, srcH-1
+	minX, minY := b.Min.X, b.Min.Y
+
+	clamp8 := func(v float64) uint8 {
+		r := int(math.Round(v))
+		if r < 0 {
+			return 0
+		}
+		if r > 255 {
+			return 255
+		}
+		return uint8(r)
+	}
+
+	switch img := src.(type) {
+	case *image.YCbCr:
+		for y := 0; y < h; y++ {
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			wy0, wy1 := 1-dy, dy
+			py0 := minY + min(y0, maxY)
+			py1 := minY + min(y0+1, maxY)
+			dstRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				sx := math.Max(0, (float64(x)+0.5)/scale-0.5)
+				x0 := int(sx)
+				dx := sx - float64(x0)
+				wx0, wx1 := 1-dx, dx
+				px0 := minX + min(x0, maxX)
+				px1 := minX + min(x0+1, maxX)
+
+				w00, w10, w01, w11 := wx0*wy0, wx1*wy0, wx0*wy1, wx1*wy1
+				yi00, ci00 := img.YOffset(px0, py0), img.COffset(px0, py0)
+				r00, g00, b00 := color.YCbCrToRGB(img.Y[yi00], img.Cb[ci00], img.Cr[ci00])
+				yi10, ci10 := img.YOffset(px1, py0), img.COffset(px1, py0)
+				r10, g10, b10 := color.YCbCrToRGB(img.Y[yi10], img.Cb[ci10], img.Cr[ci10])
+				yi01, ci01 := img.YOffset(px0, py1), img.COffset(px0, py1)
+				r01, g01, b01 := color.YCbCrToRGB(img.Y[yi01], img.Cb[ci01], img.Cr[ci01])
+				yi11, ci11 := img.YOffset(px1, py1), img.COffset(px1, py1)
+				r11, g11, b11 := color.YCbCrToRGB(img.Y[yi11], img.Cb[ci11], img.Cr[ci11])
+
+				off := dstRow + x*4
+				dst.Pix[off] = clamp8(float64(r00)*w00 + float64(r10)*w10 + float64(r01)*w01 + float64(r11)*w11)
+				dst.Pix[off+1] = clamp8(float64(g00)*w00 + float64(g10)*w10 + float64(g01)*w01 + float64(g11)*w11)
+				dst.Pix[off+2] = clamp8(float64(b00)*w00 + float64(b10)*w10 + float64(b01)*w01 + float64(b11)*w11)
+				dst.Pix[off+3] = 255
 			}
-			dst.SetRGBA(x, y, color.RGBA{uint8(math.Round(ch[0] / 257)), uint8(math.Round(ch[1] / 257)), uint8(math.Round(ch[2] / 257)), 255})
+		}
+	case *image.RGBA:
+		pix := img.Pix
+		for y := 0; y < h; y++ {
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			wy0, wy1 := 1-dy, dy
+			py0 := minY + min(y0, maxY)
+			py1 := minY + min(y0+1, maxY)
+			dstRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				sx := math.Max(0, (float64(x)+0.5)/scale-0.5)
+				x0 := int(sx)
+				dx := sx - float64(x0)
+				wx0, wx1 := 1-dx, dx
+				px0 := minX + min(x0, maxX)
+				px1 := minX + min(x0+1, maxX)
+
+				w00, w10, w01, w11 := wx0*wy0, wx1*wy0, wx0*wy1, wx1*wy1
+				o00 := img.PixOffset(px0, py0)
+				o10 := img.PixOffset(px1, py0)
+				o01 := img.PixOffset(px0, py1)
+				o11 := img.PixOffset(px1, py1)
+				inv00, inv10, inv01, inv11 := float64(255-pix[o00+3]), float64(255-pix[o10+3]), float64(255-pix[o01+3]), float64(255-pix[o11+3])
+
+				off := dstRow + x*4
+				dst.Pix[off] = clamp8((float64(pix[o00])+inv00)*w00 + (float64(pix[o10])+inv10)*w10 + (float64(pix[o01])+inv01)*w01 + (float64(pix[o11])+inv11)*w11)
+				dst.Pix[off+1] = clamp8((float64(pix[o00+1])+inv00)*w00 + (float64(pix[o10+1])+inv10)*w10 + (float64(pix[o01+1])+inv01)*w01 + (float64(pix[o11+1])+inv11)*w11)
+				dst.Pix[off+2] = clamp8((float64(pix[o00+2])+inv00)*w00 + (float64(pix[o10+2])+inv10)*w10 + (float64(pix[o01+2])+inv01)*w01 + (float64(pix[o11+2])+inv11)*w11)
+				dst.Pix[off+3] = 255
+			}
+		}
+	case *image.NRGBA:
+		pix := img.Pix
+		nrgbaOverWhite := func(o int) (float64, float64, float64) {
+			a := float64(pix[o+3]) / 255.0
+			inv := 255.0 * (1.0 - a)
+			return float64(pix[o])*a + inv, float64(pix[o+1])*a + inv, float64(pix[o+2])*a + inv
+		}
+		for y := 0; y < h; y++ {
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			wy0, wy1 := 1-dy, dy
+			py0 := minY + min(y0, maxY)
+			py1 := minY + min(y0+1, maxY)
+			dstRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				sx := math.Max(0, (float64(x)+0.5)/scale-0.5)
+				x0 := int(sx)
+				dx := sx - float64(x0)
+				wx0, wx1 := 1-dx, dx
+				px0 := minX + min(x0, maxX)
+				px1 := minX + min(x0+1, maxX)
+
+				w00, w10, w01, w11 := wx0*wy0, wx1*wy0, wx0*wy1, wx1*wy1
+				r00, g00, b00 := nrgbaOverWhite(img.PixOffset(px0, py0))
+				r10, g10, b10 := nrgbaOverWhite(img.PixOffset(px1, py0))
+				r01, g01, b01 := nrgbaOverWhite(img.PixOffset(px0, py1))
+				r11, g11, b11 := nrgbaOverWhite(img.PixOffset(px1, py1))
+
+				off := dstRow + x*4
+				dst.Pix[off] = clamp8(r00*w00 + r10*w10 + r01*w01 + r11*w11)
+				dst.Pix[off+1] = clamp8(g00*w00 + g10*w10 + g01*w01 + g11*w11)
+				dst.Pix[off+2] = clamp8(b00*w00 + b10*w10 + b01*w01 + b11*w11)
+				dst.Pix[off+3] = 255
+			}
+		}
+	default:
+		for y := 0; y < h; y++ {
+			sy := math.Max(0, (float64(y)+0.5)/scale-0.5)
+			y0 := int(sy)
+			dy := sy - float64(y0)
+			wy0, wy1 := 1-dy, dy
+			py0 := minY + min(y0, maxY)
+			py1 := minY + min(y0+1, maxY)
+			dstRow := y * dst.Stride
+			for x := 0; x < w; x++ {
+				sx := math.Max(0, (float64(x)+0.5)/scale-0.5)
+				x0 := int(sx)
+				dx := sx - float64(x0)
+				wx0, wx1 := 1-dx, dx
+				px0 := minX + min(x0, maxX)
+				px1 := minX + min(x0+1, maxX)
+
+				w00, w10, w01, w11 := wx0*wy0, wx1*wy0, wx0*wy1, wx1*wy1
+				r00, g00, b00, a00 := src.At(px0, py0).RGBA()
+				r10, g10, b10, a10 := src.At(px1, py0).RGBA()
+				r01, g01, b01, a01 := src.At(px0, py1).RGBA()
+				r11, g11, b11, a11 := src.At(px1, py1).RGBA()
+
+				c0 := float64(r00+65535-a00)*w00 + float64(r10+65535-a10)*w10 + float64(r01+65535-a01)*w01 + float64(r11+65535-a11)*w11
+				c1 := float64(g00+65535-a00)*w00 + float64(g10+65535-a10)*w10 + float64(g01+65535-a01)*w01 + float64(g11+65535-a11)*w11
+				c2 := float64(b00+65535-a00)*w00 + float64(b10+65535-a10)*w10 + float64(b01+65535-a01)*w01 + float64(b11+65535-a11)*w11
+
+				off := dstRow + x*4
+				dst.Pix[off] = clamp8(c0 / 257)
+				dst.Pix[off+1] = clamp8(c1 / 257)
+				dst.Pix[off+2] = clamp8(c2 / 257)
+				dst.Pix[off+3] = 255
+			}
 		}
 	}
 	var out bytes.Buffer
@@ -84,15 +229,12 @@ func (c *Client) EmbedCover(ctx context.Context, path, address string) error {
 		return nil
 	}
 	// By content: a file's name may not say what it holds.
-	magic, err := coverAudioMagic(path)
+	kind, err := coverAudioKind(path)
 	if err != nil {
 		return err
 	}
-	if magic == "OggS" {
-		return nil
-	}
-	isFLAC := magic == "fLaC"
-	isMP3 := !isFLAC && strings.HasSuffix(strings.ToLower(path), ".mp3")
+	isFLAC := kind == "flac"
+	isMP3 := kind == "mpeg" && strings.HasSuffix(strings.ToLower(path), ".mp3")
 	if !isFLAC && !isMP3 {
 		return nil
 	}
@@ -127,14 +269,14 @@ func EmbedPicture(path, ext string, cover []byte) error {
 	default:
 		return nil
 	}
-	mime, err := coverPicture(cover)
+	mime, cfg, img, err := decodeCoverPicture(cover)
 	if err != nil {
 		return err
 	}
 	if has, err := hasPicture(path); err != nil || has {
 		return err
 	}
-	if cover, mime, err = capCover(cover, mime); err != nil {
+	if cover, mime, err = capCoverDecoded(cover, mime, cfg, img); err != nil {
 		return err
 	}
 	if kind == "flac" {
@@ -143,22 +285,23 @@ func EmbedPicture(path, ext string, cover []byte) error {
 	return replaceFile(path, func(in io.Reader, out io.Writer) error { return insertAPIC(in, out, cover, mime) })
 }
 
-// coverPicture is the MIME type of a cover that decodes completely as a JPEG or PNG of sane size.
-func coverPicture(b []byte) (string, error) {
+// decodeCoverPicture validates and decodes a JPEG or PNG cover once.
+func decodeCoverPicture(b []byte) (string, image.Config, image.Image, error) {
 	if len(b) == 0 || len(b) > maxCoverBytes {
-		return "", errors.New("cover: no picture of a cover's size")
+		return "", image.Config{}, nil, errors.New("cover: no picture of a cover's size")
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
 	if err != nil || (format != "jpeg" && format != "png") || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 16<<20 {
-		return "", errors.New("cover: not a JPEG or PNG picture")
+		return "", image.Config{}, nil, errors.New("cover: not a JPEG or PNG picture")
 	}
-	if _, _, err = image.Decode(bytes.NewReader(b)); err != nil {
-		return "", errors.New("cover: the picture does not decode")
+	img, _, err := image.Decode(bytes.NewReader(b))
+	if err != nil {
+		return "", image.Config{}, nil, errors.New("cover: the picture does not decode")
 	}
 	if format == "png" {
-		return "image/png", nil
+		return "image/png", cfg, img, nil
 	}
-	return "image/jpeg", nil
+	return "image/jpeg", cfg, img, nil
 }
 
 // coverAudioKind tells a FLAC ("flac") and MPEG audio ("mpeg": a valid frame header at the start, or
@@ -199,19 +342,6 @@ func coverAudioKind(path string) (string, error) {
 		return "", nil
 	}
 	return "mpeg", nil
-}
-
-func coverAudioMagic(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	var head [4]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil {
-		return "", nil
-	}
-	return string(head[:]), nil
 }
 
 func (c *Client) fetchCover(ctx context.Context, address string) ([]byte, string, error) {
@@ -276,6 +406,9 @@ func rewriteFile(src, dst string, rewrite func(io.Reader, io.Writer) error) erro
 	if err == nil {
 		err = w.Flush()
 	}
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -303,18 +436,31 @@ func hasPicture(path string) (bool, error) {
 	}
 	if string(head[:4]) == "fLaC" {
 		r.Discard(4)
-		for {
+		var total int64
+		for count := 0; ; {
 			var h [4]byte
 			if _, err := io.ReadFull(r, h[:]); err != nil {
 				return true, nil
 			}
-			if h[0]&0x7f == 6 {
+			kind := h[0] & 0x7f
+			size := int(h[1])<<16 | int(h[2])<<8 | int(h[3])
+			if count == 0 && (kind != 0 || size != 34) {
+				return true, nil
+			}
+			if total+int64(size) > maxFLACMetaBytes {
+				return true, nil
+			}
+			total += int64(size)
+			if kind == 6 {
 				return true, nil
 			}
 			if h[0]&0x80 != 0 {
 				return false, nil
 			}
-			size := int(h[1])<<16 | int(h[2])<<8 | int(h[3])
+			count++
+			if count >= 128 {
+				return true, nil
+			}
 			if _, err := r.Discard(size); err != nil {
 				return true, nil
 			}
@@ -351,12 +497,13 @@ func insertFLACPicture(in io.Reader, out io.Writer, cover []byte, mime string) e
 	if _, err := io.ReadFull(in, head[:]); err != nil {
 		return err
 	}
-	if string(head[:4]) != "fLaC" || head[4]&0x7f != 0 {
+	infoLen := int(head[5])<<16 | int(head[6])<<8 | int(head[7])
+	if string(head[:4]) != "fLaC" || head[4]&0x7f != 0 || infoLen != 34 {
 		return errors.New("cover: unexpected FLAC layout")
 	}
 	last := head[4]&0x80 != 0
-	info := make([]byte, int(head[5])<<16|int(head[6])<<8|int(head[7]))
-	if _, err := io.ReadFull(in, info); err != nil {
+	var info [34]byte
+	if _, err := io.ReadFull(in, info[:]); err != nil {
 		return err
 	}
 	block := pictureBlock(cover, mime)
@@ -368,7 +515,7 @@ func insertFLACPicture(in io.Reader, out io.Writer, cover []byte, mime string) e
 		flags |= 0x80
 	}
 	head[4] &= 0x7f
-	for _, part := range [][]byte{head[:], info, {flags, byte(len(block) >> 16), byte(len(block) >> 8), byte(len(block))}, block} {
+	for _, part := range [][]byte{head[:], info[:], {flags, byte(len(block) >> 16), byte(len(block) >> 8), byte(len(block))}, block} {
 		if _, err := out.Write(part); err != nil {
 			return err
 		}

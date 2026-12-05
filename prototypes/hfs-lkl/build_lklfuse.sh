@@ -14,7 +14,8 @@ JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN)}
 LKL_URL=${LKL_URL:-https://github.com/lkl/linux.git}
 LKL_REF=${LKL_REF:-d0f76a77e8c2ca68bd7d96190b8da09040eab072}
 LIBFUSE_URL=${LIBFUSE_URL:-https://github.com/libfuse/libfuse.git}
-LIBFUSE_REF=${LIBFUSE_REF:-fuse-3.17.2}
+# fuse-3.17.2
+LIBFUSE_REF=${LIBFUSE_REF:-db2a1652f0351162a4f39d9f15f1e8ff036f7a6a}
 MESON_URL=${MESON_URL:-https://github.com/mesonbuild/meson.git}
 MESON_REF=${MESON_REF:-1.7.0}
 SAMURAI_URL=${SAMURAI_URL:-https://github.com/michaelforney/samurai.git}
@@ -32,16 +33,26 @@ EOF
 }
 
 fetch_repo() {
-    local url=$1 ref=$2 dest=$3
+    local url=$1 ref=$2 dest=$3 cur want
+    mkdir -p "$(dirname "$dest")"
     if [[ -d $dest/.git ]]; then
+        cur=$(git -C "$dest" rev-parse --verify HEAD 2>/dev/null || true)
+        want=$(git -C "$dest" rev-parse --verify "${ref}^{commit}" 2>/dev/null || true)
+        if [[ -n $cur && -n $want && $cur == "$want" ]]; then
+            return 0
+        fi
+        git -C "$dest" remote set-url origin "$url" 2>/dev/null || git -C "$dest" remote add origin "$url"
+        git -C "$dest" fetch -q --depth=1 origin "$ref"
+        git -C "$dest" checkout -q --force FETCH_HEAD
+        git -C "$dest" clean -qfdx
         return 0
     fi
-    mkdir -p "$(dirname "$dest")"
-    if ! git clone --depth=1 --branch "$ref" "$url" "$dest" 2>/dev/null; then
-        git clone --depth=1 "$url" "$dest"
-        git -C "$dest" fetch --depth=1 origin "$ref" || true
-        git -C "$dest" checkout -q "$ref"
-    fi
+    rm -rf "$dest"
+    git init -q "$dest"
+    git -C "$dest" remote add origin "$url"
+    git -C "$dest" fetch -q --depth=1 origin "$ref"
+    git -C "$dest" checkout -q --force FETCH_HEAD
+    git -C "$dest" clean -qfdx
 }
 
 do_fetch() {
@@ -102,7 +113,7 @@ EOF
 do_lklfuse() {
     command -v "${CROSS_COMPILE}gcc" >/dev/null 2>&1 || die "missing ${CROSS_COMPILE}gcc"
     [[ -f $SYS/lib/libfuse3.a ]] || die "missing $SYS/lib/libfuse3.a (run libfuse first)"
-    local lkl_src=$BUILD/lkl-src lkl_out=$BUILD/out-lkl
+    local lkl_src=$BUILD/lkl-src lkl_out=$BUILD/out-lkl ver_out
     rm -rf "$lkl_src" "$lkl_out"
     cp -a "$SRC/lkl-linux" "$lkl_src"
     for p in "$HERE/patches"/[0-9]*.patch; do
@@ -128,6 +139,10 @@ EOF
     "${CROSS_COMPILE}readelf" -h "$OUT/bin/lklfuse" | grep -q 'Machine:.*ARM' || die "not an ARM binary"
     if "${CROSS_COMPILE}readelf" -d "$OUT/bin/lklfuse" | grep -q 'libfuse3'; then
         die "libfuse3 must be statically linked"
+    fi
+    ver_out=$("${CROSS_COMPILE}readelf" -V "$OUT/bin/lklfuse")
+    if printf '%s\n' "$ver_out" | grep -E 'GLIBC_2\.(39\.|[4-9][0-9])'; then
+        die "lklfuse needs glibc newer than the target's 2.39"
     fi
     ls -lh "$OUT/bin/lklfuse" "$OUT/bin/lklfuse.unstripped"
 }

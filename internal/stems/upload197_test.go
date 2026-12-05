@@ -67,7 +67,7 @@ func TestEngineFeedDoesNotWaitForTheUpload(t *testing.T) {
 		w.Header().Set("X-Stems-Protocol", Protocol)
 		w.Header().Set(FramingHeader, "2")
 		w.WriteHeader(200)
-		fw := frameWriter{w}
+		fw := &frameWriter{w: w}
 		fw.frame('D', []byte("session=FFFFFFFFFFFFFFFF\n\n"))
 		http.NewResponseController(w).Flush()
 		// Engine's init header comes first; the worker answers it, then reads no more.

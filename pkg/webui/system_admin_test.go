@@ -134,12 +134,12 @@ func TestSSHManagement(t *testing.T) {
 	if !mockRunner.hasCommand("systemctl", "restart", "sshd") || !mockRunner.hasCommand("systemctl", "daemon-reload") {
 		t.Fatalf("expected daemon-reload and restart sshd")
 	}
-	// The password reaches chpasswd as $1, never inside the shell script text.
+	// The password reaches openssl via a 0600 temp file on stdin (< "$1"), never in argv or script text.
 	found := false
 	for _, c := range mockRunner.commands {
 		if c[0] == "sh" {
 			found = true
-			if len(c) != 7 || strings.Contains(c[2], "touch") || c[4] != "$(touch /tmp/pwn)`id`\"x" {
+			if len(c) != 7 || strings.Contains(strings.Join(c, " "), "touch") || !strings.Contains(c[2], "openssl passwd -6 -stdin < \"$1\"") || !strings.HasPrefix(c[4], stateDir) {
 				t.Fatalf("unsafe password command: %q", c)
 			}
 		}
@@ -306,6 +306,9 @@ func TestRemoteMountsManagementAndOmniSourceSync(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(shareDir, "Song1.mp3"), []byte("dummy mp3 audio"), 0o644)
 	_ = os.WriteFile(filepath.Join(shareDir, "Song2.flac"), []byte("dummy flac audio"), 0o644)
+	origMountedAt := mountedAt
+	mountedAt = func(p string) bool { return filepath.Clean(p) == filepath.Clean(shareDir) }
+	defer func() { mountedAt = origMountedAt }()
 
 	tracks, err := s.driveListTracks(context.Background(), "mount\x00"+sftpMount.ID)
 	if err != nil {

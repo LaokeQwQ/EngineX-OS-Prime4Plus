@@ -1325,6 +1325,12 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 			hasMem = true
 		}
 	}
+	fastColor := func(c [4]byte) [4]byte {
+		if c == ([4]byte{}) {
+			return c
+		}
+		return [4]byte{255, c[1], c[2], c[3]}
+	}
 	var extra []rekordbox.Cue
 	for slot := 0; slot < 8; slot++ {
 		hc := deck.HotCues[slot]
@@ -1335,7 +1341,7 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 				HotCue:   uint32(slot + 1),
 				TimeMS:   uint32(math.Round(hc.Samples * 1000 / float64(sr))),
 				Name:     hc.Name,
-				Color:    [4]byte{hc.Color[1], hc.Color[2], hc.Color[3], hc.Color[0]},
+				Color:    fastColor(hc.Color),
 				Extended: true,
 			}
 			if pairedLoop {
@@ -1357,7 +1363,7 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 					TimeMS:   startMS,
 					EndMS:    endMS,
 					Name:     lp.Name,
-					Color:    [4]byte{lp.Color[1], lp.Color[2], lp.Color[3], lp.Color[0]},
+					Color:    fastColor(lp.Color),
 					Active:   lp.Active,
 					Extended: true,
 				})

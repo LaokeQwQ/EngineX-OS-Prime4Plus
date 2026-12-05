@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/dbhealer"
@@ -109,18 +111,21 @@ func Guardian(args []string, out, errOut io.Writer) int {
 	}
 	// Keep mount/boot database healing on CPU3 with SCHED_BATCH / nice 10 / BE-7.
 	_ = applyGuardianResourceGuard(resourceguard.MountConfig())
+	writeMode := *checkCopy == "" && !*bootReport && !*status
 	var hardTimer *time.Timer
 	if *deadline > 0 {
 		// Vendor images need not ship a timeout executable or BusyBox applet.
 		hardBudget := *deadline
-		if *dataOnly {
+		if writeMode {
 			hardBudget += guardianCleanupReserve + time.Second
 		}
-		// Data-only callers need a hard-stop cushion so the hook deadline wins
-		// the race. Other callers keep their exact historical timeout.
+		// Write callers need a hard-stop cushion so cooperative mountCtx cancellation
+		// wins the race, rolls back cleanly, releases the volume lock, and prints JSON.
 		hardTimer = time.AfterFunc(time.Until(commandStart.Add(hardBudget)), func() { os.Exit(124) })
 		defer hardTimer.Stop()
 	}
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
 	if *checkCopy != "" {
 		if fs.NArg() != 0 || *mount != "" || *status || *dataOnly || *recoverPlaylists || *reserve || *fixGrids || *bootReport {
 			fmt.Fprintln(errOut, "--check-copy cannot be combined with other operations")
@@ -168,6 +173,10 @@ func Guardian(args []string, out, errOut io.Writer) int {
 	// exactly one line of its own, see healLog.
 	healMode := !*status && !*reserve && (!*fixGrids || *dataOnly)
 	for _, m := range mounts {
+		if sigCtx.Err() != nil {
+			code = 1
+			break
+		}
 		mountStart := time.Now()
 		hl := healLog{mount: m, dataOnly: *dataOnly, budget: *deadline, mp3Why: "the heal did not run"}
 		var r dbhealer.Report
@@ -176,20 +185,32 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		// Every mode but --status changes the library. The volume's lock is taken once for the
 		// mount and handed to each step, so no other EngineX program writes between them. Busy
 		// after the wait: nothing is touched, the run fails and the next mount tries again.
-		hold, release := context.Background(), func() {}
+		hold, release := sigCtx, func() {}
 		var lockErr error
 		if !*status {
-			if hold, release, lockErr = rbstate.HoldVolume(hold, m, guardianLockWait(commandStart, *deadline)); lockErr != nil {
-				hold, release = context.Background(), func() {}
+			if hold, release, lockErr = rbstate.HoldVolume(sigCtx, m, guardianLockWait(commandStart, *deadline)); lockErr != nil {
+				hold, release = sigCtx, func() {}
 			}
 		}
+		makeBudgetCtx := func() (context.Context, context.CancelFunc) {
+			if *deadline <= 0 {
+				return hold, func() {}
+			}
+			remaining := guardianRemaining(commandStart, *deadline)
+			if remaining < 0 {
+				remaining = 0
+			}
+			return context.WithTimeout(hold, remaining)
+		}
 		runMP3Fix := func(budget time.Duration, mountOnly bool) {
-			if budget < 0 {
+			if budget < 0 || sigCtx.Err() != nil {
 				hl.mp3Why = "the mount budget ended"
 				return
 			}
 			began := time.Now()
-			mr, ferr := enginedb.FixMP3Grids(hold, m, enginedb.MP3GridOptions{
+			mp3Ctx, cancelMP3 := makeBudgetCtx()
+			defer cancelMP3()
+			mr, ferr := enginedb.FixMP3Grids(mp3Ctx, m, enginedb.MP3GridOptions{
 				Budget: mp3GridBudget(budget, mountOnly),
 			})
 			mp3Report = &mr
@@ -211,16 +232,20 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			r, err = dbhealer.InspectMount(m)
 		case *reserve:
 			r.Mount, r.CheckedAt = m, time.Now().UTC()
-			r.ReserveFixed, err = dbhealer.NormalizeMountReserveContext(hold, m)
+			mountCtx, cancelMount := makeBudgetCtx()
+			r.ReserveFixed, err = dbhealer.NormalizeMountReserveContext(mountCtx, m)
+			cancelMount()
 			r.Healthy = err == nil
 			if err == nil && *fixGrids {
 				runMP3Fix(guardianRemaining(commandStart, *deadline), false)
 			}
 		case *fixGrids && !*dataOnly && !*recoverPlaylists:
 			r.Mount, r.CheckedAt = m, time.Now().UTC()
-			mr, ferr := enginedb.FixMP3Grids(hold, m, enginedb.MP3GridOptions{
+			mountCtx, cancelMount := makeBudgetCtx()
+			mr, ferr := enginedb.FixMP3Grids(mountCtx, m, enginedb.MP3GridOptions{
 				Budget: mp3GridBudget(*deadline, false),
 			})
+			cancelMount()
 			mp3Report = &mr
 			err = ferr
 			r.Healthy = err == nil
@@ -229,15 +254,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), enginedb.ErrLibraryInUse
 				break
 			}
-			mountCtx := hold
-			cancelMount := func() {}
-			if *deadline > 0 {
-				remaining := guardianRemaining(commandStart, *deadline)
-				if remaining < 0 {
-					remaining = 0
-				}
-				mountCtx, cancelMount = context.WithTimeout(hold, remaining)
-			}
+			mountCtx, cancelMount := makeBudgetCtx()
 			budgetExpired := false
 			opts := dbhealer.MountOptions{
 				MaxSessions:                   *sessions,
@@ -246,13 +263,12 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				DeferSnapshot:                 true,
 				ExtractEmbeddedArtworkContext: enginedb.ExtractEmbeddedArtworkContext,
 			}
-			if *dataOnly {
-				r, err = dbhealer.HealMountWithOptions(mountCtx, m, opts)
-				budgetExpired = mountCtx.Err() != nil
-			} else {
-				r, err = dbhealer.HealMountWithOptions(hold, m, opts)
-			}
+			r, err = dbhealer.HealMountWithOptions(mountCtx, m, opts)
+			budgetExpired = mountCtx.Err() != nil
 			cancelMount()
+			if err == nil && sigCtx.Err() != nil {
+				err = sigCtx.Err()
+			}
 			if err != nil {
 				hl.mp3Why = "the heal failed"
 				break

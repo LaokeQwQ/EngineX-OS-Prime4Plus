@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Cd1s/EngineX-OS/internal/smbclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
@@ -174,10 +175,11 @@ func sshRunning(ctx context.Context, runner SystemRunner) bool {
 var sshPersistKeyDir = "/data/enginex"
 
 // chpasswd replaces files in /etc, which is read-only on Gen-2. Keep the shadow
-// copy on /data instead; openssl reads the password on stdin and produces crypt(3)'s SHA-512 hash.
+// copy on /data instead; openssl reads the password on stdin from a 0600 file so
+// it never appears in /proc/<pid>/cmdline.
 const sshSetPassword = `set -eu
 umask 077
-hash=$(printf '%s\n' "$1" | openssl passwd -6 -stdin)
+hash=$(openssl passwd -6 -stdin < "$1")
 [ -f "$2" ] || cp "$3" "$2"
 awk -F: -v hash="$hash" -v day="$(($(date +%s)/86400))" '
 BEGIN { OFS=":" }
@@ -407,7 +409,29 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 	}
 	shadowStore := filepath.Join(filepath.Dir(s.sshKeyStorePath()), "ssh-shadow")
 	if setPassword && deck {
-		if _, err := runner(r.Context(), "sh", "-c", sshSetPassword, "sh", *in.Password, shadowStore, "/etc/shadow"); err != nil {
+		if err := os.MkdirAll(filepath.Dir(shadowStore), 0o700); err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
+			return
+		}
+		pwFile, err := os.CreateTemp(filepath.Dir(shadowStore), ".ssh-pw-*")
+		if err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
+			return
+		}
+		pwPath := pwFile.Name()
+		defer os.Remove(pwPath)
+		if err := pwFile.Chmod(0o600); err != nil {
+			_ = pwFile.Close()
+			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
+			return
+		}
+		_, werr := pwFile.WriteString(*in.Password + "\n")
+		cerr := pwFile.Close()
+		if werr != nil || cerr != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
+			return
+		}
+		if _, err := runner(r.Context(), "sh", "-c", sshSetPassword, "sh", pwPath, shadowStore, "/etc/shadow"); err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
 			return
 		}
@@ -584,9 +608,142 @@ func (m RemoteMount) smbURL() string {
 	return (&url.URL{Scheme: "smb", Host: host, Path: "/" + strings.TrimLeft(m.RemotePath, "/")}).String()
 }
 
+func (s *Server) validMountPoint(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	clean := filepath.Clean(p)
+	root := filepath.Clean(s.mediaRoot())
+	return filepath.Dir(clean) == root && plainName(filepath.Base(clean))
+}
+
+func sanitizeMountName(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "-.")
+	if out == "" {
+		return "share"
+	}
+	return out
+}
+
+func hasControlOrSpace(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	})
+}
+
+func validateMountCred(field, val string) error {
+	if strings.ContainsAny(val, ",\r\n\x00") || strings.ContainsFunc(val, unicode.IsControl) {
+		return fmt.Errorf("invalid %s: must not contain commas or control characters", field)
+	}
+	return nil
+}
+
+func validateMountHostIP(ctx context.Context, hostname string) error {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostname), "[]"))
+	if h == "" {
+		return errors.New("host cannot be empty")
+	}
+	if !nasAllowLoopback.Load() && (h == "localhost" || strings.HasSuffix(h, ".localhost")) {
+		return errors.New("invalid host: loopback address is not allowed")
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		if disallowedNASIP(ip) {
+			return errors.New("invalid host: target address is not allowed")
+		}
+		return nil
+	}
+	if ctx != nil {
+		lookupCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if ips, err := net.DefaultResolver.LookupIPAddr(lookupCtx, h); err == nil {
+			for _, ipa := range ips {
+				if disallowedNASIP(ipa.IP) {
+					return errors.New("invalid host: resolved address is not allowed")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateMountHost(ctx context.Context, proto, host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return errors.New("host cannot be empty")
+	}
+	if strings.HasPrefix(host, "-") || hasControlOrSpace(host) {
+		return errors.New("invalid host")
+	}
+	switch strings.ToLower(proto) {
+	case "webdav":
+		rawURL := host
+		if !strings.Contains(rawURL, "://") {
+			rawURL = "http://" + rawURL
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return errors.New("invalid WebDAV host")
+		}
+		if strings.HasPrefix(u.Hostname(), "-") {
+			return errors.New("invalid WebDAV host")
+		}
+		return validateMountHostIP(ctx, u.Hostname())
+	default:
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			inner := host[1 : len(host)-1]
+			if net.ParseIP(inner) == nil {
+				return errors.New("invalid host")
+			}
+			return validateMountHostIP(ctx, inner)
+		}
+		if strings.ContainsAny(host, "/\\@:") {
+			return errors.New("invalid host")
+		}
+		return validateMountHostIP(ctx, host)
+	}
+}
+
+func validateMountFields(ctx context.Context, m RemoteMount) error {
+	if err := validateMountHost(ctx, m.Protocol, m.Host); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(m.RemotePath, unicode.IsControl) || strings.HasPrefix(strings.TrimSpace(m.RemotePath), "-") {
+		return errors.New("invalid remotePath")
+	}
+	if strings.HasPrefix(m.Username, "-") {
+		return errors.New("invalid username")
+	}
+	if err := validateMountCred("username", m.Username); err != nil {
+		return err
+	}
+	if err := validateMountCred("password", m.Password); err != nil {
+		return err
+	}
+	if strings.ContainsFunc(m.Options, unicode.IsControl) {
+		return errors.New("invalid mount options")
+	}
+	return nil
+}
+
 func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
+	if !s.validMountPoint(m.MountPoint) {
+		return errors.New("invalid mount point")
+	}
+	if err := validateMountFields(ctx, *m); err != nil {
+		return err
+	}
 	runner := getSystemRunner()
-	_ = os.MkdirAll(m.MountPoint, 0o755)
+	if err := os.MkdirAll(m.MountPoint, 0o755); err != nil {
+		return err
+	}
 
 	switch strings.ToLower(m.Protocol) {
 	case "sftp", "sshfs":
@@ -601,7 +758,7 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 		if m.Username != "" {
 			target = fmt.Sprintf("%s@%s:%s", m.Username, m.Host, m.RemotePath)
 		}
-		args := []string{"-p", portStr, target, m.MountPoint, "-o", "reconnect,ServerAliveInterval=15"}
+		args := []string{"-p", portStr, "-o", "reconnect,ServerAliveInterval=15", "--", target, m.MountPoint}
 		if _, err := runner(ctx, "sshfs", args...); err != nil {
 			return err
 		}
@@ -626,11 +783,41 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 		if m.Port > 0 {
 			opts = append(opts, fmt.Sprintf("port=%d", m.Port))
 		}
-		if m.Username != "" {
-			opts = append(opts, fmt.Sprintf("username=%s", m.Username))
-		}
-		if m.Password != "" {
-			opts = append(opts, fmt.Sprintf("password=%s", m.Password))
+		if m.Username != "" || m.Password != "" {
+			credDir := s.cfg.StateDir
+			if credDir == "" {
+				credDir = os.TempDir()
+			}
+			if err := os.MkdirAll(credDir, 0o700); err != nil {
+				return err
+			}
+			cf, err := os.CreateTemp(credDir, ".cifs-cred-*")
+			if err != nil {
+				return err
+			}
+			credPath := cf.Name()
+			defer os.Remove(credPath)
+			if err := cf.Chmod(0o600); err != nil {
+				_ = cf.Close()
+				return err
+			}
+			var credBuf strings.Builder
+			if m.Username != "" {
+				credBuf.WriteString("username=")
+				credBuf.WriteString(m.Username)
+				credBuf.WriteByte('\n')
+			}
+			if m.Password != "" {
+				credBuf.WriteString("password=")
+				credBuf.WriteString(m.Password)
+				credBuf.WriteByte('\n')
+			}
+			_, werr := cf.WriteString(credBuf.String())
+			cerr := cf.Close()
+			if werr != nil || cerr != nil {
+				return errors.New("could not prepare CIFS credentials")
+			}
+			opts = append(opts, "credentials="+credPath)
 		} else {
 			opts = append(opts, "guest")
 		}
@@ -665,6 +852,9 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 }
 
 func (s *Server) unmountRemote(ctx context.Context, m *RemoteMount) error {
+	if !s.validMountPoint(m.MountPoint) {
+		return errors.New("invalid mount point")
+	}
 	runner := getSystemRunner()
 	_, err := runner(ctx, "umount", m.MountPoint)
 	if err == nil {
@@ -799,8 +989,8 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host := strings.TrimSpace(in.Host)
-	if host == "" {
-		fail(w, http.StatusBadRequest, errors.New("host cannot be empty"))
+	if err := validateMountHost(r.Context(), proto, host); err != nil {
+		fail(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -826,12 +1016,36 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = fmt.Sprintf("%s-%s", proto, strings.ReplaceAll(host, ".", "-"))
+		name = fmt.Sprintf("%s-%s", proto, sanitizeMountName(host))
+	}
+	if !plainName(name) || strings.HasPrefix(name, "-") {
+		fail(w, http.StatusBadRequest, errors.New("invalid mount name"))
+		return
 	}
 
-	mountPoint := strings.TrimSpace(in.MountPoint)
-	if mountPoint == "" {
-		mountPoint = filepath.Join(s.mediaRoot(), name)
+	mountPoint := filepath.Join(s.mediaRoot(), name)
+	if custom := strings.TrimSpace(in.MountPoint); custom != "" && filepath.Clean(custom) != filepath.Clean(mountPoint) {
+		fail(w, http.StatusBadRequest, errors.New("custom mountPoint is not allowed"))
+		return
+	}
+
+	pass := in.Password
+	if pass == "***" {
+		pass = ""
+	}
+	candidate := RemoteMount{
+		Protocol:   proto,
+		Host:       host,
+		Port:       port,
+		RemotePath: strings.TrimSpace(in.RemotePath),
+		Username:   strings.TrimSpace(in.Username),
+		Password:   pass,
+		MountPoint: mountPoint,
+		Options:    strings.TrimSpace(in.Options),
+	}
+	if err := validateMountFields(r.Context(), candidate); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
 	}
 
 	enabled := true
@@ -866,23 +1080,18 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	pass := in.Password
-	if pass == "***" {
-		pass = ""
-	}
-
 	m := RemoteMount{
 		ID:         id,
 		Name:       name,
 		Protocol:   proto,
 		Host:       host,
 		Port:       port,
-		RemotePath: strings.TrimSpace(in.RemotePath),
-		Username:   strings.TrimSpace(in.Username),
+		RemotePath: candidate.RemotePath,
+		Username:   candidate.Username,
 		Password:   pass,
 		MountPoint: mountPoint,
 		Enabled:    enabled,
-		Options:    strings.TrimSpace(in.Options),
+		Options:    candidate.Options,
 	}
 	// An empty or "***" password keeps the saved one only for the same server, port and
 	// path (the rule of every other editor): a mount moved to another address never takes

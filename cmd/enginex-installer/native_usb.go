@@ -128,23 +128,21 @@ func tryUSB(ctx context.Context, o *options, board string) (found bool, err erro
 		if o.RestoreStock {
 			return true, errors.New("2nd-gen stock restore uses LAN/SSH --uninstall; nothing flashed")
 		}
-		if len(c.info.Interfaces) != 0 {
-			// On Darwin, Enumerate() populates Interfaces with empty Endpoints until Open().
-			// Validate descriptors eagerly only when enumeration already provided them (Linux),
-			// and always defer Open() past the confirmation prompts.
-			if len(c.it.Endpoints) != 0 {
-				eps, epErr := extractEndpoints(c.info.Interfaces, c.it, true)
-				if epErr != nil {
-					return false, epErr
-				}
-				if vErr := eps.Validate(); vErr != nil {
-					return false, vErr
-				}
-				c.eps = eps
+		// On Darwin and Windows WinUSB, Enumerate() omits Endpoints (or Interfaces) until Open().
+		// Validate descriptors eagerly only when enumeration already provided them (Linux),
+		// and always defer Open() past the confirmation prompts to flashAZAttempt().
+		if len(c.info.Interfaces) != 0 && len(c.it.Endpoints) != 0 {
+			eps, epErr := extractEndpoints(c.info.Interfaces, c.it, true)
+			if epErr != nil {
+				return false, epErr
 			}
-			s := &updateSession{azTarget: &c}
-			return true, modeAZ(ctx, o, s, board, usbLine(c.info))
+			if vErr := eps.Validate(); vErr != nil {
+				return false, vErr
+			}
+			c.eps = eps
 		}
+		s := &updateSession{azTarget: &c}
+		return true, modeAZ(ctx, o, s, board, usbLine(c.info))
 	}
 	dev, err := openUSB(ctx, o, c)
 	if err != nil {
@@ -164,10 +162,8 @@ func tryUSB(ctx context.Context, o *options, board string) (found bool, err erro
 	if err != nil {
 		return false, err
 	}
-	if c.az {
-		c.info, c.eps = dev.Info(), eps
-		s.azTarget = &c
-		return true, modeAZ(ctx, o, s, board, usbLine(c.info))
+	if err := eps.Validate(); err != nil {
+		return false, err
 	}
 	s.fb, err = fastboot.New(dev, eps, fastboot.WithOnInfo(func(info string) { fmt.Fprintln(o.Out, info) }))
 	if err != nil {
@@ -198,6 +194,13 @@ func updateInterface(it usb.Interface, az bool) bool {
 func transferProgress(o *options) proto.ProgressFunc {
 	lastPhase, lastPercent := "", -1
 	return func(p proto.Progress) {
+		if p.Total <= 0 {
+			if p.Phase != lastPhase {
+				fmt.Fprintf(o.Out, "%s: %d bytes\n", p.Phase, p.Sent)
+				lastPhase, lastPercent = p.Phase, -1
+			}
+			return
+		}
 		percent := int(p.Sent * 100 / p.Total)
 		if p.Phase != lastPhase || percent != lastPercent {
 			fmt.Fprintf(o.Out, "%s: %d/%d bytes (%d%%)\n", p.Phase, p.Sent, p.Total, percent)

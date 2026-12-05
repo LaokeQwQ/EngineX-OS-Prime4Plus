@@ -176,16 +176,23 @@ func (r *exportRun) beatLoop() {
 			tick = time.NewTicker(playPoll)
 			tickC = tick.C
 		}
+		var pkt []byte
+		var peers []net.IP
+		var conn *net.UDPConn
 		if beat != last {
 			if last >= 0 && r.player != 0 { // not on the first sample: that is mid-beat
-				pkt := r.beatPacket(r.deck, beat, frac)
-				for _, ip := range r.peerIPsLocked() {
-					r.sendLocked(r.beatConn(), pkt, &net.UDPAddr{IP: ip, Port: 50001})
-				}
+				pkt = r.beatPacket(r.deck, beat, frac)
+				peers = r.peerIPsLocked()
+				conn = r.beatConn()
 			}
 			last = beat
 		}
 		r.mu.Unlock()
+		if pkt != nil {
+			for _, ip := range peers {
+				r.sendLocked(conn, pkt, &net.UDPAddr{IP: ip, Port: 50001})
+			}
+		}
 	}
 	step(time.Now())
 	for {
@@ -914,11 +921,13 @@ func (r *exportRun) close() {
 		r.db.Close()
 	}
 	if r.nfs != nil {
+		stopEngineExportWorker(r.nfs.Root)
 		r.nfs.Close()
 	}
 	r.wg.Wait()
 }
 func (r *exportRun) chooseLocked(now time.Time) {
+	r.reclaimMasterLocked(now)
 	used := [7]bool{}
 	playerPeers := 0
 	allowSix := true
@@ -1012,13 +1021,32 @@ func (r *exportRun) deckLocked(n byte) ExportDeck {
 	}
 	return r.deck
 }
+
+// readRetryWait pauses briefly after a transient UDP read error unless export is closing.
+func (r *exportRun) readRetryWait() bool {
+	timer := time.NewTimer(20 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-r.done:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func (r *exportRun) receivePeers() {
 	defer r.wg.Done()
 	b := make([]byte, 2048)
 	for {
 		n, addr, err := r.discovery.ReadFromUDP(b)
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if !r.readRetryWait() {
+				return
+			}
+			continue
 		}
 		if n >= 0x26 && string(b[:10]) == magic && (b[10] == 0 || b[10] == 2 || b[10] == 4) && r.network.Contains(addr.IP) {
 			r.mu.Lock()
@@ -1145,10 +1173,16 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 	for {
 		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if !r.readRetryWait() {
+				return
+			}
+			continue
 		}
 		if r.observe != nil {
-			if d, err := ParsePacket(b[:n], 50002, addr.IP); err == nil && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
+			if d, err := ParsePacket(b[:n], 50002, addr.IP); err == nil && ((d.Number >= 1 && d.Number <= 6) || IsRekordbox(d)) && r.network.Contains(addr.IP) {
 				select {
 				case r.updates <- d:
 				default:
@@ -1219,6 +1253,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	if r.masters == nil {
 		r.masters = map[byte]time.Time{}
 	}
+	r.peerMasterLocked(now) // prune expired entries before checking the 16-entry cap
 	if len(r.masters) < 16 || !r.masters[number].IsZero() {
 		r.masters[number] = now
 	}
@@ -1245,15 +1280,27 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	}
 }
 
-// peerMasterLocked: another player's status claimed tempo master within the
-// last second (they send one every 200 ms). Caller holds r.mu.
+// peerMasterLocked prunes expired peer masters and reports whether another player's
+// status claimed tempo master within the last second (they send one every 200 ms).
+// Caller holds r.mu.
 func (r *exportRun) peerMasterLocked(now time.Time) bool {
-	for _, at := range r.masters {
-		if now.Sub(at) < time.Second {
-			return true
+	active := false
+	for number, at := range r.masters {
+		if now.Sub(at) >= time.Second {
+			delete(r.masters, number)
+		} else {
+			active = true
 		}
 	}
-	return false
+	return active
+}
+
+// reclaimMasterLocked prunes expired peer masters and clears yielded once no live
+// peer holds tempo master and our master deck is playing. Caller holds r.mu.
+func (r *exportRun) reclaimMasterLocked(now time.Time) {
+	if !r.peerMasterLocked(now) && r.yielded && r.deck.Master && r.deckLocked(r.masterPlayerLocked()).Playing {
+		r.yielded = false
+	}
 }
 
 func digit(c byte) bool { return c >= '0' && c <= '9' }
@@ -1267,7 +1314,13 @@ func (r *exportRun) receiveBeats() {
 	for {
 		n, addr, err := r.beat.ReadFromUDP(b)
 		if err != nil {
-			return
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if !r.readRetryWait() {
+				return
+			}
+			continue
 		}
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
@@ -1528,7 +1581,9 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	binary.BigEndian.PutUint32(b[0xa0:], 0xffffffff)
 	master := false
 	if unit {
-		master = r.masterLocked(time.Now())
+		now := time.Now()
+		r.reclaimMasterLocked(now)
+		master = r.masterLocked(now)
 		if r.wasMaster && !master {
 			r.syncN = max(r.syncN, r.syncMax) + 1 // as a player does when it gives master up
 		}
@@ -1607,30 +1662,37 @@ func (r *exportRun) peerIPsLocked(announced ...time.Time) []net.IP {
 
 func (r *exportRun) sendStatus() bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	now := time.Now()
+	r.reclaimMasterLocked(now)
+	hasPeers := r.hasLivePeersLocked(now)
 	if r.player == 0 {
 		r.announced = time.Time{}
-		return r.hasLivePeersLocked(now)
+		r.mu.Unlock()
+		return hasPeers
 	}
 	if r.announced.IsZero() {
 		r.announced = now
 	}
 	peers := r.peerIPsLocked(r.announced)
 	if len(peers) == 0 {
-		return r.hasLivePeersLocked(now)
+		r.mu.Unlock()
+		return hasPeers
 	}
-	pkt := r.statusPacket() // identical for every peer
-	for _, ip := range peers {
-		r.sendLocked(r.status, pkt, &net.UDPAddr{IP: ip, Port: 50002})
-	}
+	masterPlayer := r.masterPlayerLocked()
+	pkts := make([][]byte, 0, max(1, len(r.players)))
+	pkts = append(pkts, r.statusPacket())
 	for _, n := range r.players {
-		if n != r.masterPlayerLocked() {
-			pkt := r.statusFor(n, r.deckLocked(n), false)
-			for _, ip := range peers {
-				r.sendLocked(r.status, pkt, &net.UDPAddr{IP: ip, Port: 50002})
-			}
+		if n != masterPlayer {
+			pkts = append(pkts, r.statusFor(n, r.deckLocked(n), false))
 		}
 	}
-	return r.hasLivePeersLocked(now)
+	conn := r.status
+	r.mu.Unlock()
+
+	for _, pkt := range pkts {
+		for _, ip := range peers {
+			r.sendLocked(conn, pkt, &net.UDPAddr{IP: ip, Port: 50002})
+		}
+	}
+	return hasPeers
 }

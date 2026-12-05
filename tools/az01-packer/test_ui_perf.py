@@ -645,7 +645,7 @@ class SessionLongevityTest(unittest.TestCase):
             self.assertIn('row.modelData.albumArt === "image://streaming/"', browse_art)
 
     def test_generated_packs_compile_and_contain_s7_fixes_when_lab_present(self):
-        lab = Path(legacy.LAB)
+        lab = legacy.lab_path()
         lab_roots = [
             ("5.4.0", lab / "5.4.0/qrc", "Skins/Embedded/"),
         ]

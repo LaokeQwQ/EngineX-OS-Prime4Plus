@@ -5,6 +5,7 @@ package wifi
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"syscall"
@@ -108,13 +109,53 @@ func reply(b []byte, family uint16, seq uint32, ack bool) ([]byte, error) {
 	return nil, fmt.Errorf("nl80211: unexpected reply")
 }
 
+const netlinkTimeout = 3 * time.Second
+
+func setSocketTimeout(fd, opt int, d time.Duration) {
+	if d < time.Millisecond {
+		d = time.Millisecond
+	}
+	tv := unix.NsecToTimeval(int64(d))
+	_ = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &tv)
+}
+
+func retryEINTR(deadline time.Time, fn func() error, onRetry func(time.Duration)) error {
+	for {
+		err := fn()
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return unix.ETIMEDOUT
+		}
+		if onRetry != nil {
+			onRetry(rem)
+		}
+	}
+}
+
 func exchange(fd int, family uint16, command byte, seq uint32, ack bool, attrs ...[]byte) ([]byte, error) {
-	if err := unix.Sendto(fd, message(family, command, seq, ack, attrs...), 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+	deadline := time.Now().Add(netlinkTimeout)
+	msg := message(family, command, seq, ack, attrs...)
+	to := &unix.SockaddrNetlink{Family: unix.AF_NETLINK}
+	if err := retryEINTR(deadline, func() error {
+		return unix.Sendto(fd, msg, 0, to)
+	}, func(rem time.Duration) {
+		setSocketTimeout(fd, unix.SO_SNDTIMEO, rem)
+	}); err != nil {
 		return nil, fmt.Errorf("nl80211: send: %w", err)
 	}
 	b := make([]byte, 64<<10)
-	n, from, err := unix.Recvfrom(fd, b, 0)
-	if err != nil {
+	var n int
+	var from unix.Sockaddr
+	if err := retryEINTR(deadline, func() error {
+		var err error
+		n, from, err = unix.Recvfrom(fd, b, 0)
+		return err
+	}, func(rem time.Duration) {
+		setSocketTimeout(fd, unix.SO_RCVTIMEO, rem)
+	}); err != nil {
 		return nil, fmt.Errorf("nl80211: receive: %w", err)
 	}
 	if peer, ok := from.(*unix.SockaddrNetlink); !ok || peer.Pid != 0 {
@@ -129,7 +170,7 @@ func socket() (int, uint16, error) {
 		return -1, 0, err
 	}
 	fail := func(err error) (int, uint16, error) { unix.Close(fd); return -1, 0, err }
-	tv := unix.NsecToTimeval(int64(3 * time.Second))
+	tv := unix.NsecToTimeval(int64(netlinkTimeout))
 	for _, opt := range []int{unix.SO_RCVTIMEO, unix.SO_SNDTIMEO} {
 		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, opt, &tv); err != nil {
 			return fail(err)

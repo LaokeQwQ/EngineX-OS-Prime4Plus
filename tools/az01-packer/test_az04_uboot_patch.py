@@ -12,7 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import az04_uboot_patch as patcher
 
-FIRMWARE = Path(legacy.LAB + '/fw-5.3.0-gen2/SYSTEMONE-5.3.0-Update.img')
+FIRMWARE = legacy.lab_path() / 'fw-5.3.0-gen2/SYSTEMONE-5.3.0-Update.img'
 
 
 @unittest.skipUnless(FIRMWARE.is_file(), 'SYSTEMONE 5.3.0 firmware not available')

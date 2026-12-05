@@ -18,15 +18,25 @@ struct sc_pfx_route {
     unsigned reset_epoch, audio_reset;
     unsigned audio_epoch, render_epoch; /* audio owner only */
     struct sc_pfx_instance dsp;
+    struct sc_pfx_ms ms;
 };
+#ifdef SC_PFX_ROUTES_DYNAMIC
+static struct sc_pfx_route *sc_pfx_routes;
+static inline struct sc_pfx_route *sc_pfx_routes_ptr(void) {
+    return __atomic_load_n(&sc_pfx_routes, __ATOMIC_ACQUIRE);
+}
+#else
 static struct sc_pfx_route sc_pfx_routes[SC_PFX_UNITS];
+static inline struct sc_pfx_route *sc_pfx_routes_ptr(void) { return sc_pfx_routes; }
+#endif
 static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect);
 static inline unsigned sc_pfx_bits(float f) { unsigned n; memcpy(&n, &f, 4); return n; }
 static inline float sc_pfx_float(unsigned n) { float f; memcpy(&f, &n, 4); return f; }
 
 static inline void sc_pfx_select(unsigned unit, unsigned mode) {
-    if (unit >= SC_PFX_UNITS || mode > SC_PFX_FLANGER) return;
-    struct sc_pfx_route *r = &sc_pfx_routes[unit];
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || unit >= SC_PFX_UNITS || mode > SC_PFX_FLANGER) return;
+    struct sc_pfx_route *r = &routes[unit];
     unsigned old = __atomic_load_n(&r->route, __ATOMIC_RELAXED);
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
     if ((old & 7) && mode && bound && ((bound ^ old) & ~7u) == 0) {
@@ -38,8 +48,9 @@ static inline void sc_pfx_select(unsigned unit, unsigned mode) {
 }
 
 static inline int sc_pfx_arm(unsigned unit, unsigned mode, unsigned a, unsigned b) {
-    if (unit >= SC_PFX_UNITS) return 0;
-    struct sc_pfx_route *r = &sc_pfx_routes[unit];
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || unit >= SC_PFX_UNITS) return 0;
+    struct sc_pfx_route *r = &routes[unit];
     unsigned old = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
     if (mode && (old & 7) && bound && ((bound ^ old) & ~7u) == 0) {
@@ -63,10 +74,11 @@ static inline int sc_pfx_arm(unsigned unit, unsigned mode, unsigned a, unsigned 
  * ChannelDJFx owner. Both must arrive on the same owner in the same generation.
  * Consumed messages never reach stock Mix, so the handshake cannot duck audio. */
 static inline int sc_pfx_challenge(void *owner, float value) {
-    if (!owner) return 0;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner) return 0;
     unsigned bits = sc_pfx_bits(value);
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        struct sc_pfx_route *r = &routes[i];
         unsigned generation = __atomic_load_n(&r->challenge_route, __ATOMIC_ACQUIRE);
         if (!generation || generation != __atomic_load_n(&r->route, __ATOMIC_ACQUIRE)) continue;
         if (bits == __atomic_load_n(&r->challenge_a, __ATOMIC_RELAXED)) {
@@ -88,10 +100,11 @@ static inline int sc_pfx_challenge(void *owner, float value) {
 }
 
 static inline int sc_pfx_bind_context(void *owner, void *effect) {
-    if (!owner || !effect) return 0;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner || !effect) return 0;
     unsigned found = SC_PFX_UNITS;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        struct sc_pfx_route *r = &routes[i];
         if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner ||
             !(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7)) continue;
         if (found != SC_PFX_UNITS) return 0;
@@ -101,8 +114,9 @@ static inline int sc_pfx_bind_context(void *owner, void *effect) {
 }
 
 static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect) {
-    if (unit >= SC_PFX_UNITS || !owner || !effect) return 0;
-    struct sc_pfx_route *r = &sc_pfx_routes[unit];
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || unit >= SC_PFX_UNITS || !owner || !effect) return 0;
+    struct sc_pfx_route *r = &routes[unit];
     unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
     if (!(route & 7)) return 0;
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
@@ -117,18 +131,20 @@ static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect) {
 }
 
 static inline void sc_pfx_unbind_owner(void *owner) {
-    if (!owner) return;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        if (__atomic_load_n(&sc_pfx_routes[i].owner, __ATOMIC_ACQUIRE) == owner) {
-            __atomic_store_n(&sc_pfx_routes[i].bound, 0, __ATOMIC_RELEASE);
-            __atomic_store_n(&sc_pfx_routes[i].owner, NULL, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&routes[i].owner, __ATOMIC_ACQUIRE) == owner) {
+            __atomic_store_n(&routes[i].bound, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&routes[i].owner, NULL, __ATOMIC_RELEASE);
         }
 }
 
 static inline void sc_pfx_forget_owner(void *owner) {
-    if (!owner) return;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        struct sc_pfx_route *r = &routes[i];
         if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) == owner ||
             __atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE) == owner) {
             __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
@@ -149,10 +165,11 @@ static inline void sc_pfx_forget_owner(void *owner) {
 
 /* Event thread: a later render starts with fresh delay/roll state after off/on. */
 static inline void sc_pfx_reset_owner(void *owner) {
-    if (!owner) return;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-        if (__atomic_load_n(&sc_pfx_routes[i].owner, __ATOMIC_ACQUIRE) == owner)
-            __atomic_fetch_add(&sc_pfx_routes[i].reset_epoch, 1, __ATOMIC_RELEASE);
+        if (__atomic_load_n(&routes[i].owner, __ATOMIC_ACQUIRE) == owner)
+            __atomic_fetch_add(&routes[i].reset_epoch, 1, __ATOMIC_RELEASE);
 }
 
 static inline void sc_pfx_activate(struct sc_pfx_route *r) {
@@ -161,9 +178,10 @@ static inline void sc_pfx_activate(struct sc_pfx_route *r) {
 }
 
 static inline void sc_pfx_control(void *owner, unsigned kind, float value) {
-    if (!owner || !(value >= 0 && value <= 1)) return;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !owner || !(value >= 0 && value <= 1)) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        struct sc_pfx_route *r = &routes[i];
         if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
         unsigned *p = kind == 0 ? &r->mix : (kind == 1 ? &r->parameter : &r->time);
         __atomic_store_n(p, sc_pfx_bits(value), __ATOMIC_RELEASE);
@@ -171,11 +189,12 @@ static inline void sc_pfx_control(void *owner, unsigned kind, float value) {
 }
 
 static inline struct sc_pfx_route *sc_pfx_enter_input(void *effect, void *buffers, unsigned *mode) {
-    if (!effect) return NULL;
+    struct sc_pfx_route *routes = sc_pfx_routes_ptr();
+    if (!routes || !effect) return NULL;
     struct sc_pfx_route *found = NULL;
     unsigned generation = 0;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        struct sc_pfx_route *r = &sc_pfx_routes[i];
+        struct sc_pfx_route *r = &routes[i];
         unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
         unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
         if (!(route & 7) || !bound || ((bound ^ route) & ~7u) ||

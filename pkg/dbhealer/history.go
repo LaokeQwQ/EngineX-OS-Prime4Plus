@@ -5,11 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const (
@@ -421,6 +424,8 @@ func cleanHistoryOrphansTx(ctx context.Context, tx *sql.Tx) (int, error) {
 	return int(deleted), nil
 }
 
+var historyFSAvailableBytes = fsAvailableBytes
+
 func fsAvailableBytes(dir string) (uint64, error) {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(dir, &fs); err != nil {
@@ -430,6 +435,48 @@ func fsAvailableBytes(dir string) (uint64, error) {
 		return 0, fmt.Errorf("invalid filesystem block size %d", fs.Bsize)
 	}
 	return uint64(fs.Bavail) * uint64(fs.Bsize), nil
+}
+
+// tuneHistoryContext sets durability and performance pragmas on hm.db without
+// executing PRAGMA optimize (which creates sqlite_stat1 and breaks Engine 5.3+'s
+// hm.db schema check).
+func tuneHistoryContext(ctx context.Context, db *sql.DB) error {
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	for _, p := range []string{"PRAGMA synchronous=FULL", "PRAGMA mmap_size=134217728", "PRAGMA temp_store=MEMORY"} {
+		if _, err := db.ExecContext(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkHistoryVacuumSpace(ctx context.Context, db *sql.DB, path string) (liveBytes uint64, skipReason string, ok bool) {
+	var pageCount, freelist, pageSize int64
+	if err := db.QueryRowContext(ctx, "PRAGMA page_count").Scan(&pageCount); err != nil || pageCount <= 0 {
+		return 0, "", false
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA freelist_count").Scan(&freelist); err != nil || freelist < 0 {
+		return 0, "", false
+	}
+	if err := db.QueryRowContext(ctx, "PRAGMA page_size").Scan(&pageSize); err != nil || pageSize <= 0 {
+		return 0, "", false
+	}
+	livePages := pageCount - freelist
+	if livePages < 0 {
+		livePages = 0
+	}
+	liveBytes = uint64(livePages) * uint64(pageSize)
+	fileBytes := uint64(pageCount) * uint64(pageSize)
+	targetNeed := fileBytes + liveBytes*2 + minVacuumTargetMargin
+	if avail, err := historyFSAvailableBytes(filepath.Dir(path)); err != nil || avail < targetNeed {
+		return liveBytes, "insufficient target drive free space", false
+	}
+	tempNeed := liveBytes*2 + minVacuumTempMargin
+	if avail, err := historyFSAvailableBytes(os.TempDir()); err != nil || avail < tempNeed {
+		return liveBytes, "insufficient temporary free space", false
+	}
+	return liveBytes, "", true
 }
 
 // compactHistoryIfNeeded reclaims dead freelist pages in hm.db with VACUUM
@@ -469,19 +516,14 @@ func compactHistoryIfNeeded(ctx context.Context, db *sql.DB, path string, change
 		livePages = 0
 	}
 	liveBytes := uint64(livePages) * uint64(pageSize)
-	fileBytes := uint64(pageCount) * uint64(pageSize)
 	if _, hasDeadline := ctx.Deadline(); hasDeadline && liveBytes > maxMountVacuumLiveBytes {
 		r.Warnings = append(r.Warnings, "history: skipped mount compaction (live size exceeds mount budget)")
 		return
 	}
-	targetNeed := fileBytes + liveBytes*2 + minVacuumTargetMargin
-	if avail, err := fsAvailableBytes(filepath.Dir(path)); err != nil || avail < targetNeed {
-		r.Warnings = append(r.Warnings, "history: skipped compaction (insufficient target drive free space)")
-		return
-	}
-	tempNeed := liveBytes*2 + minVacuumTempMargin
-	if avail, err := fsAvailableBytes(os.TempDir()); err != nil || avail < tempNeed {
-		r.Warnings = append(r.Warnings, "history: skipped compaction (insufficient temporary free space)")
+	if _, reason, ok := checkHistoryVacuumSpace(ctx, db, path); !ok {
+		if reason != "" {
+			r.Warnings = append(r.Warnings, "history: skipped compaction ("+reason+")")
+		}
 		return
 	}
 	if err := clampBusyTimeout(ctx, db); err != nil {
@@ -505,6 +547,26 @@ var historyBeforeVacuum func(string)
 
 // PruneHistoryDBContext is PruneHistoryDB while honoring ctx cancellation across prune statements and compaction.
 func PruneHistoryDBContext(ctx context.Context, path string, maxSessions int) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(path)
+	lib := filepath.Dir(dir)
+	if strings.EqualFold(filepath.Base(dir), "Database2") && strings.EqualFold(filepath.Base(lib), "Engine Library") {
+		mount := filepath.Dir(lib)
+		var release func()
+		var err error
+		if ctx, release, err = rbstate.HoldVolume(ctx, mount, healLockWait(ctx)); err != nil {
+			return fmt.Errorf("lock volume %s: %w", mount, err)
+		}
+		defer release()
+		if mountLibraryInUse(mount) {
+			return errLibraryInUse
+		}
+	}
 	_, err := pruneHistoryDBContext(ctx, path, maxSessions)
 	return err
 }
@@ -542,7 +604,7 @@ func pruneHistoryDBContext(ctx context.Context, path string, maxSessions int) (p
 	if err = verifyHistoryHeader(ctx, db, false); err != nil {
 		return false, err
 	}
-	if err = tuneContext(ctx, db, false); err != nil {
+	if err = tuneHistoryContext(ctx, db); err != nil {
 		return false, err
 	}
 	deleted := int64(0)
@@ -664,16 +726,19 @@ func pruneHistoryDBContext(ctx context.Context, path string, maxSessions int) (p
 		return false, err
 	}
 	if deleted > 0 {
-		if historyBeforeVacuum != nil {
-			historyBeforeVacuum(path)
+		if _, reason, ok := checkHistoryVacuumSpace(ctx, db, path); !ok {
+			if reason != "" {
+				log.Printf("dbhealer: history: skipped prune compaction on %s (%s)", path, reason)
+			}
+		} else {
+			if historyBeforeVacuum != nil {
+				historyBeforeVacuum(path)
+			}
+			_, err = db.ExecContext(ctx, "VACUUM")
+			if err != nil {
+				return true, fmt.Errorf("history pruned; compaction failed: %w", err)
+			}
 		}
-		_, err = db.ExecContext(ctx, "VACUUM")
-		if err != nil {
-			return true, fmt.Errorf("history pruned; compaction failed: %w", err)
-		}
-	}
-	if _, err = db.ExecContext(ctx, "PRAGMA optimize"); err != nil {
-		return committedDelete, err
 	}
 	closed = true
 	if err = db.Close(); err != nil {

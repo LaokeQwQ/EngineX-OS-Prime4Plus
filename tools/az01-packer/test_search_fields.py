@@ -9,10 +9,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from legacy_names import LAB as LAB_STR
+import legacy_names as legacy
 
 REPO = Path(__file__).resolve().parents[2]
-LAB = Path(LAB_STR)
+LAB = legacy.lab_path()
 BUILDER = REPO / "tools" / "ui-mod" / "build_packs.py"
 
 spec = importlib.util.spec_from_file_location("build_packs_s23", BUILDER)

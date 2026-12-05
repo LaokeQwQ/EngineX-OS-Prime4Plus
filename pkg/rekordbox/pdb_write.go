@@ -9,11 +9,10 @@ import (
 )
 
 type rawPDBTable struct {
-	typ        uint32
-	descriptor uint32
-	header     []byte
-	data       []byte
-	rows       [][]byte
+	typ    uint32
+	header []byte
+	data   []byte
+	rows   [][]byte
 }
 
 // RewritePDBMetadata updates track genre, label, and comment fields while
@@ -39,10 +38,9 @@ func RewritePDBMetadata(raw []byte, updates map[uint32]Metadata) ([]byte, error)
 	for i := 0; i < tableCount; i++ {
 		off := 28 + i*16
 		typ := binary.LittleEndian.Uint32(raw[off:])
-		descriptor := binary.LittleEndian.Uint32(raw[off+4:])
 		first := binary.LittleEndian.Uint32(raw[off+8:])
 		last := binary.LittleEndian.Uint32(raw[off+12:])
-		t := rawPDBTable{typ: typ, descriptor: descriptor}
+		t := rawPDBTable{typ: typ}
 		seen := map[uint32]bool{}
 		for pageNo := first; pageNo != 0; {
 			if pageNo >= uint32(len(raw)/pageSize) || seen[pageNo] {
@@ -195,9 +193,33 @@ func rawPDBLookupRow(id uint32, encoded []byte) []byte {
 	return append(row, encoded...)
 }
 
+func trackRowStringEnd(row []byte) int {
+	const offsetBase = 94
+	const minEnd = offsetBase + 2*21
+	if len(row) < minEnd {
+		return len(row)
+	}
+	end := minEnd
+	for i := 0; i < 21; i++ {
+		off := int(binary.LittleEndian.Uint16(row[offsetBase+2*i:]))
+		if off < minEnd || off >= len(row) {
+			continue
+		}
+		n, err := pdbStringLength(row, off)
+		if err != nil {
+			continue
+		}
+		if off+n > end {
+			end = off + n
+		}
+	}
+	return end
+}
+
 func replacePDBRowString(row []byte, slot int, value string) ([]byte, bool, error) {
 	const offsetBase = 94
-	if slot < 0 || slot >= 21 || len(row) < offsetBase+2*(slot+1) {
+	const headerEnd = offsetBase + 2*21
+	if slot < 0 || slot >= 21 || len(row) < headerEnd {
 		return nil, false, fmt.Errorf("pdb: invalid track string slot %d", slot)
 	}
 	encoded := EncodeDeviceSQLString(value)
@@ -206,12 +228,18 @@ func replacePDBRowString(row []byte, slot int, value string) ([]byte, bool, erro
 	}
 	ptr := offsetBase + 2*slot
 	oldOff := int(binary.LittleEndian.Uint16(row[ptr:]))
-	if oldOff == 0 || oldOff >= len(row) {
+	if oldOff < headerEnd || oldOff >= len(row) {
 		if value == "" {
 			return row, false, nil
 		}
-		next := append(append([]byte(nil), row...), encoded...)
-		binary.LittleEndian.PutUint16(next[ptr:], uint16(len(row)))
+		base := row[:trackRowStringEnd(row)]
+		if len(base) > math.MaxUint16 {
+			return nil, false, fmt.Errorf("pdb: string offset overflow")
+		}
+		next := make([]byte, len(base)+len(encoded))
+		copy(next, base)
+		copy(next[len(base):], encoded)
+		binary.LittleEndian.PutUint16(next[ptr:], uint16(len(base)))
 		return next, true, nil
 	}
 	oldLen, err := pdbStringLength(row, oldOff)
@@ -221,6 +249,28 @@ func replacePDBRowString(row []byte, slot int, value string) ([]byte, bool, erro
 	oldBytes := row[oldOff : oldOff+oldLen]
 	if bytes.Equal(oldBytes, encoded) {
 		return row, false, nil
+	}
+	// Trim trailing unreferenced page free-space padding so growing or appending
+	// a string on the last row of a page never overflows the page heap.
+	if end := trackRowStringEnd(row); end >= oldOff+oldLen && end < len(row) {
+		row = row[:end]
+	}
+	shared := false
+	for i := 0; i < 21; i++ {
+		if i != slot && int(binary.LittleEndian.Uint16(row[offsetBase+2*i:])) == oldOff {
+			shared = true
+			break
+		}
+	}
+	if shared {
+		if len(row) > math.MaxUint16 {
+			return nil, false, fmt.Errorf("pdb: string offset overflow")
+		}
+		next := make([]byte, len(row)+len(encoded))
+		copy(next, row)
+		copy(next[len(row):], encoded)
+		binary.LittleEndian.PutUint16(next[ptr:], uint16(len(row)))
+		return next, true, nil
 	}
 	delta := len(encoded) - oldLen
 	next := make([]byte, len(row)+delta)
@@ -232,7 +282,7 @@ func replacePDBRowString(row []byte, slot int, value string) ([]byte, bool, erro
 		off := int(binary.LittleEndian.Uint16(row[p:]))
 		switch {
 		case off == oldOff:
-			// Keep the shared pointer at the replacement string.
+			// Keep slot pointing at the replacement string.
 		case off > oldOff:
 			off += delta
 		default:
@@ -330,7 +380,7 @@ func serializeRawPDB(sourceHeader []byte, pageSize int, tables []rawPDBTable) ([
 	for ti := range tables {
 		t := &tables[ti]
 		header := make([]byte, pageSize)
-		if len(t.header) > 0 {
+		if len(t.header) >= 40 && t.header[27]&0x40 != 0 {
 			copy(header, t.header)
 		} else {
 			copy(header, rawPDBHeaderPage(t.typ))
@@ -339,7 +389,11 @@ func serializeRawPDB(sourceHeader []byte, pageSize int, tables []rawPDBTable) ([
 		binary.LittleEndian.PutUint32(header[4:], headerNo)
 		binary.LittleEndian.PutUint32(header[8:], t.typ)
 		binary.LittleEndian.PutUint32(header[12:], 0)
-		binary.LittleEndian.PutUint32(header[24:], 0)
+		// Clear num_rows bytes 24..26 while preserving header[27] (0x64 / 0x40 header flag).
+		header[24], header[25], header[26] = 0, 0, 0
+		if header[27]&0x40 == 0 {
+			header[27] = 0x64
+		}
 		pages = append(pages, header)
 		last := headerNo
 		if len(t.rows) > 0 {
@@ -353,35 +407,64 @@ func serializeRawPDB(sourceHeader []byte, pageSize int, tables []rawPDBTable) ([
 			startPage := func() {
 				pageNo = uint32(len(pages))
 				page = make([]byte, pageSize)
-				copy(page, dataTemplate)
+				// Copy only the 40-byte page header so old rows and row-present bitmasks never leak.
+				copy(page[:40], dataTemplate[:min(40, len(dataTemplate))])
 				binary.LittleEndian.PutUint32(page[4:], pageNo)
 				binary.LittleEndian.PutUint32(page[8:], t.typ)
 				binary.LittleEndian.PutUint32(page[12:], 0)
+				page[24], page[25], page[26] = 0, 0, 0
 				page[27] = 0x24
+				binary.LittleEndian.PutUint16(page[28:], 0)
+				binary.LittleEndian.PutUint16(page[30:], 0)
+				binary.LittleEndian.PutUint16(page[34:], 0)
 				rowCount, rowOff = 0, 40
 				pages = append(pages, page)
 			}
 			finishPage := func() {
-				binary.LittleEndian.PutUint16(page[24:], uint16(rowCount))
+				indexBytes := (rowCount / 16) * 36
+				if rem := rowCount % 16; rem != 0 {
+					indexBytes += 4 + 2*rem
+				}
+				freeSize := pageSize - indexBytes - rowOff
+				if freeSize < 0 {
+					freeSize = 0
+				}
+				// Update full page[24:32]: num_rows (bytes 24..26), flags (27), free_size (28..29), used_size (30..31).
+				page[24] = byte(rowCount)
+				page[25] = byte(rowCount >> 8)
+				page[26] = 0
+				page[27] = 0x24
+				binary.LittleEndian.PutUint16(page[28:], uint16(freeSize))
 				binary.LittleEndian.PutUint16(page[30:], uint16(rowOff-40))
+				if rowCount > 0xff {
+					binary.LittleEndian.PutUint16(page[34:], uint16(rowCount))
+				} else {
+					binary.LittleEndian.PutUint16(page[34:], 0)
+				}
 			}
 			startPage()
 			firstData := pageNo
 			for _, row := range t.rows {
+				alignedOff := (rowOff + 3) &^ 3
 				nextCount := rowCount + 1
 				indexBytes := (nextCount / 16) * 36
 				if rem := nextCount % 16; rem != 0 {
 					indexBytes += 4 + 2*rem
 				}
-				if rowOff == 40 && len(row) > pageSize-indexBytes-40 {
+				if rowCount == 0 && len(row) > pageSize-indexBytes-40 {
 					return nil, fmt.Errorf("pdb: row is too large for a page")
 				}
-				if rowOff+len(row) > pageSize-indexBytes {
+				if nextCount > 0x1fff || alignedOff+len(row) > pageSize-indexBytes {
 					finishPage()
 					nextPage := uint32(len(pages))
 					binary.LittleEndian.PutUint32(page[12:], nextPage)
 					startPage()
+					alignedOff = rowOff
+					if len(row) > pageSize-6-40 {
+						return nil, fmt.Errorf("pdb: row is too large for a page")
+					}
 				}
+				rowOff = alignedOff
 				copy(page[rowOff:], row)
 				base := pageSize - (rowCount/16)*36
 				binary.LittleEndian.PutUint16(page[base-6-2*(rowCount%16):], uint16(rowOff-40))
@@ -406,7 +489,8 @@ func serializeRawPDB(sourceHeader []byte, pageSize int, tables []rawPDBTable) ([
 	for i, r := range pageRanges {
 		off := 28 + i*16
 		binary.LittleEndian.PutUint32(header[off:], tables[i].typ)
-		binary.LittleEndian.PutUint32(header[off+4:], tables[i].descriptor)
+		// Compaction invalidates pre-existing empty_candidate indexes; 0 marks none.
+		binary.LittleEndian.PutUint32(header[off+4:], 0)
 		binary.LittleEndian.PutUint32(header[off+8:], r[0])
 		binary.LittleEndian.PutUint32(header[off+12:], r[1])
 	}

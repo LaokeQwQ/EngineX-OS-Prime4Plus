@@ -30,15 +30,73 @@ func (q Quality) Comment() string {
 	return fmt.Sprintf("%s MP3 %d Hz; FLAC unavailable", q.Label, q.SampleRate)
 }
 
-// mpeg1Layer3Kbps maps the MPEG1 Layer III bitrate index to kbit/s.
-var mpeg1Layer3Kbps = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+// mpeg1Layer3Kbps and mpeg2Layer3Kbps map MPEG-1 and MPEG-2/2.5 Layer III bitrate indices to kbit/s.
+var (
+	mpeg1Layer3Kbps = [16]int{0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}
+	mpeg2Layer3Kbps = [16]int{0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}
+	mpegBaseRates   = [3]int{44100, 48000, 32000}
+)
+
+// decodeMP3FrameHeader decodes an MPEG-1, MPEG-2, or MPEG-2.5 Layer III header.
+func decodeMP3FrameHeader(v uint32) (kbps, rate, size int, ok bool) {
+	if v&0xffe00000 != 0xffe00000 {
+		return 0, 0, 0, false
+	}
+	verBits := (v >> 19) & 3
+	if verBits == 1 {
+		return 0, 0, 0, false
+	}
+	layerBits := (v >> 17) & 3
+	if layerBits != 1 { // Layer III only
+		return 0, 0, 0, false
+	}
+	brIdx := (v >> 12) & 0xf
+	srIdx := (v >> 10) & 3
+	if brIdx == 0 || brIdx == 0xf || srIdx == 3 {
+		return 0, 0, 0, false
+	}
+	lsf, mpeg25 := 0, 0
+	switch verBits {
+	case 3: // MPEG-1
+	case 2: // MPEG-2
+		lsf = 1
+	default: // MPEG-2.5
+		lsf, mpeg25 = 1, 1
+	}
+	if lsf == 0 {
+		kbps = mpeg1Layer3Kbps[brIdx]
+	} else {
+		kbps = mpeg2Layer3Kbps[brIdx]
+	}
+	if kbps == 0 {
+		return 0, 0, 0, false
+	}
+	rate = mpegBaseRates[srIdx] >> (lsf + mpeg25)
+	if rate <= 0 {
+		return 0, 0, 0, false
+	}
+	size = (kbps*144000)/(rate<<lsf) + int((v>>9)&1)
+	if size < 4 {
+		return 0, 0, 0, false
+	}
+	return kbps, rate, size, true
+}
+
+func isAPEv2Tag(b []byte) bool {
+	if len(b) < 32 || string(b[:8]) != "APETAGEX" {
+		return false
+	}
+	ver := binary.LittleEndian.Uint32(b[8:12])
+	return ver == 1000 || ver == 2000
+}
 
 // Trailing bytes after this many good frames are a tag or padding, not damage.
 const trustedFrames = 100
 
 // Inspect reads the actual container/frame headers, never the extension or
 // queue's advertised quality. An MP3 is labelled with the bitrate it really has.
-// Full decoding validates frame integrity.
+// At most trustedFrames MPEG frames are validated so cached lookups do not scan
+// multi-hour files to EOF.
 func Inspect(path string) (Quality, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -75,7 +133,7 @@ func Inspect(path string) (Quality, error) {
 	count := 0
 	sr := 0
 	var totalKbps int
-	for {
+	for count < trustedFrames {
 		h, err := r.Peek(4)
 		if err == io.EOF {
 			break
@@ -84,26 +142,21 @@ func Inspect(path string) (Quality, error) {
 			return Quality{}, err
 		}
 		v := binary.BigEndian.Uint32(h)
-		kbps := mpeg1Layer3Kbps[(v>>12)&15]
-		if v&0xfffe0000 != 0xfffa0000 || kbps == 0 {
-			if count >= trustedFrames || string(h[:3]) == "TAG" {
+		kbps, rate, size, ok := decodeMP3FrameHeader(v)
+		if !ok {
+			if string(h[:3]) == "TAG" {
 				break
 			}
-			return Quality{}, errors.New("quality: expected MPEG1 Layer III MP3")
-		}
-		rate := []int{44100, 48000, 32000, 0}[(v>>10)&3]
-		if rate == 0 {
-			return Quality{}, errors.New("quality: invalid MP3 sample rate")
+			if ape, apeErr := r.Peek(32); apeErr == nil && isAPEv2Tag(ape) {
+				break
+			}
+			return Quality{}, errors.New("quality: expected MPEG Layer III MP3")
 		}
 		if sr != 0 && sr != rate {
 			return Quality{}, errors.New("quality: changing MP3 sample rate")
 		}
 		sr = rate
-		size := 144*kbps*1000/rate + int((v>>9)&1)
-		if _, err = io.CopyN(io.Discard, r, int64(size)); err != nil {
-			if count >= trustedFrames {
-				break
-			}
+		if _, err = r.Discard(size); err != nil {
 			return Quality{}, errors.New("quality: truncated MP3 frame")
 		}
 		totalKbps += kbps

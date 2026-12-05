@@ -56,6 +56,7 @@ type unpackWriter struct {
 	s        stream
 	channels int
 	cur      []byte
+	out      []byte
 	want     int
 	err      error
 }
@@ -65,7 +66,12 @@ func newUnpackWriter(w io.Writer) *unpackWriter {
 	u.s.keep = true
 	u.s.data = func(b []byte) {
 		if u.cur = append(u.cur, b...); len(u.cur) == u.want && u.err == nil {
-			_, u.err = u.w.Write(unpackSamples(make([]byte, 0, u.want*2), u.cur))
+			need := u.want * 2
+			if cap(u.out) < need {
+				u.out = make([]byte, 0, need)
+			}
+			u.out = unpackSamples(u.out[:0], u.cur)
+			_, u.err = u.w.Write(u.out)
 		}
 	}
 	return u
@@ -104,6 +110,7 @@ type packWriter struct {
 	s          stream
 	planes     int // numReturnChannels: four stems per input channel
 	cur        []byte
+	out        []byte
 	want       int
 	err        error
 	aac        func([]byte) error
@@ -120,9 +127,13 @@ func newPackWriter(w io.Writer) *packWriter {
 			p.err, p.inAAC = p.aac(p.cur), false
 		} else if len(p.cur) == p.want && p.err == nil {
 			// Stems are stem-major planes: the first 3/4 are vocals, bass, drums.
-			out := make([]byte, p.want*3/8)
-			packSamples(out, p.cur[:p.want*3/4])
-			_, p.err = p.w.Write(out)
+			need := p.want * 3 / 8
+			if cap(p.out) < need {
+				p.out = make([]byte, need)
+			}
+			p.out = p.out[:need]
+			packSamples(p.out, p.cur[:p.want*3/4])
+			_, p.err = p.w.Write(p.out)
 		}
 	}
 	return p

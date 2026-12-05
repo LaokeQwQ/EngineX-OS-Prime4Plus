@@ -135,7 +135,7 @@ func (s *Server) consoleLineLanes(now time.Time, lines []int) []consoleLane {
 		var l consoleLane
 		if u.cdj {
 			why := ""
-			if u.dev.TrackID != 0 && !s.loadUI().ProlinkShare {
+			if u.dev.TrackID != 0 && !s.ProlinkShareEnabled() {
 				why = cdjProlinkOff // nothing to explain on a CDJ with no track
 			}
 			l.d, l.e = s.cdjDisplayDeck(u.dev, lines[i], true, why, devices, now)

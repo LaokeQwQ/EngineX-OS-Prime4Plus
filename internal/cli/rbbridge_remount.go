@@ -532,7 +532,7 @@ func mountID(mount string) string {
 	b, _ := os.ReadFile(mountinfoPath)
 	id := ""
 	for _, line := range strings.Split(string(b), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 && strings.ReplaceAll(fields[4], `\040`, " ") == mount {
+		if fields := strings.Fields(line); len(fields) > 4 && decodeMountField(fields[4]) == mount {
 			id = fields[0] // the last one is on top
 		}
 	}
@@ -566,7 +566,7 @@ func mountDevice(mount string) (string, uint64, error) {
 		if len(fields) < 10 {
 			continue
 		}
-		point := strings.ReplaceAll(fields[4], `\040`, " ")
+		point := decodeMountField(fields[4])
 		if point != mount && !strings.HasPrefix(point, mount+"/") {
 			continue
 		}
@@ -607,7 +607,7 @@ func rwHFS(mount string) bool {
 	rw := false
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
-		if len(fields) < 10 || strings.ReplaceAll(fields[4], `\040`, " ") != mount {
+		if len(fields) < 10 || decodeMountField(fields[4]) != mount {
 			continue
 		}
 		// Read-write on the mount (field 6) and on the superblock (after the fstype and the source): a
@@ -624,6 +624,35 @@ func rwHFS(mount string) bool {
 	return rw
 }
 
+// isEngineProc reports whether the /proc/<pid> directory belongs to Engine.
+// Engine 5.3.0+/5.4.0 renames its main thread to EMain so /proc/<pid>/comm reads "EMain",
+// while cmdline argv[0] remains /usr/Engine/Engine (or follows a qemu-* wrapper under binfmt).
+func isEngineProc(dir string) bool {
+	if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil && len(cmd) > 0 {
+		args := strings.Split(string(cmd), "\x00")
+		arg0 := args[0]
+		if strings.HasPrefix(filepath.Base(arg0), "qemu-") {
+			arg0 = ""
+			for i := 1; i < len(args); i++ {
+				if args[i] == "" {
+					continue
+				}
+				if strings.HasPrefix(args[i], "-") {
+					if i+1 < len(args) && filepath.Base(args[i+1]) != "Engine" && !strings.HasPrefix(args[i+1], "-") {
+						i++
+					}
+					continue
+				}
+				arg0 = args[i]
+				break
+			}
+		}
+		return filepath.Base(arg0) == "Engine"
+	}
+	comm, err := os.ReadFile(filepath.Join(dir, "comm"))
+	return err == nil && strings.TrimSpace(string(comm)) == "Engine"
+}
+
 // engines are the pids of Engine.
 func engines() []string {
 	entries, _ := os.ReadDir(procDir)
@@ -632,7 +661,7 @@ func engines() []string {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		if comm, err := os.ReadFile(filepath.Join(procDir, e.Name(), "comm")); err == nil && strings.TrimSpace(string(comm)) == "Engine" {
+		if isEngineProc(filepath.Join(procDir, e.Name())) {
 			pids = append(pids, e.Name())
 		}
 	}

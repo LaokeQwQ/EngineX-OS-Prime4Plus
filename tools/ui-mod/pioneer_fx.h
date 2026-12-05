@@ -74,13 +74,21 @@ struct sc_pioneer_fx {
     uint32_t ap3_pos_l, ap3_pos_r;
     float space_lp_l, space_lp_r;
 
-    /* Jet Flanger: sweep phase 0..1 and the low-pass that keeps bass out of the comb */
+    /* Jet Flanger: sweep phase 0..1, bass low-pass, and cached feedback/step coefficients */
     float fl_phase;
     float fl_lp_l, fl_lp_r;
+    int fl_cache_valid;
+    uint32_t fl_param_age, fl_time_age;
+    float fl_cached_param, fl_cached_time;
+    float fl_g, fl_level, fl_step;
 
-    /* Filter: 2 cascaded 2-pole TPT-SVF stages (24 dB/oct) per channel */
+    /* Filter: 2 cascaded 2-pole TPT-SVF stages (24 dB/oct) per channel + cached SVF coefficients */
     float flt_ic1_l[2], flt_ic2_l[2];
     float flt_ic1_r[2], flt_ic2_r[2];
+    int flt_cache_valid, flt_is_hp;
+    uint32_t flt_cache_age;
+    float flt_cached_time, flt_cached_param;
+    float flt_k2, flt_a1_1, flt_a2_1, flt_a3_1, flt_a1_2, flt_a2_2, flt_a3_2;
 };
 
 static inline int sc_pioneer_fx_parse(const char *val)
@@ -264,8 +272,10 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         s->dub_fade = 0;
         s->space_lp_l = s->space_lp_r = 0.0f;
         s->fl_phase = s->fl_lp_l = s->fl_lp_r = 0.0f;
+        s->fl_cache_valid = 0;
         s->flt_ic1_l[0] = s->flt_ic1_l[1] = s->flt_ic2_l[0] = s->flt_ic2_l[1] = 0.0f;
         s->flt_ic1_r[0] = s->flt_ic1_r[1] = s->flt_ic2_r[0] = s->flt_ic2_r[1] = 0.0f;
+        s->flt_cache_valid = 0;
         s->ap1_pos_l = s->ap1_pos_r = 0;
         s->ap2_pos_l = s->ap2_pos_r = 0;
         s->ap3_pos_l = s->ap3_pos_r = 0;
@@ -287,6 +297,59 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
     const float feedback = s->controlled ? 0.15f + param * 0.70f : 0.68f;
     const uint32_t roll_frames = s->controlled ? 512u + (uint32_t)(time * (SC_PFX_ROLL_FRAMES - 512u)) : SC_PFX_ROLL_FRAMES;
     uint32_t wpos = s->write_pos;
+
+    /* Cache expensive transcendental/division coefficients across sub-blocks and stationary knobs. */
+    if (mode == SC_PFX_FLANGER) {
+        float dp = param - s->fl_cached_param;
+        if (dp < 0.0f) dp = -dp;
+        if (!s->fl_cache_valid || dp > 2.0e-3f || (dp != 0.0f && ++s->fl_param_age >= 8u)) {
+            float g = sc_pfx_flanger_feedback(param);
+            s->fl_g = g;
+            s->fl_level = sc_pfx_flanger_level(g);
+            s->fl_cached_param = param;
+            s->fl_param_age = 0;
+        }
+        float dt = time - s->fl_cached_time;
+        if (dt < 0.0f) dt = -dt;
+        if (!s->fl_cache_valid || dt > 2.0e-3f || (dt != 0.0f && ++s->fl_time_age >= 8u)) {
+            s->fl_step = sc_pfx_flanger_step(time);
+            s->fl_cached_time = time;
+            s->fl_time_age = 0;
+        }
+        s->fl_cache_valid = 1;
+    } else if (mode == SC_PFX_FILTER) {
+        int is_hp = time > 0.5f;
+        float dt = time - s->flt_cached_time;
+        if (dt < 0.0f) dt = -dt;
+        float dp = param - s->flt_cached_param;
+        if (dp < 0.0f) dp = -dp;
+        if (!s->flt_cache_valid || is_hp != s->flt_is_hp ||
+            dt > 2.0e-3f || dp > 2.0e-3f ||
+            ((dt != 0.0f || dp != 0.0f) && ++s->flt_cache_age >= 8u)) {
+            float amt = is_hp ? (time - 0.5f) * 2.0f : (0.5f - time) * 2.0f;
+            if (amt > 1.0f) amt = 1.0f;
+            float fc = is_hp
+                ? 30.0f * sc_pfx_exp2(8.228819f * amt)       /* 30 Hz -> 9000 Hz */
+                : 18000.0f / sc_pfx_exp2(8.643856f * amt);   /* 18000 Hz -> 45 Hz */
+            float g = sc_pfx_tan(3.14159265f * fc * (1.0f / 48000.0f));
+            float res_ramp = amt < 0.12f ? (amt * (1.0f / 0.12f)) : 1.0f;
+            float q2 = 0.7071068f + res_ramp * (0.40f + param * 3.40f);
+            float k1 = 1.4142136f;
+            float k2 = 1.0f / q2;
+            float a1_1 = 1.0f / (1.0f + g * (g + k1));
+            float a2_1 = g * a1_1, a3_1 = g * a2_1;
+            float a1_2 = 1.0f / (1.0f + g * (g + k2));
+            float a2_2 = g * a1_2, a3_2 = g * a2_2;
+            s->flt_cache_valid = 1;
+            s->flt_is_hp = is_hp;
+            s->flt_cache_age = 0;
+            s->flt_cached_time = time;
+            s->flt_cached_param = param;
+            s->flt_k2 = k2;
+            s->flt_a1_1 = a1_1; s->flt_a2_1 = a2_1; s->flt_a3_1 = a3_1;
+            s->flt_a1_2 = a1_2; s->flt_a2_2 = a2_2; s->flt_a3_2 = a3_2;
+        }
+    }
 
     for (unsigned i = 0; i < frames; i++) {
         float in_l = sc_pfx_sanitize(l[i]);
@@ -529,12 +592,12 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         }
 
         case SC_PFX_FLANGER: {
-            const float g = sc_pfx_flanger_feedback(param);
-            const float level = sc_pfx_flanger_level(g);
+            const float g = s->fl_g;
+            const float level = s->fl_level;
             const float at = (float)wpos - sc_pfx_flanger_delay(s->fl_phase);
             float dl = sc_pfx_read_ring(s->buf_l, at);
             float dr = sc_pfx_read_ring(s->buf_r, at);
-            s->fl_phase += sc_pfx_flanger_step(time);
+            s->fl_phase += s->fl_step;
             if (s->fl_phase >= 1.0f) s->fl_phase -= 1.0f;
 
             /* one pole at about 120 Hz at 48 kHz: what is below it stays out of the comb */
@@ -555,22 +618,11 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         case SC_PFX_FILTER: {
             /* Pioneer DJM Sound Color FX Filter: bipolar 24 dB/oct resonant LPF (CCW) / HPF (CW)
              * built from two cascaded TPT-SVF stages (Stage 1 Butterworth, Stage 2 resonant Q). */
-            int is_hp = time > 0.5f;
-            float amt = is_hp ? (time - 0.5f) * 2.0f : (0.5f - time) * 2.0f;
-            if (amt > 1.0f) amt = 1.0f;
-            float fc = is_hp
-                ? 30.0f * sc_pfx_exp2(8.228819f * amt)       /* 30 Hz -> 9000 Hz */
-                : 18000.0f / sc_pfx_exp2(8.643856f * amt);   /* 18000 Hz -> 45 Hz */
-            float g = sc_pfx_tan(3.14159265f * fc * (1.0f / 48000.0f));
-            float res_ramp = amt < 0.12f ? (amt * (1.0f / 0.12f)) : 1.0f;
-            float q2 = 0.7071068f + res_ramp * (0.40f + param * 3.40f);
-            float k1 = 1.4142136f;
-            float k2 = 1.0f / q2;
-
-            float a1_1 = 1.0f / (1.0f + g * (g + k1));
-            float a2_1 = g * a1_1, a3_1 = g * a2_1;
-            float a1_2 = 1.0f / (1.0f + g * (g + k2));
-            float a2_2 = g * a1_2, a3_2 = g * a2_2;
+            const int is_hp = s->flt_is_hp;
+            const float k1 = 1.4142136f;
+            const float k2 = s->flt_k2;
+            const float a1_1 = s->flt_a1_1, a2_1 = s->flt_a2_1, a3_1 = s->flt_a3_1;
+            const float a1_2 = s->flt_a1_2, a2_2 = s->flt_a2_2, a3_2 = s->flt_a3_2;
 
             /* Left channel: Stage 1 (12 dB/oct) -> soft clip -> Stage 2 (resonant 12 dB/oct) */
             float v3 = in_l - s->flt_ic2_l[0];
@@ -632,7 +684,7 @@ struct sc_pfx_instance {
     float last_l, last_r, from_l, from_r;
     float wet, time, parameter;
     unsigned time_ms;
-    struct sc_pfx_ms ms;
+    struct sc_pfx_ms *ms; /* optional millisecond ring (PX Beat FX only; NULL for Color FX, saves 12 MiB .bss) */
 };
 
 static inline float sc_pfx_unit(float x) {
@@ -655,7 +707,7 @@ static inline void sc_pfx_instance_reset(struct sc_pfx_instance *s) {
     for (unsigned i = 0; i < 2; ++i)
         if (__atomic_load_n(&s->bank_state[i], __ATOMIC_RELAXED) == SC_PFX_LIVE)
             __atomic_store_n(&s->bank_state[i], SC_PFX_DIRTY, __ATOMIC_RELEASE);
-    if (__atomic_load_n(&s->ms.ready, __ATOMIC_ACQUIRE) == 2 && s->ms.blend > 0) s->ms.blend = 0;
+    if (s->ms && __atomic_load_n(&s->ms->ready, __ATOMIC_ACQUIRE) == 2 && s->ms->blend > 0) s->ms->blend = 0;
     s->mode = SC_PFX_OFF; s->current = 0; s->fade = 0;
     s->last_l = s->last_r = s->from_l = s->from_r = 0;
     s->wet = s->time = s->parameter = 0;
@@ -693,6 +745,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
     if (!s->current) return 0;
     /* A pending selection must not reset the current bank in planar(). */
     mode = s->mode;
+    struct sc_pfx_ms *ms = s->ms;
     for (unsigned i = 0; i < frames; ++i) {
         float dl = l[i], dr = r[i], nl = dl, nr = dr, ol = dl, or_ = dr;
         s->time = sc_pfx_state(s->time + (time - s->time) * (1.0f / 256.0f));
@@ -704,16 +757,18 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
         sc_pioneer_fx_planar(n, &nl, &nr, 1, mode);
         if (!sc_pfx_replaces_dry(mode)) { nl -= dl; nr -= dr; }
         if (!mode) nl = nr = 0.0f;
-        if (sc_pfx_replaces_dry(mode)) {
-            if (__atomic_load_n(&s->ms.ready, __ATOMIC_ACQUIRE) == 2 &&
-                ((s->time_ms && sc_ms_effect(mode)) || s->ms.blend > 0.0f)) {
-                float sdl = sc_ms_clean(dl), sdr = sc_ms_clean(dr);
-                float wl = nl - sdl, wr = nr - sdr;
-                sc_ms_mix(&s->ms, sdl, sdr, &wl, &wr, mode, s->time_ms, s->parameter, 0);
-                nl = sdl + wl; nr = sdr + wr;
+        if (ms) {
+            if (sc_pfx_replaces_dry(mode)) {
+                if (__atomic_load_n(&ms->ready, __ATOMIC_ACQUIRE) == 2 &&
+                    ((s->time_ms && sc_ms_effect(mode)) || ms->blend > 0.0f)) {
+                    float sdl = sc_ms_clean(dl), sdr = sc_ms_clean(dr);
+                    float wl = nl - sdl, wr = nr - sdr;
+                    sc_ms_mix(ms, sdl, sdr, &wl, &wr, mode, s->time_ms, s->parameter, 0);
+                    nl = sdl + wl; nr = sdr + wr;
+                }
+            } else {
+                sc_ms_mix(ms, dl, dr, &nl, &nr, mode, s->time_ms, s->parameter, 0);
             }
-        } else {
-            sc_ms_mix(&s->ms, dl, dr, &nl, &nr, mode, s->time_ms, s->parameter, 0);
         }
         if (s->fade) {
             int old_mode = __atomic_load_n(&s->bank_state[previous], __ATOMIC_RELAXED) == SC_PFX_LIVE ? o->active_mode : 0;

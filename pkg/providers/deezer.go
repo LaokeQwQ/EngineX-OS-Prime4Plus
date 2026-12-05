@@ -10,16 +10,31 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type Deezer struct {
 	BaseURL string
+	mu      sync.RWMutex
 	UserID  string
 	// ARL is the owner's Deezer login cookie, kept with the linked profile.
 	ARL string
 	// GatewayURL overrides https://www.deezer.com in tests.
 	GatewayURL string
 	HTTP       *http.Client
+}
+
+// SetUserID updates the active Deezer user ID safely under d.mu.
+func (d *Deezer) SetUserID(id string) {
+	d.mu.Lock()
+	d.UserID = id
+	d.mu.Unlock()
+}
+
+func (d *Deezer) userID() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.UserID
 }
 
 var (
@@ -75,7 +90,7 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	next, err := url.Parse(raw)
 	for hop := 0; err == nil && hop < 6; hop++ {
-		if next.Scheme != "https" || !deezerLinkHosts[next.Hostname()] {
+		if next.Scheme != "https" || next.User != nil || !deezerLinkHosts[next.Hostname()] {
 			break
 		}
 		req, e := http.NewRequestWithContext(ctx, "GET", next.String(), nil)
@@ -89,6 +104,9 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 		resp.Body.Close()
 		location, e := resp.Location()
 		if e != nil {
+			break
+		}
+		if location.Scheme != "https" || location.User != nil || !deezerLinkHosts[location.Hostname()] {
 			break
 		}
 		if id := d.deezerRef(ctx, location.String()); id != "" {
@@ -165,17 +183,21 @@ func (d *Deezer) base() string {
 	return "https://api.deezer.com"
 }
 func (d *Deezer) get(ctx context.Context, path string, q url.Values, out any) error {
-	var raw map[string]any
+	var raw json.RawMessage
 	if err := JSON(ctx, d.HTTP, "GET", endpoint(d.base(), path, q), nil, nil, &raw); err != nil {
 		return err
 	}
-	if raw["error"] != nil {
+	var check struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &check) == nil && len(check.Error) > 0 && string(check.Error) != "null" {
 		return errors.New("deezer: API rejected request")
 	}
-	return remarshal(raw, out)
+	return json.Unmarshal(raw, out)
 }
 func (d *Deezer) Playlists(ctx context.Context) ([]Playlist, error) {
-	if d.UserID == "" {
+	uid := d.userID()
+	if uid == "" {
 		return nil, errors.New("deezer: set a public user ID or open a playlist ID")
 	}
 	all, err := collectPages(ctx, deezerPages, 100, 1000, func(page int) (listPage[Playlist], error) {
@@ -188,7 +210,7 @@ func (d *Deezer) Playlists(ctx context.Context) ([]Playlist, error) {
 			Next  string
 			Total int
 		}
-		err := d.get(ctx, "/user/"+url.PathEscape(d.UserID)+"/playlists", url.Values{"index": {strconv.Itoa(page * 100)}, "limit": {"100"}}, &r)
+		err := d.get(ctx, "/user/"+url.PathEscape(uid)+"/playlists", url.Values{"index": {strconv.Itoa(page * 100)}, "limit": {"100"}}, &r)
 		out := listPage[Playlist]{more: r.Next != "", total: r.Total}
 		for _, p := range r.Data {
 			out.items = append(out.items, Playlist{strconv.FormatInt(p.ID, 10), p.Title, p.Count})

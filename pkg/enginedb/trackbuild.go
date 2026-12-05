@@ -477,23 +477,37 @@ func embeddedCover(full string, read ReadOptions) ([]byte, error) {
 		return art, err == nil && r.err == nil
 	}
 	ext := strings.ToLower(filepath.Ext(full))
+	var triedMP3, triedFLAC, triedMP4 bool
 	if string(hdr[:3]) == "ID3" {
+		triedMP3 = true
 		if art, ok := try(extractMP3Artwork); ok {
 			return art, nil
 		}
 	}
 	if string(hdr[:4]) == "fLaC" {
+		triedFLAC = true
 		if art, ok := try(extractFLACArtwork); ok {
 			return art, nil
 		}
 	}
 	if n >= 8 && (string(hdr[4:8]) == "ftyp" || string(hdr[4:8]) == "moov") || ext == ".m4a" || ext == ".mp4" {
+		triedMP4 = true
 		if art, ok := try(extractMP4Artwork); ok {
 			return art, nil
 		}
 	}
-	for _, extract := range []func(io.ReadSeeker) ([]byte, error){extractMP3Artwork, extractFLACArtwork, extractMP4Artwork} {
-		if art, ok := try(extract); ok {
+	for _, cand := range []struct {
+		tried bool
+		fn    func(io.ReadSeeker) ([]byte, error)
+	}{
+		{triedMP3, extractMP3Artwork},
+		{triedFLAC, extractFLACArtwork},
+		{triedMP4, extractMP4Artwork},
+	} {
+		if cand.tried {
+			continue
+		}
+		if art, ok := try(cand.fn); ok {
 			return art, nil
 		}
 		if r.err != nil {

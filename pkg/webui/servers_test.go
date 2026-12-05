@@ -47,7 +47,7 @@ func newWebDAVRigAt(t *testing.T, uiDir, stateDir, dlDir string) *webdavRig {
 	t.Helper()
 	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: dlDir, AllowLossy: true}})
 	t.Cleanup(jobs.Close)
-	s := New(Config{AccessToken: "code", UIDir: uiDir, StateDir: stateDir}, jobs)
+	s := New(Config{AccessToken: "code", UIDir: uiDir, StateDir: stateDir, MediaRoot: t.TempDir()}, jobs)
 	t.Cleanup(s.Close)
 	gw := httptest.NewServer(s)
 	t.Cleanup(gw.Close)
@@ -555,7 +555,7 @@ func TestEditorsNeverTakeASavedCredentialToANewAddress(t *testing.T) {
 	for _, proto := range []string{"webdav", "smb", "sftp"} {
 		t.Run("mounts "+proto, func(t *testing.T) {
 			r := newWebDAVRigAt(t, t.TempDir(), t.TempDir(), t.TempDir())
-			mountPoint := filepath.Join(t.TempDir(), "Share")
+			mountPoint := filepath.Join(r.s.mediaRoot(), "Share")
 			post := func(body map[string]any) {
 				t.Helper()
 				b, _ := json.Marshal(body)

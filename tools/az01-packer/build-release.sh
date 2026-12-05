@@ -33,7 +33,20 @@ fi
 ROOT=$(pwd)
 KEYARG=$KEY; [ "$KEY" != none ] || KEYARG=
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+p1=''; p2=''; p3=''
+cleanup() {
+    for _pid in $p1 $p2 $p3; do
+        [ -n "$_pid" ] || continue
+        kill "$_pid" 2>/dev/null || :
+    done
+    for _pid in $p1 $p2 $p3; do
+        [ -n "$_pid" ] || continue
+        wait "$_pid" 2>/dev/null || :
+    done
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 # The official base, e.g. 5.3.0: every image in $FW must carry the same one.
 BASE=$(cd "$FW" && ls *-Update.img | sed -n 's/^SC5000-\([0-9.]*\)-Update\.img$/\1/p')
 [ -n "$BASE" ] && [ "$(echo "$BASE" | wc -l)" = 1 ] || { echo "need exactly one SC5000-<base>-Update.img in $FW" >&2; exit 2; }
@@ -107,12 +120,18 @@ mkdir -p "$STAGE/usr/bin"
 install -m 0755 "$APFS_FUSE_PATH" "$STAGE/usr/bin/apfs-fuse"
 chmod 0644 "$STAGE/usr/share/enginex/"*
 
+# Rebuild the 32-bit hooks before ONLY_GROUP so SC5000-only test builds never ship stale committed .so files.
+mkdir -p "$WORK/hooks32"
+OUT=$WORK/hooks32/libengine-ui-hook.so sh tools/ui-mod/build.sh
+OUT=$WORK/hooks32/libedisksd-hook.so sh tools/edisksd-hook/build.sh
+install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/etc/enginex/libengine-ui-hook.so"
+install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/usr/local/lib/enginex/libengine-ui-hook.so"
+install -m 0755 "$WORK/hooks32/libedisksd-hook.so" "$STAGE/etc/enginex/libedisksd-hook.so"
+
 # 1b. Second generation: /data bundles. 6 armhf models share the 32-bit suite and hooks, AZ04 (PRIME 4 G2, SYSTEM ONE) needs arm64 ones.
 # A SC5000-only test build stops before these artifacts, which keeps the deck-test loop fast.
 if [ -z "$ONLY_GROUP" ]; then
-mkdir -p "$WORK/hooks32" "$WORK/hooks64"
-OUT=$WORK/hooks32/libengine-ui-hook.so sh tools/ui-mod/build.sh
-OUT=$WORK/hooks32/libedisksd-hook.so sh tools/edisksd-hook/build.sh
+mkdir -p "$WORK/hooks64"
 LKLFUSE_PATH=${LKLFUSE:-}
 if [ -n "$LKLFUSE_PATH" ]; then
     [ -x "$LKLFUSE_PATH" ] || { echo "missing executable LKLFUSE: $LKLFUSE_PATH" >&2; exit 2; }
@@ -129,9 +148,6 @@ readelf -h "$LKLFUSE_PATH" | grep -q 'Machine:.*ARM' || { echo "expected 32-bit 
 if readelf -d "$LKLFUSE_PATH" | grep -q 'libfuse3'; then
     echo "lklfuse must link libfuse3 statically: $LKLFUSE_PATH" >&2; exit 2
 fi
-install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/etc/enginex/libengine-ui-hook.so"
-install -m 0755 "$WORK/hooks32/libengine-ui-hook.so" "$STAGE/usr/local/lib/enginex/libengine-ui-hook.so"
-install -m 0755 "$WORK/hooks32/libedisksd-hook.so" "$STAGE/etc/enginex/libedisksd-hook.so"
 cp "$WORK/enginex-aacenc" "$WORK/hooks32/enginex-aacenc"
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" -o "$WORK/enginex-suite-arm64" ./cmd/enginex-suite
 CROSS64=aarch64-linux-gnu-; [ "$(uname -m)" != aarch64 ] || CROSS64=
@@ -196,9 +212,9 @@ if [ -z "$ONLY_GROUP" ]; then
     build PRIME4 PRIME4 Denon-PRIME-4-JC11 PRIME2 Denon-PRIME-2-JC16 MIXSTREAMPRO Numark-Mixstream-Pro-NH08 &
     p3=$!
     # One wait per job: "wait a b c" only reports c, so set -e would miss a failed group.
-    wait "$p1"
-    wait "$p2"
-    wait "$p3"
+    wait "$p1"; p1=
+    wait "$p2"; p2=
+    wait "$p3"; p3=
 else
     build SC5000 SC5000 Denon-SC5000-Prime-JP07 SC5000M Denon-SC5000M-Prime-JP08 PRIMEGO Denon-PRIME-GO-JP11
 fi

@@ -325,12 +325,15 @@ static void test_concurrent_routes(void) {
     sc_pfx_forget_owner(&concurrent_owner);
 }
 
+static struct sc_pfx_ms fx_ms;
 static void test_dub_echo_ms_preserves_dry(void) {
     static const float wets[] = {0.0f, 0.5f, 1.0f};
     for (unsigned wi = 0; wi < 3; ++wi) {
         memset(&fx[0], 0, sizeof fx[0]);
+        memset(&fx_ms, 0, sizeof fx_ms);
+        fx[0].ms = &fx_ms;
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx[0].ms);
+        sc_ms_prepare(&fx_ms);
         unsigned rng = 0x12345678u;
         double dot = 0.0, norm = 0.0, out_e = 0.0;
         for (unsigned n = 0; n < 25600; ++n) {
@@ -354,8 +357,10 @@ static void test_dub_echo_ms_preserves_dry(void) {
     static const float params[2] = {0.2f, 0.8f};
     for (unsigned pi = 0; pi < 2; ++pi) {
         memset(&fx[0], 0, sizeof fx[0]);
+        memset(&fx_ms, 0, sizeof fx_ms);
+        fx[0].ms = &fx_ms;
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx[0].ms);
+        sc_ms_prepare(&fx_ms);
         unsigned rng = 0x9e3779b9u;
         double dot = 0.0, norm = 0.0, diff_e = 0.0;
         for (unsigned n = 0; n < 144000; ++n) {
@@ -378,8 +383,10 @@ static void test_dub_echo_ms_preserves_dry(void) {
     CHECK(tail_e[1] > tail_e[0] + 0.001);
 
     memset(&fx[0], 0, sizeof fx[0]);
+    memset(&fx_ms, 0, sizeof fx_ms);
+    fx[0].ms = &fx_ms;
     fx[0].time_ms = 0;
-    sc_ms_prepare(&fx[0].ms);
+    sc_ms_prepare(&fx_ms);
     unsigned rng = 0x55aa33ccu;
     float prev = 0.0f, max_step = 0.0f;
     double dot = 0.0, norm = 0.0;
@@ -409,7 +416,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
             norm += (double)dl * dl;
         }
     }
-    CHECK(fx[0].ms.blend == 0.0f && (dot / norm) > 0.60);
+    CHECK(fx_ms.blend == 0.0f && (dot / norm) > 0.60);
     puts("test_dub_echo_ms_preserves_dry PASS");
 }
 

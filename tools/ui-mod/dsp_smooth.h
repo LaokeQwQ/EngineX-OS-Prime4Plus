@@ -241,7 +241,6 @@ static inline void sc_dsp_autogate_pre_process(void *autogate_self, uint32_t fra
 {
     struct sc_dsp_state *s = sc_dsp_state();
     uint32_t gen = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
-    int free_slot = -1;
     (void)frames;
     if (!autogate_self)
         return;
@@ -255,13 +254,26 @@ static inline void sc_dsp_autogate_pre_process(void *autogate_self, uint32_t fra
             }
             return;
         }
-        if (!self && free_slot < 0)
-            free_slot = i;
     }
-    if (free_slot < 0)
-        free_slot = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
-    __atomic_store_n(&s->autogate[free_slot].generation, gen, __ATOMIC_RELAXED);
-    __atomic_store_n(&s->autogate[free_slot].self, autogate_self, __ATOMIC_RELEASE);
+    /* Claim a free slot atomically (NULL -> sentinel 1 -> autogate_self) so concurrent
+     * audio threads never clobber the same free slot before publishing generation. */
+    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
+        void *expected = NULL;
+        if (__atomic_compare_exchange_n(&s->autogate[i].self, &expected, (void *)(uintptr_t)1,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
+            __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+    int victim = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
+    void *prev = __atomic_load_n(&s->autogate[victim].self, __ATOMIC_ACQUIRE);
+    if (prev != (void *)(uintptr_t)1 &&
+        __atomic_compare_exchange_n(&s->autogate[victim].self, &prev, (void *)(uintptr_t)1,
+                                    0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&s->autogate[victim].generation, gen, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->autogate[victim].self, autogate_self, __ATOMIC_RELEASE);
+    }
 }
 
 /* Runs on the stereo FX mix tail just before it returns: replaces NaN/Inf
@@ -357,7 +369,7 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
 {
     struct sc_dsp_state *s = sc_dsp_state();
     struct sc_dsp_makeup *m = NULL;
-    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy))
+    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy) || dry_energy < 0.0f)
         return;
     for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++)
         if (__atomic_load_n(&s->makeup[i].self, __ATOMIC_ACQUIRE) == self)
@@ -368,22 +380,38 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         if (__atomic_load_n(&m->self, __ATOMIC_ACQUIRE) != self) /* evicted meanwhile */
             goto out;
     } else {
-        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++)
-            if (!__atomic_load_n(&s->makeup[i].self, __ATOMIC_ACQUIRE))
-                m = &s->makeup[i];
-        if (!m)
-            m = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
-        if (__atomic_exchange_n(&m->busy, 1u, __ATOMIC_ACQUIRE))
-            return;
+        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++) {
+            struct sc_dsp_makeup *cand = &s->makeup[i];
+            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE))
+                continue;
+            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
+                continue;
+            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&cand->busy, 0u, __ATOMIC_RELEASE);
+                continue;
+            }
+            m = cand;
+        }
+        if (!m) {
+            struct sc_dsp_makeup *cand = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
+            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
+                return;
+            m = cand;
+        }
         m->dry = m->wet = 0.0f;
         m->gain = 1.0f;
         __atomic_store_n(&m->self, self, __ATOMIC_RELEASE); /* publish last */
     }
     {
+        float wet_energy = sc_dsp_block_energy(buf, frames);
+        if (!sc_dsp_finite_f32(wet_energy) || wet_energy < 0.0f)
+            wet_energy = m->wet; /* never latch +Inf/NaN from extreme finite samples */
         float a = (float)frames / SC_DSP_MAKEUP_TAU_FRAMES;
         if (a > 1.0f) a = 1.0f;
-        m->dry += a * (dry_energy - m->dry);
-        m->wet += a * (sc_dsp_block_energy(buf, frames) - m->wet);
+        float next_dry = m->dry + a * (dry_energy - m->dry);
+        float next_wet = m->wet + a * (wet_energy - m->wet);
+        if (sc_dsp_finite_f32(next_dry) && next_dry >= 0.0f) m->dry = next_dry;
+        if (sc_dsp_finite_f32(next_wet) && next_wet >= 0.0f) m->wet = next_wet;
         float g0 = m->gain, target = g0;
         if (m->wet > 1e-10f && m->dry > 1e-10f) {
             float ratio = m->dry / m->wet; /* target gain squared */
@@ -394,8 +422,9 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         float g1 = g0 + a * (target - g0);
         if (!sc_dsp_finite_f32(g1) || g1 < 1.0f) g1 = 1.0f;
         if (g1 > SC_DSP_MAKEUP_MAX) g1 = SC_DSP_MAKEUP_MAX;
+        const float inv_frames = 1.0f / (float)frames;
         for (uint32_t i = 0; i < frames; i++) {
-            const float g = g0 + (g1 - g0) * (float)(i + 1) / (float)frames;
+            const float g = g0 + (g1 - g0) * ((float)(i + 1) * inv_frames);
             for (int ch = 0; ch < 2; ch++) {
                 float v = buf[ch][i] * g;
                 if (!sc_dsp_finite_f32(v)) v = 0.0f;
@@ -427,8 +456,9 @@ static inline void sc_dsp_fader_smooth_block(const float *buf_from,
     if (!sc_dsp_finite_f64(w_start) || !sc_dsp_finite_f64(w_end) || w_start < 0.0 || w_start >= 1.0 || w_end <= w_start)
         return;
     const uint32_t num_frames = (float_count + 1u) / 2u;
+    const double inv_frames = 1.0 / (double)num_frames;
     for (uint32_t i = 0; i < float_count; i++) {
-        const double t = (double)(i / 2u + 1u) / (double)num_frames;
+        const double t = (double)(i / 2u + 1u) * inv_frames;
         double w = w_start + (w_end - w_start) * t;
         w = w < 0.0 ? 0.0 : (w > 1.0 ? 1.0 : w);
         out[i] = (float)((1.0 - w) * (double)buf_from[i] + w * (double)buf_to[i]);

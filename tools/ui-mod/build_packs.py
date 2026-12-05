@@ -382,7 +382,11 @@ FX_CONTROLLER = r'''
             if (!mode || reply.fxBind) djFxView.selectEffect(mode ? scFxStock.indexOf("Flanger") : index)
             if (mode && reply.fxBind) {
                 scFxMix = Planck.getProperty(scFxPath + "Mix")
-                if (!scFxMix || !scFxMix.translator) { scFxBusy = false; return }
+                if (!scFxMix || !scFxMix.translator) {
+                    scFxFinish()
+                    if (!stayOpen) djFxView.abortSelecting()
+                    return
+                }
                 scFxSavedWet = scFxMix.translator.value
                 scFxChallengeB = reply.fxChallengeB
                 scFxMix.translator.value = reply.fxChallengeA
@@ -1319,6 +1323,8 @@ SERVICES_MAIN = """
 	property bool scHookFollows: false
 	readonly property bool scPausedShadowFollow: scHookFollows && !scOff("shadow-paused-follow")
 	property var scShadowFeedSent: ({})
+	property var scShadowFeedXhrs: ({})
+	property var scShadowFeedAt: ({})
 	// Bit d: Deck d is a paused copy fed a playing source. Engine moves it only at the follower's seeks, about once a
 	// second, so TrackPosition and BeatNumber step two beats at a time there: its #151 count runs on the source's line,
 	// stepped by this clock just past each beat line. No clock otherwise.
@@ -1363,8 +1369,16 @@ SERVICES_MAIN = """
 		const loop = on && at.loop ? at.loop : null
 		const sent = on ? key + " " + at.feedAt + " " + at.feedMs + " " + rate + " " + (loop ? loop.in + "-" + loop.out : "") + " " + Math.floor(now / 250) : "off"
 		if (scShadowFeedSent[d] === sent || (!on && scShadowFeedSent[d] === undefined)) return
+		if (!root.scShadowFeedXhrs) root.scShadowFeedXhrs = {}
+		if (!root.scShadowFeedAt) root.scShadowFeedAt = {}
+		let req = root.scShadowFeedXhrs[d]
+		if (!req) req = root.scShadowFeedXhrs[d] = new XMLHttpRequest()
+		else if (req.readyState > 0 && req.readyState < 4) {
+			if (now - (root.scShadowFeedAt[d] || 0) < 1000) return
+			if (typeof req.abort === "function") req.abort()
+		}
 		scShadowFeedSent[d] = sent
-		const req = new XMLHttpRequest()
+		root.scShadowFeedAt[d] = now
 		req.open("POST", "http://127.0.0.1:8080/v1/enginex/shadow/position-feed")
 		req.setRequestHeader("Content-Type", "application/json")
 		req.send(JSON.stringify(on ? {deck: Number(d), key: key, active: true, at: at.feedAt,
@@ -4894,7 +4908,7 @@ SERVICES_MAIN = """
 					root.scApplyUpdate()
 			})
 		} catch (e) {
-			root.scApplyUpdate()
+			console.warn("EngineX: update confirmation prompt failed:", e)
 		}
 	}
 	function scApplyUpdate() {
@@ -4935,7 +4949,13 @@ SERVICES_MAIN = """
 				scUpdateText = scT("GitHub unreachable")
 				return
 			}
-			const v = JSON.parse(x.responseText)
+			let v = null
+			try { v = JSON.parse(x.responseText) } catch (e) {}
+			if (!v || typeof v !== "object") {
+				scUpdating = false
+				scUpdateText = scT("GitHub unreachable")
+				return
+			}
 			if (v.currentVersion && v.currentVersion !== "dev") scVersion = v.currentVersion
 			const scWasUpdating = scUpdating
 			scUpdating = !!v.updating
@@ -5063,9 +5083,11 @@ SERVICES_MAIN = """
 			root.scResetSearchFields()
 		}
 	}
-	// On a 4-deck unit this deck's own pair (12 / 24) wins; root.decks is undefined in Engine 5.3.0.
+	// On a 4-deck player split this deck's own pair (13 / 24) wins; 4-deck consoles
+	// (PRIME 4+, PRIME 4, SC LIVE 4, PRIME 4 G2) own Decks 1-4; root.decks is undefined in Engine 5.3.0+.
 	function scDeckList() {
 		if (root.scFourDeckRole !== "") return root.scFourDeckRole.split("").map(c => parseInt(c)).filter(d => d >= 1 && d <= 4)
+		if (!root.scIsPlayerBoard && root.scCanFourDeck) return [1, 2, 3, 4]
 		return (root.decks && root.decks.length ? root.decks : [1, 2]).map(d => parseInt(d))
 	}
 	// #49: when isPlayer is cleared for the 4-deck layout, Engine binds /Engine/Deck1..4/Color
@@ -5331,12 +5353,27 @@ SERVICES_MAIN = """
 		interval: 16; running: false; repeat: true
 		onTriggered: {
 			if (!root.scUiLoaded) return
+			function onMidiFail() {
+				root.scMidiActive = false
+				root.scMidiFailCount = (root.scMidiFailCount || 0) + 1
+				if (Math.scMidiBridge) {
+					Math.scMidiBridge.helperOnline = false
+					Math.scMidiBridge.lastError = "MIDI Mapper helper unreachable"
+				}
+				if (root.scMidiFailCount >= 3) {
+					scMidiPollTimer.stop()
+				} else {
+					scMidiPollTimer.interval = 2000
+				}
+			}
 			let x = root.scMidiXhr
 			if (!x) {
 				x = new XMLHttpRequest()
 				root.scMidiXhr = x
 				x.onreadystatechange = function() {
 					if (x.readyState !== 4) return
+					const sentAt = root.scMidiSendAt
+					root.scMidiSendAt = 0
 					if (x.status === 200) {
 						try {
 							const r = JSON.parse(x.responseText)
@@ -5349,7 +5386,7 @@ SERVICES_MAIN = """
 							if (r.targetDeck) root.scMidiTargetDeck = r.targetDeck
 							if (r.seq) {
 								root.scMidiApplyOps(r)
-								root.scMidiLastApplyMs = Math.max(0.5, (Date.now() - root.scMidiSendAt) * 0.5)
+								root.scMidiLastApplyMs = Math.max(0.5, (Date.now() - sentAt) * 0.5)
 							}
 							if (!r.enabled) {
 								scMidiPollTimer.stop()
@@ -5359,20 +5396,18 @@ SERVICES_MAIN = """
 							return
 						} catch (e) {}
 					}
-					root.scMidiActive = false
-					root.scMidiFailCount = (root.scMidiFailCount || 0) + 1
-					if (Math.scMidiBridge) {
-						Math.scMidiBridge.helperOnline = false
-						Math.scMidiBridge.lastError = "MIDI Mapper helper unreachable"
-					}
-					if (root.scMidiFailCount >= 3) {
-						scMidiPollTimer.stop()
-					} else {
-						scMidiPollTimer.interval = 2000
-					}
+					onMidiFail()
 				}
 			}
-			if (x.readyState > 0 && x.readyState < 4) return
+			if (x.readyState > 0 && x.readyState < 4) {
+				if (root.scMidiSendAt > 0 && Date.now() - root.scMidiSendAt > 3000) {
+					const beforeFail = root.scMidiFailCount || 0
+					root.scMidiSendAt = 0
+					x.abort()
+					if ((root.scMidiFailCount || 0) === beforeFail) onMidiFail()
+				}
+				return
+			}
 			const body = { action: "poll", deckState: root.scMidiReadDeck(root.scMidiTargetDeck || 3) }
 			if (root.scMidiLastAckSeq > 0) {
 				body.ackSeq = root.scMidiLastAckSeq
@@ -5388,7 +5423,7 @@ SERVICES_MAIN = """
 	function scPlainTitle(song) {
 		if (!song) return ""
 		const s = String(song)
-		return s.charCodeAt(s.length - 1) === 93 ? s.replace(/\\s\\[\\d+ BPM(?: [0-9]{1,2}[AB])?\\]$/, "") : s
+		return s.charCodeAt(s.length - 1) === 93 ? s.replace(/\\s\\[\\d+(?:\\.\\d+)? BPM(?: [0-9]{1,2}[AB])?\\]$/, "") : s
 	}
 	// Engine's messages name its one streaming client; say which service is showing.
 	// A deck's track says which service it is from when it has (scOwnService); otherwise the selected service speaks for it.
@@ -6688,7 +6723,7 @@ SERVICES_MAIN = """
 			}
 		}
 		const p = Planck.getProperty("/Client/Preferences/Profile/Application/WaveformStyle")
-		if (p.translator && (p.translator.index == 1) !== (v.waveform === "rgb"))
+		if (p && p.translator && (p.translator.index == 1) !== (v.waveform === "rgb"))
 			p.translator.index = v.waveform === "rgb" ? 1 : 0
 		if (v && v.timezone && !scIsBadTimeZone(String(v.timezone))) {
 			if (scLastGoodTimeZone === "") scLastGoodTimeZone = String(v.timezone)
@@ -7120,8 +7155,14 @@ SERVICES_MAIN = """
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4) return
 			if (x.status === 200) {
+				let parsed = null
+				try { parsed = JSON.parse(x.responseText) } catch (e) {}
+				if (!parsed || typeof parsed !== "object") {
+					scServerError = root.scT("Could not save the server")
+					return
+				}
 				scServerError = ""
-				const servers = JSON.parse(x.responseText).servers || []
+				const servers = parsed.servers || []
 				if (kind === "nas") scNasServers = servers
 				else scWebdav = servers
 				scCall("")
@@ -7617,7 +7658,14 @@ SERVICES_MAIN = """
 				if (!scStemFailed.running) { scStemFailed.interval = 10000; scStemFailed.restart() }
 				return
 			}
-			const reply = JSON.parse(x.responseText)
+			let reply = null
+			try { reply = JSON.parse(x.responseText) } catch (e) {}
+			if (!reply || typeof reply !== "object") {
+				console.warn("EngineX stems step=source-bad-json")
+				root.scStemMark([gid], "fail")
+				if (!scStemFailed.running) { scStemFailed.interval = 10000; scStemFailed.restart() }
+				return
+			}
 			const rows = [gid, reply.row ? String(reply.row) : ""]
 			root.scStemMark(rows, "wait")
 			if (reply.trackId > 0) {
@@ -7732,8 +7780,9 @@ SERVICES_MAIN = """
 			x.onreadystatechange = function() {
 				if (x.readyState !== 4) return
 				if (x.status === 200) {
-					const r = JSON.parse(x.responseText)
-					if (r.trackId > 0) render(r.trackId)
+					let r = null
+					try { r = JSON.parse(x.responseText) } catch (e) {}
+					if (r && r.trackId > 0) render(r.trackId)
 					return
 				}
 				if (!trackIds) trackIds = Array.from({ length: 2000 }, (_, i) => i + 1)
@@ -7802,10 +7851,13 @@ SERVICES_MAIN = """
 			const cur = Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(deck)) // the deck may have no listener (four-deck roles) while its track changes
 			if (!cur || !cur.translator || cur.translator.string !== uri) return
 			if (!real) root.scNoteService(deck, root.scServiceOf(x) || slot) // 404 (no stemmed copy) names the service too
-			if (x.status !== 200 || real || Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck)).translator.state) return
-			const info = JSON.parse(x.responseText)
-			if (info.ready === false) return
-			Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck)).translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+			const ps = Planck.getProperty("/Engine/Deck%1/PlayState".arg(deck))
+			if (x.status !== 200 || real || (ps && ps.translator && ps.translator.state)) return
+			let info = null
+			try { info = JSON.parse(x.responseText) } catch (e) {}
+			if (!info || info.ready === false || !info.path) return
+			const loadProp = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
+			if (loadProp && loadProp.translator) loadProp.translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
 		}
 		x.send()
 	}
@@ -8222,7 +8274,7 @@ SOURCE_FOOTER = """
 			const nm = cm.data(cm.index(i, 0), root.scSourceNameRole)
 			if (!scHiddenSource(nm, nm, root.scSourceTypeText(cm, i))) list.push({ kind: "conn", row: i, id: "" })
 		}
-		const svcs = root.scServices.filter(s => root.scSources.indexOf(s.id) >= 0)
+		const svcs = Array.isArray(root.scSourceEntries) ? root.scSourceEntries : root.scServices.filter(s => root.scSources.indexOf(s.id) >= 0)
 		for (let i = 0; i < svcs.length; i++) {
 			list.push({ kind: "footer", row: i, id: svcs[i].id })
 		}
@@ -9397,8 +9449,9 @@ SMART_SYNC_MAIN = """
 	}
 	property var scSmartExpect: ({}) // deck -> the range index Smart Sync is writing, until its own change arrives (not the DJ's)
 	function scWidenRange(deck, need) {
-		const t = Planck.getProperty("/Engine/Deck%1/SpeedRange".arg(deck)).translator
-		if (!t || need <= parseFloat(t.string)) return
+		const p = Planck.getProperty("/Engine/Deck%1/SpeedRange".arg(deck))
+		const t = p && p.translator
+		if (!t || !t.entries || !t.entries.length || need <= parseFloat(t.string)) return
 		const i = t.entries.findIndex(e => parseFloat(e) >= need)
 		const target = i < 0 ? t.entries.length - 1 : i
 		scSmartExpect[deck] = target
@@ -9406,12 +9459,15 @@ SMART_SYNC_MAIN = """
 	}
 	// The Smart Sync tile calls this so a tap takes effect without waiting for a tempo change.
 	function scWidenAll() {
-		const m = Planck.getProperty("/Engine/Master/MasterTempo").translator
+		const pm = Planck.getProperty("/Engine/Master/MasterTempo")
+		const m = pm && pm.translator
+		if (!m || !(m.unnormalized > 0)) return
 		for (const d of root.scDeckList()) {
-			const o = Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(d)).translator
-			const s = Planck.getProperty("/Engine/Deck%1/SyncMode".arg(d)).translator
-			const l = Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(d)).translator
-			if (m && o && s && l && l.state && s.string !== "Off" && o.unnormalized > 0 && m.unnormalized > 0) scWidenRange(d, scHarmonicSyncNeed(m.unnormalized, o.unnormalized))
+			const po = Planck.getProperty("/Engine/Deck%1/OriginalBPM".arg(d))
+			const ps = Planck.getProperty("/Engine/Deck%1/SyncMode".arg(d))
+			const pl = Planck.getProperty("/Engine/Deck%1/Track/SongLoaded".arg(d))
+			const o = po && po.translator, s = ps && ps.translator, l = pl && pl.translator
+			if (o && s && l && l.state && s.string !== "Off" && o.unnormalized > 0) scWidenRange(d, scHarmonicSyncNeed(m.unnormalized, o.unnormalized))
 		}
 	}
 """
@@ -15324,10 +15380,6 @@ def edits(dev: bool):
     # Stock defects that surface mid-set when the deck booted offline (path is
     # /Engine/DeckN/PlayState, as PausePlayingDeckHint.qml reads it).
     playing = '(() => { for (let i = 1; i <= 4; i++) { const p = Planck.getProperty("/Engine/Deck" + i + "/PlayState"); if (p && p.translator && p.translator.state) return true } return false })()'
-    scaled[v + "WifiSelect/WifiLoginFailed.qml"] = [
-        # wpa_supplicant's background retries fail 30-60 s after boot; only report while the Wi-Fi screen is open.
-        ("        function onLoginFailed(reason) {\n", "        function onLoginFailed(reason) {\n            if (!target.wifiSelectionVisible) return\n"),
-    ]
     scaled[v + "EmbeddedView.qml"] = [
         # A background cloud/profile source timing out cleared currentDevice and threw the DJ out of the browser.
         ("                if (!failToLoginEaasSource) {\n                    pShowBrowseView.translator.state = false\n",
@@ -15983,6 +16035,7 @@ def edits(dev: bool):
     property string scComment: String(trackData.comment || "")
     property string scLabel: String(trackData.label || "")
     property string scEditField: ""
+    property string scEditValue: ""
     property string scMetadataStatus: ""
     readonly property QObjProperty scDeckTrackUri: trackData.infoFromDeck && trackData.deckIndex > 0
         ? Planck.getProperty("/Engine/Deck%1/Track/TrackUri".arg(trackData.deckIndex)) : null
@@ -16004,10 +16057,7 @@ def edits(dev: bool):
     function scOpenMetadata(field, value) {
         if (!scMetadataEditable) return
         scEditField = field
-        scMetadataDialog.field.title = root.scT("Edit %1").arg(field)
-        scMetadataDialog.field.label = root.scT(field)
-        scMetadataDialog.field.text = value
-        scMetadataDialog.field.placeholder = value
+        scEditValue = String(value || "")
         root.openDialogComponent(scMetadataDialog)
     }
 
@@ -16041,7 +16091,11 @@ def edits(dev: bool):
         const req = new XMLHttpRequest()
         req.onreadystatechange = function() {
             if (req.readyState !== 4) return
-            if (req.status !== 200) {
+            let reply = null
+            if (req.status === 200) {
+                try { reply = JSON.parse(req.responseText) } catch (e) {}
+            }
+            if (!reply || typeof reply !== "object") {
                 if (!stockWrite) {
                     scGenre = previous.genre
                     scComment = previous.comment
@@ -16050,7 +16104,6 @@ def edits(dev: bool):
                 scMetadataStatus = stockWrite ? root.scT("Queued until the drive is inserted") : root.scT("Metadata edit was not saved")
                 return
             }
-            const reply = JSON.parse(req.responseText)
             scGenre = String(reply.genre || "")
             scComment = String(reply.comment || "")
             scLabel = String(reply.label || "")
@@ -16071,7 +16124,11 @@ def edits(dev: bool):
     }
 
     readonly property Component scMetadataDialog: TextInputDialog {
-        id: scMetadataDialog
+        id: scMetadataDialogComponent
+        field.title: root.scT("Edit %1").arg(root.scT(trackInfo.scEditField))
+        field.label: root.scT(trackInfo.scEditField)
+        field.text: trackInfo.scEditValue
+        field.placeholder: trackInfo.scEditValue
         field.doneButtonTitle: root.scT("Done")
         field.cancelButtonTitle: root.scT("Cancel")
         onDone: text => trackInfo.scCommitMetadata(trackInfo.scEditField, text)

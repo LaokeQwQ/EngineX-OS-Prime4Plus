@@ -307,8 +307,44 @@ flush_blk() {
     fi
 }
 
-before_lines=$($DMESG_CMD 2>/dev/null | wc -l | tr -d '[:space:]')
-case $before_lines in ''|*[!0-9]*) before_lines=0 ;; esac
+dmesg_before=$($DMESG_CMD 2>/dev/null || true)
+dmesg_cursor=$(printf '%s\n' "$dmesg_before" | awk '
+    function padfrac(f) {
+        while (length(f) < 9) f = f "0"
+        return substr(f, 1, 9)
+    }
+    {
+        if (NR == 1 && $0 == "") { empty = 1 } else { empty = 0 }
+        lines = NR
+        if (match($0, /^[ \t]*\[[ \t]*[0-9]+\.[0-9]+\]/)) {
+            tok = substr($0, RSTART, RLENGTH)
+            gsub(/[^0-9.]/, "", tok)
+            split(tok, parts, ".")
+            sec = parts[1] + 0
+            frac = padfrac(parts[2])
+            if (!has_ts || sec > max_sec || (sec == max_sec && frac > max_frac)) {
+                has_ts = 1; max_sec = sec; max_frac = frac; max_cnt = 1; tail_nonts = 0
+            } else if (sec == max_sec && frac == max_frac) {
+                max_cnt++; tail_nonts = 0
+            }
+        } else if (has_ts) {
+            tail_nonts++
+        }
+    }
+    END {
+        if (lines == 1 && empty) lines = 0
+        if (!has_ts) printf "0 0 000000000 %d 0\n", lines
+        else printf "1 %d %s %d %d\n", max_sec, max_frac, max_cnt, tail_nonts
+    }
+')
+read -r before_has_ts before_sec before_frac before_cnt before_tail <<EOF
+$dmesg_cursor
+EOF
+before_has_ts=${before_has_ts:-0}
+before_sec=${before_sec:-0}
+before_frac=${before_frac:-000000000}
+before_cnt=${before_cnt:-0}
+before_tail=${before_tail:-0}
 
 # 1. Wake card (read-only 4 KiB).
 flush_blk "$blk_dev"
@@ -332,6 +368,11 @@ if [ -z "${ENGINEX_MMC_AUTOSUSPEND_WAIT+x}" ] && [ -r "$card_dir/power/runtime_s
         _extra=$((_extra + 1))
     done
 fi
+stayed_active=0
+if [ -r "$card_dir/power/runtime_status" ]; then
+    _st=$(cat "$card_dir/power/runtime_status" 2>/dev/null || true)
+    [ "$_st" != active ] || stayed_active=1
+fi
 
 # 4. Read 4 KiB read-only from the block device to trigger re-init.
 flush_blk "$blk_dev"
@@ -351,13 +392,54 @@ fi
 find_sd_card || revert_caps "card vanished"
 
 dmesg_all=$($DMESG_CMD 2>/dev/null || true)
-after_lines=$(printf '%s\n' "$dmesg_all" | wc -l | tr -d '[:space:]')
-case $after_lines in ''|*[!0-9]*) after_lines=0 ;; esac
-if [ "$after_lines" -ge "$before_lines" ]; then
-    dmesg_new=$(printf '%s\n' "$dmesg_all" | tail -n +"$((before_lines + 1))")
-else
-    dmesg_new=$dmesg_all
-fi
+dmesg_new=$(printf '%s\n' "$dmesg_all" | awk \
+    -v has_ts="$before_has_ts" \
+    -v bsec="$before_sec" \
+    -v bfrac="$before_frac" \
+    -v bcnt="$before_cnt" \
+    -v btail="$before_tail" '
+    function padfrac(f) {
+        while (length(f) < 9) f = f "0"
+        return substr(f, 1, 9)
+    }
+    {
+        if (has_ts == 0) {
+            if (NR == 1 && $0 == "") next
+            lines[++n] = $0
+            next
+        }
+        if (match($0, /^[ \t]*\[[ \t]*[0-9]+\.[0-9]+\]/)) {
+            tok = substr($0, RSTART, RLENGTH)
+            gsub(/[^0-9.]/, "", tok)
+            split(tok, parts, ".")
+            sec = parts[1] + 0
+            frac = padfrac(parts[2])
+            if (sec > bsec || (sec == bsec && frac > bfrac)) {
+                past = 1
+                print
+            } else if (sec == bsec && frac == bfrac) {
+                seen++
+                if (seen == bcnt) {
+                    at_cursor = 1
+                } else if (seen > bcnt) {
+                    past = 1
+                    print
+                }
+            }
+        } else if (past) {
+            print
+        } else if (at_cursor) {
+            nonts++
+            if (nonts > btail) print
+        }
+    }
+    END {
+        if (has_ts == 0) {
+            start = (n >= bcnt) ? (bcnt + 1) : 1
+            for (i = start; i <= n; i++) print lines[i]
+        }
+    }
+')
 if printf '%s\n' "$dmesg_new" | grep -qiE '(mmc[0-9]|dwmmc|ff0c0000).*(error|fail|timeout|crc|i/o error|bad|unable|reject)'; then
     revert_caps "mmc error in dmesg"
 fi
@@ -366,17 +448,22 @@ if [ "$want" = 0 ] && ios_is_hs; then
     revert_caps "card remained in high-speed mode"
 fi
 
-if [ "$mode" = boot ]; then
-    : > "$RUN/sd-highspeed.boot-done"
-fi
 if [ "$want" = 1 ]; then
-    write_state active
     if ios_is_hs; then
+        [ "$mode" != boot ] || : > "$RUN/sd-highspeed.boot-done"
+        write_state active
         log "$sd_name: caps=$target_caps (sd high-speed)"
+    elif [ "$stayed_active" = 1 ]; then
+        printf '%s\n%s\n' "$sd_name" "$card_dir" > "$RUN/sd-highspeed.deferred.tmp.$$" && mv -f "$RUN/sd-highspeed.deferred.tmp.$$" "$RUN/sd-highspeed.deferred"
+        write_state deferred
+        log "$sd_name: caps=$target_caps (card stayed active; deferred)"
     else
+        [ "$mode" != boot ] || : > "$RUN/sd-highspeed.boot-done"
+        write_state active
         log "$sd_name: caps=$target_caps (legacy card via CMD6)"
     fi
 else
+    [ "$mode" != boot ] || : > "$RUN/sd-highspeed.boot-done"
     write_state off
     log "$sd_name: caps=$target_caps (high-speed off)"
 fi

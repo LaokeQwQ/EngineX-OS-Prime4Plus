@@ -310,6 +310,64 @@ class DataBundleBackstopTest(unittest.TestCase):
         self.assertFalse((dest2 / ".ota-bundle-dead789").exists())
         self.assertFalse((dest2 / "ui/qml-cache").exists())
 
+    def test_reclaim_stops_deleting_stream_cache_once_target_met(self):
+        bundle, _ = self.build_bundle()
+        root = self.tmp / "deck-stop-early"
+        dest = root / "enginex"
+        alsa = root / "alsa"
+        install_env = {**self.env, "ENGINEX_CUSTOM": str(dest), "ENGINEX_ALSA_OVERLAY": str(alsa)}
+        subprocess.run(["sh", str(bundle / "install.sh")], env=install_env, capture_output=True, text=True, check=True)
+
+        stream = dest / "Stream"
+        stream.mkdir()
+        oldest = stream / "100.flac"
+        middle = stream / "200.flac"
+        newest = stream / "300.flac"
+        for idx, track in enumerate((oldest, middle, newest)):
+            track.write_bytes(b"track")
+            os.utime(track, (2000 + idx * 10, 2000 + idx * 10))
+
+        mountinfo = self.tmp / "mountinfo-stop"
+        mountinfo.write_text(f"10 1 7:0 / {root} rw,relatime - ext4 /dev/loop0 rw\n")
+
+        # Report 8192 KiB free while oldest track exists, and 20480 KiB (>= 16384 target) once deleted.
+        df_bin = self.bin_dir / "df"
+        df_bin.write_text(
+            "#!/bin/sh\n"
+            'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\n"\n'
+            f'if [ -f "{oldest}" ]; then printf "/dev/loop0 60000 51808 8192 86%% /data\\n"; '
+            'else printf "/dev/loop0 60000 39520 20480 66%% /data\\n"; fi\n'
+        )
+        df_bin.chmod(0o755)
+
+        run_dir = self.tmp / "run-stop"
+        (run_dir / "systemd/system").mkdir(parents=True)
+        ba = self.tmp / "boot-activate-stop.sh"
+        ba.write_text(
+            (dest / "bundle/boot-activate.sh")
+            .read_text()
+            .replace("/run/", str(run_dir) + "/")
+            .replace("/usr/Engine/Scripts/engine", str(self.tmp / "no-engine-script"))
+        )
+        res = subprocess.run(
+            ["sh", str(ba)],
+            env={
+                **install_env,
+                "ENGINEX_MOUNTINFO": str(mountinfo),
+                "ENGINEX_TIMESTAMP_FILE": str(self.tmp / "no-ts"),
+                "ENGINEX_CONFIG_DIR": str(self.tmp / "cfg-stop"),
+                "ENGINEX_STREAMING_ACCOUNTS": str(self.tmp / "no-accounts.json"),
+                "ENGINEX_PRODUCT_CODE_FILE": str(self.tmp / "no-prod"),
+                "ENGINEX_SSHD": str(self.tmp / "no-sshd"),
+            },
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(oldest.exists(), "oldest Stream track should be evicted to reach target")
+        self.assertTrue(middle.exists(), "reclaim_rebuildable must stop evicting Stream cache once target is met")
+        self.assertTrue(newest.exists(), "newest Stream track must be preserved once target is met")
+
 
 if __name__ == "__main__":
     unittest.main()

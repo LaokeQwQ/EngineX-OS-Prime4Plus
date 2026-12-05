@@ -1326,23 +1326,39 @@ func TestLockedDeckWaitsForUSBThenFlashes(t *testing.T) {
 	}
 }
 
-// The shell installer picks the same partition as the Go one.
+// The shell installer picks the same partition as the Go one (and enforces #169 on JC11S).
 func TestFastbootScriptPicksDataOrUserdata(t *testing.T) {
-	for _, hasData := range []bool{true, false} {
-		fb := newLegacyFastboot(t, "JC11S", hasData)
+	for _, tc := range []struct {
+		board   string
+		hasData bool
+		want    string
+		wantErr bool
+	}{
+		{"JP21", true, "flash data ", false},
+		{"JP21", false, "flash userdata ", false},
+		{"JC11S", true, "flash data ", false},
+		{"JC11S", false, "", true},
+	} {
+		fb := newLegacyFastboot(t, tc.board, tc.hasData)
 		img := filepath.Join(t.TempDir(), "u.img")
 		os.WriteFile(img, []byte("image"), 0o644)
 		cmd := exec.Command("sh", filepath.Join(repoRoot(t), "tools/az01-packer/host-install-fastboot.sh"), img)
 		cmd.Env = append(os.Environ(), "PATH="+fb.Dir+":"+os.Getenv("PATH"))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("script: %v\n%s", err, out)
+		out, err := cmd.CombinedOutput()
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("%s hasData=%v: expected refusal, got success:\n%s", tc.board, tc.hasData, out)
+			}
+			if f := fb.Flashed(); len(f) != 0 {
+				t.Errorf("%s hasData=%v: unexpected flash calls = %v", tc.board, tc.hasData, f)
+			}
+			continue
 		}
-		want := "flash userdata "
-		if hasData {
-			want = "flash data "
+		if err != nil {
+			t.Fatalf("%s hasData=%v: script: %v\n%s", tc.board, tc.hasData, err, out)
 		}
-		if f := fb.Flashed(); len(f) != 1 || !strings.HasPrefix(f[0], want) {
-			t.Errorf("hasData=%v: flash calls = %v, want %q", hasData, f, want)
+		if f := fb.Flashed(); len(f) != 1 || !strings.HasPrefix(f[0], tc.want) {
+			t.Errorf("%s hasData=%v: flash calls = %v, want %q", tc.board, tc.hasData, f, tc.want)
 		}
 	}
 }
@@ -1628,6 +1644,7 @@ func TestNativeTransferSurvivesDisplayErrors(t *testing.T) {
 }
 
 func TestSigpipeStdoutSubprocess(t *testing.T) {
+	need(t, "python3")
 	if os.Getenv("TEST_SIGPIPE_CHILD") == "1" {
 		fb := newFastboot(t, "JC11S", true)
 		b := buildBundle(t, "PRIME4PLUS", "5.3.0.2")
@@ -1654,6 +1671,27 @@ func TestSigpipeStdoutSubprocess(t *testing.T) {
 	w.Close()
 	if err != nil {
 		t.Fatalf("subprocess died or failed with broken pipe on fd 1: %v", err)
+	}
+}
+
+func TestIgnoreSIGPIPESubprocess(t *testing.T) {
+	if os.Getenv("TEST_IGNORE_SIGPIPE_CHILD") == "1" {
+		ignoreSIGPIPE()
+		_, _ = fmt.Fprintln(os.Stdout, "writing to closed pipe must not kill process")
+		return
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestIgnoreSIGPIPESubprocess$")
+	cmd.Env = append(os.Environ(), "TEST_IGNORE_SIGPIPE_CHILD=1")
+	cmd.Stdout = w
+	err = cmd.Run()
+	w.Close()
+	if err != nil {
+		t.Fatalf("ignoreSIGPIPE subprocess died on broken pipe: %v", err)
 	}
 }
 

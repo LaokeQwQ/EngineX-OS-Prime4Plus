@@ -40,6 +40,9 @@ func NoReferer(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
+	if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return errors.New("refusing HTTPS to HTTP redirect downgrade")
+	}
 	return nil
 }
 

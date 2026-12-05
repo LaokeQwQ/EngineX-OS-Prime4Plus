@@ -209,6 +209,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 	out.QuickCuesUnknown = len(cues) == 0
 	out.LoopsUnknown = len(loops) == 0
 
+	maxPos := out.SampleCount + displayDecoderTrim
 	if len(cues) != 0 {
 		qraw, err := QUncompress(cues, 64<<10)
 		if err != nil {
@@ -225,7 +226,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, err
 			}
 			p := displayFloat(qraw[off:], big)
-			if !displayFinite(p) || p > out.SampleCount {
+			if !displayFinite(p) || p > maxPos {
 				return out, fmt.Errorf("display: invalid cue position")
 			}
 			// Treat any negative position (-1 unset, or negative pre-roll/sentinel values
@@ -252,7 +253,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 			return out, fmt.Errorf("display: missing main cue")
 		}
 		p := displayFloat(qraw[off:], big)
-		if !displayFinite(p) || p > out.SampleCount {
+		if !displayFinite(p) || p > maxPos {
 			return out, fmt.Errorf("display: invalid main cue")
 		}
 		if p >= 0 {
@@ -281,7 +282,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, fmt.Errorf("display: invalid loop flags/position")
 			}
 			if loops[off+16] == 1 && loops[off+17] == 1 {
-				if b <= a || b > out.SampleCount {
+				if b <= a || b > maxPos {
 					return out, fmt.Errorf("display: invalid loop range")
 				}
 				if b > 0 {

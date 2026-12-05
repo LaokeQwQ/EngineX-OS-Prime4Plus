@@ -747,16 +747,12 @@ func FixMP3Grids(ctx context.Context, root string, opts MP3GridOptions) (MP3Grid
 		Unchanged:  cursor.unchanged + r.Unchanged,
 		Skipped:    cursor.skipped + r.Skipped,
 	}
-	if total.Candidates > 0 {
-		if err := writeMP3GridStamp(stampPath, total); err != nil {
-			return r, err
-		}
-		_ = os.Remove(cursorPath)
-		if total.Corrected > 0 || total.Skipped > 0 {
-			log.Printf("enginedb: mp3 grid fix on %s: corrected=%d unchanged=%d skipped=%d", root, total.Corrected, total.Unchanged, total.Skipped)
-		}
-	} else {
-		_ = os.Remove(cursorPath)
+	if err := writeMP3GridStamp(stampPath, total); err != nil {
+		return r, err
+	}
+	_ = os.Remove(cursorPath)
+	if total.Corrected > 0 || total.Skipped > 0 {
+		log.Printf("enginedb: mp3 grid fix on %s: corrected=%d unchanged=%d skipped=%d", root, total.Corrected, total.Unchanged, total.Skipped)
 	}
 	return r, nil
 }

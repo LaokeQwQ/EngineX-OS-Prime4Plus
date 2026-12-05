@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/internal/release"
@@ -22,10 +23,11 @@ import (
 const journalName = ".enginex-leave"
 
 var (
-	lstat    = os.Lstat
-	readFile = os.ReadFile
-	openFile = os.OpenFile
-	flock    = unix.Flock
+	lstat            = os.Lstat
+	readFile         = os.ReadFile
+	openFile         = os.OpenFile
+	flock            = unix.Flock
+	leaveLockTimeout = 2 * time.Minute
 )
 
 // Deck is the deck filesystem; Root is empty outside tests.
@@ -84,23 +86,67 @@ func (d Deck) Older(target string) (bool, string, error) {
 	}
 	return release.Older(values[0], values[1], values[2], values[3]), values[2], nil
 }
-func (d Deck) lock(wait bool) (func(), error) {
-	f, err := openFile(d.data(journalName+".lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil && (errors.Is(err, unix.ENOSPC) || errors.Is(err, unix.EDQUOT) || errors.Is(err, syscall.EROFS)) {
-		runDir := filepath.Join(d.Root, "/run")
-		if mkErr := os.MkdirAll(runDir, 0o755); mkErr == nil {
-			f, err = openFile(filepath.Join(runDir, "enginex-leave.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+func (d Deck) openLockFile() (*os.File, string, error) {
+	// Always prefer a single canonical tmpfs path (/run/enginex-leave.lock) so low space or
+	// EROFS on /data never splits callers onto two different lockfiles. Fall back to /data only
+	// when /run itself cannot be created/written (e.g. non-root host with empty Root).
+	runDir := filepath.Join(d.Root, "/run")
+	runLock := filepath.Join(runDir, "enginex-leave.lock")
+	if mkErr := os.MkdirAll(runDir, 0o755); mkErr == nil {
+		if f, err := openFile(runLock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600); err == nil {
+			return f, runLock, nil
+		} else if !errors.Is(err, fs.ErrPermission) && !errors.Is(err, syscall.EROFS) {
+			return nil, runLock, err
 		}
 	}
+	dataLock := d.data(journalName + ".lock")
+	f, err := openFile(dataLock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	return f, dataLock, err
+}
+
+func (d Deck) lock(wait bool) (func(), error) {
+	f, lockPath, err := d.openLockFile()
 	if err != nil {
 		return nil, err
 	}
-	how := unix.LOCK_EX
 	if !wait {
-		how |= unix.LOCK_NB
+		for {
+			err = flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			if !errors.Is(err, unix.EINTR) {
+				break
+			}
+		}
+		if err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+	} else {
+		deadline := time.Now().Add(leaveLockTimeout)
+		for {
+			err = flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+			if err == nil {
+				break
+			}
+			if errors.Is(err, unix.EINTR) {
+				continue
+			}
+			if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EAGAIN) {
+				return nil, errors.Join(err, f.Close())
+			}
+			if time.Now().After(deadline) {
+				holder, _ := readLine(lockPath)
+				_ = f.Close()
+				if holder != "" {
+					return nil, fmt.Errorf("timed out waiting for %s (held by %s)", lockPath, holder)
+				}
+				return nil, fmt.Errorf("timed out waiting for %s", lockPath)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	}
-	if err := flock(int(f.Fd()), how); err != nil {
-		return nil, errors.Join(err, f.Close())
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		if err := f.Truncate(0); err == nil {
+			_, _ = fmt.Fprintf(f, "pid=%d\n", os.Getpid())
+		}
 	}
 	return func() { f.Close() }, nil
 }
@@ -129,7 +175,7 @@ func (d Deck) Install(target string) error {
 	cmd := exec.Command("sh", filepath.Join(target, "install.sh"))
 	cmd.Dir = target
 	cmd.Stdout, cmd.Stderr = d.Stdout, d.Stderr
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), "ENGINEX_LEAVE_LOCKED=1", fmt.Sprintf("ENGINEX_LEAVE_PID=%d", os.Getpid()))
 	if d.Root != "" {
 		cmd.Env = append(cmd.Env, "ENGINEX_CUSTOM="+d.data("enginex"), "ENGINEX_ALSA_OVERLAY="+d.data("alsa-conf.d"))
 	}

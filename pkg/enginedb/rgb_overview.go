@@ -105,11 +105,17 @@ func writeRenamed(dir, name string, data []byte) error {
 	if err == nil {
 		_, err = f.Write(data)
 	}
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
 		err = os.Rename(f.Name(), filepath.Join(dir, name))
+	}
+	if err == nil {
+		_ = syncFilePath(dir)
 	}
 	if err != nil {
 		_ = os.Remove(f.Name())
@@ -233,6 +239,12 @@ func PruneRGBOverviews(ctx context.Context, dir, library string) (int, error) {
 	seen := make(map[int64]bool, len(entries))
 	dirty, removed := false, 0
 	var runErr error
+	var overviewStmt *sql.Stmt
+	defer func() {
+		if overviewStmt != nil {
+			_ = overviewStmt.Close()
+		}
+	}()
 	for _, e := range entries {
 		id := rgbFileID(e)
 		if id == 0 {
@@ -253,7 +265,12 @@ func PruneRGBOverviews(ctx context.Context, dir, library string) (int, error) {
 				if prev, ok := verified[id]; infoErr == nil && ok && prev.Size == fi.Size() && prev.ModTime == fi.ModTime().UnixNano() && prev.Path == path {
 					continue
 				}
-				if stale, runErr = staleRGB(ctx, db, id, p); runErr != nil {
+				if overviewStmt == nil {
+					if overviewStmt, runErr = db.PrepareContext(ctx, `SELECT p.overviewWaveFormData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE t.id = ?`); runErr != nil {
+						break
+					}
+				}
+				if stale, runErr = staleRGBWithStmt(ctx, overviewStmt, id, p); runErr != nil {
 					break
 				}
 				if !stale && infoErr == nil {
@@ -295,6 +312,18 @@ func openReadOnly(p string) (*sql.DB, error) {
 
 // staleRGB reports a file that is not the track's own overview.
 func staleRGB(ctx context.Context, db *sql.DB, id int64, path string) (bool, error) {
+	return staleRGBLookup(path, func(overview *[]byte) error {
+		return db.QueryRowContext(ctx, `SELECT p.overviewWaveFormData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE t.id = ?`, id).Scan(overview)
+	})
+}
+
+func staleRGBWithStmt(ctx context.Context, stmt *sql.Stmt, id int64, path string) (bool, error) {
+	return staleRGBLookup(path, func(overview *[]byte) error {
+		return stmt.QueryRowContext(ctx, id).Scan(overview)
+	})
+}
+
+func staleRGBLookup(path string, loadOverview func(*[]byte) error) (bool, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
@@ -303,37 +332,47 @@ func staleRGB(ctx context.Context, db *sql.DB, id int64, path string) (bool, err
 		return true, nil
 	}
 	var overview []byte
-	err = db.QueryRowContext(ctx, `SELECT p.overviewWaveFormData FROM Track t LEFT JOIN PerformanceData p ON p.trackId = t.id WHERE t.id = ?`, id).Scan(&overview)
+	err = loadOverview(&overview)
 	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil // the id names no track any more
 	}
 	if err != nil {
 		return false, err
 	}
+	rawRGB, errRGB := QUncompress(b, 1<<20)
+	rawOwn, errOwn := QUncompress(overview, 1<<20)
+	if errRGB != nil || errOwn != nil {
+		return false, nil
+	}
 	// The old shadow and rekordbox replays answered Engine with the stored 3-band overview, which
 	// Engine kept and drew in the wrong colours (2026-11-20: 184 of 207 shadow copies' files).
-	if a, b := overviewBins(b), overviewBins(overview); a != nil && bytes.Equal(a, b) {
+	if a, o := rawOverviewBins(rawRGB), rawOverviewBins(rawOwn); a != nil && bytes.Equal(a, o) {
 		return true, nil
 	}
 	// Both overviews have 1024 bins, so their samples per bin say how long a track they are of:
 	// what decoders trim moves it by at most 16, another song by far more.
-	got, own := rgbSamplesPerBin(b), rgbSamplesPerBin(overview)
+	got, own := rawSamplesPerBin(rawRGB), rawSamplesPerBin(rawOwn)
 	return got > 0 && own > 0 && math.Abs(got-own) > max(16, own*0.002), nil
 }
 
-// overviewBins is an overview's bins without its header and band-maximum trailer, nil if none.
-func overviewBins(blob []byte) []byte {
-	raw, err := QUncompress(blob, 1<<20)
-	if err != nil || len(raw) < 27 {
+func rawOverviewBins(raw []byte) []byte {
+	if len(raw) < 27 {
 		return nil
 	}
 	return raw[24 : len(raw)-3]
 }
 
-// rgbSamplesPerBin reads an overview's samples per bin (its header's third field), 0 if none.
-func rgbSamplesPerBin(blob []byte) float64 {
+// overviewBins is an overview's bins without its header and band-maximum trailer, nil if none.
+func overviewBins(blob []byte) []byte {
 	raw, err := QUncompress(blob, 1<<20)
-	if err != nil || len(raw) < 24 {
+	if err != nil {
+		return nil
+	}
+	return rawOverviewBins(raw)
+}
+
+func rawSamplesPerBin(raw []byte) float64 {
+	if len(raw) < 24 {
 		return 0
 	}
 	v := math.Float64frombits(binary.BigEndian.Uint64(raw[16:24]))
@@ -341,6 +380,15 @@ func rgbSamplesPerBin(blob []byte) float64 {
 		return 0
 	}
 	return v
+}
+
+// rgbSamplesPerBin reads an overview's samples per bin (its header's third field), 0 if none.
+func rgbSamplesPerBin(blob []byte) float64 {
+	raw, err := QUncompress(blob, 1<<20)
+	if err != nil {
+		return 0
+	}
+	return rawSamplesPerBin(raw)
 }
 
 // RGBOverview is the RGB overview Engine built for the track at rel (Track.path) of the

@@ -281,9 +281,12 @@ func (s *Server) exportDeckShareBundle() (deckShareBundle, deckShareSummary, err
 			if owner.UserToken != "" || len(owner.Links) > 0 {
 				am.Owner = &owner
 			}
+			s.appleMusicHelperMu.Lock()
 			cfg := s.appleMusic.HelperConfig()
+			tokenCleared := s.appleMusicHelperTokenCleared
+			s.appleMusicHelperMu.Unlock()
 			if cfg.URL != "" && !isLoopbackURL(cfg.URL) {
-				am.Helper = &deckShareAMHelper{AppleMusicHelperConfig: cfg, TokenCleared: s.appleMusicHelperTokenCleared}
+				am.Helper = &deckShareAMHelper{AppleMusicHelperConfig: cfg, TokenCleared: tokenCleared}
 			}
 		}
 		if am.Owner != nil || am.Helper != nil {

@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 const defaultMaxCache = 5000
@@ -37,6 +39,8 @@ type SelfHostedProvider struct {
 	cfg              NASConfig
 	client           *http.Client
 	mu               sync.RWMutex
+	dlBase           *http.Client
+	dlClient         *http.Client
 	webdavCache      map[string]Track           // href/ID -> Track
 	webdavKeys       []string                   // FIFO eviction queue
 	webdavDurCache   map[string]webdavCachedDur // href/ID -> header-probed duration
@@ -83,6 +87,74 @@ func (p *SelfHostedProvider) httpClient() *http.Client {
 		return p.client
 	}
 	return LockRedirects(nil)
+}
+
+// downloadHTTPClient derives a streaming download client with Timeout:0 and
+// ResponseHeaderTimeout:30s so large lossless NAS files rely on the caller's
+// context instead of aborting mid-body at 30 seconds.
+func (p *SelfHostedProvider) downloadHTTPClient() *http.Client {
+	base := p.httpClient()
+	if p == nil {
+		return deriveDownloadClient(base)
+	}
+	p.mu.RLock()
+	if p.dlClient != nil && p.dlBase == base {
+		dc := p.dlClient
+		p.mu.RUnlock()
+		return dc
+	}
+	p.mu.RUnlock()
+	dc := deriveDownloadClient(base)
+	p.mu.Lock()
+	if p.dlClient == nil || p.dlBase != base {
+		p.dlBase = base
+		p.dlClient = dc
+	} else {
+		dc = p.dlClient
+	}
+	p.mu.Unlock()
+	return dc
+}
+
+func deriveDownloadClient(base *http.Client) *http.Client {
+	dc := *base
+	dc.Timeout = 0
+	transport := base.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if t, ok := transport.(*http.Transport); ok {
+		clone := t.Clone()
+		clone.ResponseHeaderTimeout = 30 * time.Second
+		dc.Transport = clone
+	}
+	return &dc
+}
+
+// fifoPop removes and returns the oldest key, zeroing the vacated slot and
+// compacting once more than half the backing array is unused.
+func fifoPop(keys *[]string) string {
+	s := *keys
+	k := s[0]
+	s[0] = ""
+	s = s[1:]
+	if len(s) == 0 {
+		s = s[:0]
+	} else if cap(s) > 64 && len(s)*2 < cap(s) {
+		compact := make([]string, len(s))
+		copy(compact, s)
+		s = compact
+	}
+	*keys = s
+	return k
+}
+
+func chmodFileMode(path string, mode os.FileMode) error {
+	err := os.Chmod(path, mode)
+	if err == nil || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) {
+		return nil
+	}
+	return err
 }
 
 func (p *SelfHostedProvider) Playlists(ctx context.Context) ([]Playlist, error) {
@@ -650,7 +722,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	if err != nil {
 		return "", redactURLError(err)
 	}
-	resp, err := p.httpClient().Do(req)
+	resp, err := p.downloadHTTPClient().Do(req)
 	var dlErr error
 	if err == nil && resp != nil && resp.StatusCode == http.StatusOK {
 		dlErr = checkSubsonicMediaError(resp)
@@ -668,7 +740,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		if err != nil {
 			return "", redactURLError(err)
 		}
-		resp, err = p.httpClient().Do(req)
+		resp, err = p.downloadHTTPClient().Do(req)
 		if err != nil {
 			return "", fmt.Errorf("subsonic: stream failed: %w", redactURLError(err))
 		}
@@ -997,8 +1069,7 @@ func (p *SelfHostedProvider) cacheWebDAVTrack(t Track) {
 	}
 	if _, exists := p.webdavCache[t.ID]; !exists {
 		for len(p.webdavCache) >= max && len(p.webdavKeys) > 0 {
-			evictKey := p.webdavKeys[0]
-			p.webdavKeys = p.webdavKeys[1:]
+			evictKey := fifoPop(&p.webdavKeys)
 			delete(p.webdavCache, evictKey)
 		}
 		p.webdavKeys = append(p.webdavKeys, t.ID)
@@ -1051,8 +1122,7 @@ func pathWithinWebDAVRoot(baseU, targetU *url.URL) bool {
 	return targetClean == baseClean || strings.HasPrefix(targetClean, baseClean+"/")
 }
 
-func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
-	base := p.httpClient()
+func webdavHTTPClientFor(base *http.Client, baseU *url.URL) *http.Client {
 	lc := *base
 	next := lc.CheckRedirect
 	lc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -1074,6 +1144,14 @@ func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
 		return nil
 	}
 	return &lc
+}
+
+func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
+	return webdavHTTPClientFor(p.httpClient(), baseU)
+}
+
+func (p *SelfHostedProvider) webdavDownloadHTTPClient(baseU *url.URL) *http.Client {
+	return webdavHTTPClientFor(p.downloadHTTPClient(), baseU)
 }
 
 func resolveWebDAVURL(baseRaw, ref string) (*url.URL, error) {
@@ -1186,7 +1264,9 @@ func (p *SelfHostedProvider) webdavSearch(ctx context.Context, query string) ([]
 
 	// If cache is empty, prime it with root tracks (no extra range probes during search).
 	if cachedCount == 0 {
-		_, _, _ = p.webdavListTracks(ctx, "root")
+		if _, _, err := p.webdavListTracks(ctx, "root"); err != nil {
+			return nil, err
+		}
 	}
 
 	return p.filenameSearch(query), nil
@@ -1222,7 +1302,7 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 	if err != nil {
 		return nil, redactURLError(err)
 	}
-	c := *p.httpClient()
+	c := *p.downloadHTTPClient()
 	c.Jar = nil
 	resp, err := c.Do(req)
 	if err != nil {
@@ -1247,7 +1327,7 @@ func (p *SelfHostedProvider) webdavDownloadTrack(ctx context.Context, trackID, d
 	}
 	p.setWebDAVAuth(req)
 
-	resp, err := p.webdavHTTPClient(baseU).Do(req)
+	resp, err := p.webdavDownloadHTTPClient(baseU).Do(req)
 	if errors.Is(err, ErrRedirectOffOrigin) && resp != nil {
 		resp, err = p.webdavSignedDownload(ctx, resp)
 	}
@@ -1346,8 +1426,7 @@ func (p *SelfHostedProvider) setPlexPart(ratingKeyOrPart, partKey string) {
 	}
 	if _, exists := p.plexPartMap[ratingKeyOrPart]; !exists {
 		for len(p.plexPartMap) >= max && len(p.plexPartKeys) > 0 {
-			evictKey := p.plexPartKeys[0]
-			p.plexPartKeys = p.plexPartKeys[1:]
+			evictKey := fifoPop(&p.plexPartKeys)
 			delete(p.plexPartMap, evictKey)
 		}
 		p.plexPartKeys = append(p.plexPartKeys, ratingKeyOrPart)
@@ -1445,7 +1524,7 @@ func (p *SelfHostedProvider) plexMetadataToTrack(m plexMetadata) Track {
 	if m.Thumb != "" {
 		if strings.HasPrefix(m.Thumb, "http://") || strings.HasPrefix(m.Thumb, "https://") {
 			coverURL = m.Thumb
-		} else {
+		} else if strings.HasPrefix(m.Thumb, "/") && !strings.HasPrefix(m.Thumb, "//") {
 			coverURL = strings.TrimRight(p.cfg.URL, "/") + m.Thumb
 			if tok := p.plexToken(); tok != "" {
 				if strings.Contains(coverURL, "?") {
@@ -1482,11 +1561,22 @@ func (p *SelfHostedProvider) plexPlaylistTracks(ctx context.Context, playlistID 
 	return out, nil
 }
 
+func isPlexAuthErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403")
+}
+
 func (p *SelfHostedProvider) plexSearch(ctx context.Context, query string) ([]Track, error) {
 	// First try /hubs/search?query=<q>&limit=50
 	path := "/hubs/search?query=" + url.QueryEscape(query) + "&limit=50"
 	var c plexContainer
 	err := p.plexGet(ctx, path, &c)
+	if isPlexAuthErr(err) {
+		return nil, err
+	}
 	var out []Track
 	if err == nil {
 		for _, hub := range c.MediaContainer.Hub {
@@ -1504,10 +1594,15 @@ func (p *SelfHostedProvider) plexSearch(ctx context.Context, query string) ([]Tr
 	if len(out) == 0 {
 		path2 := "/library/all?type=10&title=" + url.QueryEscape(query)
 		var c2 plexContainer
-		if err2 := p.plexGet(ctx, path2, &c2); err2 == nil {
+		err2 := p.plexGet(ctx, path2, &c2)
+		if err2 == nil {
 			for _, m := range c2.MediaContainer.Metadata {
 				out = append(out, p.plexMetadataToTrack(m))
 			}
+		} else if err != nil {
+			return nil, err
+		} else if isPlexAuthErr(err2) {
+			return nil, err2
 		}
 	}
 	return out, nil
@@ -1541,7 +1636,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 		}
 	}
 
-	if !strings.HasPrefix(partKey, "/") {
+	if !strings.HasPrefix(partKey, "/") || strings.HasPrefix(partKey, "//") {
 		return "", fmt.Errorf("plex: could not resolve part key for track %q", trackID)
 	}
 
@@ -1560,7 +1655,7 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 	}
 	p.setPlexHeaders(req)
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := p.downloadHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("plex: download %w", redactURLError(err))
 	}
@@ -1651,7 +1746,7 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 		return "", err
 	}
 	targetPath := filepath.Join(destDir, filename)
-	tmp, err := os.CreateTemp(destDir, ".tmp-download-*")
+	tmp, err := os.CreateTemp(destDir, ".part-*")
 	if err != nil {
 		return "", err
 	}
@@ -1671,6 +1766,10 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 		_ = tmp.Close()
 		return "", err
 	}
+	if n == 0 {
+		_ = tmp.Close()
+		return "", errors.New("download produced empty file")
+	}
 	if maxBytes > 0 && n > maxBytes {
 		_ = tmp.Close()
 		return "", ErrDownloadTooLarge
@@ -1680,6 +1779,9 @@ func saveStreamToFileLimited(destDir, filename string, r io.Reader, maxBytes int
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+	if err := chmodFileMode(tmpName, 0o644); err != nil {
 		return "", err
 	}
 

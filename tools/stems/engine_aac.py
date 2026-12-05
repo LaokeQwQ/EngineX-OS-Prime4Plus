@@ -105,7 +105,8 @@ class EngineEncoder:
         ctx.open()
         if ctx.frame_size != FRAME:
             raise RuntimeError('encoder frame size %d' % ctx.frame_size)
-        order = PCE_ORDERS.get(pce_elements(bytes(ctx.extradata)))
+        extradata = bytes(ctx.extradata) if ctx.extradata else b''
+        order = PCE_ORDERS.get(pce_elements(extradata))
         if order is None:
             raise RuntimeError('unknown AAC channel layout from FFmpeg %s' % (av.library_versions.get('libavcodec'),))
         self.ctx, self.order = ctx, list(order)
@@ -115,6 +116,7 @@ class EngineEncoder:
         self.fraction = Fraction(1, self.rate)
         self.pending = np.zeros((8, 0), np.float32)
         self.frames = 0
+        self._next_pts = -FRAME
 
     def session(self):
         return struct.pack('<cBH6I12s', b'S', 1, 0, self.rate, 8, LAYOUT, BIT_RATE, FRAME, FRAME, CONTRACT)
@@ -123,7 +125,10 @@ class EngineEncoder:
         out = []
         for p in self.ctx.encode(frame):
             data = bytes(p)
-            out.append(struct.pack('<cBHIqq', b'P', 0, 0, len(data), p.pts, p.duration) + data)
+            dur = p.duration if p.duration is not None else FRAME
+            pts = p.pts if p.pts is not None else self._next_pts
+            self._next_pts = pts + dur
+            out.append(struct.pack('<cBHIqq', b'P', 0, 0, len(data), pts, dur) + data)
         return out
 
     def _encode(self, planes):

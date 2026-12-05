@@ -166,19 +166,32 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 // before the latest relocation (m.db.bak.relocate.last); every run used to add
 // another full copy of m.db in Database2.
 func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, error) {
+	vacuumAtomic := func(dst string) error {
+		tmp := fmt.Sprintf("%s.tmp-%d", dst, time.Now().UnixNano())
+		if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := syncFilePath(tmp); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, dst); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		_ = syncFilePath(filepath.Dir(dst))
+		return nil
+	}
 	first := dbPath + ".bak.relocate"
 	if _, err := os.Lstat(first); errors.Is(err, os.ErrNotExist) {
-		_, err = db.ExecContext(ctx, `VACUUM INTO ?`, first)
-		return first, err
+		if err := vacuumAtomic(first); err != nil {
+			return "", err
+		}
+		return first, nil
 	}
 	last := first + ".last"
-	tmp := fmt.Sprintf("%s.tmp-%d", last, time.Now().UnixNano())
-	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	if err := os.Rename(tmp, last); err != nil {
-		os.Remove(tmp)
+	if err := vacuumAtomic(last); err != nil {
 		return "", err
 	}
 	// Timestamped copies older builds left beside it.

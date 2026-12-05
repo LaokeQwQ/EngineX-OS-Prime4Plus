@@ -220,6 +220,7 @@ func TestShadowInMusicTempFilesPreservesKeyAndPerf(t *testing.T) {
 		t.Fatalf("inMusicTempFiles changed baseKey across loads: %q vs %q", d1.baseKey, d2.baseKey)
 	}
 	req := httptest.NewRequest("GET", "/peer/decks/1/perf?key="+url.QueryEscape(d2.Key), nil)
+	req.RemoteAddr = "192.168.1.20:1234"
 	req.SetPathValue("n", "1")
 	w := httptest.NewRecorder()
 	s.peerPerfGet(w, req)
@@ -333,6 +334,7 @@ func TestShadowStreamedRowOnSelectedDriveServesPerf(t *testing.T) {
 	}
 	perf := func(key, format string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+format, nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "2")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)
@@ -450,6 +452,7 @@ func TestShadowStreamedReloadAfterRowDroppedServesPerf(t *testing.T) {
 	}
 	perf := func(key string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("GET", "/peer/decks/1/perf?key="+key+"&format=native", nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "1")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)
@@ -529,6 +532,7 @@ func TestShadowStreamedRowWithoutAnalysedFlagServesPerf(t *testing.T) {
 	s.shadow.own = []deckState{{Deck: 2, Key: "anta", Path: audio, Title: streamRowTitle, streamURI: uri, loadedAt: time.Now().Add(-time.Minute)}}
 	s.shadow.mu.Unlock()
 	req := httptest.NewRequest("GET", "/peer/decks/2/perf?key=anta&format=native", nil)
+	req.RemoteAddr = "192.168.1.20:1234"
 	req.SetPathValue("n", "2")
 	w := httptest.NewRecorder()
 	s.peerPerfGet(w, req)
@@ -601,6 +605,7 @@ func TestShadowStreamedRowMustCoverTheTrack(t *testing.T) {
 		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: streamRowTitle, streamURI: uri, DurationMS: durationMS, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
 		s.shadow.mu.Unlock()
 		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "2")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)
@@ -787,6 +792,7 @@ func TestShadowSourceStreamedRowMustBeTheLoadedTrack(t *testing.T) {
 				s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: title, streamURI: streamURI, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}}
 				s.shadow.mu.Unlock()
 				req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+				req.RemoteAddr = "192.168.1.20:1234"
 				req.SetPathValue("n", "2")
 				w := httptest.NewRecorder()
 				s.peerPerfGet(w, req)
@@ -838,6 +844,7 @@ func TestShadowSourceStreamedRowNeedsATitle(t *testing.T) {
 		s.shadow.own = []deckState{{Deck: 2, Key: key, Path: audio, Title: title, streamURI: uri, loadedAt: time.Now().Add(-ago)}}
 		s.shadow.mu.Unlock()
 		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+"&format=native", nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "2")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)

@@ -429,10 +429,13 @@ func replaceFile(tmp, dst string) error {
 		return err
 	}
 	writeBackCut("replacing " + dst)
-	_ = syncPath(filepath.Dir(dst))
-	_ = syncPath(dst)
+	dirErr := syncPath(filepath.Dir(dst))
+	dstErr := syncPath(dst)
 	writeBackCut("renamed " + dst)
-	return nil
+	if dirErr != nil {
+		return dirErr
+	}
+	return dstErr
 }
 
 // mkdirOrdered makes dir and its missing parents under root one at a time. On vfat an fsync
@@ -451,9 +454,13 @@ func mkdirOrdered(root, dir string, flush *os.File) error {
 		p = filepath.Join(p, part)
 		if err := os.Mkdir(p, 0o755); err == nil {
 			if flush != nil {
-				_ = flush.Sync()
+				if err := flush.Sync(); err != nil {
+					return err
+				}
 			}
-			_ = syncPath(filepath.Dir(p))
+			if err := syncPath(filepath.Dir(p)); err != nil {
+				return err
+			}
 		} else if st, statErr := os.Stat(p); statErr != nil || !st.IsDir() {
 			return err
 		}
@@ -491,7 +498,7 @@ func stagedWholeCtxKeys(ctx context.Context, tmp, dst string, keys *rekordbox.Ke
 	case "export.pdb":
 		_, err := rekordbox.ReadPDB(tmp)
 		return err == nil && rekordbox.CheckPDBExtent(tmp) == nil
-	case "exportlibrary.db":
+	case "exportlibrary.db", "exportonelibrary.db":
 		_, err := rekordbox.ReadSQLiteWholeKeys(ctx, tmp, keys)
 		return err == nil
 	default:

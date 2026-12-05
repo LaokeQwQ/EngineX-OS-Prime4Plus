@@ -14,7 +14,7 @@ import (
 )
 
 // watchFileDirs runs onChange whenever any of the watched paths (or their parents,
-// up to two levels up for directories created later) experience file creation, modification,
+// up to three levels up for directories created later) experience file creation, modification,
 // rename, or deletion. Uses a single inotify FD and a wake pipe: zero polling timers.
 func watchFileDirs(ctx context.Context, paths []string, onChange func()) {
 	if len(paths) == 0 || onChange == nil {
@@ -48,33 +48,60 @@ func watchFileDirs(ctx context.Context, paths []string, onChange func()) {
 		closeWakeWriter()
 	}()
 
-	const mask = unix.IN_CLOSE_WRITE | unix.IN_MOVED_TO | unix.IN_MOVED_FROM | unix.IN_CREATE | unix.IN_DELETE | unix.IN_ATTRIB
-	watched := map[string]bool{}
-	syncWatches := func() {
+	const mask = unix.IN_CLOSE_WRITE | unix.IN_MOVED_TO | unix.IN_MOVED_FROM |
+		unix.IN_CREATE | unix.IN_DELETE | unix.IN_ATTRIB |
+		unix.IN_DELETE_SELF | unix.IN_MOVE_SELF
+	wdToDir := map[int32]string{}
+	dirToWD := map[string]int32{}
+	dropWD := func(wd int32) {
+		if dir, ok := wdToDir[wd]; ok {
+			delete(wdToDir, wd)
+			if dirToWD[dir] == wd {
+				delete(dirToWD, dir)
+			}
+		}
+	}
+	syncWatches := func() bool {
+		added := false
 		for _, p := range paths {
 			if p == "" {
 				continue
 			}
-			for _, dir := range []string{filepath.Dir(p), filepath.Dir(filepath.Dir(p))} {
-				if dir == "" || dir == "." || dir == "/" || watched[dir] {
+			d1 := filepath.Dir(p)
+			d2 := filepath.Dir(d1)
+			d3 := filepath.Dir(d2)
+			for _, dir := range []string{d1, d2, d3} {
+				if dir == "" || dir == "." || dir == "/" {
+					continue
+				}
+				if _, ok := dirToWD[dir]; ok {
 					continue
 				}
 				if st, err := os.Stat(dir); err == nil && st.IsDir() {
-					if _, err := unix.InotifyAddWatch(ifd, dir, mask); err == nil {
-						watched[dir] = true
+					if wd, err := unix.InotifyAddWatch(ifd, dir, mask); err == nil {
+						w := int32(wd)
+						if prev, existed := wdToDir[w]; existed && prev != dir && dirToWD[prev] == w {
+							delete(dirToWD, prev)
+						}
+						wdToDir[w] = dir
+						dirToWD[dir] = w
+						added = true
 					}
 				}
 			}
 		}
+		return added
 	}
 	syncWatches()
 
 	baseNames := make([]string, 0, len(paths))
-	dirNames := make([]string, 0, len(paths))
+	dirNames := make([]string, 0, len(paths)*2)
 	for _, p := range paths {
 		if p != "" {
 			baseNames = append(baseNames, filepath.Base(p))
-			dirNames = append(dirNames, filepath.Base(filepath.Dir(p)))
+			d1 := filepath.Dir(p)
+			d2 := filepath.Dir(d1)
+			dirNames = append(dirNames, filepath.Base(d1), filepath.Base(d2))
 		}
 	}
 
@@ -97,10 +124,12 @@ func watchFileDirs(ctx context.Context, paths []string, onChange func()) {
 		if n <= 0 || pfds[1].Revents != 0 {
 			return
 		}
+		if pfds[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0 {
+			return
+		}
 		if pfds[0].Revents&unix.POLLIN == 0 {
 			continue
 		}
-		syncWatches()
 		notify := false
 		for {
 			rn, rerr := unix.Read(ifd, buf[:])
@@ -116,6 +145,18 @@ func watchFileDirs(ctx context.Context, paths []string, onChange func()) {
 				nameEnd := off + unix.SizeofInotifyEvent + int(ev.Len)
 				if nameEnd > rn {
 					break
+				}
+				if ev.Mask&(unix.IN_IGNORED|unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
+					if ev.Mask&unix.IN_MOVE_SELF != 0 {
+						_, _ = unix.InotifyRmWatch(ifd, uint32(ev.Wd))
+					}
+					dropWD(ev.Wd)
+					if ev.Mask&(unix.IN_DELETE_SELF|unix.IN_MOVE_SELF) != 0 {
+						notify = true
+					}
+				}
+				if ev.Mask&unix.IN_Q_OVERFLOW != 0 {
+					notify = true
 				}
 				name := ""
 				if ev.Len > 0 {
@@ -134,8 +175,10 @@ func watchFileDirs(ctx context.Context, paths []string, onChange func()) {
 				off = nameEnd
 			}
 		}
+		if syncWatches() {
+			notify = true
+		}
 		if notify {
-			syncWatches()
 			onChange()
 		}
 	}

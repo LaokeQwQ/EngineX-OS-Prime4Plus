@@ -23,7 +23,7 @@ import az01_packer as az
 # in the caller's sandbox (or the ordinary system temporary directory).
 TEST_TMPDIR = os.environ.get('ENGINEX_TEST_TMPDIR')
 # Official 5.3.0 images of the three first-generation image groups, as kept in the build host's lab.
-LAB = Path(os.environ.get('ENGINEX_LAB_DIR', legacy.LAB))
+LAB = legacy.lab_path(os.environ.get('ENGINEX_LAB_DIR', legacy.LAB))
 STOCK_530 = [LAB/'fw-5.3.0'/f'{name}-5.3.0-Update.img' for name in ('SC5000', 'SC6000', 'PRIME4')]
 GUARDED_UPDATE_FILE = (b'UPDATE_FILE=$(/etc/enginex/engine-ui-guard update-file >/dev/null 2>&1; '
                        b'cat /tmp/update-file-path)\n')
@@ -1397,7 +1397,8 @@ class FilesystemTests(unittest.TestCase):
         with shrunk.open('r+b') as f:
             f.truncate(20480 * 1024)
         az.check_fs(shrunk)
-        self.assertEqual(az.ExtFS(shrunk).room()['blocks'], 20480)
+        room = az.ExtFS(shrunk).room()
+        self.assertEqual(room['blocks'] * room['block_size'], 20480 * 1024)
         self.assertEqual(az.ExtFS(shrunk).snapshot(), az.ExtFS(big).snapshot())  # only the size differs
         out = self.root/'must-not-exist.img'
         with unittest.mock.patch.object(az, 'GEN1_ROOTFS_KIB', 20480), self.assertRaises(SystemExit) as exc:
@@ -1765,3 +1766,27 @@ class Gen1RootfsRoomTests(unittest.TestCase):
                     size = int(next(l for l in listing.splitlines() if l.startswith('totals')).split('\t')[4])
                     self.assertGreaterEqual(size, az.GEN1_ROOTFS_KIB * 1024)
                     xz.unlink()
+
+    def test_standalone_az01_packer_runs_outside_repo_and_sshd_is_isolated(self):
+        # Standalone az01_packer.py + legacy_names.py shipped in EngineX-Installer must run outside the repo tree.
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory(prefix='az01-standalone-') as tmp:
+            standalone = Path(tmp)
+            shutil.copy2(here / 'az01_packer.py', standalone / 'az01_packer.py')
+            shutil.copy2(here / 'legacy_names.py', standalone / 'legacy_names.py')
+            r = subprocess.run([sys.executable, '-I', str(standalone / 'az01_packer.py'), '--help'],
+                               cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('info', r.stdout)
+            # Even without legacy_names.py, read-only CLI invocation still loads cleanly.
+            (standalone / 'legacy_names.py').unlink()
+            r2 = subprocess.run([sys.executable, '-I', str(standalone / 'az01_packer.py'), '--help'],
+                                cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+
+        # Gen-1 enginex-sshd.service must stay isolated on CPU3 in enginex-background.slice.
+        sshd_unit = az.UNITS['enginex-sshd.service']
+        self.assertIn('Slice=enginex-background.slice', sshd_unit)
+        self.assertIn('CPUAffinity=3', sshd_unit)
+        self.assertIn('Nice=19', sshd_unit)
+        self.assertIn('IOSchedulingClass=idle', sshd_unit)

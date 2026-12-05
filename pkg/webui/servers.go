@@ -169,20 +169,54 @@ type serverView struct {
 // it, or clean up after the servers it names, runs then (WebDAV round 4).
 var errNASFile = errors.New("the network source settings cannot be read")
 
+type nasFileCache struct {
+	ready bool
+	path  string
+	sig   fileStatSig
+	val   nasFile
+}
+
+func cloneNASFile(f nasFile) nasFile {
+	f.WebDAV = slices.Clone(f.WebDAV)
+	f.SMB = slices.Clone(f.SMB)
+	return f
+}
+
 // readNASFileLocked is nas.json: an empty file when there is none, an error (errNASFile)
 // when it cannot be read or decoded. Writers and clean-ups use it and stop on an
 // error, so a file that cannot be read is never overwritten and the state of the
 // servers it names is never dropped.
 func (s *Server) readNASFileLocked() (nasFile, error) {
+	p := s.nasConfigPath()
+	var (
+		statErr error
+		st      os.FileInfo
+		sig     fileStatSig
+	)
+	if stateIO.Load() == nil {
+		st, statErr = os.Stat(p)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			s.nasCache = nasFileCache{}
+			return nasFile{}, nil
+		}
+		if statErr == nil && st.Mode().IsRegular() {
+			sig = statSigOf(st)
+			if s.nasCache.ready && s.nasCache.path == p && s.nasCache.sig == sig {
+				return cloneNASFile(s.nasCache.val), nil
+			}
+		}
+	}
 	var f nasFile
-	b, err := readState(s.nasConfigPath())
+	b, err := readState(p)
 	if errors.Is(err, fs.ErrNotExist) {
+		s.nasCache = nasFileCache{}
 		return f, nil
 	}
 	if err == nil {
 		err = json.Unmarshal(b, &f)
 	}
 	if err != nil {
+		s.nasCache = nasFileCache{}
 		return nasFile{}, fmt.Errorf("%w (%T)", errNASFile, err)
 	}
 	// Older configs could keep Basic Auth in the URL. Preserve that login without
@@ -198,6 +232,9 @@ func (s *Server) readNASFileLocked() (nasFile, error) {
 		}
 		u.User = nil
 		f.URL = u.String()
+	}
+	if st != nil && statErr == nil && st.Mode().IsRegular() {
+		s.nasCache = nasFileCache{ready: true, path: p, sig: sig, val: cloneNASFile(f)}
 	}
 	return f, nil
 }
@@ -238,8 +275,12 @@ func (s *Server) saveNASFileLocked(f *nasFile) error {
 		if err := os.Remove(s.nasConfigPath()); err != nil && !os.IsNotExist(err) {
 			return err
 		}
+		s.nasCache = nasFileCache{}
 	} else if err := providers.SaveJSON(s.nasConfigPath(), f); err != nil {
+		s.nasCache = nasFileCache{}
 		return err
+	} else {
+		s.nasCache = nasFileCache{}
 	}
 	s.forgetServersLocked(old, *f)
 	s.setPeerLocalTargets(s.localEnabledTargetHashesLocked(s.loadUI(), *f))
@@ -538,7 +579,7 @@ func (s *Server) serverConnOf(e serverEntry) *serverConn {
 		panic(err) // crypto/rand does not fail on Linux
 	}
 	hc := s.nasHTTPClient()
-	bound := http.Client{Timeout: 30 * time.Second} // the provider's own default
+	bound := http.Client{Timeout: 30 * time.Second}
 	if hc != nil {
 		bound = *hc
 	}

@@ -953,8 +953,7 @@ func (s *Server) serveRekordboxFilledNotify(w http.ResponseWriter, r *http.Reque
 		ID:        req.ID,
 		ImportKey: req.ImportKey,
 	})
-	if err == nil {
-		s.rbOnDemandWG.Add(1)
+	if err == nil && s.addWG(&s.rbOnDemandWG) {
 		go func(body []byte) {
 			defer s.rbOnDemandWG.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), rbLinkFilledRelayTimeout)

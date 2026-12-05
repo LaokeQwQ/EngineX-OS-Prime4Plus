@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -115,5 +116,41 @@ func TestPowerSaveMissingInterface(t *testing.T) {
 	}
 	if err := SetPowerSave("enginex_missing", false); err == nil || !strings.Contains(err.Error(), "enginex_missing") {
 		t.Fatalf("set: %v", err)
+	}
+}
+
+func TestRetryEINTR(t *testing.T) {
+	attempts := 0
+	var retries []time.Duration
+	err := retryEINTR(time.Now().Add(time.Second), func() error {
+		attempts++
+		if attempts < 4 {
+			return unix.EINTR
+		}
+		return nil
+	}, func(rem time.Duration) {
+		retries = append(retries, rem)
+	})
+	if err != nil || attempts != 4 || len(retries) != 3 {
+		t.Fatalf("retryEINTR retry failed: err=%v attempts=%d retries=%d", err, attempts, len(retries))
+	}
+
+	// Non-EINTR errors propagate immediately without retry.
+	attempts = 0
+	err = retryEINTR(time.Now().Add(time.Second), func() error {
+		attempts++
+		return unix.EAGAIN
+	}, nil)
+	if !errors.Is(err, unix.EAGAIN) || attempts != 1 {
+		t.Fatalf("non-EINTR error: err=%v attempts=%d", err, attempts)
+	}
+
+	// Repeated EINTR stops once deadline expires.
+	err = retryEINTR(time.Now().Add(15*time.Millisecond), func() error {
+		time.Sleep(5 * time.Millisecond)
+		return unix.EINTR
+	}, nil)
+	if !errors.Is(err, unix.ETIMEDOUT) {
+		t.Fatalf("expired EINTR loop: got %v, want ETIMEDOUT", err)
 	}
 }

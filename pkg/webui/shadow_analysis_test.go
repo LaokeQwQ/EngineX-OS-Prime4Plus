@@ -53,7 +53,9 @@ func TestPeerShadowNativeAnalysis(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/peer/decks"+tt.query, nil))
+			req := httptest.NewRequest(http.MethodGet, "/peer/decks"+tt.query, nil)
+			req.RemoteAddr = "192.168.1.20:1234"
+			s.mux.ServeHTTP(w, req)
 			if w.Code != tt.code || !bytes.HasPrefix(w.Body.Bytes(), []byte(tt.magic)) {
 				t.Fatalf("status %d, body %q", w.Code, w.Body.Bytes())
 			}

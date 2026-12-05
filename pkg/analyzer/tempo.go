@@ -102,19 +102,22 @@ func detectTempo(x []float32, sr int, minBPM, maxBPM float64, tick func(int) err
 		return 0, 0, ErrTooShort
 	}
 
-	bpm, phase := coarse, 0.0
-	var ok bool
-	for _, stage := range []struct{ span, step, phaseStep float64 }{
-		{0.02 * coarse, 0.05, 0.5},
-		{0.06, 0.002, 0.1},
-	} {
-		bpm, phase, ok, err = combSearch(env, fps, bpm, stage.span, stage.step, stage.phaseStep, tick)
-		if err != nil {
-			return 0, 0, err
-		}
-		if !ok {
-			return 0, 0, ErrTooShort
-		}
+	bpm, phase, ok, err := combSearch(env, fps, coarse, 0.02*coarse, 0.05, 0.5, tick)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !ok {
+		return 0, 0, ErrTooShort
+	}
+	// Stage 2 refines BPM and phase around Stage 1's peak; include the maximum
+	// phase shift induced by Stage 1's ±0.025 BPM grid tilt over the track length.
+	phaseWin := math.Max(2.0, 0.5*float64(len(env))*(0.025/bpm)+1.0)
+	bpm, phase, ok, err = combSearchWindow(env, fps, bpm, 0.06, 0.002, phase, phaseWin, 0.1, tick)
+	if err != nil {
+		return 0, 0, err
+	}
+	if !ok {
+		return 0, 0, ErrTooShort
 	}
 	// The comb search may drift past the window edges; the result stays inside (#35).
 	bpm = snapBPM(math.Max(minBPM, math.Min(maxBPM, bpm)))
@@ -150,6 +153,10 @@ func onsetAutocorrelation(env []float64, minLag, maxLag int, tick func(int) erro
 
 // combSearch 在 center±span 范围内搜索使全曲拍点 onset 能量和最大的速度与相位（帧）。
 func combSearch(env []float64, fps, center, span, step, phaseStep float64, tick func(int) error) (bpm, phase float64, ok bool, err error) {
+	return combSearchWindow(env, fps, center, span, step, 0, -1, phaseStep, tick)
+}
+
+func combSearchWindow(env []float64, fps, center, span, step, phaseCenter, phaseWindow, phaseStep float64, tick func(int) error) (bpm, phase float64, ok bool, err error) {
 	// A zero BPM produces an infinite phase period, so reject before iterating.
 	for _, v := range []float64{fps, center, step, phaseStep} {
 		if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
@@ -162,24 +169,47 @@ func combSearch(env []float64, fps, center, span, step, phaseStep float64, tick 
 
 	best := -1.0
 	it := 0
+	limit := float64(len(env) - 1)
 	for b := center - span; b <= center+span+1e-9; b += step {
 		p := 60 * fps / b
 		if p <= 0 || math.IsInf(p, 0) || math.IsNaN(p) {
 			return 0, 0, false, ErrTooShort
 		}
-		for ph := 0.0; ph < p; ph += phaseStep {
-			sum := 0.0
-			for t := ph; t < float64(len(env)-1); t += p {
-				i := int(t)
-				f := t - float64(i)
-				sum += env[i]*(1-f) + env[i+1]*f
+		if phaseWindow < 0 || phaseWindow*2 >= p {
+			for ph := 0.0; ph < p; ph += phaseStep {
+				sum := 0.0
+				for t := ph; t < limit; t += p {
+					i := int(t)
+					f := t - float64(i)
+					sum += env[i]*(1-f) + env[i+1]*f
+				}
+				if sum > best {
+					best, bpm, phase, ok = sum, b, ph, true
+				}
+				if err := tick(it); err != nil {
+					return 0, 0, false, err
+				}
+				it++
 			}
-			if sum > best {
-				best, bpm, phase, ok = sum, b, ph, true
-			}
-			it++
-			if err := tick(it * tickEvery); err != nil {
-				return 0, 0, false, err
+		} else {
+			for d := -phaseWindow; d <= phaseWindow+1e-9; d += phaseStep {
+				ph := math.Mod(phaseCenter+d, p)
+				if ph < 0 {
+					ph += p
+				}
+				sum := 0.0
+				for t := ph; t < limit; t += p {
+					i := int(t)
+					f := t - float64(i)
+					sum += env[i]*(1-f) + env[i+1]*f
+				}
+				if sum > best {
+					best, bpm, phase, ok = sum, b, ph, true
+				}
+				if err := tick(it); err != nil {
+					return 0, 0, false, err
+				}
+				it++
 			}
 		}
 	}

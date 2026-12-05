@@ -29,7 +29,7 @@ func decodeOggVorbis(r io.Reader, ticker Ticker, maxSamples int) (audio *Audio, 
 		return nil, fmt.Errorf("analyzer: ogg: %w", err)
 	}
 	sr, ch := dec.SampleRate(), dec.Channels()
-	if sr <= 0 || ch <= 0 {
+	if sr < 8000 || sr > 384000 || ch < 1 || ch > 8 {
 		return nil, errors.New("analyzer: ogg: invalid sample format")
 	}
 	a := &Audio{SampleRate: sr, Channels: ch, BitsPerSample: 16, Format: "ogg"}
@@ -41,6 +41,9 @@ func decodeOggVorbis(r io.Reader, ticker Ticker, maxSamples int) (audio *Audio, 
 			}
 		}
 		n, err := dec.Read(buf)
+		if n%ch != 0 {
+			return nil, errors.New("analyzer: ogg: truncated frame")
+		}
 		if n/ch > maxSamples-len(a.Samples) {
 			return nil, errors.New("analyzer: PCM memory limit exceeded")
 		}

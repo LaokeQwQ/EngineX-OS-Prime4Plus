@@ -20,8 +20,10 @@ const overviewSampleCap = 16
 var overviewMigrateBatch func()
 
 type overviewTrackInfo struct {
-	hasSPB bool
-	spb    float64
+	hasBlob   bool
+	spbLoaded bool
+	hasSPB    bool
+	spb       float64
 }
 
 type overviewFileEntry struct {
@@ -129,7 +131,7 @@ func loadOverviewTrackState(ctx context.Context, db *sql.DB, curUUID string) (ma
 	tracks := map[int64]overviewTrackInfo{}
 	provenance := map[string]bool{}
 
-	rows, err := db.QueryContext(ctx, `SELECT t.id, p.overviewWaveFormData, COALESCE(t.originDatabaseUuid,'')
+	rows, err := db.QueryContext(ctx, `SELECT t.id, CASE WHEN p.overviewWaveFormData IS NOT NULL AND length(p.overviewWaveFormData) > 8 THEN 1 ELSE 0 END, COALESCE(t.originDatabaseUuid,'')
 		FROM Track t
 		LEFT JOIN PerformanceData p ON p.trackId = t.id
 		WHERE t.isAnalyzed = 1 OR (p.overviewWaveFormData IS NOT NULL AND length(p.overviewWaveFormData) > 0)`)
@@ -138,17 +140,16 @@ func loadOverviewTrackState(ctx context.Context, db *sql.DB, curUUID string) (ma
 	}
 	for rows.Next() {
 		var id int64
-		var overview []byte
+		var hasBlob int
 		var origin string
-		if err := rows.Scan(&id, &overview, &origin); err != nil {
+		if err := rows.Scan(&id, &hasBlob, &origin); err != nil {
 			_ = rows.Close()
 			return nil, nil, err
 		}
 		if validOverviewDirName(origin) && origin != curUUID {
 			provenance[origin] = true
 		}
-		spb, ok := blobSamplesPerBin(overview)
-		tracks[id] = overviewTrackInfo{hasSPB: ok, spb: spb}
+		tracks[id] = overviewTrackInfo{hasBlob: hasBlob != 0}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -208,7 +209,7 @@ func existingCurRGB(curDir string) (present map[int64]bool, exists, empty, ok bo
 	return present, true, false, true
 }
 
-func validateCandidateDir(ctx context.Context, candName, candDir string, tracks map[int64]overviewTrackInfo, existingCur map[int64]bool) (overviewCandidate, bool) {
+func validateCandidateDir(ctx context.Context, db *sql.DB, candName, candDir string, tracks map[int64]overviewTrackInfo, existingCur map[int64]bool) (overviewCandidate, bool) {
 	st, err := os.Lstat(candDir)
 	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return overviewCandidate{}, false
@@ -220,7 +221,7 @@ func validateCandidateDir(ctx context.Context, candName, candDir string, tracks 
 
 	candClean := true
 	var files []overviewFileEntry
-	var withSPB []overviewFileEntry
+	var withBlob []overviewFileEntry
 	suppliesMissing := 0
 
 	for _, ent := range entries {
@@ -248,39 +249,95 @@ func validateCandidateDir(ctx context.Context, candName, candDir string, tracks 
 		if !existingCur[id] {
 			suppliesMissing++
 		}
-		if meta.hasSPB {
-			withSPB = append(withSPB, fe)
+		if meta.hasBlob {
+			withBlob = append(withBlob, fe)
 		}
 	}
-	if suppliesMissing == 0 || len(withSPB) == 0 {
+	if suppliesMissing == 0 || len(withBlob) == 0 {
 		return overviewCandidate{}, false
 	}
 
 	sort.Slice(files, func(i, j int) bool { return files[i].id < files[j].id })
-	sort.Slice(withSPB, func(i, j int) bool { return withSPB[i].id < withSPB[j].id })
+	sort.Slice(withBlob, func(i, j int) bool { return withBlob[i].id < withBlob[j].id })
 
-	sampleCount := len(withSPB)
+	stmt, err := db.PrepareContext(ctx, `SELECT overviewWaveFormData FROM PerformanceData WHERE trackId=?`)
+	if err != nil {
+		return overviewCandidate{}, false
+	}
+	defer stmt.Close()
+
+	loadSPB := func(id int64) (float64, bool) {
+		meta := tracks[id]
+		if meta.spbLoaded {
+			return meta.spb, meta.hasSPB
+		}
+		var blob []byte
+		if qerr := stmt.QueryRowContext(ctx, id).Scan(&blob); qerr == nil {
+			meta.spb, meta.hasSPB = blobSamplesPerBin(blob)
+		}
+		meta.spbLoaded = true
+		tracks[id] = meta
+		return meta.spb, meta.hasSPB
+	}
+
+	sampleCount := len(withBlob)
 	if sampleCount > overviewSampleCap {
 		sampleCount = overviewSampleCap
+	}
+	checked := make(map[int]bool, sampleCount)
+	verified := 0
+	checkEntry := func(idx int) (matched, failed bool) {
+		if checked[idx] {
+			return false, false
+		}
+		checked[idx] = true
+		f := withBlob[idx]
+		ownSPB, hasSPB := loadSPB(f.id)
+		if !hasSPB {
+			return false, false
+		}
+		gotSPB, ok := readRGBSamplesPerBin(filepath.Join(candDir, f.name))
+		if !ok {
+			return false, true
+		}
+		tol := math.Max(16, ownSPB*0.002)
+		if math.Abs(gotSPB-ownSPB) > tol {
+			return false, true
+		}
+		return true, false
 	}
 	for i := 0; i < sampleCount; i++ {
 		if ctx.Err() != nil {
 			return overviewCandidate{}, false
 		}
 		idx := i
-		if len(withSPB) > sampleCount {
-			idx = i * (len(withSPB) - 1) / (sampleCount - 1)
+		if len(withBlob) > sampleCount {
+			idx = i * (len(withBlob) - 1) / (sampleCount - 1)
 		}
-		f := withSPB[idx]
-		gotSPB, ok := readRGBSamplesPerBin(filepath.Join(candDir, f.name))
-		if !ok {
+		matched, failed := checkEntry(idx)
+		if failed {
 			return overviewCandidate{}, false
 		}
-		ownSPB := tracks[f.id].spb
-		tol := math.Max(16, ownSPB*0.002)
-		if math.Abs(gotSPB-ownSPB) > tol {
+		if matched {
+			verified++
+		}
+	}
+	// If any sampled track had a corrupt/non-SPB DB blob, scan remaining entries until
+	// we have verified up to overviewSampleCap valid SPB pairs (or exhausted withBlob).
+	for idx := 0; verified < sampleCount && idx < len(withBlob); idx++ {
+		if ctx.Err() != nil {
 			return overviewCandidate{}, false
 		}
+		matched, failed := checkEntry(idx)
+		if failed {
+			return overviewCandidate{}, false
+		}
+		if matched {
+			verified++
+		}
+	}
+	if verified == 0 {
+		return overviewCandidate{}, false
 	}
 
 	return overviewCandidate{
@@ -398,7 +455,7 @@ func reconcileOverviewDataDir(ctx context.Context, db *sql.DB, db2Dir string, r 
 		if ctx.Err() != nil {
 			return
 		}
-		if c, ok := validateCandidateDir(ctx, candName, filepath.Join(overviewRoot, candName), tracks, existingCur); ok {
+		if c, ok := validateCandidateDir(ctx, db, candName, filepath.Join(overviewRoot, candName), tracks, existingCur); ok {
 			valid = append(valid, c)
 		}
 	}

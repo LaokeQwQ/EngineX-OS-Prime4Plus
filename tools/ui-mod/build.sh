@@ -8,10 +8,15 @@
 set -eu
 # AArch64 hook (AZ04: PRIME 4 G2, SYSTEM ONE) on an arm64 host: CROSS= OUT=/abs/path.so sh build.sh
 # ENGINEX_HOOK_DISABLE="stems,zoom30" leaves those features out of this build (names: hook_features.h).
+orig_pwd=$(pwd)
 cd "$(dirname "$0")"
 python3 check_hook_features.py
 cross=${CROSS-arm-linux-gnueabihf-}
-out=${OUT:-../../rootfs-overlay/etc/enginex/libengine-ui-hook.so}
+case "${OUT-}" in
+    "") out=../../rootfs-overlay/etc/enginex/libengine-ui-hook.so ;;
+    /*) out=$OUT ;;
+    *)  out=$orig_pwd/$OUT ;;
+esac
 disable=$(printf '%s' "${ENGINEX_HOOK_DISABLE-}" | tr ',\t\r\n' '    ')
 set --
 if [ -n "$(printf '%s' "$disable" | tr -d ' ')" ]; then

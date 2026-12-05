@@ -107,7 +107,7 @@ names() { # <rootfs>
         N_UNIT=enginex N_API=/v1/enginex N_PACKER='enginex*'
     else
         N_ETC=${legacy_etc} N_SHARE=${legacy_share} N_LIBEXEC=${legacy_libexec} N_BIN=${legacy_bin}
-        N_UNIT=$legacy_unit N_API=${legacy_api} N_PACKER='${legacy_packer}'
+        N_UNIT=$legacy_unit N_API=${legacy_api} N_PACKER="${legacy_packer}"
     fi
 }
 

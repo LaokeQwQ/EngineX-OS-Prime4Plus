@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 BUILD_PACKS = REPO / "tools" / "ui-mod" / "build_packs.py"
-LAB = Path(legacy.LAB)
+LAB = legacy.lab_path()
 
 
 class WifiSuppressionTest(unittest.TestCase):

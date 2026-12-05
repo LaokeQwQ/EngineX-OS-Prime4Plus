@@ -55,6 +55,15 @@ type fsys struct {
 	// fixed metadata or another inode, so a mapping walk stops at the first
 	// shared block instead of re-walking someone else's tree.
 	metaClaimed func(uint64) bool
+
+	ioBuf []byte
+}
+
+func (f *fsys) scratchBuf(n int) []byte {
+	if cap(f.ioBuf) < n {
+		f.ioBuf = make([]byte, n)
+	}
+	return f.ioBuf[:n]
 }
 
 func (f *fsys) compat() uint32   { return le.Uint32(f.sb[sbFeatureCompat:]) }

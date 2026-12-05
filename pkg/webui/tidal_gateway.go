@@ -220,8 +220,13 @@ type tidalGateway struct {
 	listSeen  map[string]int64
 	albumSeen map[int64]int64
 
-	saving bool       // a save of the track IDs is scheduled
-	saveMu sync.Mutex // keeps saves in order
+	saving    bool // a save of the track IDs is scheduled
+	closed    bool // gateway is closed; no new save timer may start
+	saveTimer *time.Timer
+	saveMu    sync.Mutex // keeps saves in order
+
+	streamingAccMu    sync.Mutex
+	streamingAccCache streamingAccountsCache
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -406,10 +411,27 @@ func (g *tidalGateway) scrubTracks(path string, raw []byte, secrets []string) {
 
 // scheduleSave must be called with g.mu held.
 func (g *tidalGateway) scheduleSave() {
-	if !g.saving && g.tracksPath() != "" {
+	if !g.saving && !g.closed && g.tracksPath() != "" {
 		g.saving = true
-		time.AfterFunc(trackSaveDelay, g.saveTracks)
+		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveTracks)
 	}
+}
+
+// close stops any pending deferred track-ID save timer and flushes once synchronously.
+func (g *tidalGateway) close() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.closed = true
+	t := g.saveTimer
+	g.saveTimer = nil
+	g.saving = false
+	g.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+	g.saveTracks()
 }
 
 // saveTracks writes the track IDs. Run by a timer after changes, and by Close.
@@ -429,6 +451,7 @@ func (g *tidalGateway) writeTracks() error {
 	defer g.saveMu.Unlock()
 	g.mu.Lock()
 	g.saving = false
+	g.saveTimer = nil
 	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
 	for id, ref := range g.tracks {
 		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
@@ -1577,9 +1600,15 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 		if os.MkdirAll(filepath.Dir(file), 0o755) != nil {
 			return false
 		}
-		tmp := file + ".part"
-		if os.WriteFile(tmp, data, 0o644) != nil || os.Rename(tmp, file) != nil {
-			os.Remove(tmp)
+		tf, err := os.CreateTemp(filepath.Dir(file), ".art-*.part")
+		if err != nil {
+			return false
+		}
+		tmp := tf.Name()
+		_, werr := tf.Write(data)
+		cerr := tf.Close()
+		if werr != nil || cerr != nil || os.Chmod(tmp, 0o644) != nil || os.Rename(tmp, file) != nil {
+			_ = os.Remove(tmp)
 			return false
 		}
 	}
@@ -2012,9 +2041,38 @@ func sortStreamingTracks(refs []trackRef, role, order string) {
 // result is reused for a short while. Tests set it to 0.
 var ratingCacheTTL = 30 * time.Second
 
+type ratingDBSig struct {
+	stmPresent    bool
+	stmSig        fileStatSig
+	stmWalPresent bool
+	stmWalSig     fileStatSig
+	mPresent      bool
+	mSig          fileStatSig
+	mWalPresent   bool
+	mWalSig       fileStatSig
+}
+
+func statRatingDBs(libDir string) ratingDBSig {
+	statOne := func(name string) (bool, fileStatSig) {
+		st, err := os.Stat(filepath.Join(libDir, name))
+		if err != nil || !st.Mode().IsRegular() {
+			return false, fileStatSig{}
+		}
+		return true, statSigOf(st)
+	}
+	var s ratingDBSig
+	s.stmPresent, s.stmSig = statOne("stm.db")
+	s.stmWalPresent, s.stmWalSig = statOne("stm.db-wal")
+	s.mPresent, s.mSig = statOne("m.db")
+	s.mWalPresent, s.mWalSig = statOne("m.db-wal")
+	return s
+}
+
 var ratingCache struct {
 	sync.Mutex
 	dir          string
+	loaded       bool
+	sig          ratingDBSig
 	at           time.Time
 	ids, byNames map[string]int
 }
@@ -2095,14 +2153,23 @@ func loadRatings(ctx context.Context, libDir string) (idRatings, nameRatings map
 
 func cachedRatings(ctx context.Context) (map[string]int, map[string]int) {
 	libDir := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	sig := statRatingDBs(libDir)
 	ratingCache.Lock()
-	defer ratingCache.Unlock()
-	if ratingCache.dir == libDir && time.Since(ratingCache.at) < ratingCacheTTL {
-		return ratingCache.ids, ratingCache.byNames
+	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig {
+		ids, names := ratingCache.ids, ratingCache.byNames
+		ratingCache.Unlock()
+		return ids, names
 	}
+	ratingCache.Unlock()
+
 	ids, names, ok := loadRatings(ctx, libDir)
 	if ok {
-		ratingCache.dir, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, time.Now(), ids, names
+		afterSig := statRatingDBs(libDir)
+		if afterSig == sig {
+			ratingCache.Lock()
+			ratingCache.dir, ratingCache.loaded, ratingCache.sig, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, true, sig, time.Now(), ids, names
+			ratingCache.Unlock()
+		}
 	}
 	return ids, names
 }
@@ -3171,7 +3238,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	suffix := path.Ext(file)
 	switch suffix {
-	case ".flac", ".mp3", ".mp4", ".ogg", ".wav", ".aif", ".aiff", ".aifc":
+	case ".flac", ".mp3", ".mp4", ".m4a", ".aac", ".ogg", ".wav", ".aif", ".aiff", ".aifc":
 	default:
 		http.NotFound(w, r)
 		return
@@ -3216,19 +3283,25 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		fail(w, fetchFailStatus(err), err)
 		return
 	}
-	w.Header().Set("Content-Type", "audio/flac")
-	if strings.HasSuffix(strings.ToLower(p), ".mp4") {
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".mp4", ".m4a", ".aac":
 		w.Header().Set("Content-Type", "audio/mp4")
-	} else if strings.HasSuffix(strings.ToLower(p), ".mp3") {
+	case ".mp3":
 		w.Header().Set("Content-Type", "audio/mpeg")
-	} else if strings.HasSuffix(strings.ToLower(p), ".ogg") {
+	case ".ogg":
 		w.Header().Set("Content-Type", "audio/ogg")
-	} else if strings.HasSuffix(strings.ToLower(p), ".wav") {
+	case ".wav":
 		w.Header().Set("Content-Type", "audio/wav")
+	case ".aif", ".aiff", ".aifc":
+		w.Header().Set("Content-Type", "audio/aiff")
+	default:
+		w.Header().Set("Content-Type", "audio/flac")
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
-	g.s.recordOfflineTrack(ref.track, p)
+	if r.Header.Get("Range") == "" || !g.s.offlineTrackRecorded(ref.track, p) {
+		g.s.recordOfflineTrack(ref.track, p)
+	}
 	if g.coverStaged(id) {
 		touchCoverLoading()
 	} else {

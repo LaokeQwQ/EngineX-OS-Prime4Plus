@@ -283,7 +283,12 @@ func (s *Server) scheduleLANStemsProbe(saved *stems.LANState, neuralOnly bool) {
 		prev = &cp
 	}
 
-	s.lanProbeWG.Add(1)
+	if !s.addWG(&s.lanProbeWG) {
+		relayProbeMu.Lock()
+		delete(lanProbeInFlight, dir)
+		relayProbeMu.Unlock()
+		return
+	}
 	go func() {
 		defer s.lanProbeWG.Done()
 		defer func() {

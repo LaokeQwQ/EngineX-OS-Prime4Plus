@@ -42,6 +42,7 @@ func TestShadowStreamedFingerprintReadOncePerDownload(t *testing.T) {
 	}
 	perf := func(key, format string) int {
 		req := httptest.NewRequest("GET", "/peer/decks/2/perf?key="+key+format, nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "2")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)

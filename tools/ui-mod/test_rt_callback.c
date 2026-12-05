@@ -143,6 +143,12 @@ static void audio_block(int channels, int frames) {
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
     assert(phono_writei_dispatch(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
+    /* Exercise the real exported snd_pcm_writei entry point on the RT thread (guards ON and OFF):
+     * must never invoke is_engine(), hf_on() (syscall/open/read), or dlsym() even if hf_state == 0. */
+    assert(snd_pcm_writei(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames) == frames);
+    __atomic_store_n(&alsa_writei_guards_on, 0, __ATOMIC_RELEASE);
+    assert(snd_pcm_writei(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames) == frames);
+    __atomic_store_n(&alsa_writei_guards_on, 1, __ATOMIC_RELEASE);
     if (trip) usleep(0);
     in_audio = 0;
 }
@@ -181,10 +187,16 @@ int main(int argc, char **argv) {
     live_tap.on = 1;
     hook_test_engine = 1;
     phono_is_player = 1;
+    __atomic_store_n(&alsa_writei_cache, (void *)rt_alsa_writei_ok, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_state_cache, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_prepare_cache, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&alsa_writei_guards_on, 1, __ATOMIC_RELEASE);
+    hf_reload(); /* keep hf_state == 0 so any accidental hf_on() inside snd_pcm_writei immediately trips syscall! */
     alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
         rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
 #if !defined(__aarch64__)
+    assert(sc_pfx_routes_init());
     fx_selector_supported = 1;
     sc_pfx_select(0, SC_PFX_FLANGER);
     assert(sc_pfx_bind(0, &px_owner, &px_effect));

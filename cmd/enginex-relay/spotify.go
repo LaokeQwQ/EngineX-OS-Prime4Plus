@@ -108,7 +108,10 @@ func (a *spotifyAuth) authorizeURL(clientID, redirect, state, verifier string) s
 
 // rejects reports whether Spotify rejects redirect for clientID before login.
 func (a *spotifyAuth) rejects(ctx context.Context, clientID, redirect string) (bool, error) {
-	req, _ := http.NewRequestWithContext(ctx, "GET", a.authorizeURL(clientID, redirect, "probe", "probe-verifier-0000000000000000000000000000"), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", a.authorizeURL(clientID, redirect, "probe", "probe-verifier-0000000000000000000000000000"), nil)
+	if err != nil {
+		return false, err
+	}
 	resp, err := a.hc.Do(req)
 	if err != nil {
 		return false, err
@@ -185,7 +188,10 @@ func (a *spotifyAuth) exchange(ctx context.Context, clientID, code, verifier, re
 		"client_id":     {clientID},
 		"code_verifier": {verifier},
 	}
-	req, _ := http.NewRequestWithContext(ctx, "POST", spotifyAccounts+"/api/token", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, "POST", spotifyAccounts+"/api/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := a.hc.Do(req)
 	if err != nil {

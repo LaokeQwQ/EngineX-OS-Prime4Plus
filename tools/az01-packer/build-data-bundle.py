@@ -26,7 +26,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from az01_packer import MIGRATE, LEGACY_SHELL  # one migration snippet for the image and the bundle
 
 # ENGINEX_CUSTOM is only set by tests: then dest is not the deck's /data, nothing to migrate.
-MIGRATE_IF_DEFAULT = 'if [ -z "${ENGINEX_CUSTOM:-}" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ]; then\n' + MIGRATE + '\nfi'
+# Engine-start helpers (--restore-tz, --convert-mounted) run after boot-activate already migrated.
+MIGRATE_IF_DEFAULT = (
+    'if [ "${1:-}" != "--restore-tz" ] && [ "${1:-}" != "--convert-mounted" ] && '
+    '{ [ -z "${ENGINEX_CUSTOM:-}" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ]; }; then\n'
+    + MIGRATE + '\nfi'
+)
 
 VERSION_RE = re.compile(r'^\d+(\.\d+){2,4}$')  # same range as az01_packer.py
 APPLETS = ('stream-sync', 'rb-bridge', 'enginex-deemixd', 'stems-processor', 'engine-guardian')
@@ -48,19 +53,28 @@ mounted_targets() {
         }
     }' "${ENGINEX_MOUNTINFO:-/proc/self/mountinfo}" 2>/dev/null || :
 }
+has_mount_under() {
+    printf '%s\n' "$2" | awk -v p="$1" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }'
+}
 is_mounted() {
-    im_m=$(mounted_targets)
+    im_m=${2:-}
+    if [ -z "$im_m" ]; then
+        im_m=$(mounted_targets)
+    fi
     [ -n "$im_m" ] || return 1
     printf '%s\n' "$im_m" | grep -Fxq -- "$1"
 }
 reap_path() {
     rp_kind=$1
     rp_p=$2
+    rp_m=${3:-}
     [ -n "$rp_p" ] || return 0
     [ ! -L "$rp_p" ] || return 0
-    rp_m=$(mounted_targets)
+    if [ -z "$rp_m" ]; then
+        rp_m=$(mounted_targets)
+    fi
     [ -n "$rp_m" ] || return 0
-    ! printf '%s\n' "$rp_m" | awk -v p="$rp_p" '$0 == p || index($0, p "/") == 1 { f = 1 } END { exit !f }' || return 0
+    ! has_mount_under "$rp_p" "$rp_m" || return 0
     if [ "$rp_kind" = file ]; then
         [ ! -f "$rp_p" ] || rm -f -- "$rp_p" 2>/dev/null || :
     else
@@ -96,35 +110,50 @@ is_active_workdir() {
 reclaim_rebuildable() {
     rs_d=$1
     rs_keep=${2:-}
+    rs_target=${3:-0}
     [ -d "$rs_d" ] && [ ! -L "$rs_d" ] || return 0
     rs_m=$(mounted_targets)
     [ -n "$rs_m" ] || return 0
+    rs_room() {
+        [ "$rs_target" -gt 0 ] && [ "$(avail_kib "$rs_d")" -ge "$rs_target" ]
+    }
     for rs_p in "$rs_d"/.prepare.* "$rs_d"/.bundle.* "$rs_d"/.img-install.* "$rs_d"/.ota-* \
         "$rs_d"/ui/.install.*; do
         [ -e "$rs_p" ] || continue
         ! is_active_workdir "$rs_p" "$rs_keep" || continue
-        reap_path tree "$rs_p"
+        reap_path tree "$rs_p" "$rs_m"
     done
     for rs_p in "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
         "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 \
         "$rs_d"/Stream/.part-* "$rs_d"/Stream/.deemix-*.part "$rs_d"/settings-copy/.settings-copy-*; do
         [ -e "$rs_p" ] || continue
-        reap_path tree "$rs_p"
+        reap_path tree "$rs_p" "$rs_m"
     done
     for rs_p in "$rs_d"/shadow-v3/.fetch-* "$rs_d"/shadow-v3/*/.fetch-* "$rs_d"/shadow-v3/*/*/.fetch-*; do
         [ -e "$rs_p" ] || continue
-        reap_path tree "$rs_p"
+        reap_path tree "$rs_p" "$rs_m"
     done
-    if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
-        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
-            while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
-    fi
-    if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
+    if ! rs_room && [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
         rs_lat=$(cat "$rs_d/ui/boot-report-latest" 2>/dev/null || :)
         ls -tr "$rs_d/logs" 2>/dev/null | grep -E '^EngineX-boot-report-.*\.txt$' |
             awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 2; i++) print a[i] }' |
             while IFS= read -r rs_n; do
-                [ "$rs_n" = "$rs_lat" ] || [ "$rs_d/logs/$rs_n" = "$rs_lat" ] || reap_path file "$rs_d/logs/$rs_n"
+                ! rs_room || break
+                [ "$rs_n" = "$rs_lat" ] || [ "$rs_d/logs/$rs_n" = "$rs_lat" ] || reap_path file "$rs_d/logs/$rs_n" "$rs_m"
+            done || :
+    fi
+    if ! rs_room && [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream" "$rs_m"; then
+        rs_stream_has_mnt=0
+        ! has_mount_under "$rs_d/Stream" "$rs_m" || rs_stream_has_mnt=1
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+            while IFS= read -r rs_n; do
+                ! rs_room || break
+                rs_f="$rs_d/Stream/$rs_n"
+                if [ "$rs_stream_has_mnt" = 0 ]; then
+                    [ ! -L "$rs_f" ] && [ -f "$rs_f" ] && rm -f -- "$rs_f" 2>/dev/null || :
+                else
+                    reap_path file "$rs_f" "$rs_m"
+                fi
             done || :
     fi
 }"""
@@ -185,7 +214,7 @@ set -eu
 dest_early="${ENGINEX_CUSTOM:-/data/enginex}"
 if [ "$#" = 0 ] && [ -z "${ENGINEX_SPACE_CHECKED:-}" ] && [ -d "$dest_early" ]; then
     if [ "$(avail_kib "$dest_early")" -lt 16384 ]; then
-        reclaim_rebuildable "$dest_early"
+        reclaim_rebuildable "$dest_early" "" 16384
     fi
     ENGINEX_SPACE_CHECKED=1
     export ENGINEX_SPACE_CHECKED
@@ -193,7 +222,10 @@ fi
 
 # The suite holds the upgrade lock through migration and activation. The child marker
 # avoids entering the suite twice; a lock or metadata error stops activation.
-if [ "${ENGINEX_LEAVE_LOCKED:-}" != 1 ] && { [ -z "$ENGINEX_CUSTOM" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ] ||
+# Engine-start ExecStartPre helpers (--restore-tz, --convert-mounted) bypass the Go leave
+# wrapper so every Engine start does not double-spawn the 25 MiB suite binary.
+if [ "${1:-}" != "--restore-tz" ] && [ "${1:-}" != "--convert-mounted" ] &&
+    [ "${ENGINEX_LEAVE_LOCKED:-}" != 1 ] && { [ -z "$ENGINEX_CUSTOM" ] || [ "$ENGINEX_CUSTOM" = /data/enginex ] ||
     [ "$ENGINEX_CUSTOM" = ${legacy_data} ] || [ -n "${ENGINEX_LEAVE_ROOT:-}" ]; }; then
     leave_suite="$(dirname "$0")/bin/enginex-suite"
     if [ ! -x "$leave_suite" ]; then
@@ -307,41 +339,49 @@ restore_gen2_timezone() {
         should_write_conf "$conf" || return 0
         mkdir -p "$air_dir" 2>/dev/null || return 0
         tmp="$conf.tmp.$$"
-        if [ -f "$conf" ]; then
-            awk -v tz="$tz" '
-                BEGIN { in_sec = 0; seen_sec = 0; wrote = 0 }
-                /^\[TimeDateSettings\][[:space:]]*$/ { in_sec = 1; seen_sec = 1; print; next }
-                /^\[.*\]/ {
-                    if (in_sec && !wrote) { print "TZEnvVar=" tz; wrote = 1 }
-                    in_sec = 0; print; next
-                }
-                in_sec && /^TZEnvVar[[:space:]]*=/ {
-                    if (!wrote) { print "TZEnvVar=" tz; wrote = 1 }
-                    next
-                }
-                { print }
-                END {
-                    if (!seen_sec) {
-                        if (NR > 0) print ""
-                        print "[TimeDateSettings]"
-                        print "TZEnvVar=" tz
-                    } else if (!wrote) {
-                        print "TZEnvVar=" tz
+        render_conf() {
+            if [ -f "$conf" ]; then
+                awk -v tz="$tz" '
+                    BEGIN { in_sec = 0; seen_sec = 0; wrote = 0 }
+                    /^\[TimeDateSettings\][[:space:]]*$/ { in_sec = 1; seen_sec = 1; print; next }
+                    /^\[.*\]/ {
+                        if (in_sec && !wrote) { print "TZEnvVar=" tz; wrote = 1 }
+                        in_sec = 0; print; next
                     }
-                }
-            ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
-        else
-            printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+                    in_sec && /^TZEnvVar[[:space:]]*=/ {
+                        if (!wrote) { print "TZEnvVar=" tz; wrote = 1 }
+                        next
+                    }
+                    { print }
+                    END {
+                        if (!seen_sec) {
+                            if (NR > 0) print ""
+                            print "[TimeDateSettings]"
+                            print "TZEnvVar=" tz
+                        } else if (!wrote) {
+                            print "TZEnvVar=" tz
+                        }
+                    }
+                ' "$conf"
+            else
+                printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz"
+            fi
+        }
+        if ! { render_conf > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
+            rm -f "$tmp" 2>/dev/null || :
+            return 0
         fi
-        if [ ! -s "$tmp" ]; then
-            rm -f "$tmp"
+        want_bytes=$(render_conf 2>/dev/null | wc -c | tr -d '[:space:]')
+        got_bytes=$(wc -c < "$tmp" 2>/dev/null | tr -d '[:space:]')
+        if [ -z "$want_bytes" ] || [ "$want_bytes" != "$got_bytes" ]; then
+            rm -f "$tmp" 2>/dev/null || :
             return 0
         fi
         if cmp -s "$tmp" "$conf" 2>/dev/null; then
             rm -f "$tmp"
         else
             chmod 644 "$tmp" 2>/dev/null || :
-            mv "$tmp" "$conf" 2>/dev/null || { rm -f "$tmp"; return 0; }
+            mv "$tmp" "$conf" 2>/dev/null || { rm -f "$tmp" 2>/dev/null || :; return 0; }
         fi
     }
     found=0
@@ -787,6 +827,17 @@ esac
 p=$(printf '%s' "$ssh_cfg" | sed -n 's/.*"port":\([0-9][0-9]*\).*/\1/p')
 case $p in ''|0*|??????*) ;; *) [ "$p" -gt 65535 ] || ssh_port=$p ;; esac
 ssh_dropin=/run/systemd/system/sshd.service.d/51-port.conf
+if [ -d /run/systemd/system ]; then
+    mkdir -p "${ssh_dropin%/*}" && cat <<'EOF' > /run/systemd/system/sshd.service.d/50-enginex-background.conf || :
+[Service]
+Slice=enginex-background.slice
+CPUAffinity=3
+CPUWeight=10
+IOWeight=10
+Nice=19
+IOSchedulingClass=idle
+EOF
+fi
 if [ -n "$ssh_start" ] && { [ "$ssh_port" != 22 ] || [ -n "$ssh_auth" ]; }; then
     mkdir -p "${ssh_dropin%/*}" && printf '[Service]\nExecStart=\nExecStart=%s -D -e -p %s %s\n' "$sshd_bin" "$ssh_port" "$ssh_auth" > "$ssh_dropin" || :
 fi
@@ -796,26 +847,38 @@ fi
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
 if [ ! -e "$dest/ui/safe-mode" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
     export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+    ba_accounts_swap() {
+        ba_tmp="$accounts.tmp"
+        if { "$1" > "$ba_tmp"; } 2>/dev/null && [ -s "$ba_tmp" ] &&
+            ba_want=$("$1" 2>/dev/null | wc -c | tr -d '[:space:]') &&
+            ba_got=$(wc -c < "$ba_tmp" 2>/dev/null | tr -d '[:space:]') &&
+            [ -n "$ba_want" ] && [ "$ba_want" = "$ba_got" ]; then
+            mv "$ba_tmp" "$accounts" 2>/dev/null || rm -f "$ba_tmp" 2>/dev/null || :
+        else
+            rm -f "$ba_tmp" 2>/dev/null || :
+        fi
+    }
+    ba_accounts_retoken() {
+        awk '{
+            if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
+                comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
+                print "    " ENVIRON["T"] comma
+            } else {
+                print
+            }
+        }' "$accounts"
+    }
+    ba_accounts_add() {
+        if grep -q '"' "$accounts" 2>/dev/null; then
+            awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts"
+        else
+            printf '{\n    %s\n}\n' "$T"
+        fi
+    }
     if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
-        {
-            awk '{
-                if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
-                    comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-                    print "    " ENVIRON["T"] comma
-                } else {
-                    print
-                }
-            }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts"
-        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
+        ba_accounts_swap ba_accounts_retoken
     elif ! grep -q '"TIDAL"' "$accounts" 2>/dev/null; then
-        {
-            if grep -q '"' "$accounts" 2>/dev/null; then
-                awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts" > "$accounts.tmp"
-            else
-                printf '{\n    %s\n}\n' "$T" > "$accounts.tmp"
-            fi
-            mv "$accounts.tmp" "$accounts"
-        } 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
+        ba_accounts_swap ba_accounts_add
     fi
 fi
 
@@ -898,7 +961,7 @@ if [ "$#" -gt 0 ] && [ -f "$1" ] && [ "$(dd if="$1" bs=27 count=1 2>/dev/null)" 
     for stale in "$img_dest"/.img-install.* /tmp/.img-install.*; do
         [ ! -d "$stale" ] || [ -L "$stale" ] || is_active_workdir "$stale" "$img_self" || rm -rf "$stale"
     done
-    [ "$(avail_kib "$img_dest")" -ge 32768 ] || reclaim_rebuildable "$img_dest" "$img_self"
+    [ "$(avail_kib "$img_dest")" -ge 32768 ] || reclaim_rebuildable "$img_dest" "$img_self" 32768
     stage_parent=$img_dest
     if [ "$(avail_kib "$img_dest")" -lt 32768 ] && [ "$(avail_kib /tmp)" -ge 49152 ]; then
         stage_parent=/tmp
@@ -953,7 +1016,7 @@ case " $boards" in *" inmusic,"*)
     fi
     # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
-        reclaim_rebuildable "$dest" "$src"
+        reclaim_rebuildable "$dest" "$src" 16384
     fi
     [ "$dest" != /data/enginex ] || "$src/bin/enginex-suite" data-grow /data || :
     # Automatic 1-click official 5.4.0 base upgrade for existing Gen-2 decks still on official 5.3.0:
@@ -967,7 +1030,7 @@ case " $boards" in *" inmusic,"*)
         if [ "$bu_rc" -eq 0 ]; then
             need_base_upgrade=1
             if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 655360 ]; then
-                reclaim_rebuildable "$dest" "$src"
+                reclaim_rebuildable "$dest" "$src" 655360
             fi
             "$src/bin/enginex-suite" base-upgrade --stage "$base_upgrade_img"
         fi
@@ -981,10 +1044,11 @@ chmod 700 "$dest"
 umask 022
 @SWAP_UNDO@
 swap_undo
-[ "$(avail_kib "$dest")" -ge 16384 ] || reclaim_rebuildable "$dest" "$src"
+[ "$(avail_kib "$dest")" -ge 16384 ] || reclaim_rebuildable "$dest" "$src" 16384
 stage=$(mktemp -d "$dest/.bundle.XXXXXX")
 printf '%s\n' "$$" > "$stage/.pid" 2>/dev/null || :
 trap 'rm -rf "$stage"' 0
+trap 'exit 1' HUP INT TERM # route signals through exit trap so stage cleanup / swap_undo always run
 mkdir "$stage/bundle" "$stage/ui"
 cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh "$stage/bundle/"
 [ ! -f release-tag ] || cp release-tag "$stage/bundle/"
@@ -992,7 +1056,7 @@ cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf i
 tar -C "$stage/ui" -xf ui-packs.tar
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
-trap 'swap_undo; rm -rf "$stage"' 0
+trap 'trap "" HUP INT TERM; swap_undo; rm -rf "$stage"' 0
 old="$dest/.install-old"
 mkdir -p "$old/ui" "$old/files/ui"
 for f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
@@ -1097,16 +1161,26 @@ fi
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-}
 [ -n "$accounts" ] || [ -n "${ENGINEX_CUSTOM:-}" ] || accounts=/data/StreamingAccounts.json
 if [ -n "$accounts" ] && grep -q 'accessToken[^,}]*enginex' "$accounts" 2>/dev/null; then
-    awk '{ s = s $0 "\n" }
-        END {
-            if (!match(s, /"TIDAL"[ \t]*:[ \t]*"[{][^}]*accessToken[^,}]*enginex[^}]*[}]"/)) { printf "%s", s; exit }
-            head = substr(s, 1, RSTART - 1); tail = substr(s, RSTART + RLENGTH)
-            if (match(tail, /^[ \t\n]*,/)) tail = substr(tail, RLENGTH + 1) # the next entry keeps its place
-            else sub(/,[ \t\n]*$/, "", head)                               # it was the last one
-            sub(/[ \t]+$/, "", head)
-            if (head ~ /\n$/ && tail ~ /^[ \t]*\n/) sub(/^[ \t]*\n/, "", tail)
-            printf "%s%s", head, tail
-        }' "$accounts" > "$accounts.tmp" && mv "$accounts.tmp" "$accounts" || rm -f "$accounts.tmp"
+    uninstall_accounts_clean() {
+        awk '{ s = s $0 "\n" }
+            END {
+                if (!match(s, /"TIDAL"[ \t]*:[ \t]*"[{][^}]*accessToken[^,}]*enginex[^}]*[}]"/)) { printf "%s", s; exit }
+                head = substr(s, 1, RSTART - 1); tail = substr(s, RSTART + RLENGTH)
+                if (match(tail, /^[ \t\n]*,/)) tail = substr(tail, RLENGTH + 1) # the next entry keeps its place
+                else sub(/,[ \t\n]*$/, "", head)                               # it was the last one
+                sub(/[ \t]+$/, "", head)
+                if (head ~ /\n$/ && tail ~ /^[ \t]*\n/) sub(/^[ \t]*\n/, "", tail)
+                printf "%s%s", head, tail
+            }' "$accounts"
+    }
+    if { uninstall_accounts_clean > "$accounts.tmp"; } 2>/dev/null && [ -s "$accounts.tmp" ] &&
+        ua_want=$(uninstall_accounts_clean 2>/dev/null | wc -c | tr -d '[:space:]') &&
+        ua_got=$(wc -c < "$accounts.tmp" 2>/dev/null | tr -d '[:space:]') &&
+        [ -n "$ua_want" ] && [ "$ua_want" = "$ua_got" ]; then
+        mv "$accounts.tmp" "$accounts" 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
+    else
+        rm -f "$accounts.tmp" 2>/dev/null || :
+    fi
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
@@ -1126,6 +1200,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
               /run/systemd/system/enginex-background.slice
         rm -f /run/systemd/system/engine.service.d/99-enginex.conf /run/systemd/system/edisksd.service.d/99-enginex.conf \
               /run/systemd/system/engine.service.d/${legacy_dropin} /run/systemd/system/edisksd.service.d/${legacy_dropin} \
+              /run/systemd/system/sshd.service.d/50-enginex-background.conf \
               /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer /run/enginex/leave.sh \
               /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
         systemctl daemon-reload 2>/dev/null || :
@@ -1146,6 +1221,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           /run/systemd/system/edisksd.service.d/99-enginex.conf \
           /run/systemd/system/engine.service.d/${legacy_dropin} \
           /run/systemd/system/edisksd.service.d/${legacy_dropin} \
+          /run/systemd/system/sshd.service.d/50-enginex-background.conf \
           /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer \
           /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
 fi
@@ -1395,6 +1471,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
                                                         note=AZ04_NOTE if prefix in AZ04 else '', prefix=prefix).encode(), 0o644)
     here = Path(__file__).parent
     files['host-install-userdata.py'] = ((here / 'host-install-userdata.py').read_bytes(), 0o755)
+    files['legacy_names.py'] = ((here / 'legacy_names.py').read_bytes(), 0o644)
     files['host-install-fastboot.sh'] = ((here / 'host-install-fastboot.sh').read_bytes(), 0o755)
     files['host-install-usbupdate.py'] = ((here / 'host-install-usbupdate.py').read_bytes(), 0o755)
     sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, (data, _) in sorted(files.items()))
@@ -1420,6 +1497,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     (out / 'SHA256SUMS.txt').write_text(f'{digest}  {bundle.name}\n')
     (out / 'host-install-userdata.py').write_bytes(files['host-install-userdata.py'][0])
     (out / 'host-install-userdata.py').chmod(0o755)
+    (out / 'legacy_names.py').write_bytes(files['legacy_names.py'][0])
+    (out / 'legacy_names.py').chmod(0o644)
     (out / 'host-install-fastboot.sh').write_bytes(files['host-install-fastboot.sh'][0])
     (out / 'host-install-fastboot.sh').chmod(0o755)
     (out / 'host-install-usbupdate.py').write_bytes(files['host-install-usbupdate.py'][0])

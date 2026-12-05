@@ -65,11 +65,18 @@ const (
 func detectKey(x []float32, sr int, tick func(int) error) (Key, float64, error) {
 	s := newSTFT(keyFFT, keyHop)
 	binPC := make([]int, len(s.mag))
+	minBin, maxBin := len(s.mag), -1
 	for b := range binPC {
 		f := float64(b) * float64(sr) / keyFFT
 		if f < keyMinFreq || f > keyMaxFreq {
 			binPC[b] = -1
 			continue
+		}
+		if b < minBin {
+			minBin = b
+		}
+		if b > maxBin {
+			maxBin = b
 		}
 		midi := int(math.Round(69 + 12*math.Log2(f/440)))
 		binPC[b] = ((midi % 12) + 12) % 12
@@ -77,20 +84,20 @@ func detectKey(x []float32, sr int, tick func(int) error) (Key, float64, error) 
 	var chroma [12]float64
 	nf := s.frames(len(x))
 	for i := 0; i < nf; i++ {
-		mag := s.frame(x, i)
-		var frame [12]float64
-		total := 0.0
-		for b, pc := range binPC {
-			if pc >= 0 {
-				e := mag[b] * mag[b]
-				frame[pc] += e
+		if minBin <= maxBin {
+			pow := s.powerRange(x, i, minBin, maxBin)
+			var frame [12]float64
+			total := 0.0
+			for b := minBin; b <= maxBin; b++ {
+				e := pow[b]
+				frame[binPC[b]] += e
 				total += e
 			}
-		}
-		// 帧内归一化，使响亮段落不会淹没安静段落的和声信息。
-		if total > 0 {
-			for pc := range frame {
-				chroma[pc] += math.Sqrt(frame[pc] / total)
+			// 帧内归一化，使响亮段落不会淹没安静段落的和声信息。
+			if total > 0 {
+				for pc := range frame {
+					chroma[pc] += math.Sqrt(frame[pc] / total)
+				}
 			}
 		}
 		if err := tick(i * keyHop); err != nil {

@@ -150,6 +150,9 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	if ext != "mp3" && ext != "mp4" {
 		return nil, errors.New("audio: unsupported format")
 	}
+	if len(urls) == 0 {
+		return nil, errors.New("audio: no segments")
+	}
 	if err := os.MkdirAll(c.DownloadDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -159,7 +162,15 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err = c.fetchParts(ctx, f, wholeParts(urls)); err != nil {
+	if len(urls) == 1 {
+		err = c.fetchSingle(ctx, f, urls[0])
+	} else {
+		err = c.fetchParts(ctx, f, wholeParts(urls))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = f.Sync(); err != nil {
 		return nil, err
 	}
 	if err = f.Close(); err != nil {
@@ -192,6 +203,91 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	c.rememberActive(dl.Path)
 	c.Trim(dl.Path)
 	return dl, nil
+}
+
+func retryablePartStatus(code int) bool {
+	switch code {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return false
+	default:
+		return true
+	}
+}
+
+func waitRetryBackoff(ctx context.Context, attempt int) error {
+	if attempt <= 0 {
+		return nil
+	}
+	delay := time.Duration(100<<(attempt-1)) * time.Millisecond
+	t := time.NewTimer(delay)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// fetchSingle streams one whole-file URL directly to f with retries and no 64 MiB RAM buffer.
+func (c *Client) fetchSingle(ctx context.Context, f *os.File, address string) error {
+	var last error
+	buf := make([]byte, 64<<10)
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := waitRetryBackoff(ctx, attempt); err != nil {
+			return err
+		}
+		if attempt > 0 {
+			if _, err := f.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+		if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			return errors.New("audio: invalid address")
+		}
+		resp, err := c.media().Do(req)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			last = errors.New("audio: transfer failed")
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+			if !retryablePartStatus(resp.StatusCode) {
+				return last
+			}
+			continue
+		}
+		if resp.ContentLength > maxMediaBytes {
+			resp.Body.Close()
+			return errors.New("audio: incomplete or oversized transfer")
+		}
+		n, copyErr := io.CopyBuffer(f, io.LimitReader(resp.Body, maxMediaBytes+1), buf)
+		resp.Body.Close()
+		if copyErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			last = errors.New("audio: transfer interrupted")
+			continue
+		}
+		if n > maxMediaBytes {
+			return errors.New("audio: incomplete or oversized transfer")
+		}
+		if resp.ContentLength >= 0 && n != resp.ContentLength {
+			last = errors.New("audio: transfer interrupted")
+			continue
+		}
+		return nil
+	}
+	return last
 }
 
 // part is one request of a download: a whole address, or bytes from..to of it.
@@ -255,8 +351,18 @@ func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) erro
 }
 
 func (c *Client) fetchPart(ctx context.Context, p part) ([]byte, error) {
+	var wantLen int64
+	if p.from >= 0 {
+		wantLen = p.to - p.from + 1
+		if wantLen <= 0 || wantLen > maxPartBytes {
+			return nil, errors.New("audio: invalid byte range")
+		}
+	}
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
+		if err := waitRetryBackoff(ctx, attempt); err != nil {
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -271,17 +377,57 @@ func (c *Client) fetchPart(ctx context.Context, p part) ([]byte, error) {
 		}
 		resp, err := c.media().Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			last = errors.New("audio: transfer failed")
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxPartBytes))
-		resp.Body.Close()
-		switch {
-		case resp.StatusCode != want:
+		if resp.StatusCode != want {
+			resp.Body.Close()
 			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+			if !retryablePartStatus(resp.StatusCode) {
+				return nil, last
+			}
+			continue
+		}
+		if resp.ContentLength > maxPartBytes {
+			resp.Body.Close()
+			return nil, errors.New("audio: part too large")
+		}
+		var data []byte
+		if p.from >= 0 {
+			data = make([]byte, wantLen)
+			_, err = io.ReadFull(resp.Body, data)
+			if err == nil {
+				var extra [1]byte
+				if en, _ := resp.Body.Read(extra[:]); en > 0 {
+					resp.Body.Close()
+					last = errors.New("audio: transfer interrupted")
+					continue
+				}
+			}
+		} else if resp.ContentLength >= 0 {
+			data = make([]byte, resp.ContentLength)
+			_, err = io.ReadFull(resp.Body, data)
+			if err == nil {
+				var extra [1]byte
+				if en, _ := resp.Body.Read(extra[:]); en > 0 {
+					resp.Body.Close()
+					return nil, errors.New("audio: part too large")
+				}
+			}
+		} else {
+			data, err = io.ReadAll(io.LimitReader(resp.Body, maxPartBytes+1))
+		}
+		resp.Body.Close()
+		if int64(len(data)) > maxPartBytes {
+			return nil, errors.New("audio: part too large")
+		}
+		switch {
 		case err != nil || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength):
 			last = errors.New("audio: transfer interrupted")
-		case p.from >= 0 && int64(len(data)) != p.to-p.from+1:
+		case p.from >= 0 && int64(len(data)) != wantLen:
 			last = errors.New("audio: transfer interrupted")
 		default:
 			return data, nil
@@ -366,6 +512,9 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	if err = c.fetchSplit(ctx, f, address); err != nil {
 		return nil, err
 	}
+	if err = f.Sync(); err != nil {
+		return nil, err
+	}
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
@@ -431,6 +580,9 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 	}
 	defer os.Remove(f.Name())
 	n, err := io.Copy(f, io.LimitReader(resp.Body, maxMediaBytes+1))
+	if err == nil {
+		err = f.Sync()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

@@ -97,3 +97,30 @@ func (s *stft) frame(x []float32, i int) []float64 {
 	}
 	return s.mag
 }
+
+// powerRange computes the power spectrum (re*re + im*im) of frame i for bins [minBin, maxBin],
+// avoiding cmplx.Abs (math.Hypot) calls and unused frequency bins.
+func (s *stft) powerRange(x []float32, i, minBin, maxBin int) []float64 {
+	n := len(s.window)
+	off := i * s.hop
+	for j := 0; j < n; j++ {
+		v := 0.0
+		if k := off + j; k < len(x) {
+			v = float64(x[k])
+		}
+		s.buf[j] = complex(v*s.window[j], 0)
+	}
+	s.f.transform(s.buf)
+	if minBin < 0 {
+		minBin = 0
+	}
+	if maxBin >= len(s.mag) {
+		maxBin = len(s.mag) - 1
+	}
+	for j := minBin; j <= maxBin; j++ {
+		c := s.buf[j]
+		re, im := real(c), imag(c)
+		s.mag[j] = re*re + im*im
+	}
+	return s.mag
+}

@@ -585,6 +585,40 @@ func ImportState(mount string) (State, error) {
 	return out, nil
 }
 
+// mergeANLZSigs merges freshly written ANLZ signatures into existing ones by
+// uppercase file extension, preserving untouched sibling files (such as .2EX)
+// in canonical .DAT / .EXT / .2EX order so TrackSig.Equal stays consistent.
+func mergeANLZSigs(existing, updated []rbstate.FileSig) []rbstate.FileSig {
+	if len(updated) == 0 {
+		return existing
+	}
+	byExt := make(map[string]rbstate.FileSig, len(existing)+len(updated))
+	var extras []string
+	add := func(f rbstate.FileSig) {
+		ext := strings.ToUpper(filepath.Ext(f.Rel))
+		if _, seen := byExt[ext]; !seen && ext != ".DAT" && ext != ".EXT" && ext != ".2EX" {
+			extras = append(extras, ext)
+		}
+		byExt[ext] = f
+	}
+	for _, f := range existing {
+		add(f)
+	}
+	for _, f := range updated {
+		add(f)
+	}
+	out := make([]rbstate.FileSig, 0, len(byExt))
+	for _, ext := range []string{".DAT", ".EXT", ".2EX"} {
+		if f, ok := byExt[ext]; ok {
+			out = append(out, f)
+		}
+	}
+	for _, ext := range extras {
+		out = append(out, byExt[ext])
+	}
+	return out
+}
+
 // NoteWriteBack refreshes the snapshot after a pass that read the export: the ANLZ files it
 // wrote, the rows it found or brought in sync, and the export files as they are now, so the
 // next insert does not take the pass's own writes for a re-export. The caller holds LockVolume.
@@ -611,7 +645,7 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	}
 	for key, sigs := range written {
 		if t, ok := snap.Tracks[rbstate.FoldPath(key)]; ok {
-			t.Built.ANLZ = sigs
+			t.Built.ANLZ = mergeANLZSigs(t.Built.ANLZ, sigs)
 		}
 	}
 	for key, n := range rows {

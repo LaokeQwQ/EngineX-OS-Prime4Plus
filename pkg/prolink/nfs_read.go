@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"syscall"
 	"time"
 )
 
@@ -51,6 +52,9 @@ func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint
 			return err
 		}
 		if _, err := conn.Write(q.packet); err != nil {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				c.invalidatePort(rpcNFS, port)
+			}
 			return err
 		}
 		q.sent, q.tries = time.Now(), q.tries+1
@@ -112,6 +116,7 @@ func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint
 		for _, q := range pending {
 			if !time.Now().Before(q.sent.Add(timeout)) {
 				if q.tries == 3 {
+					c.invalidatePort(rpcNFS, port)
 					return errors.New("prolink: NFS READ timed out after three attempts")
 				}
 				if err := send(q); err != nil {
@@ -136,6 +141,9 @@ func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint
 			var ne net.Error
 			if errors.As(err, &ne) && ne.Timeout() {
 				continue
+			}
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				c.invalidatePort(rpcNFS, port)
 			}
 			return err
 		}

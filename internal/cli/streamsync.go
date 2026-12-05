@@ -11,6 +11,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,6 +35,15 @@ const (
 	internalMinFree = 1 << 30
 	defaultDeemixd  = "/usr/local/bin/enginex-deemixd"
 )
+
+func runRecovered(name string, fn func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("stream-sync: recovered panic in %s: %v\n%s", name, r, debug.Stack())
+		}
+	}()
+	fn()
+}
 
 // StreamSync runs the on-device playlist/download/analyze console.
 func StreamSync(args []string) error {
@@ -126,8 +137,18 @@ func StreamSync(args []string) error {
 	for _, r := range reports {
 		log.Printf("stream-sync guard: %s", r.String())
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var bg sync.WaitGroup
+	goBG := func(name string, fn func()) {
+		bg.Add(1)
+		go func() {
+			defer bg.Done()
+			runRecovered(name, fn)
+		}()
+	}
 	// After the guard, so its busctl calls stay on the background CPUs like the rest.
-	go webui.BluetoothOffAsStored(context.Background())
+	goBG("bluetooth-off", func() { webui.BluetoothOffAsStored(ctx) })
 	if *pid > 0 {
 		if reports, err = guard.ApplyToProcess(*pid); err != nil {
 			return err
@@ -153,8 +174,6 @@ func StreamSync(args []string) error {
 	if err = os.MkdirAll(*downloads, 0755); err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	dl := &deemixclient.Client{Mode: *mode, BaseURL: *base, QueuePath: *queue, DownloadDir: *downloads, AllowLossy: *lossy, MaxCache: internalCache, MinFree: internalMinFree}
 	if *socket != "" {
 		dl.HTTP = deemixclient.UnixHTTP(*socket)
@@ -178,6 +197,12 @@ func StreamSync(args []string) error {
 	defer deemixMgr.Stop()
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
 	defer prolinkMgr.Stop()
+	// Cancel ctx and drain all background workers BEFORE LIFO defers tear down
+	// embedded services, ui, jobs, and SQLite library handles.
+	defer func() {
+		stop()
+		bg.Wait()
+	}()
 
 	reconcileCh := make(chan struct{}, 1)
 	triggerReconcile := func() {
@@ -191,22 +216,26 @@ func StreamSync(args []string) error {
 	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
 	ui.SetOnHookFeaturesChange(triggerReconcile)
 	ui.SetOnModsChange(triggerReconcile)
-	deemixMgr.Reconcile()
-	prolinkMgr.Reconcile()
-	go func() {
+	runRecovered("deemix-reconcile", deemixMgr.Reconcile)
+	runRecovered("prolink-reconcile", prolinkMgr.Reconcile)
+	goBG("reconcile-loop", func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-reconcileCh:
-				deemixMgr.Reconcile()
-				prolinkMgr.Reconcile()
+				runRecovered("deemix-reconcile", deemixMgr.Reconcile)
+				runRecovered("prolink-reconcile", prolinkMgr.Reconcile)
 			}
 		}
-	}()
-	go watchFileDirs(ctx, []string{deemixdPausedFlag, webui.HookDisablePath(), ui.SettingsConfPath()}, triggerReconcile)
+	})
+	goBG("file-watch", func() {
+		watchFileDirs(ctx, []string{deemixdPausedFlag, webui.HookDisablePath(), ui.SettingsConfPath()}, triggerReconcile)
+	})
 	if !useEmbeddedDeemix && supervisesDeemixd(*deemixd, *socket, *base) {
-		go superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
+		goBG("supervise-deemixd", func() {
+			superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
+		})
 	}
 	// This is the one intentional local credential output: the operator needs
 	// it to pair the touch/phone console. No provider credentials are logged.
@@ -220,10 +249,10 @@ func StreamSync(args []string) error {
 		fmt.Fprintf(os.Stderr, "Stream Sync: %s\n控制台访问码: 见 %s\n", *public, filepath.Join(*state, "access-token"))
 	}
 	server := &http.Server{Addr: *listen, Handler: ui, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	go ui.SyncRelaySettings(ctx)
-	go ui.RestoreSSH(ctx) // first generation: the console's SSH settings after a boot
-	go webui.GuardWiFiPowerSave(ctx)
-	go webui.GuardRoutes(ctx)
+	goBG("sync-relay", func() { ui.SyncRelaySettings(ctx) })
+	goBG("restore-ssh", func() { ui.RestoreSSH(ctx) }) // first generation: the console's SSH settings after a boot
+	goBG("guard-wifi-ps", func() { webui.GuardWiFiPowerSave(ctx) })
+	goBG("guard-routes", func() { webui.GuardRoutes(ctx) })
 	dl.RemoveStaleParts()
 	dl.Trim("")
 	// A conversion job that was killed left its status behind: a service start clears it.
@@ -237,31 +266,37 @@ func StreamSync(args []string) error {
 	}
 	webui.DropStaleRekordboxAnalysis(build)
 	webui.DropStaleStreamOverviews(build)
-	go watchEngineTemp(ctx)
-	go watchPersistentClock(ctx)
-	go ui.WatchCues(ctx) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	goBG("watch-engine-temp", func() { watchEngineTemp(ctx) })
+	goBG("watch-clock", func() { watchPersistentClock(ctx) })
+	goBG("watch-cues", func() { ui.WatchCues(ctx) }) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
 	// Tunnels and Tailscale forward to a loopback console listener of their own,
 	// which has no route to the deck-local streaming gateway.
 	forward := &http.Server{Addr: webui.ForwardAddr, Handler: ui.ForwardHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	go func() {
+	goBG("forward-listener", func() {
 		if err := forward.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "stream-sync: remote console listener %s: %v\n", webui.ForwardAddr, err)
 		}
-	}()
+	})
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	select {
 	case err = <-done:
-		forward.Close()
+		_ = forward.Close()
 		if err != http.ErrServerClosed {
 			return err
 		}
 	case <-ctx.Done():
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
-		go forward.Shutdown(shutdown)
-		if err = server.Shutdown(shutdown); err != nil {
-			return err
+		fwdDone := make(chan struct{})
+		go func() {
+			defer close(fwdDone)
+			_ = forward.Shutdown(shutdown)
+		}()
+		srvErr := server.Shutdown(shutdown)
+		<-fwdDone
+		if srvErr != nil {
+			return srvErr
 		}
 	}
 	return nil

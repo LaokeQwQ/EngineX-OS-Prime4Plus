@@ -7,7 +7,10 @@ unknown records, trailing data and signed layouts fail closed.
 import argparse
 import sys
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-import legacy_names as legacy
+try:
+    import legacy_names as legacy
+except ModuleNotFoundError:
+    legacy = None
 import base64
 import hashlib
 import json
@@ -525,13 +528,35 @@ class ExtFS:
         self.cmd(f'symlink "{path}" "{target}"', True)
 
 
-MIGRATION_SOURCE = Path(__file__).resolve().parents[2] / 'rootfs-overlay/usr/libexec/enginex-migration'
-LEGACY_SHELL = MIGRATION_SOURCE.read_text()
-MIGRATE = LEGACY_SHELL + '\nmigrate_data\n'
+def _migration_source():
+    here = Path(__file__).resolve()
+    candidates = [here.parent / 'enginex-migration']
+    if len(here.parents) > 2:
+        candidates.insert(0, here.parents[2] / 'rootfs-overlay/usr/libexec/enginex-migration')
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
 
 
+MIGRATION_SOURCE = _migration_source()
+_LEGACY_SHELL_CACHE = None
 
-PREPARE = b'''#!/bin/sh
+
+def load_legacy_shell():
+    global _LEGACY_SHELL_CACHE
+    if _LEGACY_SHELL_CACHE is None:
+        src = MIGRATION_SOURCE if MIGRATION_SOURCE.is_file() else _migration_source()
+        require(src.is_file(), f'missing migration helper: {src}')
+        _LEGACY_SHELL_CACHE = src.read_text()
+    return _LEGACY_SHELL_CACHE
+
+
+def load_migrate():
+    return load_legacy_shell() + '\nmigrate_data\n'
+
+
+_PREPARE_TEMPLATE = b'''#!/bin/sh
 set -eu
 umask 077
 # Internal storage can be full. One free-space reading decides: below the floor (the UI packs 18 MiB and the
@@ -847,8 +872,12 @@ RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6
 # unpacks, the 10,816 KiB of QML byte-code Engine builds again (all measured in the sandbox on the SC5000 image), about
 # 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
 DATA_FLOOR_KIB = 72 * 1024
-PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
-           .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode()))
+
+
+def build_prepare():
+    return (_PREPARE_TEMPLATE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY)
+            .replace(b'@MIGRATE@', load_migrate().encode())
+            .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode()))
 
 # Engine 4.3.4 left copies of these in the /etc overlay upper layer; they
 # shadow the 5.0.4 lower /etc (telemetry hosts blocking connman's online check,
@@ -887,11 +916,20 @@ def etc_reset(epoch='engine-5.0.4', managed=()):
     for name in managed:
         require(re.fullmatch(r'[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*', name) and '..' not in name.split('/'),
                 'unsafe /etc path for reset: ' + name)
-    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', MIGRATE).replace('@EPOCH@', epoch)
+    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', load_migrate()).replace('@EPOCH@', epoch)
             .replace('@MANAGED@', ''.join(' ' + n for n in sorted(managed))).encode())
 
 
-ETC_RESET = etc_reset()
+def __getattr__(name):
+    if name == 'LEGACY_SHELL':
+        return load_legacy_shell()
+    if name == 'MIGRATE':
+        return load_migrate()
+    if name == 'PREPARE':
+        return build_prepare()
+    if name == 'ETC_RESET':
+        return etc_reset()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 SSHD_CONFIG = b'''Port 22
 HostKey /data/enginex/ssh_host_ed25519_key
@@ -947,6 +985,12 @@ Type=simple
 ExecStartPre=/usr/bin/mkdir -p /run/sshd
 ExecStart=/usr/sbin/sshd -D -e -f /usr/share/enginex/sshd_config
 Restart=on-failure
+Slice=enginex-background.slice
+CPUAffinity=3
+CPUWeight=10
+IOWeight=10
+Nice=19
+IOSchedulingClass=idle
 ''',
 }
 
@@ -995,7 +1039,7 @@ def offline_debloat(fs, script):
             before[path] = data
         script_path = Path(tmp) / 'enginex-debloat'
         script_path.write_bytes(script)
-        (Path(tmp) / 'enginex-migration').write_text(LEGACY_SHELL)
+        (Path(tmp) / 'enginex-migration').write_text(load_legacy_shell())
         p = subprocess.run(['sh', str(script_path), '--root', str(root)], capture_output=True, text=True)
         require(p.returncode == 0, 'enginex-debloat --root failed: ' + (p.stdout + p.stderr)[-800:])
         for source in sorted(root.rglob('*')):
@@ -1061,7 +1105,7 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
     if key:  # private builds only; public releases ship no key (#46)
         fs.write('/usr/share/enginex/authorized_keys', key, 0o600)
     fs.write('/usr/share/enginex/sshd_config', SSHD_CONFIG)
-    fs.write('/usr/libexec/enginex-prepare', PREPARE, 0o755)
+    fs.write('/usr/libexec/enginex-prepare', build_prepare(), 0o755)
     # legacy/stems-runtime-prepare: the live Stems deployment of 2026-11-03 put it
     # in the /etc upper layer; its /usr/local/bin overlay would shadow the image's
     # stems-processor wrapper.
@@ -1071,6 +1115,7 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
         # Up to 5.3.0.4 the same files had legacy names (#234), and an image of that time could
         # leave copies and an old image-config link in the upper layer: whole old and new
         # directories go, since the image ships the canonical /etc/enginex directory.
+        require(legacy is not None, 'legacy_names.py is required for overlay injection')
         managed = legacy.managed_paths(managed)
     fs.write('/usr/libexec/enginex-etc-reset', etc_reset(epoch, managed), 0o755)
     # A locked root account is rejected even for public-key auth with UsePAM=no.

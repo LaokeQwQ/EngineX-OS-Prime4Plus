@@ -1067,6 +1067,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	hadOwn := !s.shadow.ownAt.IsZero()
 	s.shadow.own, s.shadow.ownAt, s.shadow.ownExport, s.shadow.ownDecks = own, time.Now(), ex, players
 	s.shadow.dbg.event("post", map[string]any{"decks": slimDecks(own)})
 	// Master on another of our decks is a claim too (#217): a console's Line In
@@ -1078,7 +1079,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	// A paused deck that became Engine's master without MASTER pressed (Engine started,
 	// a track loaded) does not take the link's master: a CDJ would not either.
 	// The first post after we started only sets where the presses stand.
-	pressed := masterPress > s.shadow.ownMasterPress && !s.shadow.ownAt.IsZero()
+	pressed := masterPress > s.shadow.ownMasterPress && hadOwn
 	claimed := ex.Master && (!s.shadow.ownMaster || masterDeck != s.shadow.ownMasterDeck || pressed) && (masterPlaying || pressed)
 	s.shadow.ownMaster, s.shadow.ownMasterDeck, s.shadow.ownMasterPress = ex.Master, masterDeck, masterPress
 	s.shadow.mu.Unlock()
@@ -2049,6 +2050,10 @@ func fnvSum(v string) uint64 { h := fnv.New64a(); h.Write([]byte(v)); return h.S
 // peerDecksGet serves this deck's own decks to the other EngineX player (LAN,
 // read-only: deck state and the loaded track, nothing else).
 func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	sh := s.shadow
 	now := time.Now()
 	sh.mu.Lock()
@@ -2109,6 +2114,10 @@ func (s *Server) shareDisplayOnly(w http.ResponseWriter) bool {
 }
 
 func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2134,6 +2143,10 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 // its silent copy: Engine takes a local file's cover from its tags, and the copy of a track whose
 // cover lives in the library (a rekordbox export, Engine's Artwork folder) had none (2026-11-29).
 func (s *Server) peerArtGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2192,6 +2205,10 @@ func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
 // peerPerfGet serves the current deck's analysis as EXPF (#49) or as the
 // original compressed blobs for a peer that can fill its shadow row at load.
 func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -4862,7 +4879,7 @@ func (s *Server) shadowLoop() {
 				if err != nil {
 					return
 				}
-				if !isLocalIP(addr.IP) {
+				if addr != nil && addr.IP != nil && !isLocalIP(addr.IP) && s.isLocalSubnetIP(addr.IP.String()) {
 					sh.handleUDP(conn, b[:n], addr, time.Now())
 				}
 			}

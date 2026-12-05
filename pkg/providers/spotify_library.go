@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
@@ -76,7 +77,9 @@ func (n *spotifyProtocol) LibraryPlaylists(ctx context.Context) ([]Playlist, err
 			}
 			p := Playlist{ID: id.Base62(), Title: id.Base62()}
 			if i < len(meta) {
-				p.Title = meta[i].GetAttributes().GetName()
+				if name := strings.TrimSpace(meta[i].GetAttributes().GetName()); name != "" {
+					p.Title = name
+				}
 				p.Count = int(meta[i].GetLength())
 			}
 			all = append(all, p)
@@ -138,6 +141,72 @@ func (n *spotifyProtocol) LibraryTracks(ctx context.Context, id string) ([]Track
 	return resolveSpotifyLibraryTracks(ctx, ids, n.sp.ExtendedMetadata)
 }
 
+func spotifyTrackISRC(m *metapb.Track) string {
+	for _, ext := range m.GetExternalId() {
+		if strings.EqualFold(ext.GetType(), "isrc") && ext.GetId() != "" {
+			return ext.GetId()
+		}
+	}
+	return ""
+}
+
+func spotifyTrackCovers(album *metapb.Album) (coverURL, thumbURL string) {
+	if album == nil {
+		return "", ""
+	}
+	imgs := album.GetCoverGroup().GetImage()
+	if len(imgs) == 0 {
+		imgs = album.GetCover()
+	}
+	var bestCover, bestThumb *metapb.Image
+	coverRank := func(img *metapb.Image) int {
+		switch img.GetSize() {
+		case metapb.Image_LARGE:
+			return 4
+		case metapb.Image_XLARGE:
+			return 3
+		case metapb.Image_DEFAULT:
+			return 2
+		case metapb.Image_SMALL:
+			return 1
+		default:
+			return 0
+		}
+	}
+	thumbRank := func(img *metapb.Image) int {
+		switch img.GetSize() {
+		case metapb.Image_SMALL:
+			return 4
+		case metapb.Image_DEFAULT:
+			return 3
+		case metapb.Image_LARGE:
+			return 2
+		case metapb.Image_XLARGE:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for _, img := range imgs {
+		if img == nil || len(img.GetFileId()) == 0 {
+			continue
+		}
+		if bestCover == nil || coverRank(img) > coverRank(bestCover) || (coverRank(img) == coverRank(bestCover) && img.GetWidth() > bestCover.GetWidth()) {
+			bestCover = img
+		}
+		if bestThumb == nil || thumbRank(img) > thumbRank(bestThumb) || (thumbRank(img) == thumbRank(bestThumb) && img.GetWidth() > 0 && (bestThumb.GetWidth() == 0 || img.GetWidth() < bestThumb.GetWidth())) {
+			bestThumb = img
+		}
+	}
+	if bestCover != nil {
+		coverURL = "https://i.scdn.co/image/" + hex.EncodeToString(bestCover.GetFileId())
+	}
+	if bestThumb != nil {
+		thumbURL = "https://i.scdn.co/image/" + hex.EncodeToString(bestThumb.GetFileId())
+	}
+	return coverURL, thumbURL
+}
+
 func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId, request spotifyBatchedMetadataFunc) ([]Track, error) {
 	if len(ids) > maxNativeLibraryTracks {
 		ids = ids[:maxNativeLibraryTracks]
@@ -183,12 +252,16 @@ func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId,
 			for _, a := range m.Artist {
 				artists = append(artists, a.GetName())
 			}
+			coverURL, thumbURL := spotifyTrackCovers(m.GetAlbum())
 			all = append(all, Track{
 				ID:         spotID.Base62(),
 				Title:      m.GetName(),
 				Artist:     strings.Join(artists, ", "),
 				Artists:    artists,
 				Album:      m.GetAlbum().GetName(),
+				ISRC:       spotifyTrackISRC(m),
+				CoverURL:   coverURL,
+				ThumbURL:   thumbURL,
 				DurationMS: int64(m.GetDuration()),
 				Provider:   "spotify",
 			})

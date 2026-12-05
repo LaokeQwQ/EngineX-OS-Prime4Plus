@@ -38,6 +38,8 @@ type pipeline struct {
 	input    [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
 	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
 	inHead      int
+	inBase      int64  // frame index of p.input[c][0]
+	zeroFrom    int64  // first frame index queued via queueZero (-1 when unused)
 	returned    int64  // frames the renderer returned
 	cur, in     []byte // the renderer reply, Engine block being received
 	want        int    // its payload size
@@ -68,7 +70,7 @@ type pipeline struct {
 var maxInFlight = 60.0
 
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{})}
+	p := &pipeline{out: out, eng: &Session{}, packed: true, zeroFrom: -1, endedCh: make(chan struct{})}
 	p.room = sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
@@ -183,6 +185,9 @@ func (p *pipeline) queueZero(n int) {
 	if n <= 0 {
 		return
 	}
+	if p.zeroFrom < 0 {
+		p.zeroFrom = p.returned
+	}
 	p.compact()
 	p.compactInput()
 	bytesLen := n * 4
@@ -192,6 +197,13 @@ func (p *pipeline) queueZero(n int) {
 		clear(dst)
 	}
 	p.answered(n)
+}
+
+// hasZeroFrames reports whether queueZero has queued any placeholder frames in this session.
+func (p *pipeline) hasZeroFrames() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.zeroFrom >= 0
 }
 
 // answered drops the n frames the renderer just returned from the input it still owes, and lets Engine send more.
@@ -212,28 +224,50 @@ func (p *pipeline) inFlight() int {
 }
 
 // compactInput drops the answered frames from the front of the kept input, as compact does for the planes.
+// Under aac2 (once queueZero has started), input frames are retained until covering AAC packets have
+// actually been written to the hook socket so mid-stream fallback can re-separate any uncovered tail.
 func (p *pipeline) compactInput() {
 	if p.inHead == 0 || len(p.input) == 0 {
 		return
 	}
+	drop := p.inHead
+	if p.zeroFrom >= 0 && p.aac != nil {
+		covered := max(p.zeroFrom, p.aac.sentEnd())
+		if covered < p.returned {
+			if covered <= p.inBase {
+				drop = 0
+			} else {
+				drop = min(drop, int((covered-p.inBase)*4))
+			}
+		}
+	}
+	if drop <= 0 {
+		return
+	}
 	switch n := len(p.input[0]); {
-	case p.inHead == n:
+	case drop == n:
 		for c := range p.input {
 			p.input[c] = p.input[c][:0]
 		}
-		p.inHead = 0
-	case p.inHead >= n/2:
+		p.inBase += int64(drop / 4)
+		p.inHead -= drop
+	case drop >= n/2:
 		for c := range p.input {
-			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][p.inHead:])]
+			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][drop:])]
 		}
-		p.inHead = 0
+		p.inBase += int64(drop / 4)
+		p.inHead -= drop
 	}
 }
 
 // waitRoom holds the uploader's reader, and so Engine, while maxInFlight seconds are with the renderer.
+// Once the check-window hold releases, queued frames must still be delivered to Engine so the hook
+// receives its first encoder frame and can emit its "V"/"F" verdict without circular-wait deadlock.
 func (p *pipeline) waitRoom() {
 	p.mu.Lock()
-	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 && float64(p.inFlight()) >= p.eng.SampleRate*maxInFlight {
+	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 &&
+		float64(p.inFlight()) >= p.eng.SampleRate*maxInFlight &&
+		!(p.aac != nil && !p.hold && !p.aac.hasVerdict() && p.queued() > 0) {
 		p.room.Wait()
 	}
 	p.mu.Unlock()
@@ -257,7 +291,8 @@ func (p *pipeline) progress() (int64, bool) {
 // goLocal hands the rest of the session to the deck's own separator (#197 round 4): the renderer failed or stalled
 // mid-way. The frames it still owes, and everything Engine sends from now on, are separated on the deck; the stems
 // Engine has so far stay the renderer's. It returns the first frame the deck separates, or false when it cannot
-// (nothing to continue, Engine already has everything, or a stream the deck's separator does not take).
+// (nothing to continue, Engine already has everything, uncovered aac2 zero frames already reached Engine, or a
+// stream the deck's separator does not take).
 func (p *pipeline) goLocal() (int64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -265,6 +300,32 @@ func (p *pipeline) goLocal() (int64, bool) {
 	if p.local != nil || p.ended || p.err != nil || p.maxBlock == 0 || ch < 1 || ch > 2 || !(rate >= 8000 && rate <= 192000) ||
 		p.nplanes != 0 && p.nplanes != 4*ch {
 		return 0, false
+	}
+	if p.zeroFrom >= 0 {
+		covered := p.zeroFrom
+		if p.aac != nil {
+			covered = max(covered, p.aac.sentEnd())
+		}
+		if p.eng.FramesOut > covered {
+			// Uncovered zero placeholder frames were already written to Engine; falling back would
+			// leave a silent audio hole in the saved .stems file.
+			return 0, false
+		}
+		if covered < p.returned {
+			rewindTo := max(p.eng.FramesOut, covered)
+			if rewindTo < p.inBase || len(p.input) != ch {
+				return 0, false
+			}
+			dropFrames := int(p.returned - rewindTo)
+			if dropFrames > p.queued() {
+				return 0, false
+			}
+			for i := range p.planes {
+				p.planes[i] = p.planes[i][:len(p.planes[i])-dropFrames*4]
+			}
+			p.returned = rewindTo
+			p.inHead = int((rewindTo - p.inBase) * 4)
+		}
 	}
 	if p.nplanes == 0 { // the renderer stopped before it said how wide its replies are: the deck says it now
 		p.write([]byte("preparing=ready\nnumReturnChannels=" + strconv.Itoa(4*ch) + "\n\n"))
@@ -362,9 +423,27 @@ func (p *pipeline) queued() int {
 	return (len(p.planes[0]) - p.head) / 4
 }
 
+// deliverableQueued returns how many queued frames can safely be delivered to Engine right now.
+// Under aac2, placeholder zero frames beyond the last covering AAC packet stay queued until
+// their packets arrive (or the session ends) so a mid-stream fallback can replace them cleanly.
+func (p *pipeline) deliverableQueued() int {
+	q := p.queued()
+	if q == 0 || p.zeroFrom < 0 || p.local != nil || p.final || p.aac == nil || p.aac.ended.Load() {
+		return q
+	}
+	safeUntil := max(p.zeroFrom, p.aac.lastEnd.Load())
+	if safeUntil <= p.eng.FramesOut {
+		return 0
+	}
+	if avail := int(safeUntil - p.eng.FramesOut); avail < q {
+		return avail
+	}
+	return q
+}
+
 // reply hands Engine up to n queued frames: the header and every plane in one write.
 func (p *pipeline) reply(n int) {
-	n = min(n, p.queued())
+	n = min(n, p.deliverableQueued())
 	b := strconv.AppendInt(append(p.rbuf[:0], "returnFrames="...), int64(n), 10)
 	b = append(b, '\n', '\n')
 	if n > 0 {
@@ -388,9 +467,9 @@ func (p *pipeline) finishBlock() {
 	}
 }
 
-// flush sends every queued frame, in maxBlock pieces.
+// flush sends every deliverable queued frame, in maxBlock pieces.
 func (p *pipeline) flush() {
-	for !p.hold && p.queued() > 0 {
+	for !p.hold && p.deliverableQueued() > 0 {
 		p.reply(p.maxBlock)
 	}
 }
@@ -406,6 +485,7 @@ func (p *pipeline) holdFor(l *aacLink) {
 func (p *pipeline) checkHold(final bool) {
 	if p.hold && p.aac.hold(p.planes, p.queued(), int(math.Round(p.eng.SampleRate)), final) {
 		p.hold = false
+		p.room.Broadcast()
 		if p.done && !p.ended {
 			p.flush()
 			p.end(false)
@@ -430,6 +510,10 @@ func (p *pipeline) end(final bool) {
 func (p *pipeline) aacArrived() {
 	p.mu.Lock()
 	p.checkHold(false)
+	if p.done && !p.ended && !p.hold {
+		p.flush()
+		p.end(false)
+	}
 	p.mu.Unlock()
 }
 
@@ -504,6 +588,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		v, ok := f["returnFrames"]
 		if !ok {
 			if c, has := f["numReturnChannels"]; has {
+				if p.nplanes != 0 {
+					return 0, fmt.Errorf("stems pipeline: duplicate numReturnChannels %q", c)
+				}
 				n, err := strconv.Atoi(c)
 				if err != nil || n <= 0 || n > 64 || n%4 != 0 || p.eng.Channels <= 0 || n != 4*p.eng.Channels {
 					return 0, fmt.Errorf("stems pipeline: bad numReturnChannels %q", c)
@@ -550,6 +637,7 @@ func (p *pipeline) Write(b []byte) (int, error) {
 					p.flush()
 				}
 				if !p.aac.verified() {
+					p.room.Broadcast()
 					link := p.aac
 					p.mu.Unlock()
 					ok := link.waitVerified(aacWindowWait)

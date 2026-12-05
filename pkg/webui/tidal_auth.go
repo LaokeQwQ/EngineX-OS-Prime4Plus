@@ -1142,6 +1142,24 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 	return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 }
 
+type streamingAccountsCache struct {
+	ready   bool
+	path    string
+	sig     fileStatSig
+	account map[string]json.RawMessage
+}
+
+func cloneRawMessageMap(src map[string]json.RawMessage) map[string]json.RawMessage {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]json.RawMessage, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 // Engine 5.3.0 writes a provider-name map whose values are encoded JSON strings.
 // Also accept an object value from older account writers. Never modify this file:
 // Engine owns it and may store an opaque Profile/SSO session there.
@@ -1149,8 +1167,20 @@ func (g *tidalGateway) streamingTidalAccount() map[string]json.RawMessage {
 	p := g.s.cfg.StreamingAccountsPath
 	st, err := os.Lstat(p)
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		g.streamingAccMu.Lock()
+		g.streamingAccCache = streamingAccountsCache{}
+		g.streamingAccMu.Unlock()
 		return nil
 	}
+	sig := statSigOf(st)
+	g.streamingAccMu.Lock()
+	if g.streamingAccCache.ready && g.streamingAccCache.path == p && g.streamingAccCache.sig == sig {
+		cached := cloneRawMessageMap(g.streamingAccCache.account)
+		g.streamingAccMu.Unlock()
+		return cached
+	}
+	g.streamingAccMu.Unlock()
+
 	f, err := os.Open(p)
 	if err != nil {
 		return nil
@@ -1168,18 +1198,23 @@ func (g *tidalGateway) streamingTidalAccount() map[string]json.RawMessage {
 	if err != nil || latest.Size() > 1<<20 {
 		return nil
 	}
-	var accounts map[string]json.RawMessage
-	if json.Unmarshal(b, &accounts) != nil {
-		return nil
-	}
-	raw := accounts["TIDAL"]
-	var encoded string
-	if json.Unmarshal(raw, &encoded) == nil {
-		raw = json.RawMessage(encoded)
-	}
 	var account map[string]json.RawMessage
-	if json.Unmarshal(raw, &account) != nil {
-		return nil
+	var accounts map[string]json.RawMessage
+	if json.Unmarshal(b, &accounts) == nil {
+		raw := accounts["TIDAL"]
+		var encoded string
+		if json.Unmarshal(raw, &encoded) == nil {
+			raw = json.RawMessage(encoded)
+		}
+		var parsed map[string]json.RawMessage
+		if json.Unmarshal(raw, &parsed) == nil {
+			account = parsed
+		}
+	}
+	if os.SameFile(opened, latest) && statSigOf(latest) == sig {
+		g.streamingAccMu.Lock()
+		g.streamingAccCache = streamingAccountsCache{ready: true, path: p, sig: sig, account: cloneRawMessageMap(account)}
+		g.streamingAccMu.Unlock()
 	}
 	return account
 }

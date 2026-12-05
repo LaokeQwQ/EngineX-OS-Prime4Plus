@@ -50,6 +50,18 @@ case $name in mmcblk*)
     parent=${name%%p*}
     [ "$(cat "$SYS/class/block/$parent/device/type" 2>/dev/null)" = SD ] || exit 0 ;;
 esac
+# Skip partitions with no supported filesystem (e.g. Windows GPT MSR, swap, LVM)
+# before holding the exclusive storage lock for the full $WAIT seconds.
+case $name in
+    sd[a-z][0-9]*|mmcblk*p*)
+        if command -v blkid >/dev/null 2>&1; then
+            fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null | head -n 1) || fstype=
+            case $fstype in
+                vfat|exfat|ntfs|ntfs3|hfsplus|hfs|ext2|ext3|ext4|apfs) ;;
+                *) log "skipping unsupported filesystem (${fstype:-none}): $dev"; exit 0 ;;
+            esac
+        fi ;;
+esac
 
 target= tries=0
 while :; do

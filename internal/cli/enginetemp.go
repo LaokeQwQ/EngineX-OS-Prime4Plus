@@ -35,11 +35,53 @@ func cleanEngineTemp(dir, proc string, budget, minFree int64) (removed int, free
 }
 
 func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (removed int, freed int64) {
+	var c engineTempCleaner
+	return c.cleanAt(dir, proc, budget, minFree, now)
+}
+
+type engineRunID struct {
+	pid   string
+	ticks int64
+}
+
+// engineTempCleaner tracks the current Engine instance's monotonic start identity
+// across sweeps so forward CLOCK_REALTIME / /proc/stat btime jumps (NTP or SetTime
+// on RTC-less decks) never falsely classify this run's live copies as leftovers.
+type engineTempCleaner struct {
+	lastID        engineRunID
+	earliestStart time.Time
+	firstBtime    int64
+}
+
+func (c *engineTempCleaner) cleanAt(dir, proc string, budget, minFree int64, now time.Time) (removed int, freed int64) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, 0
 	}
-	running, start, open, openSourceBase := engineState(dir, proc)
+	running, runID, btime, start, open, openSourceBase := engineState(dir, proc)
+	var forwardShift time.Duration
+	if !running {
+		c.lastID = engineRunID{}
+		c.earliestStart = time.Time{}
+		c.firstBtime = 0
+	} else if runID.pid != "" && runID.ticks > 0 && !start.IsZero() {
+		if c.lastID != runID {
+			c.lastID = runID
+			c.earliestStart = start
+			c.firstBtime = btime
+		} else {
+			if start.Before(c.earliestStart) {
+				c.earliestStart = start
+			} else {
+				// Forward btime jump on the same Engine run: keep the earliest observed start
+				// so copies written before NTP still count as belonging to this run.
+				start = c.earliestStart
+			}
+			if btime > c.firstBtime && c.firstBtime > 0 {
+				forwardShift = time.Duration(btime-c.firstBtime) * time.Second
+			}
+		}
+	}
 	type file struct {
 		path string
 		size int64
@@ -57,10 +99,13 @@ func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (
 		if open[path] {
 			continue
 		}
+		_, base, hasPrefix := strings.Cut(e.Name(), "_")
+		sourceOpen := running && hasPrefix && openSourceBase[base]
 		// When no Engine runs (!running), every closed copy is a leftover; when Engine runs with a
-		// known start time, copies older than start belong to an earlier run. If Engine runs with
-		// an unknown start time (start.IsZero()), skip this branch so grace and open-fd guards hold.
-		if !running || (!start.IsZero() && info.ModTime().Before(start)) {
+		// known start time, copies older than start belong to an earlier run — unless Engine still
+		// holds a matching source media fd open (guards against forward NTP/wall-clock jumps on
+		// RTC-less decks even before the first sweep observed the pre-jump clock).
+		if !running || (!sourceOpen && !start.IsZero() && info.ModTime().Before(start)) {
 			if os.Remove(path) == nil {
 				removed++
 				freed += info.Size()
@@ -68,8 +113,13 @@ func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (
 			}
 			continue
 		}
-		_, base, hasPrefix := strings.Cut(e.Name(), "_")
-		isProtected := (hasPrefix && openSourceBase[base]) || now.Sub(info.ModTime()) < engineTempGrace
+		age := now.Sub(info.ModTime())
+		if forwardShift > 0 && age > forwardShift {
+			age -= forwardShift
+		} else if forwardShift > 0 && age >= 0 {
+			age = 0
+		}
+		isProtected := sourceOpen || age < engineTempGrace
 		if isProtected {
 			protected = append(protected, file{path, info.Size(), info.ModTime()})
 		} else {
@@ -121,14 +171,17 @@ func isEngineSourceFD(dir, link string) bool {
 	return filepath.Base(link) != ""
 }
 
-// engineState returns whether Engine is running, when the running Engine started (zero if none
-// runs or its start time could not be read), which files in dir any process holds open, and
-// basenames of source files Engine currently keeps open outside dir.
-func engineState(dir, proc string) (bool, time.Time, map[string]bool, map[string]bool) {
+// engineState returns whether Engine is running, its monotonic run identity (pid, start ticks),
+// /proc/stat btime, when the running Engine started (zero if none runs or its start time could
+// not be read), which files in dir any process holds open, and basenames of source files Engine
+// currently keeps open outside dir.
+func engineState(dir, proc string) (bool, engineRunID, int64, time.Time, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	openSourceBase := map[string]bool{}
 	running := false
 	unknownStart := false
+	var runID engineRunID
+	var btime int64
 	var start time.Time
 	pids, _ := os.ReadDir(proc)
 	for _, p := range pids {
@@ -142,10 +195,13 @@ func engineState(dir, proc string) (bool, time.Time, map[string]bool, map[string
 		isEngine := string(exe) == "/usr/Engine/Engine"
 		if isEngine {
 			running = true
-			if t := startTime(proc, base); t.IsZero() {
+			t, ticks, bt := startTimeInfo(proc, base)
+			if t.IsZero() {
 				unknownStart = true
 			} else if t.After(start) {
 				start = t
+				btime = bt
+				runID = engineRunID{pid: p.Name(), ticks: ticks}
 			}
 		}
 		fds, _ := os.ReadDir(filepath.Join(base, "fd"))
@@ -163,13 +219,16 @@ func engineState(dir, proc string) (bool, time.Time, map[string]bool, map[string
 	}
 	if unknownStart {
 		start = time.Time{}
+		runID = engineRunID{}
+		btime = 0
 	}
-	return running, start, open, openSourceBase
+	return running, runID, btime, start, open, openSourceBase
 }
 
-// startTime reads field 22 of <base>/stat (clock ticks after boot, USER_HZ 100).
-// An unreadable time returns zero (unknown), so callers fall back to grace and open-fd checks.
-func startTime(proc, base string) time.Time {
+// startTimeInfo reads field 22 of <base>/stat (clock ticks after boot, USER_HZ 100)
+// and /proc/stat btime. An unreadable time returns zero (unknown), so callers fall
+// back to grace and open-fd checks.
+func startTimeInfo(proc, base string) (time.Time, int64, int64) {
 	stat, _ := os.ReadFile(filepath.Join(base, "stat"))
 	sys, _ := os.ReadFile(filepath.Join(proc, "stat"))
 	var ticks, btime int64
@@ -184,14 +243,15 @@ func startTime(proc, base string) time.Time {
 		}
 	}
 	if ticks <= 0 || btime <= 0 {
-		return time.Time{}
+		return time.Time{}, 0, 0
 	}
-	return time.Unix(btime, 0).Add(time.Duration(ticks) * time.Second / 100)
+	return time.Unix(btime, 0).Add(time.Duration(ticks) * time.Second / 100), ticks, btime
 }
 
 func watchEngineTemp(ctx context.Context) {
+	var cleaner engineTempCleaner
 	for {
-		if n, freed := cleanEngineTemp(engineTempDir, "/proc", engineTempBudget, engineTempMinFree); n > 0 {
+		if n, freed := cleaner.cleanAt(engineTempDir, "/proc", engineTempBudget, engineTempMinFree, time.Now()); n > 0 {
 			log.Printf("stream-sync: removed %d unused Engine temp copies (%d MiB)", n, freed>>20)
 		}
 		select {

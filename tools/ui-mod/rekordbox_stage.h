@@ -536,7 +536,10 @@ static int sc_rbs_refresh(struct sc_rbs_stage *s) {
         s->ino = st.st_ino;
     }
     if (st.st_size == s->size && st.st_mtim.tv_sec == s->mtime.tv_sec && st.st_mtim.tv_nsec == s->mtime.tv_nsec) return 1;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
     char *buf = malloc(SC_RBS_LINE_MAX), *key = malloc(2 * SC_RBS_TEXT), *rel = key ? key + SC_RBS_TEXT : NULL;
     int ok = buf && key;
@@ -544,7 +547,10 @@ static int sc_rbs_refresh(struct sc_rbs_stage *s) {
     off_t at = s->parsed, base = s->parsed; // base: the file offset of buf[0]
     int skipping = 0;                       // inside a line longer than the buffer
     while (ok) {
-        ssize_t got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, base + (off_t)have);
+        ssize_t got;
+        do {
+            got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, base + (off_t)have);
+        } while (got < 0 && errno == EINTR);
         if (got < 0) { ok = 0; break; }
         if (got == 0) break;
         have += (size_t)got;
@@ -599,12 +605,27 @@ static struct sc_rbs_stage *sc_rbs_stage_of(const char *uuid) {
 static int sc_rbs_line_at(const char *uuid, off_t off, struct sc_rbs_line *l) {
     char path[PATH_MAX];
     sc_rbs_index_path(path, sizeof path, uuid, SC_RBS_INDEX);
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
     char *buf = malloc(SC_RBS_LINE_MAX);
-    ssize_t got = buf ? pread(fd, buf, SC_RBS_LINE_MAX, off) : -1;
+    size_t have = 0;
+    char *nl = NULL;
+    while (buf && have < SC_RBS_LINE_MAX) {
+        ssize_t got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, off + (off_t)have);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            nl = NULL;
+            break;
+        }
+        if (got == 0) break;
+        nl = memchr(buf + have, '\n', (size_t)got);
+        have += (size_t)got;
+        if (nl) break;
+    }
     close(fd);
-    char *nl = got > 0 ? memchr(buf, '\n', (size_t)got) : NULL;
     int ok = nl && sc_rbs_parse_line(buf, (size_t)(nl - buf), l) && l->put;
     free(buf);
     return ok;
@@ -648,13 +669,28 @@ static int sc_rbs_snapshot_uuid(const char *main, char uuid[SC_RBS_TEXT]) {
     const char *slash = strrchr(main, '/');
     uuid[0] = 0;
     if (!slash || snprintf(path, sizeof path, "%.*s/%s", (int)(slash - main), main, SC_RBS_SNAPSHOT) >= (int)sizeof path) return 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
-    ssize_t n = read(fd, head, sizeof head);
+    size_t got = 0;
+    while (got < sizeof head) {
+        ssize_t r = read(fd, head + got, sizeof head - got);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            got = 0;
+            break;
+        }
+        if (r == 0) break;
+        int has_nl = memchr(head + got, '\n', (size_t)r) != NULL;
+        got += (size_t)r;
+        if (has_nl) break;
+    }
     close(fd);
     const size_t magic = sizeof SC_RBS_SNAPSHOT_MAGIC - 1;
-    if (n <= (ssize_t)magic || memcmp(head, SC_RBS_SNAPSHOT_MAGIC, magic)) return 0;
-    const char *end = head + n, *nl = memchr(head, '\n', (size_t)n), *p = sc_rbs_space(head + magic, nl ? nl : end);
+    if (got <= magic || memcmp(head, SC_RBS_SNAPSHOT_MAGIC, magic)) return 0;
+    const char *end = head + got, *nl = memchr(head, '\n', got), *p = sc_rbs_space(head + magic, nl ? nl : end);
     if (nl) end = nl;
     if (p >= end || *p++ != '{') return 0;
     for (int member = 0; member < 8; member++) {
@@ -933,7 +969,10 @@ static void sc_rbs_journal(const char *uuid, long long track, const struct sc_rb
     if (snprintf(dir, sizeof dir, "%s/%s", sc_rbs_root, uuid) >= (int)sizeof dir) return;
     sc_rbs_mkdir_p(dir);
     sc_rbs_index_path(path, sizeof path, uuid, SC_RBS_JOURNAL);
-    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    int fd;
+    do {
+        fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return;
     char *line = NULL;
     size_t size = 0;
@@ -950,7 +989,18 @@ static void sc_rbs_journal(const char *uuid, long long track, const struct sc_rb
         fprintf(f, ",\"al\":%lld,\"v\":%lld,\"w\":", l->active, l->rules);
         sc_rbs_json_text(f, l->row);
         fprintf(f, ",\"at\":%lld}\n", (long long)time(NULL));
-        if (!fclose(f)) (void)!write(fd, line, size); // one write: a whole line, appended
+        if (!fclose(f)) {
+            size_t off = 0;
+            while (off < size) {
+                ssize_t w = write(fd, line + off, size - off);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (w == 0) break;
+                off += (size_t)w;
+            }
+        }
     }
     free(line);
     close(fd);
@@ -1721,11 +1771,18 @@ static int sc_rbs_exec_write(const struct sc_rbx_sqlite *q, void *db, const char
         int rc = q->exec(db, sql, sc_rbs_changes, filled, NULL);
         if (!rc) return 0;
         *filled = 0;
+        int rel_rc = 0;
         if (!q->exec(db, "ROLLBACK TO sc_rbs", NULL, NULL, NULL)) {
-            if (q->exec(db, "RELEASE sc_rbs", NULL, NULL, NULL))
-                (void)q->exec(db, "ROLLBACK", NULL, NULL, NULL);
+            const long long rel_end = sc_rbs_mono_ns() + 50000000LL;
+            const long long cap = deadline > rel_end ? deadline : rel_end;
+            for (;;) {
+                rel_rc = q->exec(db, "RELEASE sc_rbs", NULL, NULL, NULL);
+                if (!rel_rc || (rel_rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= cap) break;
+                struct timespec rts = {0, 2000000L};
+                nanosleep(&rts, NULL);
+            }
         }
-        if ((rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= deadline) return rc;
+        if (rel_rc || (rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= deadline) return rc;
         struct timespec ts = {0, 5000000L};
         nanosleep(&ts, NULL);
     }

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/release"
@@ -58,6 +59,8 @@ var (
 	imageVersionFile      = migration.ImageDir + "/version.txt"
 	bundleCustomDir       = realDeckCustomDir
 	legacyBundleCustomDir = realLegacyCustomDir
+	az01UpdateTimeout     = 10 * time.Minute
+	bundleInstallTimeout  = 5 * time.Minute
 )
 
 func isDeckDataDir(dir string) bool {
@@ -94,21 +97,33 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	repo := s.loadUI().GitHubRepo
 	s.uiMu.Unlock()
 	s.updateMu.Lock()
-	defer s.updateMu.Unlock()
-	if !s.updateCache.Updating {
-		if v := s.updateCache; v.Repo != repo || time.Since(v.checked) > updateCacheFor {
-			// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
-			s.updateCache = s.checkRelease(context.WithoutCancel(r.Context()), repo)
+	needCheck := !s.updateCache.Updating && (s.updateCache.Repo != repo || time.Since(s.updateCache.checked) > updateCacheFor)
+	cached := s.updateCache
+	s.updateMu.Unlock()
+
+	if needCheck {
+		// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
+		fresh := s.checkRelease(context.WithoutCancel(r.Context()), repo)
+		s.updateMu.Lock()
+		if !s.updateCache.Updating {
+			s.updateCache = fresh
 		}
-		if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" &&
-			s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
+		cached = s.updateCache
+		s.updateMu.Unlock()
+	}
+
+	if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" {
+		s.updateMu.Lock()
+		if !s.updateCache.Updating && s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
 			s.updateCache.Updating = true
 			s.updateCache.Progress = 0.05
 			s.updateCache.Error = ""
 			go s.applyOnlineUpdate(s.updateCache.DownloadURL, s.updateCache.Latest)
 		}
+		cached = s.updateCache
+		s.updateMu.Unlock()
 	}
-	respond(w, s.updateCache)
+	respond(w, cached)
 }
 
 func hasValidAZ01Image(path string) bool {
@@ -292,7 +307,9 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		s.setUpdateProgress(0, err.Error(), true)
 		return
 	}
-	cmd := exec.Command(az01UpdateBin, "--file", staged)
+	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), az01UpdateTimeout)
+	defer cmdCancel()
+	cmd := exec.CommandContext(cmdCtx, az01UpdateBin, "--file", staged)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -443,10 +460,24 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	return v
 }
 
+const defaultDeviceCompatiblePath = "/sys/firmware/devicetree/base/compatible"
+
 // deviceCompatiblePath lists the board's device-tree compatible strings.
-var deviceCompatiblePath = "/sys/firmware/devicetree/base/compatible"
+var (
+	deviceCompatiblePath = defaultDeviceCompatiblePath
+	deviceCompatibleOnce sync.Once
+	deviceCompatibleMemo []string
+)
 
 func deviceCompatible() []string {
+	if deviceCompatiblePath == defaultDeviceCompatiblePath {
+		deviceCompatibleOnce.Do(func() {
+			if b, err := os.ReadFile(defaultDeviceCompatiblePath); err == nil {
+				deviceCompatibleMemo = strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+			}
+		})
+		return deviceCompatibleMemo
+	}
 	b, err := os.ReadFile(deviceCompatiblePath)
 	if err != nil {
 		return nil
@@ -621,7 +652,9 @@ func (s *Server) installDataBundleReader(r io.Reader, work string) {
 		fail("bundle downgrade is no longer supported; upgrade to the latest EngineX OS")
 		return
 	}
-	cmd := exec.Command("sh", filepath.Join(top, "install.sh"))
+	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), bundleInstallTimeout)
+	defer cmdCancel()
+	cmd := exec.CommandContext(cmdCtx, "sh", filepath.Join(top, "install.sh"))
 	cmd.Env = os.Environ()
 	if !isDeckDataDir(customDir) { // sandbox / test: no /data to write the runtime dir or ALSA file to
 		// Tests install outside the deck's /data.

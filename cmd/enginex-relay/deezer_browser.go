@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -95,18 +97,26 @@ func (b *deezerBrowser) startLocked(ctx context.Context, sess session) error {
 	if err != nil {
 		return err
 	}
-	hc := &http.Client{Timeout: 10 * time.Second}
+	hc := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}
+	defer resp.Body.Close()
 	var version struct {
 		URL string `json:"webSocketDebuggerUrl"`
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&version)
-	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || err != nil || version.URL == "" {
 		return errors.New("Chrome CDP unavailable")
+	}
+	epURL, epErr := url.Parse(b.endpoint)
+	wsURL, wsErr := url.Parse(version.URL)
+	if epErr != nil || wsErr != nil || (wsURL.Scheme != "ws" && wsURL.Scheme != "wss") || !strings.EqualFold(wsURL.Hostname(), epURL.Hostname()) {
+		return errors.New("Chrome CDP returned invalid debugger URL")
 	}
 	conn, _, err := websocket.DefaultDialer.DialContext(ctx, version.URL, nil)
 	if err != nil {
@@ -333,7 +343,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	var action deezerBrowserAction
 	if !frame {
 		// Requiring JSON prevents cross-site HTML forms from injecting input.
-		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if ct, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" {
 			fail(415, "请使用 JSON")
 			return
 		}

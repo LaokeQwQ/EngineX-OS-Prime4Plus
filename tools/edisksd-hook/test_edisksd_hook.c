@@ -150,6 +150,8 @@ static struct dirent *test_readdir(DIR *d);
 #define HOOK_READDIR test_readdir
 static int64_t test_kill_reap_ms=1000;
 #define KILL_REAP_MS test_kill_reap_ms
+static int64_t test_lklfuse_unmount_timeout_ms=15000;
+#define LKLFUSE_UNMOUNT_TIMEOUT_MS test_lklfuse_unmount_timeout_ms
 static int test_dstate_defer_kill;
 static pid_t test_dstate_pids[8];
 static unsigned test_dstate_count;
@@ -2662,6 +2664,8 @@ static int run_mock_lklfuse(int argc,char **argv) {
     if(pidf){FILE *pf=fopen(pidf,"w");if(pf){fprintf(pf,"%d\n",(int)getpid());fclose(pf);}}
     const char *tgt=getenv("TEST_LKL_TARGET");
     while(mock_mount_present(stage,NULL)||mock_mount_present(NULL,tgt))usleep(10000);
+    const char *hang=getenv("TEST_LKL_HANG");
+    if(hang&&!strcmp(hang,"1")){for(;;)pause();}
     usleep(350000);
     const char *exf=getenv("TEST_LKL_EXITED");
     if(exf){FILE *ef=fopen(exf,"w");if(ef){fputs("exited\n",ef);fclose(ef);}}
@@ -2851,7 +2855,8 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     close(held);mnt_free_context(&c);
     assert(!make_dirs(target)); // next insert recreates its original mount folder
 
-    // 4b. udev remove (enable_lazy=1 while node still exists and fd held) -> lazy detach + kill lklfuse, no hang.
+    // 4b. Lazy unmount while block device is still present -> detach lazily AND wait for lklfuse
+    //     to flush dirty HFS+ buffers & exit cleanly (never immediate SIGKILL).
     join(img,root,"g2-pol-clean.img");
     unlink(exf);unlink(pidf);unlink(logf);
     memset(&c,0,sizeof c);c.target=target;c.source=img;
@@ -2862,7 +2867,24 @@ static void test_hfs_gen2_lkl_policy(const char *root,const char *self_exe) {
     held=open(p,O_RDONLY);assert(held>=0);
     mnt_context_enable_lazy(&c,1);
     u0=now_ms();assert(!unmount_dispatch(&c,real_unmount));uel=now_ms()-u0;
-    assert(uel<250&&count_mounts(target)==0&&access(exf,F_OK)==-1&&kill(lpid,0)==-1&&errno==ESRCH);
+    assert(uel>=280&&count_mounts(target)==0&&!access(exf,F_OK)&&kill(lpid,0)==-1&&errno==ESRCH);
+    close(held);mnt_free_context(&c);
+    assert(!make_dirs(target));
+
+    // 4b2. Lazy unmount while block device is present but lklfuse refuses to exit -> escalates after LKLFUSE_UNMOUNT_TIMEOUT_MS.
+    setenv("TEST_LKL_HANG","1",1);
+    test_lklfuse_unmount_timeout_ms=250;
+    unlink(exf);unlink(pidf);unlink(logf);
+    memset(&c,0,sizeof c);c.target=target;c.source=img;
+    mnt_context_set_fstype_pattern(&c,"hfsplus");mnt_context_set_options(&c,"nosuid");
+    assert(!mnt_context_mount(&c)&&c.status==1);
+    pfd=open(pidf,O_RDONLY);assert(pfd>=0);pn=read(pfd,pbuf,sizeof pbuf-1);pbuf[pn]=0;close(pfd);
+    lpid=(pid_t)atoi(pbuf);assert(lpid>0);
+    held=open(p,O_RDONLY);assert(held>=0);
+    mnt_context_enable_lazy(&c,1);
+    u0=now_ms();assert(!unmount_dispatch(&c,real_unmount));uel=now_ms()-u0;
+    unsetenv("TEST_LKL_HANG");test_lklfuse_unmount_timeout_ms=15000;
+    assert(uel>=200&&uel<2500&&count_mounts(target)==0&&access(exf,F_OK)==-1&&kill(lpid,0)==-1&&errno==ESRCH);
     close(held);mnt_free_context(&c);
     assert(!make_dirs(target));
 
@@ -4005,6 +4027,109 @@ static void test_issue_373_dstate_premount_and_carry_release_view_lock(const cha
     test_kill_reap_ms=1000;test_post_reserve=saved_reserve;unlink(notes);
     puts("#373 mount: D-state worker in premount() and carry_premount() abandons waitpid, releases view_lock for second mount, and reaps later: PASS");
 }
+static void test_r1_storage_fixes(const char *root) {
+    char p[PATH_MAX],vol[PATH_MAX],lib[PATH_MAX],seeded[PATH_MAX],art[PATH_MAX];
+    // 1. seed_library() cache reuse uses shallow validation over thousands of mirrored artwork files
+    //    and still rejects direct symlinks in top-level / Database2.
+    join(vol,MEDIA_ROOT,"R1-ART-REUSE");assert(!make_dirs(vol));
+    join(lib,vol,"Engine Library/Database2");assert(!make_dirs(lib));
+    join(p,lib,"m.db");write_file(p,"r1-db-v1");
+    seeded_hint[0]=0;
+    assert(!seed_library(vol,"uuid-r1-art",seeded,deadline_from(now_ms())));
+    join(art,seeded,"Artwork");assert(!make_dirs(art));
+    int artfd=open(art,O_RDONLY|O_DIRECTORY|O_CLOEXEC);assert(artfd>=0);
+    for(int i=0;i<3000;i++) {
+        char fname[32];snprintf(fname,sizeof fname,"c%04d.jpg",i);
+        int fd=openat(artfd,fname,O_WRONLY|O_CREAT|O_CLOEXEC,0600);assert(fd>=0);close(fd);
+    }
+    close(artfd);
+    snprintf(seeded_hint,sizeof seeded_hint,"%s",strrchr(seeded,'/')+1);
+    test_readdir_total=0;test_count_readdir=1;
+    char reused[PATH_MAX];
+    assert(!seed_library(vol,"uuid-r1-art",reused,deadline_from(now_ms())));
+    test_count_readdir=0;
+    assert(!strcmp(reused,seeded));
+    assert(test_readdir_total<100); // shallow top-level + Database2 only, never walked 3,000 Artwork files
+    // Direct symlink inside cached Database2 must still be rejected with ELOOP.
+    char badlink[PATH_MAX];join(badlink,seeded,"Database2/evil-link");
+    assert(!symlink("/etc/hosts",badlink));
+    errno=0;assert(seed_library(vol,"uuid-r1-art",reused,deadline_from(now_ms()))==-1&&errno==ELOOP);
+    assert(!unlink(badlink));
+    seeded_hint[0]=0;
+
+    // 2. oldest_generation() and have_room() respect expired deadline with ETIMEDOUT and stop early on stop_at.
+    char r1_cache[PATH_MAX],r1_gen[PATH_MAX],r1_db[PATH_MAX];
+    join(r1_cache,root,"r1-cache");
+    join(r1_gen,r1_cache,"uuid-r1-old/library-0123456789abcdef/Database2");assert(!make_dirs(r1_gen));
+    join(r1_db,r1_gen,"m.db");write_file(r1_db,"r1-cache-bytes");
+    char old_id[NAME_MAX+1],old_name[NAME_MAX+1];
+    uint64_t total=0;
+    errno=0;
+    assert(oldest_generation(r1_cache,"uuid-other",&total,1,old_id,old_name,now_ms()-10)==-1&&errno==ETIMEDOUT);
+    total=0;
+    assert(!oldest_generation(r1_cache,"uuid-other",&total,4,old_id,old_name,deadline_from(now_ms())));
+    assert(!strcmp(old_id,"uuid-r1-old")&&!strcmp(old_name,"library-0123456789abcdef")&&total>=4);
+    errno=0;
+    assert(have_room(r1_cache,"uuid-other",1024,now_ms()-10)==-1&&errno==ETIMEDOUT);
+
+    // 3. hfs_gen2_kill_and_reap() records a D-state child in abandoned_children and reap_abandoned() reaps it.
+    int64_t saved_kill_reap=test_kill_reap_ms;
+    test_kill_reap_ms=120;test_dstate_defer_kill=1;test_dstate_count=0;
+    pid_t g2pid=fork();assert(g2pid>=0);
+    if(!g2pid){for(;;)pause();}
+    int64_t t0=now_ms();
+    hfs_gen2_kill_and_reap(g2pid,0);
+    int64_t elapsed=now_ms()-t0;
+    test_dstate_defer_kill=0;test_kill_reap_ms=saved_kill_reap;
+    assert(elapsed>=100&&elapsed<1000&&test_dstate_count==1&&test_dstate_pids[0]==g2pid);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==1);
+    assert(!kill(g2pid,SIGKILL));
+    assert(wait_pid_zombie(g2pid,1000));
+    reap_abandoned();
+    assert(kill(g2pid,0)==-1&&errno==ESRCH);
+    assert(__atomic_load_n(&abandoned_active,__ATOMIC_ACQUIRE)==0);
+
+    // 4. hfs_gen2_mount_flow() and apfs_mount_flow() fail fast with ETIMEDOUT when deadline - POST_RESERVE_MS <= now_ms().
+    char slow_drv[PATH_MAX],img[PATH_MAX];
+    join(slow_drv,root,"r1-slow-drv");
+    write_file(slow_drv,"#!/bin/sh\nsleep 30\n");assert(!chmod(slow_drv,0700));
+    join(img,root,"r1-clamp.img");write_hfs_img(img,(1u<<8),0,0,0,0,0);
+    char saved_lkl[PATH_MAX],saved_apfs[PATH_MAX];
+    snprintf(saved_lkl,sizeof saved_lkl,"%s",test_lklfuse_bin);
+    snprintf(saved_apfs,sizeof saved_apfs,"%s",test_apfs_bin);
+    snprintf(test_lklfuse_bin,sizeof test_lklfuse_bin,"%s",slow_drv);
+    snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",slow_drv);
+    struct libmnt_context c={.target=vol,.source=img};
+    struct hfs_ctx_backup bk={0};
+    snprintf(bk.orig_source,sizeof bk.orig_source,"%s",img);
+    snprintf(bk.orig_target,sizeof bk.orig_target,"%s",vol);
+    snprintf(bk.orig_opts,sizeof bk.orig_opts,"nosuid");
+    t0=now_ms();errno=0;
+    assert(hfs_gen2_mount_flow(&c,&bk,t0+test_post_reserve-10,1)==-1&&errno==ETIMEDOUT);
+    assert(now_ms()-t0<200);
+    t0=now_ms();errno=0;
+    assert(apfs_mount_flow(&c,t0+test_post_reserve-10,1)==-1&&errno==ETIMEDOUT);
+    assert(now_ms()-t0<200);
+    snprintf(test_lklfuse_bin,sizeof test_lklfuse_bin,"%s",saved_lkl);
+    snprintf(test_apfs_bin,sizeof test_apfs_bin,"%s",saved_apfs);
+    mnt_free_context(&c);
+
+    // 5. Pending mount prevents expiry of fresh_dirs even when aged past LEFTOVER_DIR_AGE_S.
+    char pend[PATH_MAX];join(pend,MEDIA_ROOT,"R1-PENDING");
+    assert(!mkdir(pend,0777));
+    pthread_mutex_lock(&fresh_lock);
+    for(unsigned i=0;i<FRESH_DIRS;i++) {
+        if(!strcmp(fresh_dirs[i].path,pend))fresh_dirs[i].at-=LEFTOVER_DIR_AGE_S+60.0;
+    }
+    pthread_mutex_unlock(&fresh_lock);
+    pending_mount_add(pend,1);
+    errno=0;assert(mkdir(pend,0777)==-1&&errno==EEXIST);
+    pending_mount_add(pend,-1);
+    assert(!mkdir(pend,0777)); // now expired & not pending -> reclaimed cleanly
+    assert(!rmdir(pend));
+
+    puts("R1 storage fixes (shallow reuse, bounded oldest_generation/have_room, Gen-2 abandoned reap, deadline clamp, pending mount mkdir guard): PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -4013,7 +4138,7 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_r1_storage_fixes(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}

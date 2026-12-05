@@ -370,7 +370,7 @@ func TestNASServerChangeNeverServesTheOldServersTrack(t *testing.T) {
 	id4 := rig.browse()
 	rig.plays("server one before the mounts page", id4, rig.one)
 	mount(http.MethodPost, fmt.Sprintf(`{"id":"dav-1","name":"dav-1","protocol":"webdav","host":"nas.example","port":8080,"remotePath":"/music","mountPoint":%q,"enabled":false}`,
-		filepath.Join(t.TempDir(), "dav")))
+		filepath.Join(rig.s.mediaRoot(), "dav-1")))
 	rig.gone("after a WebDAV share on the mounts page replaced the NAS", id4)
 	rig.saveNAS(rig.oneURL)
 	id5 := rig.browse()

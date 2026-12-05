@@ -42,10 +42,34 @@ func (s *Spotify) linked() []spLinked {
 	if s.LinksPath == "" {
 		return nil
 	}
+	st, err := os.Stat(s.LinksPath)
+	if err != nil {
+		s.mu.Lock()
+		s.linksCache = spotifyLinksCache{}
+		s.mu.Unlock()
+		return nil
+	}
+	s.mu.Lock()
+	lc := s.linksCache
+	if lc.valid && lc.path == s.LinksPath && lc.info != nil &&
+		os.SameFile(lc.info, st) && lc.info.Size() == st.Size() && lc.info.ModTime().Equal(st.ModTime()) {
+		cached := lc.links
+		s.mu.Unlock()
+		return cached
+	}
+	s.mu.Unlock()
 	var v []spLinked
 	if b, err := os.ReadFile(s.LinksPath); err == nil {
-		json.Unmarshal(b, &v)
+		_ = json.Unmarshal(b, &v)
 	}
+	s.mu.Lock()
+	s.linksCache = spotifyLinksCache{
+		path:  s.LinksPath,
+		info:  st,
+		links: v,
+		valid: true,
+	}
+	s.mu.Unlock()
 	return v
 }
 
@@ -143,7 +167,24 @@ func (s *Spotify) SetLinks(ctx context.Context, text string) (int, error) {
 	if s.LinksPath == "" {
 		return 0, errors.New("spotify: no place to save links")
 	}
-	return len(all), SaveJSON(s.LinksPath, all)
+	if err := SaveJSON(s.LinksPath, all); err != nil {
+		return 0, err
+	}
+	if st, err := os.Stat(s.LinksPath); err == nil {
+		s.mu.Lock()
+		s.linksCache = spotifyLinksCache{
+			path:  s.LinksPath,
+			info:  st,
+			links: all,
+			valid: true,
+		}
+		s.mu.Unlock()
+	} else {
+		s.mu.Lock()
+		s.linksCache = spotifyLinksCache{}
+		s.mu.Unlock()
+	}
+	return len(all), nil
 }
 
 func (s *Spotify) linkedPlaylists() []Playlist {
@@ -157,7 +198,7 @@ func (s *Spotify) linkedPlaylists() []Playlist {
 func (s *Spotify) linkedTracks(id string) ([]Track, bool) {
 	for _, v := range s.linked() {
 		if v.ID == id {
-			return v.Tracks, true
+			return append([]Track(nil), v.Tracks...), true
 		}
 	}
 	return nil, false

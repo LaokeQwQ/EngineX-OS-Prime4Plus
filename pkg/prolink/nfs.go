@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
 const (
@@ -47,6 +49,13 @@ type NFSFile struct {
 	MTime uint32 // seconds
 }
 
+type nfsPDBCache struct {
+	slot       byte
+	remotePath string
+	file       NFSFile
+	lib        *rekordbox.Library
+}
+
 // NFSClient reads files from one player. The zero Portmap means UDP 111. A nonzero
 // SourcePort is the local UDP port calls are sent from (a computer's NFS server may
 // want a privileged one); another is used when it is taken.
@@ -57,6 +66,7 @@ type NFSClient struct {
 	Timeout    time.Duration // per RPC attempt; default 1 s, three attempts
 	portsMu    sync.Mutex
 	ports      map[uint32]int
+	pdbCache   *nfsPDBCache
 }
 
 // pioneerName encodes a path the way the players expect it.
@@ -169,6 +179,18 @@ func (c *NFSClient) dial(port int) (*net.UDPConn, error) {
 	return conn, err
 }
 
+func (c *NFSClient) invalidatePort(prog uint32, port int) {
+	if prog == rpcPortmap {
+		return
+	}
+	c.portsMu.Lock()
+	if c.ports[prog] == port {
+		// A restarted peer rebinds both MOUNT and NFS; drop all cached ports for it.
+		clear(c.ports)
+	}
+	c.portsMu.Unlock()
+}
+
 func (c *NFSClient) call(ctx context.Context, port int, prog, vers, proc uint32, args []byte) (*reader, error) {
 	var id [4]byte
 	_, _ = rand.Read(id[:])
@@ -196,6 +218,9 @@ func (c *NFSClient) call(ctx context.Context, port int, prog, vers, proc uint32,
 			return nil, context.DeadlineExceeded
 		}
 		if _, err := conn.Write(msg); err != nil {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				c.invalidatePort(prog, port)
+			}
 			return nil, err
 		}
 		deadline := time.Now().Add(timeout)
@@ -210,6 +235,9 @@ func (c *NFSClient) call(ctx context.Context, port int, prog, vers, proc uint32,
 				if errors.As(err, &ne) && ne.Timeout() {
 					break // resend
 				}
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					c.invalidatePort(prog, port)
+				}
 				return nil, err
 			}
 			r := &reader{b: append([]byte(nil), buf[:n]...)}
@@ -219,6 +247,7 @@ func (c *NFSClient) call(ctx context.Context, port int, prog, vers, proc uint32,
 			return rpcAccepted(r, prog, proc)
 		}
 	}
+	c.invalidatePort(prog, port)
 	return nil, fmt.Errorf("prolink: no reply from %s:%d", c.IP, port)
 }
 

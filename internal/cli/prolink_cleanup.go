@@ -28,7 +28,9 @@ const (
 	prolinkCleanupKeepaliveEach = 5 * time.Second
 	prolinkPreparingMaxAge      = 25 * time.Second
 	prolinkReaddirBatch         = 128
+	prolinkCleanupMaxDepth      = 32
 	stRdonlyFlag                = 0x1 // ST_RDONLY (mount(2) / statfs f_flags)
+	overlayfsSuperMagic         = 0x794c7630
 )
 
 type prolinkCleanupOptions struct {
@@ -222,6 +224,7 @@ var pokeDeckClock = func() {
 type cleanupWalk struct {
 	ctx           context.Context
 	mountID       mountIdentity
+	fsType        int64
 	isBusy        func() bool
 	isEjecting    func() bool
 	keepalive     func()
@@ -229,6 +232,20 @@ type cleanupWalk struct {
 	statfs        func(int, *unix.Statfs_t) error
 	bytesFreed    int64
 	stopped       bool
+}
+
+// sameWalkMount verifies an entry stays within the pinned mountFD mount.
+// On overlayfs, regular files carry the upperdir's st_dev while directories carry
+// overlayfs's pseudo-dev, but both share the exact same kernel mnt_id. On all real
+// block filesystems (vfat, exfat, ext4, hfsplus) both mnt_id and st_dev must match.
+func (w *cleanupWalk) sameWalkMount(id mountIdentity) bool {
+	if !id.hasMntID || !w.mountID.hasMntID || id.mntID != w.mountID.mntID {
+		return false
+	}
+	if w.fsType == overlayfsSuperMagic {
+		return true
+	}
+	return id.dev == w.mountID.dev
 }
 
 func (w *cleanupWalk) shouldStop() bool {
@@ -248,7 +265,11 @@ func (w *cleanupWalk) shouldStop() bool {
 
 // cleanDirChild opens parentFD/name with O_NOFOLLOW, clears it pass-by-pass so directory
 // mutation never skips entries in FAT/ext4 readdir, then unlinks the directory itself.
-func (w *cleanupWalk) cleanDirChild(parentFD int, name string) error {
+func (w *cleanupWalk) cleanDirChild(parentFD int, name string, depth int) error {
+	if depth > prolinkCleanupMaxDepth {
+		w.stopped = true
+		return nil
+	}
 	for pass := 0; ; pass++ {
 		if w.shouldStop() {
 			return nil
@@ -260,7 +281,7 @@ func (w *cleanupWalk) cleanDirChild(parentFD int, name string) error {
 			}
 			return err
 		}
-		hadEntries, err := w.drainOnePass(childFD, name)
+		hadEntries, err := w.drainOnePass(childFD, name, depth)
 		if w.stopped || err != nil {
 			return err
 		}
@@ -282,7 +303,7 @@ func (w *cleanupWalk) cleanDirChild(parentFD int, name string) error {
 }
 
 // drainOnePass reads and unlinks entries from dirFD and always closes dirFD via os.File.
-func (w *cleanupWalk) drainOnePass(dirFD int, name string) (hadEntries bool, err error) {
+func (w *cleanupWalk) drainOnePass(dirFD int, name string, depth int) (hadEntries bool, err error) {
 	f := os.NewFile(uintptr(dirFD), name)
 	defer f.Close()
 
@@ -290,7 +311,7 @@ func (w *cleanupWalk) drainOnePass(dirFD int, name string) (hadEntries bool, err
 	if e != nil {
 		return false, e
 	}
-	if !sameMountIdentity(dirID, w.mountID) {
+	if !w.sameWalkMount(dirID) {
 		w.stopped = true
 		return false, nil
 	}
@@ -323,12 +344,12 @@ func (w *cleanupWalk) drainOnePass(dirFD int, name string) (hadEntries bool, err
 				}
 				return hadEntries, e
 			}
-			if !sameMountIdentity(eid, w.mountID) {
+			if !w.sameWalkMount(eid) {
 				w.stopped = true
 				return hadEntries, nil
 			}
 			if estx.Mode&unix.S_IFMT == unix.S_IFDIR {
-				if e := w.cleanDirChild(int(f.Fd()), entry); e != nil {
+				if e := w.cleanDirChild(int(f.Fd()), entry, depth+1); e != nil {
 					return hadEntries, e
 				}
 				if w.stopped {
@@ -460,13 +481,14 @@ func cleanProlinkCache(ctx context.Context, mount string, opts prolinkCleanupOpt
 	w := &cleanupWalk{
 		ctx:           ctx,
 		mountID:       mountID,
+		fsType:        int64(mountFS.Type),
 		isBusy:        isBusy,
 		isEjecting:    isEjecting,
 		keepalive:     keepalive,
 		lastKeepalive: time.Now(),
 		statfs:        statfs,
 	}
-	if err := w.cleanDirChild(mountFD, prolinkCacheDirName); err != nil {
+	if err := w.cleanDirChild(mountFD, prolinkCacheDirName, 0); err != nil {
 		logf("rb-bridge: error removing leftover %s on %s (%d bytes freed before error): %v", prolinkCacheDirName, mount, w.bytesFreed, err)
 		return prolinkCleanupResult{Stopped: w.stopped, BytesFreed: w.bytesFreed}, err
 	}

@@ -8,12 +8,14 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-QRC = Path(legacy.LAB) / '5.4.0/qrc'
+QRC = legacy.lab_path() / '5.4.0/qrc'
 
 
 class ShiftViewTest(unittest.TestCase):
     def test_hardware_cycle_in_every_board_policy_and_restart(self):
         self.assertIsNotNone(shutil.which('node'), 'Node is required for the view fixture')
+        if not QRC.is_dir():
+            self.skipTest(f'5.4.0 QRC fixture not available: {QRC}')
         with tempfile.TemporaryDirectory() as tmp:
             packs = Path(tmp) / 'packs'
             built = subprocess.run([

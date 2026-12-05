@@ -216,25 +216,53 @@ def blit(canvas, img, box, dx, dy=0):
         canvas[d:d + (x1 - x0) * 4] = px[s:s + (x1 - x0) * 4]
 
 
-# stock 5.3.0 splash, bottom-right "5.3.0": glyph column spans, rows 700-800, 8 px gaps
-VERSION_GLYPHS = {"5": (1122, 1151), ".": (1158, 1166), "3": (1174, 1204), "0": (1228, 1258)}
-# Straight-stroke digits the stock art lacks, drawn to the stock metrics: 30 px wide,
-# rows 727-774, ~6 px strokes, grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4").
+# Stock 5.3.0 and 5.4.0 splashes share the exact bottom-right column spans for
+# "5", ".", and "0" (rows 700-800, 8 px gaps); the middle minor-version column
+# holds "3" on 5.3.0 and "4" on 5.4.0, so all other digits are drawn directly.
+VERSION_GLYPHS = {"5": (1122, 1151), ".": (1158, 1166), "0": (1228, 1258)}
+# Drawn digits matching the stock metrics: 30 px wide, rows 727-775, ~6 px strokes,
+# grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4"; 5.4.0.2 needs "2" and 5.4.0
+# stock art no longer contains "3").
 DIGIT_W, DIGIT_TOP, DIGIT_BOT, DIGIT_GREY = 30, 727, 775, 126
 DRAWN_GLYPHS = {
+    "1": [[(17, 727), (23, 727), (23, 775), (17, 775)],
+          [(17, 727), (21, 731), (7, 741), (5, 736)]],
+    "2": [[(2, 727), (27, 727), (27, 733), (2, 733)],
+          [(0, 731), (6, 731), (6, 739), (0, 739)],
+          [(24, 730), (30, 730), (30, 747), (24, 747)],
+          [(24, 746), (30, 746), (8, 769), (0, 769)],
+          [(0, 769), (30, 769), (30, 775), (0, 775)]],
+    "3": [[(2, 727), (27, 727), (27, 733), (2, 733)],
+          [(24, 729), (30, 729), (30, 749), (24, 749)],
+          [(8, 748), (30, 748), (30, 754), (8, 754)],
+          [(24, 753), (30, 753), (30, 773), (24, 773)],
+          [(2, 769), (27, 769), (27, 775), (2, 775)]],
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal
-    "1": [[(17, 727), (23, 727), (23, 775), (17, 775)],
-          [(17, 727), (21, 731), (7, 741), (5, 736)]],
+    "6": [[(2, 727), (27, 727), (27, 733), (2, 733)],
+          [(0, 729), (6, 729), (6, 773), (0, 773)],
+          [(4, 748), (28, 748), (28, 754), (4, 754)],
+          [(24, 750), (30, 750), (30, 773), (24, 773)],
+          [(2, 769), (28, 769), (28, 775), (2, 775)]],
     "7": [[(0, 727), (30, 727), (30, 733), (0, 733)],
           [(23, 733), (30, 733), (14, 775), (7, 775)]],
+    "8": [[(2, 727), (28, 727), (28, 733), (2, 733)],
+          [(0, 729), (6, 729), (6, 773), (0, 773)],
+          [(24, 729), (30, 729), (30, 773), (24, 773)],
+          [(4, 748), (26, 748), (26, 754), (4, 754)],
+          [(2, 769), (28, 769), (28, 775), (2, 775)]],
+    "9": [[(2, 727), (28, 727), (28, 733), (2, 733)],
+          [(0, 729), (6, 729), (6, 752), (0, 752)],
+          [(2, 748), (26, 748), (26, 754), (2, 754)],
+          [(24, 729), (30, 729), (30, 773), (24, 773)],
+          [(2, 769), (28, 769), (28, 775), (2, 775)]],
 }
 
 
 def render_splash(stock, version):
     """Stock layout and pixels: headphone icon + "engine", then a flat white x in
-    place of "dj", centred; version drawn with the stock version digits."""
+    place of "dj", centred; version drawn with stock + drawn version digits."""
     canvas = bytearray([0x0a, 0x0a, 0x0a, 255] * (W * H))
     # stock geometry: icon 173-287, "engine" 354-914, x-height 366-426, stems 18.5 px,
     # word space 41 px before "dj" at 955.
@@ -251,10 +279,9 @@ def render_splash(stock, version):
     polygon(canvas, [(x0 + xw - th, top), (x0 + xw, top), (x0 + th, bot), (x0, bot)], 255)
 
     if version:
-        # shortcut: only the glyphs the stock "5.3.0" has; other digits need another stock source
         bad = set(version) - set(VERSION_GLYPHS) - set(DRAWN_GLYPHS)
         if bad:
-            raise ValueError(f"version glyphs not in stock art: {sorted(bad)}")
+            raise ValueError(f"version glyphs not supported: {sorted(bad)}")
         adv = lambda c: VERSION_GLYPHS[c][1] - VERSION_GLYPHS[c][0] if c in VERSION_GLYPHS else DIGIT_W
         width = sum(adv(c) for c in version) + 8 * (len(version) - 1)
         pen = 1258 - width

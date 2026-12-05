@@ -1,6 +1,7 @@
 #ifndef SC_REKORDBOX_ANALYSIS_H
 #define SC_REKORDBOX_ANALYSIS_H
 
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -138,11 +139,27 @@ static inline int sc_rbx_replay_named(const char *path, const char *prefix, char
     char key[512];
     int n = snprintf(key, sizeof key, "%s/names/%lld/%s", sc_rbx_dir, (long long)audio.st_size, name);
     if (n < 0 || (size_t)n >= sizeof key) return 0;
-    int fd = open(key, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd;
+    do {
+        fd = open(key, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
     char id[14];
-    ssize_t bytes = !fstat(fd, &entry) && S_ISREG(entry.st_mode) && time(NULL) - entry.st_mtime <= sc_rbx_window
-        ? read(fd, id, sizeof id) : -1;
+    ssize_t bytes = -1;
+    if (!fstat(fd, &entry) && S_ISREG(entry.st_mode) && time(NULL) - entry.st_mtime <= sc_rbx_window) {
+        size_t got = 0;
+        while (got < sizeof id) {
+            ssize_t r = read(fd, id + got, sizeof id - got);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                got = 0;
+                break;
+            }
+            if (r == 0) break;
+            got += (size_t)r;
+        }
+        bytes = (ssize_t)got;
+    }
     close(fd);
     if (bytes < 2 || bytes >= (ssize_t)sizeof id || id[bytes - 1] != '\n' || id[0] == '0') return 0;
     id[bytes - 1] = '\0';
@@ -157,7 +174,7 @@ static void sc_rbx_link_replay(const char *key, const char *payload) {
     snprintf(source, sizeof source, "%s.perf", payload);
     snprintf(target, sizeof target, "%s/%.40s.perf", sc_rbx_dir, key);
     // The same download key always denotes the same Engine streaming track.
-    (void)link(source, target);
+    if (link(source, target) != 0) {}
 }
 
 struct sc_rbx_sqlite {
@@ -197,7 +214,11 @@ static int sc_rbx_write_all(int fd, const char *data, size_t size) {
     size_t at = 0;
     while (at < size) {
         ssize_t wrote = write(fd, data + at, size - at);
-        if (wrote <= 0) return 0;
+        if (wrote < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (wrote == 0) return 0;
         at += (size_t)wrote;
     }
     return 1;
@@ -357,14 +378,35 @@ static int sc_rbx_verbose; // with the trace flag: say why a read was left alone
 static const char *sc_rbx_history = "/data/enginex/rekordbox-imports";
 
 static unsigned char *sc_rbx_read(const char *path, size_t *n) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return NULL;
     struct stat st;
     unsigned char *b = NULL;
     if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size < (8 << 20)) {
-        *n = (size_t)st.st_size;
-        b = malloc(*n + 1);
-        if (b && read(fd, b, *n) != (ssize_t)*n) { free(b); b = NULL; }
+        size_t size = (size_t)st.st_size;
+        *n = size;
+        b = malloc(size + 1);
+        if (b) {
+            size_t got = 0;
+            while (got < size) {
+                ssize_t r = read(fd, b + got, size - got);
+                if (r < 0) {
+                    if (errno == EINTR) continue;
+                    free(b);
+                    b = NULL;
+                    break;
+                }
+                if (r == 0) {
+                    free(b);
+                    b = NULL;
+                    break;
+                }
+                got += (size_t)r;
+            }
+        }
     }
     close(fd);
     return b;
@@ -396,8 +438,8 @@ static void sc_rbx_save_edit(const char *path, struct sc_rbx_blob blob) {
     if (snprintf(tmp, sizeof tmp, "%s.XXXXXX", path) >= (int)sizeof tmp) return;
     int fd = mkstemp(tmp);
     if (fd < 0) return;
-    ssize_t written = write(fd, blob.b, blob.n);
-    if (close(fd) || written != (ssize_t)blob.n || rename(tmp, path)) unlink(tmp);
+    int ok = sc_rbx_write_all(fd, (const char *)blob.b, blob.n);
+    if (close(fd) || !ok || rename(tmp, path)) unlink(tmp);
 }
 
 static char *sc_rbx_blob_sql(char *p, struct sc_rbx_blob blob) {

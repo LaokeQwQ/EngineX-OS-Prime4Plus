@@ -224,7 +224,7 @@ class AZ0xPackerTests(unittest.TestCase):
             self.assertEqual(az0x_packer.main(['info', str(img)]), 1)
 
     def test_real_sclive2_header_if_present(self):
-        real_path = Path(legacy.LAB + '/fw-5.3.0/SCLIVE2-5.3.0-Update.img')
+        real_path = legacy.lab_path() / 'fw-5.3.0/SCLIVE2-5.3.0-Update.img'
         if not real_path.exists():
             self.skipTest('Real SCLIVE2 firmware not present in test lab')
 

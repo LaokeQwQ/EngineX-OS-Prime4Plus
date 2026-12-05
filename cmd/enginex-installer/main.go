@@ -285,16 +285,23 @@ func isLocalIP(ip string) bool {
 
 // listenAirD collects the decks that announce themselves for o.AirDWait.
 func listenAirD(o *options) map[string]announce {
+	return listenAirDCtx(context.Background(), o)
+}
+
+func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
 	found := map[string]announce{}
 	lc := net.ListenConfig{Control: setReuseControl}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", o.AirDAddr)
+	pc, err := lc.ListenPacket(ctx, "udp4", o.AirDAddr)
 	if err != nil {
 		o.say("无法监听 StageLinQ 端口（"+err.Error()+"），只用局域网扫描。", "Cannot listen for StageLinQ ("+err.Error()+"); scanning only.")
 		return found
 	}
 	defer pc.Close()
+	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
-	buf := make([]byte, 2048)
+	// Hold any UDP datagram so Windows WSAEMSGSIZE on oversized broadcasts never aborts discovery.
+	buf := make([]byte, 65535)
 	for {
 		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
@@ -304,7 +311,9 @@ func listenAirD(o *options) map[string]announce {
 		if err != nil || strings.Contains(a.Action, "EXIT") {
 			continue
 		}
-		found[from.(*net.UDPAddr).IP.String()] = a
+		if udpAddr, ok := from.(*net.UDPAddr); ok {
+			found[udpAddr.IP.String()] = a
+		}
 	}
 }
 
@@ -316,14 +325,20 @@ func isEAAS(b []byte) bool {
 
 // listenEAAS collects candidate IPs, not verified decks or model identities.
 func listenEAAS(o *options) map[string]bool {
+	return listenEAASCtx(context.Background(), o)
+}
+
+func listenEAASCtx(ctx context.Context, o *options) map[string]bool {
 	found := map[string]bool{}
 	lc := net.ListenConfig{Control: setReuseControl}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", o.EAASAddr)
+	pc, err := lc.ListenPacket(ctx, "udp4", o.EAASAddr)
 	if err != nil {
 		o.say("无法监听 EAAS 端口（"+err.Error()+"），只用 StageLinQ 与扫描。", "Cannot listen for EAAS ("+err.Error()+"); scanning only.")
 		return found
 	}
 	defer pc.Close()
+	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
 	// Hold any UDP datagram: Windows reports WSAEMSGSIZE on truncation, which
 	// would otherwise stop discovery when unrelated larger broadcasts arrive.
@@ -368,8 +383,16 @@ func localSubnets() []string {
 // (403/401 when the console asks for its access code) the login page on / is the Stream Sync one (#164).
 // Older releases are probed only when the current endpoint is absent.
 func isDeckUI(c *http.Client, host string, port int) bool {
+	return isDeckUICtx(context.Background(), c, host, port)
+}
+
+func isDeckUICtx(ctx context.Context, c *http.Client, host string, port int) bool {
 	for _, prefix := range []string{"/v1/enginex", migration.APIPrefix} {
-		resp, err := c.Get(fmt.Sprintf("http://%s:%d%s/ui", host, port, prefix))
+		req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d%s/ui", host, port, prefix), nil)
+		if err != nil {
+			return false
+		}
+		resp, err := c.Do(req)
 		if err != nil {
 			return false
 		}
@@ -381,7 +404,11 @@ func isDeckUI(c *http.Client, host string, port int) bool {
 		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 			continue
 		}
-		page, err := c.Get(fmt.Sprintf("http://%s:%d/", host, port))
+		pageReq, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d/", host, port), nil)
+		if err != nil {
+			return false
+		}
+		page, err := c.Do(pageReq)
 		if err != nil {
 			return false
 		}
@@ -398,6 +425,10 @@ func isDeckUI(c *http.Client, host string, port int) bool {
 // shortcut: only EngineX's web UI is probed, so a deck without it is found by StageLinQ
 // alone; SSH banners are not scanned, as a bare port 22 says nothing about a deck.
 func scanLAN(o *options) []string {
+	return scanLANCtx(context.Background(), o)
+}
+
+func scanLANCtx(ctx context.Context, o *options) []string {
 	prefixes := o.Subnets
 	if prefixes == nil {
 		prefixes = localSubnets()
@@ -413,7 +444,10 @@ func scanLAN(o *options) []string {
 		go func() {
 			defer wg.Done()
 			for h := range jobs {
-				if isDeckUI(c, h, o.UIPort) {
+				if ctx.Err() != nil {
+					return
+				}
+				if isDeckUICtx(ctx, c, h, o.UIPort) {
 					mu.Lock()
 					hits = append(hits, h)
 					mu.Unlock()
@@ -421,9 +455,14 @@ func scanLAN(o *options) []string {
 			}
 		}()
 	}
+feed:
 	for _, p := range prefixes {
 		for i := 1; i < 255; i++ {
-			jobs <- fmt.Sprintf("%s.%d", p, i)
+			select {
+			case <-ctx.Done():
+				break feed
+			case jobs <- fmt.Sprintf("%s.%d", p, i):
+			}
 		}
 	}
 	close(jobs)
@@ -444,7 +483,7 @@ func discover(ctx context.Context, o *options) []deck {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		for ip, a := range listenAirD(o) {
+		for ip, a := range listenAirDCtx(ctx, o) {
 			mu.Lock()
 			d := get(ip)
 			d.Announced, d.Name = true, a.Source
@@ -456,7 +495,7 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for ip := range listenEAAS(o) {
+		for ip := range listenEAASCtx(ctx, o) {
 			mu.Lock()
 			d := get(ip)
 			d.Announced = true
@@ -469,7 +508,7 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for _, ip := range scanLAN(o) {
+		for _, ip := range scanLANCtx(ctx, o) {
 			mu.Lock()
 			get(ip).Known = true
 			mu.Unlock()
@@ -637,7 +676,10 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 }
 
 func getJSON(ctx context.Context, o *options, url string, v any) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return err
+	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "enginex-installer")
 	resp, err := o.HTTP.Do(req)
@@ -656,7 +698,10 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 }
 
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return err
+	}
 	req.Header.Set("User-Agent", "enginex-installer")
 	resp, err := o.HTTP.Do(req)
 	if err != nil {
@@ -748,6 +793,9 @@ func ownVersionPackage(o *options, prefix string) (string, error) {
 	base := prefix + "-" + installerVersion + "-EngineX-OS-"
 	var path string
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		name := entry.Name()
 		if !strings.HasPrefix(name, base) {
 			continue
@@ -819,12 +867,18 @@ func dialSSH(ctx context.Context, o *options, ip string) (*ssh.Client, error) {
 		auth = append(auth, ssh.PublicKeys(signers...))
 	}
 	passwords := []string{"denon"} // FreeMyPrime-unlocked decks
-	if o.Password != "" {
+	if o.Password != "" && o.Password != "denon" {
 		passwords = []string{o.Password, "denon"}
 	}
-	for _, p := range passwords {
-		auth = append(auth, ssh.Password(p))
-	}
+	pwIdx := 0
+	auth = append(auth, ssh.RetryableAuthMethod(ssh.PasswordCallback(func() (string, error) {
+		if pwIdx >= len(passwords) {
+			return "", errors.New("no more passwords")
+		}
+		p := passwords[pwIdx]
+		pwIdx++
+		return p, nil
+	}), len(passwords)))
 	cfg := &ssh.ClientConfig{User: "root", Auth: auth, Timeout: 5 * time.Second,
 		// shortcut: decks are reflashed and get new host keys, and this is a LAN install; pin keys if this ever runs over a WAN.
 		HostKeyCallback: ssh.InsecureIgnoreHostKey()}
@@ -861,19 +915,34 @@ var (
 // keepAlive closes the connection after three unanswered keepalives (deck powered off, cable
 // pulled): a TCP connection to a dead peer would otherwise wait for ever.
 func keepAlive(c *ssh.Client, every time.Duration) {
+	closed := make(chan struct{})
+	go func() {
+		_ = c.Wait()
+		close(closed)
+	}()
+	timer := time.NewTimer(every)
+	defer timer.Stop()
 	for missed := 0; missed < 3; {
-		time.Sleep(every)
+		select {
+		case <-closed:
+			return
+		case <-timer.C:
+		}
 		answered := make(chan error, 1)
 		go func() { _, _, err := c.SendRequest("keepalive@openssh.com", true, nil); answered <- err }()
+		timer.Reset(every)
 		select {
+		case <-closed:
+			return
 		case err := <-answered:
 			if err != nil {
 				return // closed
 			}
 			missed = 0
-		case <-time.After(every):
+		case <-timer.C:
 			missed++
 		}
+		timer.Reset(every)
 	}
 	c.Close()
 }
@@ -977,10 +1046,13 @@ func modeA(ctx context.Context, o *options, d deck) error {
 		}
 		// A deck whose bundle predates 5.3.0.3 never ran the #103 migration: its install is still
 		// the real the legacy data directory, and there is no /data/enginex to run uninstall.sh from.
+		const uninstallOKMarker = "ENGINEX_UNINSTALL_OK"
 		uninstallCmd := `d=` + customDirSh + `; [ -f "$d/bundle/uninstall.sh" ] || d=$(dirname "$d")/` + migration.DataName + `; ` +
-			`sh "$d/bundle/uninstall.sh" && (systemctl reboot || reboot || :)`
+			`sh "$d/bundle/uninstall.sh" && printf '` + uninstallOKMarker + `\n' && (systemctl reboot --no-block || (sleep 1; reboot) </dev/null >/dev/null 2>&1 &)`
 		if out, err := sshRun(ctx, cl, uninstallCmd, nil); err != nil {
-			return fmt.Errorf("%s: uninstall failed: %w\n%s", label, err, out)
+			if !strings.Contains(out, uninstallOKMarker) || ctx.Err() != nil {
+				return fmt.Errorf("%s: uninstall failed: %w\n%s", label, err, out)
+			}
 		}
 		o.say("已从 /data 卸载 EngineX OS，碟机正在重启回到原厂系统",
 			"EngineX OS removed from /data; the deck is rebooting to stock firmware")
@@ -1020,7 +1092,7 @@ func modeA(ctx context.Context, o *options, d deck) error {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return err
 		}
-		cmd := fmt.Sprintf("set -e; cat > /data/az01-update.img; echo '%x  /data/az01-update.img' | sha256sum -c -; /usr/sbin/az01-update --file /data/az01-update.img", h.Sum(nil))
+		cmd := fmt.Sprintf("set -e; trap 'rc=$?; [ \"$rc\" -eq 0 ] || rm -f /data/az01-update.img' EXIT; cat > /data/az01-update.img; echo '%x  /data/az01-update.img' | sha256sum -c -; /usr/sbin/az01-update --file /data/az01-update.img", h.Sum(nil))
 		// Not cut off by Ctrl+C: closing the session could stop az01-update while it writes the
 		// firmware. A deck that stops answering is still dropped (keepAlive).
 		o.say("正在上传并写入固件，期间无法中断，请勿断电…", "Uploading and writing the firmware; this cannot be interrupted, do not power off the deck...")
@@ -1235,7 +1307,7 @@ func dataPartition(ctx context.Context, client *fastboot.Client) (string, int64,
 		if err == nil && size > 0 {
 			return name, size, nil
 		}
-		if err != nil && !errors.Is(err, fastboot.ErrUnsupportedVar) {
+		if err != nil && !errors.Is(err, fastboot.ErrUnsupportedVar) && !errors.Is(err, fastboot.ErrPartitionNotFound) {
 			return "", 0, err
 		}
 	}
@@ -1391,8 +1463,8 @@ func modeB(ctx context.Context, o *options, session *updateSession) error {
 	if boardCode(board) == "jc11s" {
 		imgPattern := fmt.Sprintf("%s-%s-EngineX-OS-*-Update.img", m.Prefix, b.Version)
 		o.say(
-			fmt.Sprintf("USB 写入完成（已写入 gen2-unlocked 解锁标记）；重启后的激活尚未验证。请在 Settings → About 确认显示 EngineX OS 并检查 EngineX 页面：激活成功后，今后升级无需电脑，可直接通过 U 盘或 Settings -> About / Update 刷入 %s。若仍为原厂 5.3.0，请保留日志并报告 #169；不要重复清空 data 或恢复出厂。", imgPattern),
-			fmt.Sprintf("USB write complete; activation after reboot is not verified. Confirm EngineX OS in Settings → About and open the EngineX page: once active, future updates can flash %s directly from a USB drive or on-deck Settings -> About / Update without a computer. If it still shows stock 5.3.0, keep this log and report #169; do not repeatedly erase data or factory-reset.", imgPattern),
+			fmt.Sprintf("USB 写入完成（已写入 gen2-unlocked 解锁标记）；重启后的激活尚未验证。请在 Settings → About 确认显示 EngineX OS 并检查 EngineX 页面：激活成功后，今后升级无需电脑，可直接通过 U 盘或 Settings -> About / Update 刷入 %s。若仍为原厂 5.4.0，请保留日志并报告 #169；不要重复清空 data 或恢复出厂。", imgPattern),
+			fmt.Sprintf("USB write complete; activation after reboot is not verified. Confirm EngineX OS in Settings → About and open the EngineX page: once active, future updates can flash %s directly from a USB drive or on-deck Settings -> About / Update without a computer. If it still shows stock 5.4.0, keep this log and report #169; do not repeatedly erase data or factory-reset.", imgPattern),
 		)
 		return nil
 	}
@@ -1472,7 +1544,7 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 	}
 	zh, en := "将解锁并刷写 "+m.Name+" 的 rootfs，可能损坏设备或数据，请先备份。", "Unlock and flash "+m.Name+" rootfs; device or data could be damaged. Back up first."
 	if o.RestoreStock {
-		zh, en = "将把 "+m.Name+" 恢复为官方 Engine OS 5.3.0，移除 EngineX。确认已备份，并保持 USB 和电源连接。", "Restore official Engine OS 5.3.0 on "+m.Name+" and remove EngineX. Confirm your backup; keep USB and power connected."
+		zh, en = "将把 "+m.Name+" 恢复为官方 Engine OS 5.4.0，移除 EngineX。确认已备份，并保持 USB 和电源连接。", "Restore official Engine OS 5.4.0 on "+m.Name+" and remove EngineX. Confirm your backup; keep USB and power connected."
 	}
 	if err := confirm(o, zh, en); err != nil {
 		return err
@@ -1730,7 +1802,7 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Password, "password", "", "mode A: SSH password for root")
 	fs.StringVar(&o.Repo, "repo", "Cd1s/EngineX-OS", "GitHub repository to download from")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")
-	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.3.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
+	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.4.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
 	fs.BoolVar(&o.SetupBackend, "setup-backend", false, "set the backend address on a running deck (asks for its console code; no firmware write)")
 	fs.BoolVar(&o.Uninstall, "uninstall", false, "remove the EngineX data bundle from a 2nd-generation deck over SSH and return to stock")
 }

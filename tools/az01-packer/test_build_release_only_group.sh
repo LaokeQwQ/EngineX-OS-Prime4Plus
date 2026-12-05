@@ -53,19 +53,25 @@ cat > "$TMP/bin/sh" <<'MOCK'
 set -eu
 if [[ ${1:-} == tools/az01-packer/check-hfsplusx.sh ]]; then exit 0; fi
 if [[ ${1:-} == tools/aacenc/build.sh ]]; then : > "$OUT"; exit 0; fi  # the SHOUTcast encoder front end
+if [[ ${1:-} == tools/ui-mod/build.sh ]]; then printf 'fresh-ui-hook\n' > "$OUT"; printf 'ui-hook\n' >> "$HOOK_BUILD_LOG"; exit 0; fi
+if [[ ${1:-} == tools/edisksd-hook/build.sh ]]; then printf 'fresh-edisksd-hook\n' > "$OUT"; printf 'edisksd-hook\n' >> "$HOOK_BUILD_LOG"; exit 0; fi
 exec /bin/sh "$@"
 MOCK
 chmod +x "$TMP/bin"/*
 OUT="$TMP/out"
+HOOK_BUILD_LOG="$TMP/hook-builds.log"
+: > "$HOOK_BUILD_LOG"
 (
     cd "$ROOT"
-    PATH="$TMP/bin:$PATH" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC5000 \
+    PATH="$TMP/bin:$PATH" HOOK_BUILD_LOG="$HOOK_BUILD_LOG" QRC="$TMP/qrc" HFSPLUSX_KO="$TMP/fsck.hfsplus" APFS_FUSE="$TMP/fsck.hfsplus" ONLY_GROUP=SC5000 \
         /bin/sh tools/az01-packer/build-release.sh 5.3.0.5 "$TMP/fw" none "$TMP/fsck.hfsplus" "$OUT"
 )
+grep -qx 'ui-hook' "$HOOK_BUILD_LOG" || { echo "ONLY_GROUP=SC5000 did not rebuild libengine-ui-hook.so" >&2; exit 1; }
+grep -qx 'edisksd-hook' "$HOOK_BUILD_LOG" || { echo "ONLY_GROUP=SC5000 did not rebuild libedisksd-hook.so" >&2; exit 1; }
 mapfile -t images < <(find "$OUT" -maxdepth 1 -type f -name '*-Update.img' -printf '%f\n' | sort)
 [[ ${#images[@]} -eq 3 ]] || { printf 'expected three SC5000 images, found %s\n' "${#images[@]}" >&2; exit 1; }
 for image in "${images[@]}"; do [[ $image == SC5000-* || $image == Denon-SC5000-* || $image == SC5000M-* || $image == Denon-SC5000M-* || $image == PRIMEGO-* || $image == Denon-PRIME-GO-* ]] || { echo "unexpected image: $image" >&2; exit 1; }; done
 ! find "$OUT" -maxdepth 1 -type f -name '*SC6000*' | grep -q .
 ! find "$OUT" -maxdepth 1 -type f -name '*PRIME4*' | grep -q .
 ! find "$OUT" -maxdepth 1 -type f -name '*Data-Bundle.tar.gz' | grep -q .
-printf 'ONLY_GROUP=SC5000 emits only the SC5000 group images\n'
+printf 'ONLY_GROUP=SC5000 emits only the SC5000 group images and rebuilds 32-bit hooks\n'

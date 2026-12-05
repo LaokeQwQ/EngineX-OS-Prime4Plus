@@ -330,8 +330,14 @@ func TestMountFirstInsert(t *testing.T) {
 			t.Fatalf("no timing line for %q in:\n%s", step, out)
 		}
 	}
-	if entries, _ := os.ReadDir(dbDir(mount)); len(entries) != 2 {
-		t.Fatalf("Database2 holds %v, want m.db and the snapshot", entries)
+	entries, _ := os.ReadDir(dbDir(mount))
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	wantNames := []string{enginedb.MP3GridStampFile, ".rb-bridge-snapshot", "m.db"}
+	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
+		t.Fatalf("Database2 holds %v, want %v", names, wantNames)
 	}
 }
 

@@ -32,6 +32,19 @@ static const char *db_main(void *db, const char *name) { return sqlite3_db_filen
 static int db_readonly_rw(void *db, const char *name) { return sqlite3_db_readonly(db, name); }
 static const struct sc_rbx_sqlite engine = {exec_counted, db_main, db_readonly_rw};
 
+static int rel_busy_left, rel_busy_release_calls, rel_busy_bare_rollbacks;
+static int rel_busy_exec(void *d, const char *s, int (*cb)(void *, int, char **, char **), void *a, char **e) {
+    if (!strcmp(s, "ROLLBACK")) {
+        rel_busy_bare_rollbacks++;
+        return sqlite3_exec(d, s, cb, a, e);
+    }
+    if (!strcmp(s, "RELEASE sc_rbs")) {
+        rel_busy_release_calls++;
+        if (rel_busy_left-- > 0) return SQLITE_BUSY;
+    }
+    return sqlite3_exec(d, s, cb, a, e);
+}
+
 static char dir[64], schema[1 << 16];
 
 static void put_file(const char *path, const void *data, size_t n, const char *mode) {
@@ -1012,6 +1025,26 @@ int main(int argc, char **argv) {
     assert(!strcmp(text(db, ROW, t24), NOTHING));
     assert(sqlite3_exec(db, "DROP TRIGGER fail_track2;", NULL, NULL, NULL) == SQLITE_OK);
     assert(starts(load(db, t23), "filled (") && !strcmp(text(db, ROW, t23), FILLED));
+
+    // Transient SQLITE_BUSY on RELEASE sc_rbs inside an outer BEGIN: sc_rbs_exec_write must retry
+    // RELEASE sc_rbs and NEVER issue a bare ROLLBACK that would abort Engine's outer transaction.
+    {
+        rel_busy_left = 3;
+        rel_busy_release_calls = 0;
+        rel_busy_bare_rollbacks = 0;
+        const struct sc_rbx_sqlite busy_q = {rel_busy_exec, db_main, db_readonly_rw};
+        assert(sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) == SQLITE_OK);
+        long long t24b = track(db, "../Contents/OuterKeepRelBusy.mp3", 0, 0);
+        int filled = 0;
+        // Intentionally fail the UPDATE inside SAVEPOINT sc_rbs so sc_rbs_exec_write cleans up via ROLLBACK TO + RELEASE.
+        int wrc = sc_rbs_exec_write(&busy_q, db, "SAVEPOINT sc_rbs; UPDATE NoSuchTable SET x=1; RELEASE sc_rbs", &filled);
+        assert(wrc != SQLITE_OK && filled == 0);
+        assert(rel_busy_release_calls == 4 && rel_busy_bare_rollbacks == 0);
+        assert(sqlite3_get_autocommit(db) == 0); // outer BEGIN survived intact
+        assert(sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK);
+        assert(sqlite3_get_autocommit(db) == 1);
+        assert(!strcmp(text(db, ROW, t24b), NOTHING));
+    }
 
     // --- On-demand direct-read tests (no background pass, no stage dir required) ---------------
     {

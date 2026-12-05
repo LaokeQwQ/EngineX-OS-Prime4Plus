@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"os"
@@ -51,10 +52,17 @@ type MediaCache struct {
 	Enabled   func() bool // checked on every new track; nil means on
 	Portmap   int         // tests only; 0 is UDP 111
 	mu        sync.Mutex
+	rootMu    [16]sync.Mutex // serializes per-root NFS/publish work without blocking m.mu readers
 	libraries map[string]mediaLibrary
 	resolved  map[string]mediaResolved
 	probes    map[string]mediaProbe
 	parses    atomic.Uint64
+}
+
+func (m *MediaCache) rootMutex(root string) *sync.Mutex {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(root))
+	return &m.rootMu[h.Sum32()%uint32(len(m.rootMu))]
 }
 
 func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, string, string) {
@@ -72,11 +80,15 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 	ctx, cancel := context.WithTimeout(parent, mediaFetch)
 	defer cancel()
 	c := &NFSClient{IP: host, Portmap: m.Portmap}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	root := m.root(dev, host)
+	rmu := m.rootMutex(root)
+	rmu.Lock()
+	defer rmu.Unlock()
+
 	local := filepath.Join(root, pdbPath)
+	m.mu.Lock()
 	probe, ok := m.probes[root]
+	m.mu.Unlock()
 	if !ok || time.Since(probe.at) >= 2*time.Second {
 		probe = mediaProbe{at: time.Now()}
 		for _, cand := range remotePDBCandidates {
@@ -88,6 +100,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 				break
 			}
 		}
+		m.mu.Lock()
 		if m.probes == nil {
 			m.probes = map[string]mediaProbe{}
 		}
@@ -95,6 +108,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			clear(m.probes)
 		}
 		m.probes[root] = probe
+		m.mu.Unlock()
 	}
 	if !probe.ok {
 		return nil, "", ""
@@ -115,8 +129,13 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 		}
 	}
 	version := m.MediaIdentity(dev, host)
-	if cached, ok := m.resolved[resolvedKey]; !changed && ok && cached.version == version && cached.trackID == dev.TrackID && time.Since(cached.at) < 3*time.Second {
-		return cached.analysis, cached.title, cached.artist
+	if !changed {
+		m.mu.Lock()
+		cached, hit := m.resolved[resolvedKey]
+		m.mu.Unlock()
+		if hit && cached.version == version && cached.trackID == dev.TrackID && time.Since(cached.at) < 3*time.Second {
+			return cached.analysis, cached.title, cached.artist
+		}
 	}
 	var data []byte
 	var lib *rekordbox.Library
@@ -131,7 +150,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			return nil, "", ""
 		}
 	} else {
-		lib = m.library(ctx, root, version)
+		lib = m.libraryUnlocked(ctx, root, version)
 	}
 	if lib == nil {
 		return nil, "", ""
@@ -182,6 +201,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			return nil, "", ""
 		}
 		version = m.MediaIdentity(dev, host)
+		m.mu.Lock()
 		if m.libraries == nil {
 			m.libraries = map[string]mediaLibrary{}
 		}
@@ -189,6 +209,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 			clear(m.libraries)
 		}
 		m.libraries[root] = mediaLibrary{version, lib}
+		m.mu.Unlock()
 	}
 	var analysis *rekordbox.Analysis
 	var title, artist string
@@ -213,6 +234,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 	if version == "" || version != m.MediaIdentity(dev, host) {
 		return nil, "", ""
 	}
+	m.mu.Lock()
 	if m.resolved == nil {
 		m.resolved = map[string]mediaResolved{}
 	}
@@ -220,6 +242,7 @@ func (m *MediaCache) resolve(dev Device, host net.IP) (*rekordbox.Analysis, stri
 		clear(m.resolved)
 	}
 	m.resolved[resolvedKey] = mediaResolved{version: version, trackID: dev.TrackID, analysis: analysis, title: title, artist: artist, at: time.Now()}
+	m.mu.Unlock()
 	return analysis, title, artist
 }
 
@@ -376,6 +399,42 @@ func (m *MediaCache) publish(root string, host net.IP, stamp string, data []byte
 	return nil
 }
 
+// libraryUnlocked reads and parses export.pdb without holding m.mu during disk I/O
+// or PDB parsing, synchronizing only on the map lookup and update.
+func (m *MediaCache) libraryUnlocked(ctx context.Context, root, version string) *rekordbox.Library {
+	if version == "" {
+		return nil
+	}
+	m.mu.Lock()
+	if c, ok := m.libraries[root]; ok && c.version == version {
+		m.mu.Unlock()
+		return c.lib
+	}
+	m.mu.Unlock()
+
+	m.parses.Add(1)
+	var lib *rekordbox.Library
+	if f, err := os.Open(filepath.Join(root, pdbPath)); err == nil {
+		if st, err := f.Stat(); err == nil {
+			lib, _ = rekordbox.ParsePDB(mediaReaderAt{ctx, f}, st.Size())
+		}
+		f.Close()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	m.mu.Lock()
+	if m.libraries == nil {
+		m.libraries = map[string]mediaLibrary{}
+	}
+	if len(m.libraries) >= 32 {
+		clear(m.libraries)
+	}
+	m.libraries[root] = mediaLibrary{version, lib}
+	m.mu.Unlock()
+	return lib
+}
+
 // Caller holds m.mu. Failed parses are cached too, until the PDB changes.
 func (m *MediaCache) library(ctx context.Context, root, version string) *rekordbox.Library {
 	if version == "" {
@@ -420,15 +479,13 @@ func (m *MediaCache) CachedAnalysisVersion(dev Device, host net.IP, version stri
 	if version == "" || version != m.MediaIdentity(dev, host) {
 		return nil, "", ""
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	root := m.root(dev, host)
 	// Pin the generation so an atomic publication cannot mix two discs' files.
 	snapshot, err := filepath.EvalSymlinks(root)
 	if err != nil || version != m.MediaIdentity(dev, host) {
 		return nil, "", ""
 	}
-	lib := m.library(context.Background(), root, version)
+	lib := m.libraryUnlocked(context.Background(), root, version)
 	if lib == nil {
 		return nil, "", ""
 	}
@@ -565,24 +622,44 @@ func (p *fetchProgress) Write(b []byte) (int, error) {
 }
 
 // fetchTrackRow reads track id's row from the export.pdb on a player's slot.
+// Reuses the parsed library on c when export.pdb's size and mtime are unchanged
+// (e.g. back-to-back FetchTrack + FetchAnalysis for shadow deck loading).
 func fetchTrackRow(ctx context.Context, c *NFSClient, slot byte, id uint32) (string, rekordbox.Track, error) {
 	export, err := SlotExport(slot)
 	if err != nil {
 		return "", rekordbox.Track{}, err
 	}
-	var pdb []byte
+	var remotePath string
+	var file NFSFile
 	for _, cand := range remotePDBCandidates {
-		pdb, _, err = c.Fetch(ctx, export, "/"+cand, maxPDB)
+		_, file, err = c.Lookup(ctx, export, "/"+cand)
 		if err == nil {
+			remotePath = cand
 			break
 		}
 	}
 	if err != nil {
 		return "", rekordbox.Track{}, err
 	}
-	lib, err := rekordbox.ParsePDB(bytes.NewReader(pdb), int64(len(pdb)))
-	if err != nil {
-		return "", rekordbox.Track{}, err
+	c.portsMu.Lock()
+	cached := c.pdbCache
+	c.portsMu.Unlock()
+
+	var lib *rekordbox.Library
+	if cached != nil && cached.slot == slot && cached.remotePath == remotePath && cached.file == file && cached.lib != nil {
+		lib = cached.lib
+	} else {
+		pdb, fetchedFile, err := c.Fetch(ctx, export, "/"+remotePath, maxPDB)
+		if err != nil {
+			return "", rekordbox.Track{}, err
+		}
+		lib, err = rekordbox.ParsePDB(bytes.NewReader(pdb), int64(len(pdb)))
+		if err != nil {
+			return "", rekordbox.Track{}, err
+		}
+		c.portsMu.Lock()
+		c.pdbCache = &nfsPDBCache{slot: slot, remotePath: remotePath, file: fetchedFile, lib: lib}
+		c.portsMu.Unlock()
 	}
 	for _, t := range lib.Tracks {
 		if t.ID == id {

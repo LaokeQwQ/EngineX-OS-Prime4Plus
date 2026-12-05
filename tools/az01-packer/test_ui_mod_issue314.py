@@ -8,7 +8,7 @@ BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names
 
-LAB = Path(legacy_names.LAB)
+LAB = legacy_names.lab_path()
 spec = importlib.util.spec_from_file_location("build_packs_issue314", BUILD_PACKS)
 bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)

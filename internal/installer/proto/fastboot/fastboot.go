@@ -30,11 +30,12 @@ const (
 )
 
 var (
-	ErrUnsupportedVar   = errors.New("fastboot: variable not supported")
-	ErrProductMismatch  = errors.New("fastboot: device product does not match expected board")
-	ErrSparseRequired   = errors.New("fastboot: sparse support required")
-	ErrInvalidPartition = errors.New("fastboot: invalid partition name")
-	ErrSessionDirty     = errors.New("fastboot: USB protocol session desynchronized after aborted data transfer")
+	ErrUnsupportedVar    = errors.New("fastboot: variable not supported")
+	ErrPartitionNotFound = errors.New("fastboot: partition not found")
+	ErrProductMismatch   = errors.New("fastboot: device product does not match expected board")
+	ErrSparseRequired    = errors.New("fastboot: sparse support required")
+	ErrInvalidPartition  = errors.New("fastboot: invalid partition name")
+	ErrSessionDirty      = errors.New("fastboot: USB protocol session desynchronized after aborted data transfer")
 )
 
 // ProtocolError represents a FAIL or malformed response returned by the device.
@@ -578,11 +579,16 @@ func (c *Client) readReplyUntil(ctx context.Context, cmd string, timeout time.Du
 func classifyFail(cmd, msg string) error {
 	lower := strings.ToLower(msg)
 	var kind error
-	if strings.Contains(lower, "variable not implemented") ||
-		strings.Contains(lower, "getvar variable not found") ||
-		strings.Contains(lower, "unknown variable") ||
-		strings.Contains(lower, "not supported") {
+	switch {
+	case strings.Contains(lower, "variable not implemented"),
+		strings.Contains(lower, "getvar variable not found"),
+		strings.Contains(lower, "unknown variable"),
+		strings.Contains(lower, "not supported"):
 		kind = ErrUnsupportedVar
+	case strings.Contains(lower, "unknown partition"),
+		strings.Contains(lower, "partition not found"),
+		strings.Contains(lower, "cannot find partition"):
+		kind = ErrPartitionNotFound
 	}
 	return &ProtocolError{Command: cmd, Message: msg, Kind: kind}
 }

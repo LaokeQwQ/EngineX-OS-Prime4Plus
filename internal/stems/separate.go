@@ -355,7 +355,13 @@ func (s *separator) separate(sp *spectrum) {
 		for i := range x {
 			s.out[3*s.ch+c] = append(s.out[3*s.ch+c], x[i]-v[i]-b[i]-d[i])
 		}
-		s.in[c] = s.in[c][s.hop:]
+		rem := len(s.in[c]) - s.hop
+		if rem == 0 {
+			s.in[c] = s.in[c][:0]
+		} else {
+			copy(s.in[c], s.in[c][s.hop:])
+			s.in[c] = s.in[c][:rem]
+		}
 	}
 	for _, o := range s.ola {
 		copy(o, o[s.hop:])

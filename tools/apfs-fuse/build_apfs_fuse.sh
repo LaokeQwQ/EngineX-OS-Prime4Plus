@@ -105,7 +105,8 @@ EOF
     # -static: the binary does not depend on the deck's libstdc++ or glibc version.
     # Only the apfs-fuse target is built: no apfsutil / apfs-dump in the rootfs.
     cmake -S "$SRC/apfs-fuse" -B "$bld" -DCMAKE_TOOLCHAIN_FILE="$tc" -DUSE_FUSE3=ON \
-        -DCMAKE_C_FLAGS="-Os -I$SYS/include" -DCMAKE_CXX_FLAGS="-Os -I$SYS/include" \
+        -DCMAKE_C_FLAGS="-Os -D_FILE_OFFSET_BITS=64 -I$SYS/include" \
+        -DCMAKE_CXX_FLAGS="-Os -D_FILE_OFFSET_BITS=64 -I$SYS/include" \
         -DCMAKE_EXE_LINKER_FLAGS="-static -L$SYS/lib -Wl,-z,max-page-size=4096"
     cmake --build "$bld" --target apfs-fuse -j"$JOBS"
     mkdir -p "$OUT/bin"
@@ -115,26 +116,35 @@ EOF
     {
         echo "apfs-fuse $APFS_REF"; echo "lzfse $LZFSE_REF"; echo "libfuse $LIBFUSE_REF"
         (cd "$HERE" && sha256sum patches/*.patch)
-        echo "compiler $(${CROSS_COMPILE}g++ --version | head -1)"
+        echo "compiler $("${CROSS_COMPILE}g++" --version | head -1)"
         (cd "$OUT" && sha256sum bin/apfs-fuse)
     } > "$OUT/apfs-fuse-build-manifest.txt"
     cat "$OUT/apfs-fuse-build-manifest.txt"
 }
 
+try_cache_hit() {
+    local cdir=$1 bin_sha
+    mkdir -p "$CACHE"
+    (
+        flock -s 9
+        [[ -s $cdir/apfs-fuse && -s $cdir/apfs-fuse-build-manifest.txt ]] || exit 1
+        verify_apfs_binary "$cdir/apfs-fuse" || exit 1
+        bin_sha=$(sha256sum "$cdir/apfs-fuse" | awk '{print $1}')
+        grep -Eq "^${bin_sha}  " "$cdir/apfs-fuse-build-manifest.txt" || exit 1
+        mkdir -p "$OUT/bin"
+        install -m 0755 "$cdir/apfs-fuse" "$OUT/bin/apfs-fuse"
+        cp -f "$cdir/apfs-fuse-build-manifest.txt" "$OUT/apfs-fuse-build-manifest.txt"
+        cat "$OUT/apfs-fuse-build-manifest.txt"
+        echo "build_apfs_fuse: cache hit ($cdir)" >&2
+    ) 9>"$CACHE/.publish.lock"
+}
+
 run_all_cached() {
-    local key cdir bin_sha tmp_cache
+    local key cdir tmp_cache
     key=$(cache_key)
     cdir=$CACHE/$key
-    if [[ -s $cdir/apfs-fuse && -s $cdir/apfs-fuse-build-manifest.txt ]] && verify_apfs_binary "$cdir/apfs-fuse"; then
-        bin_sha=$(sha256sum "$cdir/apfs-fuse" | awk '{print $1}')
-        if grep -Eq "^${bin_sha}  " "$cdir/apfs-fuse-build-manifest.txt"; then
-            mkdir -p "$OUT/bin"
-            install -m 0755 "$cdir/apfs-fuse" "$OUT/bin/apfs-fuse"
-            cp -f "$cdir/apfs-fuse-build-manifest.txt" "$OUT/apfs-fuse-build-manifest.txt"
-            cat "$OUT/apfs-fuse-build-manifest.txt"
-            echo "build_apfs_fuse: cache hit ($cdir)" >&2
-            return 0
-        fi
+    if try_cache_hit "$cdir"; then
+        return 0
     fi
     do_fetch
     do_libfuse

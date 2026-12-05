@@ -128,10 +128,10 @@ func (m *embeddedDeemixd) scheduleRetryLocked() {
 		cb := m.onRetry
 		m.mu.Unlock()
 		if cb != nil {
-			cb()
+			runRecovered("embedded-deemixd-retry", cb)
 			return
 		}
-		m.Reconcile()
+		runRecovered("embedded-deemixd-retry", m.Reconcile)
 	})
 }
 
@@ -172,6 +172,7 @@ func (m *embeddedDeemixd) Reconcile() {
 			return
 		}
 		log.Printf("stream-sync: embedded deemixd start failed: %v", err)
+		m.scheduleRetryLocked()
 		return
 	}
 	m.busyLogged = false

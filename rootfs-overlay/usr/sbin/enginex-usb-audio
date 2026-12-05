@@ -106,32 +106,42 @@ cmd_enable_uac2() {
         modprobe usb_f_uac2 2>/dev/null || :
     fi
 
+    if [ ! -d "$CONFIGFS_MNT/usb_gadget" ]; then
+        echo "USB gadget ConfigFS not available at $CONFIGFS_MNT/usb_gadget" >&2
+        return 1
+    fi
+
     if [ ! -d "$GADGET_DIR" ]; then
-        mkdir -p "$GADGET_DIR" 2>/dev/null || :
-        echo "0x1d6b" > "$GADGET_DIR/idVendor" 2>/dev/null || :
-        echo "0x0104" > "$GADGET_DIR/idProduct" 2>/dev/null || :
-        echo "0x0200" > "$GADGET_DIR/bcdUSB" 2>/dev/null || :
-        echo "0x0100" > "$GADGET_DIR/bcdDevice" 2>/dev/null || :
+        mkdir -p "$GADGET_DIR" || return 1
+        echo "0x1d6b" > "$GADGET_DIR/idVendor"
+        echo "0x0104" > "$GADGET_DIR/idProduct"
+        echo "0x0200" > "$GADGET_DIR/bcdUSB"
+        echo "0x0100" > "$GADGET_DIR/bcdDevice"
 
-        mkdir -p "$GADGET_DIR/strings/0x409" 2>/dev/null || :
-        echo "EngineX OS" > "$GADGET_DIR/strings/0x409/manufacturer" 2>/dev/null || :
-        echo "EngineX Master Out" > "$GADGET_DIR/strings/0x409/product" 2>/dev/null || :
-        echo "ENGINEX01" > "$GADGET_DIR/strings/0x409/serialnumber" 2>/dev/null || :
+        mkdir -p "$GADGET_DIR/strings/0x409"
+        echo "EngineX OS" > "$GADGET_DIR/strings/0x409/manufacturer"
+        echo "EngineX Master Out" > "$GADGET_DIR/strings/0x409/product"
+        echo "ENGINEX01" > "$GADGET_DIR/strings/0x409/serialnumber"
 
-        mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409" 2>/dev/null || :
-        echo "Audio Output" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration" 2>/dev/null || :
-        echo 250 > "$GADGET_DIR/configs/c.1/MaxPower" 2>/dev/null || :
+        mkdir -p "$GADGET_DIR/configs/c.1/strings/0x409"
+        echo "Audio Output" > "$GADGET_DIR/configs/c.1/strings/0x409/configuration"
+        echo 250 > "$GADGET_DIR/configs/c.1/MaxPower"
 
-        mkdir -p "$GADGET_DIR/functions/uac2.usb0" 2>/dev/null || :
-        echo 3 > "$GADGET_DIR/functions/uac2.usb0/c_chmask" 2>/dev/null || :
-        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/c_srate" 2>/dev/null || :
-        echo 3 > "$GADGET_DIR/functions/uac2.usb0/c_ssize" 2>/dev/null || :
+        mkdir -p "$GADGET_DIR/functions/uac2.usb0"
+        echo 3 > "$GADGET_DIR/functions/uac2.usb0/c_chmask"
+        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/c_srate"
+        echo 3 > "$GADGET_DIR/functions/uac2.usb0/c_ssize"
+        echo 3 > "$GADGET_DIR/functions/uac2.usb0/p_chmask"
+        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/p_srate"
+        echo 3 > "$GADGET_DIR/functions/uac2.usb0/p_ssize"
 
-        ln -s "$GADGET_DIR/functions/uac2.usb0" "$GADGET_DIR/configs/c.1/" 2>/dev/null || :
-    elif [ "$(cat "$GADGET_DIR/functions/uac2.usb0/c_srate" 2>/dev/null)" != "$rate" ]; then
+        ln -s "$GADGET_DIR/functions/uac2.usb0" "$GADGET_DIR/configs/c.1/"
+    elif [ "$(cat "$GADGET_DIR/functions/uac2.usb0/c_srate" 2>/dev/null || :)" != "$rate" ] ||
+         [ "$(cat "$GADGET_DIR/functions/uac2.usb0/p_srate" 2>/dev/null || :)" != "$rate" ]; then
         # A bound function's attributes cannot change: unbind, set the rate, bind again below.
         echo "" > "$GADGET_DIR/UDC" 2>/dev/null || :
-        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/c_srate" 2>/dev/null || :
+        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/c_srate"
+        echo "$rate" > "$GADGET_DIR/functions/uac2.usb0/p_srate"
     fi
 
     # Bind UDC
@@ -139,14 +149,27 @@ cmd_enable_uac2() {
         for udc in "$UDC_CLASS"/*; do
             if [ -e "$udc" ]; then
                 udc_name=${udc##*/}
-                echo "$udc_name" > "$GADGET_DIR/UDC" 2>/dev/null || :
-                echo "UAC2 gadget bound to $udc_name"
+                bound=$(cat "$GADGET_DIR/UDC" 2>/dev/null || :)
+                if [ "$bound" != "$udc_name" ]; then
+                    if ! echo "$udc_name" > "$GADGET_DIR/UDC" 2>/dev/null; then
+                        echo "Failed to bind UAC2 gadget to $udc_name" >&2
+                        return 1
+                    fi
+                    bound=$(cat "$GADGET_DIR/UDC" 2>/dev/null || :)
+                fi
+                if [ -z "$bound" ]; then
+                    echo "UAC2 gadget UDC readback empty after binding $udc_name" >&2
+                    return 1
+                fi
+                echo "UAC2 gadget bound to $bound"
                 return 0
             fi
         done
-        echo "No UDC controller found in /sys/class/udc"
+        echo "No UDC controller found in $UDC_CLASS" >&2
+        return 1
     else
-        echo "UDC not supported by kernel"
+        echo "UDC not supported by kernel" >&2
+        return 1
     fi
 }
 
@@ -182,7 +205,7 @@ cmd_route_dac() {
     fi
 
     if command -v alsaloop >/dev/null 2>&1; then
-        alsaloop -C hw:Loopback,1,0 -P "$target" -t 50000 -S 1 -b &
+        alsaloop -C hw:Loopback,1,0 -P "$target" -t 50000 -S 1 -b </dev/null >/dev/null 2>&1 &
         echo $! > "$PIDFILE"
         echo "Routed loopback to $target (PID $!)"
     else

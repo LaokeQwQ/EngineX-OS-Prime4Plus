@@ -261,16 +261,24 @@ func (c *Client) LinkAs(src *Download, name string) (*Download, error) {
 	}
 	c.linkMu.Lock()
 	defer c.linkMu.Unlock()
+	if srcInfo, err := os.Stat(src.Path); err == nil {
+		if dstInfo, err := os.Stat(dst); err == nil && os.SameFile(srcInfo, dstInfo) {
+			c.removeOtherFormats(name, dst)
+			c.rememberActive(src.Path)
+			c.rememberActive(dst)
+			c.Trim(dst, src.Path)
+			return &Download{Path: dst, Quality: src.Quality}, nil
+		}
+	}
 	tmp := filepath.Join(c.DownloadDir, ".part-as-"+name)
 	os.Remove(tmp)
+	defer os.Remove(tmp)
 	if err := os.Link(src.Path, tmp); err != nil {
 		if err = copyFile(src.Path, tmp); err != nil {
-			os.Remove(tmp)
 			return nil, err
 		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
 		return nil, err
 	}
 	c.removeOtherFormats(name, dst)
@@ -291,6 +299,10 @@ func copyFile(from, to string) error {
 		return err
 	}
 	if _, err = io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err = out.Sync(); err != nil {
 		out.Close()
 		return err
 	}

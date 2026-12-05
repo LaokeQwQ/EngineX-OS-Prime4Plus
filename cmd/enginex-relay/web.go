@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"mime"
 	"net"
@@ -453,10 +454,15 @@ func localAppleMusicHelper(ctx context.Context) (helperURL, loginURL, token stri
 	if err != nil {
 		return "", "", ""
 	}
-	resp, err := http.DefaultClient.Do(req)
+	hc := &http.Client{
+		Timeout:   250 * time.Millisecond,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", "", ""
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", "", ""

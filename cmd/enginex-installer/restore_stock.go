@@ -33,8 +33,10 @@ const stockEngineXCmd = "test -f /etc/enginex/version.txt || test -f " + migrati
 
 var stockCacheDirs = []string{"/data/AppDataUser/AIR Music Technology/Engine/.cache/qml"}
 
+const stockReadyMarker = "ENGINEX_STOCK_READY"
+
 func stockCleanupCmd() string {
-	return "set -e; systemctl stop engine.service; rm -rf -- '" + strings.Join(stockCacheDirs, "' '") + "'; sync; systemctl poweroff"
+	return "set -e; systemctl stop engine.service; rm -rf -- '" + strings.Join(stockCacheDirs, "' '") + "'; sync; printf '" + stockReadyMarker + "\\n'; systemctl poweroff --no-block"
 }
 
 func stockRescue() error {
@@ -82,7 +84,9 @@ func prepareStockRestore(ctx context.Context, o *options, cl *ssh.Client, d deck
 	stopCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if out, err := sshRun(stopCtx, cl, stockCleanupCmd(), nil); err != nil {
-		return fmt.Errorf("stock restore preparation: %w\n%s", err, out)
+		if !strings.Contains(out, stockReadyMarker) || ctx.Err() != nil {
+			return fmt.Errorf("stock restore preparation: %w\n%s", err, out)
+		}
 	}
 	cl.Close()
 	o.Bundle = path

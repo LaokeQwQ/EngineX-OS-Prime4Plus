@@ -165,6 +165,19 @@ static void test_install_scope_mismatch(void) {
     product_code_path = saved_board;
 }
 
+static int cfx_race_stop;
+static void *cfx_race_worker(void *arg) {
+    void *n = arg;
+    float l[64], r[64];
+    float *io[2] = {l, r};
+    for (int iter = 0; iter < 800 && !__atomic_load_n(&cfx_race_stop, __ATOMIC_ACQUIRE); iter++) {
+        for (int i = 0; i < 64; i++) l[i] = r[i] = 0.25f * sinf((float)(iter * 64 + i) * 0.05f);
+        hook_cfx_process(n, 2, io, 2, io, 64, NULL, NULL);
+        for (int i = 0; i < 64; i++) assert(isfinite(l[i]) && isfinite(r[i]));
+    }
+    return NULL;
+}
+
 int main(void) {
     test_install_scope_mismatch();
     cfx_value_original = (void *)stock_value;
@@ -755,6 +768,29 @@ int main(void) {
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == 0);
     unlink(board); unlink(conf); rmdir(dir);
+
+    // 5j. Concurrent pre-fader + post-fader audio threads switching styles must not race c->dsp.
+    {
+        __atomic_store_n(&cfx_race_stop, 0, __ATOMIC_RELEASE);
+        cfx_slot = CFX_SLOT_ALL;
+        set_ctrl_type(0, "Dub Echo");
+        knob(0, 0.90f);
+        sc_pfx_instance_prepare(&cfx_channels[0].dsp);
+        pthread_t t_pre, t_post;
+        assert(pthread_create(&t_pre, NULL, cfx_race_worker, ctl[0].node) == 0);
+        assert(pthread_create(&t_post, NULL, cfx_race_worker, ctl[0].spare) == 0);
+        for (int s = 0; s < 200; s++) {
+            static const int seq[4] = {SC_PFX_DUB_ECHO, SC_PFX_FILTER, SC_PFX_SPACE, SC_PFX_SPIRAL};
+            __atomic_store_n(&cfx_style, seq[s & 3], __ATOMIC_RELEASE);
+            sc_pfx_instance_prepare(&cfx_channels[0].dsp);
+            usleep(100);
+        }
+        __atomic_store_n(&cfx_race_stop, 1, __ATOMIC_RELEASE);
+        assert(pthread_join(t_pre, NULL) == 0);
+        assert(pthread_join(t_post, NULL) == 0);
+        assert(__atomic_load_n(&cfx_channels[0].busy, __ATOMIC_ACQUIRE) == 0);
+        __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
+    }
 
     puts("test_color_fx_hook PASS");
     return 0;

@@ -23,7 +23,7 @@ spec.loader.exec_module(bdb)
 TOP = 'SCLIVE4-5.3.0.1.1-EngineX-OS-Data-Bundle'
 # Stock engine scripts of second-generation decks, as kept in the build host's lab:
 # SC LIVE 4 (armhf) and SYSTEM ONE (AZ04).
-LAB = Path(os.environ.get('ENGINEX_LAB_DIR', legacy.LAB))
+LAB = legacy.lab_path(os.environ.get('ENGINEX_LAB_DIR', legacy.LAB))
 STOCK_GEN2 = [LAB / 'sclive4-rea61-followup/rootfs/usr/Engine/Scripts/engine',
               LAB / 'systemone-analysis/rootfs/usr/Engine/Scripts/engine']
 
@@ -1136,7 +1136,7 @@ exec REAL "$@"
         self.host_commands.write_text('')
 
     def test_234_boot_activation_uses_the_upgrade_lock(self):
-        """Every activation delegates to the blocking guard; Engine-start only restores TZ."""
+        """Boot activation delegates to the blocking guard; Engine-start helpers bypass leave activate."""
         src = self.extract(self.build())
         dest = self.tmp / 'recover' / 'enginex'
         (dest / 'bundle/bin').mkdir(parents=True)
@@ -1153,11 +1153,17 @@ exec REAL "$@"
         ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
         env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_LEAVE_ROOT=str(self.tmp / 'recover'),
                    ENGINEX_PID1_COMM=str(self.pid1_systemd()), ENGINEX_CONFIG_DIR=str(self.tmp / 'recover/.config'),
-                   ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'), ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'))
-        subprocess.run(['sh', str(ba), '--restore-tz'], env=env, capture_output=True, text=True)
+                   ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'), ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+                   ENGINEX_CONVERT_MARK=str(self.tmp / 'boot-converted'), ENGINEX_MEDIA_ROOT=str(self.tmp / 'no-media'))
+        r_tz = subprocess.run(['sh', str(ba), '--restore-tz'], env=env, capture_output=True, text=True)
+        self.assertEqual(r_tz.returncode, 0, r_tz.stderr)
+        r_cm = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(r_cm.returncode, 0, r_cm.stderr)
+        self.assertFalse(calls.exists(), 'Engine-start helpers must bypass leave activate')
         self.assertFalse(recovered.exists())
+        self.assertFalse((run_dir / 'systemd/system/engine.service.d/99-enginex.conf').exists())
         subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
-        self.assertEqual(calls.read_text().splitlines(), [f'leave activate {ba} --restore-tz', f'leave activate {ba}'])
+        self.assertEqual(calls.read_text().splitlines(), [f'leave activate {ba}'])
         self.assertTrue(recovered.exists())
         self.assertTrue((run_dir / 'systemd/system/engine.service.d/99-enginex.conf').exists())
         self.host_commands.write_text('')  # the boot run's systemctl calls went to the safe-bin stand-in
@@ -1863,8 +1869,13 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertIn('aa7f6cc4b06396d69a498e5e0228649ad58f9729', boot_sh)
         fake_engine = self.tmp / 'Engine-530'
         fake_engine.write_bytes(fake_engine_build_id('be537e908121e76164ddbbf9730d472ba0b8f9d4'))
-        env = {**self.env, 'ENGINEX_LEAVE_LOCKED': '1', 'ENGINEX_ENGINE_BIN': str(fake_engine)}
-        res = subprocess.run(['sh', str(src / 'boot-activate.sh')], env=env, capture_output=True, text=True)
+        skip_run = self.tmp / 'skip-530-run'
+        skip_run.mkdir()
+        ba = skip_run / 'boot-activate.sh'
+        ba.write_text(boot_sh.replace('/run/', str(skip_run) + '/'))
+        env = {**self.env, 'ENGINEX_LEAVE_LOCKED': '1', 'ENGINEX_ENGINE_BIN': str(fake_engine),
+               'ENGINEX_CUSTOM': str(self.tmp / 'skip-530-dest')}
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn('is not 5.4.0; skipping EngineX OS activation', res.stderr)
 
@@ -1946,7 +1957,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                              env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         args = ['--uninstall', '--image', 'my deck.img']
-        retained = ('az01_packer.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
+        retained = ('az01_packer.py', 'legacy_names.py', 'host-install-userdata.py', 'host-install-fastboot.sh',
                     'third_party/installer/GO-LICENSE',
                     'third_party/installer/xz/LICENSE', 'third_party/installer/purego/LICENSE')
         for t in ('linux-amd64', 'macos-arm64', 'macos-amd64'):
@@ -1966,6 +1977,11 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 log = self.tmp / f'args-{t}'
                 for member in retained:
                     self.assertTrue((d / member).is_file(), member)
+                if t == 'linux-amd64':
+                    for tool in ('az01_packer.py', 'host-install-userdata.py'):
+                        hr = subprocess.run([sys.executable, '-I', str(d / tool), '--help'],
+                                            cwd=str(d), capture_output=True, text=True)
+                        self.assertEqual(hr.returncode, 0, f'{tool}: {hr.stderr}')
                 res = subprocess.run(['sh', str(launcher), *args], env={**env, 'ARGS_LOG': str(log)},
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -2259,6 +2275,153 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 want_state = 'skip' if is_az04 else 'off'
                 self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
                 self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
+
+    def test_round1_enospc_truncation_sigterm_sshd_slice_and_userdata_safety(self):
+        # 1. legacy_names.py is shipped in both bundle and output directory so host-install-userdata.py runs standalone.
+        bundle = self.build()
+        bundle_out = Path(bundle['bundle']).parent
+        self.assertTrue((bundle_out / 'legacy_names.py').is_file())
+        r_help = subprocess.run([sys.executable, '-I', str(bundle_out / 'host-install-userdata.py'), '--help'],
+                                cwd=str(bundle_out), capture_output=True, text=True)
+        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+
+        src = self.extract(bundle)
+        self.assertTrue((src / 'legacy_names.py').is_file())
+
+        # 2. Gen-2 boot-activate.sh writes sshd 50-enginex-background.conf and uninstall.sh cleans it up.
+        root = self.tmp / 'r1-sshd-slice'
+        dest = root / 'enginex'
+        alsa = root / 'alsa'
+        self.sh(src / 'install.sh', dest, alsa_dest=alsa)
+        run_dir = root / 'run'
+        (run_dir / 'systemd/system').mkdir(parents=True)
+        ba = root / 'boot-activate.sh'
+        ba.write_text((dest / 'bundle/boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-prod'), ENGINEX_SSHD=str(self.tmp / 'no-sshd'))
+        r_ba = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(r_ba.returncode, 0, r_ba.stderr)
+        bg_dropin = run_dir / 'systemd/system/sshd.service.d/50-enginex-background.conf'
+        self.assertTrue(bg_dropin.is_file(), 'Gen-2 boot-activate must isolate sshd.service into enginex-background.slice')
+        self.assertIn('Slice=enginex-background.slice', bg_dropin.read_text())
+        self.assertIn('CPUAffinity=3', bg_dropin.read_text())
+        self.assertIn('/run/systemd/system/sshd.service.d/50-enginex-background.conf', (dest / 'bundle/uninstall.sh').read_text())
+        self.host_commands.write_text('')
+
+        # 3. BusyBox-style awk exiting 0 with truncated output must never corrupt StreamingAccounts.json or Engine.conf.
+        trunc_bin = root / 'trunc-bin'
+        trunc_bin.mkdir()
+        real_awk = shutil.which('awk')
+        (trunc_bin / 'awk').write_text(
+            '#!/bin/sh\n'
+            f'out=$("{real_awk}" "$@")\n'
+            'if [ -p /dev/stdout ]; then\n'
+            '  printf "%s\\n" "$out"\n'
+            'else\n'
+            '  printf "%s" "$out" | head -c 12\n'
+            'fi\n'
+            'exit 0\n'
+        )
+        (trunc_bin / 'awk').chmod(0o755)
+        trunc_env = {**env, 'PATH': f"{trunc_bin}:{env['PATH']}"}
+        orig_accounts = '{\n    "Deezer": "{\\"accessToken\\":\\"keep-me\\"}"\n}\n'
+        (root / 'StreamingAccounts.json').write_text(orig_accounts)
+        (dest / 'state').mkdir(parents=True, exist_ok=True)
+        (dest / 'state/timezone').write_text('America/New_York\n')
+        eng_conf = root / '.config/jp21.user.settings/AIR Music Technology/Engine.conf'
+        eng_conf.parent.mkdir(parents=True)
+        orig_conf = '[General]\nKeep=1\n[TimeDateSettings]\nTZEnvVar=UTC\n'
+        eng_conf.write_text(orig_conf)
+        os.utime(eng_conf, (1000, 1000))
+        os.utime(dest / 'state/timezone', (2000, 2000))
+        r_trunc = subprocess.run(['sh', str(ba)], env=trunc_env, capture_output=True, text=True)
+        self.assertEqual(r_trunc.returncode, 0, r_trunc.stderr)
+        self.assertEqual((root / 'StreamingAccounts.json').read_text(), orig_accounts)
+        self.assertFalse((root / 'StreamingAccounts.json.tmp').exists())
+        r_tz = subprocess.run(['sh', str(ba), '--restore-tz'], env=trunc_env, capture_output=True, text=True)
+        self.assertEqual(r_tz.returncode, 0, r_tz.stderr)
+        self.assertEqual(eng_conf.read_text(), orig_conf)
+        self.assertEqual(list(eng_conf.parent.glob('Engine.conf.tmp.*')), [])
+        self.host_commands.write_text('')
+
+        # Uninstall with truncated awk must also leave StreamingAccounts.json intact.
+        standin_accounts = (
+            '{\n'
+            '    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\"}",\n'
+            '    "Deezer": "{\\"accessToken\\":\\"keep-me\\"}"\n'
+            '}\n'
+        )
+        (root / 'StreamingAccounts.json').write_text(standin_accounts)
+        r_un = subprocess.run(
+            ['sh', str(dest / 'bundle/uninstall.sh')],
+            env={**trunc_env, 'ENGINEX_ALSA_OVERLAY': str(alsa)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_un.returncode, 0, r_un.stderr)
+        self.assertEqual((root / 'StreamingAccounts.json').read_text(), standin_accounts)
+        self.assertFalse((root / 'StreamingAccounts.json.tmp').exists())
+
+        # 4. SIGTERM during install.sh swap triggers swap_undo and cleans $stage.
+        sig_root = self.tmp / 'r1-sigterm'
+        sig_dest = sig_root / 'enginex'
+        sig_alsa = sig_root / 'alsa'
+        self.sh(src / 'install.sh', sig_dest, alsa_dest=sig_alsa)
+        self.assertEqual((sig_dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        sig_bin = sig_root / 'sig-bin'
+        sig_bin.mkdir()
+        real_cp = shutil.which('cp')
+        (sig_bin / 'cp').write_text(
+            '#!/bin/sh\n'
+            'case "$*" in *99-enginex.conf*) kill -TERM "$PPID"; sleep 2 ;; esac\n'
+            f'exec "{real_cp}" "$@"\n'
+        )
+        (sig_bin / 'cp').chmod(0o755)
+        bundle2 = self.build(out='out-sig2', version='5.3.0.2')
+        src2 = self.extract(bundle2)
+        r_sig = subprocess.run(
+            ['sh', str(src2 / 'install.sh')],
+            env={**self.env, 'PATH': f"{sig_bin}:{self.env['PATH']}", 'ENGINEX_CUSTOM': str(sig_dest), 'ENGINEX_ALSA_OVERLAY': str(sig_alsa)},
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(r_sig.returncode, 0)
+        self.assertEqual((sig_dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        self.assertTrue((sig_dest / 'bundle/version.txt').is_file())
+        self.assertEqual((sig_dest / 'bundle/version.txt').read_text().strip(), '5.3.0.1.1')
+        self.assertFalse((sig_dest / '.install-old').exists())
+        self.assertEqual(list(sig_dest.glob('.bundle.*')), [])
+
+        # 5. host-install-userdata.py quotes paths with spaces and rejects absolute / .. SHA256SUMS paths.
+        hspec = importlib.util.spec_from_file_location('host_install_userdata_r1', HERE / 'host-install-userdata.py')
+        hiu = importlib.util.module_from_spec(hspec)
+        hspec.loader.exec_module(hiu)
+        script = hiu.generate_debugfs_script(
+            [(Path('/tmp/my src/a b.txt'), Path('enginex/my dir/a b.txt'), 0o100644)],
+            [Path('enginex/my dir')],
+            links=[('/enginex/my link', '/data/my target')],
+            removes=[Path('enginex/old file')],
+        )
+        self.assertIn('mkdir "/enginex/my dir"', script)
+        self.assertIn('rm "/enginex/old file"', script)
+        self.assertIn('write "/tmp/my src/a b.txt" "/enginex/my dir/a b.txt"', script)
+        self.assertIn('set_inode_field "/enginex/my dir/a b.txt" mode 0100644', script)
+        self.assertIn('symlink "/enginex/my link" "/data/my target"', script)
+
+        for bad_rel in ('../outside.txt', '/etc/passwd'):
+            with self.subTest(bad_rel=bad_rel):
+                bad_tar = self.tmp / f'bad-{abs(hash(bad_rel))}.tar.gz'
+                with tarfile.open(bad_tar, 'w:gz') as tf:
+                    top_dir = 'SCLIVE4-5.3.0.1-EngineX-OS-Data-Bundle'
+                    sums_data = f'{"0" * 64}  {bad_rel}\n'.encode()
+                    ti = tarfile.TarInfo(f'{top_dir}/SHA256SUMS')
+                    ti.size = len(sums_data)
+                    tf.addfile(ti, io.BytesIO(sums_data))
+                fake_img = self.tmp / 'dummy.img'
+                fake_img.write_bytes(b'\x00' * 4096)
+                with self.assertRaises(SystemExit) as cm:
+                    hiu.inject(fake_img, bad_tar, check=False)
+                self.assertIn('unsafe path in SHA256SUMS', str(cm.exception))
 
 if __name__ == '__main__':
     unittest.main()

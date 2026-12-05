@@ -19,11 +19,17 @@
 #define PIPE_BUF 4096
 #endif
 static int posix_split;
+static int inject_eintr;
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n);
 #define write posix_pipe_write
 #include "live_tap.h"
 #undef write
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n) {
+    if (inject_eintr > 0) {
+        inject_eintr--;
+        errno = EINTR;
+        return -1;
+    }
     if (posix_split && n > PIPE_BUF) n -= 3;
     return write(fd, buf, n);
 }
@@ -194,6 +200,28 @@ int main(void) {
     assert(seen_n % 4 == 0 && seen_n >= 4 * 30000 && bad == 0);
     sc_tap_off(&t7);
     close(r7);
+
+    /* 8. EINTR on write() must retry cleanly rather than treating it as EPIPE and shutting off the tap. */
+    unlink(path);
+    assert(!mkfifo(path, 0644));
+    struct sc_tap t8 = {.fd = -1};
+    int r8 = open(path, O_RDONLY | O_NONBLOCK);
+    assert(r8 >= 0 && sc_tap_connect(&t8, path));
+    t8.rate = 48000;
+    float l8[512], r8buf[512];
+    for (int i = 0; i < 512; i++) { l8[i] = 0.25f; r8buf[i] = -0.25f; }
+    sc_tap_push(&t8, l8, r8buf, 512);
+    inject_eintr = 3;
+    uint32_t w8 = sc_tap_drain_once(&t8, path);
+    assert(inject_eintr == 0);
+    assert(t8.on == 1 && t8.fd >= 0);
+    assert(w8 >= 510);
+    unsigned char got8[2048];
+    ssize_t n8 = read(r8, got8, sizeof got8);
+    assert(n8 == (ssize_t)(w8 * 4));
+    sc_tap_off(&t8);
+    close(r8);
+    puts("EINTR retry on write: tap stayed on and delivered frames");
 
     unlink(path);
     free(got);

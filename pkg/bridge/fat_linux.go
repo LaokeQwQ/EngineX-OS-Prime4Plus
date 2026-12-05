@@ -35,7 +35,7 @@ func unsafeToFree(path string) bool {
 	if unix.Fstat(int(f.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Size <= 0 {
 		return false // empty: an entry may still name a cluster FIBMAP does not show
 	}
-	block := 0
+	var block int32
 	if _, _, e := unix.Syscall(unix.SYS_IOCTL, f.Fd(), fibmap, uintptr(unsafe.Pointer(&block))); e != 0 || block <= 0 {
 		return false
 	}

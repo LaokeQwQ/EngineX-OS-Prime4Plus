@@ -56,6 +56,7 @@ static float samples[PAIRS][2][MAX_FRAMES], dry[2][MAX_FRAMES];
 static struct sc_gain gain[PAIRS];
 static struct sc_lim limiter[PAIRS];
 static struct sc_pfx_instance selector;
+static struct sc_pfx_ms selector_ms;
 static struct sc_tap tap;
 static struct sc_phono_state phono_st;
 static int32_t phono_in[MAX_FRAMES * 4], phono_out[MAX_FRAMES * 4];
@@ -63,7 +64,7 @@ static unsigned char gate[0x300];
 static char common;
 static volatile float observed;
 
-/* Engine locks all its memory (mlockall): on a deck the hook's 40 MB of BSS is
+/* Engine locks all its memory (mlockall): on a deck the hook's BSS is
  * resident before the first callback, so an audio block never takes a first-touch
  * page fault on this state. Untouched here, the first master effect change did:
  * 0.2 ms a pair to clear 488 KB of new pages, against 0.03 ms once they exist. */
@@ -101,6 +102,8 @@ static void master_block(unsigned frames)
 int main(void)
 {
     resident(limiter, sizeof limiter); resident(&selector, sizeof selector);
+    resident(&selector_ms, sizeof selector_ms);
+    selector.ms = &selector_ms;
     resident(&tap, sizeof tap);
     resident(&phono_st, sizeof phono_st);
     resident(phono_in, sizeof phono_in);
@@ -138,11 +141,11 @@ int main(void)
                             }
                         }
                     }
-                    int mode = (int)((block / 8) % 7); /* OFF, all selector modes (#195), transitions */
+                    int mode = (int)((block / 8) % 8); /* OFF, all selector modes (#195), Filter, transitions */
                     if (path == 2) {
                         selector.time_ms = ms;
                         sc_pfx_instance_prepare(&selector);
-                        sc_ms_prepare(&selector.ms);
+                        sc_ms_prepare(&selector_ms);
                     }
                     uint64_t start = now_ns();
                     if (path == 0) guards(frames);

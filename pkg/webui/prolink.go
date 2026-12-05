@@ -327,17 +327,31 @@ func (s *Server) prolinkPost(w http.ResponseWriter, r *http.Request) {
 	s.prolinkGet(w, r)
 }
 
-// prolinkToggle is POST /v1/enginex/prolink?share=0|1, the same setting as
-// /v1/enginex/prolink?share=1|0 toggles Pro DJ Link (announce + browse + export).
+// prolinkToggle is POST /v1/enginex/prolink?share=0|1 (or ?export=0|1), toggling
+// Pro DJ Link (announce + browse + export).
 func (s *Server) prolinkToggle(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if !q.Has("share") || (q.Get("share") != "0" && q.Get("share") != "1") {
+	hasShare, hasExport := q.Has("share"), q.Has("export")
+	if !hasShare && !hasExport {
 		fail(w, 400, errors.New("invalid setting"))
 		return
 	}
+	val := q.Get("share")
+	if hasShare && val != "0" && val != "1" {
+		fail(w, 400, errors.New("invalid setting"))
+		return
+	}
+	if hasExport {
+		expVal := q.Get("export")
+		if expVal != "0" && expVal != "1" || (hasShare && expVal != val) {
+			fail(w, 400, errors.New("invalid setting"))
+			return
+		}
+		val = expVal
+	}
 	s.uiMu.Lock()
 	v := s.loadUI()
-	v.ProlinkShare = q.Get("share") == "1"
+	v.ProlinkShare = val == "1"
 	err := s.saveUI(v, true)
 	s.uiMu.Unlock()
 	if err != nil {

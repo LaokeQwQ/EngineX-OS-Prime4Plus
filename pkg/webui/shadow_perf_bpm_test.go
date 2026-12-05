@@ -68,6 +68,7 @@ func TestShadowPerfCarriesTheBPMTheSourceDeckShows(t *testing.T) {
 		key := s.shadow.own[0].Key
 		s.shadow.mu.Unlock()
 		req := httptest.NewRequest("GET", "/peer/decks/1/perf?key="+url.QueryEscape(key), nil)
+		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "1")
 		w = httptest.NewRecorder()
 		s.peerPerfGet(w, req)

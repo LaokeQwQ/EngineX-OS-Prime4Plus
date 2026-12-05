@@ -123,7 +123,8 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 	}
 	var b Beacon
 	var srvTarget string
-	var firstA, targetA net.IP
+	var firstA net.IP
+	aRecords := map[string]net.IP{}
 	ptr := false
 	records := int(binary.BigEndian.Uint16(msg[6:])) + int(binary.BigEndian.Uint16(msg[8:])) + int(binary.BigEndian.Uint16(msg[10:]))
 	for ; records > 0; records-- {
@@ -162,8 +163,9 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 			if firstA == nil {
 				firstA = ip
 			}
-			if srvTarget != "" && strings.EqualFold(name, srvTarget) {
-				targetA = ip
+			key := strings.ToLower(name)
+			if _, exists := aRecords[key]; !exists {
+				aRecords[key] = ip
 			}
 		}
 		off = data + size
@@ -172,7 +174,10 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 		return Beacon{}, nil, false
 	}
 	b.Service = beaconService
-	chosenIP := targetA
+	var chosenIP net.IP
+	if srvTarget != "" {
+		chosenIP = aRecords[strings.ToLower(srvTarget)]
+	}
 	if chosenIP == nil {
 		chosenIP = firstA
 	}

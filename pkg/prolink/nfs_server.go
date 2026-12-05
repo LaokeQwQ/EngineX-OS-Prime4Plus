@@ -247,9 +247,20 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 	if !ok {
 		return out.u32(nfsStale).Bytes()
 	}
+	var fs *os.Root
+	if proc == 1 || proc == 4 || proc == 6 || proc == 16 {
+		if _, _, isStream := s.stream(rel); !isStream && s.rootInfo != nil {
+			var err error
+			fs, err = s.openRoot()
+			if err != nil {
+				return out.u32(nfsNoEnt).Bytes()
+			}
+			defer fs.Close()
+		}
+	}
 	switch proc {
 	case 1: // GETATTR
-		fi, st := s.stat(rel)
+		fi, st := s.statIn(fs, rel)
 		if st != nfsOK {
 			return out.u32(st).Bytes()
 		}
@@ -260,11 +271,11 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 		if r.err != nil {
 			return nil
 		}
-		child, st := s.child(rel, name)
+		child, st := s.childIn(fs, rel, name)
 		if st != nfsOK {
 			return out.u32(st).Bytes()
 		}
-		fi, st := s.stat(child)
+		fi, st := s.statIn(fs, child)
 		if st != nfsOK {
 			return out.u32(st).Bytes()
 		}
@@ -277,13 +288,13 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 		if r.err != nil {
 			return nil
 		}
-		fi, st := s.stat(rel)
+		fi, st := s.statIn(fs, rel)
 		if st == nfsOK && !fi.Mode().IsRegular() {
 			st = nfsAccess
 		}
 		var data []byte
 		if st == nfsOK {
-			data, st = s.read(rel, off, min(count, nfsChunk))
+			data, st = s.readIn(fs, rel, off, min(count, nfsChunk))
 		}
 		if st != nfsOK {
 			return out.u32(st).Bytes()
@@ -296,14 +307,14 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 		if r.err != nil {
 			return nil
 		}
-		fi, st := s.stat(rel)
+		fi, st := s.statIn(fs, rel)
 		if st == nfsOK && !fi.IsDir() {
 			st = nfsNotDir
 		}
 		if st != nfsOK {
 			return out.u32(st).Bytes()
 		}
-		entries, err := s.readDir(rel)
+		entries, err := s.readDirIn(fs, rel)
 		if err != nil {
 			return out.u32(nfsIO).Bytes()
 		}
@@ -340,14 +351,18 @@ func (s *NFSServer) nfs(proc uint32, r *reader, out *xdr) []byte {
 // plain component are refused; a case-insensitive match is accepted, as on
 // the FAT/exFAT sticks players use.
 func (s *NFSServer) child(dir, name string) (string, uint32) {
+	return s.childIn(nil, dir, name)
+}
+
+func (s *NFSServer) childIn(fs *os.Root, dir, name string) (string, uint32) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
 		return "", nfsNoEnt
 	}
 	rel := path.Join(dir, name)
-	if _, err := s.lstat(rel); err == nil {
+	if _, err := s.lstatIn(fs, rel); err == nil {
 		return rel, nfsOK
 	}
-	entries, err := s.readDir(dir)
+	entries, err := s.readDirIn(fs, dir)
 	if err != nil {
 		return "", nfsNoEnt
 	}
@@ -361,6 +376,10 @@ func (s *NFSServer) child(dir, name string) (string, uint32) {
 
 // stat refuses a path if any component is a symlink.
 func (s *NFSServer) stat(rel string) (os.FileInfo, uint32) {
+	return s.statIn(nil, rel)
+}
+
+func (s *NFSServer) statIn(fs *os.Root, rel string) (os.FileInfo, uint32) {
 	p := ""
 	var fi os.FileInfo
 	var err error
@@ -368,12 +387,12 @@ func (s *NFSServer) stat(rel string) (os.FileInfo, uint32) {
 	if rel == "" {
 		parts = nil
 	}
-	if fi, err = s.lstat(p); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+	if fi, err = s.lstatIn(fs, p); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 		return nil, nfsNoEnt
 	}
 	for _, part := range parts {
 		p = filepath.Join(p, part)
-		if fi, err = s.lstat(p); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		if fi, err = s.lstatIn(fs, p); err != nil || fi.Mode()&os.ModeSymlink != 0 {
 			return nil, nfsNoEnt
 		}
 	}
@@ -398,24 +417,31 @@ func (s *NFSServer) stream(rel string) (*os.Root, string, bool) {
 	return s.streams[0], rest, true
 }
 
-func (s *NFSServer) lstat(rel string) (os.FileInfo, error) {
+func (s *NFSServer) lstatIn(fs *os.Root, rel string) (os.FileInfo, error) {
 	if r, sub, ok := s.stream(rel); ok {
 		return r.Lstat(sub)
 	}
-	if s.rootInfo != nil {
-		fs, err := s.openRoot()
-		if err != nil {
-			return nil, err
-		}
-		defer fs.Close()
+	if fs != nil {
 		if rel == "" {
 			rel = "."
 		}
 		return fs.Lstat(rel)
 	}
+	if s.rootInfo != nil {
+		opened, err := s.openRoot()
+		if err != nil {
+			return nil, err
+		}
+		defer opened.Close()
+		if rel == "" {
+			rel = "."
+		}
+		return opened.Lstat(rel)
+	}
 	return os.Lstat(filepath.Join(s.Root, rel))
 }
-func (s *NFSServer) readDir(rel string) ([]os.DirEntry, error) {
+
+func (s *NFSServer) readDirIn(fs *os.Root, rel string) ([]os.DirEntry, error) {
 	if r, sub, ok := s.stream(rel); ok {
 		if sub == "." { // the virtual directory lists every stream directory
 			var all []os.DirEntry
@@ -426,18 +452,29 @@ func (s *NFSServer) readDir(rel string) ([]os.DirEntry, error) {
 		}
 		return rootDir(r, sub), nil
 	}
+	if fs != nil {
+		if rel == "" {
+			rel = "."
+		}
+		f, err := fs.Open(rel)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return f.ReadDir(-1)
+	}
 	if s.rootInfo == nil {
 		return os.ReadDir(filepath.Join(s.Root, rel))
 	}
-	fs, err := s.openRoot()
+	opened, err := s.openRoot()
 	if err != nil {
 		return nil, err
 	}
-	defer fs.Close()
+	defer opened.Close()
 	if rel == "" {
 		rel = "."
 	}
-	f, err := fs.Open(rel)
+	f, err := opened.Open(rel)
 	if err != nil {
 		return nil, err
 	}
@@ -474,16 +511,18 @@ func (s *NFSServer) openRoot() (*os.Root, error) {
 	return fs, nil
 }
 
-func (s *NFSServer) read(rel string, off, count uint32) ([]byte, uint32) {
+func (s *NFSServer) readIn(fs *os.Root, rel string, off, count uint32) ([]byte, uint32) {
 	var f *os.File
 	var err error
 	if r, sub, ok := s.stream(rel); ok {
 		f, err = r.Open(sub)
+	} else if fs != nil {
+		f, err = fs.Open(rel)
 	} else if s.rootInfo != nil {
-		var fs *os.Root
-		if fs, err = s.openRoot(); err == nil {
-			f, err = fs.Open(rel)
-			fs.Close() // the open file keeps its own reference until read returns
+		var opened *os.Root
+		if opened, err = s.openRoot(); err == nil {
+			f, err = opened.Open(rel)
+			opened.Close() // the open file keeps its own reference until read returns
 		}
 	} else {
 		f, err = os.Open(filepath.Join(s.Root, rel))
@@ -511,9 +550,10 @@ func (s *NFSServer) fattr(out *xdr, rel string, fi os.FileInfo) {
 	if fi.IsDir() {
 		kind, mode = 2, 0o40555
 	}
-	size := uint32(min(fi.Size(), 1<<32-1))
+	size := uint32(min(uint64(max(fi.Size(), 0)), uint64(1<<32-1)))
+	blocks := uint32((uint64(size) + 511) / 512)
 	t := uint32(fi.ModTime().Unix())
-	out.u32(kind).u32(mode).u32(1).u32(0).u32(0).u32(size).u32(4096).u32(0).u32((size + 511) / 512).u32(1).u32(fileID(rel))
+	out.u32(kind).u32(mode).u32(1).u32(0).u32(0).u32(size).u32(4096).u32(0).u32(blocks).u32(1).u32(fileID(rel))
 	for i := 0; i < 3; i++ {
 		out.u32(t).u32(0)
 	}

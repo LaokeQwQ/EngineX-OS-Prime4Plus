@@ -38,15 +38,23 @@ installed_relay_unit() {
 
 migrate_relay() {
     current=/var/lib/enginex-relay
+    private_current=/var/lib/private/enginex-relay
+    unit_file=${1:-}
+    dynamic_user=0
+    if [ -n "$unit_file" ] && [ -f "$unit_file" ] &&
+        grep -Eq '^[[:space:]]*DynamicUser[[:space:]]*=[[:space:]]*yes([[:space:]]|$)' "$unit_file"; then
+        dynamic_user=1
+    fi
     if [ -e "$relay_previous_state" ] && [ "$(readlink -f "$relay_previous_state")" != "$(readlink -f "$current")" ]; then
         # DynamicUser keeps the real state under /var/lib/private.
         source=$(readlink -f "$relay_previous_state")
         [ -d "$source" ] || { echo 'Legacy relay state is not a directory' >&2; return 1; }
         case "$source" in
-            "$relay_previous_state"|/var/lib/private/sc5000-relay) ;;
+            "$relay_previous_state") ;;
+            /var/lib/private/sc5000-relay) dynamic_user=1 ;;
             *) echo 'Refusing an unrelated legacy relay state symlink' >&2; return 1 ;;
         esac
-        if [ -e "$current" ] || [ -L "$current" ]; then
+        if [ -e "$current" ] || [ -L "$current" ] || [ -e "$private_current" ] || [ -L "$private_current" ]; then
             echo 'Both old and new relay state exist; keep a backup and resolve them before upgrading' >&2
             return 1
         fi
@@ -73,7 +81,14 @@ migrate_relay() {
         fi
     done
     if [ -n "$source" ]; then
-        mv "$source" "$current"
+        if [ "$dynamic_user" = 1 ]; then
+            mkdir -p /var/lib/private
+            chmod 0700 /var/lib/private
+            mv "$source" "$private_current"
+            ln -s private/enginex-relay "$current"
+        else
+            mv "$source" "$current"
+        fi
         [ ! -L "$relay_previous_state" ] || rm "$relay_previous_state"
         ln -s enginex-relay "$relay_previous_state"
     fi

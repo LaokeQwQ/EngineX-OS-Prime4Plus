@@ -116,7 +116,7 @@ func TestRestoreStockCleanupCommand(t *testing.T) {
 		t.Fatalf("%v: %s", err, output)
 	}
 	got, err := os.ReadFile(log)
-	want := "systemctl <stop> <engine.service>\nrm <-rf> <--> </data/AppDataUser/AIR Music Technology/Engine/.cache/qml>\nsync\nsystemctl <poweroff>\n"
+	want := "systemctl <stop> <engine.service>\nrm <-rf> <--> </data/AppDataUser/AIR Music Technology/Engine/.cache/qml>\nsync\nsystemctl <poweroff> <--no-block>\n"
 	if err != nil || string(got) != want {
 		t.Fatalf("cleanup commands %q, %v", got, err)
 	}

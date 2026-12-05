@@ -166,8 +166,9 @@ func InstallFilePacedChecked(src, dst string, chunk int, flushBytes int64, pace 
 		err = pace(0, 0)
 	}
 	if err == nil {
-		_ = syncPath(dir)
-		err = tmp.Sync()
+		if err = syncPath(dir); err == nil {
+			err = tmp.Sync()
+		}
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -216,10 +217,11 @@ func writeAndRenameLast(ctx context.Context, dst string, write func(*os.File) er
 	if err = write(tmp); err == nil {
 		cutWrite("dirsync " + dst)
 		if err = ctx.Err(); err == nil {
-			_ = syncPath(dir)
-			cutWrite("filesync " + dst)
-			if err = ctx.Err(); err == nil {
-				err = tmp.Sync()
+			if err = syncPath(dir); err == nil {
+				cutWrite("filesync " + dst)
+				if err = ctx.Err(); err == nil {
+					err = tmp.Sync()
+				}
 			}
 		}
 	}
@@ -263,10 +265,13 @@ func RenameFileCtx(ctx context.Context, src, dst string) error {
 		return err
 	}
 	cut("replacing " + dst)
-	_ = syncPath(filepath.Dir(dst))
-	_ = syncPath(dst)
+	dirErr := syncPath(filepath.Dir(dst))
+	dstErr := syncPath(dst)
 	cut("renamed " + dst)
-	return nil
+	if dirErr != nil {
+		return dirErr
+	}
+	return dstErr
 }
 
 // RemoveFile removes path so that a pull leaves the file or no entry: held open, the file keeps
@@ -281,9 +286,9 @@ func RemoveFile(path string) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	_ = syncPath(filepath.Dir(path))
+	dirErr := syncPath(filepath.Dir(path))
 	cut("removed " + path)
-	return nil
+	return dirErr
 }
 
 // CleanTemps removes what a cut ReplaceFile left in dir and reports how many files went.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"os"
@@ -159,10 +160,10 @@ func (m *embeddedProlink) scheduleRetryLocked() {
 		cb := m.onRetry
 		m.mu.Unlock()
 		if cb != nil {
-			cb()
+			runRecovered("embedded-prolink-retry", cb)
 			return
 		}
-		m.Reconcile()
+		runRecovered("embedded-prolink-retry", m.Reconcile)
 	})
 }
 
@@ -246,7 +247,15 @@ func (m *embeddedProlink) Reconcile() {
 	log.Printf("stream-sync: embedded prolink starting (bind=%s)", opts.BindIP)
 	go func() {
 		defer close(done)
-		err := runner(ctx, opts)
+		err := func() (runErr error) {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("stream-sync: recovered panic in embedded prolink: %v\n%s", r, debug.Stack())
+					runErr = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			return runner(ctx, opts)
+		}()
 		m.mu.Lock()
 		if !m.stopped && m.runGen == myGen {
 			m.cancel = nil
@@ -260,8 +269,8 @@ func (m *embeddedProlink) Reconcile() {
 					}
 					m.scheduleRetryLocked()
 				} else {
-					m.retryStep = 0
-					log.Printf("stream-sync: embedded prolink exited: %v", err)
+					log.Printf("stream-sync: embedded prolink exited: %v (retrying with backoff)", err)
+					m.scheduleRetryLocked()
 				}
 			} else {
 				m.retryStep = 0

@@ -12,6 +12,7 @@
 #ifndef ENGINEX_HOOK_FEATURES_H
 #define ENGINEX_HOOK_FEATURES_H
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -117,18 +118,48 @@ static uint64_t hf_parse(const char *text, size_t size, unsigned *unknown) {
 
 static void hf_log(const char *text);
 
+static int hf_write_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        long w = syscall(SYS_write, fd, buf + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (w == 0) return 0;
+        off += (size_t)w;
+    }
+    return 1;
+}
+
 /* Only the first reader gets here (hf_state), so one static buffer is enough. A file
  * larger than it would lose names at its end: refuse it whole and say so. */
 static char hf_text[64 * 1024];
 static uint64_t hf_read(const char *path, unsigned *unknown) {
-    long fd = syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    long fd;
+    do {
+        fd = syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0;
     size_t got = 0;
-    long n = 1;
-    while (got < sizeof hf_text && (n = syscall(SYS_read, (int)fd, hf_text + got, sizeof hf_text - got)) > 0)
+    while (got < sizeof hf_text) {
+        long n = syscall(SYS_read, (int)fd, hf_text + got, sizeof hf_text - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
         got += (size_t)n;
+    }
     char more;
-    int too_large = got == sizeof hf_text && syscall(SYS_read, (int)fd, &more, 1) > 0;
+    int too_large = 0;
+    if (got == sizeof hf_text) {
+        long n;
+        do {
+            n = syscall(SYS_read, (int)fd, &more, 1);
+        } while (n < 0 && errno == EINTR);
+        too_large = n > 0;
+    }
     syscall(SYS_close, (int)fd);
     if (too_large) {
         hf_log("engine-ui-hook: hook-disable.conf is larger than 64 KiB; ignored\n");
@@ -142,7 +173,7 @@ static uint64_t hf_mask;
 static int hf_state; /* 0 not read, 1 being read, 2 read */
 
 static void hf_log(const char *text) {
-    if (text[0]) syscall(SYS_write, STDERR_FILENO, text, strlen(text));
+    if (text[0]) (void)hf_write_all(STDERR_FILENO, text, strlen(text));
 }
 
 static uint64_t hf_with_needs(uint64_t mask) {
@@ -151,16 +182,20 @@ static uint64_t hf_with_needs(uint64_t mask) {
     return mask;
 }
 
-/* Build and deck mask, read once. A caller racing the first read gets the build mask. */
+/* Build and deck mask, read once. A caller racing the first read gets the build mask plus any runtime-off bits. */
 static uint64_t hf_disabled(void) {
-    if (__atomic_load_n(&hf_state, __ATOMIC_ACQUIRE) == 2) return hf_mask;
+    if (__atomic_load_n(&hf_state, __ATOMIC_ACQUIRE) == 2)
+        return __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE);
     unsigned unknown = 0;
     uint64_t mask = hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL));
     int expected = 0;
-    if (!__atomic_compare_exchange_n(&hf_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return expected == 2 ? __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE) : mask;
+    if (!__atomic_compare_exchange_n(&hf_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (expected == 2) return __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE);
+        return mask | __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE);
+    }
     mask = hf_with_needs(mask | hf_read(hf_path, &unknown));
-    __atomic_store_n(&hf_mask, mask, __ATOMIC_RELEASE);
+    /* Merge with any bits hf_runtime_off() added while hf_state == 1 so none are lost. */
+    mask = __atomic_or_fetch(&hf_mask, mask, __ATOMIC_ACQ_REL);
     __atomic_store_n(&hf_state, 2, __ATOMIC_RELEASE);
     if (unknown) hf_log("engine-ui-hook: hook-disable.conf names an unknown feature; ignored\n");
     return mask;
@@ -185,8 +220,9 @@ static int hf_on(int feature) {
 __attribute__((unused)) static void hf_runtime_off(int feature) {
     if (feature <= HF_ALWAYS || feature >= HF_COUNT) return;
     hf_disabled();
-    __atomic_or_fetch(&hf_unavailable, UINT64_C(1) << feature, __ATOMIC_RELEASE);
-    __atomic_or_fetch(&hf_mask, UINT64_C(1) << feature, __ATOMIC_RELEASE);
+    uint64_t bit = UINT64_C(1) << feature;
+    __atomic_or_fetch(&hf_unavailable, bit, __ATOMIC_RELEASE);
+    __atomic_or_fetch(&hf_mask, hf_with_needs(bit), __ATOMIC_RELEASE);
 }
 
 /* "gateway,stems" for a mask; "" when it names nothing. */
@@ -221,8 +257,9 @@ static const char *hf_state_path = HOOK_FEATURES_STATE_PATH; /* tests point it e
  * its line would show a waveform that stands still.
  * Written to a temporary file and renamed, so a reader never sees half of it. */
 static void hf_publish(void) {
-    char build_off[512], off[512], text[1100], tmp[256], dir[256];
-    hf_names_of(hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL)) | hf_unavailable, build_off, sizeof build_off);
+    char build_off[512], off[512], text[1100], tmp[288], dir[256];
+    uint64_t unavail = __atomic_load_n(&hf_unavailable, __ATOMIC_ACQUIRE);
+    hf_names_of(hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL)) | unavail, build_off, sizeof build_off);
     hf_names_of(hf_disabled(), off, sizeof off);
     int n = snprintf(text, sizeof text, "pid=%d\nbuild=%s\noff=%s\n%s", (int)getpid(), build_off, off,
                      hf_on(HF_SHADOW_PAUSED_FOLLOW) && !(__atomic_load_n(&hf_unproven, __ATOMIC_ACQUIRE) & (UINT64_C(1) << HF_SHADOW_PAUSED_FOLLOW)) ? "on=shadow-paused-follow\n" : "");
@@ -233,12 +270,17 @@ static void hf_publish(void) {
         *slash = 0;
         mkdir(dir, 0755);
     }
-    if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp", hf_state_path) >= sizeof tmp) return;
-    long fd = syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    long pid = (long)getpid();
+    long tid = (long)syscall(SYS_gettid);
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp.%ld.%ld", hf_state_path, pid, tid) >= sizeof tmp) return;
+    long fd;
+    do {
+        fd = syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return;
-    long w = syscall(SYS_write, (int)fd, text, (size_t)n);
-    syscall(SYS_close, (int)fd);
-    if (w != n || rename(tmp, hf_state_path) != 0) unlink(tmp);
+    int ok = hf_write_all((int)fd, text, (size_t)n);
+    if (syscall(SYS_close, (int)fd) != 0) ok = 0;
+    if (!ok || rename(tmp, hf_state_path) != 0) unlink(tmp);
 }
 
 /* A feature that is installed but depends on something Engine has yet to do in this

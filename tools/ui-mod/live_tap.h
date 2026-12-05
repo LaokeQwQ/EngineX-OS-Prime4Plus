@@ -103,7 +103,10 @@ static inline int sc_tap_connect(struct sc_tap *t, const char *path) {
     } else if (!S_ISFIFO(st.st_mode)) {
         return 0;
     }
-    int fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    int fd;
+    do {
+        fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return 0; /* ENXIO: no reader yet */
     if (fstat(fd, &st) || !S_ISFIFO(st.st_mode)) { close(fd); return 0; } /* swapped since lstat */
     t->fd = fd;
@@ -151,17 +154,25 @@ static inline uint32_t sc_tap_drain_once(struct sc_tap *t, const char *path) {
             t->phase += step;
         }
         uint32_t used = (uint32_t)t->phase;
-        /* The audio thread may have lapped what was just read: discard it. */
-        if ((uint32_t)(__atomic_load_n(&t->head, __ATOMIC_ACQUIRE) - t->tail) > SC_TAP_FRAMES) {
+        /* The audio thread may have lapped what was just read: discard it.
+         * Acquire fence orders the ring payload loads above before the verification head load on ARM. */
+#if !defined(__SANITIZE_THREAD__)
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
+        uint32_t head2 = __atomic_load_n(&t->head, __ATOMIC_ACQUIRE);
+        if ((uint32_t)(head2 - t->tail) > SC_TAP_FRAMES) {
             t->dropped += used;
-            __atomic_store_n(&t->tail, __atomic_load_n(&t->head, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+            __atomic_store_n(&t->tail, head2, __ATOMIC_RELEASE);
             t->phase = 0;
             return written;
         }
         __atomic_store_n(&t->tail, t->tail + used, __ATOMIC_RELEASE);
         t->phase -= used;
         if (!n) return written;
-        ssize_t w = write(t->fd, out, (size_t)n * 4);
+        ssize_t w;
+        do {
+            w = write(t->fd, out, (size_t)n * 4);
+        } while (w < 0 && errno == EINTR);
         if (w < 0) {
             if (errno == EAGAIN) { t->dropped += n; return written; } /* reader is slow: drop */
             sc_tap_off(t); /* EPIPE: reader gone */

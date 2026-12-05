@@ -343,6 +343,58 @@ static void test_ui_poll_without_dsp(void) {
     puts("UI LED brightness still follows settings with DSP guards off: PASS");
 }
 
+struct hf_race_arg {
+    pthread_barrier_t *bar;
+    int role;
+};
+static void *hf_race_worker(void *p) {
+    struct hf_race_arg *a = (struct hf_race_arg *)p;
+    pthread_barrier_wait(a->bar);
+    if (a->role == 0) {
+        for (int i = 0; i < 40; i++) (void)hf_disabled();
+    } else if (a->role == 1) {
+        hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
+        hf_publish();
+    } else {
+        for (int i = 0; i < 8; i++) hf_publish();
+    }
+    return NULL;
+}
+
+static void test_concurrent_runtime_off_and_publish(void) {
+    hf_state_path = state;
+    write_file(conf, "stems\n");
+    hf_path = conf;
+    for (int iter = 0; iter < 16; iter++) {
+        hf_reload();
+        pthread_barrier_t bar;
+        assert(pthread_barrier_init(&bar, NULL, 4) == 0);
+        struct hf_race_arg args[4] = {{&bar, 0}, {&bar, 1}, {&bar, 2}, {&bar, 2}};
+        pthread_t th[4];
+        for (int i = 0; i < 4; i++) assert(pthread_create(&th[i], NULL, hf_race_worker, &args[i]) == 0);
+        for (int i = 0; i < 4; i++) assert(pthread_join(th[i], NULL) == 0);
+        assert(pthread_barrier_destroy(&bar) == 0);
+        /* Neither hook-disable.conf nor hf_runtime_off() may be lost across races. */
+        assert(!hf_on(HF_STEMS));
+        assert(!hf_on(HF_ZOOM30));
+        assert(!hf_on(HF_SHADOW_PAUSED_FOLLOW));
+        assert(hf_on(HF_GATEWAY));
+        hf_publish();
+        char text[256];
+        read_state(text, sizeof text);
+        assert(strstr(text, "build=zoom30,shadow-paused-follow\n") != NULL);
+        assert(strstr(text, "off=stems,zoom30,shadow-paused-follow\n") != NULL);
+    }
+    /* No leftover PID/TID temp files remain in dir. */
+    DIR *d = opendir(dir);
+    assert(d);
+    for (struct dirent *e; (e = readdir(d)) != NULL;)
+        assert(strstr(e->d_name, ".tmp.") == NULL);
+    closedir(d);
+    use_conf(NULL);
+    puts("concurrent hf_disabled/hf_runtime_off/hf_publish loses no bits or tmp files: PASS");
+}
+
 int main(void) {
     assert(mkdtemp(dir));
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
@@ -360,6 +412,7 @@ int main(void) {
     test_phono_out_switch();
     test_runtime_hooks();
     test_publish();
+    test_concurrent_runtime_off_and_publish();
     test_ui_poll_without_dsp();
     unlink(state);
     unlink(conf);

@@ -465,6 +465,10 @@ func healWithHooksAndResizedContextPreChecked(
 		if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE IF NOT EXISTS GuardianReanalysis(trackId INTEGER NOT NULL,field TEXT NOT NULL,reason TEXT NOT NULL,PRIMARY KEY(trackId,field))"); err != nil {
 			return r, nil, err
 		}
+	} else if isHistory {
+		if err := tuneHistoryContext(ctx, db); err != nil {
+			return r, nil, err
+		}
 	} else if err := tuneContext(ctx, db, false); err != nil {
 		return r, nil, err
 	}
@@ -1783,8 +1787,9 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 			pageSize:   mountDiscoveryPageSize,
 		})
 		pathRemUnknown := false
+		pathIdleCleanCapOnly := false
 		if err == nil && !passRes.stoppedEarly && ctx.Err() == nil {
-			s18Rem, s18Stopped, s18Err := normalizeTrackPathsMount(ctx, db, mount, dbUUID, &r)
+			s18Rem, s18Stopped, s18IdleCleanOnly, s18Err := normalizeTrackPathsMount(ctx, db, mount, dbUUID, &r)
 			if s18Err != nil {
 				err = s18Err
 			} else {
@@ -1793,7 +1798,9 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				} else if s18Rem > 0 {
 					passRes.nfdRemaining += s18Rem
 				}
-				if s18Stopped || s18Rem != 0 {
+				if s18IdleCleanOnly {
+					pathIdleCleanCapOnly = true
+				} else if s18Stopped || s18Rem != 0 {
 					passRes.stoppedEarly = true
 				}
 			}
@@ -1802,7 +1809,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		switch {
 		case err != nil && !isContextStop(ctx, err) && !(dataOnly && budgetExpired(ctx, err)):
 			pathsStatus, pathsNote = HealFailed, "failed: "+err.Error()
-		case err != nil || passRes.stoppedEarly:
+		case err != nil || passRes.stoppedEarly || pathIdleCleanCapOnly:
 			pathsStatus, pathsNote = HealDeferred, "stopped at the mount budget, goes on at the next mount"
 		}
 		if pathRemUnknown {

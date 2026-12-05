@@ -16,7 +16,7 @@ bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 
 DJFX = "Skins/Embedded/Views/MainView/Fx/DJFx.qml"
-LAB = Path(legacy.LAB)
+LAB = legacy.lab_path()
 # The SC LIVE 2 / 4 run the SC LIVE 4 Engine: its unpacked official rootfs first, then the other lab copies.
 ASSIGNMENTS = ("sclive4-rea61-followup/rootfs/usr/Engine/AssignmentFiles/PresetAssignmentFiles",
                "5.3.0/sandbox/root/usr/Engine/AssignmentFiles/PresetAssignmentFiles",

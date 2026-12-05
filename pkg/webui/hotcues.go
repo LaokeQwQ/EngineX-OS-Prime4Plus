@@ -189,24 +189,32 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 // Engine has the library open (no outside writer while Engine does, BH-GC2-1).
 // It reports whether the edit was queued.
 // The caller holds the volume's lock in ctx.
-func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) bool {
+func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) (bool, error) {
 	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
 	if st, err := os.Stat(dbPath); err != nil || st.Size() == 0 {
-		return false
+		return false, nil
 	}
 	if enginedb.LibraryInUse(driveDir) {
 		err := enginedb.QueuePending(ctx, driveDir, func(p *enginedb.Pending) {
 			p.HotCues = append(p.HotCues, enginedb.PendingCue{TrackID: trackID, Index: slotIndex, Label: label, Color: colorHex, PositionMS: posMS})
 		})
-		return err == nil
+		if err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	db, err := enginedb.OpenLibraryRW(ctx, driveDir, "_pragma=busy_timeout(1000)")
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer db.Close()
-	_ = enginedb.SetQuickCue(context.Background(), db, trackID, slotIndex, label, colorHex, posMS)
-	return false
+	if err := enginedb.SetQuickCue(ctx, db, trackID, slotIndex, label, colorHex, posMS); err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return false, nil
+		}
+		return false, err
+	}
+	return false, nil
 }
 
 func (s *Server) handleHotCues(w http.ResponseWriter, r *http.Request) {
@@ -387,7 +395,11 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pending := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
+	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
 
 	respond(w, hotCuesResponse{
 		Drive:   req.Drive,

@@ -214,7 +214,7 @@ static struct se_state {
     struct se_frame *fr; int nfr, capfr; size_t fr_bytes;
     struct se_pkt *pk; int npk, cappk, headpk; size_t pk_bytes;
     float *win; int64_t win_first, win_frames, win_cap; int win_done;
-    void *out[8]; int nout;       /* real-encoder packets due to Engine after a take-over */
+    void **out; int nout, capout; /* real-encoder packets due to Engine after a take-over */
     char why[96];
 } st = {.conn_fd = -1};
 static int se_listen_fd = -1;
@@ -232,6 +232,7 @@ static void se_drop_state(void) {
     free(st.fr);
     free(st.pk);
     free(st.win);
+    free(st.out);
     if (st.conn_fd >= 0) close(st.conn_fd);
     memset(&st, 0, sizeof st);
     st.conn_fd = -1;
@@ -258,9 +259,15 @@ static int se_peer_ok(int fd) {
     if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cr, &l) || cr.pid <= 0) return 0;
     char path[48], buf[256];
     snprintf(path, sizeof path, "/proc/%d/stat", (int)cr.pid);
-    int sfd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    int sfd;
+    do {
+        sfd = (int)syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
+    } while (sfd < 0 && errno == EINTR);
     if (sfd < 0) return 0;
-    ssize_t n = read(sfd, buf, sizeof buf - 1);
+    ssize_t n;
+    do {
+        n = read(sfd, buf, sizeof buf - 1);
+    } while (n < 0 && errno == EINTR);
     close(sfd);
     if (n <= 0) return 0;
     buf[n] = 0;
@@ -491,6 +498,21 @@ out:
     return ok;
 }
 
+static int se_push_out(void *pkt) {
+    if (st.nout == st.capout) {
+        int cap = st.capout ? st.capout * 2 : 16;
+        void **p = realloc(st.out, (size_t)cap * sizeof *p);
+        if (!p) return 0;
+        st.out = p;
+        st.capout = cap;
+    }
+    void *q = se.av_packet_alloc();
+    if (!q) return 0;
+    se.av_packet_move_ref(q, pkt);
+    st.out[st.nout++] = q;
+    return 1;
+}
+
 /* Engine's real encoder takes over. It sees SE_WARM kept frames before `from` and every kept frame after it;
  * its packets before `from` are dropped. With from == -1024 and nothing kept it simply encodes everything,
  * exactly as stock. With flush it is also drained (Engine already sent NULL). */
@@ -508,13 +530,9 @@ static void se_take_over(int64_t from, const char *why, int flush) {
         if (i == st.nfr && !flush) break;
         if (se.send_frame(st.ctx, i < st.nfr ? st.fr[i].f : NULL) < 0) break;
         while (se.receive_packet(st.ctx, pkt) == 0) {
-            void *q = NULL;
-            if (SE_AT(pkt, SE_P_PTS, int64_t) - st.base >= from && st.nout < 8 && (q = se.av_packet_alloc())) {
-                se.av_packet_move_ref(q, pkt);
-                st.out[st.nout++] = q;
-            } else {
-                se.av_packet_unref(pkt);
-            }
+            if (SE_AT(pkt, SE_P_PTS, int64_t) - st.base >= from && se_push_out(pkt))
+                continue;
+            se.av_packet_unref(pkt);
         }
     }
     if (pkt) se.av_packet_free(&pkt);
@@ -529,7 +547,7 @@ static int se_pop_out(void *dst) {
     if (!st.nout) return 0;
     se.av_packet_move_ref(dst, st.out[0]);
     se.av_packet_free(&st.out[0]);
-    memmove(st.out, st.out + 1, (size_t)(st.nout - 1) * sizeof *st.out);
+    if (st.nout > 1) memmove(st.out, st.out + 1, (size_t)(st.nout - 1) * sizeof *st.out);
     st.nout--;
     return 1;
 }
@@ -578,6 +596,10 @@ static int se_send_frame(void *ctx, const void *frame, void *rs) {
     int (*real)(void *, const void *) = (int (*)(void *, const void *))rs;
     if (!ctx || ctx != __atomic_load_n(&st.ctx, __ATOMIC_ACQUIRE)) return real(ctx, frame);
     pthread_mutex_lock(&se_mu);
+    if (st.ctx != ctx) {
+        pthread_mutex_unlock(&se_mu);
+        return real(ctx, frame);
+    }
     int rc = 0;
     if (st.mode == SE_PASS) {
         se_refuse_pending();
@@ -642,6 +664,10 @@ static int se_receive_packet(void *ctx, void *pkt, void *rr) {
     int (*real)(void *, void *) = (int (*)(void *, void *))rr;
     if (!ctx || ctx != __atomic_load_n(&st.ctx, __ATOMIC_ACQUIRE)) return real(ctx, pkt);
     pthread_mutex_lock(&se_mu);
+    if (st.ctx != ctx) {
+        pthread_mutex_unlock(&se_mu);
+        return real(ctx, pkt);
+    }
     int rc = 0;
     if (se_pop_out(pkt)) goto done;
     if (st.mode != SE_SUB) {
@@ -691,10 +717,12 @@ done:
 static void se_free_context(void **pctx, void *rf) {
     if (pctx && *pctx && *pctx == __atomic_load_n(&st.ctx, __ATOMIC_ACQUIRE)) {
         pthread_mutex_lock(&se_mu);
-        if (st.mode == SE_SUB)
-            se_log("Engine wrote %lld renderer packets for %lld frames", (long long)st.handed, (long long)st.sent);
-        se_drop_state();
-        __atomic_store_n(&st.ctx, NULL, __ATOMIC_RELEASE);
+        if (st.ctx == *pctx) {
+            if (st.mode == SE_SUB)
+                se_log("Engine wrote %lld renderer packets for %lld frames", (long long)st.handed, (long long)st.sent);
+            se_drop_state();
+            __atomic_store_n(&st.ctx, NULL, __ATOMIC_RELEASE);
+        }
         pthread_mutex_unlock(&se_mu);
     }
     ((void (*)(void **))rf)(pctx);

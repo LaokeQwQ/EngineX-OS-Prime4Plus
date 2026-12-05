@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -131,7 +133,7 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 	}
 
 	if stateDir == "" {
-		stateDir = os.TempDir()
+		return "", errors.New("state directory is required to install cloudflared")
 	}
 	dst := filepath.Join(stateDir, "bin", "cloudflared")
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
@@ -144,6 +146,17 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 		return "", err
 	}
 	hc := &http.Client{Timeout: 10 * time.Minute}
+	if strings.HasPrefix(strings.ToLower(dlURL), "https://") {
+		hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+			if !strings.EqualFold(r.URL.Scheme, "https") {
+				return errors.New("refusing HTTPS to non-HTTPS redirect")
+			}
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			return nil
+		}
+	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", asset, err)
@@ -153,38 +166,57 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 		return "", fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
 	}
 
-	tmp := filepath.Join(filepath.Dir(dst), fmt.Sprintf(".cloudflared.%d.tmp", time.Now().UnixNano()))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	const maxCloudflaredBytes = 128 << 20
+	f, err := os.CreateTemp(filepath.Dir(dst), ".cloudflared-*.tmp")
 	if err != nil {
 		return "", err
 	}
-	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, 128<<20))
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	h := sha256.New()
+	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxCloudflaredBytes+1))
 	closeErr := f.Close()
 	if copyErr != nil {
-		_ = os.Remove(tmp)
 		return "", copyErr
 	}
 	if closeErr != nil {
-		_ = os.Remove(tmp)
 		return "", closeErr
 	}
+	if n == 0 || n > maxCloudflaredBytes {
+		return "", fmt.Errorf("download %s: invalid size %d", asset, n)
+	}
+	if wantSHA := strings.TrimSpace(os.Getenv("ENGINEX_CLOUDFLARED_SHA256")); wantSHA != "" {
+		gotSHA := hex.EncodeToString(h.Sum(nil))
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			return "", fmt.Errorf("download %s: SHA-256 mismatch (got %s)", asset, gotSHA)
+		}
+	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
-		_ = os.Remove(tmp)
 		return "", err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
 		return "", err
 	}
+	cleanup = false
 	return dst, nil
 }
 
 // startQuickTunnel launches cloudflared Quick Tunnel for listenAddr, downloading the binary
 // to <stateDir>/bin/cloudflared if needed, and returns the assigned https://*.trycloudflare.com URL.
 func startQuickTunnel(ctx context.Context, listenAddr, stateDir string, onURL ...func(string)) (string, error) {
+	url, _, err := startQuickTunnelProc(ctx, listenAddr, stateDir, onURL...)
+	return url, err
+}
+
+func startQuickTunnelProc(ctx context.Context, listenAddr, stateDir string, onURL ...func(string)) (string, <-chan error, error) {
 	bin, err := findOrInstallCloudflared(ctx, stateDir)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	localURL := relayListenLocalURL(listenAddr)
 	cmd := exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "--url", localURL)
@@ -195,12 +227,15 @@ func startQuickTunnel(ctx context.Context, listenAddr, stateDir string, onURL ..
 	if err := cmd.Start(); err != nil {
 		_ = pw.Close()
 		_ = pr.Close()
-		return "", err
+		return "", nil, err
 	}
 
+	exited := make(chan error, 1)
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
 		_ = pw.Close()
+		exited <- waitErr
+		close(exited)
 	}()
 
 	type result struct {
@@ -219,6 +254,7 @@ func startQuickTunnel(ctx context.Context, listenAddr, stateDir string, onURL ..
 		defer pr.Close()
 		var lastLine string
 		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(make([]byte, 64<<10), 1<<20)
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line != "" {
@@ -242,8 +278,53 @@ func startQuickTunnel(ctx context.Context, listenAddr, stateDir string, onURL ..
 
 	select {
 	case r := <-resCh:
-		return r.url, r.err
+		if r.err != nil {
+			return "", nil, r.err
+		}
+		return r.url, exited, nil
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
+	}
+}
+
+// runQuickTunnelSupervised keeps a Quick Tunnel running until ctx is canceled,
+// restarting cloudflared with bounded backoff if it exits unexpectedly.
+func runQuickTunnelSupervised(ctx context.Context, listenAddr, stateDir string, onURL func(string), onErr func(error)) {
+	backoffs := []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
+	attempt := 0
+	for ctx.Err() == nil {
+		_, exited, err := startQuickTunnelProc(ctx, listenAddr, stateDir, onURL)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if onErr != nil {
+				onErr(err)
+			}
+		} else {
+			attempt = 0
+			select {
+			case waitErr := <-exited:
+				if ctx.Err() != nil {
+					return
+				}
+				if onErr != nil {
+					if waitErr != nil {
+						onErr(fmt.Errorf("cloudflared exited: %w", waitErr))
+					} else {
+						onErr(errors.New("cloudflared exited unexpectedly"))
+					}
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+		delay := backoffs[min(attempt, len(backoffs)-1)]
+		attempt++
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
 	}
 }

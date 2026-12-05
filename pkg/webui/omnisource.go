@@ -289,6 +289,9 @@ func (s *Server) mountTracks(ctx context.Context, m RemoteMount) ([]trackRef, er
 	if mountDir == "" {
 		mountDir = filepath.Join(s.mediaRoot(), m.Name)
 	}
+	if !s.validMountPoint(mountDir) || !mountedAt(mountDir) {
+		return nil, nil
+	}
 	walkErr := filepath.WalkDir(mountDir, func(p string, d os.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()

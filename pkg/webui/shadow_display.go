@@ -302,7 +302,7 @@ func (s *Server) cdjDisplayDeck(dev prolink.Device, deck int, lineIn bool, why s
 			host = sourceHostForDevice(prolink.ExportStatus{}, devices, dev)
 		}
 		version := ""
-		if s.loadUI().ProlinkShare && s.prolinkExport != nil {
+		if s.ProlinkShareEnabled() && s.prolinkExport != nil {
 			version = s.prolinkExport.DisplayMediaCache().MediaIdentity(dev, host)
 		}
 		d.Key = fmt.Sprintf("cdj:%s:%d:%d:%d:%s", host, dev.SourcePlayer, dev.SourceSlot, dev.TrackID, version)
@@ -328,7 +328,7 @@ func (s *Server) cdjDisplayDeck(dev prolink.Device, deck int, lineIn bool, why s
 }
 
 func (s *Server) ensureCDJDisplay(dev prolink.Device, host net.IP, key, version string, now time.Time) *shadowDisplayEntry {
-	if version == "" || !s.loadUI().ProlinkShare || s.prolinkExport == nil {
+	if version == "" || !s.ProlinkShareEnabled() || s.prolinkExport == nil {
 		return nil
 	}
 	media := s.prolinkExport.DisplayMediaCache()
@@ -420,9 +420,12 @@ func (s *Server) ensureCDJDisplay(dev prolink.Device, host net.IP, key, version 
 	if err != nil {
 		return nil
 	}
+	if !s.ProlinkShareEnabled() {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries[key] != slot || version != media.MediaIdentity(dev, host) || !s.loadUI().ProlinkShare {
+	if c.entries[key] != slot || version != media.MediaIdentity(dev, host) || !s.prolinkShareOn.Load() {
 		return nil
 	}
 	e := &shadowDisplayEntry{asset: asset, overview: overview, wave: w, at: now}
@@ -851,6 +854,10 @@ func renderShadowWaveStyle(w enginedb.DisplayWave, width, height int, style shad
 }
 
 func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	d, _ := s.ownDeck(r)
 	if d.Path == "" {
 		http.Error(w, "not loaded", http.StatusConflict)

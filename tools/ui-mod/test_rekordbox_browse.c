@@ -1036,6 +1036,42 @@ int main(void) {
         assert(sc_rbb_kind("Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg") == SC_RBB_K_NONE);
         printf("round 3: a path is classified by its letters alone: PASS\n");
     }
+    {
+        /* Negative statement cache (c->relevant == 0) must invalidate when a drive index loads
+         * later or sticks swap under the same /media/<name> with recycled stmt/db/sql pointers. */
+        char nstick[PATH_MAX], ndb[PATH_MAX], nmdb[PATH_MAX], nidx[PATH_MAX];
+        path_fmt(nstick, sizeof nstick, root, "/LATE_STICK");
+        path_fmt(ndb, sizeof ndb, nstick, "/Engine Library/Database2");
+        path_fmt(nmdb, sizeof nmdb, ndb, "/m.db");
+        path_fmt(nidx, sizeof nidx, ndb, "/.rb-bridge-browse");
+        mkdir_p(ndb);
+        write_file_all(nmdb, "x", 1);
+
+        /* Keep at least one other drive active so sc_rbb_is_browse_thread() runs inspect_stmt. */
+        assert(prctl(PR_SET_NAME, "Thread (pooled)", 0, 0, 0) == 0);
+        char sql_buf[128] = "SELECT id, isAnalyzed FROM Track WHERE id = ?";
+        struct fake_stmt st = {
+            .sql = sql_buf,
+            .db_file = nmdb,
+            .ncols = 2,
+            .names = {"id", "isAnalyzed"},
+            .tid = 77,
+            .analyzed = 0,
+            .overview = NULL,
+            .overview_len = 0,
+        };
+        /* Before .rb-bridge-browse exists on LATE_STICK: caches relevant == 0 for &st. */
+        assert(sc_rbb_column_int_hook(&st, 1) == 0);
+        assert(sc_rbb_inspect_stmt(&st) == NULL);
+
+        /* Now .rb-bridge-browse appears and Engine re-opens m.db (stick swap / late bridge):
+         * tbl_epoch advances and invalidates the stale negative cache entry for the exact same &st. */
+        const char *late_idx = "RBB1 7f3c2a10-0000-4000-8000-000000000099\nT\t77\t180.000\t44100\t/PIONEER/USBANLZ/000/ANLZ0000.DAT\n";
+        write_file_all(nidx, late_idx, strlen(late_idx));
+        sc_rbb_note_path(nmdb);
+        assert(sc_rbb_column_int_hook(&st, 1) == 1);
+        printf("stale negative statement cache invalidates on late index load / stick swap: PASS\n");
+    }
 
     /* Clean up temp dir */
     char cmd[PATH_MAX + 32];

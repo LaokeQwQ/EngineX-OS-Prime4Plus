@@ -18,14 +18,27 @@ const (
 	IOTimeout      = 30 * time.Second
 )
 
+// parseSharePath validates and splits an SMB URL path into share and root.
+func parseSharePath(rawPath string) (share, root string, err error) {
+	cleaned, err := Relative(strings.TrimPrefix(rawPath, "/"))
+	if err != nil {
+		return "", "", errors.New("smb: invalid share path")
+	}
+	share, root, _ = strings.Cut(cleaned, "/")
+	if share == "" || share == "." {
+		return "", "", errors.New("smb: invalid share path")
+	}
+	return share, root, nil
+}
+
 // Parse rejects credentials in URLs: they belong in the separately saved fields.
 func Parse(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "smb" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("smb: expected smb://host[:port]/share[/folder], without credentials")
 	}
-	if _, err := Relative(strings.TrimPrefix(u.Path, "/")); err != nil || strings.Trim(u.Path, "/") == "" {
-		return nil, errors.New("smb: invalid share path")
+	if _, _, err := parseSharePath(u.Path); err != nil {
+		return nil, err
 	}
 	return u, nil
 }
@@ -58,6 +71,10 @@ func Dial(ctx context.Context, raw, user, password string, dial func(context.Con
 	if err != nil {
 		return nil, err
 	}
+	share, root, err := parseSharePath(u.Path)
+	if err != nil {
+		return nil, err
+	}
 	port := u.Port()
 	if port == "" {
 		port = "445"
@@ -77,7 +94,6 @@ func Dial(ctx context.Context, raw, user, password string, dial func(context.Con
 	session, err := d.DialContext(connect, deadlineConn{conn})
 	if err == nil {
 		c.Session = session.WithContext(ctx)
-		share, root, _ := strings.Cut(strings.TrimPrefix(u.Path, "/"), "/")
 		c.Root = root
 		c.Share, err = session.WithContext(connect).Mount(share)
 		if err == nil {

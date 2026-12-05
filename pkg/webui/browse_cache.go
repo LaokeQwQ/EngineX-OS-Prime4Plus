@@ -95,10 +95,16 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 	c.mu.Lock()
 	now := c.now()
 	e := c.entries[key]
-	if e == nil {
-		e = c.readDisk(key, now)
-		if e != nil {
-			c.insert(key, e)
+	if e == nil && c.dir != "" {
+		genBefore := c.gen[key]
+		c.mu.Unlock()
+		diskEntry := c.readDisk(key, now)
+		c.mu.Lock()
+		now = c.now()
+		e = c.entries[key]
+		if e == nil && diskEntry != nil && c.gen[key] == genBefore {
+			c.insert(key, diskEntry)
+			e = diskEntry
 		}
 	}
 	if e != nil {
@@ -265,7 +271,14 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 					_ = os.Remove(filepath.Join(c.dir, key+".json"))
 				}
 			} else {
-				c.writeDisk(key, data, now)
+				// Re-verify generation under c.mu while holding c.diskMu so a concurrent
+				// drop()/clear() cannot have its removal resurrected by this write.
+				c.mu.Lock()
+				stillValid := c.gen[key] == flightGen
+				c.mu.Unlock()
+				if stillValid {
+					c.writeDisk(key, data, now)
+				}
 			}
 			c.diskMu.Unlock()
 		}

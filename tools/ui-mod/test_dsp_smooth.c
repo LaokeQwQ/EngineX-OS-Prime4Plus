@@ -997,10 +997,113 @@ static void test_pioneer_fx(void)
     }
 }
 
+/* Concurrent AutoGate registration: 8 threads claim distinct slots without clobbering each other. */
+struct autogate_thr_arg {
+    unsigned char gate[0x300];
+    pthread_barrier_t *bar;
+};
+static void *autogate_worker(void *p)
+{
+    struct autogate_thr_arg *a = (struct autogate_thr_arg *)p;
+    set_phase(a->gate, 0.75f);
+    pthread_barrier_wait(a->bar);
+    sc_dsp_autogate_pre_process(a->gate, 128);
+    return NULL;
+}
+static void test_autogate_threads(void)
+{
+    static struct autogate_thr_arg args[SC_DSP_AUTOGATE_SLOTS];
+    pthread_t th[SC_DSP_AUTOGATE_SLOTS];
+    pthread_barrier_t bar;
+    for (int round = 0; round < 16; round++) {
+        memset(sc_dsp_state(), 0, sizeof *sc_dsp_state());
+        CHECK(pthread_barrier_init(&bar, NULL, SC_DSP_AUTOGATE_SLOTS) == 0);
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
+            args[i].bar = &bar;
+            CHECK(pthread_create(&th[i], NULL, autogate_worker, &args[i]) == 0);
+        }
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++)
+            CHECK(pthread_join(th[i], NULL) == 0);
+        CHECK(pthread_barrier_destroy(&bar) == 0);
+        /* Every single instance must keep its phase on first sight and be tracked in a unique slot. */
+        sc_dsp_fx_mark_transition(NULL, SC_DSP_FX_TRANSITION_SWITCH);
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
+            CHECK(phase_of(args[i].gate) == 0.75f);
+            sc_dsp_autogate_pre_process(args[i].gate, 128);
+            CHECK(phase_of(args[i].gate) == 0.0f);
+        }
+    }
+}
+
+/* Flanger makeup must never latch +Inf/NaN into m->wet when a finite huge sample overflows x*x. */
+static void test_flanger_makeup_nan_latch(void)
+{
+    enum { B = 128 };
+    static float l[B], r[B];
+    float *buf[2] = {l, r};
+    static char fx;
+    uint32_t t = 0;
+    memset(sc_dsp_state(), 0, sizeof *sc_dsp_state());
+    /* Inject a finite extreme block (1e20f -> x*x == +Inf in sc_dsp_block_energy). */
+    for (uint32_t i = 0; i < B; i++) l[i] = r[i] = 1.0e20f;
+    sc_dsp_makeup_apply(&fx, buf, B, 0.05f);
+    for (uint32_t i = 0; i < B; i++) {
+        CHECK(sc_dsp_finite_f32(l[i]) && fabsf(l[i]) <= SC_DSP_SWEEP_SAMPLE_LIMIT);
+        CHECK(sc_dsp_finite_f32(r[i]) && fabsf(r[i]) <= SC_DSP_SWEEP_SAMPLE_LIMIT);
+    }
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet));
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].dry));
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].gain));
+    /* Normal dipped audio afterwards must still converge makeup gain (not permanently frozen at 1.0). */
+    for (int k = 0; k < 1500; k++) flanger_block(&fx, l, r, B, 0.6f, &t);
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet) && sc_dsp_state()->makeup[0].wet > 0.0f);
+    CHECK(sc_dsp_state()->makeup[0].gain > 1.55f && sc_dsp_state()->makeup[0].gain <= SC_DSP_MAKEUP_MAX);
+}
+
+/* Cached SC_PFX_FILTER coefficients stay accurate across stationary knobs, sweeps, and LPF<->HPF flips. */
+static void test_pioneer_filter_cache(void)
+{
+    static struct sc_pioneer_fx fx;
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1;
+    fx.parameter = 0.5f;
+    /* LPF (time = 0.1) passes 100 Hz, attenuates 8 kHz. */
+    fx.time = 0.1f;
+    double low_e = 0.0, high_e = 0.0;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 100.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) low_e += (double)l * l;
+    }
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1; fx.parameter = 0.5f; fx.time = 0.1f;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 8000.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) high_e += (double)l * l;
+    }
+    CHECK(low_e > high_e * 20.0);
+    /* Immediate LPF -> HPF flip on the same instance (crossing time=0.5) must immediately refresh cache. */
+    fx.time = 0.9f;
+    double hp_low_e = 0.0, hp_high_e = 0.0;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 100.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) hp_low_e += (double)l * l;
+    }
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 8000.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) hp_high_e += (double)l * l;
+    }
+    CHECK(hp_high_e > hp_low_e * 20.0);
+}
+
 int main(void)
 {
     test_finite();
     test_autogate();
+    test_autogate_threads();
     test_post_process();
     test_two_chains();
     test_chain_full();
@@ -1008,12 +1111,14 @@ int main(void)
     test_chain_threads();
     test_fader();
     test_flanger_makeup();
+    test_flanger_makeup_nan_latch();
     test_flanger_threads();
     test_master_limiter();
     test_master_limiter_rate();
     test_auto_gain();
     test_auto_gain_pumping();
     test_pioneer_fx();
+    test_pioneer_filter_cache();
     test_slip_roll_seam();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

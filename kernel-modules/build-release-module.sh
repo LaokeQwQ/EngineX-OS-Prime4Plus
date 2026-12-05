@@ -28,16 +28,38 @@ for t in curl xz patch make flex bison bc modinfo "${CROSS}gcc-13" "${CROSS}ld";
 done
 mkdir -p "$CACHE"
 W=$(mktemp -d "${TMPDIR:-/var/tmp}/hfsplusx.XXXXXX")
-trap 'rm -rf "$W"' EXIT
+tmp_cache=
+cleanup() { rm -rf "$W" ${tmp_cache:+"$tmp_cache"}; }
+trap cleanup EXIT
 debugfs -R "dump /boot/zImage-$krel $W/zImage" "$FS" >/dev/null 2>&1
 [ -s "$W/zImage" ] || die "no /boot/zImage-$krel in $FS"
 key=$({ sha256sum < "$W/zImage"; echo "$krel $KERNEL_SHA $RT_SHA"; "${CROSS}gcc-13" --version | head -n 1
         cat "$HERE"/patches/hfsplusx-*.patch "$HERE/build_modules.sh" "$HERE/build-release-module.sh"; } | sha256sum | cut -c1-16)
-if [ ! -s "$CACHE/$key/hfsplusx.ko" ]; then
+try_install_cached() {
+    (
+        flock -s 9
+        [ -s "$CACHE/$key/hfsplusx.ko" ] || exit 1
+        install -m 0644 "$CACHE/$key/hfsplusx.ko" "$DEST"
+    ) 9>"$CACHE/.lock"
+}
+if ! try_install_cached; then
     fetch() { # <url> <sha256>
-        local f=$CACHE/${1##*/}
-        [ -s "$f" ] || { curl -fsSL --retry 3 -o "$f.part" "$1" && mv "$f.part" "$f"; }
-        printf '%s  %s\n' "$2" "$f" | sha256sum -c --quiet - || { rm -f "$f"; die "checksum mismatch: $1"; }
+        local f=$CACHE/${1##*/} part
+        (
+            flock 9
+            if [ ! -s "$f" ] || ! printf '%s  %s\n' "$2" "$f" | sha256sum -c --quiet -; then
+                part=$(mktemp "$CACHE/.${1##*/}.XXXXXX")
+                if ! curl -fsSL --retry 3 -o "$part" "$1"; then
+                    rm -f "$part"
+                    die "download failed: $1"
+                fi
+                if ! printf '%s  %s\n' "$2" "$part" | sha256sum -c --quiet -; then
+                    rm -f "$part"
+                    die "checksum mismatch: $1"
+                fi
+                mv -f "$part" "$f"
+            fi
+        ) 9>"$CACHE/.download.lock"
     }
     fetch "$KERNEL_URL" "$KERNEL_SHA"
     fetch "$RT_URL" "$RT_SHA"
@@ -58,9 +80,13 @@ if [ ! -s "$CACHE/$key/hfsplusx.ko" ]; then
     TARGET_CONFIG=$W/stock.config TARGET_SYMVERS=$W/kernel/vmlinux.symvers KERNEL_SRC=$src KERNEL_BUILD=$W/kernel \
         EXPECTED_RELEASE=$krel CROSS_COMPILE=$CROSS BUILD_ROOT=$W/build OUTPUT_ROOT=$W/out \
         bash "$HERE/build_modules.sh" modules >&2
-    mkdir -p "$CACHE/$key.new"
-    cp "$W/out/lib/modules/$krel/extra/hfsplusx.ko" "$W/out/modules-build-manifest.txt" "$CACHE/$key.new/"
-    rm -rf "$CACHE/$key" && mv "$CACHE/$key.new" "$CACHE/$key"
+    tmp_cache=$(mktemp -d "$CACHE/.${key}.XXXXXX")
+    cp "$W/out/lib/modules/$krel/extra/hfsplusx.ko" "$W/out/modules-build-manifest.txt" "$tmp_cache/"
+    (
+        flock 9
+        rm -rf "${CACHE:?}/${key:?}" && mv "$tmp_cache" "$CACHE/$key"
+        install -m 0644 "$CACHE/$key/hfsplusx.ko" "$DEST"
+    ) 9>"$CACHE/.lock"
+    tmp_cache=
 fi
-install -m 0644 "$CACHE/$key/hfsplusx.ko" "$DEST"
 echo "hfsplusx.ko for $krel: $(sha256sum < "$DEST" | cut -c1-64) (cache $CACHE/$key)" >&2

@@ -567,102 +567,115 @@ pre|settings)
     gui_state="$state_dir/PlanckGuiState.json"
     mkdir -p "$state_dir" 2>/dev/null || :
     if [ ! -s "$gui_state" ]; then
-        printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":%s,"type":1}},"type":"Node"}}}\n' "$lighting_state" > "$gui_state.tmp" && mv "$gui_state.tmp" "$gui_state"
+        if printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":%s,"type":1}},"type":"Node"}}}\n' "$lighting_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ]; then
+            mv "$gui_state.tmp" "$gui_state" || rm -f "$gui_state.tmp"
+        else
+            rm -f "$gui_state.tmp"
+        fi
     elif grep -q '"GUI"[[:space:]]*:[[:space:]]*{' "$gui_state"; then
         # Token offsets preserve every unrelated byte and scope edits to GUI own
         # children/childorder (Decks has identically named nested containers).
-        awk -v state="$lighting_state" '
-        function skip(i,    closer) {
-            if (tok[i] != "{" && tok[i] != "[") return i + 1
-            closer = tok[i] == "{" ? "}" : "]"
-            i++
-            while (i <= nt && tok[i] != closer) i = skip(i)
-            return i + 1
-        }
-        function member(i, key,    k) {
-            if (tok[i] != "{") return 0
-            for (k = i + 1; k <= nt && tok[k] != "}";) {
-                if (tok[k] == "\"" key "\"" && tok[k+1] == ":") return k+2
-                k = skip(k+2)
-                if (tok[k] == ",") k++
+        render_lighting_gui_state() {
+            awk -v state="$lighting_state" '
+            function skip(i,    closer) {
+                if (tok[i] != "{" && tok[i] != "[") return i + 1
+                closer = tok[i] == "{" ? "}" : "]"
+                i++
+                while (i <= nt && tok[i] != closer) i = skip(i)
+                return i + 1
             }
-            return 0
-        }
-        function add_edit(ln, col, del, ins) {
-            ne++
-            eline[ne] = ln; ecol[ne] = col; edel[ne] = del; eins[ne] = ins
-        }
-        {
-            a[NR] = $0
-            s = $0
-            len = length(s)
-            p = 1
-            while (p <= len) {
-                w = substr(s, p, 256)
-                if (!match(w, /[^ \t\r]/)) { p += length(w); continue }
-                p += RSTART - 1
-                c = substr(w, RSTART, 1)
-                start = p
-                if (index("[]{}:,", c)) {
-                    p++
-                } else if (c == "\"") {
-                    q = p + 1
-                    while (q <= len) {
-                        chunk = substr(s, q, 256)
-                        k = index(chunk, "\"")
-                        if (!k) { q += length(chunk); continue }
-                        bs = 0
-                        qp = q + k - 2
-                        while (qp > start && substr(s, qp, 1) == "\\") { bs++; qp-- }
-                        q += k
-                        if (bs % 2 == 0) break
-                    }
-                    p = q
-                } else {
-                    p++
-                    while (p <= len) {
-                        ch = substr(s, p, 1)
-                        if (ch == " " || ch == "\t" || ch == "\r" || index("[]{}:,", ch)) break
-                        p++
-                    }
+            function member(i, key,    k) {
+                if (tok[i] != "{") return 0
+                for (k = i + 1; k <= nt && tok[k] != "}";) {
+                    if (tok[k] == "\"" key "\"" && tok[k+1] == ":") return k+2
+                    k = skip(k+2)
+                    if (tok[k] == ",") k++
                 }
-                tok[++nt] = substr(s, start, p - start)
-                tline[nt] = NR
-                tcol[nt] = start
-                tsize[nt] = p - start
+                return 0
             }
+            function add_edit(ln, col, del, ins) {
+                ne++
+                eline[ne] = ln; ecol[ne] = col; edel[ne] = del; eins[ne] = ins
+            }
+            {
+                a[NR] = $0
+                s = $0
+                len = length(s)
+                p = 1
+                while (p <= len) {
+                    w = substr(s, p, 256)
+                    if (!match(w, /[^ \t\r]/)) { p += length(w); continue }
+                    p += RSTART - 1
+                    c = substr(w, RSTART, 1)
+                    start = p
+                    if (index("[]{}:,", c)) {
+                        p++
+                    } else if (c == "\"") {
+                        q = p + 1
+                        while (q <= len) {
+                            chunk = substr(s, q, 256)
+                            k = index(chunk, "\"")
+                            if (!k) { q += length(chunk); continue }
+                            bs = 0
+                            qp = q + k - 2
+                            while (qp > start && substr(s, qp, 1) == "\\") { bs++; qp-- }
+                            q += k
+                            if (bs % 2 == 0) break
+                        }
+                        p = q
+                    } else {
+                        p++
+                        while (p <= len) {
+                            ch = substr(s, p, 1)
+                            if (ch == " " || ch == "\t" || ch == "\r" || index("[]{}:,", ch)) break
+                            p++
+                        }
+                    }
+                    tok[++nt] = substr(s, start, p - start)
+                    tline[nt] = NR
+                    tcol[nt] = start
+                    tsize[nt] = p - start
+                }
+            }
+            END {
+                gui = member(member(1,"data"),"GUI")
+                order = member(gui,"childorder"); children = member(gui,"children")
+                if (!gui || tok[order] != "[" || tok[children] != "{") exit 1
+                found = 0
+                end_order = skip(order) - 1
+                for (i = order+1; i < end_order; i++)
+                    if (tok[i] == "\"SoundSwitchViewEnabled\"") { found = 1; break }
+                lighting = member(children,"SoundSwitchViewEnabled")
+                if (lighting) {
+                    value = member(lighting,"state")
+                    if (!value || tok[value] !~ /^(true|false)$/) exit 1
+                    if (found && tok[value] == state) exit 3
+                    if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
+                    if (tok[value] != state) add_edit(tline[value], tcol[value], tsize[value], state)
+                } else {
+                    if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
+                    add_edit(tline[children], tcol[children]+1, 0, "\"SoundSwitchViewEnabled\":{\"state\":" state ",\"type\":1}" (tok[children+1] == "}" ? "" : ","))
+                }
+                if (ne == 2 && eline[1] == eline[2] && ecol[1] < ecol[2]) {
+                    tl=eline[1]; tc=ecol[1]; td=edel[1]; ti=eins[1]
+                    eline[1]=eline[2]; ecol[1]=ecol[2]; edel[1]=edel[2]; eins[1]=eins[2]
+                    eline[2]=tl; ecol[2]=tc; edel[2]=td; eins[2]=ti
+                }
+                for (e = 1; e <= ne; e++) {
+                    ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
+                    a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
+                }
+                for (ln = 1; ln <= NR; ln++) print a[ln]
+            }' "$gui_state"
         }
-        END {
-            gui = member(member(1,"data"),"GUI")
-            order = member(gui,"childorder"); children = member(gui,"children")
-            if (!gui || tok[order] != "[" || tok[children] != "{") exit 1
-            found = 0
-            end_order = skip(order) - 1
-            for (i = order+1; i < end_order; i++)
-                if (tok[i] == "\"SoundSwitchViewEnabled\"") { found = 1; break }
-            lighting = member(children,"SoundSwitchViewEnabled")
-            if (lighting) {
-                value = member(lighting,"state")
-                if (!value || tok[value] !~ /^(true|false)$/) exit 1
-                if (found && tok[value] == state) exit 3
-                if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
-                if (tok[value] != state) add_edit(tline[value], tcol[value], tsize[value], state)
-            } else {
-                if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
-                add_edit(tline[children], tcol[children]+1, 0, "\"SoundSwitchViewEnabled\":{\"state\":" state ",\"type\":1}" (tok[children+1] == "}" ? "" : ","))
-            }
-            if (ne == 2 && eline[1] == eline[2] && ecol[1] < ecol[2]) {
-                tl=eline[1]; tc=ecol[1]; td=edel[1]; ti=eins[1]
-                eline[1]=eline[2]; ecol[1]=ecol[2]; edel[1]=edel[2]; eins[1]=eins[2]
-                eline[2]=tl; ecol[2]=tc; edel[2]=td; eins[2]=ti
-            }
-            for (e = 1; e <= ne; e++) {
-                ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
-                a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
-            }
-            for (ln = 1; ln <= NR; ln++) print a[ln]
-        }' "$gui_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ] && mv "$gui_state.tmp" "$gui_state"
-        rm -f "$gui_state.tmp"
+        if render_lighting_gui_state > "$gui_state.tmp" && [ -s "$gui_state.tmp" ] &&
+            lg_want=$(render_lighting_gui_state | wc -c | tr -d '[:space:]') &&
+            lg_got=$(wc -c < "$gui_state.tmp" | tr -d '[:space:]') &&
+            [ -n "$lg_want" ] && [ "$lg_want" = "$lg_got" ]; then
+            mv "$gui_state.tmp" "$gui_state" || rm -f "$gui_state.tmp"
+        else
+            rm -f "$gui_state.tmp"
+        fi
     fi
     if [ "$1" = pre ]; then
     # Engine 5.3.0 cannot ATTACH anything while its internal m.db reserves page bytes
@@ -770,11 +783,8 @@ pre|settings)
     on=; ! grep -qx 'four_deck_waveform=1' "$UI/settings.conf" 2>/dev/null || on=1
     if [ -n "$on" ]; then
         state_dir=${ENGINEX_STATE_DIR:-/data/AppDataUser/AIR Music Technology/Engine/State}
-        for state_file in "$state_dir/PlanckGuiState.json" "$state_dir/PlanckClientState.json"; do
-            [ -f "$state_file" ] || continue
-            cp -p "$state_file" "$state_file.tmp" || continue
-            keep_colors=0; [ "$1" != settings ] || keep_colors=1
-            if awk -v keep_colors="$keep_colors" '
+        render_four_deck_state() {
+            awk -v keep_colors="$2" -v dry="${3:-0}" '
                 BEGIN { changed = 0 }
                 /"ShowLayerB"[[:space:]]*:[[:space:]]*\{/ { field="layer" }
                 /"PlayerColor[34]"[[:space:]]*:[[:space:]]*\{/ { field="color" }
@@ -784,10 +794,22 @@ pre|settings)
                 { out[NR] = $0 }
                 END {
                     if (!changed) exit 3
+                    if (dry) exit 0
                     for (i = 1; i <= NR; i++) print out[i]
                 }
-            ' "$state_file" > "$state_file.tmp" && [ -s "$state_file.tmp" ]; then
-                mv "$state_file.tmp" "$state_file"
+            ' "$1"
+        }
+        for state_file in "$state_dir/PlanckGuiState.json" "$state_dir/PlanckClientState.json"; do
+            [ -f "$state_file" ] || continue
+            keep_colors=0; [ "$1" != settings ] || keep_colors=1
+            render_four_deck_state "$state_file" "$keep_colors" 1 || continue
+            if cp -p "$state_file" "$state_file.tmp" &&
+                render_four_deck_state "$state_file" "$keep_colors" 0 > "$state_file.tmp" &&
+                [ -s "$state_file.tmp" ] &&
+                fd_want=$(render_four_deck_state "$state_file" "$keep_colors" 0 | wc -c | tr -d '[:space:]') &&
+                fd_got=$(wc -c < "$state_file.tmp" | tr -d '[:space:]') &&
+                [ -n "$fd_want" ] && [ "$fd_want" = "$fd_got" ]; then
+                mv "$state_file.tmp" "$state_file" || rm -f "$state_file.tmp"
             else
                 rm -f "$state_file.tmp"
             fi

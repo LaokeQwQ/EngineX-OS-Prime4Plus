@@ -316,7 +316,9 @@ func TestShadowSharedUSBAndEngineCache(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 		w = httptest.NewRecorder()
-		a.peerDecksGet(w, httptest.NewRequest("GET", "/peer/decks", nil))
+		preq := httptest.NewRequest("GET", "/peer/decks", nil)
+		preq.RemoteAddr = "192.168.1.20:1234"
+		a.peerDecksGet(w, preq)
 		var v struct{ Decks []deckState }
 		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Decks) != 1 {
 			t.Fatalf("peer: %s %v", w.Body, err)
@@ -591,7 +593,9 @@ func TestShadowPositionFromSampleTime(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	w = httptest.NewRecorder()
-	s.peerDecksGet(w, httptest.NewRequest("GET", "/peer/decks", nil))
+	preq := httptest.NewRequest("GET", "/peer/decks", nil)
+	preq.RemoteAddr = "192.168.1.20:1234"
+	s.peerDecksGet(w, preq)
 	var v struct{ Decks []deckState }
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Decks) != 2 {
 		t.Fatalf("peer: %s %v", w.Body, err)

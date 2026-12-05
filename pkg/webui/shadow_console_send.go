@@ -225,21 +225,32 @@ func (s *Server) consoleSendGet(w http.ResponseWriter, r *http.Request) {
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		}
-		var expire <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
+		var (
+			expireTimer *time.Timer
+			expire      <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
+		)
 		if asked {
-			t := time.NewTimer(time.Second)
-			defer t.Stop()
-			expire = t.C
+			expireTimer = time.NewTimer(time.Second)
+			expire = expireTimer.C
+		}
+		stopExpire := func() {
+			if expireTimer != nil {
+				expireTimer.Stop()
+			}
 		}
 		select {
 		case <-changed:
+			stopExpire()
 		case <-expire:
 		case <-deadline.C:
+			stopExpire()
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		case <-r.Context().Done():
+			stopExpire()
 			return
 		case <-s.closed:
+			stopExpire()
 			return
 		}
 	}

@@ -373,18 +373,15 @@ type peakFilterBank struct {
 }
 
 func newPeakFilterBank(sr, ch, bps int, total int64) (*peakFilterBank, error) {
-	if sr < 8000 || sr > 384000 || ch < 1 || ch > 8 {
-		return nil, fmt.Errorf("analyzer: overview peaks: invalid format sr=%d ch=%d", sr, ch)
+	if sr < 8000 || sr > 384000 || ch < 1 || ch > 8 || bps < 8 || bps > 64 {
+		return nil, fmt.Errorf("analyzer: overview peaks: invalid format sr=%d ch=%d bps=%d", sr, ch, bps)
 	}
 	highCut := overviewHighCutHz
 	if maxHz := 0.45 * float64(sr); highCut > maxHz {
 		highCut = maxHz
 	}
 	bp1, bp2 := makeButterworthBP2(overviewLowCutHz, highCut, float64(sr))
-	var scale float32
-	if bps > 0 {
-		scale = float32(1.0 / float64(uint64(1)<<uint(bps-1)))
-	}
+	scale := float32(1.0 / float64(uint64(1)<<uint(bps-1)))
 	b := &peakFilterBank{
 		sr:    sr,
 		ch:    ch,
@@ -779,6 +776,14 @@ func clampPeakByte(v float32) byte {
 	return byte(iv)
 }
 
+type ctxTicker struct {
+	ctx context.Context
+}
+
+func (t ctxTicker) Tick() error {
+	return t.ctx.Err()
+}
+
 // ComputeOverviewPeaks decodes path in a single pass with O(1) memory and builds
 // Engine's 1024-bin 3-band peak overview (3099-byte raw + qCompressed blobs).
 // Containers not supported natively (.mp4/AAC) return ErrUnsupportedOverviewFormat.
@@ -786,6 +791,9 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if ticker == nil {
+			ticker = ctxTicker{ctx: ctx}
 		}
 	}
 	f, err := os.Open(path)
@@ -845,6 +853,9 @@ func computeFLACPeaksSlow(f *os.File, ticker Ticker) (ov *OverviewPeaks, err err
 		return nil, err
 	}
 	info := st.Info
+	if info.BitsPerSample < 8 || info.BitsPerSample > 32 {
+		return nil, errors.New("analyzer: flac: invalid sample format")
+	}
 	bank, err := newPeakFilterBank(int(info.SampleRate), int(info.NChannels), int(info.BitsPerSample), int64(info.NSamples))
 	if err != nil {
 		return nil, err
@@ -880,6 +891,9 @@ func computeFLACPeaksSlow(f *os.File, ticker Ticker) (ov *OverviewPeaks, err err
 		} else {
 			bank.feedInt32(fr.Subframes[0].Samples[:n], fr.Subframes[1].Samples[:n])
 		}
+	}
+	if info.NSamples != 0 && uint64(bank.sampleIdx) != info.NSamples {
+		return nil, errors.New("analyzer: truncated FLAC samples")
 	}
 	return bank.finish("flac")
 }
@@ -978,6 +992,9 @@ func computeWAVPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 					bank.pushFloatSample(xL, xR, stereo)
 				}
 				if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+					if total > 0 && bank.sampleIdx != total {
+						return nil, errors.New("analyzer: truncated WAV data")
+					}
 					return bank.finish("wav")
 				}
 				if rerr != nil {
@@ -1081,6 +1098,9 @@ func computeOggPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 			}
 		}
 		n, rerr := dec.Read(buf)
+		if n%ch != 0 {
+			return nil, errors.New("analyzer: ogg: truncated frame")
+		}
 		for i := 0; i+ch <= n; i += ch {
 			xL := buf[i]
 			var xR float32

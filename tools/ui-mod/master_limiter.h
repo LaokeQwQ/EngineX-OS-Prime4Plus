@@ -150,8 +150,9 @@ static inline void sc_gain_planar(struct sc_gain *s, float *l, float *r, unsigne
     s->gain = g1;
     if (g0 == 1.0f && g1 == 1.0f)
         return; /* unity: leave the block untouched */
+    const float inv_frames = 1.0f / (float)frames;
     for (unsigned i = 0; i < frames; i++) {
-        float g = g0 + (g1 - g0) * (float)(i + 1) / (float)frames;
+        float g = g0 + (g1 - g0) * ((float)(i + 1) * inv_frames);
         l[i] *= g;
         if (r)
             r[i] *= g;

@@ -179,7 +179,7 @@ func (f *fsys) createFile(parent *inode, name string, perm uint16, size int64, s
 		}
 	}
 	h := sha256.New()
-	buf := make([]byte, 256*int(f.bs))
+	buf := f.scratchBuf(256 * int(f.bs))
 	left := uint64(size)
 	for _, e := range exts {
 		for done := uint64(0); done < uint64(e.length); {

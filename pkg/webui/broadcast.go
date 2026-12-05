@@ -296,11 +296,19 @@ func (s *Server) SetBroadcastEnabled(on bool) error {
 	committed := false
 	defer func() { endMut(committed) }()
 	cfg := s.loadBroadcastConfig()
+	prev := cfg.Enabled
 	cfg.Enabled = on
-	if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
+	if on {
+		if _, err := broadcast.Normalized(cfg); err != nil {
+			return err
+		}
+	}
+	b := s.broadcaster()
+	if err := b.SetEnabled(on); err != nil {
 		return err
 	}
-	if err := s.broadcaster().SetEnabled(on); err != nil {
+	if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
+		_ = b.SetEnabled(prev)
 		return err
 	}
 	committed = true

@@ -2,6 +2,7 @@ package broadcast
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // USBDAC represents an external USB audio device.
@@ -40,7 +42,50 @@ func DefaultUSBAudioConfig() USBAudioConfig {
 	}
 }
 
-var cardHeaderRE = regexp.MustCompile(`^\s*(\d+)\s+\[([^\]]+)\]:\s*(.*)$`)
+var (
+	cardHeaderRE          = regexp.MustCompile(`^\s*(\d+)\s+\[([^\]]+)\]:\s*(.*)$`)
+	hostDACCardRE         = regexp.MustCompile(`^hw:[0-9]+,[0-9]+$`)
+	usbAudioHelperTimeout = 10 * time.Second
+)
+
+func validHostDACCard(card string) bool {
+	return card == "auto" || card == "default" || hostDACCardRE.MatchString(card)
+}
+
+func writeUSBAudioConfigAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".usb-audio-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
 
 // DetectUSBDACs scans an ALSA cards file (default /proc/asound/cards) and discovers external USB DACs.
 // Built-in soundcards (rockchip, az01, wm8960, sndhdmi, loopback, uac2gadget) are ignored.
@@ -174,7 +219,8 @@ func (m *USBAudioManager) load() {
 		if cfg.HostDACMode == "" {
 			cfg.HostDACMode = "default"
 		}
-		if cfg.HostDACCard == "" {
+		cfg.HostDACCard = strings.TrimSpace(cfg.HostDACCard)
+		if cfg.HostDACCard == "" || !validHostDACCard(cfg.HostDACCard) {
 			cfg.HostDACCard = "auto"
 		}
 		m.cfg = cfg
@@ -222,6 +268,12 @@ func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
 	if cfg.HostDACCard == "" {
 		cfg.HostDACCard = "auto"
 	}
+	if lower := strings.ToLower(cfg.HostDACCard); lower == "auto" || lower == "default" {
+		cfg.HostDACCard = lower
+	}
+	if !validHostDACCard(cfg.HostDACCard) {
+		return fmt.Errorf("%w: hostDacCard %q (must be 'auto', 'default', or 'hw:<card>,<dev>')", ErrInvalidUSBAudioConfig, cfg.HostDACCard)
+	}
 
 	m.cfg = cfg
 
@@ -229,14 +281,18 @@ func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
 	if m.configPath != "" {
 		data, err := json.MarshalIndent(cfg, "", "  ")
 		if err == nil {
-			err = os.WriteFile(m.configPath, data, 0600)
+			err = writeUSBAudioConfigAtomic(m.configPath, data)
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("saving the USB audio settings: %w", err))
 		}
 	}
 	run := func(args ...string) {
-		if out, err := exec.Command(m.scriptPath, args...).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), usbAudioHelperTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, m.scriptPath, args...)
+		cmd.WaitDelay = time.Second
+		if out, err := cmd.CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s: %w: %s", filepath.Base(m.scriptPath), strings.Join(args, " "), err, strings.TrimSpace(string(out))))
 		}
 	}
@@ -252,11 +308,18 @@ func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
 		if cfg.HostDACMode == "external" {
 			target := cfg.HostDACCard
 			if target == "auto" {
-				if dacs, _ := DetectUSBDACs(m.cardsPath); len(dacs) > 0 {
+				dacs, derr := DetectUSBDACs(m.cardsPath)
+				if derr != nil {
+					errs = append(errs, fmt.Errorf("detecting USB DACs: %w", derr))
+				} else if len(dacs) > 0 {
 					target = dacs[0].Device
 				}
 			}
-			if target != "" && target != "auto" {
+			if target == "auto" {
+				// No external USB DAC found: clear any stale DAC routing and report clearly.
+				run("route-dac", "default")
+				errs = append(errs, errors.New("no external USB DAC detected"))
+			} else {
 				run("route-dac", target)
 			}
 		} else {

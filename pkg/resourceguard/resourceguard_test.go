@@ -103,6 +103,14 @@ func TestDisabledGuardDoesNothing(t *testing.T) {
 	}
 }
 
+func TestDisabledGuardWithStrictCPURunsWork(t *testing.T) {
+	cfg := Config{Disabled: true, StrictCPU: true, CPU: 1000}
+	ran := false
+	if err := New(cfg).Run(context.Background(), func(*Throttle) error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("Disabled+StrictCPU failed: ran=%v err=%v", ran, err)
+	}
+}
+
 func TestApplyToProcessCoversAllThreads(t *testing.T) {
 	if runtime.NumCPU() < 4 {
 		t.Skip("needs >= 4 CPUs")

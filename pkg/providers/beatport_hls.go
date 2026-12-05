@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -25,6 +26,21 @@ const (
 	hlsParallel    = 8
 	maxStreamBytes = 1 << 30
 )
+
+type hlsStatusError int
+
+func (e hlsStatusError) Error() string {
+	return "beatport: stream refused: HTTP " + strconv.Itoa(int(e))
+}
+
+func (e hlsStatusError) retryable() bool {
+	switch int(e) {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
+		return false
+	default:
+		return true
+	}
+}
 
 type hlsSegment struct {
 	url, keyURL string
@@ -65,10 +81,13 @@ func hlsGet(ctx context.Context, c *http.Client, address string, limit int64) ([
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("beatport: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
+		return nil, hlsStatusError(resp.StatusCode)
+	}
+	if resp.ContentLength > limit {
+		return nil, errors.New("beatport: stream transfer failed")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
+	if err != nil || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength) {
 		return nil, errors.New("beatport: stream transfer failed")
 	}
 	return data, nil
@@ -168,8 +187,13 @@ func decryptSegment(data, key, iv []byte) ([]byte, error) {
 	}
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(data, data)
 	pad := int(data[len(data)-1])
-	if pad == 0 || pad > aes.BlockSize {
+	if pad == 0 || pad > aes.BlockSize || pad > len(data) {
 		return nil, errors.New("beatport: invalid segment padding")
+	}
+	for _, b := range data[len(data)-pad:] {
+		if int(b) != pad {
+			return nil, errors.New("beatport: invalid segment padding")
+		}
 	}
 	return data[:len(data)-pad], nil
 }
@@ -210,7 +234,23 @@ func fetchSegments(ctx context.Context, c *http.Client, segments []hlsSegment, u
 				var data []byte
 				var err error
 				for attempt := 0; attempt < 3; attempt++ {
-					if data, err = hlsGet(ctx, c, s.url, hlsMaxSegment); err == nil || ctx.Err() != nil {
+					if attempt > 0 {
+						t := time.NewTimer(time.Duration(100<<(attempt-1)) * time.Millisecond)
+						select {
+						case <-t.C:
+						case <-ctx.Done():
+							t.Stop()
+							err = ctx.Err()
+							results[i] <- result{nil, err}
+							return
+						}
+					}
+					data, err = hlsGet(ctx, c, s.url, hlsMaxSegment)
+					if err == nil || ctx.Err() != nil {
+						break
+					}
+					var st hlsStatusError
+					if errors.As(err, &st) && !st.retryable() {
 						break
 					}
 				}
@@ -243,14 +283,18 @@ func fetchSegments(ctx context.Context, c *http.Client, segments []hlsSegment, u
 // its init section leads; MPEG-TS and packed audio are remuxed.
 func writeHLS(ctx context.Context, c *http.Client, init string, segments []hlsSegment, w io.WriteSeeker) error {
 	if init != "" {
+		bw := bufio.NewWriterSize(w, 64<<10)
 		head, err := hlsGet(ctx, c, init, hlsMaxSegment)
 		if err == nil {
-			_, err = w.Write(head)
+			_, err = bw.Write(head)
 		}
 		if err != nil {
 			return err
 		}
-		return fetchSegments(ctx, c, segments, func(b []byte) error { _, err := w.Write(b); return err })
+		if err := fetchSegments(ctx, c, segments, func(b []byte) error { _, err := bw.Write(b); return err }); err != nil {
+			return err
+		}
+		return bw.Flush()
 	}
 	m := &aacWriter{w: w}
 	if err := m.start(); err != nil {
@@ -319,6 +363,7 @@ var adtsRates = []uint32{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
 // aacWriter writes raw AAC frames as an MP4 file: ftyp, mdat, then moov.
 type aacWriter struct {
 	w        io.WriteSeeker
+	bw       *bufio.Writer
 	config   []byte // AudioSpecificConfig
 	rate     uint32
 	channels uint16
@@ -326,13 +371,21 @@ type aacWriter struct {
 	total    int64
 }
 
+func (m *aacWriter) buf() *bufio.Writer {
+	if m.bw == nil {
+		m.bw = bufio.NewWriterSize(m.w, 64<<10)
+	}
+	return m.bw
+}
+
 func (m *aacWriter) start() error {
-	_, err := m.w.Write(append(mp4Box("ftyp", []byte("M4A "), u32s(0), []byte("M4A mp42isom")), 0, 0, 0, 0, 'm', 'd', 'a', 't'))
+	_, err := m.buf().Write(append(mp4Box("ftyp", []byte("M4A "), u32s(0), []byte("M4A mp42isom")), 0, 0, 0, 0, 'm', 'd', 'a', 't'))
 	return err
 }
 
 // addADTS writes the whole ADTS frames in b and returns an unfinished last one.
 func (m *aacWriter) addADTS(b []byte) ([]byte, error) {
+	bw := m.buf()
 	for len(b) > 0 {
 		if len(b) >= 10 && string(b[:3]) == "ID3" { // packed audio carries timestamps this way
 			n := 10 + (int(b[6]&0x7f)<<21 | int(b[7]&0x7f)<<14 | int(b[8]&0x7f)<<7 | int(b[9]&0x7f))
@@ -378,7 +431,7 @@ func (m *aacWriter) addADTS(b []byte) ([]byte, error) {
 		if m.total += int64(len(frame)); m.total > maxStreamBytes {
 			return nil, errors.New("beatport: stream too large")
 		}
-		if _, err := m.w.Write(frame); err != nil {
+		if _, err := bw.Write(frame); err != nil {
 			return nil, err
 		}
 		m.sizes = append(m.sizes, uint32(len(frame)))
@@ -390,6 +443,11 @@ func (m *aacWriter) addADTS(b []byte) ([]byte, error) {
 func (m *aacWriter) finish() error {
 	if len(m.sizes) == 0 {
 		return errors.New("beatport: stream has no audio")
+	}
+	if m.bw != nil {
+		if err := m.bw.Flush(); err != nil {
+			return err
+		}
 	}
 	const ftypSize, mdatStart = 28, 28 + 8
 	if _, err := m.w.Seek(ftypSize, io.SeekStart); err != nil {

@@ -21,6 +21,9 @@ func setupBackend(ctx context.Context, o *options) error {
 	ask := func(zh, en string) (string, error) {
 		o.say(zh, en)
 		line, err := reader.ReadString('\n')
+		if errors.Is(err, io.EOF) && line != "" {
+			err = nil
+		}
 		return strings.TrimSpace(line), err
 	}
 	address, err := ask("已刷好 EngineX 的碟机地址（如 http://192.168.1.20:8080）：", "Running EngineX deck address (for example http://192.168.1.20:8080):")

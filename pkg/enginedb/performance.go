@@ -235,6 +235,16 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 				sampleCount = max(sampleCount, uint64(len(w.Data))/uint64(w.EntryBytes))
 			}
 		}
+		for _, c := range a.Cues {
+			if pos := float64(c.TimeMS)*float64(sr)/1000 - offset; pos >= 0 {
+				sampleCount = max(sampleCount, uint64(math.Ceil(pos))+1)
+			}
+			if c.Loop {
+				if end := float64(c.EndMS)*float64(sr)/1000 - offset; end >= 0 {
+					sampleCount = max(sampleCount, uint64(math.Ceil(end))+1)
+				}
+			}
+		}
 	}
 	samples := float64(sampleCount)
 	p := Performance{}
@@ -392,25 +402,33 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	var loops bytes.Buffer
 	loops.WriteByte(8)
 	loops.Write(make([]byte, 7))
-	writeLoop := func(c *rekordbox.Cue) {
+	writeEmptyLoop := func() {
+		label(&loops, "")
+		put(&loops, little, float64(-1))
+		put(&loops, little, float64(-1))
+		loops.Write(make([]byte, 6))
+	}
+	writeLoop := func(c *rekordbox.Cue) bool {
 		if c == nil || !c.Loop {
-			label(&loops, "")
-			put(&loops, little, float64(-1))
-			put(&loops, little, float64(-1))
-			loops.Write(make([]byte, 6))
-			return
+			writeEmptyLoop()
+			return false
 		}
-		label(&loops, c.Name)
 		start := max(0, float64(c.TimeMS)*float64(sr)/1000-offset)
 		end := max(0, float64(c.EndMS)*float64(sr)/1000-offset)
 		if c.EndMS > c.TimeMS && end <= start {
 			end = min(samples, start+max(1, float64(c.EndMS-c.TimeMS)*float64(sr)/1000))
 		}
+		if end <= start {
+			writeEmptyLoop()
+			return false
+		}
+		label(&loops, c.Name)
 		put(&loops, little, start)
 		put(&loops, little, end)
 		loops.Write([]byte{1, 1})
 		color := cueColor(*c)
 		loops.Write(color[:])
+		return true
 	}
 	// Memory loops fill unused loop slots, never the independent Hot Cue slots.
 	loopSlots := hot
@@ -424,8 +442,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		}
 	}
 	for i, c := range loopSlots {
-		writeLoop(c)
-		if c != nil && c.Loop && c.Active {
+		if writeLoop(c) && c != nil && c.Loop && c.Active {
 			p.ActiveLoops |= 1 << uint(i)
 		}
 	}

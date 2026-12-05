@@ -538,7 +538,7 @@ func (b *Broadcaster) workerLoop(ctx context.Context, _ *resourceguard.Throttle)
 		if ls == nil && feed == nil && b.hub.idle() {
 			if input.f != nil {
 				input.f.Close()
-				input = pcmReader{}
+				input = pcmReader{buf: input.buf}
 			}
 			waiting = true
 			select {
@@ -554,11 +554,14 @@ func (b *Broadcaster) workerLoop(ctx context.Context, _ *resourceguard.Throttle)
 		}
 		if input.f == nil { // the hook may create the PCM source after the stream is enabled
 			if f, err := os.OpenFile(cfg.InputPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				input = pcmReader{f: f}
-				if fi, err := f.Stat(); err == nil && fi.Mode()&os.ModeNamedPipe != 0 {
-					input.fifo = true // the live feed: wait for its writes, correct its drift
-					p.correct = true
-					growPipe(f)
+				input = pcmReader{f: f, path: cfg.InputPath, buf: input.buf}
+				if fi, err := f.Stat(); err == nil {
+					input.info = fi
+					if fi.Mode()&os.ModeNamedPipe != 0 {
+						input.fifo = true // the live feed: wait for its writes, correct its drift
+						p.correct = true
+						growPipe(f)
+					}
 				}
 			}
 		}
@@ -632,9 +635,12 @@ func (g *silenceGate) next(pcm []byte, now time.Time) ([]byte, bool) {
 // is dropped when the writer goes away (EOF), since a new writer starts on a frame.
 type pcmReader struct {
 	f     *os.File
+	path  string
+	info  os.FileInfo
 	fifo  bool // a FIFO: reads can wait for the writer
 	carry [3]byte
 	n     int
+	buf   []byte
 }
 
 // idleReadWait is how long read waits on an open but idle FIFO writer.
@@ -646,20 +652,71 @@ const idleReadWait = 5 * time.Millisecond
 // gives up after a few milliseconds.
 func (p *pcmReader) read() []byte { return p.readFor(idleReadWait) }
 
+// reopenIfReplaced reopens a FIFO whose path was unlinked and recreated with a
+// new inode, or closes the stale FD if the path was removed. Returns true if a
+// replacement FIFO was opened.
+func (p *pcmReader) reopenIfReplaced() bool {
+	if p.path == "" {
+		return false
+	}
+	cur, err := os.Stat(p.path)
+	if err != nil {
+		_ = p.f.Close()
+		p.f = nil
+		p.info = nil
+		return false
+	}
+	if p.info != nil && os.SameFile(p.info, cur) {
+		return false
+	}
+	f, err := os.OpenFile(p.path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		_ = p.f.Close()
+		p.f = nil
+		p.info = nil
+		return false
+	}
+	_ = p.f.Close()
+	p.f = f
+	if fi, err := f.Stat(); err == nil {
+		p.info = fi
+		p.fifo = fi.Mode()&os.ModeNamedPipe != 0
+		if p.fifo {
+			growPipe(f)
+		}
+	} else {
+		p.info = nil
+	}
+	return true
+}
+
 // readFor is read with a chosen wait: a FIFO read returns as soon as the writer has
 // written something, or with nothing after wait.
 func (p *pcmReader) readFor(wait time.Duration) []byte {
 	if p.f == nil {
 		return nil
 	}
-	buf := make([]byte, p.n+2*1152*4)
+	need := p.n + 2*1152*4
+	if cap(p.buf) < need {
+		p.buf = make([]byte, need)
+	}
+	buf := p.buf[:need]
 	copy(buf, p.carry[:p.n])
 	_ = p.f.SetReadDeadline(time.Now().Add(wait)) // no-op error on regular files
 	m, err := p.f.Read(buf[p.n:])
 	if err == io.EOF {
 		p.n = 0
-		_, _ = p.f.Seek(0, 0)
-		m, _ = p.f.Read(buf)
+		if p.fifo {
+			if p.reopenIfReplaced() {
+				_ = p.f.SetReadDeadline(time.Now().Add(wait))
+				m, _ = p.f.Read(buf)
+			} else {
+				m = 0
+			}
+		} else {
+			_, _ = p.f.Seek(0, 0)
+			m, _ = p.f.Read(buf)
+		}
 	}
 	total := p.n + max(m, 0)
 	whole := total &^ 3
@@ -667,7 +724,13 @@ func (p *pcmReader) readFor(wait time.Duration) []byte {
 	if whole == 0 {
 		return nil
 	}
-	return buf[:whole]
+	// On a live FIFO, pacer.step resamples pcm synchronously into a new slice
+	// before the next readFor call, so reusing p.buf avoids 1 MB/s GC churn.
+	// Regular-file inputs pass pcm straight through to fan-out channels, so copy.
+	if p.fifo {
+		return buf[:whole]
+	}
+	return append([]byte(nil), buf[:whole]...)
 }
 
 // pushLoop keeps the external Icecast or SHOUTcast connection alive, reconnecting with
@@ -718,7 +781,7 @@ func (b *Broadcaster) streamOnce(ctx context.Context, cfg Config, feed <-chan []
 		if hostPort, err = shoutcastSourceAddr(scheme, hostPort); err != nil {
 			return false, err
 		}
-		if enc, err = b.startEncoder(cfg.Bitrate); err != nil {
+		if enc, err = b.startEncoder(ctx, cfg.Bitrate); err != nil {
 			return false, err
 		}
 		defer enc.stop()
@@ -741,6 +804,11 @@ func (b *Broadcaster) streamOnce(ctx context.Context, cfg Config, feed <-chan []
 	}
 
 	b.mu.Lock()
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		_ = conn.Close()
+		return false, ctx.Err()
+	}
 	b.conn = conn // so stopLocked can interrupt the handshake
 	b.mu.Unlock()
 
@@ -818,6 +886,11 @@ func (b *Broadcaster) streamFrames(ctx context.Context, conn net.Conn, feed <-ch
 	}
 }
 
+const (
+	maxIcecastHandshakeBytes   = 8192
+	maxIcecastHandshakeHeaders = 64
+)
+
 // handshakeIcecast performs the HTTP SOURCE handshake with Icecast v2.
 func (b *Broadcaster) handshakeIcecast(conn net.Conn, cfg Config) error {
 	auth := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
@@ -836,24 +909,35 @@ func (b *Broadcaster) handshakeIcecast(conn net.Conn, cfg Config) error {
 		return fmt.Errorf("icecast handshake write failed: %w", err)
 	}
 
-	reader := bufio.NewReader(conn)
+	lr := &io.LimitedReader{R: conn, N: maxIcecastHandshakeBytes}
+	reader := bufio.NewReaderSize(lr, 256)
 	statusLine, err := reader.ReadString('\n')
 	if err != nil {
+		if errors.Is(err, io.EOF) && lr.N <= 0 {
+			return fmt.Errorf("icecast handshake: response exceeds %d bytes", maxIcecastHandshakeBytes)
+		}
 		return fmt.Errorf("icecast handshake read failed: %w", err)
 	}
 
-	if !strings.Contains(statusLine, "200") {
+	fields := strings.Fields(statusLine)
+	if len(fields) < 2 || !strings.HasPrefix(fields[0], "HTTP/") || fields[1] != "200" {
 		return fmt.Errorf("icecast handshake rejected: %s", strings.TrimSpace(statusLine))
 	}
 
 	// Consume remaining response headers
-	for {
+	for i := 0; ; i++ {
 		line, err := reader.ReadString('\n')
 		if err != nil {
+			if errors.Is(err, io.EOF) && lr.N <= 0 {
+				return fmt.Errorf("icecast handshake: response exceeds %d bytes", maxIcecastHandshakeBytes)
+			}
 			return fmt.Errorf("icecast handshake header read error: %w", err)
 		}
 		if strings.TrimSpace(line) == "" {
 			break
+		}
+		if i >= maxIcecastHandshakeHeaders {
+			return fmt.Errorf("icecast handshake: too many response headers")
 		}
 	}
 	return nil

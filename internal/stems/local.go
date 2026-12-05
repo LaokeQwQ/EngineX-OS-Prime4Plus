@@ -8,13 +8,16 @@ package stems
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func readHeader(r *bufio.Reader) (map[string]string, error) {
@@ -45,6 +48,24 @@ func readHeader(r *bufio.Reader) (map[string]string, error) {
 }
 
 func LocalRender(in io.Reader, out io.Writer) error {
+	return LocalRenderContext(context.Background(), in, out)
+}
+
+func LocalRenderContext(ctx context.Context, in io.Reader, out io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if f, ok := in.(*os.File); ok {
+		done := make(chan struct{})
+		defer close(done)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = f.SetReadDeadline(time.Now())
+			case <-done:
+			}
+		}()
+	}
 	r, w := bufio.NewReaderSize(in, 64<<10), bufio.NewWriterSize(out, 64<<10)
 	send := func(s string) error {
 		w.WriteString(s)
@@ -58,6 +79,9 @@ func LocalRender(in io.Reader, out io.Writer) error {
 		return nil // a presence check: greeting only
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	ch, _ := strconv.Atoi(init["numChannels"])
@@ -80,20 +104,49 @@ func LocalRender(in io.Reader, out io.Writer) error {
 			for k, v := range plane[:n] {
 				binary.LittleEndian.PutUint32(wire[(i*n+k)*4:], math.Float32bits(v))
 			}
-			sep.out[i] = plane[n:]
+			rem := len(plane) - n
+			if rem == 0 {
+				sep.out[i] = plane[:0]
+			} else {
+				copy(plane, plane[n:])
+				sep.out[i] = plane[:rem]
+			}
 		}
 		w.Write(wire[:n*len(sep.out)*4])
 		return w.Flush()
 	}
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		f, err := readHeader(r)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
 		switch f["action"] {
 		case "done":
-			sep.drain()
+			silence := make([]float32, sep.hop)
+			for sep.owed > 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				for c := range sep.in {
+					sep.in[c] = append(sep.in[c], silence...)
+				}
+				sep.run()
+				for len(sep.out[0]) >= maxBlock {
+					if err = reply(); err != nil {
+						return err
+					}
+				}
+			}
 			for len(sep.out[0]) > 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				if err = reply(); err != nil {
 					return err
 				}
@@ -109,6 +162,9 @@ func LocalRender(in io.Reader, out io.Writer) error {
 		}
 		x := pcm[:n*ch*4]
 		if _, err = io.ReadFull(r, x); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return errors.New("stems: truncated PCM block")
 		}
 		for c := range sep.in {

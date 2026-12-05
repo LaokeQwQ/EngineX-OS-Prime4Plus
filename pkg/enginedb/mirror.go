@@ -95,6 +95,8 @@ type mirroring struct {
 	nextPath   string
 	fresh      bool
 	syncedSize int64
+	inTx       bool
+	txTook     time.Duration
 }
 
 // MirrorLibrary brings the file next up to the library live: rows of the live library that are new or
@@ -192,23 +194,39 @@ func MirrorLibrary(ctx context.Context, live, next string, m *Mirror, pace func(
 	return mr.out, err
 }
 
+func (mr *mirroring) execRaw(q string, args ...any) (time.Duration, error) {
+	if err := mr.ctx.Err(); err != nil {
+		return 0, err
+	}
+	start := time.Now()
+	if _, err := mr.db.ExecContext(mr.ctx, q, args...); err != nil {
+		if strings.Contains(err.Error(), "constraint failed") {
+			return time.Since(start), fmt.Errorf("%w: %v", ErrMirrorConflict, err)
+		}
+		return time.Since(start), err
+	}
+	return time.Since(start), mr.ctx.Err()
+}
+
 func (mr *mirroring) exec(q string, args ...any) error {
+	if mr.inTx {
+		took, err := mr.execRaw(q, args...)
+		mr.txTook += took
+		return err
+	}
 	if mr.pace != nil {
 		if err := mr.pace(0); err != nil {
 			return err
 		}
 	}
-	start := time.Now()
-	if _, err := mr.db.ExecContext(mr.ctx, q, args...); err != nil {
-		if strings.Contains(err.Error(), "constraint failed") {
-			return fmt.Errorf("%w: %v", ErrMirrorConflict, err)
-		}
+	took, err := mr.execRaw(q, args...)
+	if err != nil {
 		return err
 	}
 	if mr.pace != nil {
-		return mr.pace(time.Since(start))
+		return mr.pace(took)
 	}
-	return mr.ctx.Err()
+	return nil
 }
 
 // strings1 are the first column of a query's rows.
@@ -274,13 +292,30 @@ func (mr *mirroring) plain(do func() error) error {
 }
 
 func (mr *mirroring) transaction(do func() error) error {
-	err := mr.exec(`BEGIN IMMEDIATE`)
+	if mr.pace != nil {
+		if err := mr.pace(0); err != nil {
+			return err
+		}
+	}
+	took, err := mr.execRaw(`BEGIN IMMEDIATE`)
 	if err == nil {
+		mr.inTx = true
+		mr.txTook = took
 		if err = do(); err == nil {
-			err = mr.exec(`COMMIT`)
+			var commitTook time.Duration
+			commitTook, err = mr.execRaw(`COMMIT`)
+			mr.txTook += commitTook
 		}
 		if err != nil {
+			rbStart := time.Now()
 			_, _ = mr.db.ExecContext(context.WithoutCancel(mr.ctx), `ROLLBACK`)
+			mr.txTook += time.Since(rbStart)
+		}
+		took = mr.txTook
+		mr.inTx = false
+		mr.txTook = 0
+		if err == nil && mr.pace != nil {
+			err = mr.pace(took)
 		}
 	}
 	if err == nil && mr.fresh && mr.nextPath != "" {

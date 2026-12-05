@@ -74,6 +74,7 @@ type daemon struct {
 	stateDir, downloadDir string
 	hc                    *http.Client
 	download              downloadFunc
+	login                 func(context.Context, string) (*deezer.Session, error)
 	ctx                   context.Context
 	sem                   chan struct{}
 	mu                    sync.Mutex
@@ -81,10 +82,15 @@ type daemon struct {
 	order                 []string
 	wg                    sync.WaitGroup
 	cleaned               bool
+	sessionMu             sync.Mutex
+	sessionARL            string
+	session               *deezer.Session
 }
 
 func newDaemon(ctx context.Context, stateDir, downloadDir string) *daemon {
-	return &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, download: downloadDirect}
+	d := &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, login: deezer.Login}
+	d.download = d.downloadDirect
+	return d
 }
 
 func (d *daemon) httpClient() *http.Client {
@@ -117,12 +123,25 @@ func (d *daemon) reset() {
 	d.order = nil
 	d.cleaned = false
 	d.mu.Unlock()
+	d.sessionMu.Lock()
+	if d.session != nil {
+		d.session.CloseIdleConnections()
+		d.session = nil
+	}
+	d.sessionARL = ""
+	d.sessionMu.Unlock()
 }
 
 func (d *daemon) activeAllocations() bool {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.jobs != nil || d.sem != nil || d.hc != nil
+	active := d.jobs != nil || d.sem != nil || d.hc != nil
+	d.mu.Unlock()
+	if active {
+		return true
+	}
+	d.sessionMu.Lock()
+	defer d.sessionMu.Unlock()
+	return d.session != nil
 }
 
 // EmbeddedServer is an in-process deemixd instance managed by stream-sync.
@@ -155,8 +174,13 @@ func StartEmbedded(addr, stateDir, downloadDir string) (*EmbeddedServer, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := cleanupPartials(absDir); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := newDaemon(ctx, stateDir, absDir)
+	d.cleaned = true
 	srv := &http.Server{
 		Addr:              ln.Addr().String(),
 		Handler:           d.routes(),
@@ -261,6 +285,7 @@ func Main(args []string) error {
 		_ = listener.Close()
 		return err
 	}
+	d.cleaned = true
 	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
@@ -370,8 +395,10 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 	j := job{ID: hex.EncodeToString(nonce[:]), State: "downloading", Progress: 0.1}
 	d.mu.Lock()
 	d.ensureActiveLocked()
-	cleanNeeded := !d.cleaned
-	d.cleaned = true
+	if !d.cleaned {
+		_ = cleanupPartials(d.downloadDir)
+		d.cleaned = true
+	}
 	sem := d.sem
 	pending := 0
 	for _, x := range d.jobs {
@@ -397,9 +424,6 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 	d.jobs[j.ID] = j
 	d.order = append(d.order, j.ID)
 	d.mu.Unlock()
-	if cleanNeeded {
-		_ = cleanupPartials(d.downloadDir)
-	}
 	d.wg.Add(1)
 	go func() { defer d.wg.Done(); d.run(j.ID, trackID, opts, sem) }()
 	respond(w, http.StatusAccepted, j)
@@ -421,16 +445,16 @@ func (d *daemon) poll(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *daemon) run(id, trackID string, opts deezer.DownloadOptions, sem chan struct{}) {
-	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
-	defer cancel()
 	var path string
 	var err error
 	select {
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
+		ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
+		defer cancel()
 		path, err = d.fetch(ctx, trackID, opts)
-	case <-ctx.Done():
-		err = ctx.Err()
+	case <-d.ctx.Done():
+		err = d.ctx.Err()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -502,12 +526,57 @@ func (d *daemon) fetch(ctx context.Context, trackID string, opts deezer.Download
 	return path, nil
 }
 
-func downloadDirect(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
-	session, err := deezer.Login(ctx, arl)
+func (d *daemon) cachedSession(ctx context.Context, arl string) (*deezer.Session, bool, error) {
+	d.sessionMu.Lock()
+	if d.session != nil && d.sessionARL == arl {
+		s := d.session
+		d.sessionMu.Unlock()
+		return s, true, nil
+	}
+	d.sessionMu.Unlock()
+	login := d.login
+	if login == nil {
+		login = deezer.Login
+	}
+	s, err := login(ctx, arl)
+	if err != nil {
+		return nil, false, err
+	}
+	d.sessionMu.Lock()
+	if d.session != nil && d.sessionARL != arl {
+		d.session.CloseIdleConnections()
+	}
+	d.session = s
+	d.sessionARL = arl
+	d.sessionMu.Unlock()
+	return s, false, nil
+}
+
+func (d *daemon) invalidateSession(s *deezer.Session) {
+	d.sessionMu.Lock()
+	if d.session == s {
+		d.session.CloseIdleConnections()
+		d.session = nil
+		d.sessionARL = ""
+	}
+	d.sessionMu.Unlock()
+}
+
+func (d *daemon) downloadDirect(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
+	session, reused, err := d.cachedSession(ctx, arl)
 	if err != nil {
 		return "", err
 	}
-	return session.DownloadTrack(ctx, trackID, dst, opts)
+	format, err := session.DownloadTrack(ctx, trackID, dst, opts)
+	if err != nil && reused && ctx.Err() == nil && deezer.IsAuthError(err) {
+		d.invalidateSession(session)
+		session, _, err = d.cachedSession(ctx, arl)
+		if err != nil {
+			return "", err
+		}
+		return session.DownloadTrack(ctx, trackID, dst, opts)
+	}
+	return format, err
 }
 
 func readObject(path string) (map[string]json.RawMessage, error) {
@@ -652,7 +721,7 @@ func writeAtomic(path string, b []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-var partialName = regexp.MustCompile(`^\.deemix-[1-9][0-9]{0,19}-[A-Za-z0-9]+\.part$`)
+var partialName = regexp.MustCompile(`^(?:\.deemix-[1-9][0-9]{0,19}-[A-Za-z0-9]+\.part|\.part-[A-Za-z0-9]+)$`)
 
 func cleanupPartials(dir string) error {
 	entries, err := os.ReadDir(dir)

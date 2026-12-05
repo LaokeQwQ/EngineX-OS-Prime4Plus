@@ -33,12 +33,7 @@ export ENGINEX_UI_SCALE
 
 
 # Rewrites managed configuration bytes without changing JSON syntax or file modes.
-migrate_file() {
-    mf_file=$1
-    [ -f "$mf_file" ] && [ ! -L "$mf_file" ] || return 0
-    grep -q "$legacy_unit" "$mf_file" || grep -q 'SC5000_' "$mf_file" || return 0
-    mf_tmp="${mf_file%/*}/.enginex-migrate.$$"
-    cp -p "$mf_file" "$mf_tmp" || return 1
+migrate_file_sed() {
     sed -e "s|$legacy_data|/data/enginex|g" \
         -e "s|$legacy_deemix_unit|enginex-deemixd.service|g" \
         -e "s|$legacy_deemix\.service|enginex-deemixd.service|g" \
@@ -48,8 +43,41 @@ migrate_file() {
         -e "s|/v1/$legacy_unit|/v1/enginex|g" \
         -e "s|$legacy_unit\\.lan|enginex.lan|g" \
         -e "s|$legacy_unit-stems-|enginex-stems-|g" \
-        -e 's|SC5000_UI_SCALE=|ENGINEX_UI_SCALE=|g' "$mf_file" > "$mf_tmp" || return 1
-    if cmp -s "$mf_file" "$mf_tmp"; then rm -f "$mf_tmp"; else mv "$mf_tmp" "$mf_file"; fi
+        -e 's|SC5000_UI_SCALE=|ENGINEX_UI_SCALE=|g' "$1"
+}
+
+migrate_file() {
+    mf_file=$1
+    [ -f "$mf_file" ] && [ ! -L "$mf_file" ] || return 0
+    grep -q "$legacy_unit" "$mf_file" || grep -q 'SC5000_' "$mf_file" || return 0
+    mf_tmp="${mf_file%/*}/.enginex-migrate.$$"
+    if ! cp -p "$mf_file" "$mf_tmp" ||
+        ! migrate_file_sed "$mf_file" > "$mf_tmp" ||
+        [ ! -s "$mf_tmp" ]; then
+        rm -f "$mf_tmp"
+        return 1
+    fi
+    mf_want=$(migrate_file_sed "$mf_file" | wc -c | tr -d '[:space:]')
+    mf_got=$(wc -c < "$mf_tmp" | tr -d '[:space:]')
+    if [ -z "$mf_want" ] || [ "$mf_want" != "$mf_got" ]; then
+        rm -f "$mf_tmp"
+        return 1
+    fi
+    if cmp -s "$mf_file" "$mf_tmp"; then
+        rm -f "$mf_tmp"
+    else
+        mv "$mf_tmp" "$mf_file" || { rm -f "$mf_tmp"; return 1; }
+    fi
+}
+
+migrate_accounts_sed() {
+    # Only complete synthetic credential values are changed, including nested JSON strings.
+    sed -e 's|\(["\\]\)'"$legacy_unit"'-token\(["\\]\)|\1enginex\2|g' \
+        -e 's|\(["\\]\)'"$legacy_unit"'-refresh\(["\\]\)|\1enginex\2|g' "$1"
+}
+
+migrate_alsa_sed() {
+    sed -e "s|$legacy_data|/data/enginex|g" -e "s|$legacy_unit|enginex|g" "$1"
 }
 
 migrate_values() {
@@ -67,24 +95,48 @@ migrate_values() {
         done
     fi
     mv_accounts=/data/StreamingAccounts.json
-    if [ -f "$mv_accounts" ] && [ ! -L "$mv_accounts" ]; then
+    if [ -f "$mv_accounts" ] && [ ! -L "$mv_accounts" ] && grep -Eq "${legacy_unit}-(token|refresh)" "$mv_accounts" 2>/dev/null; then
         mv_tmp=/data/.enginex-accounts.$$
-        cp -p "$mv_accounts" "$mv_tmp" || return 1
-        # Only complete synthetic credential values are changed, including nested JSON strings.
-        sed -e 's|\(["\\]\)'"$legacy_unit"'-token\(["\\]\)|\1enginex\2|g' \
-            -e 's|\(["\\]\)'"$legacy_unit"'-refresh\(["\\]\)|\1enginex\2|g' "$mv_accounts" > "$mv_tmp" || return 1
-        if cmp -s "$mv_accounts" "$mv_tmp"; then rm -f "$mv_tmp"; else mv "$mv_tmp" "$mv_accounts"; fi
+        if ! cp -p "$mv_accounts" "$mv_tmp" ||
+            ! migrate_accounts_sed "$mv_accounts" > "$mv_tmp" ||
+            [ ! -s "$mv_tmp" ]; then
+            rm -f "$mv_tmp"
+            return 1
+        fi
+        mv_want=$(migrate_accounts_sed "$mv_accounts" | wc -c | tr -d '[:space:]')
+        mv_got=$(wc -c < "$mv_tmp" | tr -d '[:space:]')
+        if [ -z "$mv_want" ] || [ "$mv_want" != "$mv_got" ]; then
+            rm -f "$mv_tmp"
+            return 1
+        fi
+        if cmp -s "$mv_accounts" "$mv_tmp"; then
+            rm -f "$mv_tmp"
+        else
+            mv "$mv_tmp" "$mv_accounts" || { rm -f "$mv_tmp"; return 1; }
+        fi
     fi
     # Installed ALSA configuration is converted before the data alias disappears.
     for mv_dir in /data/system/var/overlay/lib/alsa/conf.d /data/system/var-lib/alsa/conf.d; do
         mv_old="$mv_dir/$legacy_alsa"
         [ -d "$mv_dir" ] && [ ! -L "$mv_dir" ] && [ -f "$mv_old" ] && [ ! -L "$mv_old" ] || continue
         grep -Eq "$legacy_unit|enginex_alsa_boot_hook" "$mv_old" || continue
-        mv_tmp="$mv_dir/.enginex-alsa.$$"
-        cp -p "$mv_old" "$mv_tmp" || return 1
-        sed -e "s|$legacy_data|/data/enginex|g" -e "s|$legacy_unit|enginex|g" "$mv_old" > "$mv_tmp" || return 1
-        [ -e "$mv_dir/99-enginex.conf" ] || mv "$mv_tmp" "$mv_dir/99-enginex.conf"
-        rm -f "$mv_tmp" "$mv_old"
+        if [ ! -e "$mv_dir/99-enginex.conf" ]; then
+            mv_tmp="$mv_dir/.enginex-alsa.$$"
+            if ! cp -p "$mv_old" "$mv_tmp" ||
+                ! migrate_alsa_sed "$mv_old" > "$mv_tmp" ||
+                [ ! -s "$mv_tmp" ]; then
+                rm -f "$mv_tmp"
+                return 1
+            fi
+            mv_want=$(migrate_alsa_sed "$mv_old" | wc -c | tr -d '[:space:]')
+            mv_got=$(wc -c < "$mv_tmp" | tr -d '[:space:]')
+            if [ -z "$mv_want" ] || [ "$mv_want" != "$mv_got" ]; then
+                rm -f "$mv_tmp"
+                return 1
+            fi
+            mv "$mv_tmp" "$mv_dir/99-enginex.conf" || { rm -f "$mv_tmp"; return 1; }
+        fi
+        rm -f "$mv_old"
     done
     : > "$new/.migrated-5.3.0.5"
 }

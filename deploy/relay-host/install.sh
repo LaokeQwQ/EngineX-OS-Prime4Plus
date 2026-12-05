@@ -24,7 +24,7 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 rewrite_relay_unit "$UNIT" > "$WORK/enginex-relay.service"
-migrate_relay
+migrate_relay "$WORK/enginex-relay.service"
 if ! cmp -s "$BIN" /usr/local/bin/enginex-relay; then
   install -m 0755 "$BIN" /usr/local/bin/enginex-relay
 fi
