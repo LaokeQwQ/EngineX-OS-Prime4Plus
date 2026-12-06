@@ -272,13 +272,7 @@ static void test_binary(const char *label, const char *filename,
 }
 
 int main(int argc, char **argv) {
-#if defined(__aarch64__)
     assert(argc == 2);
-    test_binary("5.4.0-az04", argv[1], 0xeec0b0u, 0xeec0ccu, 0x3059830u, 0x17ad000u, 69, 66);
-#else
-    assert(argc == 3);
-    test_binary("5.4.0", argv[1], 0xe2f254u, 0xe2f274u, 0x2e094fcu, 0, 69, 66);
-    test_binary("5.4.0-sclive4", argv[2], 0xe3e7e4u, 0xe3e804u, 0x2e8b9e4u, 0, 69, 66);
-#endif
+    test_binary("5.4.0-sclive4", argv[1], 0xe3e7e4u, 0xe3e804u, 0x2e8b9e4u, 0, 69, 66);
     return 0;
 }

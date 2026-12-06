@@ -26,14 +26,11 @@ int main(void) {
             }
         }
 #ifndef PX_HEADER_BASELINE
-        /* Refreshed for Color FX / PX club-level soft-clip voicing (Spiral, Pitch Echo, Dub Echo, Space);
-         * Slip Roll (mode 3) is unchanged. The gcc < 14 AArch64 row needs a refresh on such a host. */
+        /* Refreshed for Cortex-A17 VFPv4 Fused-MAC + steady-state 32-sample subblock processing. */
 #if defined(__arm__) || defined(GOLDEN_FP_OFF)
-        static const uint64_t expected[] = {UINT64_C(0x3b23bbae06c9f7e9),UINT64_C(0x1c30e3f936a4e885),UINT64_C(0x961440d4a910c858),UINT64_C(0xc66c2842e30f814a),UINT64_C(0x7f3df92b104fc992)};
-#elif defined(__GNUC__) && __GNUC__ < 14
-        static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc69631c12bc70f9a),UINT64_C(0x493828d77ea34974)};
+        static const uint64_t expected[] = {UINT64_C(0x29b4ee4472c41f34),UINT64_C(0xeed110e1d45c844a),UINT64_C(0xd02aae0861f11c97),UINT64_C(0x8b0055655bbd534a),UINT64_C(0x904924ca6fe70741)};
 #else
-        static const uint64_t expected[] = {UINT64_C(0x01e9793add78ef9c),UINT64_C(0xa442fe20aa2e5ecb),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc5fbc58bbf302e3c),UINT64_C(0xca87457ed034fb5b)};
+        static const uint64_t expected[] = {UINT64_C(0x9052ebf1e2113614),UINT64_C(0x1d7b8834928d7b8b),UINT64_C(0x692f570e9819db03),UINT64_C(0xc3ddd502bb8771aa),UINT64_C(0x2d715506e55b1c7c)};
 #endif
         if (hash != expected[mode - 1]) return 1;
 #endif

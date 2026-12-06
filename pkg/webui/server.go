@@ -254,6 +254,10 @@ type Server struct {
 	streamOv   *streamOverviewQueue
 	streamOvWG sync.WaitGroup
 
+	fan        *fanController
+	reclaim    *memReclaimer
+	perfTuneWG sync.WaitGroup
+
 	updateMu    sync.Mutex
 	updateCache updateStatus
 
@@ -355,7 +359,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.board = imagePrefix(deviceCompatible())
 	s.remote.setBoard(s.board)
 	s.uiMu.Lock()
-	s.migrateLinkedViewLocked()
 	initUI := s.loadUI()
 	s.uiMu.Unlock()
 	if isDeckStateDir(cfg.StateDir) && slices.Contains(initUI.Sources, "spotify") && !HookFeatureOff("gateway") { // on the deck, not in tests
@@ -416,6 +419,24 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/logs", s.downloadLogs)
 	s.mux.HandleFunc("GET /api/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
+	s.fan = newFanController(thermalSysRoot, func() string {
+		s.uiMu.Lock()
+		defer s.uiMu.Unlock()
+		return s.loadUI().FanMode
+	})
+	s.reclaim = newMemReclaimer(s)
+	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
+		s.fan.start()
+	}
+	if isDeckStateDir(cfg.StateDir) {
+		s.reclaim.Start()
+	}
+	s.mux.HandleFunc("GET /api/thermal", s.handleThermalGet)
+	s.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
+	s.mux.HandleFunc("GET /api/system/health", s.handleThermalGet)
+	s.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
+	s.mux.HandleFunc("POST /api/system/reclaim", s.handleSystemReclaim)
+	s.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
 	s.mux.HandleFunc("GET /boot-status", s.bootStatus)
@@ -875,6 +896,13 @@ func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.closed) })
 	s.closeMu.Unlock()
 	s.prolinkRetryWG.Wait()
+	s.perfTuneWG.Wait()
+	if s.reclaim != nil {
+		s.reclaim.Close()
+	}
+	if s.fan != nil {
+		s.fan.Close()
+	}
 	s.spotifyMDNSMu.Lock()
 	if s.spotifyMDNSStop != nil {
 		close(s.spotifyMDNSStop)

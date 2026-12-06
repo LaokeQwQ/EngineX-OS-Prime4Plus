@@ -310,6 +310,18 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 	if !ok || kind < 0 || kind > 8 {
 		return Cue{}, false
 	}
+	activeVal, _ := r.sint("isActiveLoop", "is_active_loop", "active_loop")
+	numVal, _ := r.sint("beatLoopNumerator", "beat_loop_numerator")
+	denVal, _ := r.sint("beatLoopDenominator", "beat_loop_denominator")
+	var loopNum, loopDen uint16
+	if numVal > 0 && numVal <= math.MaxUint16 {
+		loopNum = uint16(numVal)
+	}
+	if denVal > 0 && denVal <= math.MaxUint16 {
+		loopDen = uint16(denVal)
+	}
+	hasLoopMeta := activeVal > 0 || (loopNum > 0 && loopDen > 0)
+
 	var timeMS, endMS uint32
 	var loop bool
 	if inUsec, hasUsec := r.sint("inUsec", "in_usec"); hasUsec {
@@ -326,7 +338,10 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 			if outMS <= math.MaxUint32 {
 				endMS = uint32(outMS)
 				if endMS <= timeMS {
-					if timeMS < math.MaxUint32 {
+					// A sub-millisecond delta (outUsec - inUsec < 500 us) with no loop metadata
+					// (as emitted by some third-party OneLibrary exporters like djay Pro) is a
+					// regular cue, not a 1 ms loop that would hijack Hot Cue playback.
+					if hasLoopMeta && timeMS < math.MaxUint32 {
 						loop = true
 						endMS = timeMS + 1
 					} else {
@@ -348,17 +363,6 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 		}
 	} else {
 		return Cue{}, false
-	}
-
-	activeVal, _ := r.sint("isActiveLoop", "is_active_loop", "active_loop")
-	numVal, _ := r.sint("beatLoopNumerator", "beat_loop_numerator")
-	denVal, _ := r.sint("beatLoopDenominator", "beat_loop_denominator")
-	var loopNum, loopDen uint16
-	if numVal > 0 && numVal <= math.MaxUint16 {
-		loopNum = uint16(numVal)
-	}
-	if denVal > 0 && denVal <= math.MaxUint16 {
-		loopDen = uint16(denVal)
 	}
 
 	c := Cue{

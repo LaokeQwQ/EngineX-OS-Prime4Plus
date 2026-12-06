@@ -79,9 +79,6 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			if v["consoleLineView"] != true {
 				t.Fatalf("consoleLineView=1 not served: %v", v["consoleLineView"])
 			}
-			if v["fourDeckWaveform"] != false || v["pairedView"] != false {
-				t.Fatalf("the console switch must not turn the 4-deck layout on: %v %v", v["fourDeckWaveform"], v["pairedView"])
-			}
 			if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !slices.Contains(splitLines(b), "console_line_view=1") {
 				t.Fatalf("not stored: %q", b)
 			}
@@ -128,16 +125,14 @@ func TestConsoleLineSettingIsNotCopied(t *testing.T) {
 			t.Fatalf("%s is on the settings-copy allow-list", key)
 		}
 	}
-	all := copyUIExport(uiSettings{FourDeckWaveform: true})
+	all := copyUIExport(uiSettings{ConsoleLineView: true, ShadowMode: "cdj"})
 	for k := range all {
 		if strings.Contains(strings.ToLower(k), "consoleline") {
 			t.Fatalf("settings copy exports %q", k)
 		}
 	}
-	for _, key := range []string{"fourDeckWaveform", "shadowMode"} {
-		if !copyUIAllowed(key) {
-			t.Fatalf("the rest of the settings copy was changed: %s", key)
-		}
+	if !copyUIAllowed("shadowMode") {
+		t.Fatalf("the rest of the settings copy was changed: shadowMode")
 	}
 }
 

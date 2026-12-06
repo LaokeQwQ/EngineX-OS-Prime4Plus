@@ -33,8 +33,15 @@ if [ -z "$inc" ]; then
         rmdir "$tmp"
     fi
 fi
+arch_flags=
+case "$cross" in
+    arm-linux-gnueabihf-*)
+        arch_flags="-mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard -fno-math-errno -fno-trapping-math"
+        ;;
+esac
 # -isystem: FFmpeg's own headers are not held to this file's warnings.
-"${cross}gcc" -O2 -Wall -Wextra -Werror -std=gnu11 -isystem "$inc" -Wl,-z,now -Wl,-z,max-page-size=4096 \
+# shellcheck disable=SC2086
+"${cross}gcc" -O2 $arch_flags -Wall -Wextra -Werror -std=gnu11 -isystem "$inc" -Wl,-z,now -Wl,-z,max-page-size=4096 \
     -o "$out" enginex-aacenc.c -ldl
 "${cross}strip" "$out"
 # The oldest deck glibc is 2.39 (Gen-1 5.3.0): reject newer symbol versions.

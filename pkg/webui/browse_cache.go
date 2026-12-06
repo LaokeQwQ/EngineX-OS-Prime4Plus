@@ -190,6 +190,29 @@ func (c *browseCache) clear() {
 // clearMemory drops all in-memory cached entries while preserving any disk snapshots.
 func (c *browseCache) clearMemory() { c.clear() }
 
+// evictExpired drops in-memory entries older than c.ttl while keeping fresh
+// entries warm for active browsing.
+func (c *browseCache) evictExpired() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	removed := 0
+	for k, e := range c.entries {
+		if now.Sub(e.at) > c.ttl {
+			c.bytes -= len(e.data)
+			delete(c.entries, k)
+			removed++
+		}
+	}
+	if c.bytes < 0 {
+		c.bytes = 0
+	}
+	return removed
+}
+
 // start is called under mu. A cancelled browser request cannot cancel another
 // browser's shared fetch, or the refresh of a stale page.
 func (c *browseCache) start(key string, load func(context.Context) (browseData, error)) *browseFlight {

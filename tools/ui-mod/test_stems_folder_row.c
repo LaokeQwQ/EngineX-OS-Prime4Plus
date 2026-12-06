@@ -381,7 +381,9 @@ int main(int argc, char **argv) {
     test_refresh_keeps_stems();
     test_shared_string();
     test_pc_literal_stub();
-    if (argc == 3) {
+    if (argc == 2) {
+        check_engine(argv[1], &sfr_sites[1]);
+    } else if (argc == 3) {
         check_engine(argv[1], &sfr_sites[0]);
         check_engine(argv[2], &sfr_sites[1]);
     } else {

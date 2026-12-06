@@ -377,7 +377,7 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		discardNext(n.dir, uuid)
 		discardNext(n.dir, liveUUID)
 		m = enginedb.Mirror{}
-		if err := nextRoom(n.dir, liveUUID); err != nil {
+		if err := nextRoomFor(n.dir, liveUUID, n.onDemand); err != nil {
 			return err
 		}
 	}
@@ -440,7 +440,17 @@ var stickFree = func(dir string) (int64, bool) {
 // nextRoom is errNoNext when the stick lacks the room for a next library beside its library: a
 // second copy, what the stage of the library holds as files, and 64 MiB.
 func nextRoom(dir, uuid string) error {
+	return nextRoomFor(dir, uuid, false)
+}
+
+// nextRoomFor checks free space for building .rb-next.db. In OnDemand mode (no staged performance
+// files written onto the stick), 8 MiB headroom suffices so a USB stick also carrying a large
+// firmware .img file does not fail OneLibrary recognition when 8..64 MiB remains free.
+func nextRoomFor(dir, uuid string, onDemand bool) error {
 	need := int64(64 << 20)
+	if onDemand {
+		need = 8 << 20
+	}
 	root, _ := rbstate.StageRoot()
 	entries, _ := os.ReadDir(filepath.Join(root, uuid))
 	for _, e := range entries {

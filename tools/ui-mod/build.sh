@@ -32,7 +32,14 @@ if [ -n "$(printf '%s' "$disable" | tr -d ' ')" ]; then
     set -- "-DENGINEX_HOOK_DISABLE=\"$list\""
     echo "hook features off in this build: $list" >&2
 fi
-"${cross}gcc" -O2 -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
+arch_flags=
+case "$cross" in
+    arm-linux-gnueabihf-*)
+        arch_flags="-mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard -fno-math-errno -fno-trapping-math"
+        ;;
+esac
+# shellcheck disable=SC2086
+"${cross}gcc" -O2 $arch_flags -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,now -Wl,-z,defs -Wl,-z,max-page-size=4096 -o "$out" engine_ui_hook.c -ldl -lpthread
 "${cross}strip" "$out"
 # One large initialised array turns a zero-filled .bss into file bytes (the Color FX delay banks once made the hook 16 MB, 116 KB before).
@@ -41,4 +48,7 @@ size=$(wc -c < "$out")
 if "${cross}readelf" -V "$out" | grep -E 'GLIBC_2\.(39\.|[4-9][0-9])'; then
     echo "needs glibc newer than the target's 2.39" >&2
     exit 1
+fi
+if [ -z "${OUT-}" ] && [ -d ../../rootfs-overlay/usr/local/lib/enginex ]; then
+    cp -f "$out" ../../rootfs-overlay/usr/local/lib/enginex/libengine-ui-hook.so
 fi

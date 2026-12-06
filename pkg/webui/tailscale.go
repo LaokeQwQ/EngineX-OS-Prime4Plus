@@ -322,11 +322,7 @@ func (s *Server) tailscaleInstall(ctx context.Context) error {
 		client = &http.Client{Timeout: 10 * time.Minute}
 	}
 	get := func(name string, limit int64) ([]byte, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, tailscaleReleaseURL+"/"+name, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := client.Do(req)
+		resp, err := s.githubDoGET(ctx, client, tailscaleReleaseURL+"/"+name, nil)
 		if err != nil {
 			return nil, err
 		}

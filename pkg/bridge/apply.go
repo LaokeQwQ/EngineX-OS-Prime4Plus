@@ -1106,7 +1106,7 @@ func (w *window) updateRows(idx []int) error {
 		}
 	}
 	if all := len(writeIdx); all > 0 && !w.st.fits(cost(all)) {
-		room := nextRoom(w.dir, w.snap.LibraryUUID)
+		room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand)
 		if room == nil {
 			w.res.Updated += skippedWrites
 			w.leave(cost(all), "the rows' export fields")

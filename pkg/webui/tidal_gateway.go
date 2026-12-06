@@ -39,6 +39,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/google/uuid"
+	"golang.org/x/text/unicode/norm"
 )
 
 const hintPlaylist = "00000000-0000-5000-8000-000000005000"
@@ -618,6 +619,9 @@ func newTidalGateway(s *Server) *tidalGateway {
 	s.registerAppleMusicHelper(g.mux, "/v1/enginex/applemusic")
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
+	g.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
+	g.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
+	g.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	g.mux.HandleFunc("GET /v1/enginex/settings-copy", s.settingsCopyStatus)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy", s.settingsCopyControl)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy/prestart", s.settingsCopyPrestart)
@@ -3168,11 +3172,22 @@ func internalTrackIDsSettled(ctx context.Context, paths ...string) (map[string]i
 }
 
 func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename = ? ORDER BY id DESC`, filepath.Base(p))
+	variants := unicodePathVariants(filepath.Base(p))
+	if len(variants) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(variants))
+	for i, v := range variants {
+		args[i] = v
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(args)), ",")
+	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (`+placeholders+`) ORDER BY id DESC`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
+	cleanWant := filepath.Clean(p)
+	cleanWantNFC := norm.NFC.String(cleanWant)
 	want, wantErr := os.Stat(p)
 	for rows.Next() {
 		var id int64
@@ -3184,7 +3199,8 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(lib, file)
 		}
-		if file == filepath.Clean(p) {
+		file = filepath.Clean(file)
+		if file == cleanWant || norm.NFC.String(file) == cleanWantNFC {
 			return id, nil
 		}
 		// The same file reached through a link in the path.

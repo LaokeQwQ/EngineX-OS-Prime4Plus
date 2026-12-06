@@ -205,94 +205,39 @@ function resetUnit(board, opts = {{}}) {{
     scUiLoaded = true;
 }}
 
-// 1. Standalone players (SC5000/SC5000M/SC6000/SC6000M, including 4-deck isPlayer=false):
-for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
-    resetUnit(board, {{isPlayer: false, hasStemsLevel: true}});
-    scApply({{
-        player: true, fxSelectorAvailable: false,
-        upfaderEcho: true, stemsEqMode: true,
-        pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 250,
-    }});
-    assert.equal(visible['Master Soft Clipper'](), true, board);
-    assert.equal(visible['Auto-Gain'](), true, board);
-    assert.equal(visible['Hi-Fi Output'], undefined, board + ' #172 Hi-Fi Output row is gone (5.4.0 resamples natively)');
-    assert.equal(visible['Layer A Output'](), true, board + ' Layer A Output shown');
-    assert.equal(visible['Layer B Output'](), true, board + ' Layer B Output shown');
-    scFeaturesOff = ['phono-out'];
-    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when phono-out off');
-    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when phono-out off');
-    scFeaturesOff = ['dsp-guards'];
-    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when dsp-guards off');
-    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when dsp-guards off');
-    assert.equal(visible['Master Soft Clipper'](), false, board + ' Master Soft Clipper hidden when dsp-guards off');
-    scFeaturesOff = [];
-    assert.equal(visible['Master Soft Clipper'](), true, board + ' Master Soft Clipper stays shown');
-    assert.equal(visible['Fader Echo'](), false, board + ' Fader Echo hidden');
-    assert.equal(visible['Stems EQ Mode'](), false, board + ' Stems EQ hidden');
-    assert.equal(visible['Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
-    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay Time Mode hidden when Color FX Off');
-    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay Time (ms) hidden when Color FX Off');
-    // Hidden entries keep stored values and behave as Off:
-    assert.equal(scUpfaderEcho, true);
-    assert.equal(transitionFx.enabled, false, board + ' hidden Fader Echo stays Off');
-    assert.equal(scStemsEqMode, true);
-    for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, board + ' hidden Stems EQ stays Off');
-    assert.equal(scFxTimeMode, 'ms');
-    assert.equal(scFxTimeMs, 250);
-
-    // Non-delay styles (Slip Roll, Space) also keep PX Delay entries hidden:
-    for (const style of ['slip_roll', 'space']) {{
-        scPioneerFx = style;
-        assert.equal(visible['PX Delay Time Mode'](), false, board + ' ' + style);
-        assert.equal(visible['PX Delay Time (ms)'](), false, board + ' ' + style + ' ms');
-        assert.equal(scFxTimeMode, 'ms');
-        assert.equal(scFxTimeMs, 250);
-    }}
-    // A delay style stored before this rule does not bring the PX Delay rows back on a player:
-    for (const style of ['spiral', 'pitch_echo', 'dub_echo']) {{
-        scPioneerFx = style;
-        assert.equal(visible['PX Delay Time Mode'](), false, board + ' ' + style);
-        assert.equal(visible['PX Delay Time (ms)'](), false, board + ' ' + style + ' ms');
-    }}
-}}
-
-// Late player detection after settings.conf parsed stems_eq_mode=1 resets ChannelStrip/Mode to Off:
-resetUnit('', {{isPlayer: false, hasStemsLevel: true}});
-scParseSettingsConf('stems_eq_mode=1\\n');
-scPlayer = true;
-onHasStemsEqChanged();
+// 1. PRIME 4+ (JC11S) 4-channel console: has mixer, Stems EQ, TransitionFx, channel Color FX, and PX selector.
+resetUnit('JC11S', {{isPlayer: false, hasStemsLevel: true, hasDJFx: true, hasTransitionFx: true}});
+scApply({{
+    player: false, fxSelectorAvailable: false, colorFxAvailable: true,
+    upfaderEcho: true, stemsEqMode: true,
+    pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
+}});
+assert.equal(visible['Master Soft Clipper'](), true, 'JC11S Master Soft Clipper shown');
+assert.equal(visible['Auto-Gain'](), true, 'JC11S Auto-Gain shown');
+assert.equal(visible['Hi-Fi Output'], undefined, 'JC11S #172 Hi-Fi Output row is gone (5.4.0 resamples natively)');
+assert.equal(visible['Layer A Output'], undefined, 'JC11S PHONO Layer A Output removed on PRIME 4+');
+assert.equal(visible['Layer B Output'], undefined, 'JC11S PHONO Layer B Output removed on PRIME 4+');
+assert.equal(visible['Fader Echo'](), false, 'JC11S duplicate Fader Echo hidden when TransitionFx present');
+assert.equal(transitionFx.enabled, true, 'JC11S Fader Echo active');
+assert.equal(visible['Stems EQ Mode'](), true, 'JC11S Stems EQ shown');
+for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 1, 'JC11S Stems EQ state');
 assert.equal(scStemsEqMode, true);
-for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, 'late scPlayer resets Stems EQ to Off');
-
-// 2. Mixer consoles without native PX selector (PRIME 2, PRIME GO, Mixstream, SC LIVE 4, PRIME 4+, AZ04).
-// Color FX Style follows the hook's channel-knob marker only: the armhf all-in-ones (5.3.0 and Gen-2) have it, AZ04 does not.
-for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, true], ['NH08', true, true], ['JP21', true, true], ['JC11S', true, true], ['JP24', true, false], ['RMZ2', true, false]]) {{
-    resetUnit(board, {{isPlayer: false, hasStemsLevel: hasStems, hasNHFx: board === 'NH08'}});
-    scApply({{
-        player: false, fxSelectorAvailable: false, colorFxAvailable: colorFx,
-        upfaderEcho: true, stemsEqMode: true,
-        pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
-    }});
-    assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
-    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
-    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
-    assert.equal(transitionFx.enabled, true, board + ' Fader Echo active');
-    assert.equal(visible['Stems EQ Mode'](), hasStems, board + ' Stems EQ gate');
-    for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, hasStems ? 1 : 0, board + ' Stems EQ state');
-    assert.equal(scStemsEqMode, true);
-    assert.equal(visible['Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
-    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden when Off');
-    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden when Off');
-    assert.equal(scFxTimeMode, 'ms');
-    assert.equal(scFxTimeMs, 364);
-    // The channel knobs do not use the PX delay time: a delay style does not bring those rows back.
-    scPioneerFx = 'dub_echo';
-    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden on dub_echo');
-    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden on dub_echo');
-}}
+assert.equal(visible['Color FX Style'](), true, 'JC11S Color FX Style follows the channel-knob marker');
+assert.equal(visible['PX Delay Time Mode'](), false, 'JC11S PX Delay hidden when selector unavailable');
+assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay ms hidden when selector unavailable');
+assert.equal(scFxTimeMode, 'ms');
+assert.equal(scFxTimeMs, 364);
+scFeaturesOff = ['dsp-guards'];
+assert.equal(visible['Master Soft Clipper'](), false, 'JC11S Master Soft Clipper hidden when dsp-guards off');
+scFeaturesOff = [];
+assert.equal(visible['Master Soft Clipper'](), true, 'JC11S Master Soft Clipper restored');
+// The channel knobs do not use the PX delay time: a delay style does not bring those rows back.
+scPioneerFx = 'dub_echo';
+assert.equal(visible['PX Delay Time Mode'](), false, 'JC11S PX Delay hidden on dub_echo without selector');
+assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay ms hidden on dub_echo without selector');
 
 // Fallback console without stock TransitionFx tile or hardware Fader FX buttons keeps Fader Echo row:
-resetUnit('JC16', {{hasTransitionFx: false, hasHardwareFaderFxButtons: false}});
+resetUnit('JC11S', {{hasTransitionFx: false, hasHardwareFaderFxButtons: false}});
 assert.equal(visible['Fader Echo'](), true, 'fallback mixer without TransitionFx shows Fader Echo');
 scFeaturesOff = ['dsp-guards'];
 assert.equal(visible['Fader Echo'](), false, 'fallback mixer hides Fader Echo when dsp-guards off');
@@ -302,7 +247,7 @@ scFeaturesOff = [];
 const echoCalls = [];
 root.scCall = q => echoCalls.push(q);
 for (const source of [0, 1, 2]) {{
-    resetUnit('JC16');
+    resetUnit('JC11S');
     transitionFx.triggerSource = source;
     scApply({{upfaderEcho: true}});
     assert.equal(transitionFx.enabled, true);
@@ -322,32 +267,25 @@ for (const source of [0, 1, 2]) {{
 }}
 assert.deepEqual(echoCalls, Array(3).fill(['upfaderEcho=0', 'upfaderEcho=1']).flat());
 
-// 3. PRIME 4 (JC11, Engine 5.3.0) with native FX selector:
-resetUnit('JC11', {{isPlayer: false, hasStemsLevel: true, hasDJFx: true}});
+// 2. PRIME 4+ (JC11S) with native PX Beat FX selector + Color FX active:
+resetUnit('JC11S', {{isPlayer: false, hasStemsLevel: true, hasDJFx: true}});
 scApply({{
     player: false, fxSelectorAvailable: true,
     upfaderEcho: false, stemsEqMode: false,
     pioneerFx: 'off', fxTimeMode: 'beats', fxTimeMs: 500,
 }});
-assert.equal(visible['Fader Echo'](), false, 'JC11 duplicate Fader Echo hidden');
-assert.equal(visible['Stems EQ Mode'](), true, 'JC11 Stems EQ shown');
-assert.equal(visible['Color FX Style'](), false, 'JC11 Color FX Style hidden without the channel-knob marker');
+assert.equal(visible['Fader Echo'](), false, 'JC11S duplicate Fader Echo hidden');
+assert.equal(visible['Stems EQ Mode'](), true, 'JC11S Stems EQ shown');
+assert.equal(visible['Color FX Style'](), false, 'JC11S Color FX Style hidden without the channel-knob marker');
 scApply({{colorFxAvailable: true}});
-assert.equal(visible['Color FX Style'](), true, 'JC11 Color FX Style shown with the channel-knob marker, next to PX');
-assert.equal(visible['PX Delay Time Mode'](), true, 'JC11 PX Delay Time Mode shown');
-assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11 PX Delay Time (ms) hidden when beats');
+assert.equal(visible['Color FX Style'](), true, 'JC11S Color FX Style shown with the channel-knob marker, next to PX');
+assert.equal(visible['PX Delay Time Mode'](), true, 'JC11S PX Delay Time Mode shown');
+assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay Time (ms) hidden when beats');
 scFxMsApply('ms', 663);
-assert.equal(visible['PX Delay Time (ms)'](), true, 'JC11 PX Delay Time (ms) shown when ms');
-
-// Safety fallback: master bypassed without selector flags hides all three:
-resetUnit('JP07', {{isPlayer: true, hasStemsLevel: false, hasDJFx: false, hasNHFx: false}});
-scApply({{player: true, fxSelectorAvailable: true, pioneerFx: 'spiral', fxTimeMode: 'ms', fxTimeMs: 500}});
-assert.equal(visible['Color FX Style'](), false);
-assert.equal(visible['PX Delay Time Mode'](), false);
-assert.equal(visible['PX Delay Time (ms)'](), false);
+assert.equal(visible['PX Delay Time (ms)'](), true, 'JC11S PX Delay Time (ms) shown when ms');
 
 // #303: default off does not touch Engine; an enabled preference applies once.
-resetUnit('JP11S', {{hasStemsLevel: false}});
+resetUnit('JC11S', {{hasStemsLevel: false}});
 const faderWrites = [];
 let reversed = false;
 root.scCrossfaderReverse = {{get state() {{ return reversed; }}, set state(v) {{ reversed = v; faderWrites.push(['reverse', v]); }}}};

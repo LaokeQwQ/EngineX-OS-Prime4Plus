@@ -194,7 +194,7 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 			if err != nil {
 				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 					continue

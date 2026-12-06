@@ -1701,13 +1701,169 @@ func parseExtFromHeader(cd string) string {
 	if cd == "" {
 		return ""
 	}
-	_, params, err := mime.ParseMediaType(cd)
-	if err == nil {
-		if fn := params["filename"]; fn != "" {
-			return filepath.Ext(fn)
+	// Prefer explicit RFC 5987 filename*= (e.g. filename*=UTF-8''%E6%99%B4%E5%A4%A9.flac),
+	// which carries percent-encoded CJK/Latin names and may appear alongside a non-compliant
+	// raw-UTF-8 filename="..." that makes mime.ParseMediaType return an error.
+	if ext := parseRFC5987FilenameExt(cd); ext != "" {
+		return ext
+	}
+	if _, params, err := mime.ParseMediaType(cd); err == nil {
+		if ext := safeExtFromHeaderFilename(params["filename"]); ext != "" {
+			return ext
+		}
+	}
+	return parseFallbackFilenameExt(cd)
+}
+
+func parseRFC5987FilenameExt(cd string) string {
+	for _, part := range splitHeaderParams(cd) {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "filename*") {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = v[1 : len(v)-1]
+		}
+		decoded := decodeRFC5987Value(v)
+		if ext := safeExtFromHeaderFilename(decoded); ext != "" {
+			return ext
 		}
 	}
 	return ""
+}
+
+func parseFallbackFilenameExt(cd string) string {
+	for _, part := range splitHeaderParams(cd) {
+		k, v, ok := strings.Cut(part, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "filename") {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+			v = v[1 : len(v)-1]
+			v = strings.ReplaceAll(v, `\"`, `"`)
+			v = strings.ReplaceAll(v, `\\`, `\`)
+		}
+		if ext := safeExtFromHeaderFilename(v); ext != "" {
+			return ext
+		}
+	}
+	return ""
+}
+
+// splitHeaderParams splits a Content-Disposition header on semicolons outside double quotes.
+func splitHeaderParams(cd string) []string {
+	var parts []string
+	start := 0
+	inQuote := false
+	escaped := false
+	for i := 0; i < len(cd); i++ {
+		c := cd[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuote && c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if c == ';' && !inQuote {
+			parts = append(parts, cd[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, cd[start:])
+	return parts
+}
+
+func decodeRFC5987Value(v string) string {
+	charset, rest, ok := strings.Cut(v, "'")
+	if !ok {
+		if u, err := url.PathUnescape(v); err == nil {
+			return u
+		}
+		return v
+	}
+	_, encoded, ok := strings.Cut(rest, "'")
+	if !ok {
+		encoded = rest
+	}
+	raw, err := percentDecodeBytes(encoded)
+	if err != nil {
+		if u, uerr := url.PathUnescape(encoded); uerr == nil {
+			return u
+		}
+		return encoded
+	}
+	cs := strings.ToLower(strings.TrimSpace(charset))
+	if cs == "iso-8859-1" || cs == "latin1" || cs == "latin-1" {
+		var b strings.Builder
+		b.Grow(len(raw) * 2)
+		for _, c := range raw {
+			b.WriteRune(rune(c))
+		}
+		return b.String()
+	}
+	return string(raw)
+}
+
+func percentDecodeBytes(s string) ([]byte, error) {
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := unhexByte(s[i+1])
+			lo, ok2 := unhexByte(s[i+2])
+			if ok1 && ok2 {
+				out = append(out, (hi<<4)|lo)
+				i += 2
+				continue
+			}
+			return nil, fmt.Errorf("invalid percent escape")
+		}
+		out = append(out, s[i])
+	}
+	return out, nil
+}
+
+func unhexByte(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func safeExtFromHeaderFilename(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	name = strings.ReplaceAll(name, `\`, "/")
+	if idx := strings.LastIndexByte(name, '/'); idx >= 0 {
+		name = name[idx+1:]
+	}
+	name = strings.TrimRight(name, " \t\r\n")
+	ext := path.Ext(name)
+	if len(ext) < 2 || len(ext) > 12 || ext[0] != '.' {
+		return ""
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	return ext
 }
 
 func extFromContentType(ct string) string {

@@ -99,7 +99,6 @@ func (s *Server) copySnapshot(profile []byte, includeNative bool) (copyUndo, err
 		Settings:           settings,
 		Scale:              scale,
 		Profile:            copyFileSnapshot{Present: true, Mode: 0o600, Bytes: profile},
-		Role:               cur.FourDeckRole,
 	}, nil
 }
 
@@ -253,9 +252,6 @@ func (s *Server) prepareCopyUndo(in copyControl, failedImport bool) error {
 		return errors.New("local role or account settings changed after the copy; undo is unavailable")
 	}
 
-	if current.FourDeckRole != snap.Role {
-		return errors.New("the local Player role changed after the copy; undo would replace it")
-	}
 	expected, err := copyNativeExport(snap.Profile.Bytes)
 	if err != nil {
 		return err

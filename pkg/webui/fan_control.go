@@ -1,0 +1,501 @@
+package webui
+
+import (
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// thermalSysRoot is overridable in tests so fan control and thermal telemetry
+// run deterministically against a temp mock /sys hierarchy.
+var thermalSysRoot = "/sys"
+
+// Verified PRIME 4+ (rk3288-az01-jc11s.dtb) pwm-fan cooling-levels for states 0..6.
+var jc11sFanPWMLevels = [7]int{0, 77, 95, 109, 125, 157, 255}
+
+const (
+	fanControlInterval = 3 * time.Second
+	fanHysteresisC     = 3.0
+	fanSafetyWarnTempC = 85.0
+	fanSafetyCritTempC = 90.0
+	fanDefaultMaxState = 6
+)
+
+type fanCurvePoint struct {
+	tempC float64
+	state int
+}
+
+// Step thresholds for PRIME 4+ 0..6 pwm-fan states (scaled proportionally if maxState != 6).
+var (
+	fanCurveCool = []fanCurvePoint{
+		{50, 1},
+		{58, 2},
+		{65, 3},
+		{72, 4},
+		{78, 5},
+		{85, 6},
+	}
+	fanCurveQuiet = []fanCurvePoint{
+		{65, 1},
+		{74, 2},
+		{80, 3},
+		{85, 5},
+		{90, 6},
+	}
+)
+
+// ThermalHealthSnapshot is returned by GET /api/thermal, GET /v1/enginex/thermal,
+// GET /api/system/health, and GET /v1/enginex/system/health.
+type ThermalHealthSnapshot struct {
+	Available     bool    `json:"available"`
+	FanMode       string  `json:"fanMode"`
+	CPUTempC      float64 `json:"cpuTempC"`
+	GPUTempC      float64 `json:"gpuTempC"`
+	FanState      int     `json:"fanState"`
+	FanMaxState   int     `json:"fanMaxState"`
+	FanPercent    int     `json:"fanPercent"`
+	PerfProfile   string  `json:"perfProfile"`
+	AutoGC        bool    `json:"autoGc"`
+	MemTotalMB    int     `json:"memTotalMB"`
+	MemAvailMB    int     `json:"memAvailMB"`
+	MemUsedPct    int     `json:"memUsedPct"`
+	GoHeapMB      int     `json:"goHeapMB"`
+	LastReclaimAt int64   `json:"lastReclaimAt,omitempty"`
+	ReclaimCount  int64   `json:"reclaimCount"`
+}
+
+type thermalHardware struct {
+	cpuZone    string
+	gpuZone    string
+	extraZones []string
+	coolingDir string // /sys/class/thermal/cooling_device* with type == "pwm-fan"
+	hwmonPWM   string // optional fallback /sys/class/hwmon/hwmon*/pwm1
+	maxState   int
+	available  bool
+}
+
+type fanController struct {
+	mu       sync.Mutex
+	sysRoot  string
+	hw       thermalHardware
+	getMode  func() string
+	curState int
+	hasState bool
+	userMode bool // true when we have switched thermal zones to user_space
+	interval time.Duration
+	wake     chan struct{}
+	stop     chan struct{}
+	stopOnce sync.Once
+	started  bool
+	wg       sync.WaitGroup
+}
+
+func readTrimmedFile(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func discoverThermalHardware(sysRoot string) thermalHardware {
+	hw := thermalHardware{maxState: fanDefaultMaxState}
+	if sysRoot == "" {
+		return hw
+	}
+	zones, _ := filepath.Glob(filepath.Join(sysRoot, "class", "thermal", "thermal_zone*"))
+	slices.Sort(zones)
+	for _, z := range zones {
+		typ := strings.ToLower(readTrimmedFile(filepath.Join(z, "type")))
+		if typ == "" || typ == "reserve-thermal" {
+			// rk3288-az01-jc11s thermal_zone0 is reserve-thermal; never read or steer it.
+			continue
+		}
+		switch typ {
+		case "cpu-thermal":
+			if hw.cpuZone == "" {
+				hw.cpuZone = z
+			}
+		case "gpu-thermal":
+			if hw.gpuZone == "" {
+				hw.gpuZone = z
+			}
+		default:
+			hw.extraZones = append(hw.extraZones, z)
+		}
+	}
+
+	coolers, _ := filepath.Glob(filepath.Join(sysRoot, "class", "thermal", "cooling_device*"))
+	slices.Sort(coolers)
+	for _, c := range coolers {
+		if strings.ToLower(readTrimmedFile(filepath.Join(c, "type"))) == "pwm-fan" {
+			hw.coolingDir = c
+			if ms, err := strconv.Atoi(readTrimmedFile(filepath.Join(c, "max_state"))); err == nil && ms > 0 {
+				hw.maxState = ms
+			}
+			break
+		}
+	}
+
+	pwms, _ := filepath.Glob(filepath.Join(sysRoot, "class", "hwmon", "hwmon*", "pwm1"))
+	slices.Sort(pwms)
+	for _, p := range pwms {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			hw.hwmonPWM = p
+			break
+		}
+	}
+
+	hw.available = hw.coolingDir != "" || hw.hwmonPWM != ""
+	return hw
+}
+
+func readZoneTempC(zoneDir string) (float64, bool) {
+	if zoneDir == "" {
+		return 0, false
+	}
+	raw := readTrimmedFile(filepath.Join(zoneDir, "temp"))
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false
+	}
+	// Linux thermal sysfs reports millidegrees Celsius (e.g. 52300 == 52.3 C).
+	if math.Abs(n) > 1000 {
+		n /= 1000.0
+	}
+	return math.Round(n*10) / 10, true
+}
+
+func fanStatePercent(state, maxState int) int {
+	if maxState <= 0 || state <= 0 {
+		return 0
+	}
+	if state >= maxState {
+		return 100
+	}
+	if maxState == fanDefaultMaxState && state < len(jc11sFanPWMLevels) {
+		return int(math.Round(float64(jc11sFanPWMLevels[state]) * 100.0 / 255.0))
+	}
+	return int(math.Round(float64(state) * 100.0 / float64(maxState)))
+}
+
+func fanStateToPWM(state, maxState int) int {
+	if maxState <= 0 || state <= 0 {
+		return 0
+	}
+	if state >= maxState {
+		return 255
+	}
+	if maxState == fanDefaultMaxState && state < len(jc11sFanPWMLevels) {
+		return jc11sFanPWMLevels[state]
+	}
+	return int(math.Round(float64(state) * 255.0 / float64(maxState)))
+}
+
+func scaleCurveState(state, maxState int) int {
+	if maxState <= 0 {
+		return 0
+	}
+	if maxState == fanDefaultMaxState {
+		return min(max(state, 0), maxState)
+	}
+	if state <= 0 {
+		return 0
+	}
+	if state >= fanDefaultMaxState {
+		return maxState
+	}
+	scaled := int(math.Round(float64(state) * float64(maxState) / float64(fanDefaultMaxState)))
+	return min(max(scaled, 1), maxState)
+}
+
+func evalCurveWithHysteresis(curve []fanCurvePoint, tempC float64, curState int, hasState bool, maxState int) int {
+	upState := 0
+	for _, pt := range curve {
+		if tempC >= pt.tempC {
+			upState = scaleCurveState(pt.state, maxState)
+		}
+	}
+	if !hasState || upState >= curState {
+		return upState
+	}
+	// Step-down hysteresis: keep a higher state until temp drops at least 3 C below
+	// the threshold that entered that level.
+	holdState := upState
+	for _, pt := range curve {
+		st := scaleCurveState(pt.state, maxState)
+		if st <= curState && tempC > pt.tempC-fanHysteresisC {
+			if st > holdState {
+				holdState = st
+			}
+		}
+	}
+	return min(holdState, curState)
+}
+
+// computeFanTargetState computes the safe cooling state 0..maxState with 3 C
+// step-down hysteresis and unconditional >=85 C / >=90 C thermal safety overrides.
+func computeFanTargetState(mode string, tempC float64, curState int, hasState bool, maxState int) int {
+	if maxState <= 0 {
+		maxState = fanDefaultMaxState
+	}
+	var target int
+	switch mode {
+	case "max":
+		target = maxState
+	case "cool":
+		target = evalCurveWithHysteresis(fanCurveCool, tempC, curState, hasState, maxState)
+	case "quiet":
+		target = evalCurveWithHysteresis(fanCurveQuiet, tempC, curState, hasState, maxState)
+	default:
+		return 0
+	}
+	// Unconditional hardware thermal safety override regardless of profile or hysteresis.
+	if tempC >= fanSafetyCritTempC {
+		target = maxState
+	} else if tempC >= fanSafetyWarnTempC {
+		minSafe := max(maxState-1, 1)
+		if target < minSafe {
+			target = minSafe
+		}
+	}
+	return min(max(target, 0), maxState)
+}
+
+func newFanController(sysRoot string, getMode func() string) *fanController {
+	return &fanController{
+		sysRoot:  sysRoot,
+		hw:       discoverThermalHardware(sysRoot),
+		getMode:  getMode,
+		interval: fanControlInterval,
+		wake:     make(chan struct{}, 1),
+		stop:     make(chan struct{}),
+	}
+}
+
+func (fc *fanController) controlZones() []string {
+	var zones []string
+	if fc.hw.cpuZone != "" {
+		zones = append(zones, fc.hw.cpuZone)
+	}
+	if fc.hw.gpuZone != "" {
+		zones = append(zones, fc.hw.gpuZone)
+	}
+	return zones
+}
+
+// setZonesPolicy writes ONLY "step_wise" or "user_space" to cpu-thermal/gpu-thermal
+// policy files. It NEVER writes "disabled" to thermal_zone*/mode so kernel cpu_crit
+// (113 C) hardware shutdown protection always remains active.
+func (fc *fanController) setZonesPolicy(policy string) {
+	if policy != "step_wise" && policy != "user_space" {
+		return
+	}
+	for _, z := range fc.controlZones() {
+		p := filepath.Join(z, "policy")
+		if readTrimmedFile(p) == policy {
+			continue
+		}
+		_ = os.WriteFile(p, []byte(policy+"\n"), 0o644)
+	}
+}
+
+func (fc *fanController) writeFanState(state int) {
+	if fc.hw.coolingDir != "" {
+		_ = os.WriteFile(filepath.Join(fc.hw.coolingDir, "cur_state"), []byte(strconv.Itoa(state)+"\n"), 0o644)
+		return
+	}
+	if fc.hw.hwmonPWM != "" {
+		_ = os.WriteFile(fc.hw.hwmonPWM, []byte(strconv.Itoa(fanStateToPWM(state, fc.hw.maxState))+"\n"), 0o644)
+	}
+}
+
+func (fc *fanController) readLiveFanState() (state int, pct int) {
+	if fc.hw.coolingDir != "" {
+		if n, err := strconv.Atoi(readTrimmedFile(filepath.Join(fc.hw.coolingDir, "cur_state"))); err == nil && n >= 0 {
+			state = min(n, fc.hw.maxState)
+			return state, fanStatePercent(state, fc.hw.maxState)
+		}
+	}
+	if fc.hw.hwmonPWM != "" {
+		if pwm, err := strconv.Atoi(readTrimmedFile(fc.hw.hwmonPWM)); err == nil && pwm >= 0 {
+			if pwm > 255 {
+				pwm = 255
+			}
+			pct = int(math.Round(float64(pwm) * 100.0 / 255.0))
+			if fc.hw.maxState > 0 {
+				state = int(math.Round(float64(pwm) * float64(fc.hw.maxState) / 255.0))
+			}
+			return state, pct
+		}
+	}
+	return 0, 0
+}
+
+func (fc *fanController) readTemps() (cpuC, gpuC, maxC float64) {
+	var okCPU, okGPU bool
+	cpuC, okCPU = readZoneTempC(fc.hw.cpuZone)
+	gpuC, okGPU = readZoneTempC(fc.hw.gpuZone)
+	switch {
+	case okCPU && okGPU:
+		maxC = max(cpuC, gpuC)
+	case okCPU:
+		maxC = cpuC
+	case okGPU:
+		maxC = gpuC
+	default:
+		for _, z := range fc.hw.extraZones {
+			if t, ok := readZoneTempC(z); ok && t > maxC {
+				maxC = t
+			}
+		}
+	}
+	return cpuC, gpuC, maxC
+}
+
+// step runs one control cycle (safe to call directly in unit tests).
+func (fc *fanController) step() {
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if !fc.hw.available {
+		return
+	}
+	mode := "auto"
+	if fc.getMode != nil {
+		if m := fc.getMode(); slices.Contains(uiFanModes, m) {
+			mode = m
+		}
+	}
+	if mode == "auto" {
+		if fc.userMode {
+			fc.setZonesPolicy("step_wise")
+			fc.userMode = false
+		} else {
+			// Also ensure zones are on step_wise if left in user_space from a prior run.
+			fc.setZonesPolicy("step_wise")
+		}
+		fc.hasState = false
+		return
+	}
+	fc.setZonesPolicy("user_space")
+	fc.userMode = true
+	_, _, maxC := fc.readTemps()
+	target := computeFanTargetState(mode, maxC, fc.curState, fc.hasState, fc.hw.maxState)
+	fc.curState = target
+	fc.hasState = true
+	fc.writeFanState(target)
+}
+
+func (fc *fanController) start() {
+	fc.mu.Lock()
+	if fc.started || !fc.hw.available {
+		fc.mu.Unlock()
+		return
+	}
+	fc.started = true
+	interval := fc.interval
+	if interval <= 0 {
+		interval = fanControlInterval
+	}
+	fc.wg.Add(1)
+	fc.mu.Unlock()
+
+	go func() {
+		defer fc.wg.Done()
+		fc.step()
+		tk := time.NewTicker(interval)
+		defer tk.Stop()
+		for {
+			select {
+			case <-fc.stop:
+				return
+			case <-fc.wake:
+				fc.step()
+			case <-tk.C:
+				fc.step()
+			}
+		}
+	}()
+}
+
+func (fc *fanController) notify() {
+	if fc == nil {
+		return
+	}
+	select {
+	case fc.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (fc *fanController) Close() {
+	if fc == nil {
+		return
+	}
+	fc.stopOnce.Do(func() { close(fc.stop) })
+	fc.wg.Wait()
+	fc.mu.Lock()
+	if fc.hw.available {
+		fc.setZonesPolicy("step_wise")
+		fc.userMode = false
+	}
+	fc.mu.Unlock()
+}
+
+func (fc *fanController) snapshot(mode string) (available bool, cpuC, gpuC float64, state, maxState, pct int) {
+	if fc == nil {
+		return false, 0, 0, 0, fanDefaultMaxState, 0
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	cpuC, gpuC, _ = fc.readTemps()
+	state, pct = fc.readLiveFanState()
+	return fc.hw.available, cpuC, gpuC, state, fc.hw.maxState, pct
+}
+
+func (s *Server) notifyFanMode() {
+	if s.fan != nil {
+		s.fan.notify()
+	}
+}
+
+func (s *Server) thermalHealthSnapshot() ThermalHealthSnapshot {
+	s.uiMu.Lock()
+	v := s.loadUI()
+	s.uiMu.Unlock()
+
+	avail, cpuC, gpuC, state, maxState, pct := s.fan.snapshot(v.FanMode)
+	mem := s.reclaim.memorySnapshot()
+	return ThermalHealthSnapshot{
+		Available:     avail,
+		FanMode:       v.FanMode,
+		CPUTempC:      cpuC,
+		GPUTempC:      gpuC,
+		FanState:      state,
+		FanMaxState:   maxState,
+		FanPercent:    pct,
+		PerfProfile:   v.PerfProfile,
+		AutoGC:        v.AutoGC,
+		MemTotalMB:    mem.MemTotalMB,
+		MemAvailMB:    mem.MemAvailMB,
+		MemUsedPct:    mem.MemUsedPct,
+		GoHeapMB:      mem.GoHeapMB,
+		LastReclaimAt: mem.LastReclaimAt,
+		ReclaimCount:  mem.ReclaimCount,
+	}
+}
+
+func (s *Server) handleThermalGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	respond(w, s.thermalHealthSnapshot())
+}

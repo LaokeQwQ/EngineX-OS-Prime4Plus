@@ -100,6 +100,14 @@ func label(b *bytes.Buffer, s string) { // Engine uses an 8-bit UTF-8 byte lengt
 	b.WriteString(s)
 }
 
+func beatTimeMS(b rekordbox.Beat) float64 {
+	ms := float64(b.TimeMS)
+	if b.SubUS > 0 && b.SubUS < 1000 {
+		ms += float64(b.SubUS) / 1000.0
+	}
+	return ms
+}
+
 func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples float64) []float64 {
 	positions := make([]float64, len(beats))
 	for start := 0; start < len(beats); {
@@ -107,12 +115,12 @@ func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples f
 		for end < len(beats) && beats[start].BPM > 0 && math.Abs(beats[end].BPM-beats[start].BPM) < 0.005 {
 			end++
 		}
-		first := float64(beats[start].TimeMS)
+		first := beatTimeMS(beats[start])
 		stepMS := 0.0
 		if beats[start].BPM > 0 && end-start > 1 {
 			stepMS = 60000 / beats[start].BPM
 			span := float64(end - start - 1)
-			last := float64(beats[end-1].TimeMS)
+			last := beatTimeMS(beats[end-1])
 			if math.Abs(first+span*stepMS-last) > 1 {
 				stepMS = (last - first) / span
 			}
@@ -123,6 +131,156 @@ func beatPositionsWithOffset(beats []rekordbox.Beat, sampleRate, offsetSamples f
 		start = end
 	}
 	return positions
+}
+
+const maxSynthBeatAnchors = 20000
+
+func validGridBPM(bpm float64) bool {
+	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm >= 20 && bpm < 499.5
+}
+
+func clampCueSample(ms uint32, sr int, offset, samples float64) float64 {
+	pos := float64(ms)*float64(sr)/1000 - offset
+	if math.IsNaN(pos) || math.IsInf(pos, 0) || pos < 0 {
+		pos = 0
+	}
+	if samples >= 5*float64(sr) && pos >= samples {
+		pos = max(0, samples-1)
+	}
+	return pos
+}
+
+// prepareBeatGrid normalizes a rekordbox/OneLibrary beatgrid (including djay Pro fluid
+// beatgrids) into strictly forward-running Engine BeatGrid anchors with >= 2 markers so
+// Engine OS never discards the grid or blocks quantized Hot Cue triggering.
+func prepareBeatGrid(t rekordbox.Track, a *rekordbox.Analysis, sr int, samples, offset float64, cuesOnly bool) ([]float64, int64) {
+	srF := float64(sr)
+	if len(a.Beats) > 0 {
+		clean := make([]rekordbox.Beat, 0, len(a.Beats))
+		for i, beat := range a.Beats {
+			if math.IsNaN(beat.BPM) || math.IsInf(beat.BPM, 0) || beat.BPM < 0 {
+				beat.BPM = 0
+			}
+			if i == 0 {
+				clean = append(clean, beat)
+				continue
+			}
+			if beatTimeMS(beat) <= beatTimeMS(clean[len(clean)-1]) {
+				continue // skip duplicate/backtracking timestamps instead of degrading the track
+			}
+			clean = append(clean, beat)
+		}
+		rawPos := beatPositionsWithOffset(clean, srF, offset)
+		positions := make([]float64, 0, len(clean))
+		kept := make([]rekordbox.Beat, 0, len(clean))
+		for i, pos := range rawPos {
+			if math.IsNaN(pos) || math.IsInf(pos, 0) {
+				pos = beatTimeMS(clean[i])*srF/1000 - offset
+			}
+			if math.IsNaN(pos) || math.IsInf(pos, 0) {
+				continue
+			}
+			if len(positions) > 0 && pos <= positions[len(positions)-1] {
+				exact := beatTimeMS(clean[i])*srF/1000 - offset
+				if math.IsNaN(exact) || math.IsInf(exact, 0) || exact <= positions[len(positions)-1] {
+					continue
+				}
+				pos = exact
+			}
+			positions = append(positions, pos)
+			kept = append(kept, clean[i])
+		}
+		if len(positions) == 0 {
+			return nil, 0
+		}
+		firstBeat := int64(kept[0].Number)
+		if firstBeat < 1 {
+			firstBeat = 1
+		}
+		stepSamples := 0.0
+		lastBPM := kept[len(kept)-1].BPM
+		switch {
+		case validGridBPM(lastBPM):
+			stepSamples = 60 * srF / lastBPM
+		case validGridBPM(t.BPM):
+			stepSamples = 60 * srF / t.BPM
+		case len(positions) >= 2:
+			stepSamples = positions[len(positions)-1] - positions[len(positions)-2]
+		default:
+			stepSamples = 60 * srF / 120
+		}
+		minStep, maxStep := 60*srF/500, 60*srF/20
+		if math.IsNaN(stepSamples) || math.IsInf(stepSamples, 0) || stepSamples < minStep {
+			stepSamples = minStep
+		} else if stepSamples > maxStep {
+			stepSamples = maxStep
+		}
+		// Engine rejects 1-anchor beatgrids ("beat grid must have at least two anchors").
+		// Emit at least 3 markers (beats_until_next == 1) so stock_oa never confuses it
+		// with a 2-marker stock OfflineAnalyzer grid.
+		if len(positions) == 1 {
+			base := positions[0]
+			for k := 1; len(positions) < maxSynthBeatAnchors; k++ {
+				nextPos := base + float64(k)*stepSamples
+				positions = append(positions, nextPos)
+				if len(positions) >= 3 && (samples <= 0 || nextPos >= samples) {
+					break
+				}
+			}
+		} else if len(positions) >= 16 && samples > 0 && positions[len(positions)-1] < samples-2*stepSamples {
+			// Extend prematurely truncated real-track grids (e.g. djay OneLibrary PQTZ ending
+			// mid-track) so late-song Hot Cues still align with the beatgrid under Quantize.
+			base := positions[len(positions)-1]
+			for k := 1; len(positions) < maxSynthBeatAnchors; k++ {
+				nextPos := base + float64(k)*stepSamples
+				positions = append(positions, nextPos)
+				if nextPos >= samples {
+					break
+				}
+			}
+		}
+		return positions, firstBeat
+	}
+
+	// OneLibrary tracks exported with Hot Cues and valid BPM but no PQTZ beatgrid:
+	// synthesize a cue-phase-aligned constant-BPM grid so Quantize Hot Cues work immediately.
+	if cuesOnly || len(a.Cues) == 0 || !validGridBPM(t.BPM) || samples <= 0 {
+		return nil, 0
+	}
+	stepSamples := 60 * srF / t.BPM
+	anchor := -1.0
+	for _, c := range a.Cues {
+		if c.HotCue > 0 {
+			p := clampCueSample(c.TimeMS, sr, offset, samples)
+			if anchor < 0 || p < anchor {
+				anchor = p
+			}
+		}
+	}
+	if anchor < 0 {
+		for _, c := range a.Cues {
+			p := clampCueSample(c.TimeMS, sr, offset, samples)
+			if anchor < 0 || p < anchor {
+				anchor = p
+			}
+		}
+	}
+	if anchor < 0 {
+		anchor = 0
+	}
+	start := anchor - math.Floor(anchor/stepSamples)*stepSamples
+	if start < 0 || math.IsNaN(start) {
+		start = 0
+	}
+	positions := make([]float64, 0, min(maxSynthBeatAnchors, int(samples/stepSamples)+4))
+	for k := 0; len(positions) < maxSynthBeatAnchors; k++ {
+		pos := start + float64(k)*stepSamples
+		positions = append(positions, pos)
+		if len(positions) >= 3 && pos >= samples {
+			break
+		}
+	}
+	return positions, 1
 }
 
 // Engine 5.3.0 trackData (68 bytes): sample rate, sample count, key, then the
@@ -249,26 +407,21 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	samples := float64(sampleCount)
 	p := Performance{}
 	var e error
-	if len(a.Beats) > 0 {
+	positions, firstBeat := prepareBeatGrid(t, a, sr, samples, offset, cuesOnly)
+	if len(positions) >= 2 {
 		// Engine beatData natively supports negative pre-zero sample_position anchors
 		// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
-		positions := beatPositionsWithOffset(a.Beats, float64(sr), offset)
 		var b bytes.Buffer
 		put(&b, big, float64(sr))
 		put(&b, big, samples)
 		b.WriteByte(1)
 		for grid := 0; grid < 2; grid++ {
-			put(&b, big, uint64(len(a.Beats)))
-			var previous uint32
-			for i, beat := range a.Beats {
-				if i > 0 && beat.TimeMS <= previous {
-					return p, fmt.Errorf("non-increasing beatgrid")
-				}
-				previous = beat.TimeMS
-				put(&b, little, positions[i])
-				put(&b, little, int64(i)+int64(a.Beats[0].Number)-1)
+			put(&b, big, uint64(len(positions)))
+			for i, pos := range positions {
+				put(&b, little, pos)
+				put(&b, little, int64(i)+firstBeat-1)
 				next := uint32(1)
-				if i == len(a.Beats)-1 {
+				if i == len(positions)-1 {
 					next = 0
 				}
 				put(&b, little, next)
@@ -379,7 +532,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 			return
 		}
 		label(&q, c.Name)
-		put(&q, big, max(0, float64(c.TimeMS)*float64(sr)/1000-offset))
+		put(&q, big, clampCueSample(c.TimeMS, sr, offset, samples))
 		color := cueColor(*c)
 		q.Write(color[:])
 	}
@@ -389,7 +542,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 	main := float64(-1)
 	var mainAdjusted byte
 	if len(memory) > 0 {
-		main = max(0, float64(memory[0].TimeMS)*float64(sr)/1000-offset)
+		main = clampCueSample(memory[0].TimeMS, sr, offset, samples)
 		mainAdjusted = 1
 	}
 	put(&q, big, main)
@@ -413,8 +566,14 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 			writeEmptyLoop()
 			return false
 		}
-		start := max(0, float64(c.TimeMS)*float64(sr)/1000-offset)
+		start := clampCueSample(c.TimeMS, sr, offset, samples)
 		end := max(0, float64(c.EndMS)*float64(sr)/1000-offset)
+		if math.IsNaN(end) || math.IsInf(end, 0) {
+			end = 0
+		}
+		if samples >= 5*float64(sr) && end > samples {
+			end = samples
+		}
 		if c.EndMS > c.TimeMS && end <= start {
 			end = min(samples, start+max(1, float64(c.EndMS-c.TimeMS)*float64(sr)/1000))
 		}
@@ -447,7 +606,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly bool) 
 		}
 	}
 	p.Loops = loops.Bytes()
-	p.Complete = len(a.Beats) > 0 && wave != nil
+	p.Complete = len(positions) >= 2 && wave != nil
 	return p, nil
 }
 

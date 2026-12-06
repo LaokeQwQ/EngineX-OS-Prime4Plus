@@ -13,6 +13,9 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 enum {
     SC_DSP_FX_TRANSITION_TURN_ON  = 1,
@@ -26,11 +29,7 @@ enum {
 #define SC_DSP_AUTOGATE_SLOTS 8
 #define SC_DSP_CHAIN_SLOTS 32
 #define SC_DSP_CHAIN_STALE_GENERATIONS 8
-#if defined(__aarch64__)
-#define SC_DSP_AUTOGATE_PHASE_OFFSET 0x260 /* AZ04 (64-bit) Effects::AutoGate: x0+0x258, float at +8 */
-#else
 #define SC_DSP_AUTOGATE_PHASE_OFFSET 0x1e8
-#endif
 /* Emergency ceiling, retaining 18 dB of headroom above normalized full scale.
  * This is an output guard, not a limiter or a reset of vendor feedback state. */
 #define SC_DSP_SWEEP_SAMPLE_LIMIT 8.0f
@@ -114,11 +113,37 @@ static inline void sc_dsp_sweep_fx_post_process(void *sweep_self,
     (void)sweep_self;
     if (!buffers || !frames)
         return;
+#if defined(__ARM_NEON)
+    const float lim_f = SC_DSP_SWEEP_SAMPLE_LIMIT;
+    uint32_t lim_u;
+    memcpy(&lim_u, &lim_f, sizeof lim_u);
+    const uint32x4_t abs_mask = vdupq_n_u32(0x7fffffffu);
+    const uint32x4_t lim_bits = vdupq_n_u32(lim_u);
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    const float32x4_t vlim = vdupq_n_f32(SC_DSP_SWEEP_SAMPLE_LIMIT);
+    const float32x4_t vnlim = vdupq_n_f32(-SC_DSP_SWEEP_SAMPLE_LIMIT);
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+#endif
     for (unsigned ch = 0; ch < 2; ch++) {
         float *samples = buffers[ch];
         if (!samples)
             continue;
-        for (uint32_t i = 0; i < frames; i++) {
+        uint32_t i = 0;
+#if defined(__ARM_NEON)
+        for (; i + 4u <= frames; i += 4u) {
+            float32x4_t vf = vld1q_f32(samples + i);
+            uint32x4_t vu = vreinterpretq_u32_f32(vf);
+            uint32x4_t out_of_range = vcgtq_u32(vandq_u32(vu, abs_mask), lim_bits);
+            uint32x2_t or2 = vorr_u32(vget_low_u32(out_of_range), vget_high_u32(out_of_range));
+            if (__builtin_expect((vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0u, 0)) {
+                uint32x4_t is_bad = vceqq_u32(vandq_u32(vu, exp_mask), exp_mask);
+                float32x4_t safe = vbslq_f32(is_bad, vzero, vf);
+                float32x4_t clamped = vminq_f32(vmaxq_f32(safe, vnlim), vlim);
+                vst1q_f32(samples + i, vbslq_f32(out_of_range, clamped, vf));
+            }
+        }
+#endif
+        for (; i < frames; i++) {
             float value = samples[i];
             if (!sc_dsp_finite_f32(value)) value = 0.0f;
             else if (value > SC_DSP_SWEEP_SAMPLE_LIMIT) value = SC_DSP_SWEEP_SAMPLE_LIMIT;
@@ -329,11 +354,29 @@ static inline uint32_t sc_dsp_sanitize_master_planar(float *const *out, int out_
     if (!out || out_channels <= 0 || frames <= 0)
         return 0;
     uint32_t bad = 0;
+#if defined(__ARM_NEON)
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    const uint32x4_t zero_u = vdupq_n_u32(0u);
+#endif
     for (int ch = 0; ch < out_channels; ch++) {
         float *buf = out[ch];
         if (!buf)
             continue;
-        for (int i = 0; i < frames; i++) {
+        int i = 0;
+#if defined(__ARM_NEON)
+        for (; i + 4 <= frames; i += 4) {
+            uint32x4_t vu = vreinterpretq_u32_f32(vld1q_f32(buf + i));
+            uint32x4_t is_bad = vceqq_u32(vandq_u32(vu, exp_mask), exp_mask);
+            uint32x2_t or2 = vorr_u32(vget_low_u32(is_bad), vget_high_u32(is_bad));
+            if (__builtin_expect((vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0u, 0)) {
+                uint32x4_t clean = vbslq_u32(is_bad, zero_u, vu);
+                vst1q_f32(buf + i, vreinterpretq_f32_u32(clean));
+                bad += (vgetq_lane_u32(is_bad, 0) & 1u) + (vgetq_lane_u32(is_bad, 1) & 1u) +
+                       (vgetq_lane_u32(is_bad, 2) & 1u) + (vgetq_lane_u32(is_bad, 3) & 1u);
+            }
+        }
+#endif
+        for (; i < frames; i++) {
             if (!sc_dsp_finite_f32(buf[i])) {
                 buf[i] = 0.0f;
                 bad++;
@@ -349,10 +392,35 @@ static inline float sc_dsp_block_energy(float *const *buf, uint32_t frames)
     if (!buf || !buf[0] || !buf[1] || !frames)
         return 0.0f;
     float sum = 0.0f;
+#if defined(__ARM_NEON)
+    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+    float32x4_t acc = vzero;
+    for (int ch = 0; ch < 2; ch++) {
+        const float *s = buf[ch];
+        uint32_t i = 0;
+        for (; i + 4u <= frames; i += 4u) {
+            float32x4_t vf = vld1q_f32(s + i);
+            uint32x4_t is_bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(vf), exp_mask), exp_mask);
+            float32x4_t safe = vbslq_f32(is_bad, vzero, vf);
+#if defined(__ARM_FEATURE_FMA)
+            acc = vfmaq_f32(acc, safe, safe);
+#else
+            acc = vmlaq_f32(acc, safe, safe);
+#endif
+        }
+        for (; i < frames; i++)
+            if (sc_dsp_finite_f32(s[i]))
+                sum += s[i] * s[i];
+    }
+    float32x2_t pair = vadd_f32(vget_low_f32(acc), vget_high_f32(acc));
+    sum += vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1);
+#else
     for (int ch = 0; ch < 2; ch++)
         for (uint32_t i = 0; i < frames; i++)
             if (sc_dsp_finite_f32(buf[ch][i]))
                 sum += buf[ch][i] * buf[ch][i];
+#endif
     return sum / (float)(2u * frames);
 }
 

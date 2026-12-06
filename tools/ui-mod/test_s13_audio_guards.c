@@ -35,7 +35,6 @@ static uint32_t fake_master_with_nonfinite(void *host, void *ctx, int in_ch, con
 
 static void test_master_sanitizes_with_limiter_off(void) {
     dsp_originals[DSP_MASTER] = (void *)fake_master_with_nonfinite;
-    four_deck_pad_on = 0;
     gain_enabled = 0;
     lim_enabled = 0;
     bt_send_orig = NULL;

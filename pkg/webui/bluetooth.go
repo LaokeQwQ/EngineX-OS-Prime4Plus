@@ -17,7 +17,7 @@ func bluetoothLayers(board string) []string {
 	switch {
 	case playerBoards[board]:
 		return []string{"Layer A", "Layer B"} // SC5000 / SC6000 series: the player's two decks
-	case board == "PRIME4":
+	case board == "PRIME4", board == "PRIME4PLUS":
 		return []string{"Master", "Booth", "Headphones", "Zone"}
 	case board == "PRIME2", board == "MIXSTREAMPRO":
 		return []string{"Master", "Headphones"}

@@ -182,11 +182,12 @@ static void *ready_writer(void *path) {
 }
 
 static void test_px_product_scope(void) {
-    assert(px_selector_capable("5.4.0", "JC11"));
+    assert(SC_PFX_UNITS == 2u);
+    assert(px_selector_capable("5.4.0-sclive4", "JC11S"));
+    assert(!px_selector_capable("5.4.0", "JC11"));
     assert(!px_selector_capable("5.4.0", "JP07"));
-    assert(!px_selector_capable("5.4.0", "JP08"));
-    assert(!px_selector_capable("unknown", "JC11"));
-    assert(!px_selector_capable("5.4.0-sclive4", "JC11"));
+    assert(!px_selector_capable("5.4.0-sclive4", "JP21"));
+    assert(!px_selector_capable("unknown", "JC11S"));
     char dir[] = "/tmp/px-ready-XXXXXX", path[128];
     assert(mkdtemp(dir));
     snprintf(path, sizeof path, "%s/ready", dir);

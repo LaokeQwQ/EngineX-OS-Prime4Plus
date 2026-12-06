@@ -69,9 +69,9 @@ func TestHookFeatureOffKeepsStockStreamingAccounts(t *testing.T) {
 	}
 	for _, kind := range []string{"guard", "bundle"} {
 		t.Run(kind, func(t *testing.T) {
-			file, helper, startMark, endMark := "../../rootfs-overlay/etc/enginex/engine-ui-guard", "feature_off", "\n    accounts=${ENGINEX_STREAMING_ACCOUNTS", "\n    fi\n    # #49:"
+			file, helper, startMark, endMark := "../../rootfs-overlay/etc/enginex/engine-ui-guard", "feature_off", "\n    accounts=${ENGINEX_STREAMING_ACCOUNTS", "\n    fi\n    ;;"
 			if kind == "bundle" {
-				file, helper, startMark, endMark = "../../tools/az01-packer/build-data-bundle.py", "hook_off", "\naccounts=${ENGINEX_STREAMING_ACCOUNTS", "\n# #160:"
+				file, helper, startMark, endMark = "../../tools/az01-packer/build-data-bundle.py", "hook_off", "\naccounts=${ENGINEX_STREAMING_ACCOUNTS", "\n# Sticks mounted before this ran"
 			}
 			b, err := os.ReadFile(file)
 			if err != nil {

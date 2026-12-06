@@ -1878,6 +1878,46 @@ static int has_opt_token(const char *opts,const char *tok) {
     }
     return 0;
 }
+static int has_opt_prefix(const char *opts,const char *pfx) {
+    if(!opts)return 0;
+    size_t plen=strlen(pfx);const char *p=opts;
+    while(*p) {
+        const char *comma=strchr(p,',');size_t len=comma?(size_t)(comma-p):strlen(p);
+        if(len>=plen&&!strncmp(p,pfx,plen))return 1;
+        if(!comma)break;
+        p=comma+1;
+    }
+    return 0;
+}
+// Ensure UTF-8 filename decoding on removable FAT/exFAT/NTFS volumes without breaking VFAT
+// case-insensitivity (vfat uses utf8=1, never iocharset=utf8; exfat/ntfs3 use iocharset=utf8).
+static int ensure_utf8_mount_opts(struct libmnt_context *ctx,char saved_opts[512]) {
+    saved_opts[0]=0;
+    char ft[64]="",orig[512]="";int has_ft=0;
+    pthread_mutex_lock(&ctx_lock);
+    struct hfs_ctx_state *s=ctx_slot(ctx,0);
+    if(s){has_ft=s->has_fstype;snprintf(ft,sizeof ft,"%s",s->fstype);if(s->has_opts)snprintf(orig,sizeof orig,"%s",s->opts);}
+    pthread_mutex_unlock(&ctx_lock);
+    if(!has_ft||!*ft)return 0;
+    const char *add=NULL;
+    if(!strcmp(ft,"exfat")||!strcmp(ft,"ntfs3")) {
+        if(!has_opt_prefix(orig,"iocharset="))add="iocharset=utf8";
+    } else if(!strcmp(ft,"vfat")) {
+        if(!has_opt_token(orig,"utf8")&&!has_opt_prefix(orig,"utf8=")&&!has_opt_prefix(orig,"iocharset="))add="utf8=1";
+    }
+    if(!add)return 0;
+    char next[512];
+    int n=*orig?snprintf(next,sizeof next,"%s,%s",orig,add):snprintf(next,sizeof next,"%s",add);
+    if(n<0||(size_t)n>=sizeof next)return 0;
+    int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
+    if(!set_opt||set_opt(ctx,next))return 0;
+    snprintf(saved_opts,512,"%s",orig);
+    pthread_mutex_lock(&ctx_lock);
+    s=ctx_slot(ctx,1);
+    if(s){s->has_opts=1;snprintf(s->opts,sizeof s->opts,"%s",next);}
+    pthread_mutex_unlock(&ctx_lock);
+    return 1;
+}
 static int build_hfs_opts(char *out,size_t outsz,const char *orig,int rw,int force) {
     size_t used=0;out[0]=0;
     const char *p=orig?orig:"";
@@ -3403,9 +3443,21 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
         hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
     }
+    char utf8_saved_opts[512]="";
+    int utf8_opt_added=(vt&&volume(vt)&&!hfs_bk.tried_rw)?ensure_utf8_mount_opts(ctx,utf8_saved_opts):0;
     int pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
     pthread_mutex_lock(&post_lock);holding_post=1; // after_mount releases it once the visible tree is final
     int rc=real(ctx),saved=errno;
+    if((rc||mnt_context_get_status(ctx)!=1)&&utf8_opt_added) {
+        int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
+        if(set_opt&&!set_opt(ctx,utf8_saved_opts)) {
+            pthread_mutex_lock(&ctx_lock);
+            struct hfs_ctx_state *cs=ctx_slot(ctx,0);
+            if(cs){cs->has_opts=1;snprintf(cs->opts,sizeof cs->opts,"%s",utf8_saved_opts);}
+            pthread_mutex_unlock(&ctx_lock);
+            rc=real(ctx);saved=errno;
+        }
+    }
     if((rc||mnt_context_get_status(ctx)!=1)&&hfs_bk.tried_rw) {
         note("HFS+ rw mount failed, falling back to ro on",mnt_context_get_target(ctx),saved);
         hfs_rw_approved=HFS_RW_NONE;

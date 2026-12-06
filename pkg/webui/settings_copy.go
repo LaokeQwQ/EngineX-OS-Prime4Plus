@@ -14,9 +14,9 @@ import (
 
 var copyUIBools = []string{
 	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
-	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
+	"prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "sdHighSpeed", "rollHideTriplets",
+	"stemsEqMode", "beatJumpPads", "sdHighSpeed", "rollHideTriplets", "autoGc",
 }
 
 var copyUIEnums = map[string][]string{
@@ -26,7 +26,7 @@ var copyUIEnums = map[string][]string{
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
 	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
-	"deckBarAction": uiDeckBarActions,
+	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -34,8 +34,8 @@ var copyUILists = map[string]struct {
 	count   int
 	choices []string
 }{
-	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
+	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
@@ -78,10 +78,8 @@ func copyUISupported(key, board string) bool {
 	case "stemsEqMode":
 		return c.StemsEq
 	case "beatJumpPads":
-		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
-	case "pairedView":
-		return playerBoards[board]
-	case "fourDeckWaveform", "shadowMode":
+		return true
+	case "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
@@ -139,7 +137,6 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
-	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }

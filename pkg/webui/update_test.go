@@ -185,7 +185,7 @@ func bundleDeckWith(t *testing.T, compatible string, assets func(base string) st
 	var base string
 	gh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/repos/Cd1s/EngineX-OS/releases/latest":
+		case r.URL.Path == "/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest":
 			fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://x/r","assets":[%s]}`, fault.apiTag(), assets(base))
 		case strings.HasSuffix(r.URL.Path, ".tar.gz") || strings.HasSuffix(r.URL.Path, "-Update.img"):
 			if fault.serve != nil {
@@ -690,7 +690,7 @@ func TestGen2EndToEndReReleaseApplyAndCustomDirResolution(t *testing.T) {
 			var gh *httptest.Server
 			gh = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/repos/Cd1s/EngineX-OS/releases/latest":
+				case "/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest":
 					fmt.Fprintf(w, `{"tag_name":%q,"html_url":"https://x/r","assets":[
 						{"name":%q,"browser_download_url":%q},
 						{"name":%q,"browser_download_url":%q}]}`,

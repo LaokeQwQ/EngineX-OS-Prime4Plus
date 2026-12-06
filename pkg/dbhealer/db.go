@@ -3170,8 +3170,13 @@ func normalizeTrackPathsBatch(
 			}
 			oldFilename := filepath.Base(candidate.path)
 			newFilename := filepath.Base(candidate.nfcPath)
+			hasAvail := trackHasIsAvailableCol(tx)
 			if oldFilename == newFilename {
-				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+				if hasAvail {
+					_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+				} else {
+					_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+				}
 			} else {
 				var lastEditType string
 				var lastEditTime any
@@ -3181,7 +3186,12 @@ func normalizeTrackPathsBatch(
 					} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 						lastEditTime = []byte{}
 					}
-					if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path); err == nil {
+					if hasAvail {
+						_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
+					} else {
+						_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
+					}
+					if err == nil {
 						_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, candidate.id)
 					}
 				}

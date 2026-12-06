@@ -62,7 +62,7 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 	restarts := 0
 	s := New(Config{AccessToken: "t", UIDir: t.TempDir(), StateDir: t.TempDir(), RestartEngine: func() error { restarts++; return nil }}, nil)
 
-	w := postHookFeatures(t, s, `{"off":["dsp-guards","gateway","gateway"],"restart":true}`)
+	w := postHookFeatures(t, s, `{"off":["dsp-guards","sso","sso"],"restart":true}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
@@ -71,11 +71,11 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// deemixd stays on: the console's Deezer job queue needs it without the gateway.
-	// phono-out goes off along with dsp-guards: hook_master_output is not installed without it.
-	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"gateway", "dsp-guards", "phono-out"}) {
+	// gateway goes off along with sso.
+	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"sso", "gateway", "dsp-guards"}) {
 		t.Fatalf("file switches off %v:\n%s", got, b)
 	}
-	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"phono-out"}) {
+	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"gateway"}) {
 		t.Fatalf("along = %v:\n%s", along, b)
 	}
 	// Every feature is documented in the file, the ones left on behind '#'.
@@ -91,16 +91,18 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 		t.Fatalf("temporary file left behind: %v", err)
 	}
 
-	// Unknown names are refused and the file stays as it was.
-	if w := postHookFeatures(t, s, `{"off":["stemz"]}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("unknown name: %d %s", w.Code, w.Body.String())
+	// Unknown names (including pruned non-JC11S features) are refused and the file stays as it was.
+	for _, bad := range []string{"stemz", "sweep-fx", "aux-input", "four-deck", "phono-out"} {
+		if w := postHookFeatures(t, s, `{"off":["`+bad+`"]}`); w.Code != http.StatusBadRequest {
+			t.Fatalf("unknown name %q: %d %s", bad, w.Code, w.Body.String())
+		}
 	}
 	if after, _ := os.ReadFile(conf); !bytes.Equal(after, b) {
 		t.Fatalf("file changed by a refused request:\n%s", after)
 	}
 
-	// Everything on again, without a restart; phono-out comes back with dsp-guards even if still listed.
-	if w := postHookFeatures(t, s, `{"off":["phono-out"]}`); w.Code != http.StatusOK {
+	// Everything on again, without a restart; gateway comes back with sso even if still listed.
+	if w := postHookFeatures(t, s, `{"off":["gateway"]}`); w.Code != http.StatusOK {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	if b, _ := os.ReadFile(conf); len(parseHookFeatureNames(string(b))) != 0 || restarts != 1 {

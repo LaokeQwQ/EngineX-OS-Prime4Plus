@@ -109,24 +109,13 @@ static char *capture_stderr(int (*fn)(uintptr_t, size_t, const char *), uintptr_
     return out;
 }
 static void test_install_scope_mismatch(void) {
-#if defined(__aarch64__)
     static const struct { const char *version; uintptr_t value, slot, process; } sites[] = {
-        {"5.4.0-az04", 0xf22fc0, 0x2e211c8, 0x10504e0},
-    };
-    static const uint32_t value_prefix[4] = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3};
-    static const uint32_t process_prefix[4] = {0xd503233f, 0xa9bc7bfd, 0x910003fd, 0xa90153f3};
-    enum { PFX_BYTES = 16 };
-    const size_t len = 0x2f00000;
-#else
-    static const struct { const char *version; uintptr_t value, slot, process; } sites[] = {
-        {"5.4.0", 0xe53d64, 0x2c8921c, 0xfa87e8},
         {"5.4.0-sclive4", 0xe632dc, 0x2d0a97c, 0xfb83a4},
     };
     static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800};
     static const uint32_t process_prefix[] = {0xe16d42f4, 0xe1cd60f8};
     enum { PFX_BYTES = 8 };
     const size_t len = 0x2e00000;
-#endif
     const char *saved_board = product_code_path;
     product_code_path = "/nonexistent-product-code"; /* an all-in-one: not a player */
     struct stat before;
@@ -552,11 +541,11 @@ int main(void) {
     }
 
     // 5g. Sweep FX button slot isolation: default slot=all works immediately on any active Sweep FX button
-    //     (Filter, Dub Echo, Wash, Reverb, Noise) while keeping "None" (Bypass) 100% stock; explicit single-button
-    //     slots isolate ONLY that button (including distinct Wash vs Reverb for PRIME 4 G2).
+    //     on PRIME 4+ (Filter, Dub Echo, Wash, Noise) while keeping "None" (Bypass) 100% stock; explicit
+    //     single-button slots isolate ONLY that button.
     cfx_style = SC_PFX_DUB_ECHO;
     cfx_slot = CFX_SLOT_ALL;
-    static const char *const active_types[] = {"Filter", "Filter Roll", "Dub Echo", "Wash", "Reverb", "Noise"};
+    static const char *const active_types[] = {"Filter", "Filter Roll", "Dub Echo", "Wash", "Noise"};
     for (unsigned t = 0; t < sizeof active_types / sizeof *active_types; ++t) {
         set_ctrl_type(0, active_types[t]);
         knob(0, 0.90f);
@@ -567,7 +556,7 @@ int main(void) {
     assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
     prepare();
     cfx_slot = CFX_SLOT_ECHO;
-    static const char *const non_echo_types[] = {"None", "Filter", "Filter Roll", "Wash", "Reverb", "Noise"};
+    static const char *const non_echo_types[] = {"None", "Filter", "Filter Roll", "Wash", "Noise"};
     for (unsigned t = 0; t < sizeof non_echo_types / sizeof *non_echo_types; ++t) {
         set_ctrl_type(0, non_echo_types[t]);
         knob(0, 0.05f);
@@ -586,17 +575,11 @@ int main(void) {
     settles(0);
     assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock);
     prepare();
-    // Each selectable slot targets ONLY its own button (Wash and Reverb are distinct for PRIME 4 G2).
+    // Each selectable slot targets ONLY its own button on PRIME 4+ (All, Echo, Wash, Noise, Filter).
     cfx_slot = CFX_SLOT_WASH;
-    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
+    set_ctrl_type(0, "Noise"); knob(0, 0.90f);
     assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
     set_ctrl_type(0, "Wash"); knob(0, 0.90f);
-    assert(!run(ctl[0].spare, 30).stock);
-    set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
-    cfx_slot = CFX_SLOT_REVERB;
-    set_ctrl_type(0, "Wash"); knob(0, 0.90f);
-    assert(run(ctl[0].node, 8).stock && run(ctl[0].spare, 8).stock);
-    set_ctrl_type(0, "Reverb"); knob(0, 0.90f);
     assert(!run(ctl[0].spare, 30).stock);
     set_ctrl_type(0, "None"); knob(0, 0.90f); settles(0); prepare();
     cfx_slot = CFX_SLOT_NOISE;
@@ -721,7 +704,7 @@ int main(void) {
     cfx_slot = CFX_SLOT_ECHO;
     cfx_style = 0;
 
-    // 6. settings.conf: pioneer_fx= drives the channel knobs only, never the master output; players keep it Off.
+    // 6. settings.conf: pioneer_fx= and color_fx_slot= drive PRIME 4+ channel knobs only.
     char dir[] = "/tmp/cfx-hook-XXXXXX";
     assert(mkdtemp(dir));
     static char board[PATH_MAX], conf[PATH_MAX];
@@ -729,11 +712,7 @@ int main(void) {
     snprintf(conf, sizeof conf, "%s/settings.conf", dir);
     product_code_path = board;
     four_deck_settings = conf;
-#if defined(__aarch64__)
-    FILE *f = fopen(board, "w"); fputs("JP24\n", f); fclose(f);
-#else
-    FILE *f = fopen(board, "w"); fputs("JC16\n", f); fclose(f);
-#endif
+    FILE *f = fopen(board, "w"); fputs("JC11S\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\n", f); fclose(f);
     cfx_style = 0;
     cfx_slot = CFX_SLOT_ECHO;
@@ -747,9 +726,9 @@ int main(void) {
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=wash\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_WASH);
-    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=reverb\n", f); fclose(f);
+    f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=noise\n", f); fclose(f);
     usleep(250000);
-    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_REVERB);
+    assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_NOISE);
     f = fopen(conf, "w"); fputs("pioneer_fx=dub_echo\ncolor_fx_slot=all\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
@@ -757,16 +736,113 @@ int main(void) {
     usleep(250000);
     assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_FILTER);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_FILTER);
-#if defined(__aarch64__)
-    f = fopen(board, "w"); fputs("RMZ2\n", f); fclose(f);
-    f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);
-    usleep(250000);
-    assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_SPACE);
-#endif
-    f = fopen(board, "w"); fputs("JP07\n", f); fclose(f);
-    f = fopen(conf, "w"); fputs("pioneer_fx=space\nlang=en\n", f); fclose(f);
-    usleep(250000);
-    assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == 0);
+    assert(__atomic_load_n(&cfx_slots_active, __ATOMIC_ACQUIRE) == 0);
+
+    // 7. Per-button Color FX Matrix (cfx_slots=<filter>,<echo>,<wash>,<noise>) + backward compat.
+    {
+        int parsed[4];
+        assert(cfx_parse_slots("", parsed) == 0);
+        assert(cfx_parse_slots("   # comment\n", parsed) == 0);
+        assert(cfx_parse_slots("filter, dub_echo, SPACE, stock\n", parsed) == 1);
+        assert(parsed[0] == SC_PFX_FILTER && parsed[1] == SC_PFX_DUB_ECHO &&
+               parsed[2] == SC_PFX_SPACE && parsed[3] == SC_PFX_OFF);
+        // Jet Flanger is Beat FX only; never assigned to a Color FX slot.
+        assert(cfx_parse_slots("flanger,spiral,pitch_echo,slip_roll", parsed) == 1);
+        assert(parsed[0] == SC_PFX_OFF && parsed[1] == SC_PFX_SPIRAL &&
+               parsed[2] == SC_PFX_PITCH_ECHO && parsed[3] == SC_PFX_SLIP_ROLL);
+
+        // Hot-reload via settings.conf: arms Color FX banks even when pioneer_fx=off!
+        cfx_installed = 1;
+        cfx_ever_armed = 0;
+        for (unsigned i = 0; i < CFX_CHANNELS; ++i)
+            for (unsigned b = 0; b < 2; ++b)
+                __atomic_store_n(&cfx_channels[i].dsp.bank_state[b], SC_PFX_DIRTY, __ATOMIC_RELEASE);
+        f = fopen(conf, "w");
+        fputs("pioneer_fx=off\ncfx_slots=filter,dub_echo,space,stock\n", f);
+        fclose(f);
+        usleep(250000);
+        assert(__atomic_load_n(&cfx_slots_active, __ATOMIC_ACQUIRE) == 1);
+        assert(__atomic_load_n(&cfx_slot_styles[0], __ATOMIC_RELAXED) == SC_PFX_FILTER);
+        assert(__atomic_load_n(&cfx_slot_styles[1], __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
+        assert(__atomic_load_n(&cfx_slot_styles[2], __ATOMIC_RELAXED) == SC_PFX_SPACE);
+        assert(__atomic_load_n(&cfx_slot_styles[3], __ATOMIC_RELAXED) == SC_PFX_OFF);
+        assert(cfx_ever_armed == 1);
+        for (unsigned i = 0; i < CFX_CHANNELS; ++i)
+            assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[0], __ATOMIC_ACQUIRE) == SC_PFX_READY);
+
+        // Each physical button plays its own effect (pre/post/stock) independently!
+        set_ctrl_type(0, "Filter"); knob(0, 0.85f);
+        assert(!run(ctl[0].node, 20).stock && cfx_channels[0].dsp_post == 0 && cfx_channels[0].dsp.mode == SC_PFX_FILTER);
+        prepare();
+        set_ctrl_type(0, "Dub Echo"); knob(0, 0.85f);
+        assert(!run(ctl[0].spare, 20).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.mode == SC_PFX_DUB_ECHO);
+        prepare();
+        set_ctrl_type(0, "Wash"); knob(0, 0.85f);
+        assert(!run(ctl[0].spare, 20).stock && cfx_channels[0].dsp_post == 1 && cfx_channels[0].dsp.mode == SC_PFX_SPACE);
+        prepare();
+        // Switching to Noise (configured as stock) rings down Space cleanly over stock Noise!
+        set_ctrl_type(0, "Noise"); knob(0, 0.85f);
+        assert(!run(ctl[0].spare, 1).stock && cfx_channels[0].dsp.current);
+        settles(0);
+        assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+        prepare();
+        // Bypass ("None") is always 100% stock.
+        set_ctrl_type(0, "None"); knob(0, 0.90f);
+        assert(run(ctl[0].node, 16).stock && run(ctl[0].spare, 16).stock && !cfx_channels[0].dsp.current);
+
+        // Channel 0 (Dub Echo -> Pioneer) and Channel 1 (Noise -> Stock) run simultaneously without interference.
+        set_ctrl_type(0, "Dub Echo"); knob(0, 0.90f);
+        set_ctrl_type(1, "Noise");    knob(1, 0.90f);
+        assert(!run(ctl[0].spare, 20).stock && cfx_channels[0].dsp.mode == SC_PFX_DUB_ECHO);
+        assert(run(ctl[1].node, 16).stock && run(ctl[1].spare, 16).stock && !cfx_channels[1].dsp.current);
+
+        // Smooth click-free sweep across Filter -> Dub Echo -> Wash -> Noise (stock) -> None with knob off-center.
+        set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+        cfx_process_original = (void *)copy_stock_process;
+        float prev = 0.0f, max_peak = 0.0f, max_step = 0.0f;
+        for (unsigned b = 0; b < 200; ++b) {
+            if (b == 10)      { set_ctrl_type(0, "Filter");   knob(0, 0.85f); }
+            else if (b == 50) { set_ctrl_type(0, "Dub Echo"); knob(0, 0.85f); }
+            else if (b == 90) { set_ctrl_type(0, "Wash");     knob(0, 0.85f); }
+            else if (b == 130){ set_ctrl_type(0, "Noise");    knob(0, 0.85f); }
+            else if (b == 165){ set_ctrl_type(0, "None");     knob(0, 0.50f); }
+            float il[FRAMES], ir[FRAMES], ml[FRAMES], mr[FRAMES], ol[FRAMES], orr[FRAMES];
+            float *in[2] = {il, ir}, *mid[2] = {ml, mr}, *out[2] = {ol, orr};
+            for (unsigned i = 0; i < FRAMES; ++i) {
+                float x = 0.5f * sinf((float)(b * FRAMES + i) * 0.04f);
+                il[i] = x; ir[i] = -x;
+            }
+            hook_cfx_process(ctl[0].node, 2, in, 2, mid, FRAMES, NULL, NULL);
+            hook_cfx_process(ctl[0].spare, 2, mid, 2, out, FRAMES, NULL, NULL);
+            for (unsigned i = 0; i < FRAMES; ++i) {
+                assert(isfinite(ol[i]) && isfinite(orr[i]));
+                if (fabsf(ol[i]) > max_peak) max_peak = fabsf(ol[i]);
+                if (fabsf(orr[i]) > max_peak) max_peak = fabsf(orr[i]);
+                if (b > 0 || i > 0) {
+                    float st = fabsf(ol[i] - prev);
+                    if (st > max_step) max_step = st;
+                }
+                prev = ol[i];
+            }
+            prepare();
+        }
+        assert(max_peak <= 1.0f && max_step < 0.08f);
+        cfx_process_original = (void *)stock_process;
+
+        // Removing cfx_slots= from settings.conf cleanly reverts to legacy pioneer_fx= + color_fx_slot=.
+        f = fopen(conf, "w");
+        fputs("pioneer_fx=dub_echo\ncolor_fx_slot=echo\n", f);
+        fclose(f);
+        usleep(250000);
+        assert(__atomic_load_n(&cfx_slots_active, __ATOMIC_ACQUIRE) == 0);
+        assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
+        assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ECHO);
+        set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0);
+        set_ctrl_type(1, "None"); knob(1, 0.50f); settles(1);
+        set_ctrl_type(0, NULL); set_ctrl_type(1, NULL);
+        cfx_installed = 0;
+        prepare();
+    }
     unlink(board); unlink(conf); rmdir(dir);
 
     // 5j. Concurrent pre-fader + post-fader audio threads switching styles must not race c->dsp.

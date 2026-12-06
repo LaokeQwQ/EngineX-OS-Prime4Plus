@@ -3,6 +3,7 @@
 package deemixd
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -21,6 +22,8 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,14 +46,32 @@ var (
 )
 
 const (
-	defaultStateDir    = "/data/enginex/state"
-	defaultDownloadDir = "/data/enginex/Stream"
-	sdDownloadDir      = "/media/enginex-sd-cache/Music/Stream"
-	defaultRelay       = ""
-	defaultPassword    = "change-me-in-config"
-	maxJobs            = 200
-	maxPending         = 20
-	defaultMemLimit    = 48 << 20
+	defaultStateDir        = "/data/enginex/state"
+	defaultDownloadDir     = "/data/enginex/Stream"
+	sdDownloadDir          = "/media/enginex-sd-cache/Music/Stream"
+	defaultRelay           = ""
+	defaultPassword        = "change-me-in-config"
+	maxJobs                = 200
+	maxPending             = 20
+	maxConcurrentDownloads = 2 // 4-deck dual-loads on 2 GB PRIME 4+
+	defaultMemLimit        = 48 << 20
+	midMemLimit            = 64 << 20
+	highMemLimit           = 88 << 20
+	memThreshold1GiB       = 1024 << 20
+	memThreshold15GiB      = 1536 << 20
+)
+
+// Overridable in tests so storage and RAM detection run deterministically off-deck.
+var (
+	sataDownloadRoot  = "/media/enginex-sata-cache"
+	az01InternalRoot  = "/media/az01-internal"
+	sdDownloadPath    = sdDownloadDir
+	defaultDataPath   = "/data"
+	defaultStreamPath = defaultDownloadDir
+	mediaRootDir      = "/media"
+	procMountsPath    = "/proc/mounts"
+	sysBlockRoot      = "/sys/class/block"
+	deemixMemInfoPath = "/proc/meminfo"
 )
 
 type queueRequest struct {
@@ -105,7 +126,7 @@ func (d *daemon) httpClient() *http.Client {
 // ensureActiveLocked allocates worker/queue state only when the first download is enqueued.
 func (d *daemon) ensureActiveLocked() {
 	if d.sem == nil {
-		d.sem = make(chan struct{}, 1)
+		d.sem = make(chan struct{}, maxConcurrentDownloads)
 	}
 	if d.jobs == nil {
 		d.jobs = make(map[string]job)
@@ -234,18 +255,197 @@ func (e *EmbeddedServer) Shutdown(ctx context.Context) error {
 	return e.closeErr
 }
 
-func preferredDownloadDir() string {
-	if st, err := os.Stat(sdDownloadDir); err == nil && st.IsDir() {
-		return sdDownloadDir
+func readTrimmedSysfs(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
 	}
-	return defaultDownloadDir
+	return strings.ToLower(strings.TrimSpace(string(b)))
+}
+
+func isWritableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	var sfs syscall.Statfs_t
+	if err := syscall.Statfs(dir, &sfs); err != nil || sfs.Flags&0x1 != 0 {
+		return false
+	}
+	return syscall.Access(dir, 0x2) == nil
+}
+
+func isInternalSATADevice(dev, sysPath string) bool {
+	if !strings.HasPrefix(dev, "/dev/sd") || sysPath == "" {
+		return false
+	}
+	if !strings.Contains(sysPath, "/usb") {
+		return true
+	}
+	if !strings.Contains(sysPath, "ff500000.usb") {
+		return false
+	}
+	isJMS578 := false
+	for dir := sysPath; ; {
+		if readTrimmedSysfs(filepath.Join(dir, "idVendor")) == "152d" &&
+			readTrimmedSysfs(filepath.Join(dir, "idProduct")) == "0578" {
+			isJMS578 = true
+			break
+		}
+		if filepath.Base(dir) == "ff500000.usb" {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if !isJMS578 {
+		return false
+	}
+	if strings.Contains(sysPath, "/1-1.4/") || strings.HasSuffix(sysPath, "/1-1.4") {
+		return true
+	}
+	rem := readTrimmedSysfs(filepath.Join(sysPath, "removable"))
+	if rem == "" {
+		rem = readTrimmedSysfs(filepath.Join(filepath.Dir(sysPath), "removable"))
+	}
+	return rem == "0"
+}
+
+func readMountsMap(path string) (devs map[string]string, roMounts map[string]bool) {
+	devs = map[string]string{}
+	roMounts = map[string]bool{}
+	f, err := os.Open(path)
+	if err != nil {
+		return devs, roMounts
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		mnt := strings.ReplaceAll(fields[1], `\040`, " ")
+		devs[mnt] = fields[0]
+		if len(fields) >= 4 {
+			for _, opt := range strings.Split(fields[3], ",") {
+				if opt == "ro" {
+					roMounts[mnt] = true
+					break
+				}
+			}
+		}
+	}
+	return devs, roMounts
+}
+
+func findInternalSATAMount() string {
+	devs, roMounts := readMountsMap(procMountsPath)
+	prefix := filepath.Clean(mediaRootDir) + string(filepath.Separator)
+	var candidates []string
+	for mnt, dev := range devs {
+		if roMounts[mnt] || !strings.HasPrefix(mnt, prefix) {
+			continue
+		}
+		rel := strings.TrimPrefix(mnt, prefix)
+		if rel == "" || strings.HasPrefix(rel, ".") || strings.ContainsRune(rel, filepath.Separator) {
+			continue
+		}
+		if lst, err := os.Lstat(mnt); err != nil || !lst.IsDir() || lst.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		sys, _ := filepath.EvalSymlinks(filepath.Join(sysBlockRoot, filepath.Base(dev)))
+		if isInternalSATADevice(dev, sys) && isWritableDir(mnt) {
+			candidates = append(candidates, mnt)
+		}
+	}
+	sort.Strings(candidates)
+	if len(candidates) > 0 {
+		return candidates[0]
+	}
+	return ""
+}
+
+func sameDir(a, b string) bool {
+	sa, errA := os.Stat(a)
+	sb, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(sa, sb)
+}
+
+// PreferredDownloadDir selects the best writable stream cache directory so FLAC
+// downloads do not thrash the deck's eMMC /data partition:
+//  1. /media/enginex-sata-cache/Music/Stream (explicit SATA cache mount)
+//  2. Mounted internal 2.5" SATA bay under /media/<vol>/Music/Stream (JMicron 152d:0578)
+//  3. /media/az01-internal/Music/Stream (only when backed by a non-eMMC volume)
+//  4. /media/enginex-sd-cache/Music/Stream (SD cache)
+//  5. /data/enginex/Stream (eMMC fallback)
+func PreferredDownloadDir() string {
+	if isWritableDir(sataDownloadRoot) {
+		return filepath.Join(sataDownloadRoot, "Music", "Stream")
+	}
+	if mnt := findInternalSATAMount(); mnt != "" {
+		return filepath.Join(mnt, "Music", "Stream")
+	}
+	if isWritableDir(az01InternalRoot) && !sameDir(az01InternalRoot, defaultDataPath) {
+		devs, roMounts := readMountsMap(procMountsPath)
+		dev := devs[az01InternalRoot]
+		if !roMounts[az01InternalRoot] && !strings.HasPrefix(dev, "/dev/mmcblk0") {
+			return filepath.Join(az01InternalRoot, "Music", "Stream")
+		}
+	}
+	if isWritableDir(sdDownloadPath) {
+		return sdDownloadPath
+	}
+	return defaultStreamPath
+}
+
+func preferredDownloadDir() string { return PreferredDownloadDir() }
+
+func totalRAMBytes(memInfo string) int64 {
+	f, err := os.Open(memInfo)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "MemTotal:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			if kb, err := strconv.ParseInt(fields[1], 10, 64); err == nil && kb > 0 {
+				return kb << 10
+			}
+		}
+	}
+	return 0
+}
+
+func adaptiveMemLimit() int64 {
+	total := totalRAMBytes(deemixMemInfoPath)
+	switch {
+	case total >= memThreshold15GiB:
+		return highMemLimit
+	case total > memThreshold1GiB:
+		return midMemLimit
+	default:
+		return defaultMemLimit
+	}
 }
 
 // Main runs the daemon until SIGINT/SIGTERM.
 func Main(args []string) error {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	if os.Getenv("GOMEMLIMIT") == "" {
-		prevLimit := debug.SetMemoryLimit(defaultMemLimit)
+		prevLimit := debug.SetMemoryLimit(adaptiveMemLimit())
 		defer debug.SetMemoryLimit(prevLimit)
 	}
 	fs := flag.NewFlagSet("enginex-deemixd", flag.ContinueOnError)

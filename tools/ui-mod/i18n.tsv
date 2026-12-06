@@ -314,7 +314,6 @@ Version: ${version}	版本：${version}	版本：${version}	Versión: ${version}
 Prepare	准备	準備	Preparar
 The QR code expired.	二维码已过期。	QR Code 已過期。	El código QR ha caducado.
 Tap for a new QR code	点这里换一个新二维码	點這裡換一個新 QR Code	Toca para obtener un nuevo código QR
-Deck Role	碟轨角色	碟軌角色	Rol de deck
 Auto	自动	自動	Automático
 Turn Off	关机	關機	Apagar
 Power	电源	電源	Energía
@@ -338,9 +337,7 @@ Dual-Column Browser	双栏浏览	雙欄瀏覽	Navegador de dos columnas
 Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it	曲目列表在任何排序下都显示流派；按年份、添加日期或备注排序时显示该项	曲目列表在任何排序下都顯示曲風；依年份、新增日期或備註排序時顯示該項	Las listas de pistas muestran el género con cualquier orden, o el año, la fecha de adición o el comentario al ordenar por ellos
 Beat Jump Pad Bank	节拍跳跃打击垫	節拍跳躍打擊墊	Banco de pads Beat Jump
 Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward	Shift + LOOP：打击垫 1 向后跳拍，打击垫 2 向前跳拍	Shift + LOOP：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍	Shift + LOOP: el pad 1 salta hacia atrás, el pad 2 hacia delante
-On-screen pads: Jump −, Jump +, ½ and ×2	屏幕打击垫：跳拍 −、跳拍 +、½ 和 ×2	螢幕打擊墊：跳拍 −、跳拍 +、½ 和 ×2	Pads en pantalla: Salto −, Salto +, ½ y ×2
 Swap Loop / Beat Jump	互换循环 / 节拍跳跃	互換循環 / 節拍跳躍	Intercambiar Loop / Beat Jump
-Reverse Jog Wheel	反转转盘方向	反轉轉盤方向	Invertir rueda jog
 Reverse Left Jog Wheel	反转左侧转盘方向	反轉左側轉盤方向	Invertir rueda jog izquierda
 Reverse Right Jog Wheel	反转右侧转盘方向	反轉右側轉盤方向	Invertir rueda jog derecha
 Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Guard
@@ -372,19 +369,9 @@ Input	输入	輸入	Entrada
 Player	碟机	碟機	Reproductor
 Line In	线路输入	線路輸入	Entrada de línea
 Engine	Engine	Engine	Engine
-Shadow Deck Mode	影子轨模式	影子軌模式	Modo Shadow Deck
-Auto: copyable tracks load locally like a local deck; uncopyable CDJ tracks show CDJ waveforms	自动：对端曲目可拷贝时由本机加载（同本机显示）；无法拷贝时显示 CDJ 波形	自動：對端曲目可複製時由本機載入（同本機顯示）；無法複製時顯示 CDJ 波形	Auto: las pistas que se pueden copiar se cargan como en un deck local; las de CDJ que no se pueden copiar muestran la forma de onda del CDJ
-All Engine Mode: Engine loads every source and shows it exactly like a local deck	全部 Engine 模式：所有对端曲目均由本机加载，与本机显示一模一样	全部 Engine 模式：所有對端曲目均由本機載入，與本機顯示一模一樣	Modo todo Engine: Engine carga todas las fuentes y las muestra igual que un deck local
-All CDJ Mode: no track is loaded for any source (CDJ / Pro DJ Link view)	全部 CDJ 模式：不加载对端音频，一律显示 CDJ 式波形	全部 CDJ 模式：不載入對端音訊，一律顯示 CDJ 式波形	Modo todo CDJ: no se carga ninguna pista de ninguna fuente (vista CDJ / Pro DJ Link)
-All Engine Mode	全部 Engine 模式	全部 Engine 模式	Modo todo Engine
-All CDJ Mode	全部 CDJ 模式	全部 CDJ 模式	Modo todo CDJ
 All Engine Mode: no CDJ waveform on Line In	全部 Engine 模式下 Line In 不显示 CDJ 波形	全部 Engine 模式下 Line In 不顯示 CDJ 波形	Modo todo Engine: sin forma de onda de CDJ en la entrada de línea
 Pro DJ Link is off: no CDJ waveform	Pro DJ Link 未开启：不显示 CDJ 波形	Pro DJ Link 未開啟：不顯示 CDJ 波形	Pro DJ Link desactivado: sin forma de onda de CDJ
-Show Console	显示一体机	顯示一體機	Mostrar consola
-Show Console: the loaded decks of a linked console appear in this player's free lanes; display only	显示一体机：联机一体机已载入曲目的碟轨，会显示在本机空闲的波形区；仅显示，不会载入	顯示一體機：聯機一體機已載入曲目的碟軌，會顯示在本機空閒的波形區；僅顯示，不會載入	Mostrar consola: los decks cargados de una consola vinculada aparecen en los carriles libres de este reproductor; solo visualización
 Console deck	一体机碟轨	一體機碟軌	Deck de consola
-Share Decks	共享碟轨	共享碟軌	Compartir decks
-Share Decks: a linked console set to Line In shows this player's deck on a channel whose input is Line or AUX; display only, sent only while it asks	共享碟轨：联机视图设为线路输入的联机一体机，会在输入为 Line 或 AUX 的通道上显示本机的碟轨；仅显示，仅在一体机请求时发送	共享碟軌：聯機視圖設為線路輸入的聯機一體機，會在輸入為 Line 或 AUX 的通道上顯示本機的碟軌；僅顯示，僅在一體機請求時傳送	Compartir decks: una consola vinculada en Entrada de línea muestra el deck de este reproductor en un canal con entrada Line o AUX; solo visualización, se envía solo cuando lo pide
 Downloading	正在下载	正在下載	Descargando
 Loading	正在加载	正在載入	Cargando
 Waiting for source analysis	等待源碟机分析波形	等待來源碟機分析波形	Esperando el análisis de la fuente
@@ -402,11 +389,6 @@ Deck Type	碟机视图	碟機視圖	Tipo de deck
 Deck Layout	碟机排列	碟機排列	Disposición de decks
 Performance Library	同屏曲库	同屏曲庫	Biblioteca de actuación
 Main FX	主效果栏	主效果欄	FX principales
-Pitch Bend → Beat Jump	Pitch Bend 按键改为 Beat Jump	Pitch Bend 按鍵改為 Beat Jump	Pitch Bend → Beat Jump
-FX Slot 1	FX 槽位 1	FX 槽位 1	Ranura FX 1
-FX Slot 2	FX 槽位 2	FX 槽位 2	Ranura FX 2
-FX Slot 3	FX 槽位 3	FX 槽位 3	Ranura FX 3
-FX Slot 4	FX 槽位 4	FX 槽位 4	Ranura FX 4
 Enable for Dual Deck	启用双层播放	啟用雙層播放	Activar para doble deck
 Deck Swap	左右层互换	左右層互換	Intercambio de decks
 X Fader	交叉推子	交叉推桿	X-Fader
@@ -640,12 +622,7 @@ Ensure you are connected to Wi-Fi to receive the latest updates and features	请
 Failed to connect to Wi-Fi network.	连接 Wi-Fi 网络失败。	連線至 Wi-Fi 網路失敗。	No se pudo conectar a la red Wi-Fi.
 Password was not accepted.	密码不正确。	密碼不正確。	La contraseña no es correcta.
 Lost connection to Wi-Fi network.	Wi-Fi 网络连接已断开。	Wi-Fi 網路連線已中斷。	Se ha perdido la conexión con la red Wi-Fi.
-Paired Player	双碟机配对	雙碟機配對	Reproductor emparejado
-Paired Player: this player's active layer and the other player's active deck, one lane each	双碟机配对：本机当前 Layer 与另一台碟机的当前轨各占一条波形	雙碟機配對：本機目前 Layer 與另一台碟機的目前軌各佔一條波形	Reproductor emparejado: la capa activa de este reproductor y el deck activo del otro, una franja cada uno
-Paired Player needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2	双碟机配对需要四轨角色为自动、1+3、2+4、1 或 2	雙碟機配對需要四軌角色為自動、1+3、2+4、1 或 2	Reproductor emparejado necesita Rol de 4 decks en Automático, 1+3, 2+4, 1 o 2
-No paired player	未连接配对碟机	未連接配對碟機	Sin reproductor emparejado
 Linked View	联机视图	聯機視圖	Vista vinculada
-Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout	单层 / 双层：Shift + Layer，或 布局 > 演出布局 > 碟机排列	單層 / 雙層：Shift + Layer，或 版面 > 演出配置 > 碟機排列	Simple / Doble: Shift + Layer, o Disposición > DISPOSICIÓN DE ACTUACIÓN > Disposición de decks
 Stock	原厂	原廠	Original
 Linked player	联机碟机	聯機碟機	Reproductor vinculado
 Line In: a linked player is shown on a channel while its input is Line or AUX; nothing is loaded and no deck is taken	线路输入：通道输入为 Line 或 AUX 时，该通道显示联机的碟机；不载入任何曲目，也不占用碟机	線路輸入：通道輸入為 Line 或 AUX 時，該通道顯示聯機的碟機；不載入任何曲目，也不佔用碟機	Entrada de línea: un reproductor vinculado se muestra en un canal mientras su entrada es Line o AUX; no se carga nada ni se ocupa ningún deck
@@ -842,27 +819,7 @@ Previous logins restored	已恢复之前的登录信息	已還原先前的登入
 Copied	已复制	已複製	Copiados
 Skipped	已跳过	已略過	Omitidos
 Nothing copied	未复制任何内容	未複製任何內容	No se copió nada
-Show Linked Player	显示联机碟机	顯示聯機碟機	Mostrar reproductor vinculado
-4 waveforms: all four decks	4 条波形：显示全部四个碟轨	4 條波形：顯示全部四個碟軌	4 ondas: los cuatro decks
-2 decks: your deck and the other player's deck	2 轨：本机当前层与另一台碟机的当前轨	2 軌：本機目前層與另一台碟機的目前軌	2 decks: tu deck y el deck del otro reproductor
-4 decks, 2 waveforms	4 轨、2 条波形	4 軌、2 條波形	4 decks, 2 ondas
-2 decks: needs Deck Role Auto, 1 or 2	2 轨需要碟轨角色为自动、1 或 2	2 軌需要碟軌角色為自動、1 或 2	2 decks necesita Rol de deck en Automático, 1 o 2
 Drive Removal Protection	设备拔出保护	儲存裝置拔除保護	Protección al extraer unidad
-This player: Deck %1	本机：碟轨 %1	本機：碟軌 %1	Este reproductor: Deck %1
-Both players are on Deck %1 — change Deck Role on one player	两台碟机同为碟轨 %1 — 请在其中一台更换碟轨角色	兩台碟機同為碟軌 %1 — 請在其中一台更換碟軌角色	Ambos reproductores están en Deck %1 — cambia Rol de deck en uno
-Layer A Output	Layer A 输出模式	Layer A 輸出模式	Salida Layer A
-Layer B Output	Layer B 输出模式	Layer B 輸出模式	Salida Layer B
-Line	Line 线性	Line 線性	Línea
-Phono 2 mV	Phono 2 mV	Phono 2 mV	Phono 2 mV
-Phono 5 mV	Phono 5 mV	Phono 5 mV	Phono 5 mV
-Phono 10 mV	Phono 10 mV	Phono 10 mV	Phono 10 mV
-Phono 20 mV	Phono 20 mV	Phono 20 mV	Phono 20 mV
-Enable PHONO Output	启用 PHONO 唱放输出	啟用 PHONO 唱放輸出	Activar salida PHONO
-Enable PHONO	启用 PHONO	啟用 PHONO	Activar PHONO
-Switch to LINE Output	切回 LINE 全电平输出	切回 LINE 全電平輸出	Cambiar a salida LINE
-Switch to Line	切回 Line	切回 Line	Cambiar a Line
-Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!	请先关闭功放再将 RCA 接入混音台 PHONO 输入；安全模式或恢复原厂固件将恢复 2 Vrms Line 全电平输出！	請先關閉功放再將 RCA 接入混音台 PHONO 輸入；安全模式或恢復原廠韌體將恢復 2 Vrms Line 全電平輸出！	Conecta primero el RCA a una entrada PHONO con el amplificador silenciado; ¡el Modo Seguro o el firmware original restauran el nivel Line de 2 Vrms!
-Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!	切回全电平 2 Vrms LINE 输出？请先静音功放或将 RCA 换回混音台 LINE 输入，避免过载混音台 PHONO 唱放前级！	切回全電平 2 Vrms LINE 輸出？請先靜音功放或將 RCA 換回混音台 LINE 輸入，避免過載混音台 PHONO 唱放前級！	¿Volver a nivel LINE completo de 2 Vrms? ¡Silencia el amplificador o cambia el cable a entrada LINE antes para no sobrecargar el previo PHONO!
 FX Select Popup	效果选择弹窗停留	效果選擇彈窗停留	Ventana de selección FX
 Manual	手动	手動	Manual
 FX Knob Sensitivity	效果旋钮灵敏度	效果旋鈕靈敏度	Sensibilidad perilla FX
@@ -881,9 +838,6 @@ EngineX Offline	EngineX 离线曲库	EngineX 離線曲庫	EngineX sin conexión
 Back to EngineX Offline	返回 EngineX 离线曲库	返回 EngineX 離線曲庫	Volver a EngineX sin conexión
 Downloading…	正在下载…	正在下載…	Descargando…
 Offline cache unavailable	离线缓存不可用	離線快取無法使用	Caché sin conexión no disponible
-Deck Bar Quick Action	碟轨栏快捷按钮	碟軌列快捷按鈕	Acción rápida de barra
-Slip	Slip 滑移	Slip 滑移	Slip
-Beat Jump ×1/2 ×2	节拍跳跃 ×1/2 ×2	節拍跳躍 ×1/2 ×2	Beat Jump ×1/2 ×2
 Hide Roll Triplets (1/4T, 1/2T)	隐藏 Roll 三连音（1/4T、1/2T）	隱藏 Roll 三連音（1/4T、1/2T）	Ocultar tresillos de Roll (1/4T, 1/2T)
 Roll pads show straight 1/32 to 4 beats after restart	重启后 Roll 打击垫仅显示 1/32 至 4 拍的常规节拍	重新啟動後 Roll 打擊墊僅顯示 1/32 至 4 拍的常規節拍	Tras reiniciar, los pads de Roll muestran 1/32 a 4 tiempos rectos
 Pad Mode Button 1	打击垫模式按键 1	打擊墊模式按鍵 1	Botón de modo de pad 1
@@ -898,5 +852,30 @@ Slicer	Slicer 切片	Slicer 切片	Slicer
 Slicer Loop	Slicer Loop 切片循环	Slicer Loop 切片循環	Slicer Loop
 Sampler	采样器 Sampler	取樣器 Sampler	Sampler
 Beat Jump	节拍跳跃 Beat Jump	節拍跳躍 Beat Jump	Beat Jump
-Slot %1	槽位 %1	槽位 %1	Ranura %1
-Beat FX	节拍效果 Beat FX	節拍效果 Beat FX	Beat FX
+Fan Mode	风扇模式	風扇模式	Modo de ventilador
+Cool	低温	低溫	Frío
+Quiet	静音	靜音	Silencioso
+Full Speed	全速	全速	Máximo
+Performance Mode	性能调度	效能調度	Modo de rendimiento
+Balanced	均衡	均衡	Equilibrado
+High Performance	高性能	高效能	Alto rendimiento
+Auto Memory Cleanup	自动内存回收	自動記憶體回收	Limpieza automática de memoria
+Memory Cleanup	内存回收	記憶體回收	Limpieza de memoria
+Free RAM	立即释放内存	立即釋放記憶體	Liberar RAM
+Reclaiming…	正在释放…	正在釋放…	Liberando…
+Freed %1 MB · %2 MB free	已释放 %1 MB · 可用 %2 MB	已釋放 %1 MB · 可用 %2 MB	Liberados %1 MB · %2 MB libres
+Memory optimized · %1 MB free	内存已整理 · 可用 %1 MB	記憶體已整理 · 可用 %1 MB	Memoria optimizada · %1 MB libres
+Memory cleaned	内存已释放	記憶體已釋放	Memoria liberada
+Cleanup failed	内存释放失败	記憶體釋放失敗	Error al liberar memoria
+GitHub Mirror	GitHub 加速镜像	GitHub 加速鏡像	Espejo de GitHub
+Auto (CN Proxy)	自动 (国内加速)	自動 (中國加速)	Auto (Proxy CN)
+GH-Proxy	GH-Proxy	GH-Proxy	GH-Proxy
+Direct	直连	直連	Directo
+Reset to Stock	恢复原厂	恢復原廠	Restaurar original
+Per-Button Color FX	独立 Color FX 映射	獨立 Color FX 映射	Color FX por botón
+Filter Button FX	Filter 键效果	Filter 鍵效果	FX botón Filter
+Echo Button FX	Echo 键效果	Echo 鍵效果	FX botón Echo
+Wash Button FX	Wash 键效果	Wash 鍵效果	FX botón Wash
+Noise Button FX	Noise 键效果	Noise 鍵效果	FX botón Noise
+4-Button	独立映射	獨立映射	4 botones
+Hold SHIFT + Sweep FX button to cycle its effect	按住 SHIFT + Sweep FX 键可快速切换该键效果	按住 SHIFT + Sweep FX 鍵可快速切換該鍵效果	Mantén SHIFT + botón Sweep FX para cambiar su efecto

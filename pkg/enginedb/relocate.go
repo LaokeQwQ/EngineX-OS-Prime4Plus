@@ -147,7 +147,7 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 	defer tx.Rollback()
 	for _, m := range res.Moves {
 		// The old path in the WHERE keeps a track Engine changed meanwhile untouched.
-		r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+		r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 		if err != nil {
 			return res, err
 		}
@@ -229,7 +229,7 @@ func findMissing(ctx context.Context, db *sql.DB, root string) ([]missingTrack, 
 				continue
 			}
 		}
-		taken[strings.ToLower(t.path)] = true
+		taken[strings.ToLower(norm.NFC.String(t.path))] = true
 	}
 	return missing, taken, rows.Err()
 }
@@ -281,7 +281,7 @@ func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(nam
 func match(missing []missingTrack, files []driveFile, taken map[string]bool) []Move {
 	byName, byLower, byClean := map[string][]driveFile{}, map[string][]driveFile{}, map[string][]driveFile{}
 	for _, f := range files {
-		if taken["../"+strings.ToLower(f.rel)] {
+		if taken["../"+strings.ToLower(norm.NFC.String(f.rel))] {
 			continue
 		}
 		base := filepath.Base(f.rel)

@@ -78,11 +78,12 @@ Storage=volatile
 RuntimeMaxUse=16M
 CONF
 cat > "$base/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf" <<'CONF'
-# Mainland-China PoPs (Aliyun, Tencent, Apple) first so CN cold boots sync immediately
-# without stalling on unreachable hosts, followed by global anycast/pool and Google last.
+# Mainland-China NTP takeover (multiple domestic servers) + international Apple NTP.
 [Time]
+NTP=
+NTP=ntp.aliyun.com ntp1.aliyun.com ntp.tencent.com ntp.ntsc.ac.cn cn.ntp.org.cn ntp.tuna.tsinghua.edu.cn
 FallbackNTP=
-FallbackNTP=ntp.aliyun.com ntp.tencent.com time.apple.com time.cloudflare.com pool.ntp.org time.google.com
+FallbackNTP=time.apple.com
 CONF
 # /etc/hosts matches exact names. The optional dnsmasq config also blocks
 # subdomains on images using dnsmasq. Streaming CDN domains remain available.

@@ -466,16 +466,7 @@ FX_CONTROLLER = r'''
 FX_SELECTOR = r'''
     readonly property int scFxUnit: Config.audio.fx.sendEffectSlots > 0 ? (indicator === "2" ? 2 : 1) : 3
     readonly property var scFxController: root.scFxControllers[scFxUnit - 1] || null
-    readonly property bool scMixFxOpen: Config.audio.fx.hasNHFx && typeof root !== "undefined" && !!root && !!root.scMixstreamFxOpen
-    property int scMixFxTargetSlot: 0
-    readonly property var scMixFxList: (typeof root !== "undefined" && root && root.scMixstreamFxAll && root.scMixstreamFxAll.length > 0)
-        ? root.scMixstreamFxAll
-        : ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo",
-           "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down",
-           "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb",
-           "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter",
-           "Backspin", "Brake", "Crush"]
-    readonly property var scFxNames: scMixFxOpen ? scMixFxList : (scFxController ? scFxController.scFxNames : (djFxView ? Array.from(djFxView.effectsNames) : []))
+    readonly property var scFxNames: scFxController ? scFxController.scFxNames : (djFxView ? Array.from(djFxView.effectsNames) : [])
     readonly property int scFxIndex: scFxController ? scFxController.scFxIndex : -1
     readonly property int scFxSelected: scFxController ? scFxController.scFxSelected : -1
     readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
@@ -483,103 +474,11 @@ FX_SELECTOR = r'''
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
     Component.onCompleted: scFxRegister()
-    function scToEngineFx(name) { return name === "Flanger (-)" ? "Flanger (\u2013)" : name }
-    function scFromEngineFx(name) { return name === "Flanger (\u2013)" ? "Flanger (-)" : name }
-    function scMixFxCurrentIndex() {
-        const slotFx = (typeof root !== "undefined" && root && root.scMixstreamFx && root.scMixstreamFx[scMixFxTargetSlot]) ? String(root.scMixstreamFx[scMixFxTargetSlot]) : ""
-        const curName = slotFx || scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "")
-        const lo = curName.toLowerCase()
-        for (let i = 0; i < scFxNames.length; i++) {
-            if (String(scFxNames[i]).toLowerCase() === lo) return i
-        }
-        return 0
-    }
-    function scMixFxOpenPopup() {
-        if (typeof root === "undefined" || !root) return
-        let activeSlot = -1
-        const pActive = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")
-        if (pActive && pActive.translator && pActive.translator.value > 0) {
-            const decoded = Math.round(pActive.translator.value * 8.0) - 1
-            if (decoded >= 0 && decoded < 4) activeSlot = decoded
-        }
-        let slot = activeSlot
-        const slots = Array.isArray(root.scMixstreamFx) && root.scMixstreamFx.length === 4 ? root.scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
-        const cur = scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "").toLowerCase()
-        if (cur && (slot < 0 || String(slots[slot]).toLowerCase() !== cur)) {
-            for (let i = 0; i < slots.length; i++) {
-                if (String(slots[i]).toLowerCase() === cur) { slot = i; break }
-            }
-        }
-        scMixFxTargetSlot = slot >= 0 && slot < 4 ? slot : 0
-        root.scMixstreamFxOpen = true
-    }
-    Component {
-        id: scMixFxSlotBarComp
-        Item {
-            height: 68
-            RowLayout {
-                anchors {
-                    horizontalCenter: parent.horizontalCenter
-                    bottom: parent.bottom
-                    bottomMargin: 12
-                }
-                width: Math.min(parent.width - 32, 860)
-                height: 48
-                spacing: 12
-                Repeater {
-                    model: 4
-                    Button {
-                        objectName: "EngineX_MixstreamFxSlotBtn_" + (index + 1)
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        readonly property bool selected: djFx.scMixFxTargetSlot === index
-                        readonly property string fxLabel: (typeof root !== "undefined" && root && root.scMixstreamFx && root.scMixstreamFx[index]) ? root.scMixstreamFx[index] : ""
-                        background: Rectangle {
-                            radius: 12
-                            color: parent.selected ? Style.active01Color : (parent.down ? Style.surface03Color : Style.surface02Color)
-                            border.width: 2
-                            border.color: parent.selected ? Style.active01Color : Style.surface03Color
-                        }
-                        contentItem: Text {
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                            font: Style.fontH2
-                            color: parent.selected ? Style.surface01Color : Style.font02Color
-                            text: (typeof root !== "undefined" && root.scT ? root.scT("Slot %1") : "Slot %1").arg(index + 1) + ": " + parent.fxLabel
-                        }
-                        onClicked: djFx.scMixFxTargetSlot = index
-                    }
-                }
-            }
-        }
-    }
     function scFxAccept(index) {
-        if (scMixFxOpen) {
-            const fxName = (index >= 0 && index < scFxNames.length) ? scFxNames[index] : ""
-            if (fxName) {
-                const engineFx = scToEngineFx(fxName)
-                for (let ch = 1; ch <= 2; ch++) {
-                    const p = Planck.getProperty("/Engine/Mixer/Channel" + ch + "/DJFx/Type")
-                    if (p && p.translator) p.translator.string = engineFx
-                }
-                const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")
-                if (pSlot && pSlot.translator) pSlot.translator.value = (scMixFxTargetSlot + 1) / 8.0
-                if (typeof root !== "undefined" && root && root.scCall) {
-                    root.scCall("mixstreamFx" + (scMixFxTargetSlot + 1) + "=" + encodeURIComponent(fxName))
-                }
-            }
-            if (typeof root !== "undefined" && root) root.scMixstreamFxOpen = false
-            return
-        }
         if (scFxController && scFxController.scFxEnabled) scFxController.scFxAccept(index)
         else if (djFxView) djFxView.selectEffect(index)
     }
     function scFxAbort() {
-        if (scMixFxOpen) {
-            if (typeof root !== "undefined" && root) root.scMixstreamFxOpen = false
-            return
-        }
         if (scFxController) {
             scFxController.scFxStopAutoCommit()
             scFxController.scFxBrowsing = false
@@ -590,67 +489,6 @@ FX_SELECTOR = r'''
         }
         if (djFxView) djFxView.abortSelecting()
     }
-'''
-
-# #276: on the SC LIVE 2 / SC LIVE 4 the hardware FX selector picks where the effect goes, and the screen did not
-# say which. The stock assignment files (JP20 / JP21 `FxAssignmentConfig` + `DJFxAssign`, CC 40) set exactly one of
-# /Engine/Mixer/<Channel1..4|Main>/DJFx/Assigned; this badge in front of the effect name only reads them.
-FX_ASSIGN_BADGE = r'''    Item {
-        id: scFxAssign
-        objectName: `DJFx${djFx.indicator}_Assign`
-        readonly property var scTargets: ({
-            "JP20": ["Channel1", "Channel2", "Main"],
-            "JP21": ["Channel1", "Channel2", "Channel3", "Channel4", "Main"]
-        })[Config.device.name] || []
-        readonly property var scProps: scTargets.map(t => Planck.getProperty(`/Engine/Mixer/${t}/DJFx/Assigned`))
-        readonly property var scAssigned: {
-            const out = []
-            for (let i = 0; i < scProps.length; i++) {
-                const p = scProps[i]
-                if (p && p.translator && p.translator.state) out.push(scTargets[i])
-            }
-            return out
-        }
-        readonly property string scLabel: scAssigned.length === 0 ? "–" : scAssigned.map(t => t === "Main"
-            ? (typeof root !== "undefined" && root.scT ? root.scT("Main") : "Main")
-            : t.slice(7)).join(" ")
-        visible: scTargets.length > 0
-        Layout.minimumWidth: visible ? 72 : 0
-        Layout.maximumWidth: visible ? 72 : 0
-        Layout.fillHeight: true
-        Layout.leftMargin: visible ? 12 : 0
-        Layout.topMargin: 10
-        Layout.bottomMargin: 10
-        Rectangle {
-            anchors.fill: parent
-            color: "transparent"
-            radius: 4
-            border.width: 2
-            border.color: scFxAssign.scAssigned.length > 0 ? Style.font02Color : Style.disabled01Color
-        }
-        Column {
-            anchors.centerIn: parent
-            width: parent.width - 8
-            Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: "FX"
-                color: Style.disabled01Color
-                font: Style.mainFont(12, Font.Normal, Font.AllUppercase)
-            }
-            Text {
-                objectName: `DJFx${djFx.indicator}_Assign_Target`
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: 10
-                text: scFxAssign.scLabel
-                color: scFxAssign.scAssigned.length > 0 ? Style.font02Color : Style.disabled01Color
-                font: Style.mainFont(22, Font.Bold, Font.AllUppercase)
-            }
-        }
-    }
-
 '''
 
 FX_KNOB = r'''
@@ -667,7 +505,7 @@ FX_KNOB = r'''
             function scFxMove(direction, amount) {
                 if (!(amount > 0)) return // MIDI zero means no movement.
                 // Stock EffectIndex.translator.incValue/decValue steps one entry per
-                // call for any positive amount (verified in JC11 sandbox).
+                // call for any positive amount (verified on PRIME 4+).
                 scFxAction(direction > 0 ? "Plus" : "Minus")
             }
 '''
@@ -691,263 +529,8 @@ SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
 ROOT = "Skins/Embedded/"
 # Engine's own placeholder of a list row without a cover, in the qrc (AlbumArt.qml, scRowArt).
 ART_PLACEHOLDER_53 = "AlbumArtPlaceholder.png"
-# The Instant Double side of the stock deck picker (RemoteDeckPicker.qml), see edits().
-ID_PICKER = r'''
-    // EngineX: Instant Double on the player boards, 2 Decks and 4 Decks (GlobalAssignmentConfig.scInstantDoubleAction).
-    property Item scSelection: null
-    readonly property var scIdProps: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXInstantDouble" + n, false, 3))
-        .concat([Planck.createProperty("EngineXInstantDoubleHow", 0.0, 0)])
-    readonly property QObjProperty pScIdHow: scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDoubleHow") : null
-    // The unit's own decks in the 4-deck layout ("13", "24"; "" in any other): its other slots hold the
-    // silent copies, as the hook's MASTER rule tells them apart. Never the file: a copy of a track on this
-    // unit's own stick is that very file (stream-sync resolveNetPathFile).
-    readonly property string scRole: typeof root !== "undefined" && root && root.scFourDeckRole ? String(root.scFourDeckRole) : ""
-    property int scIdResultDeck: 0
-    // Debug telemetry only (debug_telemetry=1 or /tmp/enginex-debug): the shadow debug log, and Engine's
-    // journal in short key=value lines (Engine breaks a longer one across lines), one more per deck.
-    // The 4-deck layout learns the switch from its shadow poll. 2 Decks runs none, so there the picker asks
-    // GET /shadow itself (with no 4-deck role it answers at once and does no shadow work): until it has an
-    // answer, and again at each press. The journal lines only: nothing posts the shadow log there.
-    property bool scIdDebug: false
-    property bool scIdDebugKnown: false
-    function scIdAskDebug() {
-        const x = new XMLHttpRequest()
-        x.onreadystatechange = function () {
-            if (x.readyState !== 4 || x.status !== 200) return
-            try {
-                selectionDialog.scIdDebug = !!JSON.parse(x.responseText).debug
-                selectionDialog.scIdDebugKnown = true
-            } catch (e) {}
-        }
-        x.open("GET", "http://127.0.0.1:8080/v1/enginex/shadow")
-        x.send()
-    }
-    Timer {
-        interval: 3000
-        repeat: true
-        triggeredOnStart: true
-        running: selectionDialog.scRole === "" && !selectionDialog.scIdDebugKnown
-        onTriggered: selectionDialog.scIdAskDebug()
-    }
-    function scIdLog(step, o, decks) {
-        if (typeof root === "undefined" || !root || !(scRole === "" ? scIdDebug : root.scShadowDebug)) return
-        const v = x => typeof x === "string" && (x === "" || /\s/.test(x)) ? JSON.stringify(x.slice(0, 40)) : x
-        console.warn(("EngineX instant-double " + step + " " + Object.keys(o).map(k => k + "=" + v(o[k])).join(" ")).slice(0, 110))
-        for (const d of decks || [])
-            console.warn(("EngineX instant-double " + step + "-deck " + (d.local ? "here " : "link ") + d.player + d.layer + (d.copy ? " copy" : " real")
-                + (d.counted ? " counted" : " not-counted" + (d.why ? "(" + d.why + ")" : "")) + (d.shown === undefined ? "" : d.shown ? " shown" : " hidden") + (d.playing ? " playing " : " paused ")
-                + (d.unfilled ? "unfilled " : "")
-                + JSON.stringify(d.title.slice(0, 28))).slice(0, 110))
-        if (root.scShadowDbg && scRole !== "") root.scShadowDbg(Object.assign({act: "instant-double", step: step, decks: decks || []}, o))
-    }
-    // Every loaded deck of the picker's players (this unit's four in the 4-deck layout): does Engine count
-    // it for target deck n (its own rule: the LocalData/RemoteData isValid without the copy rule, and
-    // another unit's deck only while that unit has not blocked it), is it a copy, does the list show it.
-    function scIdDecks(n) {
-        const out = []
-        if (!scSelection) return out
-        for (const player of scSelection.getPlayers()) {
-            if (typeof player.getDeck !== "function") continue
-            const count = player.deckCount !== undefined ? player.deckCount : 4
-            // Stock's picker gives every Link unit four decks (its TODO). A unit whose deck 1 or 2 answered but
-            // whose 3 and 4 never do has none there (a 2-deck unit): in 2 Decks those are left out, so a press
-            // never waits for them (round 5). 4 Decks keeps round 3's rule for them.
-            const answered = [0, 1].some(i => { const x = player.getDeck(i), y = x && x.itemData; return !!y && y.targetDeck === undefined && !y.scUnfilled })
-            for (let i = 0; i < count; ++i) {
-                const deck = player.getDeck(i), d = deck && deck.itemData
-                if (!d || !(d.songTitle || d.isAnalyzed || d.scUnfilled)) continue
-                if (i >= 2 && d.targetDeck === undefined && d.scUnfilled && answered && scRole === "") continue
-                const local = d.targetDeck !== undefined
-                const dev = local ? d.isOnOwnDrive || d.trackDevice === d.sourceDevice || d.isStreamingValid
-                    : d.trackDevice === d.localSourceDevice || String(d.trackName).startsWith("streaming://")
-                // The terms that fail, for the log: not analyzed, the target deck itself, blocked, another device.
-                const why = [!d.isAnalyzed && "an", local && d.deckIndex === n && "self", !local && !!d.scBlocked && "blk", !dev && "dev"].filter(x => x)
-                out.push({player: String(d.playerNumber), layer: "ABCD"[d.deckIndex - 1] || "?", local: local,
-                          title: String(d.songTitle), playing: !!d.isPlaying, copy: !!d.scCopy, counted: !why.length, why: why.join(","),
-                          shown: !!d.isValid, unfilled: !local && !!d.scUnfilled, refill: local ? null : () => d.scRefill(),
-                          device: local ? "" : String(d.trackDevice || "")})
-            }
-        }
-        return out
-    }
-    // Engine's own Instant Double: it doubles at once when it counts one deck and lists them otherwise.
-    // It counts this unit's copies (the other unit's are blocked for it). When every deck it would count
-    // is a copy, the list opens here without them, empty, as stock shows with no deck to double: no
-    // deck is ever doubled from a copy, so none from its own copy on the other unit either.
-    // again: true after a refill, "source" once Engine made the other unit's drive this unit's browse source.
-    function scInstantDouble(n, again) {
-        const how = ["?", "sync-hold", "load", "browse"][Math.round((pScIdHow && pScIdHow.translator ? pScIdHow.translator.value : 0) * 4)] || "?"
-        if (scIdSwitch && !scIdSwitch.pressed && again !== "source") { // Engine is still switching for a press
-            if (Date.now() - scIdSwitch.at < 180000) {
-                scIdLog("press", {deck: n, how: how, to: "busy"})
-                return
-            }
-            scIdSwitch = null // left by a press that never finished: it never blocks Instant Double for good
-        }
-        const decks = scIdDecks(n), counted = decks.filter(x => x.counted), real = counted.filter(x => !x.copy)
-        // A Link deck whose state never arrived (registered while that unit was still starting) counts
-        // for neither this list nor Engine, which reads the same state: ask for it again, decide once more.
-        const unfilled = real.length ? [] : decks.filter(x => x.unfilled)
-        if (unfilled.length && !again) {
-            scIdLog("press", {deck: n, how: how, candidates: counted.length, real: 0, to: "refill"},
-                    unfilled.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: x.copy,
-                                       why: x.why, unfilled: true})))
-            for (const x of unfilled) x.refill()
-            scIdAgain.deck = n
-            scIdAgain.restart()
-            return
-        }
-        if (!again && scIdAgain.deck === n) scIdAgain.stop()
-        // The other unit's real decks Engine leaves out only because their drive is not this unit's browse
-        // source (RemoteData.isValid and Engine's own count alike): Engine's own source selection takes that
-        // drive first, Engine presses once it is the source, and the DJ's source comes back after the double.
-        const away = again === "source" ? [] : decks.filter(x => !x.local && !x.copy && x.why === "dev" && x.device)
-        if (away.length && scIdSwitchTo(n, how, away, counted.length, real.length)) return
-        const copyOnly = !!scSelection && counted.length > 0 && real.length === 0
-        scIdLog("press", {deck: n, how: how, candidates: counted.length, real: real.length, to: copyOnly ? "list-without-copies" : "engine"},
-                counted.map(x => ({player: x.player, layer: x.layer, local: x.local, title: x.title, playing: x.playing, copy: x.copy, counted: true})))
-        if (copyOnly) {
-            const t = k => Planck.getProperty("/Client/Librarian/DevicesController/RemoteDeckPicker" + k).translator
-            t("TargetDeck").unnormalized = n
-            t("Context").unnormalized = RemoteDeckPickerContext.InstantDouble
-            t("SelectionIndex").unnormalized = 0
-            pShow.translator.state = true
-        } else {
-            const p = Planck.getProperty("/Engine/Deck" + n + "/InstantDouble/Sync").translator
-            p.state = true
-            p.state = false
-        }
-        scIdResultDeck = n
-        scIdResult.restart()
-        if (again === "source" && scIdSwitch) {
-            scIdSwitch.pressed = Date.now()
-            scIdSourceBack.restart()
-        }
-    }
-    property var scIdSwitch: null
-    readonly property QObjProperty pScIdSourceNow: Planck.getProperty("/Client/Librarian/DevicesController/CurrentDeviceNetworkPath")
-    function scIdSourceList() {
-        const lc = Planck.librarianController, bsc = lc && lc.browserSourceControllerPtr ? lc.browserSourceControllerPtr() : null
-        return {bsc: bsc, model: bsc ? bsc.connectedSourceModel() : null}
-    }
-    // A row of Engine's source list: the one whose path (role 257) is path, or with path "" the selected one (265).
-    function scIdSourceRow(s, path) {
-        for (let i = 0; s.model && i < s.model.rowCount(); ++i) {
-            const ix = s.model.index(i, 0)
-            if (path ? String(s.model.data(ix, 257)) === path : String(s.model.data(ix, 265)) === "true") return i
-        }
-        return -1
-    }
-    // The drive most of those decks are on. False when Engine lists no such drive or it is the source already:
-    // then stock's decision stands.
-    function scIdSwitchTo(n, how, away, candidates, real) {
-        const per = {}
-        for (const x of away) per[x.device] = (per[x.device] || 0) + 1
-        const device = Object.keys(per).sort((a, b) => per[b] - per[a])[0]
-        const s = scIdSourceList(), row = scIdSourceRow(s, device), was = scIdSourceRow(s, "")
-        if (row < 0 || row === was) return false
-        // A switch whose way back is still pending keeps the DJ's source as the way back.
-        const back = scIdSwitch ? scIdSwitch.back : was >= 0 ? String(s.model.data(s.model.index(was, 0), 257)) : ""
-        scIdSwitch = {deck: n, device: device, back: back, at: Date.now(), pressed: 0, was: false, path: ""}
-        scIdLog("press", {deck: n, how: how, candidates: candidates, real: real, to: "select-source", from: was >= 0 ? "source" : "none"},
-                away.map(x => ({player: x.player, layer: x.layer, local: false, title: x.title, playing: x.playing, copy: false, why: x.why})))
-        s.bsc.select(s.model.index(row, 0))
-        scIdSourceWait.restart()
-        return true
-    }
-    // Every 50 ms while Engine switches: once the drive is the browse source (or after 20 s), decide again.
-    function scIdSourceTick() {
-        const w = scIdSwitch
-        if (!w || w.pressed) return false
-        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
-        const ms = Date.now() - w.at
-        if (now !== w.device && ms < 20000) return true
-        scIdLog("source", {deck: w.deck, ok: now === w.device, secs: Math.round(ms / 100) / 10})
-        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
-        w.was = !!g("/Track/SongLoaded").state // an unloaded deck keeps its last path
-        w.path = String(g("/Track/TrackNetworkPath").string || "")
-        scInstantDouble(w.deck, "source")
-        return false
-    }
-    // Once the deck holds its new track (8 s at most) and Engine's list is closed (2 min at most): the DJ's
-    // source again, unless they chose another one meanwhile. With no source before, the drive stays the source.
-    function scIdSourceBackTick() {
-        const w = scIdSwitch
-        if (!w || !w.pressed) return false // none, or a new switch is on its way (its press starts this again)
-        const g = k => { const x = Planck.getProperty("/Engine/Deck" + w.deck + k); return x && x.translator ? x.translator : {} }
-        const ms = Date.now() - w.pressed
-        const loaded = !!g("/Track/SongLoaded").state && (!w.was || String(g("/Track/TrackNetworkPath").string || "") !== w.path)
-        if ((shown && ms < 120000) || (!loaded && ms < 8000)) return true
-        scIdSwitch = null
-        const now = pScIdSourceNow && pScIdSourceNow.translator ? String(pScIdSourceNow.translator.string) : ""
-        const s = scIdSourceList(), row = w.back ? scIdSourceRow(s, w.back) : -1
-        const to = !w.back ? "kept" : now !== w.device ? "left" : row < 0 ? "gone" : "back"
-        if (to === "back") s.bsc.select(s.model.index(row, 0))
-        scIdLog("source-back", {deck: w.deck, to: to, loaded: loaded, secs: Math.round((Date.now() - w.at) / 100) / 10})
-        return false
-    }
-    Timer {
-        id: scIdSourceWait
-        interval: 50
-        repeat: true
-        onTriggered: if (!selectionDialog.scIdSourceTick()) stop()
-    }
-    Timer {
-        id: scIdSourceBack
-        interval: 250
-        repeat: true
-        onTriggered: if (!selectionDialog.scIdSourceBackTick()) stop()
-    }
-    Timer {
-        id: scIdAgain
-        property int deck: 0
-        interval: 600
-        onTriggered: selectionDialog.scInstantDouble(deck, true)
-    }
-    Timer {
-        id: scIdResult
-        interval: 1000
-        onTriggered: {
-            const n = selectionDialog.scIdResultDeck
-            const g = k => { const x = Planck.getProperty("/Engine/Deck" + n + k); return x && x.translator ? x.translator : {} }
-            const sr = g("/Track/SampleRate").value || 0
-            selectionDialog.scIdLog("result", {deck: n, playing: !!g("/PlayState").state, sync: String(g("/SyncMode").string || ""),
-                pos: sr > 0 ? Math.round((g("/Track/TrackPosition").unnormalized || 0) / sr * 100) / 100 : -1,
-                list: !!selectionDialog.shown, file: String(g("/Track/FileName").string || "")})
-        }
-    }
-    // A press the controller hands over (scInstantDoubleAction). 2 Decks asks for the debug switch again
-    // at each press, for the lines after this one.
-    function scIdPress(n) {
-        if (scRole === "") scIdAskDebug()
-        scInstantDouble(n)
-    }
-    // RemoteDeckPickerDeck.triggerSelection: the row a tap, the encoder or scOnlyRow picks.
-    function scIdPicked(d) {
-        scIdLog("chosen", {deck: targetDeck, context: context,
-            from: (d.targetDeck !== undefined ? "here-" : "link-") + d.playerNumber + ("ABCD"[d.deckIndex - 1] || "?")})
-        scIdResultDeck = targetDeck
-        scIdResult.restart()
-    }
-    ActionTranslatorStateChangeNotifier {
-        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble1") : null
-        onChanged: selectionDialog.scIdPress(1)
-    }
-    ActionTranslatorStateChangeNotifier {
-        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble2") : null
-        onChanged: selectionDialog.scIdPress(2)
-    }
-    ActionTranslatorStateChangeNotifier {
-        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble3") : null
-        onChanged: selectionDialog.scIdPress(3)
-    }
-    ActionTranslatorStateChangeNotifier {
-        prop: selectionDialog.scIdProps ? Planck.getProperty("/GUI/Scripted/EngineXInstantDouble4") : null
-        onChanged: selectionDialog.scIdPress(4)
-    }
-'''
 # Translated, and scanned for compared literals.
-TRANSLATED = ("Skins/Embedded/", "Skins/JP22SideScreen/", "Skins/UIKit/")
+TRANSLATED = ("Skins/Embedded/", "Skins/UIKit/")
 # One pack per language; i18n.tsv has a column for each one after English.
 LANGUAGES = ("en", "zh-Hans", "zh-Hant", "es")
 # Engine OS widgets the deck skin shows (deck source names, crossfader calibration, profile
@@ -1289,8 +872,6 @@ SERVICES_MAIN = """
 	property string scStemsTarget: "auto"
 	property bool scMasterLimiter: false // #58, applied by engine_ui_hook.c
 	property bool scAutoGain: false // #64, applied by engine_ui_hook.c
-	property string scPhonoA: "line" // native inverse-RIAA PHONO output Layer A (players only)
-	property string scPhonoB: "line" // native inverse-RIAA PHONO output Layer B (players only)
 	// #55: retain the saved preference, but fail closed until a bounded native
 	// per-track adapter is verified. See AUTO_ANALYZE.md. No drive/toggle handler
 	// may submit a whole-library scan or guess an ITrackDataPtr payload.
@@ -1301,15 +882,8 @@ SERVICES_MAIN = """
 	property bool scProlinkShare: false // #59/#63, Pro DJ Link (announce + browse + export)
 	property bool scSdHighSpeed: false // RK3288 SD High Speed (50 MHz), off by default
 	property bool scSdHighSpeedPending: false
-	// #49: the decks this player owns in the 4-deck layout ("13", "24", "12", "1", "2";
-	// empty: no 4-deck layout). Engine refuses loading the others (LoadToDeckFilter).
-	property string scFourDeckRole: ""
-	// The board (device tree), not Config.device.isPlayer: the 4-deck layout turns a
-	// player into a non-player inside Engine (#49).
-	property bool scPlayer: false
 	readonly property string scBoard: typeof Config !== "undefined" && Config && Config.device ? String(Config.device.name || "") : ""
-	readonly property bool scIsPlayerBoard: scPlayer || ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
-	readonly property bool scHasMixer: !scIsPlayerBoard
+	readonly property bool scHasMixer: true
 	// Hook features the running Engine has off (hook-disable.conf): their rows hide.
 	// Empty when stream-sync does not know: every row stays.
 	property var scFeaturesOff: []
@@ -1385,12 +959,10 @@ SERVICES_MAIN = """
 			positionSamples: at.feedMs * sr / 1000, rateSamplesPerSec: rate * sr,
 			loopInSamples: loop ? loop.in * sr / 1000 : 0, loopOutSamples: loop ? loop.out * sr / 1000 : 0} : {deck: Number(d), active: false}))
 	}
-	readonly property bool scCanFourDeck: scIsPlayerBoard || ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0
-	readonly property bool scHasAutoLoopKnob: typeof Config !== "undefined" && Config && Config.device && Config.device.hasAutoLoopKnob !== undefined ? !!Config.device.hasAutoLoopKnob : ["NH08", "NH08S", "NH10"].indexOf(scBoard) < 0
-	readonly property bool scIsMixstream: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0
+	readonly property bool scCanFourDeck: true
+	readonly property bool scHasAutoLoopKnob: true
 	readonly property bool scHasStemsEq: scHasMixer && (typeof Config !== "undefined" && Config && Config.audio ? !!Config.audio.hasStemsLevel : false)
-	readonly property bool scIsAZ04: ["JP24", "RMZ2"].indexOf(scBoard) >= 0
-	readonly property bool scHasJogWheel: !scIsPlayerBoard && !(typeof Config !== "undefined" && Config && Config.device && Config.device.hasMotorizedPlatters) && ["JP08", "JP14", "RMZ2"].indexOf(scBoard) < 0
+	readonly property bool scHasJogWheel: !(typeof Config !== "undefined" && Config && Config.device && Config.device.hasMotorizedPlatters)
 	readonly property var scTransitionFxView: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views ? (PlanckGUI.views.transitionFx || null) : null
 	readonly property bool scHasStockTransitionTile: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.device
 		? (!!Config.audio.fx.hasTransitionFx && !Config.device.hasHardwareFaderFxButtons && !!scTransitionFxView)
@@ -1428,193 +1000,10 @@ SERVICES_MAIN = """
 		if (scBuildTag && scPackBuildTag && scBuildTag !== scPackBuildTag) return scBuildTag + " / ui " + scPackBuildTag
 		return scBuildTag || scPackBuildTag
 	}
-	function scDeckLocked(deck) { const isLine = !!(scShadowDisplay[deck] && scShadowDisplay[deck].lineIn); return scFourDeckRole !== "" && (isLine || scFourDeckRole.indexOf(String(deck)) < 0) && (scPlayer || !!scShadowData(deck) || (((scShadowEngineMask >> deck) & 1) === 1 && !!(scShadowAt[deck] && scShadowAt[deck].path))) }
-	// Swipe left loads the role's first deck, swipe right its second (0: stock).
-	function scSwipeDeck(right) { return scFourDeckRole === "" ? 0 : parseInt(scFourDeckRole[right ? scFourDeckRole.length - 1 : 0]) }
-	property bool scFourDeckOn: false // the saved switch; Engine applies it on restart
-	property string scFourDeckRoleSetting: "auto"
-	// #201 Show Linked Player: Off = Stock, On = the 4-deck layout where Decks picks
-	// Paired Player (2 Decks) vs the 4-deck layout (4 Decks), and Waveforms independently
-	// picks 2 or 4 lanes in the 4-deck layout.
-	property bool scDecksTwo: false
-	property bool scWaveformsTwo: false
-	property bool scPairedRoleBlocked: false
-	property bool scLinkedSyncing: false
-	readonly property bool scPairedRoleOk: scPairedLanes(scFourDeckRole, 0, scShadowEmptyArray) !== null
-	readonly property bool scPairedOn: scFourDeckRole !== "" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk
-	readonly property int scLinkedViewNoteIndex: !scIsPlayerBoard ? 0 : (scDecksTwo && scPairedRoleOk ? 1 : (scPairedRoleBlocked && !scPairedRoleOk && scFourDeckRole !== "" ? 3 : (scWaveformsTwo ? 2 : 0)))
-	// #201: both units keep stock deck order (Deck 1/3 top & left, Deck 2/4 bottom & right) in every 2-lane layout.
-	readonly property bool scPairedSwap: false
-	property int scPairedEmpty: 0 // lane 2's deck while no other player is there: the lane says so
-	// #201: active-role deck label for the layout shown ("1"/"2" in Paired Player; "1+3"/"2+4"/... in 4 Decks) and peer-role overlap mask.
-	readonly property string scOwnDeckLabel: scFourDeckRole.length > 1 ? (scPairedOn ? scFourDeckRole[0] : scFourDeckRole[0] + "+" + scFourDeckRole[1]) : scFourDeckRole
-	property int scRoleConflict: 0
-	function scRoleConflictMask(role, conflict, decks) {
-		if (!role || !scIsPlayerBoard) return 0
-		let mask = 0
-		if (Array.isArray(conflict)) {
-			for (let i = 0; i < conflict.length; i++) {
-				const d = conflict[i] | 0
-				if (d >= 1 && d <= 4 && role.indexOf(String(d)) >= 0) mask |= 1 << d
-			}
-			return mask
-		}
-		if (Array.isArray(decks)) {
-			for (let i = 0; i < decks.length; i++) {
-				const e = decks[i]
-				if (!e || e.lineIn || e.console) continue
-				const d = e.src | 0
-				if (d >= 1 && d <= 4 && role.indexOf(String(d)) >= 0) mask |= 1 << d
-			}
-		}
-		return mask
-	}
-	function scRoleConflictText(mask, paired) {
-		const out = []
-		const use = paired && (mask & 6) ? (mask & 6) : mask
-		for (let d = 1; d <= 4; d++) if ((use >> d) & 1) out.push(String(d))
-		return out.join("+")
-	}
-	readonly property string scRoleConflictLabel: scRoleConflictText(scRoleConflict, scPairedOn)
-	// Entering Paired Player (live from 4 Decks): the next /shadow answer goes through scShadowApplyAll even when
-	// the peer did not change (an idle or All CDJ Mode reply is otherwise skipped), so lane 2 and "No paired player" show at once.
-	onScPairedOnChanged: {
-		if (!scPairedOn) scPairedEmpty = 0
-		else {
-			scShadowIdle = false; scShadowResponseVersion = ""; scShadowVer = 0
-			if (typeof scShadowPoll === "function" && scFourDeckRole !== "") { scShadowPollAt = 0; scShadowPoll() }
-		}
-	}
-	readonly property var scWaveformCountSetting: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.waveformController ? PlanckGUI.views.performanceViewController.waveformController.waveformCountSetting : null
-	readonly property var scDeckCountSetting: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.performanceViewController && PlanckGUI.views.performanceViewController.deckController ? PlanckGUI.views.performanceViewController.deckController.deckCountSetting : null
-	Connections {
-		target: root.scWaveformCountSetting
-		ignoreUnknownSignals: true
-		function onSettingChanged() { root.scSyncLinkedWaveforms("waveform") }
-	}
-	Connections {
-		target: root.scDeckCountSetting
-		ignoreUnknownSignals: true
-		function onSettingChanged() { root.scSyncLinkedWaveforms("deck") }
-	}
-	function scSettingIsTwo(set) {
-		if (!set || !set.settingNames || set.settingNames.length < 2) return false
-		return set.currentName ? String(set.currentName).indexOf("2 ") === 0 : set.currentIndex === 0
-	}
-	function scSyncLinkedWaveforms(source) {
-		const m = typeof scViewControls === "function" ? scViewControls() : null
-		const wc = m && m.waveformCount, dc = m && m.deckCount
-		const hasWc = !!(wc && wc.settingNames && wc.settingNames.length >= 2)
-		const hasDc = !!(dc && dc.settingNames && dc.settingNames.length >= 2)
-		if (!hasWc && !hasDc) {
-			scDecksTwo = false
-			scWaveformsTwo = false
-			scPairedRoleBlocked = false
-			return false
-		}
-		if (scFourDeckRole === "") {
-			scDecksTwo = hasDc && scSettingIsTwo(dc)
-			scWaveformsTwo = hasWc && scSettingIsTwo(wc)
-			scPairedRoleBlocked = false
-			return true
-		}
-		if (scLinkedSyncing) return true
-		scLinkedSyncing = true
-		try {
-			if (!scIsPlayerBoard) {
-				if (hasDc) {
-					const topDc = dc.settingNames.length - 1
-					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
-				}
-				if (hasWc) {
-					const topWc = wc.settingNames.length - 1
-					if (wc.currentIndex !== topWc) wc.setCurrentIndex(topWc)
-				}
-				scDecksTwo = false
-				scWaveformsTwo = false
-				scPairedRoleBlocked = false
-				return true
-			}
-			let twoDc = hasDc && scSettingIsTwo(dc)
-			let twoWc = hasWc && scSettingIsTwo(wc)
-			let blocked = scPairedRoleBlocked
-			if (source === "deck") {
-				if (twoDc) {
-					if (scPairedRoleOk) {
-						if (hasWc && !twoWc) { wc.setCurrentIndex(0); twoWc = true }
-						blocked = false
-					} else {
-						const topDc = dc.settingNames.length - 1
-						if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
-						twoDc = false
-						blocked = true
-					}
-				} else {
-					blocked = false
-				}
-			} else if (source === "waveform") {
-				blocked = false
-				if (!twoWc && twoDc && hasDc) {
-					const topDc = dc.settingNames.length - 1
-					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
-					twoDc = false
-				}
-			} else {
-				if (twoDc && !scPairedRoleOk && hasDc) {
-					const topDc = dc.settingNames.length - 1
-					if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
-					twoDc = false
-					blocked = true
-				} else if (twoDc && hasWc && !twoWc) {
-					if (hasDc) {
-						const topDc = dc.settingNames.length - 1
-						if (dc.currentIndex !== topDc) dc.setCurrentIndex(topDc)
-						twoDc = false
-					}
-					blocked = false
-				} else {
-					blocked = false
-				}
-			}
-			scDecksTwo = twoDc
-			scWaveformsTwo = twoWc
-			scPairedRoleBlocked = blocked
-			return true
-		} finally {
-			scLinkedSyncing = false
-		}
-	}
-	property int scShadowActiveDeck: 0 // this unit's deck on its active layer, as last posted
-	function scLayerPath(role) { return role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer" }
-	// role: this unit's 4-deck role; layer: its own side's Layer (0 A, 1 B); decks: the
-	// /shadow reply. Lane 1 is this unit's active deck; lane 2 the other player's deck
-	// on its active layer (active), else (a CDJ, an older EngineX) the first with a
-	// track, else that side's Layer A deck; missing: no other player at all. null: the
-	// role has no such pair (1+2, 3+4 keep the 4-deck view).
-	function scPairedLanes(role, layer, decks) {
-		const peer = {"13": [2, 4], "1": [2, 4], "24": [1, 3], "2": [1, 3]}[role]
-		if (!peer) return null
-		const lane1 = parseInt(role[layer === 1 ? role.length - 1 : 0])
-		let lane2 = 0, seen = false
-		for (const e of decks) if (peer.indexOf(e.deck) >= 0) { seen = true; if (e.active === true && !lane2) lane2 = e.deck }
-		if (!lane2) for (const e of decks) if (peer.indexOf(e.deck) >= 0 && (e.key || e.path || e.loading)) { lane2 = e.deck; break }
-		if (!lane2) lane2 = peer[0]
-		return {lane1: lane1, lane2: lane2, side: scLayerPath(peer[0] === 2 ? "24" : "13"), layer: lane2 === peer[1] ? 1 : 0, missing: !seen}
-	}
-	// Puts the other player's side on its active layer; Engine's 2-deck view follows.
-	function scPairedFollow(decks) {
-		const own = root.scTr(scLayerPath(scFourDeckRole))
-		if (scFourDeckRole.length === 1 && own && own.index !== 0) own.index = 0
-		const m = scPairedLanes(scFourDeckRole, own && own.index === 1 ? 1 : 0, decks)
-		if (!m) return
-		const side = root.scTr(m.side)
-		if (side && side.index !== m.layer) side.index = m.layer
-		const empty = m.missing ? m.lane2 : 0
-		if (empty !== scPairedEmpty) scPairedEmpty = empty
-	}
-	property string scShadowMode: "auto" // from /v1/enginex/ui: auto (each slot by its source), engine or cdj (every source down one path)
+	property int scShadowActiveDeck: 0
+	property string scShadowMode: "auto" // from /v1/enginex/ui: auto, engine or cdj
 	property string scRbLibraryView: "folders" // folders, merged, device, onelibrary
-	property int scShadowLineMask: 0 // Engine mode on a console: bit N = a CDJ is on Deck N's Line In, where only the display renderer draws its waveform
+	property int scShadowLineMask: 0 // Engine mode on PRIME 4+: bit N = a CDJ is on Deck N's Line In, where only the display renderer draws its waveform
 	property bool scShadowDisplayOnly: true // the /shadow response is authoritative; missing means the safe default. What a deck without its own displayOnly follows
 	property int scShadowEngineMask: 0 // per slot: bit N = Deck N goes through Engine (load, seek, speed); clear = the display renderer draws it and Engine is left alone
 	property var scShadowDisplay: ({})
@@ -1626,8 +1015,8 @@ SERVICES_MAIN = """
 	// When stream-sync last confirmed the shadow state (an unchanged version counts):
 	// a plain object, so no binding re-evaluates on every long-poll reply.
 	readonly property var scShadowLive: ({seen: 0})
-	// The display renderer draws deck d: a display slot, or an Engine slot it covers while the track is on its way (scShadowCovers).
-	function scShadowVisible(d) { return d >= 1 && d <= 4 && (((scShadowEngineMask >> d) & 1) === 0 || !!scShadowDisplay[d]) && (scDeckLocked(d) || (!!root.scConsoleLine && ((root.scLineMask >> d) & 1) === 1 && !!scShadowDisplay[d] && !!scShadowDisplay[d].lineIn)) }
+	// The display renderer draws deck d while its channel input is Line In and a linked player/CDJ is present (or while covering a pending Engine load).
+	function scShadowVisible(d) { return d >= 1 && d <= 4 && !!scShadowDisplay[d] && (!!scShadowDisplay[d].engine || (((scShadowEngineMask >> d) & 1) === 0 && !!root.scConsoleLine && ((root.scLineMask >> d) & 1) === 1 && !!scShadowDisplay[d].lineIn)) }
 	function scShadowDeckFor(item) {
 		// Stock skins put the deck on different wrappers (deckIndex / deckData / deckView).
 		for (let p = item; p; p = p.parent) {
@@ -1767,11 +1156,11 @@ SERVICES_MAIN = """
 	}
 	Timer {
 		interval: 200; repeat: true
-		running: (root.scFourDeckRole !== "" || root.scLineLive) && root.scShadowEngineMask !== 30 && root.scShadowAnyPlaying(root.scShadowDisplay)
+		running: root.scLineLive && root.scShadowEngineMask !== 30 && root.scShadowAnyPlaying(root.scShadowDisplay)
 		onTriggered: root.scShadowFrame = (root.scShadowFrame + 1) & 0xffff
 	}
 	Timer {
-		interval: 500; repeat: true; running: (root.scFourDeckRole !== "" || root.scLineLive) && root.scShadowEngineMask !== 30
+		interval: 500; repeat: true; running: root.scLineLive && root.scShadowEngineMask !== 30
 		onTriggered: {
 			for (let d = 1; d <= 4; d++) {
 				const s = root.scShadowData(d)
@@ -1779,11 +1168,10 @@ SERVICES_MAIN = """
 			}
 		}
 	}
-	// V4 collects stop-the-world on the GUI thread: 100-180 ms on SC5000 for the
-	// stock heap plus ours, i.e. a visible hitch of every moving waveform. Start
-	// each playback on a clean heap instead: collect once when every deck on this
-	// screen (own and shadow) has stopped, and once after a track or its display
-	// data finished loading while nothing plays. Never while a deck plays.
+	// V4 collects stop-the-world on the GUI thread: start each playback on a clean heap
+	// instead: collect once when every deck on this screen (own and shadow) has stopped,
+	// and once after a track or its display data finished loading while nothing plays.
+	// Never while a deck plays.
 	property int scGcLoadSeq: 0
 	property int scGcRuns: 0
 	property real scGcLastMs: 0
@@ -1866,8 +1254,8 @@ SERVICES_MAIN = """
 			for (let i = 0; i < decks.length; i++) if (Number(decks[i].deck) === d) { e = decks[i]; break }
 			const old = scShadowData(d)
 			const isLine = !!(e && e.lineIn)
-			// No role: only a console's Line In lane, while its channel is on Line / AUX, is kept.
-			if (!e || (scFourDeckRole === "" && !(isLine && !!root.scConsoleLine && ((root.scLineMask >> d) & 1) === 1)) || (!isLine && scFourDeckRole.indexOf(String(d)) >= 0) || !(e.key || e.loading)) {
+			// Only keep a Line In lane while its mixer channel input is on Line In (or an Engine-load cover entry).
+			if (!e || !(e.engine || (isLine && !!root.scConsoleLine && ((root.scLineMask >> d) & 1) === 1)) || !(e.key || e.loading)) {
 				if (old) { if (!next) next = Object.assign({}, scShadowDisplay); delete next[d] }
 				delete scShadowDisplayRequests[d]; delete scShadowGridCache[d]; delete scShadowLiveCueCache[d]
 				continue
@@ -1913,12 +1301,10 @@ SERVICES_MAIN = """
 		}
 	}
 	// #99: five Layout Manager views. Engine has three and forgets the selected one
-	// at every start, and the 4-deck layout used to force its lanes over the user's
-	// view. stream-sync keeps the active view and each one's layout (views.json);
-	// Engine starts on the active view. A view never saved has the performance pads
-	// off, and in the 4-deck layout four decks and four waveform lanes. Changes in
-	// the Layout Manager go to the active view; Save View stores it at once.
-	property bool scUiLoaded: false // scApply ran: the 4-deck role is known
+	// at every start. stream-sync keeps the active view and each one's layout (views.json);
+	// Engine starts on the active view. A view never saved has the performance pads off.
+	// Changes in the Layout Manager go to the active view; Save View stores it at once.
+	property bool scUiLoaded: false
 	property int scViewActive: 1
 	property var scViews: ({})
 	property bool scViewsRead: false
@@ -1933,10 +1319,7 @@ SERVICES_MAIN = """
 	// thread, its own property object), as stock's GlobalAction sets /GUI/CloseDialogs:
 	// state = true stays latched until stock's notifier, enabled only while the state
 	// is true, counts it and resets it. Presses made before that wait in the module
-	// (scCyclePending) and are latched one by one, so each press is one step. A trigger() from
-	// there is a pulse that is over before this engine reads the state, and its
-	// "triggered" fires only on the calling object: neither reached this engine on
-	// the left SC5000. The keyboard's trigger() runs in this engine and is seen.
+	// (scCyclePending) and are latched one by one, so each press is one step.
 	ActionTranslatorStateChangeNotifier {
 		prop: root.scViewCycleProperty || null
 		onChanged: root.scViewSelect(root.scViewActive % 5 + 1)
@@ -1961,7 +1344,7 @@ SERVICES_MAIN = """
 		if (c.libraryView) s.library = !!c.libraryView.visibleSettingValue
 		if (PlanckGUI.views.isPortrait) s.albumArt = !!c.deckController.albumArtVisible
 		for (const [k] of scViewPrefs) {
-			if (k === "scBeatJumpPads" && !scIsMixstream) continue // hardware Shift + LOOP mode is not part of a view (5.3.0.5 saved it Off)
+			if (k === "scBeatJumpPads") continue // hardware Shift + LOOP mode is not part of a view
 			s[k] = typeof root[k] === "boolean" ? root[k] : String(root[k])
 		}
 		return s
@@ -1971,19 +1354,12 @@ SERVICES_MAIN = """
 		["scTracklistWaveform", "tracklistWaveform"], ["scDualColumn", "browserDualColumn"], ["scCueCountdown", "cueCountdown"], ["scBeatJumpPads", "beatJumpPads"], ["scSwapLoopOrder", "swapLoopOrder"]]
 	function scViewApply(s) {
 		const m = scViewControls()
-		if (!m || (scFourDeckRole !== "" && !(m.deckCount && m.deckCount.settingNames && m.deckCount.settingNames.length >= 2))) return false
+		if (!m) return false
 		const c = PlanckGUI.views.performanceViewController
-		const syncLinked = scFourDeckRole !== "" && typeof root.scSyncLinkedWaveforms === "function"
-		if (syncLinked) root.scLinkedSyncing = true
-		try {
-			for (const k in m) {
-				const set = m[k], i = set && set.settingNames && typeof s[k] === "string" ? set.settingNames.indexOf(s[k]) : -1
-				if (i >= 0 && set.currentName !== s[k]) set.setCurrentIndex(i)
-			}
-		} finally {
-			if (syncLinked) root.scLinkedSyncing = false
+		for (const k in m) {
+			const set = m[k], i = set && set.settingNames && typeof s[k] === "string" ? set.settingNames.indexOf(s[k]) : -1
+			if (i >= 0 && set.currentName !== s[k]) set.setCurrentIndex(i)
 		}
-		if (syncLinked) root.scSyncLinkedWaveforms("view")
 		for (const [k, path] of [["pads", "/GUI/PadsViewEnabled"], ["fx", "/GUI/FxViewEnabled"]]) {
 			const p = Planck.getProperty(path)
 			if (typeof s[k] === "boolean" && p && p.translator && !!p.translator.state !== s[k]) p.translator.state = s[k]
@@ -1992,7 +1368,7 @@ SERVICES_MAIN = """
 		if (typeof s.albumArt === "boolean" && PlanckGUI.views.isPortrait && !!c.deckController.albumArtVisible !== s.albumArt) c.deckController.onDisplayAlbumArtClicked()
 		const q = [] // a view saved before these keys keeps the current settings
 		for (const [k, key] of scViewPrefs) {
-			if (k === "scBeatJumpPads" && !scIsMixstream) continue // a view saved by 5.3.0.5 holds it Off: it must not turn the mode off
+			if (k === "scBeatJumpPads") continue // a view saved before this change holds it Off: it must not turn the mode off
 			const want = s[k]
 			if (typeof want === "boolean" && want !== !!root[k]) q.push(key + "=" + (want ? 1 : 0))
 			else if (typeof want === "string" && want !== String(root[k])) q.push(key + "=" + encodeURIComponent(want))
@@ -2005,7 +1381,7 @@ SERVICES_MAIN = """
 	property bool scViewSyncing: false
 	readonly property var scViewCtrl: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views && PlanckGUI.views.performanceViewController ? (PlanckGUI.views.performanceViewController.viewStateController || null) : null
 	Connections {
-		target: !root.scIsPlayerBoard && root.scViewReady ? root.scViewCtrl : null
+		target: root.scViewReady ? root.scViewCtrl : null
 		ignoreUnknownSignals: true
 		function onCurrentViewChanged() {
 			if (root.scViewSyncing || !root.scViewCtrl) return
@@ -2029,51 +1405,36 @@ SERVICES_MAIN = """
 		}
 	}
 	function scViewOf(n) {
-		const saved = scViews[String(n)]
-		if (saved) {
-			if (scFourDeckRole !== "" && (!saved.deckCount || !saved.waveformCount)) {
-				return Object.assign({deckCount: "4 Decks", waveformCount: "4 Waveforms"}, saved)
-			}
-			return saved
-		}
-		return scFourDeckRole !== "" ? {pads: false, deckCount: "4 Decks", waveformCount: "4 Waveforms"} : {pads: false}
+		return scViews[String(n)] || {pads: false}
 	}
 	function scViewApplySlot(n) {
 		const saved = scViews[String(n)]
 		const c = PlanckGUI.views.performanceViewController
-		if (!scIsPlayerBoard) {
-			const vsc = c && c.viewStateController
-			if (!vsc) return false
-			if (!saved && n >= 1 && n <= 3) {
-				scViewSyncing = true
-				try {
-					if (vsc.currentView !== n - 1) vsc.currentView = n - 1
-					vsc.resetToDefault(n - 1)
-				} finally {
-					scViewSyncing = false
-				}
-				scViewQuiet = Date.now() + 3000
-				scViewLast = ""; scViewDirty = true
-				return true
+		const vsc = c && c.viewStateController
+		if (!vsc) return false
+		if (!saved && n >= 1 && n <= 3) {
+			scViewSyncing = true
+			try {
+				if (vsc.currentView !== n - 1) vsc.currentView = n - 1
+				vsc.resetToDefault(n - 1)
+			} finally {
+				scViewSyncing = false
 			}
-			if (saved && n >= 1 && n <= 3 && vsc.currentView !== n - 1) {
-				scViewSyncing = true
-				try {
-					vsc.currentView = n - 1
-				} finally {
-					scViewSyncing = false
-				}
+			scViewQuiet = Date.now() + 3000
+			scViewLast = ""; scViewDirty = true
+			return true
+		}
+		if (saved && n >= 1 && n <= 3 && vsc.currentView !== n - 1) {
+			scViewSyncing = true
+			try {
+				vsc.currentView = n - 1
+			} finally {
+				scViewSyncing = false
 			}
 		}
 		return scViewApply(scViewOf(n))
 	}
 	function scViewReset() {
-		const c = PlanckGUI.views.performanceViewController
-		const vsc = c && c.viewStateController
-		if (scIsPlayerBoard) {
-			if (vsc) vsc.resetToDefault(vsc.currentView)
-			return
-		}
 		if (scViews[String(scViewActive)]) {
 			const v = Object.assign({}, scViews)
 			delete v[String(scViewActive)]
@@ -2125,11 +1486,6 @@ SERVICES_MAIN = """
 				return
 			}
 			if (!root.scViewReady) {
-				if (root.scFourDeckRole !== "") {
-					const lb = Planck.getProperty("/GUI/ShowLayerB")
-					if (!lb || !lb.translator) return
-					if (!lb.translator.state) lb.translator.state = true
-				}
 				root.scViewReady = root.scViewApplySlot(root.scViewActive)
 				return
 			}
@@ -2390,15 +1746,14 @@ SERVICES_MAIN = """
 		return o
 	}
 	property var scShadowCueCache: ({})
-	// #209: lightweight local deck beat clock when 4-deck shadow mode is off.
+	// #209: lightweight local deck beat clock.
 	// Timer runs only while stream-sync reports deckClock=true; edge signals on
 	// PlayState/SongLoading wake immediately so background imports never hit a 3 s blind spot.
 	property bool scDeckClock: false
 	property bool scDeckClockWatched: false
-	property var scShadowLoadingWatched: ({})
 	property bool scDeckClockWasActive: false
 	property bool scDeckClockDirty: false
-	onScDeckClockChanged: if (scDeckClock && scFourDeckRole === "") scDeckClockTick()
+	onScDeckClockChanged: if (scDeckClock) scDeckClockTick()
 	property var scDeckClockRequest: null
 	property var scDeckClockProps: ({})
 	property var scDeckClockProbeAt: ({})
@@ -2412,13 +1767,13 @@ SERVICES_MAIN = """
 	Timer {
 		id: scDeckClockTimer
 		interval: 100; repeat: true
-		running: root.scDeckClock && root.scFourDeckRole === ""
+		running: root.scDeckClock
 		onTriggered: root.scDeckClockTick()
 	}
 	Timer {
 		id: scDeckClockConfirmTimer
 		interval: 500; repeat: false
-		onTriggered: { if (!root.scDeckClock || root.scFourDeckRole !== "") return; root.scDeckClockSig = ""; root.scDeckClockTick() }
+		onTriggered: { if (!root.scDeckClock) return; root.scDeckClockSig = ""; root.scDeckClockTick() }
 	}
 	function scDeckClockDeckProps(d, now) {
 		let g = scDeckClockProps[d]
@@ -2449,24 +1804,11 @@ SERVICES_MAIN = """
 		return g
 	}
 	function scDeckClockWake() {
-		if (!scDeckClock || scFourDeckRole !== "") return
+		if (!scDeckClock) return
 		if (scDeckClockTimer.interval !== 100) scDeckClockTimer.interval = 100
 		scDeckClockTick()
 	}
 	function scDeckClockWatch() {
-		if (scFourDeckRole !== "") {
-			if (typeof scShadowProperties === "function") {
-				for (let d = 1; d <= 4; d++) {
-					if (scShadowLoadingWatched[d]) continue
-					const p = scShadowProperties(d)
-					if (p && p.loading && p.loading.stateChanged) {
-						p.loading.stateChanged.connect(root.scShadowWake)
-						scShadowLoadingWatched[d] = true
-					}
-				}
-			}
-			return
-		}
 		if (scDeckClockWatched) return
 		const now = Date.now()
 		let found = false
@@ -2479,7 +1821,7 @@ SERVICES_MAIN = """
 		}
 	}
 	function scDeckClockTick() {
-		if (!scDeckClock || scFourDeckRole !== "") return
+		if (!scDeckClock) return
 		const now = Date.now()
 		let x = scDeckClockRequest
 		if (!x) {
@@ -2487,7 +1829,7 @@ SERVICES_MAIN = """
 			x.onreadystatechange = function() {
 				if (x.readyState === 4 && root.scDeckClockDirty) {
 					root.scDeckClockDirty = false
-					if (root.scDeckClock && root.scFourDeckRole === "") root.scDeckClockTick()
+					if (root.scDeckClock) root.scDeckClockTick()
 				}
 			}
 			scDeckClockRequest = x
@@ -2549,37 +1891,29 @@ SERVICES_MAIN = """
 	}
 	// 25 Hz around every edge and a CUE preview, 12.5 Hz in steady playback (the
 	// sender posts the filtered line twice a second anyway), 5 Hz while all own
-	// decks rest. Each tick reads ~20 Engine properties, and every read allocates
-	// on V4's heap: at 25 Hz this was a third of the idle allocation (GC trigger).
-	// Play and CUE presses wake it at once.
+	// decks rest. Play and CUE presses wake it at once.
 	Timer {
 		id: scShadowTickTimer
 		interval: 40; repeat: true
-		running: root.scFourDeckRole !== "" || (root.scConsoleLine && root.scConsoleAsked) || (root.scShareLive && root.scShareAsked)
+		running: root.scConsoleLine && root.scConsoleAsked
 		onTriggered: root.scShadowTick()
 	}
 	property real scShadowBusyAt: 0
-	property bool scShadowRoleDirty: true
-	onScFourDeckRoleChanged: { scShadowRoleDirty = true; if (!scFourDeckRole) scRoleConflict = 0 }
 	function scShadowWake() {
 		scShadowBusyAt = Date.now()
 		if (scShadowTickTimer.interval !== 40) scShadowTickTimer.interval = 40
 	}
 	Timer {
 		id: scShadowPollTimer
-		onTriggered: if (root.scFourDeckRole !== "" || root.scLineLive) root.scShadowPoll()
+		onTriggered: if (root.scLineLive) root.scShadowPoll()
 	}
 	// Console linking, stage 1 (console_line_view): a linked player or CDJ is shown on a mixer channel
-	// while that channel's input is Line / AUX. Display only: no Engine deck is loaded, nothing is sent,
-	// scFourDeckRole stays empty on a console, and a channel on its Engine input is never touched. Off,
-	// or on with no channel on Line / AUX, nothing here runs: no timer, no request, no stream-sync loop.
-	property bool scConsoleLine: false // the saved switch, honoured on the four consoles only
-	property bool scShowConsole: false // a player: the row Show Console (stage 2)
-	property bool scShareDecks: false // a player: the row Share Decks (#329)
-	// Share Decks counts in the Stock layout only: in the 4-deck layout the player is a peer and is shown anyway.
-	readonly property bool scShareLive: scShareDecks && !scFourDeckOn
-	readonly property bool scConsoleLineBoard: ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0
-	property int scLineMask: 0 // bit N: channel N's input is Line / AUX, as the mixer says (a signal, never polled)
+	// while that channel's input is Line In. Display only: no Engine deck is loaded, nothing is sent,
+	// and a channel on its Engine input is never touched. Off, or on with no channel on Line In,
+	// nothing here runs: no timer, no request, no stream-sync loop.
+	property bool scConsoleLine: false
+	readonly property bool scConsoleLineBoard: true
+	property int scLineMask: 0 // bit N: channel N's input is Line In, as the mixer says (a signal, never polled)
 	readonly property bool scLineLive: scConsoleLine && scLineMask !== 0
 	function scLineSync() {
 		let m = 0
@@ -2618,7 +1952,7 @@ SERVICES_MAIN = """
 		if (scConsoleLine && scConsoleAsked) scShadowWake() // a channel on Line leaves the next post: within one tick
 	}
 	onScLineLiveChanged: {
-		if (scLineLive || scFourDeckRole !== "") return
+		if (scLineLive) return
 		scShadowPollTimer.stop()
 		const x = scShadowPollRequest
 		if (x && x.readyState > 0 && x.readyState < 4) x.abort()
@@ -2630,7 +1964,7 @@ SERVICES_MAIN = """
 	// Console linking, stage 2: a linked player can show this console's decks. The console samples and posts them
 	// only while stream-sync says a player asks (a held request, below), with Line In on. Without an asker nothing
 	// of this runs: no sampler, no post, one held request to this unit's own stream-sync, answered at most every 25 s.
-	// What is sent: the decks of the channels on their own input (not Line / AUX) that have a track.
+	// What is sent: the decks of the channels on their own input (not Line In) that have a track.
 	property bool scConsoleAsked: false
 	property var scConsoleAskRequest: null
 	function scConsoleAskPoll() {
@@ -2659,66 +1993,6 @@ SERVICES_MAIN = """
 		const out = []
 		for (let d = 1; d <= 4; d++) if (((scLineMask >> d) & 1) === 0 && scShadowProperties(d).loaded.state) out.push(d)
 		return out
-	}
-	// Share Decks (#329), the same channel the other way round: a player in the Stock layout is shown by a console's
-	// Line In view. It samples and posts its two layers only while stream-sync says a Line In console asks (the same
-	// held request). Without an asker nothing of this runs: no sampler, no post, one held request to this unit's own
-	// stream-sync, answered at most every 25 s. The screen, the layout and every control stay stock.
-	property bool scShareAsked: false
-	property string scShareSession: "" // the run of asks the sampler works for: its posts carry it, stream-sync takes no other
-	property var scShareAskRequest: null
-	function scShareAskPoll() {
-		if (!scShareLive) return
-		let x = scShareAskRequest
-		if (x && x.readyState > 0 && x.readyState < 4) return
-		x = scShareAskRequest = new XMLHttpRequest()
-		x.open("GET", "http://127.0.0.1:8080/v1/enginex/consolesend?asked=" + (scShareAsked ? 1 : 0) + "&session=" + scShareSession)
-		x.onreadystatechange = function() {
-			if (x.readyState !== 4 || root.scShareAskRequest !== x || !root.scShareLive) return
-			let ok = false
-			if (x.status === 200) {
-				try {
-					const r = JSON.parse(x.responseText), a = !!r.asked, session = a ? String(r.session || "") : ""
-					ok = true
-					// A new session while asked (the last ask ran out and another began) starts over, as a new ask does.
-					if (a && root.scShareAsked && session !== root.scShareSession) { root.scShareSession = session; root.scShareRestart() }
-					else root.scShareSession = session
-					if (a !== root.scShareAsked) root.scShareAsked = a
-				} catch (err) { ok = false }
-			}
-			// The next one carries what we believe now, so stream-sync holds it: no loop. A failure stops the sampler
-			// (nobody can be told it asks) and waits.
-			if (ok) root.scShareAskPoll()
-			else { root.scShareAsked = false; root.scShareSession = ""; scShareAskTimer.restart() }
-		}
-		x.send()
-	}
-	// Everything the sampler sent belongs to the session before: the next post is a full one for the new session,
-	// with the track read again (the sampler keeps a deck's track URI up to 500 ms while the deck stays loaded, and
-	// Engine may have put another track on it in that time).
-	function scShareRestart() {
-		scShadowSent = []; scShadowMine = []; scShadowOwn.length = 0; scShadowPostFull = true; scShadowPostPending = true
-		for (const d of [1, 2]) { const prev = scShadowPrev[d]; if (prev) prev.netAt = -Infinity }
-		if (scShareAsked) scShadowWake()
-	}
-	Timer { id: scShareAskTimer; interval: 5000; onTriggered: root.scShareAskPoll() }
-	onScShareLiveChanged: {
-		if (scShareLive) scShareAskPoll()
-		else {
-			scShareAskTimer.stop()
-			const x = scShareAskRequest
-			if (x && x.readyState > 0 && x.readyState < 4) x.abort()
-			scShareAsked = false
-			scShareSession = ""
-		}
-	}
-	onScShareAskedChanged: scShareRestart()
-	// This unit's Engine Link player number, for its post: a console orders the units it shows by it. Read
-	// when the role is known (or Share Decks is on) and again if the number changes; the sampler only copies it.
-	readonly property int scOwnPlayer: {
-		const t = scFourDeckRole !== "" || scShareLive ? scTr("/Client/Preferences/Player") : null
-		const n = t ? parseInt(t.string) : 0
-		return n >= 1 && n <= 8 ? n : 0
 	}
 	property bool scShadowCdjMaster: false // a CDJ on a shadow deck holds master
 	// Engine Link hands master to a deck that still plays when the master stops, and
@@ -2845,27 +2119,9 @@ SERVICES_MAIN = """
 	}
 	function scShadowTick() {
 		const now = Date.now()
-		const consoleSend = scFourDeckRole === "" // no role: only a console in stage 2, while a player asks, or Share Decks
-		const share = consoleSend && !!root.scShareLive // a player in the Stock layout, while a Line In console asks (#329)
-		if (!consoleSend) {
-			if (now - scShadowPollAt > 3000) scShadowPoll()
-			scShadowLine(now)
-			scShadowLandingTick(now)
-		}
-		if (share) {
-			// Its two layers, both, loaded or not: the console shows the deck on the active layer, as the player does.
-			if (scShadowMineRole !== "share" || scShadowMine.length !== 2) { scShadowMine = [1, 2]; scShadowOwn.length = 2; scShadowPostPending = true; scShadowPostFull = true }
-			scShadowMineRole = "share"
-		} else if (consoleSend) {
-			const own = scConsoleSendDecks()
-			if (own.join() !== scShadowMine.join()) { scShadowMine = own; scShadowOwn.length = own.length; scShadowPostPending = true; scShadowPostFull = true }
-			scShadowMineRole = "console"
-		} else if (scShadowRoleDirty) {
-			scShadowRoleDirty = false
-			scShadowMineRole = scFourDeckRole
-			scShadowMine = scFourDeckRole.split("").map(c => parseInt(c))
-			scShadowOwn.length = scShadowMine.length
-		}
+		const own = scConsoleSendDecks()
+		if (own.join() !== scShadowMine.join()) { scShadowMine = own; scShadowOwn.length = own.length; scShadowPostPending = true; scShadowPostFull = true }
+		scShadowMineRole = "console"
 		const mine = scShadowMine
 		let edge = scShadowPostPending, busy = false, moving = false, anyScratch = false
 		for (let n = 0; n < mine.length; n++) {
@@ -3065,20 +2321,11 @@ SERVICES_MAIN = """
 			scShadowPrev[d] = s
 			scShadowSampleSpare[d] = p || {}
 		}
-		let lead = 0
-		for (let d = 1; d <= 4 && root.scPlayer && !scShadowDisplayOnly; d++) if (mine.indexOf(d) < 0 && (scShadowAt[d] || scShadowEmptyObject).link && scShadowProperties(d).master.state) lead = d
-		if (lead !== scShadowLead) { scShadowLead = lead; edge = true }
-		// #201: a Layer press moves the other player's paired view at once. Share Decks: the stock screen's
-		// own Layer (A: Deck 1, B: Deck 2), so a Layer press moves the console's Line In lane at once.
-		const layer = share ? root.scTr("/GUI/Decks/Deck/Layer") : consoleSend ? null : root.scTr(scLayerPath(scShadowMineRole))
-		const active = mine.length && (share || !consoleSend) ? mine[layer && layer.index === 1 ? mine.length - 1 : 0] : 0
-		if (active !== scShadowActiveDeck) { scShadowActiveDeck = active; edge = true }
-		if (!consoleSend) scShadowMasterBack(mine, now)
+		if (scShadowLead !== 0) { scShadowLead = 0; edge = true }
+		if (scShadowActiveDeck !== 0) { scShadowActiveDeck = 0; edge = true }
 		// Every edge (play, CUE, jump, pitch, master, sync, track) posts at once. The
 		// heartbeat only proves liveness (Go marks a peer stale after 2 s) and corrects
-		// the peer's extrapolation, which runs on the exact pitch: 500 ms keeps 1.5 s of
-		// margin for a busy GUI thread. Each post and the peer's reply are JS strings
-		// that drive V4's GC trigger (250 ms here meant a GC every ~75-150 s of play).
+		// the peer's extrapolation, which runs on the exact pitch.
 		if (edge || now - scShadowPostAt >= 500) scShadowPost(mine, now, edge)
 		if (edge || busy || anyScratch) scShadowBusyAt = now
 		const rate = anyScratch ? 25 : now - scShadowBusyAt < 2000 ? 40 : moving ? 80 : 200
@@ -3096,18 +2343,6 @@ SERVICES_MAIN = """
 			scShadowPostPending = true
 			if (now - scShadowPostAt < 3000) return
 			post.abort()
-		}
-		const pNet = root.scTr("/Engine/Sync/Network/MasterStatus")
-		const net = !!(pNet && pNet.state)
-		let shadowLead = false, localMaster = false, lead = 0
-		for (let d = 1; d <= 4; d++) {
-			if (!scShadowProperties(d).master.state) continue
-			if (mine.indexOf(d) < 0) shadowLead = true
-			else localMaster = true
-		}
-		if (net && !shadowLead && !scShadowCdjMaster && !localMaster && scFourDeckRole !== "") {
-			for (let i = 0; i < mine.length; i++) if (scShadowPrev[mine[i]].playing) { lead = mine[i]; break }
-			if (!lead) lead = mine[0]
 		}
 		if (now - scShadowLinkAt >= 2000) { scShadowLinkId = (root.scTr("/Network/NetworkId") || scShadowEmptyObject).string || ""; scShadowLinkAt = now }
 		const link = scShadowLinkId
@@ -3148,14 +2383,13 @@ SERVICES_MAIN = """
 			o.deck = d; o.net = s.net; o.cues = s.net ? cc.cues : null; o.cuePos = s.net ? g.cuePosition.value : undefined
 			o.masterPress = scMasterPresses(d, g.requestMaster)
 			o.playing = s.playing; o.cue = s.cue; o.scratch = !!s.scratch; o.songLoading = !!s.songLoading; o.link = link; o.positionMs = s.lineMs; o.at = s.at; o.jumps = s.jumps
-			o.pitch = s.pitch; o.master = s.master || d === lead; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
+			o.pitch = s.pitch; o.master = s.master; o.lead = s.master; o.bpm = s.bpm; o.currentBpm = s.currentBpm
 			o.sync = s.sync; o.beat = g.beat.unnormalized || 0
 			// The phase meter as this deck's header shows it: the peer's shadow header turns green with it (its copy is out of Sync).
 			const pm = scPhaseMeterOf(d)
 			o.phaseMeter = !!pm && !!pm.enabled; o.phaseActive = !!pm && !!pm.active; o.aligned = !!pm && !!pm.isAligned
 			o.phase = o.aligned || !pm ? 0 : Math.round((Number(pm.phaseOffset) || 0) * 50) / 50
-			o.active = d === scShadowActiveDeck // on this unit's active layer (#201)
-			o.player = root.scOwnPlayer || undefined // a console showing this unit on a Line channel orders by it; absent when unknown
+			o.active = d === scShadowActiveDeck
 			o.range = s.range; o.keylock = s.keylock // the peer's shadow deck shows the same range and key lock
 			o.service = s.net && root.scOwnService ? root.scOwnService(d) : "" // #305: the peer's shadow header shows this track's service mark
 			// What this deck's header and overview show beside the track; the peer's shadow deck shows them, its copy takes none.
@@ -3198,13 +2432,10 @@ SERVICES_MAIN = """
 				(sent.phase !== o.phase && now - scShadowPostAt >= 100)) edge = true // slip's timeline runs on: in full at every heartbeat while it is active
 		}
 		scShadowPostAt = now; scShadowPostPending = false
-		// Share Decks (#329): its posts carry their session; stream-sync drops one of another session or after the row
-		// went off (never a peer's).
-		const tag = scShadowMineRole === "share" ? "?share=" + scShareSession : ""
 		// Nothing the peer shows changed: ping instead of serialising the decks again
 		// (stream-sync keeps them live and extrapolated). Full post at least every 5 s.
 		if (!edge && !scShadowPostFull && now - scShadowFullAt < 5000 && own.length === scShadowSent.length) {
-			post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks/alive" + tag)
+			post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks/alive")
 			post.send()
 			return
 		}
@@ -3217,7 +2448,7 @@ SERVICES_MAIN = """
 		}
 		scShadowSent.length = own.length
 		scShadowFullAt = now; scShadowPostFull = false
-		post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks" + tag)
+		post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks")
 		post.send(JSON.stringify(own))
 	}
 	// One request at a time: Go holds it until the other player's state changes
@@ -3227,9 +2458,10 @@ SERVICES_MAIN = """
 		if (!scShadowIdle || scShadowDisplayOnly) return
 		// A track can still be unloading locally after the peer is empty.
 		const now = Date.now()
-		for (let d = 1; d <= 4; d++) if (scFourDeckRole.indexOf(String(d)) < 0) root.scShadowEmpty(d, now)
+		for (let d = 1; d <= 4; d++) root.scShadowEmpty(d, now)
 	}
 	function scShadowPoll() {
+		if (!root.scConsoleLine || root.scLineMask === 0) return
 		let x = scShadowPollRequest
 		if (!x) {
 			x = new XMLHttpRequest()
@@ -3254,10 +2486,6 @@ SERVICES_MAIN = """
 							root.scShadowResponseVersion = version
 							root.scShadowDebug = !!r.debug
 							root.scShadowApplyAll(r.decks || root.scShadowEmptyArray, r.displayOnly !== false)
-							if (typeof root.scRoleConflictMask === "function") {
-								const cm = root.scRoleConflictMask(r.role || root.scFourDeckRole, r.conflict, r.decks)
-								if (cm !== root.scRoleConflict) root.scRoleConflict = cm
-							}
 							root.scShadowIdle = r.displayOnly === false && x.getResponseHeader("X-Shadow-Idle") === "1"
 							const updated = r.ver !== undefined && r.ver !== root.scShadowVer
 							const scratching = (r.decks || root.scShadowEmptyArray).some(d => !!d.scratch)
@@ -3278,18 +2506,9 @@ SERVICES_MAIN = """
 		}
 		++scShadowGen
 		scShadowPollAt = Date.now()
-		let scLines = null
-		if (root.scConsoleLine && root.scLineMask !== 0) { // the console's Line In view: the channels the mixer says are on Line / AUX
-			for (let d = 1; d <= 4; d++) if ((root.scLineMask >> d) & 1) (scLines || (scLines = [])).push(d)
-		} else if (typeof root !== "undefined" && root && root.scTr) {
-			for (let d = 1; d <= 4; d++) {
-				try {
-					const p = root.scTr(root.scShadowLinePaths[d - 1])
-					if (p && p.state) (scLines || (scLines = [])).push(d)
-				} catch (e) {}
-			}
-		}
-		const scLineQuery = scLines ? "&line=" + scLines.join(",") : ""
+		const scLines = []
+		for (let d = 1; d <= 4; d++) if ((root.scLineMask >> d) & 1) scLines.push(d)
+		const scLineQuery = scLines.length ? "&line=" + scLines.join(",") : ""
 		x.open("GET", "http://127.0.0.1:8080/v1/enginex/shadow?ver=" + scShadowVer + (scShadowIdle ? "&idle=1" : "") + scLineQuery)
 		x.send()
 	}
@@ -3301,7 +2520,7 @@ SERVICES_MAIN = """
 		const out = []
 		for (const e of decks) {
 			const d = Number(e.deck), at = scShadowAt[d]
-			if (e.displayOnly === true || e.lineIn || scFourDeckRole.indexOf(String(d)) >= 0 || !(e.path || e.loading)) continue
+			if (e.displayOnly === true || e.lineIn || !(e.path || e.loading)) continue
 			if (e.path && at && at.ready && at.path === e.path) continue
 			out.push({deck: d, key: e.key || "", title: e.title, artist: e.artist, bpm: e.bpm, pitch: e.pitch, durationMs: e.durationMs,
 				loading: true, engine: true, copying: !e.path, progress: e.progress, error: e.error})
@@ -3325,15 +2544,13 @@ SERVICES_MAIN = """
 	property var scShadowPhaseAge: ({})
 	function scShadowHeadOf(d) { return scShadowHead[d] || scShadowEmptyObject }
 	function scShadowPhaseAgeOf(d) { return (scShadowPhaseAge && scShadowPhaseAge[d]) || 0 }
-	// A shadow slot holding a track Engine loaded for it (not one of this unit's own decks).
-	function scShadowHeldBy(d) { return scFourDeckRole.indexOf(String(d)) < 0 && !!scShadowAt[d] && !!scShadowAt[d].path }
+	// A shadow slot holding a track Engine loaded for it.
+	function scShadowHeldBy(d) { return !!scShadowAt[d] && !!scShadowAt[d].path }
 	function scShadowEngineHeld() { return scShadowHeldBy(1) || scShadowHeldBy(2) || scShadowHeldBy(3) || scShadowHeldBy(4) }
 	function scShadowApplyAll(decks, displayOnly) {
 		scShadowDisplayOnly = displayOnly !== false
-		if (scPairedOn) scPairedFollow(decks) // a GUI layer, no deck: every path
 		const head = {}
 		if (!scShadowDisplayOnly) for (const d of [1, 2, 3, 4]) {
-			if (scFourDeckRole.indexOf(String(d)) >= 0) continue
 			const e = decks.find(x => x.deck === d)
 			if (e && e.path) {
 				const h = head[d] = {master: typeof e.lead === "boolean" ? e.lead : e.master, sync: !!e.sync, title: e.title || "", artist: e.artist || "", keyName: e.keyName || "",
@@ -3369,9 +2586,7 @@ SERVICES_MAIN = """
 		scShadowPeerLead = peerLead; scShadowPeerPlaying = peerPlaying
 		if (scShadowDisplayOnly) {
 			// No Planck reads/writes or legacy helpers here, even when path is empty. The one
-			// exception: Shadow Deck Mode switched live to All CDJ Mode while Engine still holds a
-			// shadow track it loaded: that track goes, as when its source turns into a CDJ.
-			// The poll keeps applying unchanged replies until it is gone (scShadowEngineHeld).
+			// exception: while Engine still holds a shadow track it loaded, unload it.
 			const now = Date.now()
 			for (const d of [1, 2, 3, 4]) if (scShadowHeldBy(d)) root.scShadowEmpty(d, now)
 			scShadowCdjMaster = false // display flags must never suppress the real network master
@@ -3381,8 +2596,7 @@ SERVICES_MAIN = """
 			return
 		}
 		// Per slot: a deck with displayOnly (a CDJ whose file Engine cannot have, or on
-		// a Line In channel) goes to the display renderer, the others (EngineX peers,
-		// CDJs playing from a stick) through Engine. Both work side by side.
+		// a Line In channel) goes to the display renderer, the others through Engine.
 		let mask = 30, lineMask = 0, master = false
 		for (const e of decks) {
 			if (e.displayOnly === true) mask &= ~(1 << e.deck)
@@ -3398,12 +2612,9 @@ SERVICES_MAIN = """
 		scShadowApplyDisplay(decks.filter(e => e.displayOnly === true).concat(scShadowCovers(decks))) // the slots Engine holds are cleared there
 		const now = Date.now()
 		for (const d of [1, 2, 3, 4]) {
-			if (scFourDeckRole.indexOf(String(d)) >= 0) continue
 			const e = decks.find(x => x.deck === d)
 			const at = scShadowAt[d]
 			// A slot whose source became a CDJ falls through: scShadowEmpty unloads what Engine still holds.
-			// loading: Go is still copying the track, wait for it. Not with the source's
-			// previous track on the deck: that one goes now, as when the source ejects.
 			if (e && e.displayOnly !== true && (e.path || e.loading) && !(!e.path && e.id && at && at.path && at.id !== e.id)) {
 				if (at) at.emptyAt = 0
 				continue
@@ -3422,18 +2633,14 @@ SERVICES_MAIN = """
 		scShadowScratchRelease(d, at)
 		scShadowNudgeDrop(at, now)
 		root.scShadowFeed(d, null, null, 0)
-		// On an all-in-one console (#160), leave Decks 3/4 alone unless a shadow peer loaded them.
-		if (!root.scPlayer && !at.path) return
+		// On PRIME 4+, leave local decks alone unless a shadow peer loaded them.
+		if (!at.path) return
 		const pPlay = root.scTr("/Engine/Deck" + d + "/Play")
 		if (pPlay && pPlay.state) pPlay.state = false
 		if (!at.emptyAt) at.emptyAt = now
 		if (now - at.emptyAt < 350 || !(at.path || (root.scTr("/Engine/Deck" + d + "/Track/SongLoaded") || {}).state)) return
-		// Standalone players share Sync/master through Engine Link; consoles (#160) need presses.
-		if ((!at.link || !root.scPlayer || at.nativeSync) && (root.scTr("/Engine/Deck" + d + "/SyncMode") || {}).string !== "Off") scPress("/Engine/Deck" + d + "/UnSync", true)
-		if ((!at.link || !root.scPlayer) && (root.scTr("/Engine/Deck" + d + "/DeckIsMaster") || {}).state) {
-			const m0 = scFourDeckRole.split("")[0]
-			if (m0) scPress("/Engine/Deck" + m0 + "/RequestMaster")
-		}
+		if ((root.scTr("/Engine/Deck" + d + "/SyncMode") || {}).string !== "Off") scPress("/Engine/Deck" + d + "/UnSync", true)
+		if ((root.scTr("/Engine/Deck" + d + "/DeckIsMaster") || {}).state) scPress("/Engine/Deck1/RequestMaster")
 		const u1 = root.scTr("/Engine/Deck" + d + "/Unload")
 		if (u1) u1.state = true
 		const u2 = root.scTr("/Engine/Deck" + d + "/Track/Unload")
@@ -3445,7 +2652,7 @@ SERVICES_MAIN = """
 	function scShadowApply(e) {
 		const d = e.deck
 		if (((scShadowEngineMask >> d) & 1) === 0) return
-		if (scFourDeckRole.indexOf(String(d)) >= 0 || !e.path) return
+		if (!e.path) return
 		const g = p => root.scTr("/Engine/Deck" + d + p)
 		const now = Date.now()
 		let at = scShadowAt[d] || {path: ""}
@@ -3494,7 +2701,7 @@ SERVICES_MAIN = """
 		at.sourceAt = now; at.sourcePlaying = !!e.playing && !e.stale
 		at.feedMs = loopWrap(e.positionMs); at.feedAt = e.at || 0
 		const feedRate = e.playing && !e.scratch && !e.stale ? at.rate : 0
-		if (!at.sourcePlaying || !e.sync || !e.link || !root.scPlayer || at.nativeSync || (e.sync && e.pitch > 100)) at.landing = undefined
+		at.landing = undefined
 		if (e.seq && e.seq === at.lastSeq && e.playing === local && !at.wantMaster && !at.check && !at.nativeSync && !e.scratch && !wasScratch) {
 			if (!at.scratch) root.scShadowFeed(d, e, at, feedRate)
 			return
@@ -3506,9 +2713,8 @@ SERVICES_MAIN = """
 		// The CDJ took master: so does its shadow deck, and Engine drops it on ours
 		// (one master). Only after the change (for 5 s), so pressing MASTER here
 		// afterwards wins it back.
-		// Standalone players share master through Engine Link; consoles (#160) need the shadow master.
-		if ((!e.link || !root.scPlayer) && e.master && !at.master) at.wantMaster = now + 5000
-		if (!e.master || (e.link && root.scPlayer)) at.wantMaster = 0
+		if (e.master && !at.master) at.wantMaster = now + 5000
+		if (!e.master) at.wantMaster = 0
 		at.master = !!e.master
 		const sr = at.sampleRate || (at.sampleRate = g("/Track/SampleRate").value), len = g("/Track/TrackLength").unnormalized
 		if (!(sr > 0 && len > 0)) return
@@ -3529,15 +2735,8 @@ SERVICES_MAIN = """
 		at.drift = drift
 		const pSync = g("/SyncMode")
 		const synced = !!pSync && pSync.string !== "" && pSync.string !== "Off"
-		// CDJs and consoles (#160) need Engine Sync here. A standalone peer's synced deck
-		// sends its exact rate (CurrentBPM), which the fader and the loop below follow.
-		// The fader's native input is bounded to 0..1 (at most +100%).
-		// Native Sync has its own rate modifier: use it for a linked source past
-		// that stop. Keep ownership until its Sync is released, including a new
-		// track. UnSync retains the native rate until the source moves its fader.
-		if (e.link && root.scPlayer && e.sync && e.pitch > 100) at.nativeSync = true
-		const wantSync = !!e.sync && (!e.link || !root.scPlayer || at.nativeSync)
-		const phaseFollower = !!e.link && root.scPlayer && !at.nativeSync && !!e.sync
+		const wantSync = !!e.sync
+		const phaseFollower = false
 		if (at.nativeSync && !e.sync && !synced && e.pitch <= 100) at.nativeSync = false
 		const dbg = act => { if (root.scShadowDebug) root.scShadowDbg({deck: d, act: act, posMs: Math.round(posMs), target: Math.round(target), drift: Math.round(drift), sd: Math.round(at.sd || 0), pitch: e.pitch, pll: at.pll || 0, range: g("/SpeedRange").string, sync: !!e.sync, synced: synced, bpm: e.bpm, currentBpm: e.currentBpm, beat: e.beat, jumps: e.jumps, seeks: at.seeks || 0, master: !!g("/DeckIsMaster").state, link: !!e.link}) }
 		if (!e.playing) at.pll = 0
@@ -3639,9 +2838,7 @@ SERVICES_MAIN = """
 		if (g("/DeckIsMaster").state) at.wantMaster = 0
 		// The CDJ's BEAT SYNC is Engine's own Sync on the shadow deck: Engine then
 		// holds its tempo and phase to the master, so no fader and few seeks here.
-		// Standalone players with an EngineX peer (e.link) share Engine Link sync natively,
-		// and pressing Sync/UnSync on a shadow deck fought the stock SYNC and MASTER buttons.
-		if ((!e.link || !root.scPlayer || at.nativeSync) && wantSync !== synced && now >= (at.syncAt || 0)) {
+		if (wantSync !== synced && now >= (at.syncAt || 0)) {
 			scPress("/Engine/Deck" + d + (wantSync ? "/Sync" : "/UnSync"))
 			at.syncAt = now + 800
 		}
@@ -3697,10 +2894,8 @@ SERVICES_MAIN = """
 		// it is for source discontinuities, or a persistent gap past lim.
 		// at.wide: two such seeks within 10 s did not land (Quantize snaps to a
 		// beat). Steady drift below that is closed by the fader instead (at.pll).
-		// A linked copy still follows the source's song position: native beat Sync
-		// can choose another beat. Seeking drops it to native tempo Sync.
 		const lim = wantSync && synced && !at.nativeSync ? 2000 : at.wide ? 800 : 300
-		const jumpMs = e.link && root.scPlayer && e.sync ? 20 * Math.max(1, at.rate) : 60
+		const jumpMs = 60
 		const jump = e.jumps !== at.jumps && Math.abs(drift) > jumpMs
 		// A Sync edge or tempo step is a new phase/rate, not clock drift. Apply
 		// it on this update, with the speed already set above. Keep small audio
@@ -3736,17 +2931,6 @@ SERVICES_MAIN = """
 		// Never steer /Engine/DeckN/Speed with a synthetic PLL: changing Speed alters
 		// the displayed CurrentBPM on screen ("BPM moving back and forth") and forces
 		// Engine's Elastique time-stretcher to re-tune every few seconds (3-5 s stutter).
-		// Both SC5000 decks run on 20 ppm crystals at the exact unrounded tempo ratio.
-		// What is left (a seek lands tens of ms off, the source was nudged or pulled
-		// in by its Sync, the two clocks) was never closed below lim: 105 ms ahead on
-		// one player, 38 ms behind on the other, under a green phase meter. It is
-		// closed the way a DJ does, with Engine's PITCH BEND (scShadowBend), measured
-		// against the deck's own line (scShadowLine). The source posts its newest
-		// audio block, 18 ms of wall time ahead of the mean of its raw positions
-		// (measured), and that line still moves +-6 ms: the gap is averaged over
-		// 8 s (a step past 15 ms at once) and, while that average is under 10 s old,
-		// only bent past 12 ms. At 6 ms on a 2 s old line the deck was bent 55 times
-		// in six minutes, to and fro.
 		if (wantSync && synced && !at.nativeSync) return dbg("sync")
 		if (at.landing) return dbg("landing")
 		if (now - at.seekAt < 300) return dbg("settle")
@@ -3762,8 +2946,7 @@ SERVICES_MAIN = """
 		if (age >= 2000 || Math.abs(gap) > 40) {
 			at.fine = at.fine === undefined || Math.abs(gap - at.fine) > 15 ? gap : at.fine + (gap - at.fine) * Math.min(1, (now - at.fineAt) / 8000)
 			at.fineAt = now
-			// 12 and 6 ms on screen and in the air: of the deck's own time at its rate
-			// (at -50 % the copy stood 13, then 23 ms off the grid for 10 s, rec14-a).
+			// 12 and 6 ms on screen and in the air: of the deck's own time at its rate.
 			if (Math.abs(at.fine) > (age < 10000 ? 12 : 6) * at.rate && Math.abs(at.fine) <= lim) {
 				scShadowBend(d, at, at.fine)
 				return dbg("bend")
@@ -3785,9 +2968,9 @@ SERVICES_MAIN = """
 		for (const d in scShadowAt) {
 			const at = scShadowAt[d], b = at.landing, l = at.line
 			if (!b || !l) continue
-			if (scShadowDisplayOnly || !root.scPlayer || !at.sourcePlaying || !at.link || at.nativeSync ||
+			if (scShadowDisplayOnly || !at.sourcePlaying || !at.link || at.nativeSync ||
 				!l.play.state || (l.loaded && !l.loaded.state) || !(b.rate > 0) || !(l.sr.value > 0) ||
-				((scShadowEngineMask >> d) & 1) === 0 || scFourDeckRole.indexOf(String(d)) >= 0 ||
+				((scShadowEngineMask >> d) & 1) === 0 ||
 				now - at.sourceAt > 1500 || (!b.learned && now - b.at > 1500) || now >= at.phaseHardUntil ||
 				Math.abs(at.rate - b.rate) > 2e-4 || (scShadowBent && scShadowBent.at === at)) {
 				at.landing = undefined; continue
@@ -4115,7 +3298,7 @@ SERVICES_MAIN = """
 		// A live peer is polled even when paused; the next poll carries its latest track.
 		at.pendingLoad = root.scBrowserVisible() || root.dialogOpen
 		if (at.pendingLoad) { at.ready = false; return }
-		root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = "file://" + encodeURI(e.path)
+		root.scTr("/Client/Librarian/AddToDatabaseAndLoadToDeck" + d).url = root.scFileUrl(e.path)
 		at.loads = (at.loads || 0) + 1
 		at.tries = (at.tries || 0) + 1
 		at.askedAt = now
@@ -4274,7 +3457,7 @@ SERVICES_MAIN = """
 		console.warn(out)
 		if (root.scShadowDbg && obj) {
 			root.scShadowDbg(obj)
-			if (!root.scFourDeckOn && root.scShadowDbgFlush) root.scShadowDbgFlush(Date.now())
+			if (root.scShadowDbgFlush) root.scShadowDbgFlush(Date.now())
 		}
 		return out
 	}
@@ -4460,7 +3643,13 @@ SERVICES_MAIN = """
 			})
 		})
 	}
-	property string scUpdateRepo: "Cd1s/EngineX-OS"
+	function scFileUrl(p) {
+		const s = String(p || "")
+		if (!s) return ""
+		if (s.indexOf("file://") === 0) return s
+		return "file://" + s.split("/").map(encodeURIComponent).join("/")
+	}
+	property string scUpdateRepo: "LaokeQwQ/EngineX-OS-Prime4Plus"
 	// #79: only GET /v1/enginex/ui (loopback) carries these; shown in Settings -> About.
 	property string scConsoleUrl: ""
 	property string scAccessCode: ""
@@ -4589,7 +3778,7 @@ SERVICES_MAIN = """
 	property string scUpdateText: ""
 	property bool scBroadcastOn: false
 	property bool scUpfaderEcho: false
-	readonly property bool scHasCrossfaderReverse: @STOCK_FADER_REVERSE@ && scHasMixer && scBoard !== "RMZ2"
+	readonly property bool scHasCrossfaderReverse: @STOCK_FADER_REVERSE@ && scHasMixer
 	readonly property var scCrossfaderReverse: scHasCrossfaderReverse ? scTr("/Engine/Mixer/CrossfaderReverse") : null
 	readonly property var scCrossfaderPosition: scCrossfaderReverse ? scTr("/Engine/Mixer/CrossfaderPosition") : null
 	function scSetCrossfaderReverse(on) {
@@ -4698,20 +3887,19 @@ SERVICES_MAIN = """
 		}
 	}
 	property bool scBeatJumpPads: false
-	// Beat Jump pad mode (Shift + LOOP on every non-Mixstream board) reads this setting in the controller engine from
+	// Beat Jump pad mode (Shift + LOOP) reads this setting in the controller engine from
 	// /GUI/Scripted/EngineXBeatJumpPads (0.5 Off, 1 On; 0 until the settings are loaded): a change is instant there.
 	property bool scBeatJumpPadsSynced: false
-	readonly property var scBeatJumpPadsPropRef: !scIsMixstream && Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
+	readonly property var scBeatJumpPadsPropRef: Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
 	readonly property var scBeatJumpPadsProp: scBeatJumpPadsPropRef && Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 	function scSyncBeatJumpPads() {
-		if (scIsMixstream) return
 		const p = scBeatJumpPadsProp && scBeatJumpPadsProp.translator ? scBeatJumpPadsProp : Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 		if (!p || !p.translator || !scUiLoaded) { scBeatJumpPadsSynced = false; return }
 		p.translator.value = scBeatJumpPads ? 1.0 : 0.5
 		scBeatJumpPadsSynced = true
 	}
 	Timer {
-		interval: 250; running: !root.scIsMixstream && root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
+		interval: 250; running: root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBeatJumpPads()
 	}
 	// Root keeps its one onScBeatJumpPadsChanged handler (views); a second one on root does not compile.
@@ -4719,7 +3907,6 @@ SERVICES_MAIN = """
 		target: root
 		function onScBeatJumpPadsChanged() { root.scSyncBeatJumpPads() }
 	}
-	property bool scPitchBendBeatJump: false
 	property bool scRestoreBpmOnUnsync: false
 	// #289: the controller engine reads the setting from /GUI/Scripted/EngineXRestoreBpm (its
 	// centre LED), written here on every change: instant, no poll field.
@@ -4751,10 +3938,10 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scBpmDecimalsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBpmDecimals()
 	}
-	// #325: the controller engine reads Pad LED Brightness from /GUI/Scripted/EngineXPadBrightness (its 500 ms
+	// #325 / #37: the controller engine reads Pad LED Brightness from /GUI/Scripted/EngineXPadBrightness (its 500 ms
 	// timer), so the pads follow the picker within a fraction of a second, not after its 10 s HTTP poll. The level
-	// is published 200 ms after the last change (restarted by each pick): the hook's 80 ms settings poll must hold
-	// the level before the controller resends the LEDs, or that resend would go out at the old one. 0 = not yet.
+	// is published 200 ms after HTTP save confirms (scLedBrightnessSaved): engine_ui_hook's settings poll/inotify
+	// always reads the updated settings.conf before the controller resends the LEDs. 0 = not confirmed yet.
 	property int scLedBrightnessSaved: 0
 	property bool scPadBrightnessSynced: false
 	readonly property var scPadBrightnessPropRef: Planck.createProperty("EngineXPadBrightness", 0.0, 0)
@@ -4762,11 +3949,11 @@ SERVICES_MAIN = """
 	function scSyncPadBrightness() {
 		const p = scPadBrightnessProp && scPadBrightnessProp.translator ? scPadBrightnessProp : Planck.getProperty("/GUI/Scripted/EngineXPadBrightness")
 		if (!p || !p.translator || !scUiLoaded) { scPadBrightnessSynced = false; return }
-		const saved = typeof scLedBrightnessSaved !== "undefined" && scLedBrightnessSaved > 0 ? scLedBrightnessSaved : scLedBrightness
-		p.translator.value = Math.max(20, Math.min(100, saved)) / 100
+		const target = typeof scLedBrightnessSaved !== "undefined" && scLedBrightnessSaved > 0 ? scLedBrightnessSaved : scLedBrightness
+		p.translator.value = Math.max(20, Math.min(100, target)) / 100
 		scPadBrightnessSynced = true
 	}
-	onScLedBrightnessChanged: scPadBrightnessDelay.restart()
+	onScLedBrightnessChanged: if (!scLedBrightnessSaved || scLedBrightnessSaved === scLedBrightness) scPadBrightnessDelay.restart()
 	onScLedBrightnessSavedChanged: scPadBrightnessDelay.restart()
 	Timer {
 		id: scPadBrightnessDelay
@@ -4777,34 +3964,48 @@ SERVICES_MAIN = """
 		interval: 250; running: root.scUiLoaded && !root.scPadBrightnessSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncPadBrightness()
 	}
-	property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]
-	property bool scMixstreamSweepOpen: false
-	property bool scMixstreamFxOpen: false
-	property string scDeckBarAction: "slip"
+	// PRIME 4+ hardware fan management, performance profile, GitHub mirror, and playback-safe memory reclamation.
+	property string scFanMode: "auto"
+	property string scPerfProfile: "balanced"
+	property string scGitHubMirror: "auto"
+	property bool scAutoGc: true
+	property bool scReclaimBusy: false
+	property string scReclaimStatus: ""
+	function scReclaimMemory() {
+		if (scReclaimBusy) return
+		scReclaimBusy = true
+		scReclaimStatus = scT("Reclaiming…")
+		const x = new XMLHttpRequest()
+		x.open("POST", "http://127.0.0.1:8080/v1/enginex/system/reclaim")
+		x.onreadystatechange = function() {
+			if (x.readyState !== 4) return
+			root.scReclaimBusy = false
+			if (x.status === 200) {
+				try {
+					const r = JSON.parse(x.responseText)
+					const mb = Math.max(0, Math.round(Number(r.reclaimedMB) || 0))
+					const avail = Math.max(0, Math.round(Number(r.memAvailMB) || 0))
+					root.scReclaimStatus = avail > 0
+						? (mb > 0 ? root.scT("Freed %1 MB · %2 MB free").arg(mb).arg(avail) : root.scT("Memory optimized · %1 MB free").arg(avail))
+						: root.scT("Memory cleaned")
+				} catch (e) {
+					root.scReclaimStatus = root.scT("Memory cleaned")
+				}
+			} else {
+				root.scReclaimStatus = root.scT("Cleanup failed")
+			}
+			scReclaimClearTimer.restart()
+		}
+		x.send()
+	}
+	Timer {
+		id: scReclaimClearTimer
+		interval: 8000; repeat: false
+		onTriggered: root.scReclaimStatus = ""
+	}
 	property bool scRollHideTriplets: false
 	property var scPadModeSlots: ["Default", "Default", "Default", "Default"]
-	readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]
 	readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
-	property bool scMixstreamFxSynced: false
-	readonly property var scMixstreamFxSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXMixstreamFxSlot" + i, 0.0, 0))
-	readonly property var scMixstreamFxActiveSlotPropRef: Planck.createProperty("EngineXMixstreamFxActiveSlot", 0.125, 0)
-	function scSyncMixstreamFxSlots() {
-		if (!scUiLoaded) { scMixstreamFxSynced = false; return }
-		const cur = Array.isArray(scMixstreamFx) && scMixstreamFx.length === 4 ? scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
-		let ok = true
-		for (let i = 0; i < 4; i++) {
-			const p = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i)
-			if (!p || !p.translator) { ok = false; continue }
-			const idx = scMixstreamFxAll.indexOf(cur[i])
-			if (idx >= 0) p.translator.value = (idx + 1) / 32.0
-		}
-		scMixstreamFxSynced = ok
-	}
-	onScMixstreamFxChanged: scSyncMixstreamFxSlots()
-	Timer {
-		interval: 250; running: root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
-		onTriggered: root.scSyncMixstreamFxSlots()
-	}
 	property bool scPadModeSlotsSynced: false
 	readonly property var scPadModeSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXPadModeSlot" + i, 0.0, 0))
 	function scSyncPadModeSlots() {
@@ -4826,6 +4027,85 @@ SERVICES_MAIN = """
 	}
 	property string scPioneerFx: "off"
 	property string scColorFxSlot: "all"
+	readonly property var scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+	property var scColorFxSlots: ["stock", "stock", "stock", "stock"]
+	property string scCfxLastStyle: "dub_echo"
+	property var scCfxLastSlots: null
+	readonly property bool scColorFxMatrixActive: Array.isArray(scColorFxSlots) && scColorFxSlots.length === 4 && scColorFxSlots.some(s => s && s !== "stock")
+	function scColorFxNormalizeSlotStyle(raw) {
+		let s = String(raw || "").trim().toLowerCase()
+		if (s === "off" || s === "none" || s === "") s = "stock"
+		return scColorFxSlotStyleAll.indexOf(s) >= 0 ? s : ""
+	}
+	function scColorFxSlotStyle(idx) {
+		if (idx < 0 || idx >= 4 || !Array.isArray(scColorFxSlots) || idx >= scColorFxSlots.length) return "stock"
+		const s = scColorFxNormalizeSlotStyle(scColorFxSlots[idx])
+		return s || "stock"
+	}
+	function scColorFxSetSlot(idx, style) {
+		if (idx < 0 || idx >= 4) return
+		const norm = scColorFxNormalizeSlotStyle(style)
+		if (!norm) return
+		const next = [0, 1, 2, 3].map(i => scColorFxSlotStyle(i))
+		next[idx] = norm
+		scColorFxSlots = next
+		root.scCall("colorFxSlots=" + next.join(","))
+	}
+	function scColorFxResetSlots() {
+		scColorFxSlots = ["stock", "stock", "stock", "stock"]
+		scPioneerFx = "off"
+		root.scCall("pioneerFx=off&colorFxSlots=stock,stock,stock,stock")
+	}
+	function scCfxToggle() {
+		if (scColorFxMatrixActive) {
+			scCfxLastSlots = [0, 1, 2, 3].map(i => scColorFxSlotStyle(i))
+			if (scPioneerFx && scPioneerFx !== "off") scCfxLastStyle = scPioneerFx
+			scColorFxSlots = ["stock", "stock", "stock", "stock"]
+			scPioneerFx = "off"
+			root.scCall("pioneerFx=off&colorFxSlots=stock,stock,stock,stock")
+			return
+		}
+		if (scPioneerFx && scPioneerFx !== "off") {
+			scCfxLastStyle = scPioneerFx
+			scCfxLastSlots = null
+			scPioneerFx = "off"
+			root.scCall("pioneerFx=off")
+			return
+		}
+		if (Array.isArray(scCfxLastSlots) && scCfxLastSlots.length === 4 && scCfxLastSlots.some(s => s && s !== "stock")) {
+			const restore = scCfxLastSlots.slice()
+			scColorFxSlots = restore
+			root.scCall("colorFxSlots=" + restore.join(","))
+			return
+		}
+		const target = scCfxLastStyle && scCfxLastStyle !== "off" ? scCfxLastStyle : "dub_echo"
+		scPioneerFx = target
+		root.scCall("pioneerFx=" + target)
+	}
+	function scCfxCycleSlot(slotIdx) {
+		if (slotIdx < 0 || slotIdx >= 4) return
+		const cur = scColorFxSlotStyle(slotIdx)
+		const at = Math.max(0, scColorFxSlotStyleAll.indexOf(cur))
+		const next = scColorFxSlotStyleAll[(at + 1) % scColorFxSlotStyleAll.length]
+		scColorFxSetSlot(slotIdx, next)
+	}
+	// Hardware quick-cycle bridge: SHIFT + Sweep FX button (SweepFxSelect.qml) writes (slot + 1) * 0.1 + 0.01
+	// to /GUI/Scripted/EngineXCfxCycle; main UI cycles that button's Pioneer FX and clears the property to 0.
+	readonly property var scCfxCyclePropRef: Planck.createProperty("EngineXCfxCycle", 0.0, 0)
+	readonly property var scCfxCycleProp: scCfxCyclePropRef && Planck.getProperty("/GUI/Scripted/EngineXCfxCycle")
+	function scCfxHandleHardwareCycle() {
+		const p = scCfxCycleProp && scCfxCycleProp.translator ? scCfxCycleProp : Planck.getProperty("/GUI/Scripted/EngineXCfxCycle")
+		if (!p || !p.translator) return
+		const raw = Math.round(p.translator.value * 100)
+		if (raw <= 0) return
+		p.translator.value = 0.0
+		const slot = Math.floor(raw / 10) - 1
+		if (slot >= 0 && slot < 4 && root.scColorFxAvailable && !root.scOff("dsp-guards")) scCfxCycleSlot(slot)
+	}
+	Connections {
+		target: root.scCfxCycleProp && root.scCfxCycleProp.translator ? root.scCfxCycleProp.translator : null
+		function onValueChanged() { root.scCfxHandleHardwareCycle() }
+	}
 	property string scFxTimeMode: "beats"
 	property int scFxTimeMs: 500
 	property int scFxSelectTimeoutMs: 3000
@@ -4843,51 +4123,6 @@ SERVICES_MAIN = """
 		repeat: true
 		running: root.scUpdating
 		onTriggered: root.scFetchUpdate(false)
-	}
-	function scConfirmPhono(layer, nextVal) {
-		const prev = layer === "A" ? scPhonoA : scPhonoB
-		const key = layer === "A" ? "phonoA" : "phonoB"
-		if (nextVal === prev) return
-		if (prev !== "line" && nextVal !== "line") {
-			if (layer === "A") scPhonoA = nextVal
-			else scPhonoB = nextVal
-			root.scCall(key + "=" + nextVal)
-			return
-		}
-		const toPhono = nextVal !== "line"
-		const title = scT(toPhono ? "Enable PHONO Output" : "Switch to LINE Output")
-		const message = scT(toPhono
-			? "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
-			: "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!")
-		const acceptText = scT(toPhono ? "Enable PHONO" : "Switch to Line")
-		try {
-			let p = PlanckGUI.views.prompts.post({
-				id: "EngineXPhonoConfirm" + layer,
-				type: Prompt.Warning,
-				title: title,
-				options: [
-					{text: scT("Cancel"), role: Prompt.RejectRole},
-					{text: acceptText, role: Prompt.AcceptRole}
-				]
-			})
-			if (!p || !p.finished || typeof p.finished.connect !== "function")
-				throw new Error("phono prompt unavailable")
-			p.message = message
-			p.finished.connect(function(role) {
-				if (role === Prompt.AcceptRole) {
-					if (layer === "A") scPhonoA = nextVal
-					else scPhonoB = nextVal
-					root.scCall(key + "=" + nextVal)
-				} else {
-					if (layer === "A") { scPhonoA = ""; scPhonoA = prev }
-					else { scPhonoB = ""; scPhonoB = prev }
-				}
-			})
-		} catch (e) {
-			console.warn("EngineX: PHONO confirmation prompt failed, keeping " + prev + ":", e)
-			if (layer === "A") { scPhonoA = ""; scPhonoA = prev }
-			else { scPhonoB = ""; scPhonoB = prev }
-		}
 	}
 	function scConfirmUpdate(ver) {
 		if (scUpdating) return
@@ -5083,39 +4318,9 @@ SERVICES_MAIN = """
 			root.scResetSearchFields()
 		}
 	}
-	// On a 4-deck player split this deck's own pair (13 / 24) wins; 4-deck consoles
-	// (PRIME 4+, PRIME 4, SC LIVE 4, PRIME 4 G2) own Decks 1-4; root.decks is undefined in Engine 5.3.0+.
+	// PRIME 4+ owns Decks 1-4; root.decks is undefined in Engine 5.3.0+.
 	function scDeckList() {
-		if (root.scFourDeckRole !== "") return root.scFourDeckRole.split("").map(c => parseInt(c)).filter(d => d >= 1 && d <= 4)
-		if (!root.scIsPlayerBoard && root.scCanFourDeck) return [1, 2, 3, 4]
-		return (root.decks && root.decks.length ? root.decks : [1, 2]).map(d => parseInt(d))
-	}
-	// #49: when isPlayer is cleared for the 4-deck layout, Engine binds /Engine/Deck1..4/Color
-	// to PlayerColor1..4 (which default to white #ffffff on 1/2 and black #000000 on 3/4 on JP07)
-	// instead of PlayerColor{N}{A,B}. Mirror the player's Layer A/B colours into the 4 deck slots.
-	function scPlayerColorOf(tag) {
-		const p = Planck.getProperty("/Client/Preferences/Profile/Application/PlayerColor" + tag)
-		return p && p.translator ? p.translator.color : "transparent"
-	}
-	readonly property bool scPlayerColorsSynced: {
-		if (!Config.device.isPlayer && root.scIsPlayerBoard && root.scFourDeckRole !== "") {
-			const pp = Planck.getProperty("/Client/Preferences/Player")
-			const pn = (pp && pp.translator && parseInt(pp.translator.string)) || 1
-			const role = root.scFourDeckRole || (pn === 2 ? "24" : "13")
-			const tags = {1: "1A", 2: "2A", 3: "1B", 4: "2B"}
-			const dA = parseInt(role[0])
-			const dB = role.length > 1 ? parseInt(role[1]) : 0
-			if (dA >= 1 && dA <= 4) tags[dA] = pn + "A"
-			if (dB >= 1 && dB <= 4) tags[dB] = pn + "B"
-			for (let d = 1; d <= 4; d++) {
-				const c = scPlayerColorOf(tags[d])
-				const dp = Planck.getProperty("/Client/Preferences/Profile/Application/PlayerColor" + d)
-				if (dp && dp.translator && dp.translator.color !== c) dp.translator.color = c
-				const dc = Planck.getProperty("/Engine/Deck" + d + "/Color")
-				if (dc && dc.translator && dc.translator.color !== c) dc.translator.color = c
-			}
-		}
-		return true
+		return [1, 2, 3, 4]
 	}
 	property var scSources: []
 	property var scLoggedIn: []
@@ -6081,22 +5286,33 @@ SERVICES_MAIN = """
 			else if (key === "restoreBpmOnUnsync") scRestoreBpmOnUnsync = on
 			else if (key === "masterLimiter") scMasterLimiter = on
 			else if (key === "autoGain") scAutoGain = on
-			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
-			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "upfaderEcho") {
 				scUpfaderEcho = on
 				if (scHasMixer && scTransitionFxView && !!scTransitionFxView.enabled !== on)
 					scTransitionFxView.enabled = on
 			}
 			else if (key === "stemsEqMode") scStemsEqMode = on
-			else if (key === "pioneerFx") scPioneerFx = val || "off"
-			else if (key === "colorFxSlot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
+			else if (key === "pioneerFx") { scPioneerFx = val || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
+			else if (key === "colorFxSlot") { if (["all", "filter", "echo", "wash", "noise"].indexOf(val) >= 0) scColorFxSlot = val }
+			else if (key === "colorFxSlots" || key === "cfx_slots") {
+				const raw = val.split(",").map(s => s.trim().toLowerCase()).map(s => (s === "off" || s === "none" || s === "") ? "stock" : s)
+				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+				if (raw.length === 4 && raw.every(s => ok.indexOf(s) >= 0)) scColorFxSlots = raw
+			}
+			else if (key === "colorFxSlotFilter" || key === "cfxSlot1" || key === "colorFxSlotEcho" || key === "cfxSlot2" || key === "colorFxSlotWash" || key === "cfxSlot3" || key === "colorFxSlotNoise" || key === "cfxSlot4") {
+				const idx = (key === "colorFxSlotFilter" || key === "cfxSlot1") ? 0 : (key === "colorFxSlotEcho" || key === "cfxSlot2") ? 1 : (key === "colorFxSlotWash" || key === "cfxSlot3") ? 2 : 3
+				const norm = (val === "off" || val === "none" || val === "") ? "stock" : String(val).trim().toLowerCase()
+				if (["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"].indexOf(norm) >= 0) {
+					const next = (Array.isArray(scColorFxSlots) && scColorFxSlots.length === 4 ? scColorFxSlots : ["stock", "stock", "stock", "stock"]).slice()
+					next[idx] = norm
+					scColorFxSlots = next
+				}
+			}
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
-			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "swapLoopOrder") scSwapLoopOrder = on
 			else if (key === "syncGuardPct") scSyncGuardPct = parseInt(val) || 0
 			else if (key === "browserDualColumn") scDualColumn = on
@@ -6107,10 +5323,12 @@ SERVICES_MAIN = """
 			else if (key === "uiScale") scUIScale = parseInt(val) || 100
 			else if (key === "sdHighSpeed") scSdHighSpeed = on
 			else if (key === "ledBrightness") scLedBrightness = parseInt(val) || 100
+			else if (key === "fanMode" && ["auto", "cool", "quiet", "max"].indexOf(val) >= 0) scFanMode = val
+			else if (key === "perfProfile" && ["balanced", "performance", "cool"].indexOf(val) >= 0) scPerfProfile = val
+			else if (key === "githubMirror" && ["auto", "gh-proxy", "off"].indexOf(val) >= 0) scGitHubMirror = val
+			else if (key === "autoGc") scAutoGc = on
 			else if (key === "shadowMode" && val) scShadowMode = val
-			else if (key === "consoleLineView") scConsoleLine = scConsoleLineBoard && on
-			else if (key === "consoleDecks") scShowConsole = scIsPlayerBoard && scFourDeckOn && on
-			else if (key === "shareDecks") scShareDecks = scIsPlayerBoard && on
+			else if (key === "consoleLineView") scConsoleLine = on
 			else if (key === "rbLibraryView" && val) scRbLibraryView = val
 			else if (key === "searchFields" || key === "search_fields") {
 				if (typeof scNormalizeSearchFields === "function") {
@@ -6138,21 +5356,6 @@ SERVICES_MAIN = """
 					const next = saved.concat(extras)
 					if (!scSameItems(scSources, next)) scSources = next
 				}
-			}
-			else if (key.indexOf("mixstreamFx") === 0 && key.length === 12) {
-				const idx = parseInt(key.slice(11)) - 1
-				if (idx >= 0 && idx < 4 && val) {
-					const next = (scMixstreamFx && scMixstreamFx.length === 4 ? scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]).slice()
-					next[idx] = val
-					scMixstreamFx = next
-				}
-			}
-			else if (key === "mixstreamFx" && val) {
-				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
-				if (fx.length === 4) scMixstreamFx = fx
-			}
-			else if (key === "deckBarAction") {
-				if (["slip", "beatjump", "off"].indexOf(val) >= 0) root.scDeckBarAction = val
 			}
 			else if (key === "rollHideTriplets") root.scRollHideTriplets = on
 			else if (key.indexOf("padModeSlot") === 0 && key.length === 12) {
@@ -6332,7 +5535,8 @@ SERVICES_MAIN = """
 			if (scopeStripped) delete reply.scope
 			if (reply.ledBrightness !== undefined && typeof scLedBrightnessSaved !== "undefined") {
 				const confirmedBrt = parseInt(reply.ledBrightness) || 100
-				if (scLedBrightnessSaved !== confirmedBrt) {
+				const isBrtWrite = /(?:^|&)ledBrightness=/.test(item.query || "")
+				if (scLedBrightnessSaved !== confirmedBrt || isBrtWrite) {
 					scLedBrightnessSaved = confirmedBrt
 					if (typeof scPadBrightnessDelay !== "undefined" && scPadBrightnessDelay)
 						scPadBrightnessDelay.restart()
@@ -6584,7 +5788,7 @@ SERVICES_MAIN = """
 		scUsbPrepareError = (up && up.state === "error" && up.error) ? String(up.error) : ""
 		if (v.fxSelectorAvailable !== undefined) {
 			scFxMasterBypassed = !!v.fxSelectorAvailable
-			scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)
+			scFxSelectorAvailable = scFxMasterBypassed && Config.audio.fx.hasDJFx
 		}
 		if (v.colorFxAvailable !== undefined) scColorFxAvailable = !!v.colorFxAvailable
 		scEnsureTidal()
@@ -6604,24 +5808,15 @@ SERVICES_MAIN = """
 		scLanStems = root.scLanStemsLine ? root.scLanStemsLine(root.scLanStemsInfo, scLang) : ""
 		scMasterLimiter = !!v.masterLimiter
 		scAutoGain = !!v.autoGain
-		scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"
-		scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"
 		if (Array.isArray(v.featuresOff)) scFeaturesOff = v.featuresOff
 		if (v.shadowPausedFollow !== undefined) scHookFollows = v.shadowPausedFollow === true
 		scAutoAnalyze = !!v.autoAnalyze
 		scOmniSource = !!v.omniSource
 		scRemoteLoad = !!v.remoteLoad
 		scProlinkShare = !!v.prolinkShare
-		scPlayer = !!v.player
 		scDeckClock = !!v.deckClock
-		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
-		scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform
-		scConsoleLine = scConsoleLineBoard && !!v.consoleLineView
-		scShowConsole = scIsPlayerBoard && !!v.consoleDecks
-		scShareDecks = scIsPlayerBoard && !!v.shareDecks
-		scFourDeckRoleSetting = v.fourDeckRole || "auto"
-		if (scViewReady && typeof scSyncLinkedWaveforms === "function") scSyncLinkedWaveforms("apply")
+		scConsoleLine = !!v.consoleLineView
 		scShadowMode = v.shadowMode || "auto"
 		scRbLibraryView = v.rbLibraryView || "folders"
 		scKeepPlayhead(v.playhead || 0)
@@ -6673,27 +5868,22 @@ SERVICES_MAIN = """
 			if (typeof scSyncReverseJog === "function") scSyncReverseJog(true)
 			if (v.ledBrightness !== undefined) { const brt = parseInt(v.ledBrightness) || 100; scLedBrightness = brt; if (typeof scLedBrightnessSaved !== "undefined") scLedBrightnessSaved = brt }
 			else if (v.led_brightness !== undefined) { const brt = parseInt(v.led_brightness) || 100; scLedBrightness = brt; if (typeof scLedBrightnessSaved !== "undefined") scLedBrightnessSaved = brt }
+			if (v.fanMode !== undefined && ["auto", "cool", "quiet", "max"].indexOf(v.fanMode) >= 0) scFanMode = v.fanMode
+			else if (v.fan_mode !== undefined && ["auto", "cool", "quiet", "max"].indexOf(v.fan_mode) >= 0) scFanMode = v.fan_mode
+			if (v.perfProfile !== undefined && ["balanced", "performance", "cool"].indexOf(v.perfProfile) >= 0) scPerfProfile = v.perfProfile
+			else if (v.perf_profile !== undefined && ["balanced", "performance", "cool"].indexOf(v.perf_profile) >= 0) scPerfProfile = v.perf_profile
+			if (v.githubMirror !== undefined && ["auto", "gh-proxy", "off"].indexOf(v.githubMirror) >= 0) scGitHubMirror = v.githubMirror
+			else if (v.github_mirror !== undefined && ["auto", "gh-proxy", "off"].indexOf(v.github_mirror) >= 0) scGitHubMirror = v.github_mirror
+			if (v.autoGc !== undefined) scAutoGc = !!v.autoGc
+			else if (v.auto_gc !== undefined) scAutoGc = v.auto_gc !== "0" && v.auto_gc !== 0 && v.auto_gc !== false
 			if (v.uiScale !== undefined) scUIScale = parseInt(v.uiScale) || 100
 			else if (v.ui_scale !== undefined) scUIScale = parseInt(v.ui_scale) || 100
 			if (v.stemsEqMode !== undefined) scStemsEqMode = !!v.stemsEqMode
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
-			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
-			else if (v.pitch_bend_beat_jump !== undefined) scPitchBendBeatJump = v.pitch_bend_beat_jump === "1" || v.pitch_bend_beat_jump === 1 || v.pitch_bend_beat_jump === true
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
-			if (v.mixstreamFx && typeof v.mixstreamFx !== "string" && v.mixstreamFx.length === 4) {
-				if (v.mixstreamFx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, v.mixstreamFx)) root.scMixstreamFx = v.mixstreamFx
-			} else if (typeof v.mixstream_fx === "string") {
-				const fx = v.mixstream_fx.split(",").map(s => s.trim()).filter(Boolean)
-				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, fx)) root.scMixstreamFx = fx
-			}
-			if (v.deckBarAction !== undefined) {
-				if (["slip", "beatjump", "off"].indexOf(v.deckBarAction) >= 0) root.scDeckBarAction = v.deckBarAction
-			} else if (v.deck_bar_action !== undefined) {
-				if (["slip", "beatjump", "off"].indexOf(v.deck_bar_action) >= 0) root.scDeckBarAction = v.deck_bar_action
-			}
 			if (v.rollHideTriplets !== undefined) root.scRollHideTriplets = !!v.rollHideTriplets
 			else if (v.roll_hide_triplets !== undefined) root.scRollHideTriplets = v.roll_hide_triplets === "1" || v.roll_hide_triplets === 1 || v.roll_hide_triplets === true || String(v.roll_hide_triplets).toLowerCase() === "true"
 			if (v.padModeSlots && typeof v.padModeSlots !== "string" && v.padModeSlots.length === 4) {
@@ -6708,10 +5898,18 @@ SERVICES_MAIN = """
 			else if (v.fx_select_timeout_ms !== undefined) { const t = parseInt(v.fx_select_timeout_ms); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			if (v.fxKnobStep !== undefined) { const s = parseInt(v.fxKnobStep); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (v.fx_knob_step !== undefined) { const s = parseInt(v.fx_knob_step); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
-			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
-			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
-			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
-			else if (v.color_fx_slot !== undefined) { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			if (v.pioneerFx !== undefined) { scPioneerFx = v.pioneerFx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
+			else if (v.pioneer_fx !== undefined) { scPioneerFx = v.pioneer_fx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
+			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
+			else if (v.color_fx_slot !== undefined) { if (["all", "filter", "echo", "wash", "noise"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			const cfxValid = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			if (v.colorFxSlots && typeof v.colorFxSlots !== "string" && v.colorFxSlots.length === 4) {
+				const cs = v.colorFxSlots.map(s => { const k = String(s || "").trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
+				if (cs.every(s => cfxValid.indexOf(s) >= 0) && !scSameItems(scColorFxSlots, cs)) scColorFxSlots = cs
+			} else if (typeof v.cfx_slots === "string" && v.cfx_slots) {
+				const cs = v.cfx_slots.split(",").map(s => { const k = s.trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
+				if (cs.length === 4 && cs.every(s => cfxValid.indexOf(s) >= 0) && !scSameItems(scColorFxSlots, cs)) scColorFxSlots = cs
+			}
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
 			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
 		}
@@ -6731,7 +5929,6 @@ SERVICES_MAIN = """
 		const wasUiLoaded = scUiLoaded
 		scUiLoaded = true
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
-		if (typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (!wasUiLoaded) {
 		if (v.crossfaderReverse === true) scSetCrossfaderReverse(true)
@@ -6786,12 +5983,15 @@ SERVICES_MAIN = """
 		root.scReverseJogLeft = false
 		root.scReverseJogRight = false
 		root.scSdHighSpeed = false
-		root.scPhonoA = "line"
-		root.scPhonoB = "line"
-		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
-		root.scDeckBarAction = "slip"
+		root.scFanMode = "auto"
+		root.scPerfProfile = "balanced"
+		root.scGitHubMirror = "auto"
+		root.scAutoGc = true
+		root.scBeatJumpPads = false // off unless beat_jump_pads=1 (PRIME 4+ has physical Beat Jump buttons)
 		root.scRollHideTriplets = false
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
+		root.scColorFxSlot = "all"
+		root.scColorFxSlots = ["stock", "stock", "stock", "stock"]
 		root.scShadowDebug = false
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
@@ -6811,19 +6011,15 @@ SERVICES_MAIN = """
 			else if (key === "jog_invert_left") root.scReverseJogLeft = val === "1" || val === "true"
 			else if (key === "jog_invert_right") root.scReverseJogRight = val === "1" || val === "true"
 			else if (key === "sd_high_speed") root.scSdHighSpeed = val === "1" || val === "true"
-			else if (key === "phono_a") root.scPhonoA = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
-			else if (key === "phono_b") root.scPhonoB = root.scIsPlayerBoard && ["line", "2mv", "5mv", "10mv", "20mv"].indexOf(val) >= 0 ? val : "line"
 			else if (key === "led_brightness") { const brt = parseInt(val) || 100; root.scLedBrightness = brt; if (typeof root.scLedBrightnessSaved !== "undefined") root.scLedBrightnessSaved = brt }
+			else if (key === "fan_mode" && ["auto", "cool", "quiet", "max"].indexOf(val) >= 0) root.scFanMode = val
+			else if (key === "perf_profile" && ["balanced", "performance", "cool"].indexOf(val) >= 0) root.scPerfProfile = val
+			else if (key === "github_mirror" && ["auto", "gh-proxy", "off"].indexOf(val) >= 0) root.scGitHubMirror = val
+			else if (key === "auto_gc") root.scAutoGc = val !== "0" && val !== "false"
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
-			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
-			else if (key === "mixstream_fx") {
-				const fx = val.split(",").map(s => s.trim()).filter(Boolean)
-				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) root.scMixstreamFx = fx
-			}
-			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
 			else if (key === "pad_mode_slots") {
 				const pm = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -6833,8 +6029,13 @@ SERVICES_MAIN = """
 			else if (key === "fx_time_ms" && line.trim().indexOf("fx_time_ms=") === 0) fxMs = scFxMsInteger(line.trim().slice(11))
 			else if (key === "fx_select_timeout_ms") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) root.scFxSelectTimeoutMs = t }
 			else if (key === "fx_knob_step") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) root.scFxKnobStep = s }
-			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
-			else if (key === "color_fx_slot") { if (["all", "filter", "echo", "wash", "noise", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
+			else if (key === "pioneer_fx") { root.scPioneerFx = val || "off"; if (root.scPioneerFx !== "off") root.scCfxLastStyle = root.scPioneerFx }
+			else if (key === "color_fx_slot") { if (["all", "filter", "echo", "wash", "noise"].indexOf(val) >= 0) root.scColorFxSlot = val }
+			else if (key === "cfx_slots") {
+				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+				const cs = val.split(",").map(s => { const k = s.trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
+				if (cs.length === 4 && cs.every(s => ok.indexOf(s) >= 0)) root.scColorFxSlots = cs
+			}
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
@@ -6844,7 +6045,6 @@ SERVICES_MAIN = """
 		root.scRestoreBpmOnUnsync = restoreBpm
 		if (typeof scSyncReverseJog === "function") scSyncReverseJog(true)
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
-		if (typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
 		scFxMsApply(fxMode, fxMs)
@@ -7262,9 +6462,8 @@ SERVICES_MAIN = """
 	function scRemoteReset() {
 		if (scRemoteActive || scRemoteUpdates.length || scRemoteSent.length) { scRemoteActive = null; scRemoteUpdates = []; scRemoteSent = [] }
 	}
-	// Decks this unit may load: not held by a peer; on a player its own decks, on a
-	// 2-deck console decks 1 and 2 only.
-	function scRemoteLocal(d) { return !root.scDeckLocked(d) && (root.scIsPlayerBoard ? root.scDeckList().indexOf(d) >= 0 : root.scCanFourDeck || d <= 2) }
+	// Decks this unit may load: all four decks on PRIME 4+.
+	function scRemoteLocal(d) { return d >= 1 && d <= 4 }
 	// Busy: Engine plays the deck, or it is audible without PlayState. On a real
 	// SC LIVE 4 PlayState stayed false with CUE held (preview), while scratching
 	// and while searching, and a load replaced the previewed track. Those move the
@@ -7384,8 +6583,8 @@ SERVICES_MAIN = """
 		const lock = root.scRemoteLock()
 		if (lock !== true) { root.scRemoteReport(req.id, "rejected", lock === false ? "lock playing deck is off" : "lock playing deck unknown"); return }
 		const before = root.scRemoteHeld(deck)
-		// encodeURI keeps "#" and "?": in a file name they would start a fragment or query.
-		load.url = "file://" + encodeURI(req.file).replace(/#/g, "%23").replace(/[?]/g, "%3F")
+		// Encode every path segment cleanly (#, ?, %, :, brackets, spaces, CJK, NFD/NFC).
+		load.url = root.scFileUrl(req.file)
 		let path = String(req.path)
 		if (path.normalize) path = path.normalize("NFC")
 		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false}
@@ -7672,7 +6871,7 @@ SERVICES_MAIN = """
 				root.scStemHand(reply.trackId, rows)
 				return
 			}
-			const url = "file://" + encodeURI(reply.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+			const url = root.scFileUrl(reply.path)
 			// One import at a time: scStemImport holds one import's state, so a tap
 			// that finds another one in progress waits for its turn (scStemTurn) and never
 			// overwrites it. Its row keeps saying "wait".
@@ -7838,7 +7037,7 @@ SERVICES_MAIN = """
 		root.scNoteService(deck, m ? slot : "") // the last track's service must not outlive it
 		if (m && typeof root !== "undefined" && root && root.scStemRows && root.scStemRows[m[1]] === "fail") { if (root.scStemMark) root.scStemMark([m[1]], ""); if (root.scStemFailSweep) root.scStemFailSweep() }
 		if (!m) {
-			if (uri && root.scFourDeckRole === "") {
+			if (uri && root.scPrioritizeTrack) {
 				const np = Planck.getProperty("/Engine/Deck%1/Track/TrackNetworkPath".arg(deck))
 				root.scPrioritizeTrack(uri, "deck", deck, np && np.translator ? np.translator.string : "")
 			}
@@ -7857,7 +7056,7 @@ SERVICES_MAIN = """
 			try { info = JSON.parse(x.responseText) } catch (e) {}
 			if (!info || info.ready === false || !info.path) return
 			const loadProp = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
-			if (loadProp && loadProp.translator) loadProp.translator.url = "file://" + encodeURI(info.path).replace(/#/g, "%23").replace(/\\?/g, "%3F")
+			if (loadProp && loadProp.translator) loadProp.translator.url = root.scFileUrl(info.path)
 		}
 		x.send()
 	}
@@ -8492,9 +7691,7 @@ BLUETOOTH_OUT_ENTRY = """            PrefsConditionalEntry {
                     onSelected: index => {
                         root.scBtSet(root.scBtLayers[index])
                     }
-                    entryWidth: narrow
-                        ? PrefsComponentSizes.ListEntryButton.Smaller
-                        : PrefsComponentSizes.ListEntryButton.Default
+                    entryWidth: PrefsComponentSizes.ListEntryButton.Default
                 }
             }
 """
@@ -8604,7 +7801,6 @@ QUALITY_ENTRY = """
 		},
 		EntryBase.ListEntry {
 			text: "Stems Processing"
-			visible: !root.scIsAZ04
 			readonly property var ids: ["auto", "lan", "server", "local"]
 			values: ["Auto", "LAN Computer", "Server", "On Deck"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]
@@ -8641,33 +7837,7 @@ DISPLAY_ENTRIES = """
 # User Profile -> Playback: audio DSP and playback.
 PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsync", "restoreBpmOnUnsync")
     + switch_entry("Master Soft Clipper", "scMasterLimiter", "masterLimiter", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
-    + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n') + """
-		EntryBase.ListEntry {
-			text: "Layer A Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
-			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
-		},
-		EntryBase.ListEntry {
-			text: "Layer B Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
-			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
-		},
-		Text {
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			Layout.fillWidth: true
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
-			font.pixelSize: 16
-			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
-		},
-"""
+    + switch_entry("Auto-Gain", "scAutoGain", "autoGain", '\t\t\tvisible: !root.scOff("dsp-guards")\n')
     + switch_entry("Fader Echo", "scUpfaderEcho", "upfaderEcho", '\t\t\tvisible: root.scHasMixer && !root.scHasStockTransitionTile && !root.scHasHardwareFaderFxButtons && !root.scOff("dsp-guards")\n')
     + switch_entry("Stems EQ Mode", "scStemsEqMode", "stemsEqMode", '\t\t\tvisible: root.scHasStemsEq && !root.scOff("stems-eq")\n') + """
 		EntryBase.ListEntry {
@@ -8682,10 +7852,46 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		EntryBase.ListEntry {
 			text: "Color FX Button"
 			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scOff("dsp-guards")
-			readonly property var ids: ["all", "filter", "echo", "wash", "noise", "reverb"]
-			values: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
+			readonly property var ids: ["all", "filter", "echo", "wash", "noise"]
+			values: ["All", "Filter", "Echo", "Wash", "Noise"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
 			onSelected: function(index) { root.scCall("colorFxSlot=" + ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_ColorFxSlot_0"
+			text: "Filter Button FX"
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(0)))]
+			onSelected: function(index) { root.scColorFxSetSlot(0, ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_ColorFxSlot_1"
+			text: "Echo Button FX"
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(1)))]
+			onSelected: function(index) { root.scColorFxSetSlot(1, ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_ColorFxSlot_2"
+			text: "Wash Button FX"
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(2)))]
+			onSelected: function(index) { root.scColorFxSetSlot(2, ids[index]) }
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_ColorFxSlot_3"
+			text: "Noise Button FX"
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(3)))]
+			onSelected: function(index) { root.scColorFxSetSlot(3, ids[index]) }
 		},
 		EntryBase.ListEntry {
 			text: "PX Delay Time Mode"
@@ -8730,14 +7936,6 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """)
 
-MIXSTREAM_FX_ALL = (
-    "Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo",
-    "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down",
-    "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb",
-    "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter",
-    "Backspin", "Brake", "Crush",
-)
-
 PAD_MODE_SLOT_IDS = (
     "Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP",
 )
@@ -8745,21 +7943,6 @@ PAD_MODE_SLOT_IDS = (
 PAD_MODE_SLOT_LABELS = (
     "Default", "Hot Cue", "Saved Loop", "Auto Loop", "Roll", "Slicer", "Slicer Loop", "Sampler", "Stems", "Beat Jump",
 )
-
-
-def mixstream_fx_entries():
-    defaults = ("Echo", "Flanger", "Delay", "Phaser")
-    vals_js = json.dumps(list(MIXSTREAM_FX_ALL))
-    out = []
-    for i, label in enumerate(("FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4")):
-        out.append(f"""\t\t\tEntryBase.ListEntry {{
-\t\t\t\tvisible: root.scIsMixstream
-\t\t\t\ttext: "{label}"
-\t\t\t\tvalues: {vals_js}
-\t\t\t\tcurrentValue: (root.scMixstreamFx && root.scMixstreamFx[{i}]) || "{defaults[i]}"
-\t\t\t\tonSelected: function(index) {{ root.scCall("mixstreamFx{i + 1}=" + encodeURIComponent(values[index])) }}
-\t\t\t}},""")
-    return "\n".join(out) + "\n"
 
 
 def pad_mode_slot_entries():
@@ -8777,40 +7960,17 @@ def pad_mode_slot_entries():
     return "\n".join(out) + "\n"
 
 
-# Beat Jump Pad Bank: Mixstream's on-screen bank; on every other board Shift + LOOP's hardware pad mode. Off by default
-# on every board; the row stays visible on every device model so a DJ can turn it on.
-# One note line under it says what it does on each kind of board (the jump length is the deck's own Beat Jump size).
+# Beat Jump Pad Bank: Shift + LOOP hardware pad mode (off by default).
 BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
     + """
 		@HEADLINE@ {
-			visible: !root.scIsMixstream
 			leftPadding: 24; rightPadding: 24
 			wrapMode: Text.WordWrap
 			Layout.preferredHeight: implicitHeight
 			color: "#9a9a9a"
 			text: "Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward"
 		},
-		@HEADLINE@ {
-			visible: root.scIsMixstream
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: "On-screen pads: Jump −, Jump +, ½ and ×2"
-		},
 """
-    + switch_entry("Pitch Bend → Beat Jump", "scPitchBendBeatJump", "pitchBendBeatJump", "\t\t\tvisible: root.scIsMixstream\n")
-    + """
-			EntryBase.ListEntry {
-				visible: root.scIsMixstream
-				text: "Deck Bar Quick Action"
-				readonly property var ids: ["slip", "beatjump", "off"]
-				values: ["Slip", "Beat Jump ×1/2 ×2", "Off"]
-				currentValue: values[Math.max(0, ids.indexOf(root.scDeckBarAction))]
-				onSelected: function(index) { root.scCall("deckBarAction=" + ids[index]) }
-			},
-"""
-    + mixstream_fx_entries()
     + switch_entry("Hide Roll Triplets (1/4T, 1/2T)", "scRollHideTriplets", "rollHideTriplets")
     + """
 		@HEADLINE@ {
@@ -8878,7 +8038,7 @@ CUE_COUNTDOWN_ENTRY = switch_entry("Cue Countdown", "scCueCountdown", "cueCountd
 UI_SCALE_ENTRY = """
 		EntryBase.ListEntry {
 			text: "UI Scale"
-			entryWidth: narrow ? 104 : 88
+			entryWidth: 88
 			readonly property var ids: ["110", "105", "100", "95", "90", "85", "80", "75"]
 			values: ["110%", "105%", "100%", "95%", "90%", "85%", "80%", "75%"]
 			currentValue: values[Math.max(0, ids.indexOf(String(root.scUIScale)))]
@@ -8890,10 +8050,9 @@ SD_HIGH_SPEED_ENTRIES = switch_entry(
     "High-speed SD card",
     "scSdHighSpeed",
     "sdHighSpeed",
-    '\t\t\tobjectName: "EngineX_SdHighSpeed"\n\t\t\tvisible: !root.scIsAZ04\n',
+    '\t\t\tobjectName: "EngineX_SdHighSpeed"\n',
 ) + """\t\tText {
 \t\t\tobjectName: "EngineX_SdHighSpeedHint"
-\t\t\tvisible: !root.scIsAZ04
 \t\t\tLayout.fillWidth: true
 \t\t\tLayout.preferredHeight: implicitHeight
 \t\t\tleftPadding: 24; rightPadding: 24
@@ -8904,7 +8063,7 @@ SD_HIGH_SPEED_ENTRIES = switch_entry(
 \t\t},
 \t\tText {
 \t\t\tobjectName: "EngineX_SdHighSpeedPending"
-\t\t\tvisible: !root.scIsAZ04 && root.scSdHighSpeedPending
+\t\t\tvisible: root.scSdHighSpeedPending
 \t\t\tLayout.fillWidth: true
 \t\t\tLayout.preferredHeight: implicitHeight
 \t\t\tleftPadding: 24; rightPadding: 24
@@ -9036,84 +8195,65 @@ LED_ENTRY = """
 		},
 """
 
-FOUR_DECK_ENTRIES = """
-		EntryBase.SwitchEntry { // #201 Show Linked Player: Off = stock player layouts (restart), On = linked 4-deck layout (Waveforms switches Paired <-> 4 Decks live)
-			id: scLinkedViewEntry
-			objectName: "EngineX_ShowLinkedPlayer"
-			text: "Show Linked Player"
-			visible: root.scIsPlayerBoard
-			checkedExternally: !!root.scFourDeckOn
-			onClicked: root.scRestartCall("fourDeckWaveform=" + (root.scFourDeckOn ? 0 : 1))
-		},
-		@HEADLINE@ { // Stock on a player: its single / dual layer views are stock's own switches
-			visible: root.scIsPlayerBoard && !root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"
-		},
-		@HEADLINE@ { // #201: one short line on the active layout + this player's deck(s), plus Deck Role note when a role cannot pair
-			id: scLinkedViewNote
-			objectName: "EngineX_ShowLinkedPlayerNote"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["4 waveforms: all four decks", "2 decks: your deck and the other player's deck", "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
-		},
+FAN_MODE_ENTRY = """
 		EntryBase.ListEntry {
-			id: scFourDeckRoleEntry
-			objectName: "EngineX_FourDeckRole"
-			text: "Deck Role"
-			entryWidth: 104
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2"] : ["auto", "13", "24", "12", "34", "1", "2"]
-			readonly property string roleChoice: root.scDecksTwo ? (root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting) : root.scFourDeckRoleSetting
-			readonly property int roleIdx: ids.indexOf(roleChoice)
-			values: root.scDecksTwo ? ["Auto", "1", "2"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2"]
-			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
-			onSelected: function(index) { if (ids[index] !== roleChoice) root.scRestartCall("fourDeckRole=" + ids[index]) }
-		},
-		@HEADLINE@ { // #201: warn plainly on both units when two linked players control the same deck
-			id: scFourDeckRoleNote
-			objectName: "EngineX_FourDeckRoleConflictNote"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn && root.scRoleConflict !== 0
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#ffb74d"
-			text: "Both players are on Deck %1 — change Deck Role on one player".arg(root.scRoleConflictLabel)
-		},
-		EntryBase.ListEntry {
-			id: scShadowModeEntry
-			readonly property var ids: ["auto", "engine", "cdj"]
-			readonly property int at: Math.max(0, ids.indexOf(root.scShadowMode))
-			text: "Shadow Deck Mode"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			entryWidth: 176 // "All Engine Mode" does not fit the stock 136
-			values: ["Auto", "All Engine Mode", "All CDJ Mode"]
-			currentValue: values[at]
-			// Live (#201): stream-sync reads the mode per request and the QML follows each slot's path.
-			onSelected: function(index) { if (index !== at) root.scCall("shadowMode=" + ids[index]) }
-		},
-		@HEADLINE@ { // one sentence on the selected mode; too long for the row itself
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: ["Auto: copyable tracks load locally like a local deck; uncopyable CDJ tracks show CDJ waveforms", "All Engine Mode: Engine loads every source and shows it exactly like a local deck", "All CDJ Mode: no track is loaded for any source (CDJ / Pro DJ Link view)"][scShadowModeEntry.at]
+			objectName: "EngineX_FanMode"
+			text: "Fan Mode"
+			readonly property var ids: ["auto", "cool", "quiet", "max"]
+			values: ["Auto", "Cool", "Quiet", root.scLang === "en" ? "Max" : root.scT("Full Speed")]
+			currentValue: values[Math.max(0, ids.indexOf(root.scFanMode))]
+			onSelected: function(index) { root.scCall("fanMode=" + ids[index]) }
 		},
 """
 
-# #99 Layout Manager: what a View 1..5 keeps besides the stock layout (scViewSnapshot).
-# Console linking, stage 1: on the four consoles one row, Stock / Line In, live (no Engine restart: the QML
-# follows the setting at once). The 4-deck rows above stay player-only, so this row is placed after them.
+PERF_GC_ENTRIES = ("""
+		EntryBase.ListEntry {
+			objectName: "EngineX_PerfProfile"
+			text: "Performance Mode"
+			readonly property var ids: ["balanced", "performance", "cool"]
+			values: ["Balanced", root.scLang === "en" ? "Performance" : root.scT("High Performance"), "Cool"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scPerfProfile))]
+			onSelected: function(index) { root.scCall("perfProfile=" + ids[index]) }
+		},
+"""
+    + switch_entry("Auto Memory Cleanup", "scAutoGc", "autoGc", '\t\t\tobjectName: "EngineX_AutoGc"\n')
+    + """
+		EntryBase.PrefsButtonEntry {
+			objectName: "EngineX_MemoryCleanup"
+			text: "Memory Cleanup"
+			buttonText: root.scReclaimBusy ? "Reclaiming…" : "Free RAM"
+			enabled: !root.scReclaimBusy
+			onClicked: root.scReclaimMemory()
+		},
+		Text {
+			objectName: "EngineX_MemoryCleanupStatus"
+			visible: root.scReclaimStatus !== ""
+			Layout.fillWidth: true
+			Layout.preferredHeight: implicitHeight
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: "#9a9a9a"
+			font.pixelSize: 16
+			text: root.scReclaimStatus
+			textFormat: Text.PlainText
+		},
+""")
+
+GITHUB_MIRROR_ENTRY = """
+		EntryBase.ListEntry {
+			objectName: "EngineX_GitHubMirror"
+			text: "GitHub Mirror"
+			readonly property var ids: ["auto", "gh-proxy", "off"]
+			values: ["Auto (CN Proxy)", "GH-Proxy", "Direct"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scGitHubMirror))]
+			onSelected: function(index) { root.scCall("githubMirror=" + ids[index]) }
+		},
+"""
+
+# Console linking, stage 1: on PRIME 4+ one row, Stock / Line In, live (no Engine restart: the QML
+# follows the setting at once).
 CONSOLE_LINE_ENTRIES = """
-		EntryBase.ListEntry { // a linked player on a channel while its input is Line / AUX (console_line_view)
+		EntryBase.ListEntry { // a linked player/CDJ on a channel while its input is Line In (console_line_view)
 			id: scConsoleLineEntry
 			text: "Linked View"
 			entryWidth: 176
@@ -9133,38 +8273,11 @@ CONSOLE_LINE_ENTRIES = """
 		},
 """
 
-# Console linking, stage 2: on a standalone player in the 4-deck layout, the decks of a linked console appear in
-# the lanes this player has free (console_decks). Off by default; the console sends only to a player that asks.
-CONSOLE_DECKS_ENTRIES = switch_entry("Show Console", "scShowConsole", "consoleDecks", '\t\t\tvisible: root.scIsPlayerBoard && root.scFourDeckOn\n') + """
-		@HEADLINE@ {
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: "Show Console: the loaded decks of a linked console appear in this player's free lanes; display only"
-		},
-"""
-
-# Share Decks (#329): on a standalone player in the Stock layout, a linked console with Line In shows this player's
-# deck on a Line / AUX channel, as it shows a player in the 4-deck layout (share_decks). Off by default; the player
-# samples and sends only while such a console asks; its screen, layout and controls stay stock.
-SHARE_DECKS_ENTRIES = switch_entry("Share Decks", "scShareDecks", "shareDecks", '\t\t\tvisible: root.scIsPlayerBoard && !root.scFourDeckOn\n') + """
-		@HEADLINE@ {
-			visible: root.scIsPlayerBoard && !root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: "Share Decks: a linked console set to Line In shows this player's deck on a channel whose input is Line or AUX; display only, sent only while it asks"
-		},
-"""
-
 VIEW_ENTRIES = """
 		@HEADLINE@ {
 			text: "ENGINEX VIEW PRESET"
 		},
-""" + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + FOUR_DECK_ENTRIES + CONSOLE_LINE_ENTRIES + CONSOLE_DECKS_ENTRIES + SHARE_DECKS_ENTRIES
+""" + CUE_COUNTDOWN_ENTRY + UI_SCALE_ENTRY + DUAL_COLUMN_ENTRY + BEAT_JUMP_ENTRIES + CONSOLE_LINE_ENTRIES
 
 # #78: a deck in a booth can be switched off without reaching for the recessed rear
 # button. Engine's own quit path: the "Turn Off" confirmation, recording and library
@@ -9189,13 +8302,12 @@ LANGUAGE_ENTRY = """
 		},
 """
 
-# #213: per-deck jog wheel direction inversion using stock HighSpeedJogWheelAssignment.invert.
-# Players (1 jog wheel) show one toggle mapped to jogInvertLeft; non-motorized consoles show
-# separate Left and Right toggles; motorized platter units (SC5000M/SC6000M/SYSTEM ONE) hide both.
+# #213: per-side jog wheel direction inversion using stock HighSpeedJogWheelAssignment.invert
+# (Left controls Decks 1 & 3, Right controls Decks 2 & 4 on PRIME 4+).
 JOG_INVERT_ENTRIES = """
 		EntryBase.ListEntry {
 			objectName: "EngineX_JogInvertLeft"
-			text: root.scIsPlayerBoard ? "Reverse Jog Wheel" : "Reverse Left Jog Wheel"
+			text: "Reverse Left Jog Wheel"
 			visible: root.scHasJogWheel
 			values: ["Off", "On"]
 			currentValue: values[root.scReverseJogLeft ? 1 : 0]
@@ -9204,7 +8316,7 @@ JOG_INVERT_ENTRIES = """
 		EntryBase.ListEntry {
 			objectName: "EngineX_JogInvertRight"
 			text: "Reverse Right Jog Wheel"
-			visible: root.scHasJogWheel && !root.scIsPlayerBoard
+			visible: root.scHasJogWheel
 			values: ["Off", "On"]
 			currentValue: values[root.scReverseJogRight ? 1 : 0]
 			onSelected: function(index) { root.scCall("jogInvertRight=" + index) }
@@ -9227,6 +8339,8 @@ WAVE_TILE = """
 			Text {
 				x: 14
 				y: 8
+				width: scWaveTile.width - 28
+				elide: Text.ElideRight
 				text: "Waveform Style"
 				font: Style.fontH4
 				color: Style.font01Color
@@ -9234,6 +8348,7 @@ WAVE_TILE = """
 			Row {
 				x: 12
 				y: 36
+				spacing: 3
 				Repeater {
 					model: ["DENON", "RGB", "3BAND"]
 					Rectangle {
@@ -9241,12 +8356,13 @@ WAVE_TILE = """
 						readonly property string waveId: scWaveTile.ids[index]
 						readonly property bool selected: scWaveTile.current === waveId
 						objectName: "ControlCenter_WaveformStyle_" + waveId
-						width: (scWaveTile.width - 24) / 3
+						width: Math.floor((scWaveTile.width - 24 - 6) / 3)
 						height: 56
-						color: selected ? "#00c3e3" : segTap.pressed ? "#6a6a6a" : "#4a4a4a"
+						radius: 8
+						color: selected ? "#00c3e3" : segTap.pressed ? "#5e6570" : "#3d434d"
 						border {
 							width: 1
-							color: "#a8a8a8"
+							color: selected ? "#7ef0ff" : "#68707c"
 						}
 						Rectangle {
 							id: swatch
@@ -9254,6 +8370,7 @@ WAVE_TILE = """
 							y: 10
 							width: 50
 							height: 12
+							radius: 3
 							color: "#00c853"
 							border {
 								width: 1
@@ -9282,6 +8399,9 @@ WAVE_TILE = """
 						Text {
 							anchors.horizontalCenter: parent.horizontalCenter
 							y: 28
+							width: parent.width - 6
+							horizontalAlignment: Text.AlignHCenter
+							elide: Text.ElideRight
 							text: modelData
 							font: Style.fontH5
 							color: "#ffffff"
@@ -9309,6 +8429,8 @@ UPFADER_ECHO_TILE = """
 				Text {
 					x: 14
 					y: 8
+					width: scUpfaderEchoTile.width - 28
+					elide: Text.ElideRight
 					text: "Fader Echo"
 					font: Style.fontH4
 					color: Style.font01Color
@@ -9316,20 +8438,25 @@ UPFADER_ECHO_TILE = """
 				Row {
 					x: 12
 					y: 36
+					spacing: 3
 					Repeater {
 						model: ["Off", "All", "Upfader"]
 						Rectangle {
 							readonly property var vfx: PlanckGUI.views.transitionFx
 							readonly property bool selected: vfx ? (index === 0 ? !vfx.enabled : (vfx.enabled && (index === 2 ? vfx.triggerSource === 1 : vfx.triggerSource !== 1))) : (index === 0 ? !root.scUpfaderEcho : (index === 2 && root.scUpfaderEcho))
-							width: (scUpfaderEchoTile.width - 24) / 3
+							width: Math.floor((scUpfaderEchoTile.width - 24 - 6) / 3)
 							height: 56
-							color: selected ? "#00c3e3" : upfaderEchoTap.pressed ? "#6a6a6a" : "#4a4a4a"
+							radius: 8
+							color: selected ? "#00c3e3" : upfaderEchoTap.pressed ? "#5e6570" : "#3d434d"
 							border {
 								width: 1
-								color: "#a8a8a8"
+								color: selected ? "#7ef0ff" : "#68707c"
 							}
 							Text {
 								anchors.centerIn: parent
+								width: parent.width - 6
+								horizontalAlignment: Text.AlignHCenter
+								elide: Text.ElideRight
 								text: root.scT(modelData).toUpperCase()
 								font: Style.fontH5
 								color: "#ffffff"
@@ -9381,7 +8508,7 @@ SMART_SYNC_MAIN = """
 	// (SpeedSlider.qml, scBpmRestoreZone there) uses the same zone.
 	readonly property real scBpmRestoreZone: 0.005
 	function scUnsyncRestoreBpm(d) {
-		if (!scRestoreBpmOnUnsync || (scFourDeckRole !== "" && scFourDeckRole.indexOf(String(d)) < 0)) return
+		if (!scRestoreBpmOnUnsync) return
 		const pLoaded = root.scTr("/Engine/Deck" + d + "/Track/SongLoaded"), pSync = root.scTr("/Engine/Deck" + d + "/SyncMode")
 		const pMaster = root.scTr("/Engine/Deck" + d + "/DeckIsMaster"), pSpeed = root.scTr("/Engine/Deck" + d + "/Speed")
 		if (!pLoaded || !pSync || !pMaster || !pSpeed || !pLoaded.state || pSync.string !== "Off" || pMaster.state) return
@@ -9486,6 +8613,8 @@ SYNC_TILE = """
 			Text {
 				x: 14
 				y: 8
+				width: scSyncTile.width - 28
+				elide: Text.ElideRight
 				text: root.scT("Smart Sync")
 				font: Style.fontH4
 				color: Style.font01Color
@@ -9493,19 +8622,25 @@ SYNC_TILE = """
 			Row {
 				x: 12
 				y: 36
+				spacing: 3
 				Repeater {
 					model: scSyncTile.translator.entries
 					Rectangle {
 						objectName: "ControlCenter_SmartSync_" + modelData
-						width: (scSyncTile.width - 24) / 3
+						readonly property bool selected: scSyncTile.translator.index === index
+						width: Math.floor((scSyncTile.width - 24 - 6) / 3)
 						height: 56
-						color: scSyncTile.translator.index === index ? "#00c3e3" : syncTap.pressed ? "#6a6a6a" : "#4a4a4a"
+						radius: 8
+						color: selected ? "#00c3e3" : syncTap.pressed ? "#5e6570" : "#3d434d"
 						border {
 							width: 1
-							color: "#a8a8a8"
+							color: selected ? "#7ef0ff" : "#68707c"
 						}
 						Text {
 							anchors.centerIn: parent
+							width: parent.width - 6
+							horizontalAlignment: Text.AlignHCenter
+							elide: Text.ElideRight
 							text: modelData.toUpperCase()
 							font: Style.fontH5
 							color: "#ffffff"
@@ -9524,8 +8659,8 @@ SYNC_TILE = """
 		}
 """
 
-# Control Center: quick Pioneer-style Color FX switcher (prev/next + full picker Popup with trigger button selector)
-# so DJs can switch Color FX styles and trigger buttons from the pull-down drawer without entering Settings.
+# Control Center: PRIME 4+ DJM-style Color FX quick tile (rounded capsules, 1-tap ON/OFF toggle,
+# prev/next + full 4-Button Per-Button Matrix popup) without leaving Control Center.
 COLOR_FX_TILE = """
 		Rectangle {
 			id: scColorFxTile
@@ -9537,50 +8672,74 @@ COLOR_FX_TILE = """
 			color: Style.surface03Color
 			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
 			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise", "reverb"]
-			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise", "Reverb"]
+			readonly property var matrixIds: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			readonly property var matrixLabels: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise"]
+			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise"]
+			readonly property var hwBtnLabels: ["Filter", "Echo", "Wash", "Noise"]
 			readonly property int curIdx: Math.max(0, styleIds.indexOf(root.scPioneerFx))
 			readonly property int curSlotIdx: Math.max(0, slotIds.indexOf(root.scColorFxSlot))
 			readonly property bool activeOn: root.scPioneerFx !== "off"
+			readonly property bool matrixOn: !!root.scColorFxMatrixActive
+			readonly property bool anyOn: activeOn || matrixOn
 			onVisibleChanged: if (!visible && scCfxPopup.opened) scCfxPopup.close()
 			Component.onDestruction: if (scCfxPopup.opened) scCfxPopup.close()
 			function scStepStyle(delta) {
 				const n = styleIds.length
 				const next = (curIdx + delta + n) % n
-				root.scCall("pioneerFx=" + styleIds[next])
+				root.scCall("pioneerFx=" + styleIds[next] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
 			}
 			Item {
 				x: 14
-				y: 8
+				y: 7
 				width: scColorFxTile.width - 28
-				height: 22
+				height: 24
 				Text {
 					anchors.left: parent.left
 					anchors.verticalCenter: parent.verticalCenter
+					width: parent.width - 70
+					elide: Text.ElideRight
 					text: "Color FX"
 					font: Style.fontH4
 					color: Style.font01Color
 				}
-				Text {
+				Rectangle {
+					objectName: "ControlCenter_ColorFx_Toggle"
 					anchors.right: parent.right
 					anchors.verticalCenter: parent.verticalCenter
-					visible: scColorFxTile.activeOn
-					text: root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx])
-					font.pixelSize: 13
-					font.bold: true
-					color: "#00c3e3"
+					width: 64
+					height: 22
+					radius: 11
+					color: scColorFxTile.anyOn ? (cfxToggleTap.pressed ? "#009bb5" : "#00c3e3") : (cfxToggleTap.pressed ? "#5e6570" : "#3a3f48")
+					border { width: 1; color: scColorFxTile.anyOn ? "#7ef0ff" : "#666e7a" }
+					Text {
+						anchors.centerIn: parent
+						width: parent.width - 8
+						horizontalAlignment: Text.AlignHCenter
+						elide: Text.ElideRight
+						text: scColorFxTile.matrixOn ? "4-BTN" : (scColorFxTile.activeOn ? root.scT("On") : root.scT("Off"))
+						font.pixelSize: 12
+						font.bold: true
+						color: "#ffffff"
+					}
+					MouseArea {
+						id: cfxToggleTap
+						anchors.fill: parent
+						onClicked: root.scCfxToggle()
+					}
 				}
 			}
 			Row {
 				x: 12
-				y: 36
-				spacing: -1
+				y: 38
+				spacing: 4
 				Rectangle {
 					objectName: "ControlCenter_ColorFx_Prev"
-					width: 44
-					height: 56
-					color: cfxPrevTap.pressed ? "#6a6a6a" : "#4a4a4a"
-					border { width: 1; color: "#a8a8a8" }
+					width: 38
+					height: 54
+					radius: 8
+					color: cfxPrevTap.pressed ? "#5e6570" : "#3d434d"
+					border { width: 1; color: "#68707c" }
 					Text {
 						anchors.centerIn: parent
 						text: "<"
@@ -9596,20 +8755,20 @@ COLOR_FX_TILE = """
 				Rectangle {
 					id: cfxPicker
 					objectName: "ControlCenter_ColorFx_Picker"
-					width: scColorFxTile.width - 24 - 88 + 2
-					height: 56
-					z: 1
-					color: scColorFxTile.activeOn ? (cfxPickTap.pressed ? "#009bb5" : "#00c3e3") : (cfxPickTap.pressed ? "#6a6a6a" : "#4a4a4a")
-					border { width: 1; color: "#a8a8a8" }
+					width: scColorFxTile.width - 24 - 76 - 8
+					height: 54
+					radius: 8
+					color: scColorFxTile.anyOn ? (cfxPickTap.pressed ? "#009bb5" : "#00c3e3") : (cfxPickTap.pressed ? "#5e6570" : "#3d434d")
+					border { width: 1; color: scColorFxTile.anyOn ? "#7ef0ff" : "#68707c" }
 					Row {
 						anchors.centerIn: parent
 						spacing: 6
 						Text {
-							width: Math.min(implicitWidth, cfxPicker.width - 26)
+							width: Math.min(implicitWidth, cfxPicker.width - 24)
 							anchors.verticalCenter: parent.verticalCenter
 							horizontalAlignment: Text.AlignHCenter
 							elide: Text.ElideRight
-							text: root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
+							text: scColorFxTile.matrixOn ? root.scT("4-Button") : root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
 							font: Style.fontH4
 							color: "#ffffff"
 						}
@@ -9636,10 +8795,11 @@ COLOR_FX_TILE = """
 				}
 				Rectangle {
 					objectName: "ControlCenter_ColorFx_Next"
-					width: 44
-					height: 56
-					color: cfxNextTap.pressed ? "#6a6a6a" : "#4a4a4a"
-					border { width: 1; color: "#a8a8a8" }
+					width: 38
+					height: 54
+					radius: 8
+					color: cfxNextTap.pressed ? "#5e6570" : "#3d434d"
+					border { width: 1; color: "#68707c" }
 					Text {
 						anchors.centerIn: parent
 						text: ">"
@@ -9658,8 +8818,8 @@ COLOR_FX_TILE = """
 				objectName: "ControlCenter_ColorFx_Popup"
 				parent: root
 				anchors.centerIn: parent
-				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, 640)
-				padding: 20
+				width: Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 700)
+				padding: 18
 				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
 				modal: true
 				dim: true
@@ -9670,25 +8830,54 @@ COLOR_FX_TILE = """
 					border { width: 1; color: "#68707c" }
 				}
 				contentItem: Column {
-					spacing: 14
+					spacing: 10
 					Item {
 						width: parent.width
-						height: 38
+						height: 36
 						Text {
 							anchors.left: parent.left
 							anchors.verticalCenter: parent.verticalCenter
-							width: parent.width - 52
+							width: parent.width - 196
 							elide: Text.ElideRight
 							text: root.scT("Color FX Style")
 							font: Style.fontH2
 							color: Style.font01Color
 						}
 						Rectangle {
+							objectName: "ControlCenter_ColorFx_Reset"
+							anchors.right: cfxCloseBtn.left
+							anchors.rightMargin: 10
+							anchors.verticalCenter: parent.verticalCenter
+							width: 136
+							height: 34
+							radius: 8
+							color: cfxResetTap.pressed ? "#5e6570" : "#3a3f48"
+							border { width: 1; color: "#707884" }
+							Text {
+								anchors.fill: parent
+								anchors.leftMargin: 8
+								anchors.rightMargin: 8
+								horizontalAlignment: Text.AlignHCenter
+								verticalAlignment: Text.AlignVCenter
+								elide: Text.ElideRight
+								text: root.scT("Reset to Stock")
+								font.pixelSize: 13
+								font.bold: true
+								color: "#ffffff"
+							}
+							MouseArea {
+								id: cfxResetTap
+								anchors.fill: parent
+								onClicked: root.scColorFxResetSlots()
+							}
+						}
+						Rectangle {
+							id: cfxCloseBtn
 							objectName: "ControlCenter_ColorFx_Close"
 							anchors.right: parent.right
 							anchors.verticalCenter: parent.verticalCenter
-							width: 40
-							height: 36
+							width: 38
+							height: 34
 							radius: 8
 							color: cfxCloseTap.pressed ? "#6a6a6a" : "#3a3f48"
 							border { width: 1; color: "#707884" }
@@ -9708,16 +8897,16 @@ COLOR_FX_TILE = """
 					Grid {
 						id: cfxStyleGrid
 						width: parent.width
-						columns: width >= 500 ? 4 : 3
-						spacing: 10
+						columns: 4
+						spacing: 8
 						Repeater {
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
 								width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
-								height: 54
-								radius: 10
-								readonly property bool chosen: root.scPioneerFx === scColorFxTile.styleIds[index]
+								height: 44
+								radius: 9
+								readonly property bool chosen: !scColorFxTile.matrixOn && root.scPioneerFx === scColorFxTile.styleIds[index]
 								color: chosen ? "#00c3e3" : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
 								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
 								Text {
@@ -9728,13 +8917,13 @@ COLOR_FX_TILE = """
 									verticalAlignment: Text.AlignVCenter
 									elide: Text.ElideRight
 									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH3
+									font: Style.fontH4
 									color: "#ffffff"
 								}
 								MouseArea {
 									id: cfxStyleTap
 									anchors.fill: parent
-									onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index])
+									onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
 								}
 							}
 						}
@@ -9743,11 +8932,12 @@ COLOR_FX_TILE = """
 						width: parent.width
 						height: 1
 						color: "#444b55"
-						visible: scColorFxTile.activeOn
+						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
 					}
 					Text {
 						width: parent.width
-						visible: scColorFxTile.activeOn
+						elide: Text.ElideRight
+						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
 						text: root.scT("Color FX Button")
 						font: Style.fontH4
 						color: "#b8c0cc"
@@ -9755,23 +8945,23 @@ COLOR_FX_TILE = """
 					Grid {
 						id: cfxSlotGrid
 						width: parent.width
-						visible: scColorFxTile.activeOn
-						columns: width >= 500 ? 6 : 3
+						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
+						columns: 5
 						spacing: 8
 						Repeater {
 							model: scColorFxTile.slotIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
 								width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
-								height: 46
+								height: 40
 								radius: 8
 								readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
 								color: chosen ? "#00c3e3" : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
 								border { width: 1; color: chosen ? "#7ef0ff" : "#5c6470" }
 								Text {
 									anchors.fill: parent
-									anchors.leftMargin: 4
-									anchors.rightMargin: 4
+									anchors.leftMargin: 6
+									anchors.rightMargin: 6
 									horizontalAlignment: Text.AlignHCenter
 									verticalAlignment: Text.AlignVCenter
 									elide: Text.ElideRight
@@ -9787,27 +8977,95 @@ COLOR_FX_TILE = """
 							}
 						}
 					}
+					Rectangle {
+						width: parent.width
+						height: 1
+						color: "#444b55"
+					}
+					Text {
+						width: parent.width
+						elide: Text.ElideRight
+						text: root.scT("Per-Button Color FX")
+						font: Style.fontH4
+						color: "#b8c0cc"
+					}
+					Column {
+						id: cfxMatrixCol
+						objectName: "ControlCenter_ColorFx_Matrix"
+						width: parent.width
+						spacing: 6
+						Repeater {
+							model: 4
+							Row {
+								id: cfxMatrixRow
+								readonly property int btnIdx: index
+								readonly property string curStyle: root.scColorFxSlotStyle(btnIdx)
+								width: cfxMatrixCol.width
+								spacing: 6
+								Rectangle {
+									width: 72
+									height: 36
+									radius: 7
+									color: cfxMatrixRow.curStyle !== "stock" ? "#1d3540" : "#2c313a"
+									border { width: 1; color: cfxMatrixRow.curStyle !== "stock" ? "#00c3e3" : "#545c68" }
+									Text {
+										anchors.fill: parent
+										anchors.leftMargin: 4
+										anchors.rightMargin: 4
+										horizontalAlignment: Text.AlignHCenter
+										verticalAlignment: Text.AlignVCenter
+										elide: Text.ElideRight
+										text: root.scT(scColorFxTile.hwBtnLabels[cfxMatrixRow.btnIdx]).toUpperCase()
+										font.pixelSize: 12
+										font.bold: true
+										color: cfxMatrixRow.curStyle !== "stock" ? "#7ef0ff" : "#cfd6e0"
+									}
+								}
+								Row {
+									spacing: 4
+									Repeater {
+										model: scColorFxTile.matrixIds.length
+										Rectangle {
+											objectName: "ControlCenter_ColorFx_Matrix_" + cfxMatrixRow.btnIdx + "_" + scColorFxTile.matrixIds[index]
+											readonly property string styleId: scColorFxTile.matrixIds[index]
+											readonly property bool chosen: cfxMatrixRow.curStyle === styleId
+											width: Math.floor((cfxMatrixRow.width - 72 - 6 - (scColorFxTile.matrixIds.length - 1) * 4) / scColorFxTile.matrixIds.length)
+											height: 36
+											radius: 7
+											color: chosen ? (styleId === "stock" ? "#4e5662" : "#00c3e3") : cfxCellTap.pressed ? "#5e6570" : "#353a42"
+											border { width: 1; color: chosen ? (styleId === "stock" ? "#9aa4b2" : "#7ef0ff") : "#525a66" }
+											Text {
+												anchors.fill: parent
+												anchors.leftMargin: 3
+												anchors.rightMargin: 3
+												horizontalAlignment: Text.AlignHCenter
+												verticalAlignment: Text.AlignVCenter
+												elide: Text.ElideRight
+												text: root.scT(scColorFxTile.matrixLabels[index])
+												font.pixelSize: 12
+												color: "#ffffff"
+											}
+											MouseArea {
+												id: cfxCellTap
+												anchors.fill: parent
+												onClicked: root.scColorFxSetSlot(cfxMatrixRow.btnIdx, styleId)
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+					Text {
+						width: parent.width
+						elide: Text.ElideRight
+						text: root.scT("Hold SHIFT + Sweep FX button to cycle its effect")
+						font.pixelSize: 13
+						color: "#9aa4b2"
+					}
 				}
 			}
 		}
-"""
-
-# Settings -> Playback (Mixstream Pro / Pro+ / Pro Go): the channel strip's EQ / Stems switch (#286; it was the
-# "EQ / STEMS" button on each deck's Pad bar, then a Control Center tile and strip, which the tab has no room for). One stock
-# ListEntry row: each DECK segment is lit while that channel's EQ knobs control the Stems, and a tap flips only that channel.
-# The mode is Engine's own live property, like the buttons it replaces: nothing is stored, so the web console has no row.
-STEMS_EQ_DECKS_ENTRY = """
-		EntryBase.PrefsConditionalEntry {
-			active: root.scIsMixstream && root.scHasStemsEq
-			sourceComponent: EntryBase.ListEntry {
-				objectName: "EngineX_StemsEqDecks"
-				text: "Stems EQ"
-				values: ["Deck 1", "Deck 2"]
-				readonly property var modes: [1, 2].map(ch => Planck.getProperty("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode").translator)
-				currentValue: values.filter((name, i) => modes[i].index === 1)
-				onSelected: function(index) { modes[index].index = modes[index].index === 1 ? 0 : 1 }
-			}
-		},
 """
 
 # Control Center: the tab does not scroll, and the Source / Wi-Fi / Bluetooth row is anchored at its bottom. The grid is
@@ -10949,31 +10207,6 @@ SHADOW_RING = r"""
 """
 
 
-# #201: lane 2 of the Paired Player view while no other player is there. The stock
-# lane stays (an empty deck); this only says why. Not reparented: the stock lane is a
-# plain item, and the label goes when the lane does.
-PAIRED_EMPTY_LABEL = """
-    Rectangle {
-        objectName: "EngineX_PairedEmpty"
-        visible: typeof root !== "undefined" && !!root && root.scPairedEmpty > 0 && root.scPairedEmpty === scDisplay.deck
-        anchors.centerIn: parent
-        z: 10
-        width: scPairedEmptyText.implicitWidth + 24
-        height: scPairedEmptyText.implicitHeight + 12
-        radius: 4
-        color: "#d0000000"
-        Text {
-            id: scPairedEmptyText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            color: "#dddddd"
-            font.pixelSize: 18
-            text: "No paired player"
-        }
-    }
-"""
-
-
 def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
     """Keep visual items inside the stock stacking context, outside Row/ColumnLayouts.
 
@@ -11023,8 +10256,6 @@ def shadow_layer(text: str, kind: str, ring: bool = False) -> str:
         h_end = raw_layer.index("@BUSY@")
         raw_layer = raw_layer[:h_start] + raw_layer[h_end:]
     layer = raw_layer.replace("@BUSY@", busy).replace("@KIND@", kind).replace("@OWNER@", owner_id).replace("@PALETTE@", "\n        ".join(palette)).replace("@ICONS@", icons).replace("@RGB_SCALE@", str(OVERVIEW_Y_SCALE_RGB)).replace("@BANDS_SCALE@", str(OVERVIEW_Y_SCALE_BANDS))
-    if kind == "waveform":
-        layer += PAIRED_EMPTY_LABEL
     return text[:end] + layer + text[end:]
 
 
@@ -11894,7 +11125,7 @@ OFFLINE_LIBRARY_OVERLAY = r"""
                                 color: scTrackRowArea.pressed ? Style.focus01Color : Style.surface02Color
 
                                 readonly property var trackItem: modelData
-                                readonly property var deckIds: (typeof root !== "undefined" && root && root.scDeckList) ? root.scDeckList() : [1, 2]
+                                readonly property var deckIds: (typeof root !== "undefined" && root && root.scDeckList) ? root.scDeckList() : [1, 2, 3, 4]
                                 readonly property bool compactDecks: deckIds.length > 2 || width < 560
                                 readonly property bool removeArmed: browseView.scOfflineConfirmRemoveKey === (trackItem.service + ":" + trackItem.id)
 
@@ -12175,8 +11406,9 @@ def edits(dev: bool):
         prefs + "Entries/Version.qml": [(
             "	text: `Engine OS ${versionString} <font color=\\\"${grey}\\\">(${gitHashString})</font>`",
             "	wrapMode: Text.WordWrap\n"
+            "	lineHeight: 1.25\n"
             "	Layout.preferredHeight: implicitHeight\n"
-            "	text: `EngineX OS ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${!root.scIsAZ04 && root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
+            "	text: `EngineX OS · PRIME 4+ ${root.scVersion || versionString}${root.scAboutBuildTag() ? ` · ${root.scAboutBuildTag()}` : \"\"} <font color=\\\"${grey}\\\">(github.com/${root.scUpdateRepo})</font>${root.scAccessCode ? `<br><small>${root.scT(\"Web Console\")} ${root.scConsoleUrl}<br>${root.scT(\"Access Code\")} ${root.scAccessCode}${root.scLanStems ? `<br>${String(root.scLanStems).replace(/&/g, \"&amp;\").replace(/</g, \"&lt;\").replace(/>/g, \"&gt;\")}` : \"\"}</small>` : \"\"}`")],
         prefs + "Entries/Analytics.qml": [(
             "\t\tchecked = pAnalyticsEnabled.translator.state\n\t\tPlanck.quit(QuitReasons.AnalyticsChange, false)",
             "\t\tpAnalyticsEnabled.translator.state = !pAnalyticsEnabled.translator.state")],
@@ -12206,7 +11438,7 @@ def edits(dev: bool):
         # Engine has nowhere to write them and answers "not enough space" for a card with room.
         v + "BrowseView/Components/Craylist.qml": [
             ("Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive",
-             '(typeof root !== "undefined" && root && root.scIsAZ04 ? (' + "Config.device.hasStemsProEmbeddedRendering && !isCurrentDeviceNetworkDrive" + ') : ' + "!isCurrentDeviceNetworkDrive" + ')'),
+             "!isCurrentDeviceNetworkDrive"),
             (
                 "				var trackInfo = info.payload[key]\n				tracks.push(trackInfo.uniqueID)\n			}\n			Planck.librarianController.stemsQueueManager.startRenderTracks(",
                 "				var trackInfo = info.payload[key]\n				if (!root.scStemStream(trackInfo.uniqueID)) tracks.push(trackInfo.uniqueID)\n			}\n			if (tracks.length) Planck.librarianController.stemsQueueManager.startRenderTracks(")],
@@ -12214,19 +11446,21 @@ def edits(dev: bool):
         v + "Common/WaveformOverview/WaveformOverviewLibrary.qml": overview,
         # Bindings, not aliases. WaveformOverviewRotatable aliases these two
         # properties and must stay untouched: "property alias x: 0" is not a valid
-        # alias, and that one error makes the whole JP07 main view unavailable.
+        # alias.
         v + "Common/WaveformOverview/WaveformOverviewWithNeedleLock.qml": [
             ("invisibleActiveAreaWidthAtBeginning: isInGridEditor ? 0 : isRightDeck ? 15 : 25", "invisibleActiveAreaWidthAtBeginning: 0"),
             ("invisibleActiveAreaWidthAtEnd: isInGridEditor ? 0 : isRightDeck ? 25 : 15", "invisibleActiveAreaWidthAtEnd: 0"),
         ],
         prefs + "Entries/WaveformStyle.qml": WAVEFORM_ENTRY,
         prefs + "Entries/LinkBeatJumpLoopSize.qml": [("active: Config.audio.deck.beatJump.canLinkToAutoLoop", "active: true")],
-        # Same gate as above: show the Stems List switch and the per-track stems icon on armhf; keep AZ04 stock.
-        prefs + "Entries/StemsList.qml": [("active: Planck.hasStemsPreRenderedPlayback()", 'active: Planck.hasStemsPreRenderedPlayback() || !(typeof root !== "undefined" && root && root.scIsAZ04)')],
+        prefs + "Entries/StemsList.qml": [("active: Planck.hasStemsPreRenderedPlayback()", "active: true")],
         v + "BrowseView/Components/Components/StemsIcon.qml": [(
             "visible: (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems) ) && row.modelData.stems !== 0",
-            'visible: (typeof root !== "undefined" && root && root.scIsAZ04 ? (Planck.hasStemsPreRenderedPlayback() || (!!row.modelData.isDemoTrack && Config.device.hasDemoContentPreRenderedStems)) : true) && row.modelData.stems !== 0')],
+            "visible: row.modelData.stems !== 0")],
         prefs + "Entries/Base/SwitchEntry.qml": [
+            ("    signal clicked\n",
+             "    signal clicked\n"
+             "    scRightReserve: control.width + 52\n"),
             ("        onToggled: parent.clicked()\n",
              "        Component.onCompleted: if (checked !== checkedExternally) checked = checkedExternally\n"
              "        onCheckedExternallyChanged: if (checked !== checkedExternally) checked = checkedExternally\n"
@@ -12234,6 +11468,11 @@ def edits(dev: bool):
              "            parent.clicked()\n"
              "            if (checked !== checkedExternally) checked = checkedExternally\n"
              "        }\n"),
+        ],
+        prefs + "Entries/Base/PrefsButtonEntry.qml": [
+            ("    signal pressAndHold\n",
+             "    signal pressAndHold\n"
+             "    scRightReserve: button.visible ? button.width + 40 : 0\n"),
         ],
         prefs + "Entries/Base/PrefsEntry.qml": [
             ("    property real iconMaxVerticalFill: 0.75 // Max icon height as fraction of element's total height\n",
@@ -12266,7 +11505,7 @@ def edits(dev: bool):
              "    readonly property real scUniformWidth: Math.max(entry.entryWidth, scMaxNeed)\n"
              "    readonly property real scFixedRowWidth: scCount * scUniformWidth + scGaps\n"
              "    readonly property real scCompactRowWidth: scNeed.reduce(function (a, b) { return a + b }, 0) + scGaps\n"
-             "    readonly property bool scUseSpinBox: scCount > 8 || (narrow && scCount > 4) || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
+             "    readonly property bool scUseSpinBox: scCount > 8 || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scAvailWidth\n"
              "    readonly property real scSpinWidth: Math.min(Math.floor(scAvailWidth), Math.max(220, scMaxNeed + 108))\n"
              "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
@@ -12338,7 +11577,7 @@ def edits(dev: bool):
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + LED_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + LED_ENTRY + FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -12352,7 +11591,7 @@ def edits(dev: bool):
             ("Display", "TrackOverviewStyle", DISPLAY_ENTRIES),
         ]) + [
             ("Services", "SpotifyEnable", SERVICES_ENTRIES),
-            ("Playback", "KeySyncMode", PLAYBACK_ENTRIES.replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Style"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Style"', 1)),
+            ("Playback", "KeySyncMode", PLAYBACK_ENTRIES),
             ("Safety", "KeyAdjust", SAFETY_ENTRIES),
             ("Library", "CollectionBrowseBehavior", LIBRARY_ENTRIES),
         ]},
@@ -12738,7 +11977,6 @@ def edits(dev: bool):
         "StemsList {},",
         "StemsList {}," + """
 \t\tText {
-\t\t\tvisible: !(typeof root !== "undefined" && root && root.scIsAZ04)
 \t\t\tLayout.fillWidth: true
 \t\t\tleftPadding: 24; rightPadding: 24
 \t\t\twrapMode: Text.WordWrap
@@ -12873,7 +12111,6 @@ def edits(dev: bool):
         ('Planck.getProperty("/Engine/ShiftViewBehaviour/Shift/SinglePress").translator.trigger()',
          'module.scCyclePending++'),
     ]
-    # SYSTEM ONE assigns Shift+Menu to Navigation's CycleView action.
     out["ControlSurfaceModules/ControlSurfaceModules/Navigation.qml"] = [
         ("    property bool ledAlwaysLit: false\n", "    property bool ledAlwaysLit: false\n" + cycle_queue),
         ('Planck.getProperty(module.basePath + navigationButton.secondaryPath).translator.trigger()',
@@ -12892,220 +12129,16 @@ def edits(dev: bool):
         ("        onClicked: control.resetToDefault(control.currentView)\n", "        onClicked: root.scViewReset()\n"),
         ('    FlatButton {\n        objectName: "ResetCurrentViewButton"\n', '    FlatButton {\n        objectName: "SaveCurrentViewButton"\n        Layout.preferredHeight: 50\n        Layout.alignment: Qt.AlignVCenter | Qt.AlignRight\n        text: "Save View"\n        onClicked: root.scViewSave()\n        background: Rectangle {\n            color: Style.surface03Color\n        }\n    }\n\n    FlatButton {\n        objectName: "ResetCurrentViewButton"\n'),
     ]
-    # #49: Engine's own load filter (all load paths: menu, direct, browse knob) also
-    # refuses decks that belong to the other player in the 4-deck layout.
-    out[ROOT + "PropertyFilter/LoadToDeckFilter.qml"] = [
-        ("        active: songLoading || lockLine\n", "        active: songLoading || lockLine || root.scDeckLocked(deckIndex)\n")]
-    # #49: a networked player's MASTER LED shows the unit's network master, so in
-    # the 4-deck layout it stayed lit while a shadow deck (a CDJ) held master.
-    # There (SC5000/SC6000 boards with isPlayer off, i.e. 4-deck; Config.device.name
-    # is the board, "JP07", and isJP is undefined) it shows the deck's own
-    # master; every other device keeps stock.
-    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"] = [(
-        "            readonly property string isMasterPath: Config.network.hasSyncing\n",
-        "            readonly property string isMasterPath: Config.network.hasSyncing &&\n"
-        "                    !(!Config.device.isPlayer && [\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) >= 0)\n",
-    )]
-    # #263: the motorized players (JP08, JP14) turn the platter and mark its layer for decks 1
-    # and 2 only, the two layers of a stock player. In the 4-deck layout a player holds 1+3,
-    # 2+4, ...: on 2+4 the motor never ran and the platter's touch reached deck 1, on 1+3 deck 3
-    # had neither. engine-ui-guard names the unit's decks in its assignment file
-    # (deckConfig.scDecks, layer A first, so the two motor slots stay 0 and 1); without it, stock.
-    # #329: in the 4-deck layout Engine keeps the ramp-down time per deck group (RampDownTime/DeckLeft and
-    # /DeckRight, no global RampDownTime), and the Stop Time knob writes its group's (stock StopTime.qml: the suffix
-    # of deckConfig.name, which engine-ui-guard sets). Stock Motorized.qml reads only the global property, so on the
-    # SC5000M / SC6000M the platter motor never got the knob's stop time: playback stopped at once whatever the
-    # knob said. The motor reads the property the knob writes; with stock's unnamed deckConfig that is the global one.
-    out["ControlSurfaceModules/ControlSurfaceModules/Motorized.qml"] = [(
-        "        model: [1, 2]\n",
-        "        model: deckConfig.scDecks || [1, 2]\n",
-    ), (
-        '    readonly property real rampDownTime: Planck.getProperty("/Client/Preferences/RampDownTime").translator.value\n',
-        '    readonly property QObjProperty scRampDownTime: Planck.getProperty("/Client/Preferences/RampDownTime"'
-        ' + (deckConfig.name ? "/Deck" + deckConfig.name : ""))\n'
-        "    readonly property real rampDownTime: scRampDownTime && scRampDownTime.translator ? scRampDownTime.translator.value : 0\n",
-    )]
-    # Instant Double as on two stock players (#336 forum list, r2 deck tests). Engine doubles at
-    # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
-    # 4-deck layout's silent copies: with a copy as the only one it loaded the copy, paused, onto
-    # the deck. A copy is known by its slot (the unit's role), never by its file: a copy of a track
-    # on this unit's own stick is that very file (id-1130). Each unit blocks its copy slots for the
-    # other unit's Instant Double (stock /Engine/Deck<n>/Track/InstantDoubleBlocked, set in
-    # scShadowHolds: Engine clears it at every load), so the other unit's Engine counts none of
-    # them and never doubles a deck from its own copy. Engine's own press and list stay. On the
-    # four player boards, in both layouts (2 Decks too since round 5, the maintainer: no drive picked
-    # first there either), the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
-    # as EngineXCycleView), which presses Engine's Instant Double (the same /Engine/Deck<n>/InstantDouble/Sync
-    # as stock's) unless every deck Engine would count is a copy: then it shows the list without them, as
-    # stock shows when there is no deck to double. In the 4-deck layout the list lists all four of the
-    # unit's decks (stock lists VisibleDeckCount, 2 there, while Engine counts four), never shows a copy
-    # and takes a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
-    # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
-    # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
-    # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
-    def id_action(how):
-        return (f"globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble, {how})"
-                " : deckAction.instantDouble")
-    out["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
-        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n",
-        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n"
-        "    property var scInstantDoubleAt: ({})\n"
-        "    // how: 1 SYNC hold, 2 LOAD double press, 3 browse knob double press (for the debug log)\n"
-        "    function scInstantDoubleAction(deck, stock, how) {\n"
-        "        if ([\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
-        "        return function () {\n"
-        "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
-        "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDouble\" + n)\n"
-        "            if (!p || !p.translator) return stock() // no GUI side: stock\n"
-        "            if (now - (scGlobalConfig.scInstantDoubleAt[n] || 0) < 1000) return // stock's guard\n"
-        "            scGlobalConfig.scInstantDoubleAt[n] = now\n"
-        "            const h = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDoubleHow\")\n"
-        "            if (h && h.translator) h.translator.value = how / 4\n"
-        "            p.translator.state = false\n"
-        "            p.translator.state = true\n"
-        "        }\n"
-        "    }\n",
-    )]
-    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
-        "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
-        f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
-    ))
-    out["ControlSurfaceModules/ControlSurfaceModules/Load.qml"] = [(
-        "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action(2)}\n")]
-    out["ControlSurfaceModules/ControlSurfaceModules/private/ActionWithGridCueEdit.qml"] = [(
-        "import InputAssignment 0.1\n", "import InputAssignment 0.1\nimport QtQml 2.12\n"), (
-        "    singleEnabled: true\n    holdEnabled: true\n",
-        "    singleEnabled: true\n    holdEnabled: true\n"
-        "    Component.onCompleted: if (doubleAction && globalConfig.scInstantDoubleAction)\n"
-        "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction, 3)\n",
-    )]
-    picker = ROOT + "Views/RemoteDeckPicker/"
-    # scRole: the unit's own decks in the 4-deck layout ("" otherwise, and every rule below is off).
-    out[picker + "LocalData.qml"] = [(
-        "    property bool isValid: isAnalyzed &&\n",
-        "    property bool scNoCopies: false\n"
-        "    property string scRole: \"\"\n"
-        "    readonly property bool scCopy: scRole !== \"\" && scRole.indexOf(String(deckIndex)) < 0\n"
-        "    property bool isValid: !(scNoCopies && scCopy) && isAnalyzed &&\n",
-    )]
-    # The other unit's copies: blocked by it (its Engine and ours read the stock flag), and its copy
-    # of a deck of ours sits in that deck's slot holding that deck's file, before the block too.
-    out[picker + "RemoteData.qml"] = [
-        ("    property bool isValid: {\n",
-         "    property bool scNoCopies: false\n"
-         "    property string scRole: \"\"\n"
-         "    property bool scBlocked: scBlockedRetriever.result ? scBlockedRetriever.result : false\n"
-         "    JsonRetriever {\n"
-         "        id: scBlockedRetriever\n"
-         "        path: \"/Engine/Deck%1/Track/InstantDoubleBlocked\".arg(deckIndex)\n"
-         "        type: \"state\"\n"
-         "        remoteUuid: remoteData.remoteUuid\n"
-         "    }\n"
-         "    readonly property bool scOurSlot: scRole !== \"\" && scRole.indexOf(String(deckIndex)) >= 0\n"
-         "    readonly property QObjProperty pScOurLoaded: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/SongLoaded\".arg(deckIndex)) : null\n"
-         "    readonly property QObjProperty pScOurPath: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/TrackNetworkPath\".arg(deckIndex)) : null\n"
-         "    function scFile(p) {\n"
-         "        let f = String(p || \"\")\n"
-         "        f = f.slice(f.lastIndexOf(\"/\") + 1)\n"
-         "        try { f = decodeURIComponent(f) } catch (e) {}\n"
-         "        return f.normalize ? f.normalize(\"NFC\") : f\n"
-         "    }\n"
-         "    readonly property bool scMirror: !!(pScOurLoaded && pScOurLoaded.translator && pScOurLoaded.translator.state\n"
-         "        && pScOurPath && pScOurPath.translator) && scFile(trackNetworkPath) !== \"\" && scFile(trackNetworkPath) === scFile(pScOurPath.translator.string)\n"
-         "    readonly property bool scCopy: scRole !== \"\" && (scBlocked || scMirror)\n"
-         "    // The state the rule reads, not arrived yet (JsonRetriever.scRefill asks for it again).\n"
-         "    readonly property bool scUnfilled: [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]\n"
-         "        .some(r => !!r.pRemoteProperty && r.value === \"\")\n"
-         "    function scRefill() {\n"
-         "        for (const r of [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]) r.scRefill()\n"
-         "    }\n"
-         "    property bool isValid: {\n"),
-        ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
-         "        !(scNoCopies && scCopy) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
-    ]
-    no_copies = ("scNoCopies: selectionDialog.scRole !== \"\" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
-                 "                    scRole: selectionDialog.scRole\n")
-    # The other unit's state for one path: stock registers each path once, and one registered while
-    # that unit was still starting (after a restart) never fills. Then its decks counted for neither the
-    # list nor Engine's own Instant Double, which reads the same state (id-1130 round 3). Register it
-    # again until it fills: Unregister, then Register, each cleared first (a repeated value is no change).
-    out[picker + "JsonRetriever.qml"] = [(
-        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n',
-        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n'
-        "\n"
-        "    property int scRefills: 0\n"
-        "    function scRefill() {\n"
-        "        const u = remoteUuid ? Planck.getProperty(\"/RemoteState/%1/Unregister\".arg(remoteUuid)) : null\n"
-        "        if (!pRemoteProperty || value !== \"\" || !path || !u || !u.translator\n"
-        "            || !pRemoteStateAdapterRegister || !pRemoteStateAdapterRegister.translator) return\n"
-        "        u.translator.string = \"\"\n"
-        "        u.translator.string = path\n"
-        "        pRemoteStateAdapterRegister.translator.string = \"\"\n"
-        "        pRemoteStateAdapterRegister.translator.string = path\n"
-        "        scRefills = scRefills + 1\n"
-        "    }\n"
-        "    Timer {\n"
-        "        interval: Math.min(30000, 1000 << Math.min(scRefills, 5))\n"
-        "        running: !!pRemoteProperty && value === \"\"\n"
-        "        repeat: true\n"
-        "        onTriggered: scRefill()\n"
-        "        onRunningChanged: if (!running) scRefills = 0\n"
-        "    }\n",
-    )]
-    out[picker + "RemoteDeckPickerDeck.qml"] = [(
-        "        pDeckInformation.translator.string = jsonMessage\n",
-        "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
-        "        pDeckInformation.translator.string = jsonMessage\n")]
-    out[picker + "RemoteDeckPicker.qml"] = [
-        ("import Embedded\n", "import Embedded\nimport Common\n"),
-        ('    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n',
-         '    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n' + ID_PICKER),
-        ("        id: selection\n", "        id: selection\n        Component.onCompleted: selectionDialog.scSelection = selection\n"),
-        ("                    visualPositioningDelayer.restart()\n                }\n",
-         "                    visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n                }\n"),
-        ("        Timer {\n            id: globalIndexUpdateDelayer\n",
-         "        Timer {\n"
-         "            id: scOnlyRow\n"
-         "            interval: 150\n"
-         "            onTriggered: {\n"
-         "                if (!selectionDialog.shown || selectionDialog.context !== RemoteDeckPickerContext.InstantDouble) return\n"
-         "                var rows = []\n"
-         "                var players = getPlayers()\n"
-         "                for (var i = 0; i < players.length; ++i) {\n"
-         "                    if (typeof players[i].getDeck !== \"function\") continue\n"
-         "                    var count = players[i].deckCount !== undefined ? players[i].deckCount : 4\n"
-         "                    for (var d = 0; d < count; ++d) {\n"
-         "                        var deck = players[i].getDeck(d)\n"
-         "                        if (deck && deck.itemData && deck.itemData.isValid) rows.push(deck)\n"
-         "                    }\n"
-         "                }\n"
-         "                selectionDialog.scIdLog(\"list\", {deck: selectionDialog.targetDeck, rows: rows.length, take: rows.length === 1}, selectionDialog.scIdDecks(selectionDialog.targetDeck))\n"
-         "                if (rows.length === 1) rows[0].triggerSelection()\n"
-         "            }\n"
-         "        }\n\n"
-         "        Timer {\n            id: globalIndexUpdateDelayer\n"),
-        ("                    targetDeck: selectionDialog.targetDeck\n",
-         "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
-        ('                    remoteUuid: uuid ? uuid : ""\n',
-         '                    remoteUuid: uuid ? uuid : ""\n                    ' + no_copies),
-        # This unit's own Layer B is Deck 3 or 4 there, and Engine counts all four decks.
-        ("                deckCount: visibleDeckCount\n",
-         "                deckCount: selectionDialog.scRole !== \"\" ? 4 : visibleDeckCount\n"),
-    ]
-    # #49: a swipe loads the role's own decks (1+3: left 1, right 3), not the stock
-    # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
-    for side, right in (("left", "false"), ("right", "true")):
+    for side in ("left", "right"):
         a = side + "Actions"
         # #224: share the left-action template with Deck 2, including Stems-list exclusion.
         swipe_edits = [
             (f"    readonly property list<string> actionLabels: {a}.map(action => action.display.label)\n",
              '    property bool scStemBusy: false\n'
-             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !(typeof root !== "undefined" && root && root.scIsAZ04) && !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
-             f"    readonly property int scDeck: root.scSwipeDeck({right})\n"
-             "    function scLabel(s) { return scDeck > 0 ? String(s).replace(/\\d+/, scDeck) : s }\n"
-             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : scLabel(action.display.label)).concat(scStem ? [root.scT(\"Stems\")] : [])\n"),
+             '    readonly property bool scStem: !(typeof trackList !== "undefined" && trackList && trackList.isStemsList) && !Planck.librarianController.devicesController.isCurrentDeviceNetworkDrive && ((row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || ""))) ? !(typeof root !== "undefined" && root && root.scScope === "tidal" && root.scTidalLoggedIn) && (row.modelData && row.modelData.uri ? /^streaming:\\/\\/TIDAL\\/Track\\/\\d+$/.test(String(row.modelData.uri)) : !!(row.modelData && row.modelData.trackId > 0 && Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds && /(?:^|[?&\\r\\n])uri=streaming:\\/\\/TIDAL\\/Track\\/(\\d+)(?:#streaming%3A%2F%2FTIDAL%2FTrack%2F\\1)?(?:$|[\\r\\n])/.test(String(Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) || "")))) : !!(row.modelData && row.modelData.trackId > 0)) && !leftActions.some(action => /stem/i.test(String(action.display && action.display.label || "")))\n'
+             f"    readonly property list<string> actionLabels: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(\"Stems\") : action.display.label).concat(scStem ? [root.scT(\"Stems\")] : [])\n"),
             (f"    readonly property list<string> actionCommitMessages: {a}.map(action => action.display.commitMessage)\n",
-             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : \"Stems\") : scLabel(action.display.commitMessage)).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : \"Stems\")] : [])\n"),
+             f"    readonly property list<string> actionCommitMessages: {a}.map(action => /^stems?$/i.test(String(action.display && action.display.label || \"\")) ? root.scT(scStemBusy ? \"Please wait...\" : \"Stems\") : action.display.commitMessage).concat(scStem ? [root.scT(scStemBusy ? \"Please wait...\" : \"Stems\")] : [])\n"),
             (f"    readonly property list<color> actionColors: {a}.map(action => action.display.color)\n",
              f"    readonly property list<color> actionColors: {a}.map(action => action.display.color).concat(scStem ? [Style.systemBlue01Color] : [])\n"),
             (f"        {a}[actionIndex].trigger(row.index)\n",
@@ -13117,50 +12150,19 @@ def edits(dev: bool):
              # Stock read the message before the trigger, when the answer was not known yet.
              "            textCommitValid = actionCommitMessages[actionIndex]\n"
              '            if (!scStemmed && !(row.isStreamingTrack || row.streamingProviderName || /^streaming:\\/\\//i.test(String(row.modelData && row.modelData.uri || "")) || /uri=streaming:\\/\\//i.test(String(Planck.librarianController && Planck.librarianController.collectionController && Planck.librarianController.collectionController.getTrackUrisFromUniversalIds ? Planck.librarianController.collectionController.getTrackUrisFromUniversalIds([row.modelData.trackId]) : "")))) Planck.librarianController.stemsQueueManager.startRenderTracks(String(row.modelData.trackId))\n'
-             f"        }} else if (scDeck > 0 && /\\d/.test({a}[actionIndex].display.label)) {{\n"
-             "            trackList.pCurrentIndex.translator.unnormalized = row.index\n"
-             "            Planck.getProperty(\"/Client/Librarian/LoadToDeck%1\".arg(scDeck)).translator.state = true\n"
              f"        }} else {a}[actionIndex].trigger(row.index)\n"),
-            ("    textSwipeInvalid: ((readyToCommit", "    textSwipeInvalid: scDeck > 0 ? \"\" : ((readyToCommit"),
         ]
         out[ROOT + f"Views/BrowseView/Components/Components/Swipe{side.title()}Item.qml"] = [
             (old.replace("leftActions", a), new.replace("leftActions", a))
             for old, new in swipe_edits
         ]
-    # #171 uses the stock Mixer Menu -> Channels -> Input selectors. Its
-    # C++ labels need the same live dictionary as the QML literals.
+    # Mixer Menu -> Channels -> Input selectors live i18n.
     out[ROOT + "Views/MixerMenu/Pages/ChannelsPageItems/InputSelect.qml"] = [
-        ("property MixerMenuChannelSection controller",
-         '''property MixerMenuChannelSection controller
-    // SC LIVE 4 Bluetooth/Computer routes are unverified. Keep native indices
-    // when filtering the visible options, including the original icon mapping.
-    readonly property var scInputIndexes: {
-        const result = []
-        if (controller) for (let i = 0; i < controller.inputs.length; i++) {
-            const name = controller.inputs[i]
-            if (Config.device.name !== "JP21" || name === "Engine" || name === "Line In") result.push(i)
-        }
-        return result
-    }
-    readonly property string scAuxChannel: Config.device.name === "JP21" && Config.audio.hasSoftwareLineIn && inputSelect.controller
-        ? (String(inputSelect.controller.title).match(/[34]/) || [""])[0] : ""
-    readonly property var scAuxLine: scAuxChannel ? Planck.getProperty("/Engine/Mixer/Channel" + scAuxChannel + "/Line") : null
-    readonly property bool scAuxLineActive: !!scAuxLine && !!scAuxLine.translator && scAuxLine.translator.state'''),
         ('text: "Input"', 'text: root.scT("Input")'),
-        ("inputSelect.controller.selectInput(index)",
-         '''const nativeIndex = inputSelect.scInputIndexes[index]
-            inputSelect.controller.selectInput(nativeIndex)
-            // An empty channel's native currentInput can remain Engine while
-            // Line is true. Clear that native switch explicitly on Engine.
-            if (scAuxLine && scAuxLine.translator && inputSelect.controller.inputs[nativeIndex] === "Engine")
-                scAuxLine.translator.state = false'''),
         ("labelText: inputSelect.controller.currentInput",
-         'labelText: root.scT(inputSelect.scAuxLineActive ? "Line In" : inputSelect.controller.currentInput)'),
-        ("i < inputSelect.controller.inputs.length", "i < inputSelect.scInputIndexes.length"),
+         'labelText: root.scT(inputSelect.controller.currentInput)'),
         ("optionName: inputSelect.controller.inputs[i],",
-         'optionName: root.scT(inputSelect.controller.inputs[inputSelect.scInputIndexes[i]]),'),
-        ("optionIcon: inputSelect.controller.inputIcons[i],",
-         "optionIcon: inputSelect.controller.inputIcons[inputSelect.scInputIndexes[i]],"),
+         'optionName: root.scT(inputSelect.controller.inputs[i]),'),
     ]
     out[ROOT + "Views/MixerMenu/MixerMenu.qml"] = [
         ("text: modelData.title", 'text: root.scT(modelData.title)'),
@@ -13282,210 +12284,43 @@ def edits(dev: bool):
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
     })
     scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
-    # Keep the stock carousel, entries, controls and native popup selection.
-    # A touch tap latches it open; the hardware Selecting property is a
-    # momentary hold on consoles with a physical Sweep FX button.
-    scaled[v + "MainView/Fx/SweepFxSelectCarousel.qml"] = [
-        ('Loader {\n', '''Loader {
-    id: scSweepCarousel
-    readonly property bool scTouchOpen: Config.audio.fx.hasNHFx && typeof root !== "undefined" && root.scMixstreamSweepOpen
-'''),
-        ('visible: view.popup.visible\n', 'visible: view.popup.visible || scSweepCarousel.scTouchOpen\n'),
-        ('hasCloseButton: view.popup.hasCloseButton\n', 'hasCloseButton: view.popup.hasCloseButton || scSweepCarousel.scTouchOpen\n'),
-        ('onAccepted: result => view.popup.select(result)\n', '''onAccepted: result => {
-            if (scSweepCarousel.scTouchOpen) {
-                // Native model order differs from SweepEffect's wire values.
-                // The hold-button adapter has no active selection on a touch
-                // tap; write the same native Type property as SweepFxSelect.
-                const types = {"Filter": 1, "Wash": 2, "Dub Echo": 3, "Noise": 5, "Filter Roll": 4}
-                const type = types[view.popup.entries[result]]
-                if (type !== undefined) for (let ch = 1; ch <= 2; ch++) {
-                    const p = Planck.getProperty("/Engine/Mixer/Channel" + ch + "/SweepFx/Type")
-                    if (p && p.translator) p.translator.unnormalized = type
-                }
-                root.scMixstreamSweepOpen = false
-            } else view.popup.select(result)
-        }
-'''),
-        ('onRejected: view.popup.abort()\n', '''onRejected: {
-            if (scSweepCarousel.scTouchOpen) root.scMixstreamSweepOpen = false
-            view.popup.abort()
-        }
-'''),
-    ]
-    # #166 / #261 / #286: compact Numark decks (NH08/NH08S/NH10) have four pads.
-    # When Beat Jump bank is enabled, show performance pads (row 1) and Beat Jump (row 2)
-    # simultaneously without sacrificing either. Sweep FX is a single "△" button that opens
-    # stock's Sweep FX popup when tapped; the Stems EQ switch is a Settings -> Playback row
-    # (STEMS_EQ_DECKS_ENTRY), so the Pad bar keeps only what the pads need.
-    old_pads_layout = '''        GridLayout {
-            id: padsLayout
-            objectName: "Deck_Pads_Layout"
-
-            columns: isWideLayout ? 8 : 4
-            columnSpacing: 4
-            rowSpacing: 4
-            Layout.leftMargin: padViewDeckModeSelect.showModeSelectUI && !isPadLayoutMirrored ? 0 : 16
-            Layout.rightMargin: padViewDeckModeSelect.showModeSelectUI && isPadLayoutMirrored ? 0 : 16
-            Layout.topMargin: 16
-            Layout.bottomMargin: 16
-            Layout.fillWidth: true
-
-            readonly property string padViewMode: padViewDeckModeSelect.padViewMode
-
-            Repeater {
-                model: pads.padViewDeckModeSelect.padViews.length
-
-                Pad {
-                    objectName: "Deck_Pad"
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-
-                    required property int index
-                    readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[index]
-                    model: view.model
+    # Pass deckIndex / padMode / slotIndex to Pad.qml for Hot Cue Loop badge rendering.
+    scaled[ROOT + "Items/Pads/Pads.qml"].extend([(
+        '''                    model: view.model
                     padStyle: view.padStyle
-                }
-            }
-        }
-    }
-}'''
-    new_pads_layout = '''        // Mixstream-only controls are created only there: stock rebuilds Pads at every layer switch (#222).
-        Loader {
-            visible: pads.scMixstream
-            active: pads.scMixstream
-            Layout.preferredWidth: 44
-            Layout.fillHeight: true
-            Layout.leftMargin: isPadLayoutMirrored ? 0 : 16
-            Layout.rightMargin: isPadLayoutMirrored ? 16 : 0
-            Layout.topMargin: pads.scMixstream ? 4 : 16
-            Layout.bottomMargin: pads.scMixstream ? 4 : 16
-            sourceComponent: Button {
-                objectName: "MixstreamSweepFx" + pads.deckIndex
-                padding: 0
-                font.pixelSize: 18
-                text: "△"
-                enabled: Config.ui.hasSweepFxSelectionPopup
-                background: Rectangle {
-                    color: parent.down ? Style.surface03Color : Style.surface02Color
-                    radius: 4
-                    border.width: 1
-                    border.color: Style.surface03Color
-                }
-                onClicked: root.scMixstreamSweepOpen = true
-            }
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.leftMargin: padViewDeckModeSelect.showModeSelectUI && !isPadLayoutMirrored ? 0 : 16
-            Layout.rightMargin: padViewDeckModeSelect.showModeSelectUI && isPadLayoutMirrored ? 0 : 16
-            Layout.topMargin: pads.scMixstream ? 4 : 16
-            Layout.bottomMargin: pads.scMixstream ? 4 : 16
-            spacing: pads.scBeatJumpBank ? 3 : 0
-
-            GridLayout {
-                id: padsLayout
-                objectName: "Deck_Pads_Layout"
-
-                columns: isWideLayout ? 8 : 4
-                columnSpacing: 4
-                rowSpacing: 4
-                Layout.fillWidth: true
-
-                readonly property string padViewMode: padViewDeckModeSelect.padViewMode
-
-                Repeater {
-                    model: pads.padViewDeckModeSelect.padViews.length
-
-                    Pad {
-                        objectName: "Deck_Pad"
-                        Layout.fillWidth: true
-                        implicitHeight: 32
-
-                        required property int index
-                        readonly property PadViewInterface view: pads.padViewDeckModeSelect.padViews[index]
-                        model: view.model
-                        padStyle: view.padStyle
-                        scDeckIndex: pads.deckIndex
-                        scPadMode: padsLayout.padViewMode
-                        scSlotIndex: index
-                    }
-                }
-            }
-
-            RowLayout {
-                objectName: "MixstreamBeatJumpBank" + pads.deckIndex
-                visible: pads.scBeatJumpBank
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 4
-                Repeater {
-                    model: pads.scBeatJumpBank ? [
-                        {label: "Jump −", action: "JumpBack"},
-                        {label: "Jump +", action: "JumpForward"},
-                        {label: "½", action: "BeatJumpHalve"},
-                        {label: "×2", action: "BeatJumpDouble"}
-                    ] : []
-                    delegate: Button {
-                        required property var modelData
-                        objectName: "Mixstream" + modelData.action + pads.deckIndex
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
-                        font.pixelSize: 13
-                        font.bold: true
-                        background: Rectangle {
-                            color: parent.down ? Style.surface03Color : Style.surface02Color
-                            radius: 4
-                            border.width: 1
-                            border.color: Style.surface03Color
-                        }
-                        text: typeof root !== "undefined" && root.scT ? root.scT(modelData.label) : modelData.label
-                        onClicked: pads.scJump(modelData.action)
-                    }
-                }
-            }
-        }
-    }
-}'''
-    scaled[ROOT + "Items/Pads/Pads.qml"].extend([
-        ('    required property int deckIndex\n', '''    required property int deckIndex
-    readonly property bool scMixstream: Config.audio.fx.hasNHFx
-    readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && typeof root !== "undefined" && !!root.scBeatJumpPads
-    function scJump(action) {
-        const p = Planck.getProperty("/Engine/Deck" + deckIndex + "/Track/BeatJump/" + action)
-        if (p && p.translator) p.translator.state = true
-    }
-'''),
-        (old_pads_layout, new_pads_layout),
-    ])
+                }''',
+        '''                    model: view.model
+                    padStyle: view.padStyle
+                    scDeckIndex: pads.deckIndex
+                    scPadMode: padsLayout.padViewMode
+                    scSlotIndex: index
+                }''',
+    )])
     # Pad LED Brightness on the hardware pads. The controller QML runs in its own engine
     # (no `root`), so its one GlobalAssignmentConfig reads ledBrightness from stream-sync
-    # and the pad LEDs scale what ColorOutputAssignment sends.
+    # and /GUI/Scripted/EngineXPadBrightness, and the pad / mode / platter RGB LEDs resend.
     scaled["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
         '    objectName: "Global Assignment Config"\n',
         '    id: scGlobalConfig\n'
         '    objectName: "Global Assignment Config"\n'
         '    property real scPadBrightness: 1\n'
         '    property bool scPadBrightnessLive: false\n'
+        '    property int scPadBrightnessPropVal: 0\n'
+        '    property int scPadBrightnessPollVal: 0\n'
         '    property var scPollXhr: null\n'
         '    property string scPollDigest: ""\n'
         '    property var pPadBrightness: Planck.getProperty("/GUI/Scripted/EngineXPadBrightness")\n'
         '    readonly property real scPadBrightnessSignal: pPadBrightness && pPadBrightness.translator ? pPadBrightness.translator.value : 0\n'
         '    onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()\n'
         '    property bool scSwapLoopOrder: false\n'
-        '    property bool scPitchBendBeatJump: false\n'
-        '    // Beat Jump pad mode on every non-Mixstream board (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
-        '    // Controller engine only: an Engine restart clears it; per deck: a Layer or 4-deck switch keeps it.\n'
+        '    // Beat Jump pad mode (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
+        '    // Controller engine only: an Engine restart clears it; per deck: a Layer switch keeps it.\n'
         '    // The setting comes from /GUI/Scripted/EngineXBeatJumpPads (0 not published yet, 0.5 Off, 1 On; the 500 ms\n'
-        '    // timer reads it) or else the 10 s HTTP poll; it is Off by default on every board.\n'
-        '    readonly property bool scBeatJumpHardware: ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) < 0\n'
-        '    property var pBeatJumpPads: scBeatJumpHardware ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads") : null\n'
+        '    // timer reads it) or else the 10 s HTTP poll; it is Off by default.\n'
+        '    property var pBeatJumpPads: Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")\n'
         '    property real scBeatJumpPadsState: 0\n'
         '    property bool scBeatJumpPadsPolled: false\n'
-        '    readonly property bool scBeatJumpPads: scBeatJumpHardware && (scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled)\n'
+        '    readonly property bool scBeatJumpPads: scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled\n'
         '    property int scBeatJumpDecks: 0\n'
         '    onScBeatJumpPadsChanged: if (!scBeatJumpPads) scBeatJumpDecks = 0\n'
         '    function scBeatJumpBit(deckPath) {\n'
@@ -13498,7 +12333,6 @@ def edits(dev: bool):
         '        if (next !== scBeatJumpDecks) scBeatJumpDecks = next\n'
         '    }\n'
         '    function scSyncBeatJumpPadsFromState() {\n'
-        '        if (!scGlobalConfig.scBeatJumpHardware) return // Mixstream uses its on-screen Beat Jump bank only\n'
         '        if (!scGlobalConfig.pBeatJumpPads || !scGlobalConfig.pBeatJumpPads.translator)\n'
         '            scGlobalConfig.pBeatJumpPads = Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")\n'
         '        const t = scGlobalConfig.pBeatJumpPads && scGlobalConfig.pBeatJumpPads.translator\n'
@@ -13508,27 +12342,6 @@ def edits(dev: bool):
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
-        '    property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]\n'
-        '    readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]\n'
-        '    property var pMixstreamFxSlots: !scBeatJumpHardware ? [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i)) : []\n'
-        '    function scSyncMixstreamFxFromState() {\n'
-        '        if (scGlobalConfig.scBeatJumpHardware) return\n'
-        '        if (!scGlobalConfig.pMixstreamFxSlots || scGlobalConfig.pMixstreamFxSlots.length < 4)\n'
-        '            scGlobalConfig.pMixstreamFxSlots = [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i))\n'
-        '        const next = []\n'
-        '        for (let i = 0; i < 4; i++) {\n'
-        '            if (!scGlobalConfig.pMixstreamFxSlots[i] || !scGlobalConfig.pMixstreamFxSlots[i].translator)\n'
-        '                scGlobalConfig.pMixstreamFxSlots[i] = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxSlot" + i)\n'
-        '            const t = scGlobalConfig.pMixstreamFxSlots[i] && scGlobalConfig.pMixstreamFxSlots[i].translator\n'
-        '            const v = t ? t.value : 0\n'
-        '            const idx = Math.round(v * 32.0) - 1\n'
-        '            if (v <= 0 || idx < 0 || idx >= scGlobalConfig.scMixstreamFxAll.length) return\n'
-        '            next.push(scGlobalConfig.scMixstreamFxAll[idx])\n'
-        '        }\n'
-        '        let diff = !scGlobalConfig.scMixstreamFx || scGlobalConfig.scMixstreamFx.length !== 4\n'
-        '        if (!diff) for (let i = 0; i < 4; i++) if (scGlobalConfig.scMixstreamFx[i] !== next[i]) { diff = true; break }\n'
-        '        if (diff) scGlobalConfig.scMixstreamFx = next\n'
-        '    }\n'
         '    readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]\n'
         '    property var scPadModeSlots: ["Default", "Default", "Default", "Default"]\n'
         '    property var pPadModeSlots: [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXPadModeSlot" + i))\n'
@@ -13599,7 +12412,10 @@ def edits(dev: bool):
         '        const n = t ? Math.round(t.value * 100) : 0\n'
         '        if (n < 20 || n > 100) return\n'
         '        scGlobalConfig.scPadBrightnessLive = true\n'
-        '        scGlobalConfig.scPadBrightness = n / 100\n'
+        '        if (n !== scGlobalConfig.scPadBrightnessPropVal) {\n'
+        '            scGlobalConfig.scPadBrightnessPropVal = n\n'
+        '            scGlobalConfig.scPadBrightness = n / 100\n'
+        '        }\n'
         '    }\n'
         '    function scSyncReverseJogFromState() {\n'
         '        if (!scGlobalConfig.pReverseJogLeft || !scGlobalConfig.pReverseJogLeft.translator)\n'
@@ -13624,7 +12440,6 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncReverseJogFromState()\n'
         '            scGlobalConfig.scSyncPadBrightnessFromState()\n'
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
-        '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
         '        }\n'
         '    }\n'
@@ -13641,16 +12456,16 @@ def edits(dev: bool):
         '                        const j = JSON.parse(x.responseText)\n'
         '                        if (dg) scGlobalConfig.scPollDigest = dg\n'
         '                        const n = parseInt(j.ledBrightness)\n'
-        '                        if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100\n'
+        '                        if (n >= 20 && n <= 100 && n !== scGlobalConfig.scPadBrightnessPollVal) {\n'
+        '                            scGlobalConfig.scPadBrightnessPollVal = n\n'
+        '                            scGlobalConfig.scPadBrightness = n / 100\n'
+        '                        }\n'
         '                        scGlobalConfig.scSwapLoopOrder = !!j.swapLoopOrder\n'
         '                        scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
         '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
-        '                        scGlobalConfig.scPitchBendBeatJump = !!j.pitchBendBeatJump\n'
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
         '                        if (j.bpmDecimals !== undefined)\n'
         '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
-        '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
-        '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
         '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
         '                            scGlobalConfig.scPadModeSlots = j.padModeSlots\n'
         '                            if (j.padModeSlots.indexOf("BEAT_JUMP") < 0 && scGlobalConfig.scCustomBeatJumpDecks !== 0)\n'
@@ -13689,20 +12504,6 @@ def edits(dev: bool):
         # JP07's AutoLoop has no loopInactiveShiftTurnAction (default None), so the swapped turn did nothing.
         ("        readonly property bool beatJumpEnabled: module.loopInactiveShiftTurnAction === Action.BeatJump &&",
          '        readonly property bool beatJumpEnabled: (module.loopInactiveShiftTurnAction === Action.BeatJump || (typeof globalConfig !== "undefined" && globalConfig && !!globalConfig.scSwapLoopOrder)) &&')]
-    # #286: allow Mixstream pitch-bend - / + buttons to trigger Beat Jump back/forward (Shift keeps Speed Range).
-    scaled["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"] = [
-        ('    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n',
-         '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
-         '    readonly property bool scBeatJumpActive: typeof globalConfig !== "undefined" && globalConfig && !!globalConfig.scPitchBendBeatJump\n'),
-        ('                    direction: "Backward",\n',
-         '                    direction: "Backward",\n                    jumpAction: "JumpBack",\n'),
-        ('                    direction: "Forward",\n',
-         '                    direction: "Forward",\n                    jumpAction: "JumpForward",\n'),
-        ('                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
-         '                        path: deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
-        ('                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n',
-         '                        deckConfig.activeDeckTrackPath + (module.scBeatJumpActive ? ("BeatJump/" + model.jumpAction) : ("Nudge%1".arg(model.direction)))\n'),
-    ]
     # BPM Decimals = 2 snaps near whole tempos; outside the window keep the stock value.
     scaled["ControlSurfaceModules/ControlSurfaceModules/SpeedSlider.qml"] = [
         ('    property bool invert: false\n',
@@ -13776,25 +12577,6 @@ def edits(dev: bool):
          '            midiIndex: module.centreLedNote\n            path: deckConfig.activeDeckPath + "SpeedNeutral"\n'
          '            minimum: module.scCentreZoneLit ? maximum : 0\n'),
     ]
-    # #286: allow Mixstream hardware FX buttons (slots 1-4) to select any stock Mixstream effect.
-    scaled["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectButtons.qml"] = [
-        ('        Item {\n',
-         '        Item {\n'
-         '            readonly property string scSlotFx: (typeof globalConfig !== "undefined" && globalConfig && globalConfig.scMixstreamFx && index >= 0 && index < globalConfig.scMixstreamFx.length) ? globalConfig.scMixstreamFx[index] : model.fxName\n'
-         '            readonly property string scSlotFxEngine: scSlotFx === "Flanger (-)" ? "Flanger (\\u2013)" : scSlotFx\n'),
-        ('                        for (const name of fxConfig.channelNames) {\n'
-         '                            fxConfig.channel[name].pFxType.translator.string = model.fxName\n'
-         '                        }\n',
-         '                        for (const name of fxConfig.channelNames) {\n'
-         '                            fxConfig.channel[name].pFxType.translator.string = scSlotFxEngine\n'
-         '                        }\n'
-         '                        if (typeof Planck !== "undefined" && Planck && Planck.getProperty) {\n'
-         '                            const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")\n'
-         '                            if (pSlot && pSlot.translator) pSlot.translator.value = (index + 1) / 8.0\n'
-         '                        }\n'),
-        ('                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === model.fxName\n',
-         '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === scSlotFxEngine\n'),
-    ]
     # #152: unlock Shift + Cue (PFL) channel-strip mode toggle (EQ <-> Stems Level) on all
     # mixer boards, apply a C1-continuous logarithmic audio-taper curve on the cut half of
     # Stems EQ knobs (stock StemsLevel maps [0, 0.5] linearly to [-40, 0] dB, making 11:00
@@ -13830,11 +12612,39 @@ def edits(dev: bool):
         ("            cc: module.bassCC\n            output: ValueOutput {\n",
          "            cc: module.bassCC\n" + stem_xform + "            output: ValueOutput {\n"),
     ]
+    # PRIME 4+ hardware quick-cycle: SHIFT + Sweep FX button (Filter/Echo/Wash/Noise) cycles that button's
+    # EngineX Pioneer Color FX via /GUI/Scripted/EngineXCfxCycle; unshifted presses remain 100% stock.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/SweepFxSelect.qml"] = [(
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if (!assignmentEnabled || !value) {\n"
+        "                            return\n"
+        "                        }\n",
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if (!assignmentEnabled || !value) {\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.shift) {\n"
+        "                            let scSlot = -1\n"
+        "                            if (typeof SweepEffect !== \"undefined\") {\n"
+        "                                if (model.fxIndex === SweepEffect.DualFilter) scSlot = 0\n"
+        "                                else if (model.fxIndex === SweepEffect.DubEcho) scSlot = 1\n"
+        "                                else if (model.fxIndex === SweepEffect.Wash) scSlot = 2\n"
+        "                                else if (model.fxIndex === SweepEffect.NoiseSweep) scSlot = 3\n"
+        "                            }\n"
+        "                            if (scSlot < 0 && typeof index === \"number\" && index >= 0 && index < 4) scSlot = index\n"
+        "                            if (scSlot >= 0) {\n"
+        "                                const pCycle = Planck.getProperty(\"/GUI/Scripted/EngineXCfxCycle\")\n"
+        "                                if (pCycle && pCycle.translator) {\n"
+        "                                    pCycle.translator.value = (scSlot + 1) * 0.1 + 0.01\n"
+        "                                    return\n"
+        "                                }\n"
+        "                            }\n"
+        "                        }\n",
+    )]
     scaled["ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"] = [(
         "    property int ledType: LedType.None\n",
         "    property int ledType: LedType.None\n"
-        "    // Beat Jump pad mode (SC5000 / SC5000M / SC6000 / SC6000M, globalConfig.scBeatJumpPads): LOOP lit, the others\n"
-        "    // unlit in the colour Engine gives an unselected mode button (LOOP's own while LOOP is unselected).\n"
+        "    // Beat Jump pad mode (Shift + LOOP, globalConfig.scBeatJumpPads) and custom Pad Mode Button slots.\n"
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
         "    readonly property bool scHasCustomPadModes: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scHasCustomPadModes\n"
@@ -13855,26 +12665,13 @@ def edits(dev: bool):
         "        }\n"
         "        return \"#6f6f6f\"\n"
         "    }\n"
-        "    // 4-pad models: STEMS only uses pads 1-4; keep IndexOffset at 0 on every 4-pad board (including JP20 / SC LIVE 2),\n"
-        "    // while scFourPad gates the BankedPadModeSelect double-tap/CUE-exit override to models without a software Bank button.\n"
-        "    readonly property bool scFourPad: typeof Config !== \"undefined\" && Config && Config.device && Config.device.hardwarePadsCount > 0 && Config.device.hardwarePadsCount <= 4 && !Config.device.hasSWBankButton\n"
-        "    readonly property var scPStemmed: typeof deckConfig !== \"undefined\" && deckConfig ? Planck.getProperty((deckConfig.activeDeckTrackPath || (deckConfig.activeDeckPath + \"Track/\")) + \"Stemmed\") : null\n"
-        "    readonly property bool scStemsAvailable: !!(scPStemmed && scPStemmed.translator && scPStemmed.translator.state)\n"
-        "    function scResetStemsPage() {\n"
-        "        if (typeof Config !== \"undefined\" && Config && Config.device && Config.device.hardwarePadsCount > 0 && Config.device.hardwarePadsCount <= 4 && typeof deckConfig !== \"undefined\" && deckConfig && deckConfig.padsModeIsStems && deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator && deckConfig.padIndexOffset !== 0) {\n"
-        "            deckConfig.pPadIndexOffset.translator.unnormalized = 0\n"
-        "        }\n"
-        "    }\n"
-        "    Component.onCompleted: module.scResetStemsPage()\n"
         "    Connections {\n"
         "        target: typeof deckConfig !== \"undefined\" ? deckConfig : null\n"
         "        ignoreUnknownSignals: true\n"
         "        function onPadsModeChanged() {\n"
         "            if (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
-        "            module.scResetStemsPage()\n"
         "        }\n"
-        "        function onPadIndexOffsetChanged() { module.scResetStemsPage() }\n"
         "    }\n",
     ), (
         "            readonly property bool lit: pLit.translator && pLit.translator.state\n"
@@ -13889,8 +12686,7 @@ def edits(dev: bool):
         "                : pLit.translator && pLit.translator.state\n"
         "            readonly property bool flash: module.scBeatJumpOn ? false\n"
         "                : (module.scCustomBeatJumpOn || module.scHasCustomPadModes)\n"
-        "                    ? (module.scCustomOwnerIndex >= 0\n"
-        "                        ? (model.index === module.scCustomOwnerIndex && !module.scCustomBeatJumpOn && module.scFourPad && deckConfig.padIndexOffset > 0 && button.scCustomMode !== \"STEMS\")\n"
+        "                    ? (module.scCustomOwnerIndex >= 0 ? false\n"
         "                        : (button.scCustomMode === \"Default\" && !!(pFlash.translator && pFlash.translator.state)))\n"
         "                : pFlash.translator && pFlash.translator.state\n"
         "            readonly property color color: module.scBeatJumpOn\n"
@@ -13905,13 +12701,6 @@ def edits(dev: bool):
         "                            ? (pLit.translator && pLit.translator.state ? module.scDimModeColor : (pColor.translator && pColor.translator.color))\n"
         "                            : (pColor.translator && pColor.translator.color)))\n"
         "                : pColor.translator && pColor.translator.color\n",
-    ), (
-        "            ValueNoteAssignment {\n"
-        "                id: padModeSelect\n",
-        "            property double scStemsLatchedAt: 0\n"
-        "            property double scExitedStemsAt: 0\n\n"
-        "            ValueNoteAssignment {\n"
-        "                id: padModeSelect\n",
     ), (
         "                        if (globalConfig.shift) {\n"
         "                            Planck.getProperty(\n",
@@ -13941,75 +12730,27 @@ def edits(dev: bool):
         "                                }\n"
         "                                if (typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                                    globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
-        "                                if (deckConfig.padsMode === customMode && module.scFourPad && customMode !== \"STEMS\") {\n"
-        "                                    if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
-        "                                        deckConfig.pPadIndexOffset.translator.unnormalized = deckConfig.padIndexOffset > 0 ? 0 : 4\n"
-        "                                    }\n"
-        "                                } else {\n"
-        "                                    if (deckConfig.pPadsView && deckConfig.pPadsView.translator) {\n"
-        "                                        deckConfig.pPadsView.translator.string = customMode\n"
-        "                                    }\n"
-        "                                    if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
-        "                                        const autoOff = (typeof Config !== \"undefined\" && Config.audio && Config.audio.deck && Config.audio.deck.defaultAutoLoopBankPadOffset !== undefined)\n"
-        "                                            ? Config.audio.deck.defaultAutoLoopBankPadOffset : (deckConfig.defaultBankPadOffset || 0)\n"
-        "                                        deckConfig.pPadIndexOffset.translator.unnormalized = customMode === \"AUTO\" ? autoOff : 0\n"
-        "                                    }\n"
+        "                                if (deckConfig.pPadsView && deckConfig.pPadsView.translator) {\n"
+        "                                    deckConfig.pPadsView.translator.string = customMode\n"
+        "                                }\n"
+        "                                if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
+        "                                    const autoOff = (typeof Config !== \"undefined\" && Config.audio && Config.audio.deck && Config.audio.deck.defaultAutoLoopBankPadOffset !== undefined)\n"
+        "                                        ? Config.audio.deck.defaultAutoLoopBankPadOffset : (deckConfig.defaultBankPadOffset || 0)\n"
+        "                                    deckConfig.pPadIndexOffset.translator.unnormalized = customMode === \"AUTO\" ? autoOff : 0\n"
         "                                }\n"
         "                                return\n"
         "                            }\n"
         "                            if (module.scCustomBeatJumpOn && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
-        "                            const now = Date.now()\n"
-        "                            if (model.index === 0 && module.scFourPad && !deckConfig.padsModeIsStems && now - button.scExitedStemsAt < 350) {\n"
-        "                                button.scExitedStemsAt = 0\n"
-        "                                return\n"
-        "                            }\n"
-        "                            if (model.index === 0 && now - button.scStemsLatchedAt < 350) {\n"
-        "                                button.scStemsLatchedAt = 0\n"
-        "                                button.scExitedStemsAt = 0\n"
-        "                                if (module.scFourPad) {\n"
-        "                                    if (module.scStemsAvailable) {\n"
-        "                                        if (!deckConfig.padsModeIsStems && deckConfig.pPadsView && deckConfig.pPadsView.translator) {\n"
-        "                                            deckConfig.pPadsView.translator.string = \"STEMS\"\n"
-        "                                        }\n"
-        "                                        module.scResetStemsPage()\n"
-        "                                        return\n"
-        "                                    }\n"
-        "                                } else if (deckConfig.padsModeIsStems) {\n"
-        "                                    module.scResetStemsPage()\n"
-        "                                    return\n"
-        "                                }\n"
-        "                            }\n"
-        "                            const wasStems = deckConfig.padsModeIsStems\n"
-        "                            if (model.index === 0 && wasStems && module.scFourPad) {\n"
-        "                                button.scStemsLatchedAt = 0\n"
-        "                                button.scExitedStemsAt = now\n"
-        "                                if (deckConfig.pPadsView && deckConfig.pPadsView.translator) {\n"
-        "                                    deckConfig.pPadsView.translator.string = \"CUES\"\n"
-        "                                }\n"
-        "                                if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator) {\n"
-        "                                    deckConfig.pPadIndexOffset.translator.unnormalized = 0\n"
-        "                                }\n"
-        "                                return\n"
-        "                            }\n"
         "                            Planck.getProperty(\n"
         "                                `${deckConfig.activeDeckPath}PadModeButton${model.index}Pressed`\n"
         "                            ).translator.trigger()\n"
-        "                            if (model.index === 0 && !wasStems) {\n"
-        "                                button.scStemsLatchedAt = now\n"
-        "                            }\n"
         "                        }\n",
-    )]
-    # SC LIVE 2 (JP20, the only board using SWBank.qml): STEMS only has 4 pads, so BANK
-    # must stay a no-op in STEMS instead of flipping to blank page 2 and blinking the BANK LED.
-    scaled["ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml"] = [(
-        "                if (value > 0.5) {\n",
-        "                if (value > 0.5 && !deckConfig.padsModeIsStems) {\n",
     )]
     scaled["ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml"] = [(
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n",
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n"
-        "    // Beat Jump pad mode (players, Shift + LOOP): pad 1 is the stock JumpBack and pad 2 the stock JumpForward, on the\n"
+        "    // Beat Jump pad mode (Shift + LOOP): pad 1 is the stock JumpBack and pad 2 the stock JumpForward, on the\n"
         "    // deck's own beat jump length (the stock Beat Jump buttons' properties); pads 3-8 and Shift + pad do nothing.\n"
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
@@ -14033,7 +12774,9 @@ def edits(dev: bool):
         "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
         "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
         "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
+        "        const pLo = Planck.getProperty(base + \"LoopRegionOutPosition\" + slot)\n"
+        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator) || !(pLo && pLo.translator)) return false\n"
+        "        if (!(pLo.translator.value > pLp.translator.value + 512)) return false\n"
         "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
         "    }\n",
     ), (
@@ -14100,170 +12843,6 @@ def edits(dev: bool):
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
         "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && ((pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
-    )]
-    # Beat Jump pad mode on QuadPads (PRIME 4 G2 / JP24 MPCe pads): XY and Quadrant modes.
-    scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadsXYMode.qml"] = [(
-        "    readonly property string path: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n",
-        "    readonly property string path: deckConfig.activeDeckPath + \"Pads/Pad%1/\".arg(padIndex)\n"
-        "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
-        "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
-        "    function scBeatJumpPress(padIdx) {\n"
-        "        const action = [\"JumpBack\", \"JumpForward\"][padIdx - 1]\n"
-        "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
-        "        const t = p && p.translator\n"
-        "        if (t && t.editable !== false) t.state = true\n"
-        "    }\n"
-        "    function scCustomBeatJumpPress(padIdx) {\n"
-        "        const action = [\"JumpBack\", \"JumpForward\", \"BeatJumpHalve\", \"BeatJumpDouble\"][padIdx - 1]\n"
-        "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
-        "        const t = p && p.translator\n"
-        "        if (t && t.editable !== false) t.state = true\n"
-        "    }\n"
-        "    function scIsHotCueLoop(slot) {\n"
-        "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
-        "        const base = deckConfig.activeDeckTrackPath\n"
-        "        const pEx = Planck.getProperty(base + \"QuickCue\" + slot + \"Exists\")\n"
-        "        const pFl = Planck.getProperty(base + \"LoopRegionFilled\" + slot)\n"
-        "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
-        "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
-        "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
-        "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
-        "    }\n",
-    ), (
-        "        output: ActionOutput {\n"
-        "            target: PropertyTarget {\n"
-        "                path: globalConfig.leftParameter\n"
-        "                    ? quadPad.pathActiveOnLoad\n"
-        "                    : quadPad.path + (globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
-        "            }\n"
-        "        }\n",
-        "        output: QtObject {\n"
-        "            property QtObject scStock: ActionOutput {\n"
-        "                target: PropertyTarget {\n"
-        "                    path: globalConfig.leftParameter\n"
-        "                        ? quadPad.pathActiveOnLoad\n"
-        "                        : quadPad.path + (globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
-        "                }\n"
-        "            }\n"
-        "            property bool scStockHeld: false\n"
-        "            property bool scLoopHeld: false\n"
-        "            function setValue(channel, value, assignmentEnabled, timestamp) {\n"
-        "                if (value > 0) scLoopHeld = false\n"
-        "                const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
-        "                if (anyBj && !(scStockHeld && !(value > 0))) {\n"
-        "                    if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
-        "                        if (quadPad.scBeatJumpOn) quadPad.scBeatJumpPress(quadPad.padIndex)\n"
-        "                        else if (typeof quadPad.scCustomBeatJumpPress === \"function\") quadPad.scCustomBeatJumpPress(quadPad.padIndex)\n"
-        "                    }\n"
-        "                    return\n"
-        "                }\n"
-        "                if (typeof scLoopHeld !== \"undefined\" && scLoopHeld && !(value > 0)) {\n"
-        "                    scLoopHeld = false\n"
-        "                    return\n"
-        "                }\n"
-        "                if (assignmentEnabled && value > 0 && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
-        "                    const slot = quadPad.padIndex + (deckConfig.padIndexOffset || 0)\n"
-        "                    if (quadPad.scIsHotCueLoop(slot)) {\n"
-        "                        if (!globalConfig.shift) {\n"
-        "                            const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
-        "                            if (pAct && pAct.translator) pAct.translator.trigger()\n"
-        "                            scLoopHeld = true\n"
-        "                            return\n"
-        "                        } else {\n"
-        "                            const pDel = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionDelete\" + slot)\n"
-        "                            if (pDel && pDel.translator) pDel.translator.trigger()\n"
-        "                        }\n"
-        "                    }\n"
-        "                }\n"
-        "                scStockHeld = value > 0\n"
-        "                scStock.setValue(channel, value, assignmentEnabled, timestamp)\n"
-        "            }\n"
-        "        }\n",
-    ), (
-        "                cc: quadPadXY.cc\n"
-        "                enabled: deckConfig.padsEnabled\n",
-        "                cc: quadPadXY.cc\n"
-        "                enabled: deckConfig.padsEnabled && !quadPad.scBeatJumpOn && !quadPad.scCustomBeatJumpOn\n",
-    )]
-    scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadsQuadrantMode.qml"] = [(
-        "    readonly property int padIndex: index + 1\n",
-        "    readonly property int padIndex: index + 1\n"
-        "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
-        "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
-        "    function scBeatJumpPress(padIdx) {\n"
-        "        const action = [\"JumpBack\", \"JumpForward\"][padIdx - 1]\n"
-        "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
-        "        const t = p && p.translator\n"
-        "        if (t && t.editable !== false) t.state = true\n"
-        "    }\n"
-        "    function scCustomBeatJumpPress(padIdx) {\n"
-        "        const action = [\"JumpBack\", \"JumpForward\", \"BeatJumpHalve\", \"BeatJumpDouble\"][padIdx - 1]\n"
-        "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
-        "        const t = p && p.translator\n"
-        "        if (t && t.editable !== false) t.state = true\n"
-        "    }\n"
-        "    function scIsHotCueLoop(slot) {\n"
-        "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
-        "        const base = deckConfig.activeDeckTrackPath\n"
-        "        const pEx = Planck.getProperty(base + \"QuickCue\" + slot + \"Exists\")\n"
-        "        const pFl = Planck.getProperty(base + \"LoopRegionFilled\" + slot)\n"
-        "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
-        "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
-        "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
-        "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
-        "    }\n",
-    ), (
-        "                output: ActionOutput {\n"
-        "                    target: PropertyTarget {\n"
-        "                        path: globalConfig.leftParameter\n"
-        "                            ? quadPadControl.pathActiveOnLoad\n"
-        "                            : quadPadControl.path.arg(globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
-        "                    }\n"
-        "                }\n",
-        "                output: QtObject {\n"
-        "                    property QtObject scStock: ActionOutput {\n"
-        "                        target: PropertyTarget {\n"
-        "                            path: globalConfig.leftParameter\n"
-        "                                ? quadPadControl.pathActiveOnLoad\n"
-        "                                : quadPadControl.path.arg(globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
-        "                        }\n"
-        "                    }\n"
-        "                    property bool scStockHeld: false\n"
-        "                    property bool scLoopHeld: false\n"
-        "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
-        "                        if (value > 0) scLoopHeld = false\n"
-        "                        const anyBj = quadPad.scBeatJumpOn || !!quadPad.scCustomBeatJumpOn\n"
-        "                        if (anyBj && !(scStockHeld && !(value > 0))) {\n"
-        "                            if (assignmentEnabled && value > 0 && !globalConfig.shift) {\n"
-        "                                if (quadPad.scBeatJumpOn) quadPad.scBeatJumpPress(quadPad.padIndex)\n"
-        "                                else if (typeof quadPad.scCustomBeatJumpPress === \"function\") quadPad.scCustomBeatJumpPress(quadPad.padIndex)\n"
-        "                            }\n"
-        "                            return\n"
-        "                        }\n"
-        "                        if (typeof scLoopHeld !== \"undefined\" && scLoopHeld && !(value > 0)) {\n"
-        "                            scLoopHeld = false\n"
-        "                            return\n"
-        "                        }\n"
-        "                        if (assignmentEnabled && value > 0 && !globalConfig.leftParameter && typeof quadPad.scIsHotCueLoop === \"function\") {\n"
-        "                            const slot = quadPad.padIndex + (deckConfig.padIndexOffset || 0)\n"
-        "                            if (quadPad.scIsHotCueLoop(slot)) {\n"
-        "                                if (!globalConfig.shift) {\n"
-        "                                    const pAct = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionActivate\" + slot)\n"
-        "                                    if (pAct && pAct.translator) pAct.translator.trigger()\n"
-        "                                    scLoopHeld = true\n"
-        "                                    return\n"
-        "                                } else {\n"
-        "                                    const pDel = Planck.getProperty(deckConfig.activeDeckTrackPath + \"LoopRegionDelete\" + slot)\n"
-        "                                    if (pDel && pDel.translator) pDel.translator.trigger()\n"
-        "                                }\n"
-        "                            }\n"
-        "                        }\n"
-        "                        scStockHeld = value > 0\n"
-        "                        scStock.setValue(channel, value, assignmentEnabled, timestamp)\n"
-        "                    }\n"
-        "                }\n",
     )]
     # Keep the stock two-item BeatJump layout. The forward target lives
     # inside the size field, so it cannot widen AutoLoop / BeatJump / LEAD.
@@ -14457,101 +13036,6 @@ def edits(dev: bool):
          "\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: true\n"),
         ("        id: autoLoop\n", "        id: autoLoop\n        Layout.fillWidth: false\n        Layout.rightMargin: 4\n"),
         ("        id: beatJump\n", "        id: beatJump\n        Layout.fillWidth: false\n"),
-        ("    SoftTakeoverIndicators {\n",
-         "    Loader {\n"
-         "        objectName: \"EngineX_DeckBarActionLoader_\" + deckPerformanceDataContent.deckData.deckIndex\n"
-         "        Layout.fillWidth: false\n"
-         "        Layout.alignment: Qt.AlignVCenter\n"
-         "        Layout.leftMargin: 4\n"
-         "        Layout.rightMargin: 4\n"
-         "        active: Config.audio.fx.hasNHFx && !deckPerformanceDataContent.isRemoteDeck && typeof root !== \"undefined\" && !!root && root.scDeckBarAction !== \"off\"\n"
-         "        visible: active\n"
-         "        sourceComponent: Item {\n"
-         "            readonly property int deckIdx: deckPerformanceDataContent.deckData.deckIndex\n"
-         "            readonly property var pSlip: Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/SlipMode\")\n"
-         "            readonly property bool slipOn: !!(pSlip && pSlip.translator && pSlip.translator.state)\n"
-         "            implicitWidth: root.scDeckBarAction === \"beatjump\" ? 80 : 56\n"
-         "            implicitHeight: 24\n"
-         "            Rectangle {\n"
-         "                objectName: \"EngineX_DeckBarSlip_\" + deckIdx\n"
-         "                anchors.fill: parent\n"
-         "                visible: root.scDeckBarAction === \"slip\"\n"
-         "                radius: 5\n"
-         "                color: slipOn ? Style.active01Color : (scSlipMa.pressed ? \"#2c3038\" : \"#14161a\")\n"
-         "                border.width: 1.5\n"
-         "                border.color: slipOn ? Style.active01Color : \"#f0f0f0\"\n"
-         "                Text {\n"
-         "                    anchors.centerIn: parent\n"
-         "                    text: \"SLIP\"\n"
-         "                    font.pixelSize: 12\n"
-         "                    font.bold: true\n"
-         "                    color: slipOn ? Style.surface01Color : \"#ffffff\"\n"
-         "                }\n"
-         "                MouseArea {\n"
-         "                    id: scSlipMa\n"
-         "                    anchors.fill: parent\n"
-         "                    onClicked: {\n"
-         "                        if (pSlip && pSlip.translator && pSlip.translator.editable !== false)\n"
-         "                            pSlip.translator.state = !pSlip.translator.state\n"
-         "                    }\n"
-         "                }\n"
-         "            }\n"
-         "            Row {\n"
-         "                anchors.fill: parent\n"
-         "                visible: root.scDeckBarAction === \"beatjump\"\n"
-         "                spacing: 4\n"
-         "                Rectangle {\n"
-         "                    objectName: \"EngineX_DeckBarBjHalve_\" + deckIdx\n"
-         "                    width: 38\n"
-         "                    height: 24\n"
-         "                    radius: 5\n"
-         "                    color: scBarBjHalveMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
-         "                    border.width: 1.5\n"
-         "                    border.color: \"#f0f0f0\"\n"
-         "                    Text {\n"
-         "                        anchors.centerIn: parent\n"
-         "                        text: \"\\u00d71/2\"\n"
-         "                        font.pixelSize: 11\n"
-         "                        font.bold: true\n"
-         "                        color: \"#ffffff\"\n"
-         "                    }\n"
-         "                    MouseArea {\n"
-         "                        id: scBarBjHalveMa\n"
-         "                        anchors.fill: parent\n"
-         "                        onClicked: {\n"
-         "                            const p = Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/BeatJump/BeatJumpHalve\")\n"
-         "                            if (p && p.translator) p.translator.state = true\n"
-         "                        }\n"
-         "                    }\n"
-         "                }\n"
-         "                Rectangle {\n"
-         "                    objectName: \"EngineX_DeckBarBjDouble_\" + deckIdx\n"
-         "                    width: 38\n"
-         "                    height: 24\n"
-         "                    radius: 5\n"
-         "                    color: scBarBjDoubleMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
-         "                    border.width: 1.5\n"
-         "                    border.color: \"#f0f0f0\"\n"
-         "                    Text {\n"
-         "                        anchors.centerIn: parent\n"
-         "                        text: \"\\u00d72\"\n"
-         "                        font.pixelSize: 11\n"
-         "                        font.bold: true\n"
-         "                        color: \"#ffffff\"\n"
-         "                    }\n"
-         "                    MouseArea {\n"
-         "                        id: scBarBjDoubleMa\n"
-         "                        anchors.fill: parent\n"
-         "                        onClicked: {\n"
-         "                            const p = Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/BeatJump/BeatJumpDouble\")\n"
-         "                            if (p && p.translator) p.translator.state = true\n"
-         "                        }\n"
-         "                    }\n"
-         "                }\n"
-         "            }\n"
-         "        }\n"
-         "    }\n\n"
-         "    SoftTakeoverIndicators {\n"),
     ]
     # Both controls have spacing:6; patch() deliberately requires a unique
     # anchor, so apply it together with the control-specific view line.
@@ -14728,36 +13212,6 @@ def edits(dev: bool):
          "                        source: visible ? (scMark !== \"\" ? scMark : `qrc:/streaming/${artistSong.trackSource}/Icon.png`) : \"\"\n"),
         ("                        visible: artistSong.isStreamingTrack\n",
          "                        visible: artistSong.isStreamingTrack || scMark !== \"\"\n"),
-        ("    TapHandler {\n        id: tapHandler\n        enabled: false\n        onTapped: {\n",
-         "    readonly property bool scNoSkipKeys: [\"JP11\", \"JP11S\", \"NH08\", \"NH08S\", \"NH10\"].indexOf(Config.device.name) >= 0\n"
-         "    readonly property QObjProperty pScPlay: deckIndex > 0 ? Planck.getProperty(`/Engine/Deck${deckIndex}/PlayState`) : null\n"
-         "    readonly property bool scPlaying: !!(pScPlay && pScPlay.translator && pScPlay.translator.state)\n"
-         "    Row {\n"
-         "        id: scSkipKeys\n"
-         "        visible: artistSong.scNoSkipKeys && artistSong.deckIndex > 0 && !(artistSong.scHead && artistSong.scHead.title)\n"
-         "        Layout.fillHeight: true\n"
-         "        Layout.alignment: Qt.AlignVCenter\n"
-         "        opacity: artistSong.scPlaying ? 0.3 : 1\n"
-         "        Repeater {\n"
-         "            model: [{g: \"\\u2039\", n: \"PreviousTrack\"}, {g: \"\\u203a\", n: \"NextTrack\"}]\n"
-         "            Item {\n"
-         "                width: 40; height: Math.max(32, scSkipKeys.height)\n"
-         "                Text { anchors.centerIn: parent; text: modelData.g; color: artistSong.songTextColor; font.pixelSize: 36 }\n"
-         "                MouseArea {\n"
-         "                    anchors.fill: parent\n"
-         "                    onClicked: {\n"
-         "                        if (artistSong.scPlaying || artistSong.deckIndex <= 0) return\n"
-         "                        const t = Planck.getProperty(`/Engine/Deck${artistSong.deckIndex}/Track/${modelData.n}`)\n"
-         "                        if (t && t.translator) t.translator.state = true\n"
-         "                    }\n"
-         "                }\n"
-         "            }\n"
-         "        }\n"
-         "    }\n"
-         "    TapHandler {\n        id: tapHandler\n        enabled: false\n        onTapped: eventPoint => {\n"
-         "            if (scSkipKeys.visible && eventPoint.position.x >= scSkipKeys.x) {\n"
-         "                return\n"
-         "            }\n"),
     ])
     scaled[bj + "KeyEditor/KeyInfo.qml"] = [
         ('    readonly property string currentKey: keyEditorController ? keyEditorController.getViewModel().currentKey : ""\n',
@@ -15330,42 +13784,14 @@ def edits(dev: bool):
          "                        }\n"
          "                    } else {\n"),
     ]
-    scaled["ControlSurfaceModules/ControlSurfaceModules/private/QuadPadRGBLed.qml"] = [
-        ("    idx: note\n",
-         "    idx: note\n" + pad_brt
-         + "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
-         + "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
-         + "    readonly property color scBeatJumpColor: !deckConfig.padsEnabled || padIndex > 2 ? globalConfig.padDisabledColor\n"
-         + "        : padIndex === 1 ? globalConfig.systemBlueLedColor : globalConfig.padsModeSelectedAltColor\n"
-         + "    readonly property color scCustomBeatJumpColor: !deckConfig.padsEnabled || padIndex > 4 ? globalConfig.padDisabledColor\n"
-         + "        : padIndex === 1 ? globalConfig.systemBlueLedColor : padIndex === 2 ? globalConfig.padsModeSelectedAltColor : padIndex === 3 ? globalConfig.ledYellowColor : globalConfig.systemWhiteLedColor\n"),
-        ("    listenToEditable: !perQuadrantColors\n", "    listenToEditable: !scBeatJumpOn && !scCustomBeatJumpOn && !perQuadrantColors\n"),
-        ("    listenToFlash: !perQuadrantColors\n", "    listenToFlash: !scBeatJumpOn && !scCustomBeatJumpOn && !perQuadrantColors\n"),
-        ("    pState: perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n",
-         "    pState: scBeatJumpOn || scCustomBeatJumpOn || perQuadrantColors ? null : Planck.getProperty(padPath + \"State\")\n"),
-        ("    pColor: {\n        if (deckConfig.padsEnabled && perQuadrantColors) {\n",
-         "    pColor: {\n        if (scBeatJumpOn || scCustomBeatJumpOn) {\n            null\n        } else if (deckConfig.padsEnabled && perQuadrantColors) {\n"),
-        ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scCustomBeatJumpOn) {\n            scCustomBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
-        ("        } else if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
-         "            deckConfig.pTempoSyncedFlashState\n",
-         "        } else if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
-         "            deckConfig.pTempoSyncedFlashState\n"
-         "        } else if (deckConfig.padsMode === \"CUES\" && (function() {\n"
-         "            const slot = (deckConfig.padIndexOffset || 0) + padIndex\n"
-         "            if (slot < 1 || slot > 8) return false\n"
-         "            const base = deckConfig.activeDeckTrackPath\n"
-         "            const pBg = Planck.getProperty(base + \"LoopRegion\" + slot + \"BackgroundActive\")\n"
-         "            if (!(pBg && pBg.translator && pBg.translator.state)) return false\n"
-         "            const pEx = Planck.getProperty(base + \"QuickCue\" + slot + \"Exists\")\n"
-         "            const pFl = Planck.getProperty(base + \"LoopRegionFilled\" + slot)\n"
-         "            if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
-         "            const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
-         "            const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
-         "        })()) {\n"
-         "            deckConfig.pTempoSyncedFlashState\n"),
-    ]
+    # #37: PerformanceModeRGBLed inherits OutputAssignment (not ColorOutputAssignment), so bind scBrightness
+    # and re-send whenever globalConfig.scPadBrightness changes so HOT CUE / LOOP / ROLL / SLICER RGB LEDs update live.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/private/PerformanceModeRGBLed.qml"] = [(
+        "    onColorValueChanged: send()\n",
+        "    readonly property real scBrightness: typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n"
+        "    onScBrightnessChanged: send()\n"
+        "    onColorValueChanged: send()\n",
+    )]
     scaled["airAssignments/OutputAssignment/ColorOutputAssignment.qml"] = ([
         ("    property bool debug: false\n",
          "    property bool debug: false\n"
@@ -15390,31 +13816,7 @@ def edits(dev: bool):
     scaled[ROOT + "Items/MessageBoxes/TimeSyncDialog.qml"] = [
         ("        function onNetworkNotConnected() {\n", "        function onNetworkNotConnected() {\n            if (" + playing + ") return\n"),
     ]
-    # 4-deck (#49): the library deck bar lists Deck 1-4 left to right (stock groups
-    # by side: 1, 3, 2, 4), lights only this player's decks, and names the deck of a
-    # loaded track. Elsewhere `root` is not EmbeddedMain or scFourDeckRole is "": stock.
-    role = 'typeof root !== "undefined" && root && root.scFourDeckRole'
-    tabs = "Skins/EngineOS/UI/CompositeControls/Decks/DeckTabs.qml"
-    scaled[tabs] = [
-        ("                beatGridEditor ? beatGridEditor.deckLabels() : []\n",
-         "                const labels = beatGridEditor ? beatGridEditor.deckLabels() : []\n"
-         "                const deck = l => { const m = viewController.getDeckTabViewModel(l); return m ? m.deckNumber : 0 }\n"
-         f"                return {role} ? labels.slice().sort((a, b) => deck(a) - deck(b)) : labels\n"),
-        ("                    greyOut: !microDeckLoader.viewModel.activeDeck && !deckTabs.isTouchable\n",
-         f"                    greyOut: {role} ? root.scDeckLocked(microDeckLoader.viewModel.deckNumber) : !microDeckLoader.viewModel.activeDeck && !deckTabs.isTouchable\n"),
-    ]
-    # 4-deck: the Load Track overlay shows only this player's two decks (the other
-    # two refuse loads anyway, LoadToDeckFilter), centred by the stock spacers.
-    scaled["Skins/EngineOS/UI/CompositeControls/LoadOverlay/LoadOverlayDecks.qml"] = [
-        ("        visible: repeater.count === 2\n    }\n\n    Repeater {\n",
-         f"        visible: repeater.count === 2 || !!({role})\n    }}\n\n    Repeater {{\n"),
-        ("        visible: repeater.count === 2\n", f"        visible: repeater.count === 2 || !!({role})\n"),
-        ("            visible: modelData.visible\n",
-         f"            visible: modelData.visible && !({role} && root.scDeckLocked(modelData.deckIndex))\n"),
-    ]
-    scaled["Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml"] = [(
-        "                text: microDeck.loadedDeckSongName\n",
-        f"                text: ({role} ? microDeck.deckIndex + \" · \" : \"\") + ({role} && root.scShadowHeadOf(microDeck.deckIndex).title || microDeck.loadedDeckSongName)\n"),
+    scaled["Skins/EngineOS/UI/CompositeControls/Deck/MicroDeck.qml"] = [
         ("                id: albumArt\n",
          "                id: albumArt\n" + art_retry("                ", "microDeck.deckIndex", "microDeck.loadedDeckAlbumArtPath", "albumArt")),
         ("                source: microDeck.loadedDeckAlbumArtPath\n",
@@ -15698,185 +14100,6 @@ def edits(dev: bool):
         f"        source: {GUARD} ? root.scDeckArtUrl(albumArt.deckIndex, albumArt.albumArtPath, image.scArtTick, albumArt.deckView && albumArt.deckView.artistSongView ? albumArt.deckView.artistSongView.songName : \"\") : albumArt.albumArtPath\n"
         "        visible: false\n",
     )]
-    # In the 4-deck layout the deck colour came out white (measured on a 1+3 deck with
-    # blue PlayerColor1/2), which has no gradient and draws a black strip, and an unset
-    # PlayerColor3/4 is black: use the deck's PlayerColor preference, then the player's
-    # Layer A/B preference (PlayerColor1A/2A/1B/2B), then that of the deck on the same
-    # side (1 or 2). White and black count as unset.
-    scaled[v + "MainView/DeckInfo/DeckColor/DeckColor.qml"] = [(
-        '    property color playerColor: deckView ? deckView.deckData.deckColor : "transparent"\n',
-        '    readonly property color scOwnColor: deckView ? deckView.deckData.deckColor : "transparent"\n'
-        '    readonly property bool scPlayerFourDeck: typeof root !== "undefined" && !!root && !!root.scFourDeckRole && (!!root.scIsPlayerBoard || ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0)\n'
-        '    function scPref(n) { const p = Planck.getProperty("/Client/Preferences/Profile/Application/PlayerColor" + n); return p && p.translator ? p.translator.color : "transparent" }\n'
-        '    function scLayerPref(n) {\n'
-        '        const pp = Planck.getProperty("/Client/Preferences/Player")\n'
-        '        const pn = (pp && pp.translator && parseInt(pp.translator.string)) || 1\n'
-        '        const role = typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : (pn === 2 ? "24" : "13")\n'
-        '        const tags = {1: "1A", 2: "2A", 3: "1B", 4: "2B"}\n'
-        '        const dA = parseInt(role[0]), dB = role.length > 1 ? parseInt(role[1]) : 0\n'
-        '        if (dA >= 1 && dA <= 4) tags[dA] = pn + "A"\n'
-        '        if (dB >= 1 && dB <= 4) tags[dB] = pn + "B"\n'
-        '        return scPref(tags[n] || n)\n'
-        '    }\n'
-        '    function scBlank(c) { return c.a === 0 || (c.r === c.g && c.g === c.b && (c.r === 0 || c.r === 1)) }\n'
-        + '    property color playerColor: !deckView || !scBlank(scOwnColor) ? scOwnColor\n'
-        + '        : scPlayerFourDeck && !scBlank(scLayerPref(deckIndex)) ? scLayerPref(deckIndex)\n'
-        '        : !scBlank(scPref(deckIndex)) ? scPref(deckIndex)\n'
-        '        : deckIndex > 2 && !scBlank(scPref(deckIndex - 2)) ? scPref(deckIndex - 2) : scOwnColor\n')]
-    # #49: 4-deck mode clears Config.device.isPlayer in C++ so Engine builds the 4-deck
-    # layout, but player boards (JP07/JP08/JP13/JP14) must keep stock player UI behaviour:
-    # direct browse-encoder load to this unit's active layer deck, PlayerColorSelect,
-    # Player #, Layer B switch, RemoteDeckPicker, EngineConnect, and TouchFX Mute.
-    is_player = '(Config.device.isPlayer || (typeof root !== "undefined" && root && root.scIsPlayerBoard) || ["JP07", "JP08", "JP13", "JP14"].indexOf(Config.device.name) >= 0)'
-    scaled[ROOT + "main.qml"] = [
-        (
-            "    readonly property int activeDeck: parseInt(root.activeDecks[0])\n",
-            '    readonly property int activeDeck: root.scFourDeckRole !== ""\n'
-            '        ? parseInt(root.scFourDeckRole[activeDeckLayer === "B" ? root.scFourDeckRole.length - 1 : 0])\n'
-            "        : parseInt(root.activeDecks[0])\n",
-        ),
-        (
-            "    readonly property int passiveDeck: root.passiveDecks.length > 0 ? parseInt(root.passiveDecks[0]) : -1\n",
-            '    readonly property int passiveDeck: root.scFourDeckRole !== ""\n'
-            '        ? (root.scFourDeckRole.length > 1 ? parseInt(root.scFourDeckRole[activeDeckLayer === "B" ? 0 : root.scFourDeckRole.length - 1]) : -1)\n'
-            "        : (root.passiveDecks.length > 0 ? parseInt(root.passiveDecks[0]) : -1)\n",
-        ),
-        (
-            '    readonly property QObjProperty pActiveDeckLayer: Planck.getProperty("/GUI/Decks/Deck/Layer")\n'
-            "    readonly property string activeDeckLayer: pActiveDeckLayer && pActiveDeckLayer.translator\n"
-            "        ? pActiveDeckLayer.translator.string\n"
-            '        : "A"\n'
-            '    readonly property int activeLayerIndex: activeDeckLayer === "A" ? 1 : 2\n'
-            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(activeLayerIndex))\n',
-            '    readonly property QObjProperty pActiveDeckLayer: Planck.getProperty(\n'
-            '        root.scFourDeckRole === "24" || root.scFourDeckRole === "2"\n'
-            '            ? "/GUI/Decks/DeckRight/Layer"\n'
-            '            : root.scFourDeckRole !== ""\n'
-            '              ? "/GUI/Decks/DeckLeft/Layer"\n'
-            '              : "/GUI/Decks/Deck/Layer"\n'
-            '    )\n'
-            "    readonly property string activeDeckLayer: pActiveDeckLayer && pActiveDeckLayer.translator\n"
-            '        ? (pActiveDeckLayer.translator.index === 1 ? "B" : "A")\n'
-            '        : "A"\n'
-            '    readonly property int activeLayerIndex: activeDeckLayer === "A" ? 1 : 2\n'
-            '    readonly property QObjProperty pDeckColor: Planck.getProperty("/Engine/Deck%1/Color".arg(root.scFourDeckRole !== "" ? activeDeck : activeLayerIndex))\n',
-        ),
-    ]
-    scaled[prefs + "Entries/DeckColorSelect.qml"] = [(
-        '    readonly property string colorSelectEntry: Config.device.isPlayer ? "PlayerColorSelect" : "ConsoleColorSelect"\n',
-        f'    readonly property string colorSelectEntry: {is_player} ? "PlayerColorSelect" : "ConsoleColorSelect"\n',
-    )]
-    scaled[prefs + "Entries/private/DualLayerColorSelect.qml"] = [(
-        '        visible: Planck.getProperty("/GUI/Decks/Deck/Layer").translator.numEntries === 2\n',
-        '        readonly property var scLayerTr: {\n'
-        '            const p = Planck.getProperty("/GUI/Decks/Deck/Layer")\n'
-        '            if (p && p.translator) return p.translator\n'
-        '            const role = typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : ""\n'
-        '            if (!role) return null\n'
-        '            const fb = Planck.getProperty(role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
-        '            return fb && fb.translator ? fb.translator : null\n'
-        '        }\n'
-        '        visible: !!scLayerTr && scLayerTr.numEntries === 2\n',
-    )]
-    scaled[ROOT + "StateNodes/States/PerformanceViewState.qml"] = [
-        (
-            "    readonly property bool isPlayer: Config.device.isPlayer\n",
-            f"    readonly property bool isPlayer: {is_player}\n",
-        ),
-        (
-            '                ? "/Client/Librarian/LoadToDeck%1".arg(root.activeDecks[0])\n',
-            '                ? "/Client/Librarian/LoadToDeck%1".arg(root.activeDeck)\n',
-        ),
-    ]
-    scaled[ROOT + "StateNodes/States/PerformanceViewStreamingState.qml"] = [
-        (
-            "    readonly property bool isPlayer: Config.device.isPlayer\n",
-            f"    readonly property bool isPlayer: {is_player}\n",
-        ),
-        (
-            '              ? "/Client/Librarian/LoadToDeck%1".arg(root.activeDecks[0])\n',
-            '              ? "/Client/Librarian/LoadToDeck%1".arg(root.activeDeck)\n',
-        ),
-    ]
-    scaled[ROOT + "StateNodes/ControlFocusNode.qml"] = [(
-        "    property bool loadToDeckDirectly: Config.device.isPlayer\n",
-        f"    property bool loadToDeckDirectly: {is_player}\n",
-    )]
-    scaled[prefs + "Entries/PlayerNumber.qml"] = [(
-        "    active: Config.device.isPlayer\n",
-        f"    active: {is_player}\n",
-    )]
-    scaled[prefs + "Entries/ShowLayerB.qml"] = [
-        (
-            "    active: Config.device.isPlayer && Config.audio.deck.hasLayers\n",
-            f"    readonly property bool scIsPlayer: {is_player}\n"
-            "    active: scIsPlayer && Config.audio.deck.hasLayers\n",
-        ),
-        (
-            '        text: Config.device.isPlayer ? "Layer B" : "Deck 3/4"\n',
-            '        text: scIsPlayer ? "Layer B" : "Deck 3/4"\n',
-        ),
-    ]
-    scaled[v + "EmbeddedView.qml"].extend([
-        (
-            "        active: Config.device.isPlayer\n        sourceComponent: RemoteDeckPicker {}\n",
-            f"        active: {is_player}\n        sourceComponent: RemoteDeckPicker {{}}\n",
-        ),
-        (
-            "        active: Config.device.isPlayer\n        sourceComponent: EngineConnect {}\n",
-            f"        active: {is_player}\n        sourceComponent: EngineConnect {{}}\n",
-        ),
-        (
-            "            warningMessage: Config.device.isPlayer\n",
-            f"            warningMessage: {is_player}\n",
-        ),
-    ])
-    scaled[v + "EngineConnect/EngineConnect.qml"] = [
-        (
-            "                readonly property int numberOfAvailableDecks: Config.audio.numberOfDecks\n",
-            f"                readonly property int numberOfAvailableDecks: {is_player} ? 2 : Config.audio.numberOfDecks\n",
-        ),
-        (
-            '                        deckLayer: enabled &&\n'
-            '                        Planck.getProperty("/GUI/Decks/Deck/Layer").translator.numEntries - 1 >= index\n'
-            '                            ? Planck.getProperty("/GUI/Decks/Deck/Layer").translator.entries[deckLayerIndex]\n'
-            '                            : "-"\n',
-            '                        readonly property var scLayerTr: {\n'
-            '                            const p = Planck.getProperty("/GUI/Decks/Deck/Layer")\n'
-            '                            if (p && p.translator) return p.translator\n'
-            '                            const role = typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : ""\n'
-            '                            if (!role) return null\n'
-            '                            const fb = Planck.getProperty(role === "24" || role === "2" ? "/GUI/Decks/DeckRight/Layer" : "/GUI/Decks/DeckLeft/Layer")\n'
-            '                            return fb && fb.translator ? fb.translator : null\n'
-            '                        }\n'
-            "                        deckLayer: enabled && scLayerTr && scLayerTr.numEntries - 1 >= index\n"
-            '                            ? (typeof root !== "undefined" && root && root.scFourDeckRole ? (deckLayerIndex === 0 ? "A" : "B") : scLayerTr.entries[deckLayerIndex])\n'
-            '                            : "-"\n',
-        ),
-        (
-            '                        readonly property QObjProperty pDeckColor: Planck.getProperty(\n'
-            '                            "/Engine/Deck%1/Color".arg(deckLayer === "A" ? 1 : 2)\n'
-            '                        )\n',
-            '                        readonly property int scColorDeck: typeof root !== "undefined" && root && root.scFourDeckRole\n'
-            '                            ? parseInt(root.scFourDeckRole[deckLayer === "A" ? 0 : root.scFourDeckRole.length - 1])\n'
-            '                            : (deckLayer === "A" ? 1 : 2)\n'
-            '                        readonly property QObjProperty pDeckColor: Planck.getProperty(\n'
-            '                            "/Engine/Deck%1/Color".arg(scColorDeck)\n'
-            '                        )\n',
-        ),
-    ]
-    scaled[v + "TouchFx/TouchFxViewLowerBar.qml"] = [(
-        "            visible: Config.device.isPlayer && PlanckGUI.views.touchFxView.hasMute\n",
-        f"            visible: {is_player} && PlanckGUI.views.touchFxView.hasMute\n",
-    )]
-    scaled[ROOT + "Items/Base/DialogHeader.qml"] = [(
-        "        if (Config.device.isPlayer) {\n",
-        f"        if ({is_player}) {{\n",
-    )]
-    scaled[v + "DriveSelect/CloudStorageSelect.qml"] = [(
-        "                showPlayerNumber: Config.device.isPlayer\n",
-        f"                showPlayerNumber: {is_player}\n",
-    )]
     for rel, fixes in scaled.items():
         assert not isinstance(out.get(rel), str), rel
         out.setdefault(rel, []).extend(fixes)
@@ -15906,7 +14129,7 @@ def edits(dev: bool):
          "\treadonly property bool isStemmed: scStems === 3\n"),
         ("readonly property bool renderingInProgress: row.modelData.stems === 2", "readonly property bool renderingInProgress: scStems === 2"),
         ("readonly property bool inStemsQueue: row.modelData.stems === 1", "readonly property bool inStemsQueue: scStems === 1"),
-        ("&& row.modelData.stems !== 0", "&& scStems !== 0"),
+        ("visible: row.modelData.stems !== 0", "visible: scStems !== 0"),
     ])
     out.setdefault(row_parts + "Length.qml", []).extend([(
         "else if (row.isRenderingStems) {",
@@ -16434,18 +14657,12 @@ def edits(dev: bool):
         ("    property string indicator\n", "    property string indicator\n" + FX_SELECTOR),
         ("    onSuppressPopupsChanged: djFxView && djFxView.onSuppressPopups(suppressPopups)\n",
          "    onSuppressPopupsChanged: { if (suppressPopups && djFx.scFxController) djFx.scFxController.scFxStopAutoCommit(); djFxView && djFxView.onSuppressPopups(suppressPopups) }\n"),
-        ("    Button {\n        Layout.minimumWidth: 160\n", FX_ASSIGN_BADGE + "    Button {\n        Layout.minimumWidth: 160\n"),
-        ("        enabled: djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable\n",
-         "        enabled: (djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable) || Config.audio.fx.hasNHFx\n"),
         ("model: djFxView ? djFxView.effectsNames : {}",
-         "title: djFx.scMixFxOpen ? (typeof root !== \"undefined\" && root.scT ? root.scT(\"Beat FX\") : \"Beat FX\") : \"\"\n"
-         "                bottomContentItem: djFx.scMixFxOpen ? scMixFxSlotBarComp : null\n"
-         "                model: djFx.scFxNames"),
+         "model: djFx.scFxNames"),
         ("index: djFxView ? djFxView.selectionIndex : 0",
-         "index: djFx.scMixFxOpen ? djFx.scMixFxCurrentIndex() : (djFx.scFxIndex >= 0 ? djFx.scFxIndex : (djFxView ? djFxView.selectionIndex : 0))\n"
+         "index: djFx.scFxIndex >= 0 ? djFx.scFxIndex : (djFxView ? djFxView.selectionIndex : 0)\n"
          "                readonly property int scCommittedIndex: djFx.scFxSelected >= 0 ? djFx.scFxSelected : (djFxView ? djFxView.selectionIndex : 0)\n"
-         "                onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex\n"
-         "                onIndexChanged: if (djFx.scMixFxOpen && visible) current = index"),
+         "                onScCommittedIndexChanged: if (visible) current = scCommittedIndex"),
         ("onAccepted: result => djFxView.selectEffect(result)", "onAccepted: result => djFx.scFxAccept(result)"),
         ("onRejected: djFxView.abortSelecting()", "onRejected: djFx.scFxAbort()"),
         ("                visible: (Config.device.hasSideScreens || playerViewVisible) &&\n"
@@ -16453,12 +14670,8 @@ def edits(dev: bool):
          "                    djFxView.selectionPopoutVisible &&\n"
          "                    !djFx.suppressPopups\n",
          "                visible: (Config.device.hasSideScreens || playerViewVisible) &&\n"
-         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scFxPopupOpen || djFx.scMixFxOpen) &&\n"
+         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scFxPopupOpen) &&\n"
          "                    !djFx.suppressPopups\n"),
-        ("                    djFxView.isSelecting = visible\n",
-         "                    if (djFxView && !djFx.scMixFxOpen) djFxView.isSelecting = visible\n"),
-        ("        onClicked: djFxView && djFxView.selecting()\n",
-         "        onClicked: { if (Config.audio.fx.hasNHFx) djFx.scMixFxOpenPopup(); else if (djFxView) djFxView.selecting() }\n"),
         ("parameter: djFxView ? djFxView.selectParameter : null", "parameter: djFxView ? djFxView.selectParameter : null\n            text: djFx.scFxSelected >= 0 ? djFx.scFxNames[djFx.scFxSelected].replace(\" (PX)\", \"\") : (parameter ? parameter.valueText : \"\")"),
     ]
     out["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"] = [
@@ -16889,36 +15102,6 @@ def legacy_qml_fixes():
                 "		width: scMark !== \"\" ? 48 : src.width\n")]),
             ("			visible: !artistSong.onlyFileName && text.length > 0\n",
              "			visible: !artistSong.onlyFileName && !displayText.hideTitleArtist && text.length > 0\n"),
-            # #146: PRIME GO / Mixstream have no physical Previous/Next Track keys (every other
-            # model does), so the title bar gets on-screen ‹ ›. Never while the deck plays.
-            ("	Column {\n		id: layout\n",
-             "	readonly property bool scNoSkipKeys: [\"JP11\", \"JP11S\", \"NH08\", \"NH08S\", \"NH10\"].indexOf(Config.device.name) >= 0\n"
-             "	readonly property QObjProperty pScPlay: Planck.getProperty(`/Engine/Deck${deckIndex}/PlayState`)\n"
-             "	readonly property bool scPlaying: !!(pScPlay && pScPlay.translator && pScPlay.translator.state)\n"
-             "	Row {\n"
-             "		id: scSkipKeys\n"
-             "		visible: artistSong.scNoSkipKeys\n"
-             "		anchors { right: parent.right; top: parent.top; bottom: parent.bottom }\n"
-             "		opacity: artistSong.scPlaying ? 0.3 : 1\n"
-             "		Repeater {\n"
-             "			model: [{g: \"\\u2039\", n: \"PreviousTrack\"}, {g: \"\\u203a\", n: \"NextTrack\"}]\n"
-             "			Item {\n"
-             "				width: 48; height: scSkipKeys.height\n"
-             "				Text { anchors.centerIn: parent; text: modelData.g; color: Style.font02Color; font.pixelSize: 40 }\n"
-             "				MouseArea {\n"
-             "					anchors.fill: parent\n"
-             "					onClicked: {\n"
-             "						if (artistSong.scPlaying) return\n"
-             "						const t = Planck.getProperty(`/Engine/Deck${artistSong.deckIndex}/Track/${modelData.n}`)\n"
-             "						if (t && t.translator) t.translator.state = true\n"
-             "					}\n"
-             "				}\n"
-             "			}\n"
-             "		}\n"
-             "	}\n"
-             "	Column {\n		id: layout\n"),
-            ("			right: parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n",
-             "			right: scSkipKeys.visible ? scSkipKeys.left : parent.right\n			margins: parent.margins\n		}\n\n		spacing: -15\n"),
         ],
     })
 

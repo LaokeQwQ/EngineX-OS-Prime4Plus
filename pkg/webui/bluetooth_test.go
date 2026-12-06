@@ -38,15 +38,43 @@ func TestBluetoothLayersByModel(t *testing.T) {
 	for board, want := range map[string][]string{
 		"SC5000": {"Layer A", "Layer B"}, "SC5000M": {"Layer A", "Layer B"}, "SC6000": {"Layer A", "Layer B"}, "SC6000M": {"Layer A", "Layer B"},
 		"PRIME4":       {"Master", "Booth", "Headphones", "Zone"},
+		"PRIME4PLUS":   {"Master", "Booth", "Headphones", "Zone"},
 		"PRIME2":       {"Master", "Headphones"},
 		"MIXSTREAMPRO": {"Master", "Headphones"},
 		// not measured yet: Master only
-		"PRIMEGO": {"Master"}, "SCLIVE4": {"Master"}, "SCLIVE2": {"Master"}, "PRIME4PLUS": {"Master"}, "PRIMEGOPLUS": {"Master"},
+		"PRIMEGO": {"Master"}, "SCLIVE4": {"Master"}, "SCLIVE2": {"Master"}, "PRIMEGOPLUS": {"Master"},
 		"MIXSTREAMPROPLUS": {"Master"}, "MIXSTREAMPROGO": {"Master"}, "PRIME4G2": {"Master"}, "SYSTEMONE": {"Master"}, "": {"Master"},
 	} {
 		if got := bluetoothLayers(board); !slices.Equal(got, want) {
 			t.Errorf("%q: layers %v, want %v", board, got, want)
 		}
+	}
+}
+
+func TestBluetoothPRIME4PlusFourBusAssignment(t *testing.T) {
+	asDeck(t, "inmusic,jc11s") // PRIME 4+
+	dir := t.TempDir()
+	s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	wantLayers := []string{"Master", "Booth", "Headphones", "Zone"}
+	if code, st := bluetoothCall(t, s, "GET", "/v1/enginex/bluetooth", ""); code != 200 || st.AssignLayer != "Master" || !slices.Equal(st.Layers, wantLayers) {
+		t.Fatalf("PRIME 4+ default: %d %+v", code, st)
+	}
+	for _, c := range []struct{ layer, line string }{
+		{"Booth", "bt_out=1\n"},
+		{"Headphones", "bt_out=2\n"},
+		{"Zone", "bt_out=3\n"},
+	} {
+		if code, st := bluetoothCall(t, s, "POST", "/api/bluetooth", `{"assignLayer":"`+c.layer+`"}`); code != 200 || st.AssignLayer != c.layer {
+			t.Fatalf("PRIME 4+ %s: %d %+v", c.layer, code, st)
+		}
+		if conf := settingsConf(t, dir); !strings.Contains(conf, c.line) {
+			t.Fatalf("PRIME 4+ %s missing %q in %q", c.layer, c.line, conf)
+		}
+	}
+	if code, _ := bluetoothCall(t, s, "POST", "/api/bluetooth", `{"assignLayer":"Layer A"}`); code != http.StatusBadRequest {
+		t.Fatalf("PRIME 4+ must reject player Layer A: %d", code)
 	}
 }
 

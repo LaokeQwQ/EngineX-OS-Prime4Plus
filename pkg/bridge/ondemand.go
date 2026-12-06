@@ -1335,7 +1335,8 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 	for slot := 0; slot < 8; slot++ {
 		hc := deck.HotCues[slot]
 		lp := deck.Loops[slot]
-		pairedLoop := hc != nil && lp != nil && math.Abs(lp.StartSamples-hc.Samples) <= float64(sr)/200
+		validLoop := lp != nil && lp.EndSamples > lp.StartSamples
+		pairedLoop := hc != nil && validLoop && math.Abs(lp.StartSamples-hc.Samples) <= float64(sr)/200
 		if !hasHot[slot+1] && hc != nil {
 			cue := rekordbox.Cue{
 				HotCue:   uint32(slot + 1),
@@ -1351,7 +1352,7 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 			}
 			extra = append(extra, cue)
 		}
-		if lp != nil && !pairedLoop {
+		if validLoop && !pairedLoop {
 			startMS := uint32(math.Round(lp.StartSamples * 1000 / float64(sr)))
 			endMS := uint32(math.Round(lp.EndSamples * 1000 / float64(sr)))
 			if !hasMemLoop[[2]uint32{startMS, endMS}] {

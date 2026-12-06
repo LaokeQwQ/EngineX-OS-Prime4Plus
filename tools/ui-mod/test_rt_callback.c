@@ -92,7 +92,11 @@ static int trip; /* selftest: make one banned call inside an audio block */
 #if !defined(__aarch64__)
 static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet Flanger */
 #endif
-static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
+#if UINTPTR_MAX == UINT64_MAX
+static struct { char head0[0x40]; const char *type_ptr; size_t type_len; char head1[0x10]; void *node, *spare; } cfx_control;
+#else
+static struct { char head0[0x20]; const char *type_ptr; uint32_t type_len; char head1[0x10]; void *node, *spare; } cfx_control;
+#endif
 static char cfx_nodes[2];
 static float cfx_peak;
 static void fake_cfx_value(void *c, float v) { (void)c; (void)v; }
@@ -102,7 +106,7 @@ static void fake_cfx_process(void *node, int ins, float **in, int outs, float **
 
 static unsigned event_calls;
 static int rt_alsa_pcm;
-static int32_t rt_phono_pcm[MAX_FRAMES * 4];
+static int32_t rt_alsa_buf[MAX_FRAMES * 4];
 static long rt_alsa_writei_ok(void *p, const void *b, unsigned long n) { (void)p; (void)b; return (long)n; }
 static long rt_alsa_writei_epipe(void *p, const void *b, unsigned long n) { (void)p; (void)b; (void)n; return -EPIPE; }
 static unsigned long long fake_clock(void) { return clock_ns; }
@@ -123,14 +127,12 @@ static uint32_t fake_master(void *host, void *context, int ic, const float *cons
 /* Everything the hook runs on Engine's audio and render threads for one block. */
 static void audio_block(int channels, int frames) {
     in_audio = 1;
-    assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
+    assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)channels);
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
     hook_wash(owner, pair, pair, (uint32_t)frames);
     hook_flanger(owner, pair, pair, (uint32_t)frames);
-#if !defined(__aarch64__)
     hook_flanger(&px_effect, pair, (float *const *)2, (uint32_t)frames);
-#endif
     hook_cfx_process(cfx_nodes, 2, pair, 2, pair, frames, NULL, NULL);
     hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, frames, NULL, NULL);
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
@@ -142,12 +144,11 @@ static void audio_block(int channels, int frames) {
     hook_sampler_immediate(handler, event); hook_sampler_stop(handler, event); hook_sampler_play(handler, event);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     assert(alsa_writei_recover(&rt_alsa_pcm, out[0], (unsigned long)frames, rt_alsa_writei_epipe, NULL, NULL) == -EPIPE);
-    assert(phono_writei_dispatch(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames, rt_alsa_writei_ok, NULL, NULL) == frames);
     /* Exercise the real exported snd_pcm_writei entry point on the RT thread (guards ON and OFF):
      * must never invoke is_engine(), hf_on() (syscall/open/read), or dlsym() even if hf_state == 0. */
-    assert(snd_pcm_writei(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames) == frames);
+    assert(snd_pcm_writei(&rt_alsa_pcm, rt_alsa_buf, (unsigned long)frames) == frames);
     __atomic_store_n(&alsa_writei_guards_on, 0, __ATOMIC_RELEASE);
-    assert(snd_pcm_writei(&rt_alsa_pcm, rt_phono_pcm, (unsigned long)frames) == frames);
+    assert(snd_pcm_writei(&rt_alsa_pcm, rt_alsa_buf, (unsigned long)frames) == frames);
     __atomic_store_n(&alsa_writei_guards_on, 1, __ATOMIC_RELEASE);
     if (trip) usleep(0);
     in_audio = 0;
@@ -168,34 +169,25 @@ int main(int argc, char **argv) {
     dsp_originals[DSP_WASH] = dsp_originals[DSP_FLANGER] = (void *)fake_process;
     dsp_originals[DSP_MASTER] = (void *)fake_master;
     /* A MemberFunctionHandler bound to `owner` (dsp_bound_owner), and a finite event for every hook. */
-    void *bound = owner;
-    memcpy(handler + (sizeof(void *) == 8 ? 24 : 0x0c), &bound, sizeof bound);
+    uint32_t bound = (uint32_t)(uintptr_t)owner;
+    memcpy(handler + 0x0c, &bound, sizeof bound);
     const double one = 1.0;
     const float half = 0.5f;
-#if defined(__aarch64__)
-    memcpy(event + 0x10, &one, sizeof one);
-    memcpy(event + 0x18, &half, sizeof half);
-    memcpy(event + 0x30, &half, sizeof half);
-#else
     memcpy(event + 0x08, &one, sizeof one);
     memcpy(event + 0x20, &half, sizeof half);
-#endif
     hook_test_clock = fake_clock;
     bt_send_orig = fake_sender;
     stream_rate = 44100;
     gain_enabled = lim_enabled = 1;
     live_tap.on = 1;
     hook_test_engine = 1;
-    phono_is_player = 1;
     __atomic_store_n(&alsa_writei_cache, (void *)rt_alsa_writei_ok, __ATOMIC_RELEASE);
     __atomic_store_n(&alsa_state_cache, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&alsa_prepare_cache, NULL, __ATOMIC_RELEASE);
     __atomic_store_n(&alsa_writei_guards_on, 1, __ATOMIC_RELEASE);
     hf_reload(); /* keep hf_state == 0 so any accidental hf_on() inside snd_pcm_writei immediately trips syscall! */
-    alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
-        rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
-#if !defined(__aarch64__)
+        rt_alsa_buf[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
     assert(sc_pfx_routes_init());
     fx_selector_supported = 1;
     sc_pfx_select(0, SC_PFX_FLANGER);
@@ -209,13 +201,12 @@ int main(int argc, char **argv) {
     hook_fx_switch(NULL, event);
     assert(__atomic_load_n(&sc_pfx_routes[0].native_override, __ATOMIC_ACQUIRE) == 1);
     sc_pfx_instance_prepare(&sc_pfx_routes[0].dsp); /* the worker's part as well */
-#endif
     cfx_value_original = (void *)fake_cfx_value;
     cfx_process_original = (void *)fake_cfx_process;
     cfx_control.node = cfx_nodes; cfx_control.spare = cfx_nodes + 1;
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
-    enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
+    enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 2, BLOCKS = 700, PASSES = 4 };
     static unsigned long long best[SIZES][LAYOUTS][BLOCKS];
     unsigned misses = 0, blocks = 0;
     unsigned long long worst = 0, worst_budget = 1;
@@ -223,18 +214,28 @@ int main(int argc, char **argv) {
     /* Pass 0 makes the state resident, as Engine's locked memory is on a deck; the others are timed. */
     for (int pass = 0; pass < PASSES; pass++)
         for (unsigned n = 0; n < SIZES; n++)
-            for (int layout = 0; layout < LAYOUTS; layout++) { /* a player, a player in the four-deck layout, eight outputs */
-                int frames = sizes[n], channels = layout == 2 ? 8 : 4;
-                four_deck_pad_on = layout == 1;
+            for (int layout = 0; layout < LAYOUTS; layout++) { /* 4 outputs, 8 outputs (PRIME 4+ Master/Booth/Zone/Cue) */
+                int frames = sizes[n], channels = layout == 1 ? 8 : 4;
                 unsigned long long budget = (unsigned long long)frames * 1000000000ull / 96000ull;
                 for (unsigned block = 0; block < BLOCKS; block++) { /* over 1 s at 48 kHz: the Bluetooth rate is measured */
                     __atomic_store_n(&pfx_time_ms, block / 48 % 2 ? 10u : 0u, __ATOMIC_RELEASE);
-                    __atomic_store_n(&phono_mode[0], (int)((block / 32) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
-                    __atomic_store_n(&phono_mode[1], (int)(((block / 64) + 2u) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
                     __atomic_add_fetch(&bt_encodes, 1, __ATOMIC_RELEASE); /* the speaker's encoder ran */
                     clock_ns += (unsigned long long)frames * 1000000000ull / 48000ull;
                     phase += (unsigned)frames;
-                    /* Engine's thread turns the knob; the worker clears handed-back banks. */
+                    /* Engine's thread turns the knob; exercise both legacy cfx_style and per-button cfx_slots matrix. */
+                    static const char *const btn_names[4] = {"Filter", "Dub Echo", "Wash", "Noise"};
+                    const char *bn = btn_names[(block / 32) & 3];
+                    cfx_control.type_ptr = bn;
+                    cfx_control.type_len = (unsigned)strlen(bn);
+                    if ((block / 128) & 1) {
+                        __atomic_store_n(&cfx_slot_styles[0], SC_PFX_FILTER, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[1], SC_PFX_DUB_ECHO, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[2], SC_PFX_SPACE, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[3], SC_PFX_SPIRAL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slots_active, 1, __ATOMIC_RELEASE);
+                    } else {
+                        __atomic_store_n(&cfx_slots_active, 0, __ATOMIC_RELEASE);
+                    }
                     hook_cfx_value(&cfx_control, block / 16 % 3 ? 0.95f : 0.5f);
                     __atomic_store_n(&cfx_style, (int)(block / 64 % 6), __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);

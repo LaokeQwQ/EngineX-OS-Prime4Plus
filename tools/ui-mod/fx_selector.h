@@ -4,7 +4,7 @@
 #ifndef SC_FX_SELECTOR_H
 #define SC_FX_SELECTOR_H
 #include "pioneer_fx.h"
-#define SC_PFX_UNITS 6
+#define SC_PFX_UNITS 2
 struct sc_pfx_route {
     unsigned route, bound, busy;
     void *owner, *effect;

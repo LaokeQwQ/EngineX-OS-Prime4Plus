@@ -18,6 +18,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Each streaming service keeps its own Stems list: the tracks stemmed from
@@ -435,8 +436,9 @@ func onDevice(p string, dev uint64) bool {
 // between characters: 80 emoji are 320 bytes, and the link then failed.
 func stemsFileName(artist, title, ext string) string {
 	clean := func(s string) string {
+		s = norm.NFC.String(s)
 		s = strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\#?%`, r) {
+			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\#?%:*?"<>|`, r) {
 				return ' '
 			}
 			return r
@@ -447,13 +449,24 @@ func stemsFileName(artist, title, ext string) string {
 	if a := clean(artist); a != "" && name != "" {
 		name = a + " - " + name
 	}
-	if limit := max(255-len(ext), 0); len(name) > limit {
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		return ""
+	}
+	if isWindowsReservedBase(name) {
+		name = "_" + name
+	}
+	if limit := max(maxFATNameBytes-len(ext), 0); len(name) > limit {
 		for limit > 0 && !utf8.RuneStart(name[limit]) {
 			limit--
 		}
 		name = name[:limit]
 	}
-	return strings.Trim(name, ". ")
+	name = strings.Trim(name, ". ")
+	if isWindowsReservedBase(name) {
+		name = "_" + name
+	}
+	return name
 }
 
 var statStemmedPath = os.Stat

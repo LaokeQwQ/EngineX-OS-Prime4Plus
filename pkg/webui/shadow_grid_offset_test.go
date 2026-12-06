@@ -614,14 +614,14 @@ func TestPausedFollowWireAndSuiteLifecycle(t *testing.T) {
 	s := newSrv()
 	ui := &qmlUI{}
 	callUI(s, http.MethodGet, "/v1/enginex/ui", ui, true, "initial on")
-	callUI(s, http.MethodPost, "/v1/enginex/ui?fourDeckWaveform=1", ui, true, "post on")
+	callUI(s, http.MethodPost, "/v1/enginex/ui?shadowMode=cdj", ui, true, "post on")
 
 	// 2. Toggle OFF while UI stays warm: wire must explicitly send shadowPausedFollow:false.
 	if err := os.WriteFile(stateFile, []byte("pid=4242\nbuild=\noff=shadow-paused-follow\non=shadow-paused-follow\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	callUI(s, http.MethodGet, "/v1/enginex/ui", ui, false, "warm toggle off")
-	callUI(s, http.MethodPost, "/v1/enginex/ui?fourDeckWaveform=1", ui, false, "warm post off")
+	callUI(s, http.MethodPost, "/v1/enginex/ui?shadowMode=cdj", ui, false, "warm post off")
 
 	// 3. Re-enable while UI stays warm: wire must explicitly send featuresOff:[] so UI clears stale off entry.
 	if err := os.WriteFile(stateFile, []byte("pid=4242\nbuild=\noff=\non=shadow-paused-follow\n"), 0o644); err != nil {
@@ -668,16 +668,16 @@ func TestPausedFollowWireAndSuiteLifecycle(t *testing.T) {
 		s = newSrv()
 		freshUI := &qmlUI{}
 		callUI(s, http.MethodGet, "/v1/enginex/ui", freshUI, tc.want, tc.name)
-		// Verify persisted fourDeckWaveform setting survived the reboot-like restart.
+		// Verify persisted shadowMode setting survived the reboot-like restart.
 		req := httptest.NewRequest(http.MethodGet, "/v1/enginex/ui", nil)
 		req.RemoteAddr = "127.0.0.1:4000"
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
 		var persisted struct {
-			FourDeckWaveform bool `json:"fourDeckWaveform"`
+			ShadowMode string `json:"shadowMode"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &persisted); err != nil || !persisted.FourDeckWaveform {
-			t.Fatalf("%s: persisted fourDeckWaveform lost: %s", tc.name, w.Body.String())
+		if err := json.Unmarshal(w.Body.Bytes(), &persisted); err != nil || persisted.ShadowMode != "cdj" {
+			t.Fatalf("%s: persisted shadowMode lost: %s", tc.name, w.Body.String())
 		}
 		s.Close()
 	}

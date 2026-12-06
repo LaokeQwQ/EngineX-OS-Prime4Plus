@@ -4130,6 +4130,71 @@ static void test_r1_storage_fixes(const char *root) {
 
     puts("R1 storage fixes (shallow reuse, bounded oldest_generation/have_room, Gen-2 abandoned reap, deadline clamp, pending mount mkdir guard): PASS");
 }
+static void test_onelibrary_with_firmware_img_and_utf8_opts(const char *root) {
+    // 1. USB stick containing firmware *.img files alongside OneLibrary exportLibrary.db
+    //    and CJK/colon/NFD paths must pass has_export, validate_pioneer_shallow, and slow_marker.
+    char vol[PATH_MAX],p[PATH_MAX];
+    join(vol,MEDIA_ROOT,"P4P-IMG-ONELIB");
+    assert(!mkdir(vol,0755));
+    join(p,vol,"PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img");
+    write_file(p,"ENGINEX_DATA_BUNDLE_IMG_V1\n");
+    join(p,vol,"PRIME4PLUS-5.4.0-Update.img");
+    write_file(p,"AZ01-FIRMWARE-PLACEHOLDER");
+    join(p,vol,"中文歌单");assert(!mkdir(p,0755));
+    join(p,vol,"中文歌单/Re:Zero - 晴天.flac");write_file(p,"audio");
+    join(p,vol,"PIONEER/rekordbox");assert(!make_dirs(p));
+    join(p,vol,"PIONEER/rekordbox/exportLibrary.db");write_file(p,"SQLite format 3");
+    assert(has_export(vol)==1);
+    assert(validate_pioneer_shallow(vol,now_ms()+5000)==0);
+    char m1[PATH_MAX],m2[PATH_MAX];
+    assert(!slow_marker(vol,m1));
+    // Deleting the firmware .img file must not change has_export or slow_marker identity.
+    join(p,vol,"PRIME4PLUS-5.4.0-Update.img");assert(!unlink(p));
+    assert(has_export(vol)==1);
+    assert(!slow_marker(vol,m2));
+    assert(!strcmp(m1,m2));
+
+    // 2. UTF-8 mount option safeguard: exfat/ntfs3 gain iocharset=utf8; vfat gains utf8=1 (never iocharset=utf8);
+    //    existing utf8/iocharset options and non-FAT filesystems stay untouched.
+    struct libmnt_context c={0};
+    char saved[512];
+    mnt_context_set_fstype(&c,"exfat");
+    mnt_context_set_options(&c,"nodev,noexec,nosuid");
+    assert(ensure_utf8_mount_opts(&c,saved)==1);
+    assert(!strcmp(saved,"nodev,noexec,nosuid"));
+    assert(!strcmp(c.options,"nodev,noexec,nosuid,iocharset=utf8"));
+    assert(ensure_utf8_mount_opts(&c,saved)==0); // idempotent
+    mnt_free_context(&c);
+
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"vfat");
+    mnt_context_set_options(&c,"dmask=0077,showexec");
+    assert(ensure_utf8_mount_opts(&c,saved)==1);
+    assert(!strcmp(c.options,"dmask=0077,showexec,utf8=1"));
+    assert(!strstr(c.options,"iocharset="));
+    mnt_free_context(&c);
+
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"vfat");
+    mnt_context_set_options(&c,"dmask=0077,utf8=1");
+    assert(ensure_utf8_mount_opts(&c,saved)==0);
+    mnt_free_context(&c);
+
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"ntfs3");
+    mnt_context_set_options(&c,"force");
+    assert(ensure_utf8_mount_opts(&c,saved)==1);
+    assert(!strcmp(c.options,"force,iocharset=utf8"));
+    mnt_free_context(&c);
+
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"ext4");
+    mnt_context_set_options(&c,"noatime");
+    assert(ensure_utf8_mount_opts(&c,saved)==0);
+    mnt_free_context(&c);
+    (void)root;
+    puts("OneLibrary with firmware .img + CJK/UTF-8 mount options safeguard: PASS");
+}
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
     if(argc>1&&!strcmp(argv[1],"--mock-apfs"))return run_mock_apfs(argc,argv);
@@ -4138,7 +4203,7 @@ int main(int argc,char **argv) {
     join(test_media,root,"media");join(test_library,root,"libraries");join(test_runtime,root,"runtime");
     join(test_legacy_library,root,"legacy-libraries");join(test_utab,root,"utab");assert(!make_dirs(test_utab));
     join(test_transient_dir,root,"transient");assert(!make_dirs(test_transient_dir));
-    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_r1_storage_fixes(root);
+    assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_r1_storage_fixes(root);test_onelibrary_with_firmware_img_and_utf8_opts(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
     if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}

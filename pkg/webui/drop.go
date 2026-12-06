@@ -21,6 +21,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -42,8 +45,54 @@ type dropDrive struct {
 	Path  string `json:"path"`
 }
 
+func readSysfsTrim(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(string(b)))
+}
+
+// isInternalSATABay identifies PRIME 4+'s internal 2.5" SATA bay, which is wired
+// through a JMicron JMS578 (152d:0578) USB-SATA bridge on RK3288 ff500000.usb
+// (port 1-1.4, or removable == 0 on ff500000.usb).
+func isInternalSATABay(sysPath string) bool {
+	if !strings.Contains(sysPath, "ff500000.usb") {
+		return false
+	}
+	isJMS578 := false
+	for dir := sysPath; ; {
+		if readSysfsTrim(filepath.Join(dir, "idVendor")) == "152d" &&
+			readSysfsTrim(filepath.Join(dir, "idProduct")) == "0578" {
+			isJMS578 = true
+			break
+		}
+		if filepath.Base(dir) == "ff500000.usb" {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if !isJMS578 {
+		return false
+	}
+	if strings.Contains(sysPath, "/1-1.4/") || strings.HasSuffix(sysPath, "/1-1.4") {
+		return true
+	}
+	rem := readSysfsTrim(filepath.Join(sysPath, "removable"))
+	if rem == "" {
+		rem = readSysfsTrim(filepath.Join(filepath.Dir(sysPath), "removable"))
+	}
+	return rem == "0"
+}
+
 // driveKind tells the deck's drives apart by their block device: mmcblk0 is
-// the deck's own eMMC (az01-internal), other mmcblk are SD slots, and a SCSI disk is USB when its sysfs path runs through a USB host.
+// the deck's own eMMC (az01-internal), other mmcblk are SD slots, a SCSI disk
+// on PRIME 4+'s internal JMicron JMS578 USB-SATA bay (or native SATA) is "hd",
+// and other USB SCSI disks are "usb".
 func driveKind(dev, sysPath string) string {
 	switch {
 	case strings.HasPrefix(dev, "/dev/mmcblk0"):
@@ -51,6 +100,9 @@ func driveKind(dev, sysPath string) string {
 	case strings.HasPrefix(dev, "/dev/mmcblk"):
 		return "sd"
 	case strings.HasPrefix(dev, "/dev/sd") && strings.Contains(sysPath, "/usb"):
+		if isInternalSATABay(sysPath) {
+			return "hd"
+		}
 		return "usb"
 	case strings.HasPrefix(dev, "/dev/sd") && sysPath != "":
 		return "hd"
@@ -148,30 +200,136 @@ func (s *Server) dropDrives() []dropDrive {
 
 func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) { respond(w, s.dropDrives()) }
 
+const maxFATNameBytes = 255
+
+// unicodePathVariants returns unique NFC and NFD forms of s for SQLite lookups
+// across macOS NFD and Linux/Windows NFC filenames.
+func unicodePathVariants(s string) []string {
+	if s == "" {
+		return nil
+	}
+	nfc := norm.NFC.String(s)
+	nfd := norm.NFD.String(s)
+	out := []string{s}
+	if nfc != s {
+		out = append(out, nfc)
+	}
+	if nfd != s && nfd != nfc {
+		out = append(out, nfd)
+	}
+	return out
+}
+
+func isWindowsReservedBase(name string) bool {
+	base := strings.TrimRight(name, ". ")
+	if dot := strings.IndexByte(base, '.'); dot >= 0 {
+		base = base[:dot]
+	}
+	switch strings.ToUpper(strings.TrimSpace(base)) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // plainName accepts one visible path component that FAT/exFAT can store.
 func plainName(n string) bool {
-	if n == "" || len(n) > 200 || n[0] == '.' || strings.TrimSpace(n) != n {
+	if n == "" || len(n) > maxFATNameBytes || n[0] == '.' || strings.TrimSpace(n) != n || strings.HasSuffix(n, ".") || isWindowsReservedBase(n) {
 		return false
 	}
 	for _, r := range n {
-		if r < 0x20 || strings.ContainsRune(`/\:*?"<>|`, r) {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 			return false
 		}
 	}
 	return true
 }
 
-// dropFileName keeps the base name a browser sent and replaces what FAT/exFAT
-// cannot store, so "Artist: Track.mp3" from a Mac still uploads.
+// dropFileName keeps the base name a browser sent, normalizes to NFC (fixing macOS
+// NFD Japanese dakuten / Korean Jamo / Latin diacritics), replaces FAT32/exFAT
+// forbidden characters, neutralizes Windows reserved basenames, trims trailing
+// dots/spaces, and caps total UTF-8 length to <= 255 bytes on a valid rune boundary.
 func dropFileName(sent string) string {
 	name := filepath.Base(strings.ReplaceAll(sent, `\`, "/"))
+	name = norm.NFC.String(name)
 	name = strings.Map(func(r rune) rune {
-		if r < 0x20 || strings.ContainsRune(`:*?"<>|`, r) {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		if strings.ContainsRune(`:*?"<>|`, r) {
 			return '_'
 		}
 		return r
 	}, name)
-	return strings.TrimLeft(strings.TrimSpace(name), ".")
+	name = strings.TrimLeft(strings.TrimSpace(name), ".")
+	ext := strings.TrimRight(filepath.Ext(name), " ")
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	stem = strings.TrimRight(strings.TrimSpace(stem), ". ")
+	if stem == "" {
+		return ""
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+	}
+	maxStem := maxFATNameBytes - len(ext)
+	if maxStem <= 0 {
+		return ""
+	}
+	if len(stem) > maxStem {
+		stem = strings.TrimRight(truncateUTF8Bytes(stem, maxStem), ". ")
+		if stem == "" {
+			return ""
+		}
+	}
+	return stem + ext
+}
+
+// dropPlaylist normalizes and sanitizes a user-supplied Wi-Fi Drop playlist folder
+// name while strictly rejecting path traversal, path separators, or hidden names.
+func dropPlaylist(raw string) string {
+	if raw == "" {
+		return dropDir
+	}
+	if strings.ContainsAny(raw, `/\`) || strings.HasPrefix(strings.TrimSpace(raw), ".") {
+		return ""
+	}
+	name := norm.NFC.String(raw)
+	name = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		if strings.ContainsRune(`:*?"<>|`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	name = strings.TrimRight(strings.TrimSpace(name), ". ")
+	if name == "" || strings.HasPrefix(name, ".") {
+		return ""
+	}
+	if isWindowsReservedBase(name) {
+		name = "_" + name
+	}
+	if len(name) > maxFATNameBytes {
+		name = strings.TrimRight(truncateUTF8Bytes(name, maxFATNameBytes), ". ")
+	}
+	return name
 }
 
 // dropFolder creates <drive>/Wi-Fi Drop/<playlist>, refusing symlinks on the way.
@@ -224,7 +382,8 @@ var (
 )
 
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
-// name is taken. Nothing is left behind on failure.
+// name is taken. Total filename length never exceeds 255 UTF-8 bytes even with
+// the collision suffix. Nothing is left behind on failure.
 func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
 	if err != nil {
@@ -250,7 +409,19 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	for i := 1; i < 1000; i++ {
 		final := name
 		if i > 1 {
-			final = fmt.Sprintf("%s (%d)%s", stem, i, ext)
+			suffix := fmt.Sprintf(" (%d)", i)
+			maxStem := maxFATNameBytes - len(suffix) - len(ext)
+			if maxStem <= 0 {
+				return "", errors.New("filename too long")
+			}
+			s := stem
+			if len(s) > maxStem {
+				s = strings.TrimRight(truncateUTF8Bytes(s, maxStem), ". ")
+				if s == "" {
+					s = "_"
+				}
+			}
+			final = s + suffix + ext
 		}
 		// shortcut: check-then-rename can race a second upload of the same name; FAT has no link(2) to make it atomic.
 		if _, err := os.Lstat(filepath.Join(dir, final)); errors.Is(err, os.ErrNotExist) {
@@ -286,10 +457,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("unknown or read-only drive"))
 		return
 	}
-	playlist := q.Get("playlist")
-	if playlist == "" {
-		playlist = dropDir
-	}
+	playlist := dropPlaylist(q.Get("playlist"))
 	if !plainName(playlist) {
 		w.Header().Set("Connection", "close")
 		fail(w, 400, errors.New("invalid playlist name"))

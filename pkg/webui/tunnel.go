@@ -65,10 +65,11 @@ type TunnelStatus struct {
 
 // TunnelManager manages the cloudflared Quick Tunnel or Named Tunnel process.
 type TunnelManager struct {
-	mu         sync.Mutex
-	stateDir   string
-	localURL   string
-	httpClient *http.Client
+	mu             sync.Mutex
+	stateDir       string
+	localURL       string
+	httpClient     *http.Client
+	mirrorSettings func() (mode, tz string)
 
 	enabled   bool
 	token     string
@@ -190,11 +191,11 @@ func (m *TunnelManager) installBinary(ctx context.Context) (string, error) {
 		hc = &http.Client{Timeout: 10 * time.Minute}
 	}
 	dlURL := strings.TrimRight(cloudflaredDownloadBaseURL, "/") + "/" + asset
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if err != nil {
-		return "", err
+	mode, tz := "auto", ""
+	if m.mirrorSettings != nil {
+		mode, tz = m.mirrorSettings()
 	}
-	resp, err := hc.Do(req)
+	resp, err := githubDoGET(ctx, hc, dlURL, mode, tz, nil)
 	if err != nil {
 		return "", fmt.Errorf("download %s: %w", asset, err)
 	}
@@ -527,6 +528,7 @@ func (s *Server) TunnelManager() *TunnelManager {
 		return v.(*TunnelManager)
 	}
 	mgr := NewTunnelManager(s.cfg.StateDir, "http://"+ForwardAddr, s.cfg.HTTP)
+	mgr.mirrorSettings = s.githubMirrorSettings
 	tunnelManagers.Store(s, mgr)
 	return mgr
 }

@@ -1337,7 +1337,7 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn('scFxReady.translator.state = false', qml)
         self.assertIn('return scFxCanUse() ? px : fxConfig.channel[modelData].pEffectIndex.translator', bp.FX_JOG_TARGET)
         self.assertIn('visible: root.scColorFxAvailable', bp.PLAYBACK_ENTRIES)
-        self.assertIn('scFxSelectorAvailable = scFxMasterBypassed && (Config.audio.fx.hasDJFx || Config.audio.fx.hasNHFx)', SRC)
+        self.assertIn('scFxSelectorAvailable = scFxMasterBypassed && Config.audio.fx.hasDJFx', SRC)
 
     def test_prime4_fx_selector_browsing_and_oled_mapping_issue285(self):
         qml = bp.FX_CONTROLLER
@@ -1390,7 +1390,7 @@ class UiModSourceTest(unittest.TestCase):
             bp.ROOT = old_root
         djfx_code = "\n".join(rep for _, rep in edits["Skins/Embedded/Views/MainView/Fx/DJFx.qml"])
         self.assertIn("djFx.scFxPopupOpen", djfx_code)
-        self.assertIn("onScCommittedIndexChanged: if (!djFx.scMixFxOpen && visible) current = scCommittedIndex", djfx_code)
+        self.assertIn("onScCommittedIndexChanged: if (visible) current = scCommittedIndex", djfx_code)
 
         # Execute the real QML controller functions in Node to verify exact state transitions.
         start = qml.index("function scFxTurn(delta) {")
@@ -1655,7 +1655,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             # Typed, not var: a var property notifies on every write, which re-evaluated every binding of the capsule at each beat.
             self.assertIn(f"property QtObject scCueInfo{d}: null", bp.SERVICES_MAIN)
         self.assertNotIn("onTriggered: root.scCueTick", bp.SERVICES_MAIN)
-        self.assertIn("if ((!e.link || !root.scPlayer) && e.master && !at.master) at.wantMaster", bp.SERVICES_MAIN)
+        self.assertIn("if (e.master && !at.master) at.wantMaster", bp.SERVICES_MAIN)
 
     def test_shadow_throttles(self):
         self.assertIn("interval: 40; repeat: true", bp.SERVICES_MAIN)
@@ -1672,17 +1672,15 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("Math.abs(exact - shown) < 0.15 || (shown === 100 && exact > 100) ? exact : shown", m)
         self.assertIn("(p.playing ? 180 : 5)", m)
         self.assertIn("o.currentBpm = s.currentBpm", m)
-        self.assertIn("const wantSync = !!e.sync && (!e.link || !root.scPlayer || at.nativeSync)", m)
+        self.assertIn("const wantSync = !!e.sync", m)
         self.assertIn("function scShadowSpeed(d, pitch, want)", m)
         self.assertIn("at.sd * 0.85 + drift * 0.15", m)
         self.assertNotIn("at.postPlay", m)  # the gap after Play is closed by scShadowBend, not a second seek
         self.assertIn("e.seq === at.lastSeq", m)
         self.assertIn('x.open("POST", "http://127.0.0.1:8080/v1/enginex/debug/shadow")', m)
         self.assertIn("root.scShadowDebug = !!r.debug", m)
-        self.assertIn("LoadOverlay/LoadOverlayDecks.qml", SRC)
-        # Standalone EngineX peers share Sync/master; consoles (#160) still need shadow control
-        self.assertIn("if ((!e.link || !root.scPlayer || at.nativeSync) && wantSync !== synced", m)
-        self.assertIn('if ((!at.link || !root.scPlayer) && (root.scTr("/Engine/Deck" + d + "/DeckIsMaster")', m)
+        self.assertIn("if (wantSync !== synced", m)
+        self.assertIn('if ((root.scTr("/Engine/Deck" + d + "/DeckIsMaster")', m)
 
     def test_shadow_unload_and_no_register_subscription(self):
         m = bp.SERVICES_MAIN
@@ -1710,19 +1708,10 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         # Preferences -> Device -> Stems Support stays hidden.
         self.assertIn('out[prefs + "Entries/StemsDownload.qml"] = [("active: manager && manager.canModifyInstall", "active: false")]', SRC)
         hook = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
-        # Gen1 5.4.0 only: prepare_config sets Config.hasStemsProcessorFactoryInstalled ([r0, #0x2b8] = 1;
-        # it was #0x2a7 on 5.3.0) so first-boot NewFeaturePopup never offers a Download button, with zero
-        # extra edit sites and 5.4.0-sclive4 / AZ04 left untouched.
-        cfg_fn = hook.split("prepare_config(uintptr_t base, size_t page) {", 1)[1].split("\n}\n", 1)[0]
-        self.assertTrue('if (!strcmp(build->name, "5.4.0"))' in cfg_fn and "0xe5c022b8" in cfg_fn,
-                        "missing gen1 5.4.0 Config[0x2b8]=1 in prepare_config")
-        edits_540 = hook.split("edits_540[] = {", 1)[1].split("};", 1)[0]
         edits_sclive = hook.split("edits_540_sclive[] = {", 1)[1].split("};", 1)[0]
-        edits_az04 = hook.split("edits_az04[] = {", 1)[1].split("};", 1)[0]
-        for block in (edits_540, edits_sclive, edits_az04):
-            self.assertTrue("0x5070ecu" not in block and "0x8c5e84u" not in block
-                            and "0x4e28ccu" not in block and "0x86520cu" not in block,
-                            "edit tables must add no extra Stems popup sites")
+        self.assertTrue("0x5070ecu" not in edits_sclive and "0x8c5e84u" not in edits_sclive
+                        and "0x4e28ccu" not in edits_sclive and "0x86520cu" not in edits_sclive,
+                        "edit table must add no extra Stems popup sites")
 
     def test_auto_loop_knob_and_link(self):
         self.assertIn("interval: 10000; running: true", SRC)
@@ -1746,12 +1735,12 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         keys = [r[0] for r in rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         # "Static" (Display -> Time Format) and "Fast" (Mic -> Talkover Resume) are stock Engine translator options.
-        for removed in ("Jog Light Mode", "Jog Light", "Psy Rainbow", "Psy Fast", "Psy BPM Sync", "Rainbow"):
+        for removed in ("Jog Light Mode", "Jog Light", "Psy Rainbow", "Psy Fast", "Psy BPM Sync", "Rainbow", "Shadow Deck Mode", "Show Linked Player", "Layer A Output", "Layer B Output", "FX Slot 1", "Pitch Bend → Beat Jump"):
             self.assertNotIn(removed, keys)
-        for added in ("ENGINEX VIEW PRESET", "Shadow Deck Mode", "Pro DJ Link", "Fader Echo: Up", "Fader Echo: All", "Restart Engine to apply? Playback will stop."):
+        for added in ("ENGINEX VIEW PRESET", "Linked View", "Pro DJ Link", "Fader Echo: Up", "Fader Echo: All", "Restart Engine to apply? Playback will stop.", "Fan Mode", "Performance Mode", "Auto Memory Cleanup", "Memory Cleanup", "Free RAM"):
             self.assertIn(added, keys)
-        self.assertFalse([k for k in keys if "Legacy Shadow Engine" in k], "the Legacy Shadow Engine row was replaced by Shadow Deck Mode")
-        self.assertNotIn("scShadowLegacyEngine", bp.SERVICES_MAIN + bp.FOUR_DECK_ENTRIES)
+        self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
+        self.assertNotIn("scShadowLegacyEngine", bp.SERVICES_MAIN)
         # ENGINEX VIEW PRESET must be on its own text: line so translate() matches it.
         self.assertRegex(bp.VIEW_ENTRIES, r'(?m)^\s*text:\s*"ENGINEX VIEW PRESET"\s*$')
 
@@ -1790,24 +1779,22 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn('text: "Pro DJ Link Export to CDJ (Beta)"', bp.SERVICES_ENTRIES)
         self.assertIn('visible: !root.scOff("rb-bridge")', library)
     def test_board_capabilities_jp07_vs_jc11_and_build_tag(self):
-        # Task B: board-level capability gating must NOT depend on Config.device.isPlayer
+        # PRIME 4+ (JC11S) dedicated capability gates — no Gen-1 player/Mixstream/AZ04 dead branches.
         for expr in (
             'visible: root.scHasMixer',
             'visible: root.scHasStemsEq',
-            'visible: root.scIsMixstream',
             'visible: root.scHasAutoLoopKnob',
-            'visible: root.scIsPlayerBoard',
             'readonly property bool scCanFourDeck',
+            'readonly property bool scConsoleLineBoard: true',
         ):
             self.assertIn(expr, SRC)
+        for removed in ("scIsPlayerBoard", "scIsMixstream", "scIsAZ04", "FOUR_DECK_ENTRIES"):
+            self.assertNotIn(removed, bp.SERVICES_MAIN)
         self.assertIn('root.scHasMixer', bp.UPFADER_ECHO_TILE)
         self.assertIn('root.scHasMixer', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scHasStemsEq', bp.PLAYBACK_ENTRIES)
-        self.assertIn('root.scIsMixstream', bp.BEAT_JUMP_ENTRIES)
         self.assertIn('root.scHasAutoLoopKnob', bp.BEAT_JUMP_ENTRIES)
-        self.assertIn('root.scIsPlayerBoard', bp.FOUR_DECK_ENTRIES)
-        # Never rely on Config.device.isPlayer for our custom visibility gates.
-        self.assertNotIn("Config.device.isPlayer", bp.UPFADER_ECHO_TILE + bp.PLAYBACK_ENTRIES + bp.BEAT_JUMP_ENTRIES + bp.FOUR_DECK_ENTRIES)
+        self.assertNotIn("Config.device.isPlayer", bp.UPFADER_ECHO_TILE + bp.PLAYBACK_ENTRIES + bp.BEAT_JUMP_ENTRIES)
         # Stock TransitionFxEnable stays untouched in Control Center, UPFADER_ECHO_TILE hides where
         # stock tile or hardware Fader FX buttons exist, and Settings -> Mixer syncs with vfx.enabled.
         self.assertNotIn("ControlCenter/Tabs/ControlCenter/Entries/TransitionFxEnable.qml", SRC)
@@ -1819,77 +1806,12 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn("setTriggerSource(index === 2 ? 1 : 2)", SRC)
         self.assertIn("function onEnabledChanged()", SRC)
         self.assertIn('values: ["Off", "All Faders", "Upfader Only"]', SRC)
-        self.assertIn("Config.device.hasAutoLoopKnob !== undefined", SRC)
-        self.assertIn("Config.audio.fx.hasNHFx !== undefined", SRC)
 
-        if shutil.which("node"):
-            code = r"""
-const assert = require('assert');
-function evalCaps(board, scPlayer, cfg, hasVfx) {
-    const scBoard = String(board || "");
-    const scIsPlayerBoard = !!scPlayer || ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0;
-    const scHasMixer = !scIsPlayerBoard;
-    const scCanFourDeck = scIsPlayerBoard || ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0;
-    const scHasAutoLoopKnob = cfg.device && cfg.device.hasAutoLoopKnob !== undefined ? !!cfg.device.hasAutoLoopKnob : ["NH08", "NH08S", "NH10"].indexOf(scBoard) < 0;
-    const scIsMixstream = cfg.audio && cfg.audio.fx && cfg.audio.fx.hasNHFx !== undefined ? !!cfg.audio.fx.hasNHFx : ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0;
-    const scHasStemsEq = scHasMixer && (cfg.audio ? !!cfg.audio.hasStemsLevel : false);
-    const scIsAZ04 = ["JP24", "RMZ2"].indexOf(scBoard) >= 0;
-    const scHasStockTransitionTile = !!(cfg.audio && cfg.audio.fx && cfg.audio.fx.hasTransitionFx && cfg.device && !cfg.device.hasHardwareFaderFxButtons && hasVfx);
-    const showCustomEchoTile = scHasMixer && !scHasStockTransitionTile && !(cfg.device && cfg.device.hasHardwareFaderFxButtons);
-    return { scIsPlayerBoard, scHasMixer, scCanFourDeck, scHasAutoLoopKnob, scIsMixstream, scHasStemsEq, scIsAZ04, scHasStockTransitionTile, showCustomEchoTile };
-}
-// JP07 (SC5000) with 4-deck hook clearing Config.device.isPlayer to false:
-const jp07 = evalCaps("JP07", true, { device: { isPlayer: false, hasAutoLoopKnob: true, hasHardwareFaderFxButtons: false }, audio: { hasStemsLevel: true, fx: { hasNHFx: false, hasTransitionFx: false } } }, true);
-assert.deepStrictEqual(jp07, { scIsPlayerBoard: true, scHasMixer: false, scCanFourDeck: true, scHasAutoLoopKnob: true, scIsMixstream: false, scHasStemsEq: false, scIsAZ04: false, scHasStockTransitionTile: false, showCustomEchoTile: false });
-// JC11 (PRIME 4) shows stock TransitionFxEnable tile, hides duplicate UPFADER_ECHO_TILE:
-const jc11 = evalCaps("JC11", false, { device: { isPlayer: false, hasAutoLoopKnob: true, hasHardwareFaderFxButtons: false }, audio: { hasStemsLevel: true, fx: { hasNHFx: false, hasTransitionFx: true } } }, true);
-assert.deepStrictEqual(jc11, { scIsPlayerBoard: false, scHasMixer: true, scCanFourDeck: true, scHasAutoLoopKnob: true, scIsMixstream: false, scHasStemsEq: true, scIsAZ04: false, scHasStockTransitionTile: true, showCustomEchoTile: false });
-// NH08 (Mixstream Pro, 2 decks, no AutoLoop knob, hasNHFx, stock transition tile active):
-const nh08 = evalCaps("NH08", false, { device: { isPlayer: false, hasAutoLoopKnob: false, hasHardwareFaderFxButtons: false }, audio: { hasStemsLevel: true, fx: { hasNHFx: true, hasTransitionFx: true } } }, true);
-assert.deepStrictEqual(nh08, { scIsPlayerBoard: false, scHasMixer: true, scCanFourDeck: false, scHasAutoLoopKnob: false, scIsMixstream: true, scHasStemsEq: true, scIsAZ04: false, scHasStockTransitionTile: true, showCustomEchoTile: false });
-// JP11 (PRIME GO, 2 decks, has mixer & AutoLoop knob, no 4-deck, stock transition tile active):
-const jp11 = evalCaps("JP11", false, { device: { isPlayer: false, hasAutoLoopKnob: true, hasHardwareFaderFxButtons: false }, audio: { hasStemsLevel: true, fx: { hasNHFx: false, hasTransitionFx: true } } }, true);
-assert.deepStrictEqual(jp11, { scIsPlayerBoard: false, scHasMixer: true, scCanFourDeck: false, scHasAutoLoopKnob: true, scIsMixstream: false, scHasStemsEq: true, scIsAZ04: false, scHasStockTransitionTile: true, showCustomEchoTile: false });
-// JP24 (PRIME 4 G2, AZ04 with hardware Fader FX buttons):
-const jp24 = evalCaps("JP24", false, { device: { isPlayer: false, hasAutoLoopKnob: true, hasHardwareFaderFxButtons: true }, audio: { hasStemsLevel: false, fx: { hasNHFx: false, hasTransitionFx: true } } }, true);
-assert.deepStrictEqual(jp24, { scIsPlayerBoard: false, scHasMixer: true, scCanFourDeck: true, scHasAutoLoopKnob: true, scIsMixstream: false, scHasStemsEq: false, scIsAZ04: true, scHasStockTransitionTile: false, showCustomEchoTile: false });
-// Verify scSetTransitionFx passes triggerSourceOptions strings ("Channel Faders" / "Both"):
-const vfx = {
-    enabled: false,
-    triggerSource: 2,
-    triggerSourceOptions: ["Crossfader", "Channel Faders", "Both"],
-    setTriggerSource(s) {
-        const idx = this.triggerSourceOptions.indexOf(s);
-        if (idx < 0) throw new Error("no matching fader fx trigger source for " + s);
-        this.triggerSource = idx;
-    },
-};
-function scSetTransitionFx(v, on, upfaderOnly) {
-    if (!v) return;
-    if (!on) { v.enabled = false; return; }
-    const opts = v.triggerSourceOptions;
-    if (opts && opts.length > 0) {
-        const idx = upfaderOnly ? 1 : 2;
-        const val = opts[idx] !== undefined ? opts[idx] : opts[opts.length - 1];
-        if (val !== undefined) v.setTriggerSource(String(val));
-    }
-    v.enabled = true;
-}
-scSetTransitionFx(vfx, true, true);
-assert.strictEqual(vfx.enabled, true);
-assert.strictEqual(vfx.triggerSource, 1);
-scSetTransitionFx(vfx, true, false);
-assert.strictEqual(vfx.enabled, true);
-assert.strictEqual(vfx.triggerSource, 2);
-scSetTransitionFx(vfx, false, false);
-assert.strictEqual(vfx.enabled, false);
-"""
-            res = subprocess.run(["node", "-e", code], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
-
-        # Task C: build_packs.py --print-build-tag / --build-tag / --release
+        # About screen PRIME 4+ branding & build tag handling
         self.assertIn("scAboutBuildTag", SRC)
         self.assertIn("scPackBuildTag", SRC)
+        self.assertIn("EngineX OS · PRIME 4+", SRC)
+        self.assertIn("lineHeight: 1.25", SRC)
         qrc = LAB / "5.4.0" / "qrc"
         if qrc.is_dir():
             with tempfile.TemporaryDirectory(prefix="ui-tag-test-") as tmp:
@@ -1899,8 +1821,10 @@ assert.strictEqual(vfx.enabled, false);
                 self.assertEqual(r1.returncode, 0, r1.stderr)
                 em_dev = (dev_out / "en/Skins/Embedded/EmbeddedMain.qml").read_text()
                 self.assertIn('readonly property string scPackBuildTag: "sbx 085a437"', em_dev)
-                # Preferences -> Display keeps stock WaveformStyle {} untouched and adds BPM Decimals;
-                # ControlCenter TransitionFxEnable.qml keeps stock active condition (only i18n text).
+                ver = (dev_out / "en/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Version.qml").read_text()
+                self.assertIn("EngineX OS · PRIME 4+", ver)
+                self.assertIn("lineHeight: 1.25", ver)
+                self.assertIn("root.scLanStems", ver)
                 disp = (dev_out / "en/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DisplayTabContent.qml")
                 self.assertTrue(disp.exists())
                 disp_txt = disp.read_text()
@@ -1959,6 +1883,7 @@ assert.strictEqual(vfx.enabled, false);
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
             "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
+            "Auto Memory Cleanup": ("scAutoGc", "autoGc", bp.PERF_GC_ENTRIES),
         }
         for text, (flag, key, qml) in rows.items():
             block = re.search(r'EntryBase\.(\w+) \{\n\t\t\ttext: "' + re.escape(text) + r'"\n([\s\S]*?)\n\t\t\},', qml)
@@ -1974,7 +1899,7 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn('["scCueCountdown", "cueCountdown"]', SRC)
         self.assertIn('root.scCall("cueCountdown=" + (root.scCueCountdown ? 0 : 1))', bp.CUE_COUNTDOWN_ENTRY)
         self.assertIn(bp.CUE_COUNTDOWN_ENTRY, bp.VIEW_ENTRIES)
-        for dup in (bp.UI_SCALE_ENTRY, bp.FOUR_DECK_ENTRIES, bp.DUAL_COLUMN_ENTRY, bp.BEAT_JUMP_ENTRIES):
+        for dup in (bp.UI_SCALE_ENTRY, bp.DUAL_COLUMN_ENTRY, bp.BEAT_JUMP_ENTRIES, bp.CONSOLE_LINE_ENTRIES):
             self.assertIn(dup, bp.VIEW_ENTRIES)
             self.assertNotIn(dup, bp.LIBRARY_ENTRIES)
         self.assertNotIn("LANGUAGE_ENTRY + UI_SCALE_ENTRY", SRC)
@@ -1982,9 +1907,8 @@ assert.strictEqual(vfx.enabled, false);
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         self.assertIn(["Cue Countdown", "热标拍数倒数", "熱標拍數倒數", "Cuenta atrás de Cue"], rows)
 
-    def test_deck_list_follows_four_deck_role(self):
-        self.assertIn('root.scFourDeckRole.split("").map(c => parseInt(c))', bp.SERVICES_MAIN)
-        self.assertEqual(SRC.count("root.decks && root.decks.length ? root.decks : [1, 2]"), 1)  # only inside scDeckList
+    def test_deck_list_prime4plus_four_decks(self):
+        self.assertIn("function scDeckList() {\n\t\treturn [1, 2, 3, 4]\n\t}", bp.SERVICES_MAIN)
 
     def test_update_refusal_messages_are_translated(self):
         """#239: the deck shows the fixed refusal messages of pkg/webui/update_verify.go on its screen
@@ -2027,20 +1951,14 @@ assert.strictEqual(vfx.enabled, false);
         self.assertIn("tracklistWaveform=", bp.LIBRARY_ENTRIES)
         self.assertIn('"110", "105", "100"', bp.UI_SCALE_ENTRY)
         self.assertIn('"110%", "105%", "100%"', bp.UI_SCALE_ENTRY)
-        self.assertIn("entryWidth: narrow ? 104 : 88", bp.UI_SCALE_ENTRY)
-        self.assertIn("entryWidth: 104", bp.FOUR_DECK_ENTRIES)
+        self.assertIn("entryWidth: 88", bp.UI_SCALE_ENTRY)
         self.assertIn("root.scTracklistWaveform", SRC)
 
-    def test_stems_eq_and_grid_edit_guard_and_four_deck_roles(self):
-        # #152: Stems EQ Mode syncs ChannelStrip/Mode, unlocks Shift+PFL, and latches Hot Cue double-tap
+    def test_stems_eq_and_grid_edit_guard(self):
+        # #152 + Wave 2B: Stems EQ Mode syncs ChannelStrip/Mode, unlocks Shift+PFL, and removes 350 ms HOT CUE swallow.
         self.assertIn('"/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode"', bp.SERVICES_MAIN)
         self.assertIn("Config.audio.hasStemsLevel || module.pflShiftAction == Action.ToggleChannelStripMode", SRC)
-        self.assertIn("scStemsLatchedAt", SRC)
-        # #160: 4-Deck Waveform and 3+4 role available across players and all-in-one consoles
-        self.assertIn('"34"', bp.FOUR_DECK_ENTRIES)
-        self.assertIn('"3+4"', bp.FOUR_DECK_ENTRIES)
-        self.assertNotIn("visible: root.scPlayer", bp.FOUR_DECK_ENTRIES)
-        self.assertIn("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || \"\") : \"\"", bp.SERVICES_MAIN)
+        self.assertNotIn("scStemsLatchedAt", SRC)
 
     def test_splash_and_shutdown_scaling_175(self):
         # #175: SplashScreen images and shutdown overlay Rectangle must fill
@@ -2058,36 +1976,43 @@ assert.strictEqual(vfx.enabled, false);
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
         self.assertIn(["Pad LED Brightness", "打击垫亮度", "打擊墊亮度", "Brillo LED de pads"], rows)
         self.assertIn(r'property real scBrightness: typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1', SRC)
+        # #37: PerformanceModeRGBLed.qml inherits OutputAssignment (not ColorOutputAssignment) and must resend on brightness change.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ed = bp.edits(False)
+        finally:
+            bp.ROOT = old_root
+        pm_key = "ControlSurfaceModules/ControlSurfaceModules/private/PerformanceModeRGBLed.qml"
+        self.assertIn(pm_key, ed)
+        pm_rep = "\n".join(rep for _, rep in ed[pm_key])
+        self.assertIn("globalConfig.scPadBrightness", pm_rep)
+        self.assertIn("onScBrightnessChanged: send()", pm_rep)
         hook = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text()
         self.assertNotIn("note_slots", hook)
         self.assertNotIn("led_scaled_note", hook)
         self.assertNotIn("scale_led_pwm", hook)
-        self.assertIn("static const unsigned p127[4] = {64, 28, 12, 4}, p16[4] = {12, 8, 5, 2};", hook)
-        self.assertIn("if (m <= 3) {\n        target = 1;", hook)
+        self.assertIn("led_scaled_sysex", hook)
+        self.assertIn("if (m <= 3)", hook)
         self.assertIn("if (target < 2) target = 2;", hook)
 
     def test_pad_brightness_reaches_the_controller_engine_without_its_http_poll(self):
-        # #325: Pad LED Brightness took up to 10 s to reach the pads. The hook dims the pads, but it can only resend the
-        # cached LEDs inside Engine's next LED message, and on an idle deck that message is the controller side's own
-        # resend, which the controller engine started only when its 10 s poll of /v1/enginex/ui saw a new level. The main
-        # UI now publishes the level through /GUI/Scripted/EngineXPadBrightness, like the other settings the controller
-        # engine reads, and the controller reads it on the 500 ms timer it already has.
+        # #325 / #37: Pad LED Brightness syncs immediately via /GUI/Scripted/EngineXPadBrightness after
+        # HTTP confirmation (scLedBrightnessSaved) AND via controller 10 s HTTP poll when changed from Web Console.
         main = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXPadBrightness", 0.0, 0)', main)
-        self.assertIn("onScLedBrightnessChanged: scPadBrightnessDelay.restart()", main)
-        # 200 ms after the last change: the hook's 80 ms settings poll must hold the level before the controller
-        # resends the LEDs, or that resend would go out at the old level
+        self.assertIn("onScLedBrightnessChanged: if (!scLedBrightnessSaved || scLedBrightnessSaved === scLedBrightness) scPadBrightnessDelay.restart()", main)
+        self.assertIn("onScLedBrightnessSavedChanged: scPadBrightnessDelay.restart()", main)
         self.assertRegex(main, r"id: scPadBrightnessDelay\s+interval: 200; repeat: false")
-        # nothing new polls: the retry timer runs only until the first publication
         self.assertIn("interval: 250; running: root.scUiLoaded && !root.scPadBrightnessSynced; repeat: true", main)
         self.assertEqual(SRC.count("scGlobalConfig.scSyncPadBrightnessFromState()"), 1)
-        # and reacts at once when the property changes (the timer stays as the fallback that fetches a late property)
         self.assertIn("onScPadBrightnessSignalChanged: scSyncPadBrightnessFromState()", SRC)
-        # the controller engine keeps its two timers (500 ms and 10 s) and the HTTP value only fills in until the property is live
         self.assertEqual(SRC.count("interval: 500; running: true; repeat: true; triggeredOnStart: true"), 1)
         self.assertEqual(SRC.count("interval: 10000; running: true; repeat: true; triggeredOnStart: true"), 1)
-        self.assertIn("if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100) scGlobalConfig.scPadBrightness = n / 100", SRC)
-        # the hardware pads are still dimmed once, by the hook: the QML hands Engine the stock colour
+        # #37 Web Console sync: poll tracks scPadBrightnessPollVal independently so Web Console updates are never blocked.
+        self.assertIn("property int scPadBrightnessPropVal: 0", SRC)
+        self.assertIn("property int scPadBrightnessPollVal: 0", SRC)
+        self.assertIn("if (n >= 20 && n <= 100 && n !== scGlobalConfig.scPadBrightnessPollVal)", SRC)
         self.assertIn("function scScaled() { return outputColor }", SRC)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
@@ -2110,7 +2035,7 @@ const shared = {{ [PATH]: 0.0 }};
 globalThis.Planck = {{ getProperty: (p) => ({{ translator: {{
     get value() {{ return shared[p]; }}, set value(v) {{ shared[p] = Math.fround(v); }} }} }}) }};
 // main UI
-let scLedBrightness = 100, scUiLoaded = false, scPadBrightnessSynced = false;
+let scLedBrightness = 100, scLedBrightnessSaved = 0, scUiLoaded = false, scPadBrightnessSynced = false;
 const scPadBrightnessProp = Planck.getProperty(PATH);
 {fn_main.group(0)}
 scSyncPadBrightness();
@@ -2119,13 +2044,22 @@ assert.equal(shared[PATH], 0);
 scUiLoaded = true; scSyncPadBrightness();
 assert.equal(scPadBrightnessSynced, true);
 assert.equal(shared[PATH], 1);
+// Confirmed saved level takes precedence until HTTP save confirms the new tap.
+scLedBrightnessSaved = 100;
+scLedBrightness = 60;
+scSyncPadBrightness();
+assert.equal(shared[PATH], 1);                              // stale unconfirmed tap does not beat settings.conf
+scLedBrightnessSaved = 60;
+scSyncPadBrightness();
+assert.equal(shared[PATH], Math.fround(0.6));               // confirmed level publishes immediately
+scLedBrightnessSaved = 0;
 for (const n of [60, 40, 80, 20, 100]) {{ scLedBrightness = n; scSyncPadBrightness(); assert.equal(shared[PATH], Math.fround(n / 100)); }}
 scLedBrightness = 5; scSyncPadBrightness(); assert.equal(shared[PATH], Math.fround(0.2));
 scLedBrightness = 100; scSyncPadBrightness(); assert.equal(shared[PATH], 1);
-// controller engine
-const scGlobalConfig = {{ scPadBrightness: 1, scPadBrightnessLive: false, pPadBrightness: null }};
+// controller engine: property updates + independent HTTP poll updates (Web Console sync)
+const scGlobalConfig = {{ scPadBrightness: 1, scPadBrightnessLive: false, scPadBrightnessPropVal: 0, scPadBrightnessPollVal: 0, pPadBrightness: null }};
 {fn_ctrl}
-shared[PATH] = 0;                                              // not published yet: the HTTP value stays in charge
+shared[PATH] = 0;
 scSyncPadBrightnessFromState();
 assert.equal(scGlobalConfig.scPadBrightnessLive, false);
 assert.equal(scGlobalConfig.scPadBrightness, 1);
@@ -2133,136 +2067,38 @@ for (const n of [60, 100, 40, 80, 20]) {{
     shared[PATH] = Math.fround(n / 100);
     scSyncPadBrightnessFromState();
     assert.equal(scGlobalConfig.scPadBrightnessLive, true);
-    assert.equal(scGlobalConfig.scPadBrightness, n / 100);   // the exact step, so the pad assignments resend on every change
+    assert.equal(scGlobalConfig.scPadBrightness, n / 100);
 }}
+// Web Console changes brightness while scPadBrightnessLive is true: HTTP poll updates immediately!
+function applyPoll(ledBrightness) {{
+    const n = parseInt(ledBrightness);
+    if (n >= 20 && n <= 100 && n !== scGlobalConfig.scPadBrightnessPollVal) {{
+        scGlobalConfig.scPadBrightnessPollVal = n;
+        scGlobalConfig.scPadBrightness = n / 100;
+    }}
+}}
+applyPoll(80);
+assert.equal(scGlobalConfig.scPadBrightness, 0.8);
+// Re-running scSyncPadBrightnessFromState with unchanged prop (20) must NOT clobber Web Console poll (80)!
+scSyncPadBrightnessFromState();
+assert.equal(scGlobalConfig.scPadBrightness, 0.8);
+// Stale poll repeating 80 after a new on-deck tap (40) must NOT clobber 40!
+shared[PATH] = Math.fround(0.4);
+scSyncPadBrightnessFromState();
+assert.equal(scGlobalConfig.scPadBrightness, 0.4);
+applyPoll(80);
+assert.equal(scGlobalConfig.scPadBrightness, 0.4);
+// New Web Console poll (60) applies immediately!
+applyPoll(60);
+assert.equal(scGlobalConfig.scPadBrightness, 0.6);
 shared[PATH] = Math.fround(0.05);                              // garbage never reaches the pads
 scSyncPadBrightnessFromState();
-assert.equal(scGlobalConfig.scPadBrightness, 0.2);
+assert.equal(scGlobalConfig.scPadBrightness, 0.6);
 console.log("pad brightness property round trip PASS");
 """
         res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("round trip PASS", res.stdout)
-
-    def test_four_deck_player_board_preserves_stock_player_ui(self):
-        # #49: 4-deck mode clears Config.device.isPlayer in C++ so Engine builds the 4-deck
-        # layout, while QML restores stock player behaviour on JP07/JP08/JP13/JP14 boards
-        # without altering all-in-one consoles (JC11, JP11, JP21, etc.).
-        self.assertIn("readonly property bool scPlayerColorsSynced:", bp.SERVICES_MAIN)
-        self.assertIn("function scPlayerColorOf(tag)", bp.SERVICES_MAIN)
-        for target in (
-            'ROOT + "main.qml"',
-            'prefs + "Entries/DeckColorSelect.qml"',
-            'prefs + "Entries/private/DualLayerColorSelect.qml"',
-            'ROOT + "StateNodes/States/PerformanceViewState.qml"',
-            'ROOT + "StateNodes/States/PerformanceViewStreamingState.qml"',
-            'ROOT + "StateNodes/ControlFocusNode.qml"',
-            'prefs + "Entries/PlayerNumber.qml"',
-            'prefs + "Entries/ShowLayerB.qml"',
-            'v + "EngineConnect/EngineConnect.qml"',
-            'v + "TouchFx/TouchFxViewLowerBar.qml"',
-        ):
-            self.assertIn(target, SRC)
-        if shutil.which("node"):
-            old_root = bp.ROOT
-            try:
-                bp.ROOT = "Skins/Embedded/"
-                edits_map = bp.edits(False)
-                deck_color_patch = edits_map[bp.ROOT + "Views/MainView/DeckInfo/DeckColor/DeckColor.qml"][0][1]
-                dual_layer_patch = edits_map[bp.ROOT + "Views/ControlCenter/Tabs/Preferences/Entries/private/DualLayerColorSelect.qml"][0][1]
-                engine_conn_patch = edits_map[bp.ROOT + "Views/EngineConnect/EngineConnect.qml"][1][1]
-            finally:
-                bp.ROOT = old_root
-            # 5.4.0 declares playerColor as a plain (not readonly) property.
-            js = re.sub(r"(?:readonly )?property \w+ (\w+):", r"const \1 =", deck_color_patch)
-            dual_js = re.sub(r"readonly property var scLayerTr:", "const scLayerTr = (() =>", dual_layer_patch)
-            dual_js = dual_js.replace("        visible:", "        )();\n        const visible =")
-            conn_js = re.sub(r"readonly property var scLayerTr:", "const scLayerTr = (() =>", engine_conn_patch)
-            conn_js = conn_js.replace("                        deckLayer:", "                        )();\n                        const deckLayer =")
-            script = r"""
-const assert = require('assert');
-const WHITE = {r: 1, g: 1, b: 1, a: 1, hex: '#ffffff'};
-const BLACK = {r: 0, g: 0, b: 0, a: 1, hex: '#000000'};
-const TRANSPARENT = {r: 0, g: 0, b: 0, a: 0, hex: 'transparent'};
-const CONSOLE_BLUE = {r: 0.14, g: 0.27, b: 0.40, a: 1, hex: '#234567'};
-const LAYER_PINK = {r: 0.67, g: 0.80, b: 0.94, a: 1, hex: '#abcdef'};
-const OWN_GREEN = {r: 0, g: 0.9, b: 0.4, a: 1, hex: '#00e666'};
-function evalDeckColor(board, isPlayerBoard, role, deckIndex, ownColor, prefs) {
-    const Config = {device: {name: board}};
-    const root = {scIsPlayerBoard: isPlayerBoard, scFourDeckRole: role};
-    const deckView = {deckData: {deckColor: ownColor}};
-    const Planck = {
-        getProperty(p) {
-            if (p === '/Client/Preferences/Player') return {translator: {string: '1'}};
-            const k = p.replace('/Client/Preferences/Profile/Application/PlayerColor', '');
-            return prefs[k] ? {translator: {color: prefs[k]}} : null;
-        }
-    };
-""" + js + r"""
-    return playerColor;
-}
-const prefs = {'1': CONSOLE_BLUE, '1A': LAYER_PINK, '3': BLACK};
-for (const blank of [WHITE, BLACK, TRANSPARENT]) {
-    // 1. All-in-one consoles (2-deck or 4-deck) must never take PlayerColor1A/1B:
-    for (const board of ['JC11', 'JP11', 'JC16', 'NH08', 'JP21', 'JP24']) {
-        for (const role of ['', '12', '13']) {
-            assert.strictEqual(evalDeckColor(board, false, role, 1, blank, prefs), CONSOLE_BLUE);
-            assert.strictEqual(evalDeckColor(board, false, role, 3, blank, prefs), CONSOLE_BLUE);
-        }
-    }
-    // 2. Player board with 4-deck off (2-deck mode) must also keep pre-48109aa fallback:
-    assert.strictEqual(evalDeckColor('JP07', true, '', 1, blank, prefs), CONSOLE_BLUE);
-    assert.strictEqual(evalDeckColor('JP07', true, '', 3, blank, prefs), CONSOLE_BLUE);
-    // 3. Player board with 4-deck enabled uses Layer preference:
-    assert.strictEqual(evalDeckColor('JP07', true, '13', 1, blank, prefs), LAYER_PINK);
-}
-// Non-blank own color is preserved everywhere:
-assert.strictEqual(evalDeckColor('JC11', false, '12', 1, OWN_GREEN, prefs), OWN_GREEN);
-assert.strictEqual(evalDeckColor('JP07', true, '13', 1, OWN_GREEN, prefs), OWN_GREEN);
-
-function evalLayerFallback(role, propMap, index = 0, deckLayerIndex = 0) {
-    const root = {scFourDeckRole: role};
-    const enabled = true;
-    const asked = [];
-    const Planck = { getProperty(p) { asked.push(p); return p in propMap ? propMap[p] : null; } };
-    let visible, deckLayer;
-    { """ + dual_js.replace("const visible =", "visible =") + r""" }
-    { """ + conn_js.replace("const deckLayer =", "deckLayer =") + r""" }
-    return {visible, deckLayer, asked};
-}
-// Branch 1: primary property is null, fallback exists on Left (role 13) or Right (role 24):
-let r1 = evalLayerFallback('13', {'/GUI/Decks/Deck/Layer': null, '/GUI/Decks/DeckLeft/Layer': {translator: {numEntries: 2, entries: ['1', '3']}}}, 1, 1);
-assert.strictEqual(r1.visible, true);
-assert.strictEqual(r1.deckLayer, 'B');
-assert.ok(r1.asked.includes('/GUI/Decks/DeckLeft/Layer'));
-let r2 = evalLayerFallback('24', {'/GUI/Decks/Deck/Layer': null, '/GUI/Decks/DeckRight/Layer': {translator: {numEntries: 2, entries: ['2', '4']}}}, 0, 0);
-assert.strictEqual(r2.visible, true);
-assert.strictEqual(r2.deckLayer, 'A');
-assert.ok(r2.asked.includes('/GUI/Decks/DeckRight/Layer'));
-// Branch 2: primary property exists but translator is null:
-let r3 = evalLayerFallback('13', {'/GUI/Decks/Deck/Layer': {translator: null}, '/GUI/Decks/DeckLeft/Layer': {translator: {numEntries: 2, entries: ['1', '3']}}}, 0, 0);
-assert.strictEqual(r3.visible, true);
-assert.strictEqual(r3.deckLayer, 'A');
-// Branch 3: both primary and fallback are null / translator null (or 2-deck with missing property):
-for (const map of [
-    {},
-    {'/GUI/Decks/Deck/Layer': null, '/GUI/Decks/DeckLeft/Layer': null},
-    {'/GUI/Decks/Deck/Layer': {translator: null}, '/GUI/Decks/DeckLeft/Layer': {translator: null}},
-]) {
-    let rNone = evalLayerFallback('13', map, 0, 0);
-    assert.strictEqual(rNone.visible, false);
-    assert.strictEqual(rNone.deckLayer, '-');
-    let rTwoDeck = evalLayerFallback('', map, 0, 0);
-    assert.strictEqual(rTwoDeck.visible, false);
-    assert.strictEqual(rTwoDeck.deckLayer, '-');
-}
-// Stock 2-deck path with primary translator present:
-let rStock = evalLayerFallback('', {'/GUI/Decks/Deck/Layer': {translator: {numEntries: 2, entries: ['A', 'B']}}}, 1, 1);
-assert.strictEqual(rStock.visible, true);
-assert.strictEqual(rStock.deckLayer, 'B');
-"""
-            res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_display_only_shadow_header_matches_stock_deck_header(self):
         layer = bp.SHADOW_LAYER
@@ -2652,29 +2488,20 @@ assert.equal(SOURCE, 'http://127.0.0.1:8080/v1/enginex/console-qr?url=' + encode
             'Qt.resolvedUrl("./img/icon_cue.png")',
         ):
             self.assertIn(item, layer)
-        # Item 15: DeckTabs keeps stock activeDeck and uses greyOut for locked shadow decks
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            tabs_patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/Decks/DeckTabs.qml"]
-        finally:
-            bp.ROOT = old_root
-        self.assertFalse(any("activeDeck:" in old for old, _ in tabs_patches))
-        self.assertTrue(any("greyOut:" in old and "root.scDeckLocked" in new for old, new in tabs_patches))
 
 @unittest.skipUnless(shutil.which("node"), "node needed for the display-state behavioral checks")
 class ShadowDisplayTest(unittest.TestCase):
     """Run the actual QML JS functions with a fake clock and an Engine that rejects all access."""
 
     def js(self, body):
-        names = ("scDeckLocked", "scPhaseMeterOf", "scWaveformPositionOf", "scShadowVisible", "scShadowDeckFor", "scShadowData", "scShadowRate", "scShadowPosition",
+        names = ("scPhaseMeterOf", "scWaveformPositionOf", "scShadowVisible", "scShadowDeckFor", "scShadowData", "scShadowRate", "scShadowPosition",
                  "scShadowBeatIndex", "scShadowBeatAt", "scShadowGrid", "scShadowNextCue", "scShadowCuesFor", "scShadowAsset",
-                 "scShadowProperties", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
+                 "scShadowProperties", "scConsoleSendDecks", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
                  "scShadowApply", "scShadowFeed", "scShadowEmpty", "scShadowScratchLine", "scShadowScratchRelease", "scShadowSpeed", "scShadowCues", "scShadowBeat",
-                 "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
+                 "scBrowserVisible", "scFileUrl", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
                  "scShadowLine", "scShadowLandingSeek", "scShadowLandingTick", "scShadowBend", "scShadowBendEnd", "scShadowNudgeTick", "scShadowNudgeDrop", "scShadowNudgeEnd", "scShadowLoopTick", "scShadowMasterBack", "scPressWrite", "scMasterPresses",
-                 "scLayerPath", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
+                 "scShadowHeldBy", "scShadowEngineHeld")
         functions = []
         for name in names:
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
@@ -2691,7 +2518,9 @@ let now = 10000;
 Date.now = () => now;
 globalThis.root = globalThis;
 Object.assign(globalThis, {
-    scFourDeckRole: '13', scPlayer: true, scIsPlayerBoard: true, scRoleConflict: 0, scShadowDisplayOnly: true, scShadowEngineMask: 0, scShadowLineMask: 0,
+    scConsoleLine: true, scConsoleAsked: true, scLineMask: (1 << 2) | (1 << 4), scLineLive: true, scDeckLocked: () => false,
+    scPressTimer: {restart() {}},
+    scShadowDisplayOnly: true, scShadowEngineMask: 0, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [],
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},
@@ -2706,12 +2535,25 @@ Object.assign(globalThis, {
     scGcLoadSeq: 0, scGcRuns: 0, scGcLastMs: 0, scGcProps: null,
     scGcState: {armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0},
     scShadowPrev: {}, scShadowCueCache: {}, scShadowPostAt: 0, scShadowPollAt: now, scShadowDebug: false,
-    scShadowActiveDeck: 0, scPairedOn: false, scPairedEmpty: 0, scPausedShadowFollow: false, scShadowFeedSent: {}, scShadowFeedPlaying: 0,
+    scShadowActiveDeck: 0, scPausedShadowFollow: false, scShadowFeedSent: {}, scShadowFeedPlaying: 0,
     scShadowLead: 0, scShadowPeerLead: 0, scShadowPeerPlaying: false, scShadowMasterAt: 0,
     scShadowGen: 0, scShadowVer: 0, scShadowIdle: false, scShadowLinePaths: [], scShadowFrame: 17, scCueInfoCache: {}, scCueInfoMemo: {}, scCuePropCache: {}, scCueTexts: [], scCueProbe: 0, scCueNoBeat: 0,
     scCueInfo1: null, scCueInfo2: null, scCueInfo3: null, scCueInfo4: null, scCueShown1: {}, scCueShown2: {}, scCueShown3: {}, scCueShown4: {}, scCueTable1: null, scCueTable2: null, scCueTable3: null, scCueTable4: null,
     scTr() { throw Error('Engine access forbidden'); },
     Planck: { getProperty() { throw Error('Engine access forbidden'); } }
+});
+let _scLegacyRole = '13';
+Object.defineProperty(globalThis, 'scFourDeckRole', {
+    get() { return _scLegacyRole; },
+    set(v) {
+        _scLegacyRole = String(v || '');
+        if (_scLegacyRole) {
+            let m = 30;
+            for (const c of _scLegacyRole) m &= ~(1 << parseInt(c, 10));
+            globalThis.scLineMask = m;
+        }
+    },
+    configurable: true,
 });
 const requests = [], legacy = [];
 globalThis.XMLHttpRequest = class {
@@ -2727,18 +2569,34 @@ globalThis.XMLHttpRequest = class {
         timer = re.search(r'id: scShadowScratchTimer\n.*?onTriggered: \{(.*?)\n\t\t\}\n\t\}', bp.SERVICES_MAIN, re.S)
         if timer:
             setup += "\nscShadowScratchTimer.tick=function(){" + timer.group(1) + "};\n"
-        res = subprocess.run(["node", "-e", setup + "\n".join(functions) + "\n" + body], capture_output=True, text=True)
+        # On PRIME 4+ display-only shadow lanes render for Line In decks (e.lineIn === true).
+        # Wrap scShadowApplyAll in the harness so legacy generic display tests that omit lineIn
+        # still exercise the real PRIME 4+ display pipeline while explicit lineIn:false and
+        # displayOnly:false Engine-cover tests stay exact.
+        wrap = (
+            "\nconst _rawShadowApplyDisplay = scShadowApplyDisplay;\n"
+            "scShadowApplyDisplay = function(decks) {\n"
+            "    const norm = Array.isArray(decks) ? decks.map(e => (e && !e.engine && e.lineIn === undefined && (e.key || e.loading)) ? Object.assign({lineIn: true}, e) : e) : decks;\n"
+            "    return _rawShadowApplyDisplay(norm);\n"
+            "};\n"
+            "const _rawShadowApplyAll = scShadowApplyAll;\n"
+            "scShadowApplyAll = function(decks, displayOnly) {\n"
+            "    const norm = Array.isArray(decks) ? decks.map(e => ((displayOnly !== false || (e && e.displayOnly === true)) && e && e.lineIn === undefined && (e.key || e.loading)) ? Object.assign({lineIn: true}, e) : e) : decks;\n"
+            "    return _rawShadowApplyAll(norm, displayOnly);\n"
+            "};\n"
+        )
+        res = subprocess.run(["node", "-e", setup + "\n".join(functions) + wrap + "\n" + body], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_same_track_line_state_changes_are_applied(self):
         self.js(r"""
-scPlayer = false; scFourDeckRole = '12';
+scLineMask = 1 << 3;
 scShadowApplyAll([{deck:3,key:'cdj:same',lineIn:false}]);
-assert.equal(scShadowData(3).lineIn, false);
+assert.equal(scShadowData(3), null);
 scShadowApplyAll([{deck:3,key:'cdj:same',lineIn:true}]);
 assert.equal(scShadowData(3).lineIn, true);
 scShadowApplyAll([{deck:3,key:'cdj:same',lineIn:false}]);
-assert.equal(scShadowData(3).lineIn, false);
+assert.equal(scShadowData(3), null);
 """)
 
     def test_paused_shadow_follow_keeps_transport_paused_and_reseeks_at_low_rate(self):
@@ -2848,9 +2706,8 @@ assert.deepEqual(analyzerPaths, [], 'injected QML must never touch native analyz
         finally:
             bp.ROOT = old_root
         expression = patch.strip().removeprefix("visible: ")
-        self.js("globalThis.deckIndex = 3; globalThis.pLine = {translator:{state:true}};\n"
-                "scPlayer = false; scFourDeckRole = '12';\n"
-                "scShadowApplyAll([{deck:3,key:'peer:sc'}]);\n"
+        self.js("globalThis.deckIndex = 3; globalThis.pLine = {translator:{state:true}}; scLineMask = 1 << 3;\n"
+                "scShadowApplyAll([{deck:3,key:'peer:sc',lineIn:false}]);\n"
                 f"assert.equal(!!({expression}), true);\n"
                 "scShadowApplyAll([{deck:3,key:'cdj:fixture',lineIn:true}]);\n"
                 f"assert.equal(!!({expression}), false);\n"
@@ -2859,33 +2716,33 @@ assert.deepEqual(analyzerPaths, [], 'injected QML must never touch native analyz
 
     def test_cdj_cached_analysis_uses_normal_display_and_console_free_lanes(self):
         self.js(r"""
-scPlayer = false; scFourDeckRole = '12';
-assert.equal(scDeckLocked(3), false); assert.equal(scDeckLocked(4), false);
-scShadowApplyAll([{deck:3,key:'cdj:fixture',metadataOnly:true,title:'CDJ'}, {deck:1,key:'local'}]);
+scLineMask = (1 << 3) | (1 << 4);
+scShadowApplyAll([{deck:3,key:'cdj:fixture',lineIn:true,metadataOnly:true,title:'CDJ'}, {deck:1,key:'local',lineIn:false}]);
 assert.equal(requests.length, 0); assert.equal(scShadowData(1), null);
-assert.equal(scDeckLocked(3), true); assert.equal(scDeckLocked(4), false);
+assert.equal(scShadowVisible(3), true); assert.equal(scShadowVisible(4), false);
 // Analysis may arrive later for the same track, without loading it in Engine.
-scShadowApplyAll([{deck:3,key:'cdj:fixture',metadataOnly:false,playing:true,at:now,positionMs:500}]);
+scShadowApplyAll([{deck:3,key:'cdj:fixture',lineIn:true,metadataOnly:false,playing:true,at:now,positionMs:500}]);
 assert.equal(requests.length, 1);
 assert.ok(requests[0].url.includes('/shadow/display?deck=3'));
 requests[0].finish(200,{key:'cdj:fixture',sampleRate:44100,durationMs:4000,detail:true,
     beats:[{ms:0,number:0},{ms:500,number:1},{ms:1000,number:2}],cues:[],waveformUrl:'/wave.png'});
 assert.equal(scShadowPosition(scShadowData(3), now+100),600);
 assert.equal(scShadowGrid(3, scShadowData(3).meta, 0, 1500).length,3);
-assert.equal(scShadowVisible(3),true); assert.equal(scDeckLocked(1),false); assert.equal(scDeckLocked(2),false);
-scShadowApplyAll([{deck:4,key:'peer:fixture'}]);
-assert.equal(scDeckLocked(3),false); assert.equal(scDeckLocked(4),true);
+assert.equal(scShadowVisible(3),true); assert.equal(scShadowVisible(1),false); assert.equal(scShadowVisible(2),false);
+scShadowApplyAll([{deck:4,key:'peer:fixture',lineIn:true}]);
+assert.equal(scShadowVisible(3),false); assert.equal(scShadowVisible(4),true);
 scShadowApplyAll([]);
-assert.equal(scDeckLocked(3),false); assert.equal(scDeckLocked(4),false);
+assert.equal(scShadowVisible(3),false); assert.equal(scShadowVisible(4),false);
 assert.deepEqual(legacy,[]);
 """)
 
     def test_safe_default_empty_path_ownership_and_legacy_opt_in(self):
         self.js(r"""
+scLineMask = 1 << 2;
 globalThis.scShadowApply = e => legacy.push(e.deck);
 globalThis.scShadowEmpty = d => legacy.push('empty' + d);
 scPressQueue = [{path: '/Engine/Deck1/RequestMaster', step: 1}];
-scShadowApplyAll([{deck: 1, key: 'local'}, {deck: 2, key: 'A', path: '', title: 'Remote', playing: true, at: now, positionMs: 500}]);
+scShadowApplyAll([{deck: 1, key: 'local', lineIn: false}, {deck: 2, key: 'A', lineIn: true, path: '', title: 'Remote', playing: true, at: now, positionMs: 500}]);
 assert.equal(scShadowDisplayOnly, true);
 assert.equal(scShadowData(1), null);
 assert.equal(scShadowData(2).title, 'Remote');
@@ -2893,25 +2750,22 @@ assert.equal(requests.length, 1);
 assert.deepEqual(legacy, []);
 assert.deepEqual(scPressQueue, [{path: '/Engine/Deck1/RequestMaster', step: 1}]); // local controls are preserved
 assert.equal(scShadowVisible(0), false);
-scPlayer = false; // an existing display source reserves the console lane without audio
-assert.equal(scDeckLocked(2), true);
 assert.equal(scShadowVisible(2), true);
-scShadowApplyAll([{deck: 2, loading: true}]);
+scShadowApplyAll([{deck: 2, lineIn: true, loading: true}]);
 assert.equal(scShadowData(2).loading, true);
 assert.equal(requests.length, 1);
 scShadowApplyAll([]);
 assert.equal(scShadowData(2), null);
-assert.equal(scDeckLocked(2), false); // no source: a console can still load its local deck
 assert.equal(scShadowVisible(2), false);
 assert.deepEqual(legacy, []);
-scShadowApplyAll([{deck: 2, path: '/old.wav'}], false);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/old.wav'}], false);
 assert.equal(scShadowDisplayOnly, false);
 assert.equal(legacy[0], 2);
 // Engine has not loaded it yet: the slot is covered, not empty.
 assert.equal(scShadowData(2).engine, true); assert.equal(scShadowData(2).copying, false);
 assert.equal(scShadowVisible(2), true);
 scShadowAt[2] = {path: '/old.wav', ready: true};
-scShadowApplyAll([{deck: 2, path: '/old.wav'}], false);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/old.wav'}], false);
 assert.equal(scShadowVisible(2), false);
 assert.deepEqual(scShadowDisplay, {});
 """)
@@ -2920,20 +2774,21 @@ assert.deepEqual(scShadowDisplay, {});
         # Deck 2 = EngineX peer (Engine loads it), Deck 4 = CDJ (display renderer), from one
         # answer; then Deck 2's source becomes the CDJ and goes back.
         self.js(r"""
+scLineMask = (1 << 2) | (1 << 4);
 const writes = [], lookups = [], props = {};
 globalThis.scTr = p => { lookups.push(p); return props[p] || (props[p] = {string: 'Off', set state(v) { writes.push(p + '=' + v); }, get state() { return undefined; }, set url(v) { writes.push(p + '=' + v); }}); };
 globalThis.scPressTimer = {restart() {}};
-const cdj = d => ({deck: d, displayOnly: true, key: 'cdj:x', title: 'CDJ', playing: true, at: now, positionMs: 500});
-scShadowApplyAll([{deck: 2, path: '/peer.flac', playing: true}, cdj(4)], false);
+const cdj = d => ({deck: d, lineIn: true, displayOnly: true, key: 'cdj:x', title: 'CDJ', playing: true, at: now, positionMs: 500});
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/peer.flac', playing: true}, cdj(4)], false);
 assert.equal(scShadowDisplayOnly, false);
 assert.equal(scShadowEngineMask, 30 & ~(1 << 4));
 assert.deepEqual(writes, ['/Client/Librarian/AddToDatabaseAndLoadToDeck2=file:///peer.flac']);
-assert.equal(scShadowData(2).engine, true); assert.equal(scShadowVisible(2), true); assert.equal(scDeckLocked(2), true); // covered while Engine loads
+assert.equal(scShadowData(2).engine, true); assert.equal(scShadowVisible(2), true); // covered while Engine loads
 assert.equal(scShadowData(4).title, 'CDJ'); assert.equal(scShadowVisible(4), true);
 assert.equal(requests.length, 1); assert(requests[0].url.endsWith('deck=4&key=cdj%3Ax'));
 scShadowAt[2].ready = true; // Engine holds the peer's track: the cover leaves
-scShadowApplyAll([{deck: 2, path: '/peer.flac', playing: true}, cdj(4)], false);
-assert.equal(scShadowData(2), null); assert.equal(scShadowVisible(2), false); assert.equal(scDeckLocked(2), true);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/peer.flac', playing: true}, cdj(4)], false);
+assert.equal(scShadowData(2), null); assert.equal(scShadowVisible(2), false);
 // The display slot is never Engine's: no load, speed, seek or press reaches Deck 4.
 scShadowApply({deck: 4, path: '/must-not-load.wav'}); scShadowSpeed(4, 12); scShadowSeek(4, {}, 1000);
 scShadowCues(4, {}, {cues: []}, now); scShadowBeat(4, {}, {bpm: 120, beat: 3}, 0, now); scShadowLinkEdge(4, 'peer', 'play', '{"state":true}');
@@ -2955,89 +2810,24 @@ now += 400;
 scShadowApplyAll([cdj(2)], false);
 assert.equal(writes.length, 3); // unloaded once, then left alone
 // And back: Engine loads the peer's track again, the display leaves the slot.
-scShadowApplyAll([{deck: 2, path: '/peer2.flac'}, cdj(4)], false);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/peer2.flac'}, cdj(4)], false);
 assert.equal(writes[3], '/Client/Librarian/AddToDatabaseAndLoadToDeck2=file:///peer2.flac');
 assert.equal(scShadowData(2).engine, true); assert.equal(scShadowData(2).title, ''); // the cover of this load, nothing of the CDJ's picture
 scShadowAt[2].ready = true;
-scShadowApplyAll([{deck: 2, path: '/peer2.flac'}, cdj(4)], false);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/peer2.flac'}, cdj(4)], false);
 assert.equal(scShadowData(2), null); assert.equal(scShadowVisible(2), false);
 assert.equal(scShadowData(4).title, 'CDJ'); assert.equal(scShadowVisible(4), true);
 // Forced Engine mode on a console: a CDJ on a Line In deck is flagged for the on-screen hint.
-scShadowApplyAll([{deck: 2, path: '/peer2.flac'}, {deck: 4, path: '/cdj.flac', lineIn: true}], false);
+scShadowApplyAll([{deck: 2, lineIn: false, path: '/peer2.flac'}, {deck: 4, path: '/cdj.flac', lineIn: true}], false);
 assert.equal(scShadowEngineMask, 30); assert.equal(scShadowLineMask, 1 << 4); assert.equal(scShadowData(4), null);
 scShadowApplyAll([cdj(4)], true);
 assert.equal(scShadowEngineMask, 0); assert.equal(scShadowLineMask, 0);
 """)
 
-    def test_shadow_deck_mode_switches_live_201(self):
-        # Maintainer request (#201): Shadow Deck Mode no longer restarts Engine. stream-sync
-        # reads the mode per request; the QML follows. Switched to All CDJ Mode while Engine
-        # holds a shadow track it loaded, that track is stopped and unloaded (once), the
-        # display renderer takes the slot, and nothing else touches Engine afterwards.
-        e = bp.FOUR_DECK_ENTRIES
-        start = e.index("id: scShadowModeEntry")
-        entry = e[start:e.index("\n\t\t},", start)]
-        self.assertIn('root.scCall("shadowMode=" + ids[index])', entry)
-        self.assertNotIn("scRestartCall", entry)
-        # An unchanged display reply is applied again while Engine still holds a shadow track.
-        self.assertIn("version === root.scShadowResponseVersion && !root.scShadowEngineHeld()", bp.SERVICES_MAIN)
-        self.js(r"""
-const writes = [], lookups = [], props = {};
-globalThis.scTr = p => { lookups.push(p); return props[p] || (props[p] = {string: 'Off', set state(v) { writes.push(p + '=' + v); }, get state() { return p === '/Engine/Deck2/Play' || p === '/Engine/Deck2/Track/SongLoaded' ? true : undefined; }, set url(v) { writes.push(p + '=' + v); }}); };
-globalThis.scPressTimer = {restart() {}};
-// Auto / All Engine Mode: Engine holds the peer's track on Deck 2.
-scShadowApplyAll([{deck: 2, path: '/peer.flac', playing: true}], false);
-assert.deepEqual(writes, ['/Client/Librarian/AddToDatabaseAndLoadToDeck2=file:///peer.flac']);
-scShadowAt[2].ready = true;
-assert.equal(scShadowEngineHeld(), true); assert.equal(scShadowHeldBy(1), false); // this unit's own deck is never a shadow
-// Live switch to All CDJ Mode: the slot is stopped at once, the display draws it.
-scShadowApplyAll([{deck: 2, key: 'cdj:x', title: 'CDJ', playing: true, at: now, positionMs: 500}], true);
-assert.equal(scShadowDisplayOnly, true); assert.equal(scShadowEngineMask, 0);
-assert.deepEqual(writes.slice(1), ['/Engine/Deck2/Play=false']);
-assert.equal(scShadowData(2).title, 'CDJ');
-// The next (unchanged) reply after the debounce unloads it.
-now += 400;
-scShadowApplyAll([{deck: 2, key: 'cdj:x', title: 'CDJ', playing: true, at: now, positionMs: 500}], true);
-assert.deepEqual(writes.slice(2).filter(w => w.indexOf('Unload') >= 0), ['/Engine/Deck2/Unload=true', '/Engine/Deck2/Track/Unload=true']);
-assert.equal(scShadowAt[2], undefined); assert.equal(scShadowEngineHeld(), false);
-// From then on All CDJ Mode stays display-only: no Engine reads or writes.
-const n = writes.length, m = lookups.length;
-now += 400;
-scShadowApplyAll([{deck: 2, key: 'cdj:x', title: 'CDJ', playing: true, at: now, positionMs: 500}], true);
-assert.equal(writes.length, n); assert.equal(lookups.length, m);
-// And back to Auto: Engine loads the peer's track again.
-scShadowApplyAll([{deck: 2, path: '/peer.flac', playing: true}], false);
-assert.equal(writes[n], '/Client/Librarian/AddToDatabaseAndLoadToDeck2=file:///peer.flac');
-""")
-
-    def test_live_cdj_switch_drops_cover_meta_and_unsyncs_201(self):
-        # Review of 27e31e9: after a live switch to All CDJ Mode the slot leaves the cover of
-        # an Engine load (header-only meta, detail: false). The display must start over (no
-        # inherited meta, request or cached reply text), else the lane keeps the stretched
-        # overview for good. And the UnSync of the slot being unloaded must reach Engine
-        # although the display now draws that slot.
-        self.js(r"""
-const writes = [], props = {};
-globalThis.scTr = p => props[p] || (props[p] = {string: p === '/Engine/Deck2/SyncMode' ? 'On' : 'Off', set state(v) { writes.push(p + '=' + v); }, get state() { return p === '/Engine/Deck2/Play' || p === '/Engine/Deck2/Track/SongLoaded' ? true : undefined; }, set url(v) { writes.push(p + '=' + v); }});
-globalThis.scPressTimer = {restart() {}};
-const coverMeta = {detail: false, header: true};
-scShadowDisplay = {2: {key: 'peer:a', engine: true, meta: coverMeta, title: 'A'}};
-const coverRequest = scShadowDisplayRequests[2] = {key: 'peer:a', busy: false, started: 0, next: 0, tries: 1};
-scShadowDisplayText[2] = {key: 'peer:a', text: '{"detail":false}'};
-scShadowAt[2] = {path: '/peer.flac', id: 'peer:a', ready: true};
-scShadowApplyAll([{deck: 2, key: 'peer:a', title: 'A', playing: true, at: now, positionMs: 500}], true);
-assert.equal(scShadowData(2).engine, false);
-assert.equal(scShadowData(2).meta, null); // not the cover's header-only meta
-assert.equal(scShadowDisplayText[2], undefined);
-assert.notStrictEqual(scShadowDisplayRequests[2], coverRequest); // a fresh fetch, not the cover's
-now += 400; // the unload after the debounce: its UnSync goes through although the display draws the slot
-scShadowApplyAll([{deck: 2, key: 'peer:a', title: 'A', playing: true, at: now, positionMs: 500}], true);
-assert(writes.indexOf('/Engine/Deck2/Unload=true') >= 0, JSON.stringify(writes));
-assert(scPressQueue.some(e => e.path === '/Engine/Deck2/UnSync'), JSON.stringify(scPressQueue));
-""")
-
     def test_legacy_helpers_and_remote_presses_are_inert_in_display_mode(self):
         self.js(r"""
+scShadowDisplay[2] = {key: 'A', lineIn: true};
+scShadowDisplay[4] = {key: 'B', lineIn: true};
 scShadowApply({deck: 2, path: '/must-not-load.wav'});
 scShadowEmpty(2, now);
 scShadowSpeed(2, 12);
@@ -3050,6 +2840,7 @@ scShadowLink(2, 'peer');
 scShadowLinkEdge(2, 'peer', 'play', '{"state":true}');
 scPress('/Engine/Deck2/RequestMaster');
 scPress('/Engine/Deck4/Sync');
+assert.deepEqual(scPressQueue, []);
 assert.deepEqual(scShadowAt, {});
 """)
 
@@ -3124,7 +2915,7 @@ assert.deepEqual(scShadowDisplayRequests, {});
         self.js(r"""
 const beats = [{ms: 0, number: 0}, {ms: 1000, number: 1}, {ms: 1500, number: 2}, {ms: 1750, number: 3}];
 const meta = {beats, cues: [{i: 1, ms: 1750, n: 'DROP', c: '#123456'}]};
-scShadowDisplay[2] = {key: 'A', meta, positionMs: 1000, at: now, pitch: 0, playing: false, bpm: 999};
+scShadowDisplay[2] = {key: 'A', lineIn: true, meta, positionMs: 1000, at: now, pitch: 0, playing: false, bpm: 999};
 const cue = scNextCueInfo(2); // must not read Engine or invent a constant-BPM grid
 assert.equal(cue.text, '0.3');
 assert.equal(cue.label, 'DROP'); assert.equal(cue.color, '#123456');
@@ -3147,7 +2938,7 @@ assert.equal(scShadowAsset('file:///audio.wav'), '');
         # The cue sits 0.45 beat after line 2: it counts as line 2, so the count steps when the playhead crosses a line.
         self.js(r"""
 const beats = [0, 1, 2, 3, 4].map(n => ({ms: n * 1000, number: n}));
-scShadowDisplay[2] = {key: 'A', meta: {beats, cues: [{i: 1, ms: 2450, n: 'OFF', c: '#123456'}]}, positionMs: 900, at: now, pitch: 0, playing: false};
+scShadowDisplay[2] = {key: 'A', lineIn: true, meta: {beats, cues: [{i: 1, ms: 2450, n: 'OFF', c: '#123456'}]}, positionMs: 900, at: now, pitch: 0, playing: false};
 assert.equal(scNextCueInfo(2, 0).text, '0.2');
 scShadowDisplay[2].positionMs = 1100; // line 1 is crossed: one beat left, not 1.35
 assert.equal(scNextCueInfo(2, 0).text, '0.1');
@@ -3674,7 +3465,7 @@ globalThis.XMLHttpRequest=class {
     send(body){if(this.url.endsWith('/alive'))pings++;else bodies.push(JSON.parse(body));this.readyState=4;this.status=200;}
 };
 globalThis.scShadowPoll=()=>{};
-scFourDeckRole='1';
+scLineMask=(1<<2)|(1<<3)|(1<<4);
 const truth=()=>playing?(now-t0)*1.595:0, block=45;
 globalThis.scTr=path=>({
     get value(){return path.endsWith('/SampleRate')?1000:0},
@@ -3701,7 +3492,7 @@ globalThis.XMLHttpRequest=class {
     send(body){if(!this.url.endsWith('/alive'))bodies.push(JSON.parse(body));this.readyState=4;this.status=200;}
 };
 globalThis.scShadowPoll=()=>{};
-scFourDeckRole='1';
+scLineMask=(1<<2)|(1<<3)|(1<<4);
 globalThis.scTr=path=>({value:path.endsWith('/SampleRate')?48000:0,unnormalized:0,state:path.endsWith('/SongLoaded'),
     get string(){return path.endsWith('/TrackUri')?'file:///new.mp3':path.endsWith('/SongName')?title:''},color:'#fff'});
 now+=40; scShadowTick(); assert.equal(bodies.length,1); assert.equal(bodies[0][0].title,''); // loaded before Engine named it
@@ -3925,7 +3716,7 @@ reply({'X-Shadow-Unchanged':'1'},null); // the body must not be needed
 assert.match(requests[0].url,/idle=1/);
 reply({}, {unchanged:true,displayOnly:true}); // header stripped; even a mode field is ignored
 assert.equal(scShadowDisplayOnly,false);
-assert.deepEqual(emptied,[2,4,2,4]); // delayed unload keeps ticking
+assert.deepEqual(emptied,[1,2,3,4,1,2,3,4]); // delayed unload keeps ticking
 reply({}, {role:'13',displayOnly:false,decks:[{deck:2,path:'/copy',seq:2}],ver:7});
 assert.equal(applied.length,2);
 assert.equal(applied[1][0].seq,2);
@@ -3952,6 +3743,7 @@ globalThis.XMLHttpRequest=class {
         this.readyState=4;this.status=this.url.endsWith('/alive')?204:200;if(this.onreadystatechange)this.onreadystatechange();}
 };
 globalThis.scShadowPoll=()=>{};
+scLineMask=(1<<2)|(1<<4);
 let strings=0;
 globalThis.scTr=path=>({value:path.endsWith('/SampleRate')?48000:0,unnormalized:0,state:path.endsWith('/SongLoaded'),get string(){strings++;return path.endsWith('/TrackUri')?'file:///a.mp3':''},color:'#ffffff'});
 scShadowTick();const first=scShadowPrev[1], own=scShadowOwn, post=scShadowPostRequest;
@@ -3983,7 +3775,7 @@ globalThis.XMLHttpRequest=class {
     send(body){if(this.url.endsWith('/alive'))pings++;else bodies.push(JSON.parse(body));this.readyState=4;this.status=200;}
 };
 globalThis.scShadowPoll=()=>{};
-scFourDeckRole='1';
+scLineMask=(1<<2)|(1<<3)|(1<<4);
 globalThis.scTr=path=>({
     get value(){return path.endsWith('/SampleRate')?48000:path.endsWith('QuickCue1Position')?96000:0},
     get unnormalized(){return path.endsWith('/TrackPosition')?pos:path.endsWith('BPM')?120:0},
@@ -4001,206 +3793,6 @@ pos+=48*200; tick(40); assert.equal(bodies.length,4); // a 200 ms slip: full pos
 assert(Math.abs(bodies[3][0].positionMs-pos/48)<1e-6);
 cueName='DROP'; tick(2600); assert.equal(bodies.length,5); assert.equal(bodies[4][0].cues[0].n,'DROP'); // a renamed cue
 """)
-
-    def test_paired_lanes_follow_both_layers_201(self):
-        # #201: lane 1 is this unit's active layer, lane 2 the other player's active deck.
-        self.js(r"""
-const L = (role, layer, decks) => scPairedLanes(role, layer, decks);
-const peer = (a, b, active) => [{deck:a, key:'x', active: active === a}, {deck:b, active: active === b}];
-// Role 1+3 (odd player): own side Left, the other player's 2/4 on the Right.
-assert.deepEqual(L('13', 0, peer(2, 4, 2)), {lane1:1, lane2:2, side:'/GUI/Decks/DeckRight/Layer', layer:0, missing:false});
-assert.deepEqual(L('13', 1, peer(2, 4, 2)), {lane1:3, lane2:2, side:'/GUI/Decks/DeckRight/Layer', layer:0, missing:false});
-assert.deepEqual(L('13', 0, peer(2, 4, 4)), {lane1:1, lane2:4, side:'/GUI/Decks/DeckRight/Layer', layer:1, missing:false});
-assert.deepEqual(L('13', 1, peer(2, 4, 4)), {lane1:3, lane2:4, side:'/GUI/Decks/DeckRight/Layer', layer:1, missing:false});
-// Role 2+4 (even player): the mirror image.
-assert.deepEqual(L('24', 0, peer(1, 3, 1)), {lane1:2, lane2:1, side:'/GUI/Decks/DeckLeft/Layer', layer:0, missing:false});
-assert.deepEqual(L('24', 1, peer(1, 3, 3)), {lane1:4, lane2:3, side:'/GUI/Decks/DeckLeft/Layer', layer:1, missing:false});
-// The other player's active layer is empty: lane 2 still follows it.
-assert.equal(L('13', 0, [{deck:2, key:'x'}, {deck:4, active:true}]).lane2, 4);
-// No active flag (a CDJ, an older EngineX): the deck with a track, else Layer A.
-assert.equal(L('13', 0, [{deck:2}, {deck:4, key:'cdj:1'}]).lane2, 4);
-assert.equal(L('24', 0, [{deck:1}, {deck:3}]).lane2, 1);
-// Our own decks in the reply never count as the other player's.
-assert.equal(L('13', 0, [{deck:1, active:true}, {deck:3, key:'x'}]).missing, true);
-// No other player: lane 2 is the side's Layer A deck, marked missing.
-assert.deepEqual(L('13', 1, []), {lane1:3, lane2:2, side:'/GUI/Decks/DeckRight/Layer', layer:0, missing:true});
-assert.deepEqual(L('24', 0, []), {lane1:2, lane2:1, side:'/GUI/Decks/DeckLeft/Layer', layer:0, missing:true});
-// Single-deck roles pair the same way; 1+2 and 3+4 have no pair (they keep the 4-deck view).
-assert.equal(L('1', 1, peer(2, 4, 4)).lane1, 1); assert.equal(L('1', 0, peer(2, 4, 4)).lane2, 4);
-assert.equal(L('2', 0, peer(1, 3, 3)).lane1, 2); assert.equal(L('2', 0, peer(1, 3, 3)).lane2, 3);
-assert.equal(L('12', 0, peer(3, 4, 3)), null); assert.equal(L('34', 0, peer(1, 2, 1)), null); assert.equal(L('', 0, []), null);
-""")
-
-    def test_paired_follow_moves_only_the_other_side_201(self):
-        self.js(r"""
-const layers = {'/GUI/Decks/DeckLeft/Layer': {index: 1}, '/GUI/Decks/DeckRight/Layer': {index: 0}};
-const writes = [];
-for (const [path, t] of Object.entries(layers)) { let i = t.index; Object.defineProperty(t, 'index', {get(){return i}, set(v){writes.push(path + '=' + v); i = v}}) }
-// Off (the 4-deck view, every existing test): no Engine access at all on the display path.
-scShadowApplyAll([{deck:2, key:'x', active:true}], true);
-globalThis.scTr = p => layers[p] || null;
-scPairedOn = true; scFourDeckRole = '13';
-scShadowApplyAll([{deck:2, key:'x'}, {deck:4, active:true}], true);
-assert.deepEqual(writes, ['/GUI/Decks/DeckRight/Layer=1']); // the other player went to Layer B
-assert.equal(layers['/GUI/Decks/DeckLeft/Layer'].index, 1); // our own Layer B untouched
-scShadowApplyAll([{deck:2, key:'x'}, {deck:4, active:true}], true);
-assert.equal(writes.length, 1); // unchanged: no write
-assert.equal(scPairedEmpty, 0);
-scShadowApplyAll([], true); // the other player is gone
-assert.equal(scPairedEmpty, 2); assert.equal(layers['/GUI/Decks/DeckRight/Layer'].index, 0);
-scShadowApplyAll([{deck:2, active:true}, {deck:4}], true);
-assert.equal(scPairedEmpty, 0);
-// A 2+4 player moves the Left side, never its own Right one.
-writes.length = 0; scFourDeckRole = '24';
-scShadowApplyAll([{deck:1, active:true}, {deck:3, key:'y'}], true);
-assert.deepEqual(writes, ['/GUI/Decks/DeckLeft/Layer=0']);
-scShadowApplyAll([{deck:1}, {deck:3, key:'y', active:true}], true);
-assert.deepEqual(writes, ['/GUI/Decks/DeckLeft/Layer=0', '/GUI/Decks/DeckLeft/Layer=1']);
-assert(!writes.some(w => w.startsWith('/GUI/Decks/DeckRight')), writes.join());
-// A single-deck role (1 or 2) resets its own side back to Layer A (Deck 1 or Deck 2).
-writes.length = 0; scFourDeckRole = '1'; layers['/GUI/Decks/DeckLeft/Layer'].index = 1;
-scShadowApplyAll([{deck:2, active:true}], true);
-assert.equal(layers['/GUI/Decks/DeckLeft/Layer'].index, 0);
-writes.length = 0; scFourDeckRole = '2'; layers['/GUI/Decks/DeckRight/Layer'].index = 1;
-scShadowApplyAll([{deck:1, active:true}], true);
-assert.equal(layers['/GUI/Decks/DeckRight/Layer'].index, 0);
-// Poll populates and clears scRoleConflict via r.conflict and e.src fallback.
-XMLHttpRequest.prototype.getResponseHeader = () => '';
-globalThis.scShadowPollTimer = {interval:0, restart(){}};
-scFourDeckRole = '1'; scIsPlayerBoard = true; scRoleConflict = 0;
-scShadowPoll();
-scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:1, decks:[{deck:2, key:'k', src:1}], conflict:[1]});
-assert.equal(scRoleConflict, 1 << 1);
-assert.equal(scRoleConflictText(scRoleConflict, false), '1');
-assert.equal(scRoleConflictText(scRoleConflict, true), '1');
-scShadowPoll();
-scShadowPollRequest.finish(200, {role:'1', displayOnly:true, ver:2, decks:[{deck:2, key:'k'}]});
-assert.equal(scRoleConflict, 0);
-scShadowPoll();
-scShadowPollRequest.finish(200, {role:'13', displayOnly:true, ver:3, decks:[{deck:2, key:'k', src:1}, {deck:4, key:'k3', src:3}]});
-assert.equal(scRoleConflictText(scRoleConflict, false), '1+3');
-assert.equal(scRoleConflictText(scRoleConflict, true), '1');
-""")
-
-    def test_sender_posts_its_active_layer_at_once_201(self):
-        self.js(r"""
-let bodies=[], pings=0, layer=0;
-globalThis.XMLHttpRequest=class {
-    constructor(){this.readyState=0;}
-    open(m,url){this.url=url;this.readyState=1;}
-    send(body){if(this.url.endsWith('/alive'))pings++;else bodies.push(JSON.parse(body));this.readyState=4;this.status=200;}
-};
-globalThis.scShadowPoll=()=>{};
-scFourDeckRole='13';
-globalThis.scTr=path=>path==='/GUI/Decks/DeckLeft/Layer'?{get index(){return layer}}:({
-    get value(){return path.endsWith('/SampleRate')?48000:0}, get unnormalized(){return 0},
-    get state(){return path.endsWith('/SongLoaded')}, get string(){return path.endsWith('/TrackUri')?'file:///a.mp3':''}, color:'#ffffff'});
-const tick=ms=>{for(let t=0;t<ms;t+=40){now+=40;scShadowTick();}};
-tick(1000); assert.equal(bodies.length,1);
-assert.deepEqual(bodies[0].map(o=>[o.deck,o.active]), [[1,true],[3,false]]);
-layer=1; tick(40); assert.equal(bodies.length,2,'a Layer press posts at once');
-assert.deepEqual(bodies[1].map(o=>[o.deck,o.active]), [[1,false],[3,true]]);
-tick(2000); assert.equal(bodies.length,2,'no layer change: pings only');
-layer=0; tick(40); assert.equal(bodies.length,3); assert.equal(bodies[2][0].active,true);
-""")
-
-    def test_entering_paired_player_forces_the_next_shadow_apply_201(self):
-        # Review of 27e31e9: 4 Decks -> Paired Player (via 2 Waveforms) must show lane 2 /
-        # "No paired player" at once, also when the peer is unchanged in All CDJ Mode or
-        # the poll is idle: the next /shadow answer goes through scShadowApplyAll and wakes polling.
-        m = re.search(r"onScPairedOnChanged:\s*\{(.*?)\n\t\}", bp.SERVICES_MAIN, re.S)
-        self.assertIsNotNone(m)
-        body = m.group(1)
-        self.assertIn('/v1/enginex/shadow?ver=" + scShadowVer + (scShadowIdle ? "&idle=1" : "")', Path(bp.__file__).read_text(encoding="utf-8"))
-        if not shutil.which("node"):
-            self.skipTest("node not installed")
-        script = f"""
-const assert = require('assert');
-function run(on) {{
-  let polled = 0;
-  const o = {{ scPairedOn: on, scPairedEmpty: 3, scShadowIdle: true, scShadowResponseVersion: '7:true:13:false:false:ab', scShadowVer: 7, scFourDeckRole: '13', scShadowPollAt: 123, scShadowPoll() {{ polled++; }} }};
-  with (o) {{ {body} }}
-  o.polled = polled;
-  return o;
-}}
-const on = run(true);
-assert.equal(on.scShadowIdle, false); assert.equal(on.scShadowResponseVersion, ''); assert.equal(on.scShadowVer, 0); assert.equal(on.polled, 1);
-const off = run(false);
-assert.equal(off.scPairedEmpty, 0); assert.equal(off.scShadowIdle, true); assert.equal(off.scShadowVer, 7); assert.equal(off.polled, 0);
-"""
-        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-
-    def test_linked_view_selector_returns_to_stock_201(self):
-        # Show Linked Player combines Paired Player and 4 Decks into one switch;
-        # Off is Stock (Engine restarts), On follows the view's Waveforms setting.
-        e = bp.FOUR_DECK_ENTRIES
-        self.assertNotIn('text: "4-Deck Waveform"', e)
-        self.assertEqual(e.count('text: "Paired Player"'), 0)
-        self.assertEqual(e.count('text: "Show Linked Player"'), 1)
-        self.assertNotIn("Waveform View", e)
-        start = e.index("id: scLinkedViewEntry")
-        row = e[start:e.index("\n\t\t},", start)]
-        self.assertIn("EntryBase.SwitchEntry {", e[:start + 30])
-        self.assertIn("checkedExternally: !!root.scFourDeckOn", row)
-        self.assertIn('root.scRestartCall("fourDeckWaveform=" + (root.scFourDeckOn ? 0 : 1))', row)
-        # Under Off a player gets one grey line on its own single / dual layer switches.
-        hint = re.search(r"@HEADLINE@ \{ // Stock on a player.*?\n\t\t\},", e, re.S).group(0)
-        self.assertIn("visible: root.scIsPlayerBoard && !root.scFourDeckOn", hint)
-        self.assertIn('text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"', hint)
-        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for en in ("Show Linked Player", "Deck Role", "4 waveforms: all four decks", "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2",
-                   "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"):
-            self.assertEqual(len(rows.get(en, [])), 3, en)
-        self.assertEqual(rows["Show Linked Player"], ["显示联机碟机", "顯示聯機碟機", "Mostrar reproductor vinculado"])
-        # The hint names the stock menu with the stock labels of each language.
-        for i, (layout, perf, deck, single) in enumerate(zip(rows["Layout"], rows["PERFORMANCE LAYOUT"], rows["Deck Layout"], rows["Single"])):
-            line = rows["Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"][i]
-            self.assertIn(f"{layout} > {perf} > {deck}", line)
-            self.assertTrue(line.startswith(single), line)
-
-    def test_paired_player_entry_and_lane_order_201(self):
-        self.assertIn('text: "Show Linked Player"', bp.FOUR_DECK_ENTRIES)
-        self.assertIn('text: "Deck Role"', bp.FOUR_DECK_ENTRIES)
-        self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
-        self.assertIn("scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform", bp.SERVICES_MAIN)
-        self.assertIn("if (scPairedOn) scPairedFollow(decks)", bp.SERVICES_MAIN)
-        # All four status note lines go through translate(): no comparison on their text line.
-        hint = next(l for l in bp.FOUR_DECK_ENTRIES.splitlines() if "2 decks: needs Deck Role" in l)
-        self.assertNotIn("==", hint)
-        self.assertNotIn("!=", hint)
-        table = {
-            "4 waveforms: all four decks": "Z",
-            "2 decks: your deck and the other player's deck": "Y",
-            "4 decks, 2 waveforms": "W",
-            "2 decks: needs Deck Role Auto, 1 or 2": "X",
-        }
-        self.assertIn('["Z", "Y", "W", "X"]', bp.translate(hint, table, set()))
-        rows = {l.split("\t")[0]: l.split("\t")[1:] for l in (REPO / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")}
-        for en in ("Show Linked Player", "Deck Role", "No paired player", "4 waveforms: all four decks",
-                   "2 decks: your deck and the other player's deck",
-                   "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1 or 2"):
-            self.assertIn(en, rows)
-            self.assertEqual(len(rows[en]), 3)
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            patches = bp.edits(False)["Skins/EngineOS/UI/CompositeControls/PerformanceView/MainViewResponsiveWaveforms.qml"]
-        finally:
-            bp.ROOT = old_root
-        # Both 2-lane layouts (Paired Player and 4 Decks + 2 Waveforms) and 4 Waveforms keep stock decksSwapped order
-        # (Deck 1 top/left, Deck 2 bottom/right) across all paired roles (#201); bottomPads stays persistent.
-        self.assertEqual(sum(new.count("scDecksSwapped") for _, new in patches), 0)
-        self.assertEqual(sum(new.count("scPairedSwap") for _, new in patches), 0)
-        self.assertTrue(any("persistent: true" in new for _, new in patches))
-        self.assertIn("readonly property bool scPairedSwap: false", bp.SERVICES_MAIN)
-        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk", bp.SERVICES_MAIN)
-        # The lane label rides on every waveform lane, shown only for lane 2 without a paired player.
-        layer = bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: lane\n    property int deckIndex: 1\n}\n", "waveform")
-        self.assertIn('objectName: "EngineX_PairedEmpty"', layer)
-        self.assertIn("root.scPairedEmpty > 0 && root.scPairedEmpty === scDisplay.deck", layer)
-        self.assertNotIn("EngineX_PairedEmpty", bp.shadow_layer("import QtQuick 2.0\nItem {\n    id: lane\n}\n", "overview"))
 
     def test_view_autosave_snapshots_only_after_a_change(self):
         fns = []
@@ -4241,7 +3833,7 @@ globalThis.XMLHttpRequest=class {
     send(body){if(this.url.endsWith('/alive'))pings++;else bodies.push(JSON.parse(body));this.readyState=4;this.status=200;}
 };
 globalThis.scShadowPoll=()=>{};
-scFourDeckRole='1';
+scLineMask=0;
 const sig=path=>({connect(f){wakes.push(f);const k=path.split('/').pop();heard[k]=(heard[k]||0)+1}});
 globalThis.scTr=path=>({
     get value(){return path.endsWith('/SampleRate')?48000:0},
@@ -4397,57 +3989,21 @@ assert.equal(runs, 1);
         return bp.SERVICES_MAIN[start.start():bp.SERVICES_MAIN.index("\n\t}", start.end()) + 3]
 
     def test_console_line_view_is_console_only_and_leaves_the_4_deck_gates_alone(self):
-        board = re.search(r'readonly property bool scConsoleLineBoard: (\[[^\]]*\])\.indexOf\(scBoard\) >= 0', bp.SERVICES_MAIN)
-        self.assertIsNotNone(board)
-        self.assertEqual(json.loads(board.group(1)), ["JC11", "JC11S", "JP21", "JP24"])
-        self.assertIn("scConsoleLine = scConsoleLineBoard && !!v.consoleLineView\n", bp.SERVICES_MAIN)
-        # Rows 250 / 251: the 4-deck gates stay exactly as 5.3.0.5-r1 has them.
-        for line in ("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ?", "scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform",
-                     "readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk"):
-            self.assertIn(line, bp.SERVICES_MAIN)
-        self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
-        self.assertNotIn("scConsoleLine", bp.FOUR_DECK_ENTRIES)
-        js = f"""
-const assert = require('node:assert/strict');
-const boards = {board.group(1)};
-function gate(boardName, v) {{
-    const scBoard = boardName, scIsPlayerBoard = ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0;
-    const scConsoleLineBoard = boards.indexOf(scBoard) >= 0;
-    return {{
-        line: scConsoleLineBoard && !!v.consoleLineView,
-        role: scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : "",
-    }};
-}}
-for (const b of ["JC11", "JC11S", "JP21", "JP24"]) {{
-    assert.deepEqual(gate(b, {{consoleLineView: true, fourDeckWaveform: true, fourDeckRoleActive: "12"}}), {{line: true, role: ""}}, b);
-    // Off: an old stored fourDeckWaveform and role are ignored, as in 5.3.0.5-r1.
-    assert.deepEqual(gate(b, {{consoleLineView: false, fourDeckWaveform: true, fourDeckRoleActive: "12"}}), {{line: false, role: ""}}, b);
-    assert.deepEqual(gate(b, {{}}), {{line: false, role: ""}}, b);
-}}
-// Every other board ignores a served value left from elsewhere (a copied or hand-edited file).
-for (const b of ["JP07", "JP08", "JP13", "JP14", "JC16", "JP11", "JP11S", "JP20", "NH08", "NH08S", "NH10", "RMZ2", ""]) {{
-    assert.equal(gate(b, {{consoleLineView: true}}).line, false, b);
-}}
-assert.equal(gate("JP07", {{consoleLineView: true, fourDeckWaveform: true, fourDeckRoleActive: "13"}}).role, "13");
-"""
-        res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("readonly property bool scConsoleLineBoard: true", bp.SERVICES_MAIN)
+        self.assertIn("scConsoleLine = !!v.consoleLineView\n", bp.SERVICES_MAIN)
+        self.assertNotIn("scFourDeckRole", bp.SERVICES_MAIN)
+        self.assertNotIn("scFourDeckOn", bp.SERVICES_MAIN)
+        self.assertNotIn("scPairedOn", bp.SERVICES_MAIN)
 
     def test_console_line_view_costs_nothing_unless_a_channel_is_on_line(self):
         # Declarative: nothing that runs by itself may run for the Line In view without a channel on Line / AUX.
-        self.assertIn('onTriggered: if (root.scFourDeckRole !== "" || root.scLineLive) root.scShadowPoll()', bp.SERVICES_MAIN)
+        self.assertIn("onTriggered: if (root.scLineLive) root.scShadowPoll()", bp.SERVICES_MAIN)
         self.assertIn("readonly property bool scLineLive: scConsoleLine && scLineMask !== 0", bp.SERVICES_MAIN)
-        self.assertIn('running: (root.scFourDeckRole !== "" || root.scLineLive) && root.scShadowEngineMask !== 30', bp.SERVICES_MAIN)
-        # The sampler (the only sender) runs on a role, or, stage 2, on a console only while Line In is on and a player asks
-        # (test_the_console_sampler_does_not_run_without_an_asker): with Line In on and nobody asking it never sends.
-        # #329 Share Decks adds one more case, a player in the Stock layout while a Line In console asks
-        # (test_the_share_sampler_runs_only_while_a_line_in_console_asks); the line stays pinned whole.
-        self.assertRegex(bp.SERVICES_MAIN, r'id: scShadowTickTimer\n\t\tinterval: 40; repeat: true\n\t\trunning: root\.scFourDeckRole !== "" \|\| \(root\.scConsoleLine && root\.scConsoleAsked\) \|\| \(root\.scShareLive && root\.scShareAsked\)\n')
+        self.assertIn("running: root.scLineLive && root.scShadowEngineMask !== 30", bp.SERVICES_MAIN)
+        self.assertRegex(bp.SERVICES_MAIN, r'id: scShadowTickTimer\n\t\tinterval: 40; repeat: true\n\t\trunning: root\.scConsoleLine && root\.scConsoleAsked\n')
         # The mixer is followed by signal, never by timer: four Connections, none gated by a Timer, and no Timer names the mask.
         self.assertEqual(len(re.findall(r'Connections \{ target: root\.scConsoleLine \? root\.scTr\("/Engine/Mixer/Channel[1-4]/Line"\) : null', bp.SERVICES_MAIN)), 4)
         self.assertNotRegex(bp.SERVICES_MAIN, r'running:[^\n]*scLineSync')
-        # The handlers read the two properties, not the derived scLineLive: a handler may run before that binding has
-        # caught up with the mask, and the first Line channel (mask 0 -> 8) then started no poll (found in the JC11 sandbox).
         code = lambda text: "\n".join(l.split("//")[0] for l in text.splitlines())
         mask_handler = re.search(r"onScLineMaskChanged: \{\n(.*?)\n\t\}", bp.SERVICES_MAIN, re.S).group(1)
         self.assertIn("if (scConsoleLine && scLineMask !== 0) { scShadowPollAt = 0; scShadowPoll() }", code(mask_handler))
@@ -4456,13 +4012,12 @@ assert.equal(gate("JP07", {{consoleLineView: true, fourDeckWaveform: true, fourD
         self.assertNotIn("scLineLive", code(self._qml_fn("scShadowApplyDisplay")))
         self.assertNotIn("scLineLive", code(self._qml_fn("scShadowVisible")))
         # Leaving Line stops the timer and aborts the request in flight.
-        self.assertRegex(bp.SERVICES_MAIN, r'onScLineLiveChanged: \{\n\t\tif \(scLineLive \|\| scFourDeckRole !== ""\) return\n\t\tscShadowPollTimer\.stop\(\)\n(?:[^\n]*\n)*?\t\tif \(x && x\.readyState > 0 && x\.readyState < 4\) x\.abort\(\)')
+        self.assertRegex(bp.SERVICES_MAIN, r'onScLineLiveChanged: \{\n\t\tif \(scLineLive\) return\n\t\tscShadowPollTimer\.stop\(\)\n(?:[^\n]*\n)*?\t\tif \(x && x\.readyState > 0 && x\.readyState < 4\) x\.abort\(\)')
 
     def test_console_line_view_holds_only_the_line_lane_and_releases_it_at_once(self):
         fns = "\n".join(self._qml_fn(n) for n in ("scLineSync", "scLineTrim"))
         self.js(fns + r"""
-// A console, the switch on, no role. Channels 3 and 4 are the ones the mixer reports on Line / AUX.
-scPlayer = false; scFourDeckRole = '';
+// PRIME 4+, Linked View = Line In. Channels 3 and 4 are on Line / AUX.
 globalThis.scConsoleLine = true; globalThis.scLineMask = 0; globalThis.scLineLive = false;
 const on = new Set();
 globalThis.scShadowLinePaths = [1, 2, 3, 4].map(n => '/Engine/Mixer/Channel' + n + '/Line');
@@ -4480,9 +4035,8 @@ const lane = (d, p, m) => ({deck:d,key:'k'+d,lineIn:true,displayOnly:true,title:
 scShadowApplyAll([lane(3, 1, 'SC6000'), lane(4, 2, 'CDJ-3000'), {deck:2,key:'x2',displayOnly:true}], true);
 assert.equal(scShadowVisible(3), true); assert.equal(scShadowVisible(4), true);
 assert.equal(scShadowData(3).player, 1); assert.equal(scShadowData(3).model, 'SC6000'); assert.equal(scShadowData(4).model, 'CDJ-3000');
-// Only the Line lanes hold themselves: a deck on its Engine input is neither held, nor shown, nor locked, with two units present.
+// Only the Line lanes hold themselves: a deck on its Engine input is neither held nor shown.
 assert.equal(scShadowData(2), null);
-for (const d of [1, 2, 3, 4]) assert.equal(scDeckLocked(d), false, 'deck ' + d + ' must stay loadable (stock refuses a load only onto a Line channel itself)');
 for (const d of [1, 2]) assert.equal(scShadowVisible(d), false);
 // The same lane answer again is the same sample (the label is part of it, so a renumbered unit is not).
 const s3 = scShadowData(3); scShadowApplyAll([lane(3, 1, 'SC6000'), lane(4, 2, 'CDJ-3000')], true);
@@ -4510,19 +4064,17 @@ assert.equal(scShadowData(3), null);
     def test_console_line_view_polls_with_the_channels_on_line_and_a_player_keeps_its_poll(self):
         # With a channel on Line the poll names exactly those channels, from the mask, without reading the mixer.
         self.js(r"""
-scPlayer = false; scFourDeckRole = ''; scShadowPollAt = 0;
+scShadowPollAt = 0;
 globalThis.scConsoleLine = true; globalThis.scLineMask = (1 << 2) | (1 << 4);
 globalThis.scTr = () => { throw Error('the mixer is read by signal, not at each poll'); };
 scShadowPoll();
 assert.equal(requests.length, 1);
 assert.match(requests[0].url, /\/v1\/enginex\/shadow\?ver=0&line=2,4$/);
-// A player (a role, no Line In view) polls as before: no mask in its question.
+// No channel on Line: poll is a no-op.
 requests.length = 0; globalThis.scConsoleLine = false; globalThis.scLineMask = 0;
-scFourDeckRole = '13'; scPlayer = true; scShadowPollAt = 0; scShadowPollRequest = null;
-globalThis.scTr = () => null;
+scShadowPollAt = 0; scShadowPollRequest = null;
 scShadowPoll();
-assert.equal(requests.length, 1);
-assert.match(requests[0].url, /\/v1\/enginex\/shadow\?ver=0$/);
+assert.equal(requests.length, 0);
 """)
 
     def test_console_line_menu_row_has_two_values_one_hint_and_no_restart(self):
@@ -4535,10 +4087,7 @@ assert.match(requests[0].url, /\/v1\/enginex\/shadow\?ver=0$/);
         self.assertNotIn("scRestartCall", entries)  # the QML follows the setting at once
         for hidden in ("Deck Role", "4-Deck Role", "Shadow Deck Mode", "Paired Player", "4 Decks", "fourDeck"):
             self.assertNotIn(hidden, entries)
-        # The players' rows stay theirs, and come first: the console row is the second "Linked View".
-        view = bp.VIEW_ENTRIES
-        self.assertLess(view.index("id: scLinkedViewEntry"), view.index("id: scConsoleLineEntry"))
-        self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
+        self.assertIn("id: scConsoleLineEntry", bp.VIEW_ENTRIES)
         rows = bp.load_dict()
         for en in ("Linked View", "Stock", "Line In", "Linked player", "Line In: a linked player is shown on a channel while its input is Line or AUX; nothing is loaded and no deck is taken"):
             self.assertIn(en, rows, en)
@@ -4546,27 +4095,6 @@ assert.match(requests[0].url, /\/v1\/enginex\/shadow\?ver=0$/);
                 self.assertTrue(rows[en][lang].strip(), (en, lang))
         self.assertIn('"Linked player" + " "', bp.SHADOW_BUSY)
 
-    def test_the_post_carries_the_player_number_without_a_read_per_tick(self):
-        self.assertIn("o.player = root.scOwnPlayer || undefined", bp.SERVICES_MAIN)
-        m = re.search(r"readonly property int scOwnPlayer: \{\n(.*?)\n\t\}", bp.SERVICES_MAIN, re.S)
-        self.assertIsNotNone(m)
-        # A console never reads it: it has no role, and Share Decks (#329) is a player's row (scShareLive needs scShareDecks,
-        # which only a player board sets; test_the_share_sampler_runs_only_while_a_line_in_console_asks).
-        self.assertIn('scFourDeckRole !== "" || scShareLive ? scTr("/Client/Preferences/Player") : null', m.group(1))
-        self.assertIn("scShareDecks = scIsPlayerBoard && !!v.shareDecks\n", bp.SERVICES_MAIN)
-        # The edge test and the heartbeat know nothing of it: the number rides on full posts only.
-        tick = self._qml_fn("scShadowTick")
-        self.assertNotIn("sent.player", tick)
-        self.js(r"""
-scShadowPollAt = now;
-scFourDeckRole = '13'; scPlayer = true;
-assert.equal(JSON.stringify([{deck: 1, player: undefined}]), '[{"deck":1}]');
-assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"player":3}]');
-""")
-
-    # A CDJ on a console's Line In lane, this unit's Pro DJ Link switch off: stream-sync sets the fallback
-    # "prolink-off" (TestConsoleLineCDJLaneSaysWhyWhenProlinkIsOff) and the lane's busy line, which shows a
-    # reason for as long as the lane has no waveform to draw, says so. Nothing else about that line changes.
     PROLINK_OFF = "Pro DJ Link is off: no CDJ waveform"
     OLD_REASONS = ('{streaming: "Streaming: no file to copy from CDJ.", link: "rekordbox Link: no file to copy from CDJ.", '
                    'media: "CD or 2nd USB: no file to copy from CDJ.", network: "Could not load via network.", '
@@ -4626,35 +4154,9 @@ assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"p
                 for text in ([self.PROLINK_OFF] + list(rows[self.PROLINK_OFF].values())):
                     self.assertIn(text, main, (lang, text))
 
-    # Console linking, stage 2: a player can show the decks of a linked console in its free lanes (the row Show Console,
-    # default off); the console samples and posts only while a player asks and Line In is on.
-    def test_show_console_is_a_player_row_default_off_and_the_lane_says_it_is_the_consoles(self):
-        entries = bp.CONSOLE_DECKS_ENTRIES
-        self.assertIn('text: "Show Console"', entries)
-        self.assertEqual(entries.count("visible: root.scIsPlayerBoard && root.scFourDeckOn"), 2)  # the row and its hint, nothing else
-        self.assertIn('root.scCall("consoleDecks=" + (root.scShowConsole ? 0 : 1))', entries)
-        self.assertNotIn("scRestartCall", entries)  # live: stream-sync reads the flag, the QML follows each answer
-        self.assertIn(bp.CONSOLE_DECKS_ENTRIES, bp.VIEW_ENTRIES)  # in the Layout tab, after the console's own row
-        self.assertIn("property bool scShowConsole: false", bp.SERVICES_MAIN)  # default off
-        self.assertIn("scShowConsole = scIsPlayerBoard && !!v.consoleDecks\n", bp.SERVICES_MAIN)  # a console never has it on
-        rows = bp.load_dict()
-        for en in ("Show Console", "Show Console: the loaded decks of a linked console appear in this player's free lanes; display only", "Console deck"):
-            self.assertIn(en, rows, en)
-            for lang in ("zh-Hans", "zh-Hant", "es"):
-                self.assertTrue(rows[en][lang].strip(), (en, lang))
-        # The label of a lane that shows a console's deck: only for such a lane, in every language through the lookup.
-        self.assertIn('objectName: "EngineX_Shadow_Console"', bp.SHADOW_BUSY)
-        self.assertIn("visible: scDisplay.live && !!scDisplay.sample && scDisplay.sample.console > 0", bp.SHADOW_BUSY)
-        line = next(l for l in bp.SHADOW_BUSY.splitlines() if l.strip().startswith('text: "Console deck"'))
-        for lang in ("zh-Hans", "zh-Hant", "es"):
-            text = bp.translate(line, {en: t[lang] for en, t in rows.items()}, set(), live=True)
-            self.assertIn('Math.scI18n.t(%s)' % json.dumps(rows["Console deck"][lang], ensure_ascii=False), text, lang)
-        self.assertIn("console: Number(e.console) || 0", bp.SERVICES_MAIN)  # the sample carries it ...
-        self.assertIn('s.console !== (Number(e.console) || 0)', bp.SERVICES_MAIN)  # ... and a renumbered lane is a new sample
-
+    # Console linking, stage 2: the console samples and posts only while a linked player asks and Line In is on.
     def test_the_console_sampler_does_not_run_without_an_asker(self):
-        # The timer is the only start of the sampler without a role: Line In on AND a player asking.
-        self.assertIn('running: root.scFourDeckRole !== "" || (root.scConsoleLine && root.scConsoleAsked)', bp.SERVICES_MAIN)
+        self.assertIn('running: root.scConsoleLine && root.scConsoleAsked', bp.SERVICES_MAIN)
         timer = re.search(r"Timer \{\n\t\tid: scShadowTickTimer\n(.*?)\n\t\}", bp.SERVICES_MAIN, re.S).group(1)
         self.assertEqual(timer.count("running:"), 1)
         # The held request to stream-sync starts with Line In and ends with it; a failure waits 5 s, an answer re-arms with what we believe.
@@ -4665,7 +4167,6 @@ assert.equal(JSON.stringify([{deck: 1, player: 3 || undefined}]), '[{"deck":1,"p
         self.assertIn("if (scConsoleLine) scConsoleAskPoll()", handler)
         self.assertIn("scConsoleAsked = false", handler)
         self.assertIn("x.abort()", handler)
-        # The player side of it never starts anything: a player has no Line In and no asker.
         self.assertNotIn("scConsoleAskPoll", self._qml_fn("scShadowPoll"))
         self.js(self._qml_fn("scConsoleAskPoll") + r"""
 globalThis.scConsoleLine = false; globalThis.scConsoleAsked = false; globalThis.scConsoleAskRequest = null;
@@ -4717,161 +4218,6 @@ assert(bodies.every(b => b.every(o => o.player === undefined || o.player === 0))
 """)
 
     # ---- #329 Share Decks: a player in the Stock layout is shown by a console's Line In view ----
-
-    def test_share_decks_is_a_player_row_of_the_stock_layout_default_off(self):
-        entries = bp.SHARE_DECKS_ENTRIES
-        self.assertIn('text: "Share Decks"', entries)
-        self.assertEqual(entries.count("visible: root.scIsPlayerBoard && !root.scFourDeckOn"), 2)  # the row and its hint, nothing else
-        self.assertIn('root.scCall("shareDecks=" + (root.scShareDecks ? 0 : 1))', entries)
-        self.assertNotIn("scRestartCall", entries)  # live: stream-sync reads the flag, the QML follows each answer
-        view = bp.VIEW_ENTRIES
-        self.assertIn(entries, view)  # in the Layout tab, after the 4-deck rows
-        self.assertLess(view.index(bp.CONSOLE_DECKS_ENTRIES), view.index(entries))
-        self.assertIn("property bool scShareDecks: false", bp.SERVICES_MAIN)  # default off
-        self.assertIn("scShareDecks = scIsPlayerBoard && !!v.shareDecks\n", bp.SERVICES_MAIN)  # a console never has it on
-        rows = bp.load_dict()
-        hint = next(l for l in entries.splitlines() if l.strip().startswith('text: "Share Decks: ')).strip()[len('text: "'):-1]
-        for en in ("Share Decks", hint):
-            self.assertIn(en, rows, en)
-            for lang in ("zh-Hans", "zh-Hant", "es"):
-                self.assertTrue(rows[en][lang].strip(), (en, lang))
-        # The player keeps its stock screen: the row is not a layout. What switches the layout (the guard that writes
-        # the player's assignment files, the Gen-2 bundle) never reads it, and the 4-deck gates stay as they were.
-        for path in ("rootfs-overlay/etc/enginex/engine-ui-guard", "tools/az01-packer/build-data-bundle.py"):
-            self.assertNotIn("share_decks", (REPO / path).read_text(), path)
-            self.assertNotIn("shareDecks", (REPO / path).read_text(), path)
-        for line in ("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ?", "scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform"):
-            self.assertIn(line, bp.SERVICES_MAIN)
-        self.assertNotIn("scShare", bp.FOUR_DECK_ENTRIES)
-
-    def test_the_share_sampler_runs_only_while_a_line_in_console_asks(self):
-        # The timer is the only start of the sampler without a role; for Share Decks: the row on, the Stock layout,
-        # AND a Line In console asking. Without an asker nothing runs but one held request to its own stream-sync.
-        self.assertIn('running: root.scFourDeckRole !== "" || (root.scConsoleLine && root.scConsoleAsked) || (root.scShareLive && root.scShareAsked)', bp.SERVICES_MAIN)
-        self.assertIn("readonly property bool scShareLive: scShareDecks && !scFourDeckOn", bp.SERVICES_MAIN)
-        poll = self._qml_fn("scShareAskPoll")
-        self.assertIn("if (!scShareLive) return", poll)
-        self.assertIn('"http://127.0.0.1:8080/v1/enginex/consolesend?asked=" + (scShareAsked ? 1 : 0) + "&session=" + scShareSession', poll)
-        handler = re.search(r"onScShareLiveChanged: \{(.*?)\n\t\}", bp.SERVICES_MAIN, re.S).group(1)
-        self.assertIn("if (scShareLive) scShareAskPoll()", handler)
-        self.assertIn("scShareAsked = false", handler)
-        self.assertIn('scShareSession = ""', handler)
-        self.assertIn("x.abort()", handler)
-        self.assertIn("onScShareAskedChanged: scShareRestart()", bp.SERVICES_MAIN)  # every ask starts with a full post
-        restart = self._qml_fn("scShareRestart")
-        self.assertIn("scShadowMine = []", restart)
-        self.assertIn("if (scShareAsked) scShadowWake()", restart)
-        self.js(self._qml_fn("scShareAskPoll") + r"""
-globalThis.scShareLive = false; globalThis.scShareAsked = false; globalThis.scShareAskRequest = null; globalThis.scShareSession = '';
-globalThis.scShareAskTimer = {restarts: 0, restart() { this.restarts++; }};
-let restarts = 0; globalThis.scShareRestart = () => { restarts++; };
-const reqs = [];
-globalThis.XMLHttpRequest = class { constructor() { reqs.push(this); this.readyState = 1; } open(m, url) { this.url = url; assert.equal(m, 'GET'); } send() {}
-    answer(status, data) { this.status = status; this.responseText = JSON.stringify(data); this.readyState = 4; this.onreadystatechange(); } };
-const last = () => reqs[reqs.length - 1];
-scShareAskPoll(); assert.equal(reqs.length, 0, 'row off, or the 4-deck layout: no request');
-scShareLive = true; scShareAskPoll(); assert.equal(reqs.length, 1); assert(last().url.endsWith('/v1/enginex/consolesend?asked=0&session='));
-scShareAskPoll(); assert.equal(reqs.length, 1, 'one held request at a time');
-last().answer(200, {asked: true, session: 5}); assert.equal(scShareAsked, true); assert.equal(scShareSession, '5'); assert.equal(reqs.length, 2);
-assert(last().url.endsWith('asked=1&session=5'), 'the next carries what we believe');
-// The last ask ran out and another began before we looked: a new session while asked starts over, as a new ask does.
-let before = restarts; last().answer(200, {asked: true, session: 7});
-assert.equal(scShareSession, '7'); assert.equal(restarts, before + 1, 'a new session restarts the sampler'); assert.equal(scShareAsked, true);
-assert(last().url.endsWith('asked=1&session=7'));
-last().answer(200, {asked: false, session: 7}); assert.equal(scShareAsked, false); assert.equal(scShareSession, '', 'no session while nobody asks');
-const n = reqs.length; last().answer(500, {}); assert.equal(reqs.length, n, 'a failure does not loop'); assert.equal(scShareAskTimer.restarts, 1);
-// A failure while asked stops the sampler at once: nobody can tell it a console still asks.
-scShareAskPoll(); last().answer(200, {asked: true, session: 9}); assert.equal(scShareAsked, true); assert.equal(scShareSession, '9');
-last().answer(503, {}); assert.equal(scShareAsked, false, 'a failed held request must not keep the sampler running'); assert.equal(scShareAskTimer.restarts, 2);
-assert.equal(scShareSession, '', 'nor keep its session');
-const gone = last(); scShareLive = false; gone.readyState = 1; gone.answer(200, {asked: true, session: 11}); assert.equal(scShareAsked, false, 'an answer after the row went off is dropped');
-""")
-
-    def test_only_a_share_post_is_tagged(self):
-        post = self._qml_fn("scShadowPost")
-        self.assertIn('const tag = scShadowMineRole === "share" ? "?share=" + scShareSession : ""', post)
-        self.assertIn('post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks/alive" + tag)', post)
-        self.assertIn('post.open("POST", "http://127.0.0.1:8080/v1/enginex/decks" + tag)', post)
-
-    def test_a_new_share_session_reads_the_current_track_in_its_first_post(self):
-        # Review 329-share round 3: a new session's first full post must name the track on the deck now, even when
-        # Engine replaced one loaded track with another between two ticks (the sampler keeps the URI up to 500 ms).
-        self.js(self._qml_fn("scShareRestart") + r"""
-scPlayer = true; scFourDeckRole = '';
-globalThis.scShareLive = true; globalThis.scShareAsked = true; globalThis.scShareSession = '42'; globalThis.scOwnPlayer = 1;
-globalThis.scShadowWake = () => {};
-let uri = 'net://library/(Unknown)/old.mp3';
-const posts = [];
-globalThis.XMLHttpRequest = class { constructor() { this.readyState = 0; } open(m, url) { this.url = url; this.readyState = 1; }
-    send(body) { if (body) posts.push({url: this.url, net: JSON.parse(body)[0].net}); this.readyState = 4; this.status = 200; } };
-let uriReads = 0;
-globalThis.scTr = path => {
-    if (path === '/GUI/Decks/Deck/Layer') return {index: 0};
-    const first = path.indexOf('/Engine/Deck1/') === 0;
-    return {value: path.endsWith('/SampleRate') ? 48000 : 0, unnormalized: 0, color: '#ffffff', index: 0,
-        get state() { return first && path.endsWith('/SongLoaded'); },
-        get string() { if (first && path.endsWith('/TrackUri')) { uriReads++; return uri; } return ''; }};
-};
-const tick = () => { now += 40; scShadowTick(); };
-tick();
-assert(posts[0].url.endsWith('?share=42')); assert.equal(posts[0].net, uri);
-// The asks ran out into a new session between two held requests, and Engine put another track on the loaded deck.
-uri = 'net://library/(Unknown)/current.mp3';
-scShareSession = '43'; scShareRestart();
-tick();
-assert.equal(posts.length, 2); assert(posts[1].url.endsWith('?share=43'));
-assert.equal(posts[1].net, uri, "the new session's first post names the track on the deck now");
-// Within a session the URI cache stays as it was (500 ms): a steady deck is not re-read on every tick.
-const before = uriReads; for (let i = 0; i < 5; i++) tick();
-assert(uriReads - before <= 1, 'the URI is re-read at most once per 500 ms within a session: ' + (uriReads - before));
-""")
-
-    def test_a_share_decks_player_samples_its_two_layers_and_marks_the_active_one(self):
-        # No role, Share Decks on, a Line In console asking: its sampler runs. It sends Layer A and Layer B (decks 1
-        # and 2), loaded or not, marks the deck on the stock screen's Layer, carries its player number, and does nothing
-        # of a 4-deck peer's: no poll of the deck loop, no lanes, no MASTER work, no 4-deck Layer.
-        self.js(r"""
-scPlayer = true; scFourDeckRole = '';
-globalThis.scShareLive = true; globalThis.scShareAsked = true; globalThis.scOwnPlayer = 3; globalThis.scShareSession = '42';
-globalThis.scConsoleLine = false; globalThis.scConsoleAsked = false; globalThis.scLineMask = 0;
-globalThis.scConsoleSendDecks = () => { throw Error("a console's deck list is not a player's"); };
-const loaded = {1: true, 2: false};
-let layer = 0, bodies = [], reads = [], urls = [];
-globalThis.XMLHttpRequest = class { constructor() { this.readyState = 0; } open(m, url) { this.url = url; this.readyState = 1; urls.push(url); }
-    send(body) { if (!this.url.includes('/alive')) bodies.push(JSON.parse(body)); this.readyState = 4; this.status = 200; } };
-globalThis.scShadowPoll = () => { throw Error('Share Decks must not start the deck loop'); };
-globalThis.scShadowLine = () => { throw Error('lane work of a 4-deck player'); };
-globalThis.scShadowLandingTick = () => { throw Error('lane work of a 4-deck player'); };
-globalThis.scShadowMasterBack = () => { throw Error('Share Decks takes no MASTER'); };
-globalThis.scTr = path => {
-    if (path.indexOf('/GUI/Decks/') === 0) reads.push(path);
-    if (path === '/GUI/Decks/Deck/Layer') return { get index() { return layer; } };
-    const m = /^[/]Engine[/]Deck([1-4])[/]/.exec(path);
-    if (m && Number(m[1]) > 2) return null; // the Stock layout has two Engine decks
-    return { value: path.endsWith('/SampleRate') ? 48000 : 0, unnormalized: 0, color: '#ffffff', index: 0,
-        get state() { return !!m && path.endsWith('/SongLoaded') && loaded[m[1]]; },
-        get string() { return m && path.endsWith('/TrackUri') && loaded[m[1]] ? 'file:///d' + m[1] + '.mp3' : ''; } };
-};
-const tick = () => { now += 40; scShadowTick(); };
-const last = () => bodies[bodies.length - 1];
-tick();
-assert.deepEqual(last().map(o => o.deck), [1, 2], 'both layers, the empty one too');
-assert.deepEqual(last().map(o => !!o.active), [true, false], 'Layer A is on the screen');
-assert(last().every(o => o.player === 3), 'the console orders the units it shows by player number');
-assert.equal(scShadowMineRole, 'share');
-layer = 1; tick();
-assert.deepEqual(last().map(o => !!o.active), [false, true], 'a Layer press moves the lane at once');
-assert(reads.length > 0 && reads.every(p => p === '/GUI/Decks/Deck/Layer'), "the stock screen's Layer, never a 4-deck one: " + reads);
-// An ask ends and another begins (onScShareAskedChanged empties the lists): both layers again, in full.
-scShadowMine = []; scShadowOwn.length = 0; scShadowPostFull = true; const n = bodies.length; tick();
-assert.equal(bodies.length, n + 1); assert.deepEqual(last().map(o => o.deck), [1, 2]);
-// Heartbeats and posts say they are a share's: stream-sync drops one that arrives after the row went off.
-for (let i = 0; i < 40; i++) tick();
-assert(urls.some(u => u.includes('/decks/alive')), 'a heartbeat between posts');
-assert(urls.every(u => /[/]v1[/]enginex[/]decks([/]alive)?[?]share=42$/.test(u)), 'every share post and ping carries its session: ' + urls.filter(u => !u.endsWith('?share=42')));
-""")
-
-
 
 class UiModBuildTest(unittest.TestCase):
     def test_crossfader_reverse_uses_the_stock_switch_in_all_languages(self):
@@ -6448,23 +5794,6 @@ const apply=(extra={})=>scShadowApply(Object.assign({deck:2,path:'/a',id:'a',lin
 apply();
 """
 
-    def test_sync_engagement_seeks_and_releases_an_active_bend_on_the_first_update(self):
-        self.js(self.ENGINE + r"""
-for(const delta of [-120,120,-500,500]){
- apply({sync:false});
- const at=scShadowAt[2], bend={state:true};
- scShadowBent={at,p:bend};at.env=pos;at.envT0=now-4000;at.envRate=rate;at.fine=120;
- now+=80;pos+=80*rate;
- const target=pos+delta, before=seeks.length;
- apply({sync:true,positionMs:target});
- assert.equal(seeks.length,before+1,'Sync '+delta+' ms was bent instead of sought');
- assert.equal(pos,target);assert.equal(bend.state,false);assert.equal(scShadowBent,null);
- for(let i=0;i<10;i++){now+=80;pos+=80*rate;apply({sync:true})}
- assert.equal(seeks.length,before+1,'Sync heartbeat caused an extra seek');
-}
-assert.ok(!presses.some(p=>p.endsWith('/RequestMaster')||p.endsWith('/Sync')),'ordinary linked copies retain their ownership rules');
-""")
-
     def test_tempo_steps_and_source_jumps_snap_but_small_drift_does_not_seek(self):
         self.js(self.ENGINE + r"""
 now+=80;rate=1.03;
@@ -6490,34 +5819,6 @@ now+=80;apply({sync:false,link:''});
 now+=80;apply({sync:true,link:'',positionMs:pos+120});
 assert.ok(presses.includes('/Engine/Deck2/Sync'),'CDJ sources still use native Sync');
 assert.equal(seeks.length,0,'native beat Sync must retain its existing phase control');
-""")
-
-    def test_phase_pull_after_sync_uses_the_new_source_line_without_repeated_heartbeat_seeks(self):
-        self.js(self.ENGINE + r"""
-now+=80;apply({sync:true});
-assert.equal(seeks.length,0);
-now+=200;pos+=200;
-apply({sync:true,positionMs:pos+100});
-assert.equal(seeks.length,1,'a phase pull after the Sync flag must not wait for a bend');
-now+=200;pos+=200;
-apply({sync:true,positionMs:pos-90});
-assert.equal(seeks.length,2,'the later phase change must follow in either direction');
-for(let i=0;i<25;i++){now+=80;pos+=80;apply({sync:true})}
-assert.equal(seeks.length,2,'carried source heartbeats must not re-seek');
-now+=80;apply({sync:true,positionMs:pos+80});
-assert.equal(seeks.length,2,'normal drift after the transition stays on the bend path');
-""")
-
-    def test_sync_phase_between_20_and_40ms_does_not_wait_for_a_bend(self):
-        self.js(self.ENGINE + r"""
-now+=80;apply({sync:true,positionMs:pos+30});
-assert.equal(seeks.length,1,'a 30 ms Sync step must meet the 20 ms alignment target');
-now+=200;pos+=200;apply({sync:true,positionMs:pos+20});
-assert.equal(seeks.length,1,'small drift still uses the bend path');
-now+=200;pos+=200;apply({sync:true,positionMs:pos+30});
-assert.equal(seeks.length,2,'a later 30 ms source phase pull must also snap');
-for(let i=0;i<20;i++){now+=80;pos+=80;apply({sync:true})}
-assert.equal(seeks.length,2,'steady carried source positions must not add seeks');
 """)
 
     def test_synced_gui_stall_is_ignored_but_a_real_phase_jump_survives_it(self):
@@ -6588,197 +5889,6 @@ const heldLate=pos,lateJumps=scShadowPrev[1].jumps;
 for(let i=0;i<22;i++)tick(0,175);
 assert.ok(scShadowPrev[1].jumps<=lateJumps+1);
 assert.ok(Math.abs(scShadowOwn[0].positionMs-heldLate)<500,'late ticks lost the platter hold');
-""")
-
-
-@unittest.skipUnless(shutil.which("node"), "node needed for the landing behavioral checks")
-class ShadowLandingTest(unittest.TestCase):
-    """A playing seek freezes the decoder and can expose the old line first."""
-    js = ShadowDisplayTest.js
-    ENGINE = r"""
-Object.assign(globalThis,{scShadowDisplayOnly:false,scShadowEngineMask:30,scShadowBent:null});
-const T0=now, props=new Map(), seeks=[], presses=[];
-let shift=0, synced=false, rate=1, seq=0, tick=0, pending=null, base=10000;
-let losses=[90,90], oldFor=120, noise=true, ignored=false, readingOffset=0;
-const jitter=()=>readingOffset+(noise?rate*[0,-12,-28,-4,-18,-30,-8][tick%7]:0);
-function playback(){
- if(!pending)return base+(now-T0)*rate;
- if(ignored||now<pending.t+oldFor)return pending.old+(now-pending.t)*rate;
- return pending.target+Math.max(0,now-pending.t-pending.loss)*rate;
-}
-globalThis.scShadowBendTimer={stop(){},restart(){}};
-globalThis.scShadowHolds=()=>true;globalThis.scShadowEnd=()=>false;
-globalThis.scShadowCues=()=>{};globalThis.scShadowBeat=()=>{};
-globalThis.scShadowSpeed=()=>{};globalThis.scPress=p=>presses.push(p);
-globalThis.scTr=path=>{
- if(props.has(path))return props.get(path);
- const p={state:path.endsWith('/PlayState')||path.endsWith('/SongLoaded'),
- string:path.endsWith('/SpeedRange')?'100':path.endsWith('/SyncMode')?'Off':'',
- get unnormalized(){return path.endsWith('/TrackPosition')?(playback()+jitter())*48:
-  path.endsWith('/TrackLength')?48000*400:0},
- get value(){return path.endsWith('/SampleRate')?48000:this.v||0},
- set value(v){this.v=v;if(path.endsWith('/SetSongPosition')){
-  const old=playback(),loss=losses[Math.min(seeks.length,losses.length-1)];
-  pending={t:now,target:v*400000,old:old,loss:loss};seeks.push(pending);
- }}};props.set(path,p);return p;
-};
-scShadowAt[2]={path:'/a',id:'a',ready:true,seekAt:0,jumps:0};
-const apply=(extra={})=>scShadowApply(Object.assign({deck:2,path:'/a',id:'a',link:'peer',playing:true,
- sync:synced,positionMs:10000+(now-T0)*rate+shift,at:now,pitch:(rate-1)*100,
- bpm:128,currentBpm:128*rate,jumps:0,seq:++seq},extra));
-const step=(dt=80,extra={})=>{now+=dt;tick++;scShadowLine(now);scShadowLandingTick(now);apply(extra)};
-apply();for(let i=0;i<50;i++)step();
-const engage=(delta=-120)=>{shift+=delta;synced=true;step()};
-"""
-
-    def test_delayed_landing_is_measured_and_corrected_once_on_unchanged_sequences(self):
-        self.js(self.ENGINE + r"""
-engage();const unchanged=seq;
-for(let i=0;i<14;i++)step(80,{seq:unchanged});
-assert.equal(seeks.length,2,'one confirmed landing permits one compensated seek');
-assert.ok(Math.abs(scShadowAt[2].seekLoss-90)<=20,'seek loss must come from the issued command within block uncertainty');
-assert.ok(Math.abs(playback()-(10000+now-T0+shift))<16,'landing correction left a long bend tail');
-assert.ok(!scShadowAt[2].landing,'the second landing must be verified and closed');
-assert.ok(!presses.some(p=>p.endsWith('/RequestMaster')));
-""")
-
-    def test_source_motion_is_coalesced_and_never_learned_as_seek_loss(self):
-        self.js(self.ENGINE + r"""
-engage();step();shift+=60;step();
-for(let i=0;i<12;i++)step();
-assert.equal(seeks.length,2,'source updates replenished the seek budget');
-assert.ok(Math.abs(scShadowAt[2].seekLoss-90)<=20,'source phase movement contaminated learned loss');
-assert.ok(Math.abs(playback()-(10000+now-T0+shift))<16,'the correction did not use the latest source target');
-""")
-
-    def test_a_different_second_landing_loss_cannot_start_a_retry_loop(self):
-        self.js(self.ENGINE + r"""
-losses=[90,144];engage();
-for(let i=0;i<38;i++){if(i===12)shift+=45;step()}
-assert.equal(seeks.length,2,'changed native latency or source movement started a third seek');
-assert.equal(scShadowAt[2].transitionSeeks,2);
-""")
-
-    def test_a_temporarily_aligned_landing_keeps_its_one_compensation_budget(self):
-        self.js(self.ENGINE + r"""
-engage();step();shift-=90;
-for(let i=0;i<8;i++)step();
-assert.equal(seeks.length,1,'a coincident source phase change needs no correction');
-assert.ok(scShadowAt[2].landing && scShadowAt[2].landing.learned,'a transient alignment discarded transition tracking');
-shift+=60;
-for(let i=0;i<14;i++)step(80,{jumps:2});
-assert.equal(seeks.length,2,'later source phase must use the existing compensation');
-assert.ok(Math.abs(playback()-(10000+now-T0+shift))<20);
-for(let i=0;i<32;i++)step(80,{jumps:2});
-assert.equal(seeks.length,2,'a coalesced jump was replayed after the transition expired');
-""")
-
-    def test_landing_loss_uses_track_time_at_half_and_double_speed(self):
-        for speed in (0.5, 2):
-            with self.subTest(speed=speed):
-                engine = self.ENGINE.replace("synced=false, rate=1,", "synced=false, rate=" + str(speed) + ",")
-                self.js(engine + r"""
-engage(-120*rate);for(let i=0;i<16;i++)step();
-assert.equal(seeks.length,2);
-assert.ok(Math.abs(scShadowAt[2].seekLoss/rate-90)<=20);
-assert.ok(Math.abs(playback()-(10000+(now-T0)*rate+shift))<20*rate);
-""")
-
-    def test_cold_raw_baseline_cannot_learn_an_ignored_seek_from_newer_old_reads(self):
-        self.js(self.ENGINE + r"""
-noise=false;ignored=true;readingOffset=-35;scShadowAt[2].env=undefined;
-engage(120);readingOffset=0;
-for(let i=0;i<22;i++)step();
-assert.equal(seeks.length,1,'newer reads of an old line escaped the cold baseline band');
-assert.ok(!scShadowAt[2].landing,'unobservable ignored seek did not expire');
-""")
-
-    def test_a_separate_large_source_jump_is_immediate_after_the_sync_budget_is_spent(self):
-        self.js(self.ENGINE + r"""
-engage();for(let i=0;i<16;i++)step();
-assert.equal(seeks.length,2);
-const before=seeks.length;shift+=1000;step(80,{jumps:1});
-assert.equal(seeks.length,before+1,'the Sync correction budget delayed a separate cue/jump');
-assert.ok(!scShadowAt[2].landing,'a separate discontinuity must keep its original one-seek path');
-for(let i=0;i<12;i++)step(80,{jumps:1});
-assert.equal(seeks.length,before+1,'a cue jump caused an extra decoder flush');
-""")
-
-    def test_repeated_cues_and_loop_wraps_each_keep_one_seek(self):
-        self.js(self.ENGINE + r"""
-engage();for(let i=0;i<16;i++)step();
-let count=seeks.length,jumps=0;
-for(const delta of [1000,-750,1200,-5000,-5000,-5000]){
- shift+=delta;step(80,{jumps:++jumps});
- assert.equal(seeks.length,++count,'a transport discontinuity was deferred');
- for(let i=0;i<9;i++)step(80,{jumps:jumps});
- assert.equal(seeks.length,count,'a cue/loop wrap replenished compensation');
- assert.ok(!scShadowAt[2].landing);
-}
-""")
-
-    def test_unsynced_tempo_and_jump_keep_the_original_transport_path(self):
-        self.js(self.ENGINE + r"""
-rate=1.03;shift=-300;step();
-assert.equal(seeks.length,1);
-assert.ok(!scShadowAt[2].landing,'a tempo-only change armed Sync compensation');
-shift+=1000;step(80,{jumps:1});
-assert.equal(seeks.length,2,'an unsynced jump was held by the transition budget');
-assert.ok(!scShadowAt[2].landing);
-""")
-
-    def test_observer_records_the_clamped_command_instead_of_an_unwritten_target(self):
-        self.js(self.ENGINE + r"""
-const at=scShadowAt[2];at.phaseHardUntil=now+4000;at.phaseStableAt=now;
-scShadowLandingSeek(2,at,399980,playback(),now,200);
-assert.equal(at.landing.target,400000,'loss was measured against an unclamped target');
-scShadowLandingSeek(2,at,-200,playback(),now,0);
-assert.equal(at.landing.target,0);
-""")
-
-    def test_old_advancing_reads_and_overlap_never_prove_a_landing(self):
-        self.js(self.ENGINE + r"""
-oldFor=450;engage();
-for(let i=0;i<4;i++)step();
-assert.equal(seeks.length,1,'old advancing reads caused a corrective seek');
-for(let i=0;i<12;i++)step();
-assert.equal(seeks.length,2,'a distinct backward landing was not recovered');
-// A forward displacement equal to the native seek loss overlaps the old line.
-now+=4500;pending=null;base=10000;shift=0;synced=false;noise=false;apply();
-for(let i=0;i<30;i++)step();
-const before=seeks.length;ignored=true;engage(90);
-for(let i=0;i<20;i++)step();
-assert.equal(seeks.length,before+1,'an ignored/ambiguous seek was learned and retried');
-assert.ok(!scShadowAt[2].landing,'ambiguous landing must expire');
-""")
-
-    def test_noop_sync_with_block_jitter_does_not_flush_the_decoder(self):
-        self.js(self.ENGINE + r"""
-engage(0);for(let i=0;i<35;i++){shift=[-12,18,-10,14,-2][i%5];step()}
-assert.equal(seeks.length,0,'a metadata-only Sync plus block jitter caused a seek');
-""")
-
-    def test_landing_cancels_on_pause_rate_role_source_loss_or_native_ownership(self):
-        for condition in ("pause", "rate", "role", "loss", "native", "cdj", "seek", "unload", "console", "display", "track"):
-            with self.subTest(condition=condition):
-                self.js(self.ENGINE + r"""
-engage();assert.ok(scShadowAt[2].landing);
-const before=seeks.length;
-""" + {
-                    "pause": "step(80,{playing:false});",
-                    "rate": "rate=1.03;step();",
-                    "role": "scFourDeckRole='12';step();",
-                    "loss": "now+=1600;scShadowLandingTick(now);",
-                    "native": "rate=2.03;step();",
-                    "cdj": "step(80,{link:''});",
-                    "seek": "scShadowSeek(2,scShadowAt[2],30000);",
-                    "unload": "scTr('/Engine/Deck2/Track/SongLoaded').state=false;step();",
-                    "console": "scPlayer=false;step();",
-                    "display": "scShadowDisplayOnly=true;step();",
-                    "track": "globalThis.scShadowLoad=()=>{};step(80,{id:'replacement'});",
-                }[condition] + r"""
-assert.ok(!scShadowAt[2].landing,'invalid ownership/lifecycle kept an observer');
-assert.ok(seeks.length<=before+1,'cancellation issued an extra correction');
 """)
 
 
@@ -6866,7 +5976,7 @@ assert.deepEqual(eng.asked, [B, B]); assert.equal(eng.held, B);
         self.js(self.ENGINE + self.COPY + r"""
 all(copying('a'));
 let s = scShadowData(2);
-assert.equal(scShadowVisible(2), true); assert.equal(scDeckLocked(2), true);
+assert.equal(scShadowVisible(2), true);
 assert.equal(s.title, 'T a'); assert.equal(s.artist, 'Art'); assert.equal(s.bpm, 128); assert.equal(s.durationMs, 300000);
 assert.equal(busy(), 1); assert.equal(s.progress, 0); // no Content-Length yet: the turning ring
 assert.equal(requests.length, 1); assert(requests[0].url.endsWith('deck=2&key=key-a')); // cover and key of the source's track
@@ -7436,184 +6546,6 @@ class StockJogControlsTest(unittest.TestCase):
             bp.ROOT = old_root
 
 
-class MotorizedPlatterRoleTest(unittest.TestCase):
-    """#263: SC5000M / SC6000M in the 4-deck layout (4 Decks, Paired Player)."""
-    REL = "ControlSurfaceModules/ControlSurfaceModules/Motorized.qml"
-    # engine-ui-guard's scDecks per 4-deck role (tests/test_rootfs_overlay.sh checks the guard), with the decks LAYER walks through.
-    ROLES = {"13": ([1, 3], [1, 3, 1]), "24": ([2, 4], [2, 4, 2]), "12": ([1, 2], [1, 2, 1]), "34": ([3, 4], [3, 4, 3]),
-             "1": ([1, 3], [1]), "2": ([2, 4], [2])}
-
-    def patched(self):
-        qrc = LAB / "5.4.0/qrc"
-        if not qrc.is_dir():
-            self.skipTest(f"{qrc} not found")
-        stock = (qrc / self.REL).read_text()
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            text = stock
-            for old, new in bp.edits(False)[self.REL]:
-                text = bp.patch(text, old, new, self.REL)
-        finally:
-            bp.ROOT = old_root
-        return stock, text
-
-    def test_only_the_deck_list_and_the_stop_time_source_differ_from_stock(self):
-        # #263 the deck list; #329 the motor's stop time comes from the property the Stop Time knob writes. Nothing else.
-        import difflib
-        stock, text = self.patched()
-        changed = [l for l in difflib.unified_diff(stock.splitlines(), text.splitlines(), lineterm="", n=0)
-                   if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-        self.assertEqual(changed, [
-            '-    readonly property real rampDownTime: Planck.getProperty("/Client/Preferences/RampDownTime").translator.value',
-            '+    readonly property QObjProperty scRampDownTime: Planck.getProperty("/Client/Preferences/RampDownTime"'
-            ' + (deckConfig.name ? "/Deck" + deckConfig.name : ""))',
-            "+    readonly property real rampDownTime: scRampDownTime && scRampDownTime.translator ? scRampDownTime.translator.value : 0",
-            "-        model: [1, 2]",
-            "+        model: deckConfig.scDecks || [1, 2]",
-        ])
-
-    @unittest.skipUnless(shutil.which("node"), "node needed for the stop time checks")
-    def test_329_the_motor_reads_the_property_the_stop_time_knob_writes(self):
-        # The knob is stock StopTime.qml: it writes RampDownTime plus "/Deck" + deckConfig.name when the name is set.
-        # The 4-deck layout has only the group properties (RampDownTime/DeckLeft and /DeckRight), the stock layout only
-        # the global one (both read in Engine 5.3.0 on JP07 and JP08 by stop-time-sandbox.sh). engine-ui-guard names
-        # deckConfig "Left" (roles 13, 1) or "Right" (24, 2), by layer for 12 and 34; stock leaves it unnamed. The motor
-        # (the bindings of the patched Motorized.qml, evaluated as they are) must read what the knob wrote.
-        stock, text = self.patched()
-        knob_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/StopTime.qml"
-        if not knob_path.is_file():
-            self.skipTest(f"5.4.0 QRC fixture not available: {knob_path}")
-        knob = knob_path.read_text()
-        suffix = re.search(r"readonly property string suffix: ([^\n]+)\n", knob).group(1)
-        path = re.search(r"\n\s*path: ([^\n]+)\n", knob).group(1)
-        bindings = re.findall(r"^    readonly property \w+ (scRampDownTime|rampDownTime): ([^\n]+)$", text, re.M)
-        self.assertTrue(bindings and bindings[-1][0] == "rampDownTime", bindings)
-        script = "const assert = require('node:assert/strict');\n"
-        script += "const suffixSource = " + json.dumps(suffix) + ", pathSource = " + json.dumps(path) + ";\n"
-        script += "const bindings = " + json.dumps(bindings) + ";\n"
-        script += r"""
-const global = '/Client/Preferences/RampDownTime';
-const layouts = {
-    stock: {names: [''], props: [global]},
-    fourDeck: {names: ['Left', 'Right'], props: [global + '/DeckLeft', global + '/DeckRight']},
-};
-for (const [layout, {names, props}] of Object.entries(layouts)) {
-    for (const name of names) {
-        for (const v of [1, 0, 0.5]) {
-            const store = {};
-            for (const p of props) store[p] = 0.25;
-            const Planck = {getProperty: p => p in store ? {translator: {get value() { return store[p] }}} : null};
-            const deckConfig = {name};
-            const suffix = new Function('deckConfig', 'return ' + suffixSource)(deckConfig);
-            const knobPath = new Function('suffix', 'return ' + pathSource)(suffix);
-            assert.ok(knobPath in store, layout + ' ' + JSON.stringify(name) + ': the knob writes ' + knobPath + ', which Engine does not have');
-            store[knobPath] = v;
-            const scope = {};
-            let value;
-            try {
-                for (const [prop, source] of bindings) {
-                    scope[prop] = new Function('Planck', 'deckConfig', ...Object.keys(scope), 'return (' + source + ')')(Planck, deckConfig, ...Object.values(scope));
-                }
-                value = scope.rampDownTime;
-            } catch (e) {
-                assert.fail(layout + ' ' + JSON.stringify(name) + ': the motor binding failed (' + e.message + '), so the motor never gets the knob\'s stop time');
-            }
-            assert.equal(value, v, layout + ' ' + JSON.stringify(name) + ': the knob wrote ' + v + ' to ' + knobPath + ', the motor reads ' + value);
-        }
-    }
-}
-"""
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr[-1500:])
-
-    @unittest.skipUnless(shutil.which("node"), "node needed for the platter role checks")
-    def test_platter_layer_and_motor_slot_follow_the_role(self):
-        # Stock ties the motor and ExternalPlatterLayerActive to decks 1 and 2. On 2+4 the boot marked deck 1 (another
-        # player's) and deck 2 sat in motor slot 1, which the device does not run until the layer changes; on 1+3
-        # deck 3 had no slot at all. The stock per-deck code runs here unchanged, over the patched deck list.
-        stock, text = self.patched()
-        model = re.search(r"\n        model: ([^\n]+)\n", text).group(1)
-        boot = re.search(r"Component\.onCompleted: ([^\n]+)\n", text.split("Repeater {", 1)[1]).group(1)
-        layer = re.search(r"function onActiveDeckIndexChanged\(\) \{\n(.*?)\n                \}", text, re.S).group(1)
-        script = "const assert = require('node:assert/strict');\n"
-        script += "const model = " + json.dumps(model) + ", boot = " + json.dumps(boot) + ", layer = " + json.dumps(layer) + ";\n"
-        script += "const roles = " + json.dumps(self.ROLES) + ";\n"
-        script += r"""
-function run(scDecks, walk, modelSource) {
-    const active = {}, deckConfig = {scDecks: scDecks, activeDeckIndex: String(walk[0])};
-    const decks = new Function('deckConfig', 'return ' + modelSource)(deckConfig);
-    const items = decks.map((modelData, index) => ({modelData, index, pLayerActive: {translator: {get state() { return !!active[modelData] }, set state(v) { active[modelData] = v }}}}));
-    for (const it of items) new Function('index', 'pLayerActive', boot)(it.index, it.pLayerActive);
-    const seen = [];
-    walk.forEach((deck, step) => {
-        if (step) { deckConfig.activeDeckIndex = String(deck); for (const it of items) new Function('deckConfig', 'modelData', 'pLayerActive', layer)(deckConfig, it.modelData, it.pLayerActive); }
-        const on = Object.keys(active).filter(d => active[d]).map(Number), slot = decks.indexOf(deck);
-        seen.push({deck, on, slot});
-    });
-    return seen;
-}
-for (const [role, [scDecks, walk]] of Object.entries(roles)) {
-    for (const s of run(scDecks, walk, model)) {
-        assert.deepEqual(s.on, [s.deck], 'role ' + role + ': the platter belongs to deck(s) ' + s.on + ' while the unit plays deck ' + s.deck);
-        assert.ok(s.slot === 0 || s.slot === 1, 'role ' + role + ': deck ' + s.deck + ' has no motor slot');
-    }
-    assert.equal(run(scDecks, walk, model)[0].slot, 0, 'role ' + role + ': layer A is motor slot 0, as on a stock player');
-}
-// Without the guard's deck list (4-deck off, or a stock assignment file) it is stock: decks 1 and 2.
-assert.deepEqual(run(undefined, [1, 2, 1], model).map(s => s.on), [[1], [2], [1]]);
-// What stock did on 2+4 (the report): deck 1 marked at boot, the unit's deck 2 in slot 1.
-const stock = run(undefined, [2, 4, 2], '[1, 2]');
-assert.deepEqual(stock[0].on, [1]); assert.equal(stock[0].slot, 1); assert.equal(stock[1].slot, -1);
-"""
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-
-class MasterLedStockTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "node needed for the MASTER LED behavior checks")
-    def test_own_master_path_keeps_stock_dim_level_and_manual_request(self):
-        rel = "ControlSurfaceModules/ControlSurfaceModules/Sync.qml"
-        qrc = LAB / "5.4.0/qrc"
-        if not qrc.is_dir():
-            self.skipTest(f"{qrc} not found")
-        stock = (qrc / rel).read_text()
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            text = stock
-            for old, new in bp.edits(False)[rel]:
-                text = bp.patch(text, old, new, rel)
-        finally:
-            bp.ROOT = old_root
-        # Only the status path differs: the LED body and manual MASTER path stay stock.
-        self.assertEqual(text.split('objectName: "Master Deck LED"', 1)[1],
-                         stock.split('objectName: "Master Deck LED"', 1)[1])
-        self.assertEqual(text.split("            ValueNoteAssignment {", 1)[1].split("            OutputAssignment {", 1)[0],
-                         stock.split("            ValueNoteAssignment {", 1)[1].split("            OutputAssignment {", 1)[0])
-        path = text.split("readonly property string isMasterPath:", 1)[1].split("ValueNoteAssignment {", 1)[0].strip()
-        led = text.split('objectName: "Master Deck LED"', 1)[1].split("readonly property int ledValue: {", 1)[1].split("\n                }", 1)[0]
-        script = "const assert = require('node:assert/strict'), vm = require('node:vm');\n"
-        script += "const path = " + json.dumps(path) + ", led = " + json.dumps(led) + ";\n"
-        script += r"""
-const players = ['JP07', 'JP08', 'JP13', 'JP14'];
-for (const board of [...players, 'JP11', 'JC11', 'JC16', 'NH08', 'NH08S', 'NH10', 'JP21', 'JC11S', 'JP24', 'JP20', 'JP11S', 'RMZ2']) {
-    for (const isPlayer of [false, true]) for (const hasSyncing of [false, true]) {
-        const Config = {device: {name: board, isPlayer}, network: {hasSyncing}};
-        const deckConfig = {activeDeckPath: '/Engine/Deck3/', inDJMode: true};
-        const own = !hasSyncing || (!isPlayer && players.includes(board));
-        assert.equal(vm.runInNewContext(path, {Config, deckConfig}), own ? '/Engine/Deck3/DeckIsMaster' : '/Engine/Sync/Network/MasterStatus');
-        for (const masterStatus of [false, true]) for (const inDJMode of [false, true]) {
-            deckConfig.inDJMode = inDJMode;
-            assert.equal(vm.runInNewContext(led, {Config, deckConfig, masterStatus}), inDJMode ? (masterStatus ? 127 : 1) : 0, board);
-        }
-    }
-}
-"""
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-
 class MasterPressTest(unittest.TestCase):
     """#217 review: MASTER pressed on the deck that is Engine's master already (a console with one deck
     loaded) must reach stream-sync, which asks the CDJ for the Pro DJ Link master again."""
@@ -7648,55 +6580,6 @@ assert.equal(scMasterPresses(2, {}), 0); // no such property on this model
         self.assertIn("o.masterPress = scMasterPresses(d, g.requestMaster)\n", main)
         self.assertIn("sent.masterPress !== o.masterPress", main)
         self.assertIn("sent.masterPress = o.masterPress;", main)
-
-
-class ShadowMasterBackTest(unittest.TestCase):
-    """Engine Link: the master pauses, its copy on the peer plays on for the trip and is left master (i8b, 42aa60a)."""
-
-    def test_a_copy_that_holds_master_gives_it_to_a_real_deck(self):
-        ShadowDisplayTest.js(self, r"""
-const pressed = [];
-globalThis.scPress = path => pressed.push(path);
-const play = {2: false};
-globalThis.scShadowProperties = d => ({play: {state: !!play[d]}});
-const run = (lead, peerLead, peerPlaying, prev) => {
-    pressed.length = 0; now += 1000;
-    Object.assign(globalThis, {scShadowLead: lead, scShadowPeerLead: peerLead, scShadowPeerPlaying: peerPlaying, scShadowPrev: prev});
-    scShadowMasterBack([1, 3], now);
-    return pressed.join();
-};
-const deck = (ps, loaded, master) => ({ps: ps, loaded: loaded !== false, master: !!master});
-// The peer's copy of deck 1 holds master: deck 1 takes it back, stopped (as on stock) or playing.
-assert.equal(run(0, 1, false, {1: deck(false), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
-assert.equal(run(0, 1, true, {1: deck(true), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
-// Deck 1 stopped: the deck that plays takes it, ours or (its own QML) the peer's.
-assert.equal(run(0, 1, false, {1: deck(false), 3: deck(true)}), '/Engine/Deck3/RequestMaster');
-assert.equal(run(0, 1, true, {1: deck(false), 3: deck(false)}), '');
-// Nothing to take it with, nothing to do, or already done.
-assert.equal(run(0, 1, false, {1: deck(false, false), 3: deck(false)}), '');
-assert.equal(run(0, 0, false, {1: deck(true), 3: deck(false)}), '');
-assert.equal(run(0, 1, false, {1: deck(false, true, true), 3: deck(false)}), '');
-// Our copy (deck 2) holds master: our playing deck takes it once the copy stopped; else the peer does.
-assert.equal(run(2, 0, false, {1: deck(true), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
-assert.equal(run(2, 0, false, {1: deck(false), 3: deck(false)}), '');
-play[2] = true;
-assert.equal(run(2, 0, true, {1: deck(true), 3: deck(false)}), '');
-// One press per 800 ms.
-play[2] = false;
-Object.assign(globalThis, {scShadowLead: 0, scShadowPeerLead: 1, scShadowPeerPlaying: false, scShadowPrev: {1: deck(false), 3: deck(false)}});
-pressed.length = 0; now += 1000;
-scShadowMasterBack([1, 3], now); now += 400; scShadowMasterBack([1, 3], now); now += 400; scShadowMasterBack([1, 3], now);
-assert.equal(pressed.length, 2);
-// The reply names the copy and whether a real deck of the peer plays; a stale one says nothing.
-globalThis.scShadowApplyDisplay = () => {};
-scShadowApplyAll([{deck: 2, shadowMaster: 1, playing: true}, {deck: 4, shadowMaster: 1}], true);
-assert.deepEqual([scShadowPeerLead, scShadowPeerPlaying], [1, true]);
-scShadowApplyAll([{deck: 2, shadowMaster: 1, playing: true, stale: true}], true);
-assert.deepEqual([scShadowPeerLead, scShadowPeerPlaying], [0, false]);
-""")
-        # The copy is told to the peer with every deck, and a change posts at once.
-        self.assertIn("o.shadowMaster = scShadowLead", SRC)
-        self.assertIn("if (lead !== scShadowLead) { scShadowLead = lead; edge = true }", SRC)
 
 
 @unittest.skipUnless(shutil.which("node"), "node needed for the follower behavioral checks")
@@ -7864,33 +6747,6 @@ pDeckIsMaster.translator.state = deckController.syncInfoViewController.syncEnabl
 assert.equal(result(), true);
 """.replace('EXPRESSION', expression))
 
-    def test_the_shadow_header_gets_the_sources_sync_and_master(self):
-        ShadowDisplayTest.js(self, r"""
-Object.assign(globalThis, {scShadowApply() {}, scShadowEmpty() {}});
-const deck = (d, o) => Object.assign({deck: d, path: '/c/a.mp3', id: 'k'}, o);
-const decks = [deck(2, {sync: true}), deck(4, {lead: true, master: true}), deck(1, {lead: true}), {deck: 3, sync: true}];
-scShadowApplyAll(decks, false);
-// Role 13: decks 1 and 3 are this player's own, their headers stay Engine's.
-const flags = () => Object.keys(scShadowHead).map(d => d + (scShadowHead[d].master ? 'M' : '') + (scShadowHead[d].sync ? 'S' : '')).join();
-assert.equal(flags(), '2S,4M');
-// `master` alone: the player holds the network master, no deck of it shows LEAD (R2 after a restart).
-decks[1] = deck(4, {master: true, lead: false}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4');
-decks[1] = deck(4, {lead: true}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4M'); // stream-sync clears `master` for the copy
-decks[1] = deck(4, {master: true}); scShadowApplyAll(decks, false); assert.equal(flags(), '2S,4M'); // an older sender omitted LEAD
-const same = scShadowHead;
-scShadowApplyAll(decks, false);
-assert.strictEqual(scShadowHead, same, 'an unchanged state must not re-evaluate the header bindings');
-decks[1].path = ''; // the source ejected
-scShadowApplyAll(decks, false);
-assert.equal(flags(), '2S');
-scShadowApplyAll([], true); // display mode draws its own header
-assert.deepEqual(scShadowHead, {});
-""")
-        self.assertIn('head("deckIndex", "master",', SRC)
-        self.assertIn("o.lead = s.master;", SRC)  # the source posts its own DeckIsMaster, what its header shows
-        self.assertIn("sent.lead !== o.lead", SRC)  # and posts at once when only that changes
-        self.assertIn('head("deckIndex", "sync",', SRC)
-
     def test_the_shadow_phase_meter_shows_the_sources(self):
         """A synced follower's copy is out of Sync: its stock phase meter stayed grey while the source's was green (2026-11-20)."""
         bp.ROOT = 'Skins/Embedded/'
@@ -8007,7 +6863,7 @@ scShadowApplyAll([{deck: 2, path: '/c/One - A.mp3', id: 'k', title: 'A', artist:
 assert.deepEqual(scShadowHead[2], {master: undefined, sync: false, title: 'A', artist: 'One', keyName: '-', loop: false, keyOffset: 0, stems: false, slip: 0, service: ''});
 assert.deepEqual(scShadowHead[4], {master: undefined, sync: false, title: '', artist: '', keyName: '', loop: false, keyOffset: 0, stems: false, slip: 0, service: ''}); // a CDJ or an older sender: stock texts
 """)
-        for anchor in ('scaled[bj + "Deck/DeckItem/ArtistSong.qml"]', 'scaled[bj + "KeyEditor/KeyInfo.qml"]', "root.scShadowHeadOf(microDeck.deckIndex).title"):
+        for anchor in ('scaled[bj + "Deck/DeckItem/ArtistSong.qml"]', 'scaled[bj + "KeyEditor/KeyInfo.qml"]'):
             self.assertIn(anchor, SRC)
 
 
@@ -8206,70 +7062,6 @@ assert.equal(scShadowPrev[1].jumps,0,'the true tempo must not become a jump on e
 shown='+0.0%';now+=1001;scShadowTick();
 assert.equal(scShadowPrev[1].pitch,0,'mismatched BPMs during a load must still fall back to the unclipped display');
 """)
-
-    def test_peer_copy_uses_native_sync_and_releases_it_without_a_clipped_write(self):
-        ShadowDisplayTest.js(self, r"""
-Object.assign(globalThis,{scPlayer:true,scFourDeckRole:'13',scShadowDisplayOnly:false,scShadowEngineMask:30});
-const props=new Map(), presses=[], speeds=[];
-globalThis.scShadowBent=null;
-let sync='Off';
-globalThis.scTr = path => {
- if(props.has(path))return props.get(path);
- const p={
-  state:path.endsWith('/SongLoaded')||path.endsWith('/PlayState'),
-  entries:['4','8','10','20','50','100'],index:5,value:path.endsWith('/SampleRate')?44100:0,url:'',
-  get string(){return path.endsWith('/SyncMode')?sync:path.endsWith('/SpeedRange')?'100':''},
-  get unnormalized(){return path.endsWith('/TrackLength')?44100*400:path.endsWith('/TrackPosition')?5000*44.1:0}
- };props.set(path,p);return p;
-};
-globalThis.scShadowHolds=()=>true;
-globalThis.scShadowCues=()=>{};
-globalThis.scShadowEnd=()=>false;
-globalThis.scShadowBeat=()=>{};
-globalThis.scShadowSpeed=(d,p,r)=>speeds.push([d,p,r]);
-globalThis.scPress=p=>{presses.push(p);if(p.endsWith('/UnSync'))sync='Off';else if(p.endsWith('/Sync'))sync='BeatOrBarSync'};
-scShadowAt[2]={path:'/a',id:'a',ready:true,seekAt:now};
-let seq=0;
-const apply=(extra={})=>{
- now+=1000;
- scShadowApply(Object.assign({deck:2,path:'/a',id:'a',link:'peer',sync:true,playing:true,
-  positionMs:5000,at:now,pitch:103.09,bpm:71.003456,currentBpm:144.2,range:100,seq:++seq},extra));
-};
-apply();
-assert.equal(presses.pop(),'/Engine/Deck2/Sync');
-assert.equal(speeds.length,0,'a clipped fader must never replace native Sync');
-assert.equal(scShadowAt[2].nativeSync,true);
-apply();
-assert.equal(speeds.length,0);
-assert.equal(presses.length,0,'do not keep pressing an acknowledged Sync');
-// Beat Sync can select another beat: the copy must retain its position loop.
-for(let i=0;i<3;i++)apply({positionMs:6000});
-assert.equal(scShadowAt[2].seeks,1,'native Sync must not leave a one-beat song-position error');
-apply({sync:false});
-assert.equal(presses.pop(),'/Engine/Deck2/UnSync');
-apply({sync:false});
-assert.equal(speeds.length,0,'UnSync retains its native rate until the source moves the fader');
-apply({sync:false,pitch:20,currentBpm:85.2041472});
-assert.equal(scShadowAt[2].nativeSync,false);
-assert.equal(speeds.length,1,'normal fader control resumes inside the range');
-assert.ok(Math.abs(speeds[0][1]-20)<0.001);
-
-// Ordinary linked Sync stays on the existing fader/position path.
-presses.length=0;speeds.length=0;
-apply({pitch:3,currentBpm:73.13355968});
-assert.equal(presses.length,0);
-assert.equal(speeds.length,1);
-// A replacement track retains ownership so its Sync can be released.
-scShadowAt[2].nativeSync=true;
-apply({path:'/b',id:'b',sync:false});
-assert.equal(scShadowAt[2].nativeSync,true);
-// Eject releases the owned native Sync too.
-sync='TempoSync';scShadowAt[2].link='peer';scShadowAt[2].emptyAt=now-1000;
-scShadowEmpty(2,now);
-assert.ok(presses.includes('/Engine/Deck2/UnSync'));
-assert.ok(!presses.some(p=>p.endsWith('/RequestMaster')),'a copy must not request MASTER');
-""")
-
 
 class I18nTranslateRegressionTest(unittest.TestCase):
     # Official English terms intentionally kept identical in zh-Hans / zh-Hant, with reasons.
@@ -9601,7 +8393,7 @@ setTimeout(()=>{
 
     def test_deck_clock_feed_for_dmx_without_panel(self):
         m = bp.SERVICES_MAIN
-        self.assertIn("running: root.scDeckClock && root.scFourDeckRole === \"\"", m)
+        self.assertIn("running: root.scDeckClock\n", m)
         self.assertIn("scDeckClock = !!v.deckClock", m)
         fn = m.split("function scDeckClockDeckProps(", 1)[1].split("\t// 25 Hz around every edge", 1)[0]
         self.assertNotIn("Planck.getProperty", fn)
@@ -9768,25 +8560,6 @@ props["/Engine/Deck1/Track/SongLoading"].state = false;
 props["/Engine/Deck1/Track/SongLoading"].emit();
 assert.equal(posts.length, 3);
 assert.equal(posts[2][0].loading, false);
-// 4-deck early-boot start: scShadowProperties returning null initially must not prevent later attachment.
-scFourDeckRole = "13";
-let shadowReady = false;
-let shadowWakes = 0;
-root.scShadowWake = () => { shadowWakes++; };
-const shadowLoading = { 1: mkProp({ state: false }), 2: mkProp({ state: false }), 3: mkProp({ state: false }), 4: mkProp({ state: false }) };
-globalThis.scShadowProperties = (d) => shadowReady ? { loading: shadowLoading[d] } : null;
-scDeckClockWatch();
-assert.equal(shadowLoading[1].count(), 0);
-shadowReady = true;
-scDeckClockWatch();
-assert.equal(shadowLoading[1].count(), 1);
-assert.equal(shadowLoading[3].count(), 1);
-// Repeated watch does not double-connect.
-scDeckClockWatch();
-assert.equal(shadowLoading[1].count(), 1);
-shadowLoading[1].state = true;
-shadowLoading[1].emit();
-assert.equal(shadowWakes, 1);
 '''
             res = subprocess.run(["node"], input=script, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -10806,240 +9579,6 @@ class ThreeBandPaletteTest(unittest.TestCase):
                 self.assertIn(f'elapsed{band}Color: rgbMode ? "{rgb_past}" : (root.scWave === "3band" ? "{past}" : Style.waveform{band}PastColor)', overview)
 
 
-class MixstreamPadsLayoutTest(unittest.TestCase):
-    """#261 / #286: Mixstream Pro (NH08/NH08S/NH10) pads bar layout tests.
-    The Pad bar holds the pads, the Beat Jump bank and one Sweep FX triangle; the EQ / Stems switch is a Control Center tile."""
-
-    def test_pads_layout_patch_applies_and_maintains_coexistence(self):
-        qrc = LAB / "5.4.0/qrc"
-        if not qrc.is_dir():
-            self.skipTest(f"{LAB} 5.3.0 QRC not found")
-        pads_path = qrc / "Skins/Embedded/Items/Pads/Pads.qml"
-        pads_content = pads_path.read_text(encoding="utf-8")
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            patches = bp.edits(False)[bp.ROOT + "Items/Pads/Pads.qml"]
-            for old, new in patches:
-                pads_content = bp.patch(pads_content, old, new, "Items/Pads/Pads.qml")
-        finally:
-            bp.ROOT = old_root
-
-        # 1. Verification of Mixstream controls structure (#286: one Sweep FX triangle, no EQ / STEMS button or button column)
-        self.assertIn('visible: pads.scMixstream', pads_content)
-        self.assertIn('objectName: "MixstreamSweepFx" + pads.deckIndex', pads_content)
-        self.assertIn('text: "△"', pads_content)
-        self.assertIn('Layout.preferredWidth: 44', pads_content)
-        self.assertIn('onClicked: root.scMixstreamSweepOpen = true', pads_content)
-        self.assertNotIn('MixstreamStemsEq', pads_content)
-        self.assertNotIn('scStripMode', pads_content)
-        self.assertNotIn('columns: pads.scBeatJumpBank ? 1 : 2', pads_content)
-        self.assertNotIn('SWEEP FX', pads_content)
-        self.assertIn('objectName: "MixstreamBeatJumpBank" + pads.deckIndex', pads_content)
-        self.assertIn('id: padsLayout', pads_content)
-
-        # 2. Performance pads are not suppressed when Beat Jump bank is active (#261)
-        self.assertNotIn('visible: !pads.scBeatJumpBank', pads_content)
-
-        # 3. Compact button padding and background styling preventing visual overlap
-        self.assertIn('leftPadding: 4; rightPadding: 4', pads_content)
-        self.assertIn('font.pixelSize: 18', pads_content)
-        self.assertIn('background: Rectangle {', pads_content)
-
-        # 4. Non-Mixstream isolation & Issue #381 tightened Mixstream pad-bar vertical margins
-        column_block = pads_content.split('ColumnLayout {', 1)[1].split('GridLayout {\n                id: padsLayout', 1)[0]
-        self.assertIn('Layout.topMargin: pads.scMixstream ? 4 : 16', column_block)
-        self.assertIn('Layout.bottomMargin: pads.scMixstream ? 4 : 16', column_block)
-        self.assertIn('spacing: pads.scBeatJumpBank ? 3 : 0', column_block)
-        pads_layout_block = pads_content.split('id: padsLayout', 1)[1].split('Repeater {', 1)[0]
-        self.assertNotIn('Layout.fillHeight: true', pads_layout_block)
-
-        # 5. Button background Rectangles must scope Button properties to parent, not bare down/highlighted (#266 regression)
-        for block in re.findall(r'background:\s*Rectangle\s*\{([^}]+)\}', pads_content):
-            self.assertFalse(re.search(r'(?<!parent\.)\bdown\b', block), f"Bare 'down' found in background: {block}")
-            self.assertFalse(re.search(r'(?<!parent\.)\bhighlighted\b', block), f"Bare 'highlighted' found in background: {block}")
-        self.assertIn('color: parent.down ?', pads_content)
-
-        # 6. Stock rebuilds Pads at every layer switch: off Mixstream these controls are not even created
-        # (they were over half of the pack's extra layer-switch time in the SC LIVE 4 sandbox, #222).
-        sweep = pads_content.split('objectName: "MixstreamSweepFx" + pads.deckIndex', 1)[0].rsplit('Loader {', 1)[1]
-        self.assertIn('visible: pads.scMixstream', sweep)
-        self.assertIn('active: pads.scMixstream', sweep)
-        self.assertIn('sourceComponent: Button {', sweep)
-        self.assertIn('model: pads.scBeatJumpBank ? [', pads_content)
-        self.assertIn('] : []', pads_content)
-
-    def test_stems_eq_switch_is_a_settings_playback_row_on_mixstream_only(self):
-        rows = bp.load_dict()
-        for key in ("Stems EQ", "Deck 1", "Deck 2"):
-            self.assertIn(key, rows)
-            for lang in ("zh-Hans", "zh-Hant", "es"):
-                self.assertTrue(rows[key].get(lang), f"missing {lang} for {key}")
-        row = bp.STEMS_EQ_DECKS_ENTRY
-        self.assertIn('EntryBase.ListEntry {', row)
-        self.assertIn('objectName: "EngineX_StemsEqDecks"', row)
-        self.assertIn('EntryBase.PrefsConditionalEntry {', row)
-        self.assertIn('active: root.scIsMixstream && root.scHasStemsEq', row)
-        self.assertIn('sourceComponent: EntryBase.ListEntry {', row)
-        self.assertIn('values: ["Deck 1", "Deck 2"]', row)
-        self.assertIn('"/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode"', row)
-        self.assertIn('currentValue: values.filter((name, i) => modes[i].index === 1)', row)  # each DECK lit on its own
-        self.assertIn('onSelected: function(index) { modes[index].index = modes[index].index === 1 ? 0 : 1 }', row)
-        old_root = bp.ROOT
-        try:
-            for root, tab, present in (("Skins/Embedded/", "Preferences/PlaybackTabContent.qml", True),):
-                bp.ROOT = root
-                edits = bp.edits(False)
-                injected = "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/" + tab])
-                self.assertEqual("EngineX_StemsEqDecks" in injected, present, root)
-                if present:  # right after the global "Stems EQ Mode" switch, before "Color FX Style"
-                    self.assertLess(injected.index('"Stems EQ Mode"'), injected.index("EngineX_StemsEqDecks"))
-                    self.assertLess(injected.index("EngineX_StemsEqDecks"), injected.index('"Color FX Style"'))
-                self.assertNotIn("ControlCenter_StemsEq", "".join(new for _, new in edits[root + "Views/ControlCenter/Tabs/ControlCenterTab.qml"]))
-        finally:
-            bp.ROOT = old_root
-
-    def test_stems_eq_row_constructs_only_where_the_mixer_exists_and_toggles(self):
-        row = bp.STEMS_EQ_DECKS_ENTRY
-        active = re.search(r'^\s*active:\s*(.*)$', row, re.M)
-        # A plain hidden ListEntry still constructs its bindings; only the Loader gates construction.
-        gate = active.group(1) if 'sourceComponent: EntryBase.ListEntry {' in row and active else 'true'
-        values = re.search(r'^\s*values:\s*(.*)$', row, re.M).group(1)
-        modes = re.search(r'^\s*readonly property var modes:\s*(.*)$', row, re.M).group(1)
-        current = re.search(r'^\s*currentValue:\s*(.*)$', row, re.M).group(1)
-        selected = re.search(r'onSelected: function\(index\)\s*\{([^}]+)\}', row).group(1)
-        script = f"""
-const assert = require('assert');
-function construct(root, Planck) {{
-    if (!({gate})) return null;
-    const values = {values};
-    const modes = {modes};
-    return {{values, current: () => ({current}), select(index) {{{selected}}}}};
-}}
-for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
-    let reads = 0;
-    const page = construct({{scIsMixstream:false, scHasStemsEq:false}},
-        {{getProperty() {{ reads++; return null; }}}});
-    assert.equal(page, null, board); assert.equal(reads, 0, board+' read a missing mixer');
-}}
-let reads = [];
-const channels = [{{index:0}}, {{index:0}}];
-const Planck = {{getProperty(path) {{
-    reads.push(path); const ch = Number(path.match(/Channel([12])/)[1]);
-    return {{translator:channels[ch-1]}};
-}}}};
-assert.equal(construct({{scIsMixstream:true,scHasStemsEq:false}}, Planck), null);
-assert.deepEqual(reads, []);
-const page = construct({{scIsMixstream:true,scHasStemsEq:true}}, Planck);
-assert.deepEqual(reads, [1,2].map(ch=>'/Engine/Mixer/Channel'+ch+'/ChannelStrip/Mode'));
-assert.deepEqual(page.current(), []);
-for (let ch=0; ch<2; ch++) {{
-    page.select(ch); assert.equal(channels[ch].index,1);
-    assert.equal(channels[1-ch].index,0); assert.deepEqual(page.current(),[page.values[ch]]);
-    page.select(ch); assert.equal(channels[ch].index,0); assert.deepEqual(page.current(),[]);
-}}
-channels[0].index=1; assert.deepEqual(page.current(),[page.values[0]]);
-channels[1].index=1; assert.deepEqual(page.current(),page.values);
-"""
-        result = subprocess.run(['node', '-e', script], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_mixstream_pitch_bend_beat_jump_and_fx_slots(self):
-        rows = bp.load_dict()
-        for key in ("Pitch Bend → Beat Jump", "FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4"):
-            self.assertIn(key, rows)
-            for lang in ("zh-Hans", "zh-Hant", "es"):
-                self.assertTrue(rows[key].get(lang), f"missing {lang} for {key}")
-
-        self.assertIn('text: "Pitch Bend → Beat Jump"', bp.BEAT_JUMP_ENTRIES)
-        self.assertIn('root.scCall("pitchBendBeatJump="', bp.BEAT_JUMP_ENTRIES)
-        expected_fx_js = json.dumps(list(bp.MIXSTREAM_FX_ALL))
-        self.assertEqual(len(bp.MIXSTREAM_FX_ALL), 26)
-        for i in range(1, 5):
-            self.assertIn(f'text: "FX Slot {i}"', bp.BEAT_JUMP_ENTRIES)
-            self.assertIn(f'root.scCall("mixstreamFx{i}="', bp.BEAT_JUMP_ENTRIES)
-            self.assertIn(f'values: {expected_fx_js}', bp.BEAT_JUMP_ENTRIES)
-
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            edits = bp.edits(False)
-        finally:
-            bp.ROOT = old_root
-        pb_stock = (
-            'Item {\n'
-            '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
-            '    Repeater {\n'
-            '        model: ListModel {\n'
-            '            Component.onCompleted: {\n'
-            '                append({\n'
-            '                    note: module.minusNote,\n'
-            '                    sign: "-",\n'
-            '                    direction: "Backward",\n'
-            '                })\n'
-            '                append({\n'
-            '                    note: module.plusNote,\n'
-            '                    sign: "+",\n'
-            '                    direction: "Forward",\n'
-            '                })\n'
-            '            }\n'
-            '        }\n'
-            '        Item {\n'
-            '            ValueNoteAssignment {\n'
-            '                output: ActionOutput {\n'
-            '                    target: PropertyTarget {\n'
-            '                        path: deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
-            '                    }\n'
-            '                }\n'
-            '            }\n'
-            '            Loader {\n'
-            '                sourceComponent: OutputAssignment {\n'
-            '                    readonly property bool pitchButtonActive: Planck.getProperty(\n'
-            '                        deckConfig.activeDeckTrackPath + "Nudge%1".arg(model.direction)\n'
-            '                    ).translator.state\n'
-            '                }\n'
-            '            }\n'
-            '        }\n'
-            '    }\n'
-            '}\n'
-        )
-        pb_patched = pb_stock
-        for old, new in edits["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"]:
-            pb_patched = bp.patch(pb_patched, old, new, "PitchBend.qml")
-        self.assertIn('scBeatJumpActive', pb_patched)
-        self.assertIn('jumpAction: "JumpBack"', pb_patched)
-        self.assertIn('jumpAction: "JumpForward"', pb_patched)
-        self.assertIn('"BeatJump/" + model.jumpAction', pb_patched)
-
-        fx_stock = (
-            'Item {\n'
-            '    Repeater {\n'
-            '        model: buttonsModel\n'
-            '        Item {\n'
-            '            ValueNoteAssignment {\n'
-            '                output: QtObject {\n'
-            '                    function setValue(channel, value, assignmentEnabled) {\n'
-            '                        for (const name of fxConfig.channelNames) {\n'
-            '                            fxConfig.channel[name].pFxType.translator.string = model.fxName\n'
-            '                        }\n'
-            '                    }\n'
-            '                }\n'
-            '            }\n'
-            '            OutputAssignment {\n'
-            '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === model.fxName\n'
-            '            }\n'
-            '        }\n'
-            '    }\n'
-            '}\n'
-        )
-        fx_patched = fx_stock
-        for old, new in edits["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectButtons.qml"]:
-            fx_patched = bp.patch(fx_patched, old, new, "DJFxSelectButtons.qml")
-        self.assertIn('scSlotFx', fx_patched)
-        self.assertIn('pFxType.translator.string = scSlotFx', fx_patched)
-        self.assertIn('fxType === scSlotFx', fx_patched)
-
-
 class ControlCenterFitTest(unittest.TestCase):
     """The tab does not scroll and its Source / Wi-Fi / Bluetooth row is anchored at the bottom: a grid of more than three rows
     ran under that row. The sandbox probe (cc-fit-sandbox.sh) lays the real tab out per model; this checks the patch itself."""
@@ -11209,6 +9748,7 @@ scScope = 'applemusic'; assert.equal(scBrand('TIDAL'), 'Apple Music'); scScope =
     # The shipped scSwapStemmed against a fake XHR and Planck, shared by the load tests.
     LOADING = r"""
 String.prototype.arg = function(v) { return this.replace('%1', v) }; // QML's
+root.scFileUrl = p => { const s = String(p || ''); return !s ? '' : s.indexOf('file://') === 0 ? s : 'file://' + s.split('/').map(encodeURIComponent).join('/'); };
 const uris = {}, playing = {}, loaded = [], requests = [];
 const Planck = {getProperty: path => {
     const deck = +/Deck(\d)/.exec(path)[1];
@@ -11573,7 +10113,6 @@ class ReverseJogWheelTest(unittest.TestCase):
     def test_device_tab_and_jog_wheel_patches(self):
         rows = bp.load_dict()
         for key, hans, hant in (
-            ("Reverse Jog Wheel", "反转转盘方向", "反轉轉盤方向"),
             ("Reverse Left Jog Wheel", "反转左侧转盘方向", "反轉左側轉盤方向"),
             ("Reverse Right Jog Wheel", "反转右侧转盘方向", "反轉右側轉盤方向"),
         ):
@@ -11829,7 +10368,7 @@ class RemoteLoadBehaviourTest(unittest.TestCase):
 
     def js(self, body):
         functions = []
-        for name in ("scRemoteLocal", "scRemoteDecks", "scRemoteName", "scRemoteReport", "scRemoteHeld", "scRemoteCheck", "scRemoteReset",
+        for name in ("scFileUrl", "scRemoteLocal", "scRemoteDecks", "scRemoteName", "scRemoteReport", "scRemoteHeld", "scRemoteCheck", "scRemoteReset",
                      "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy"):
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
             self.assertIsNotNone(start, name)
@@ -11894,29 +10433,18 @@ globalThis.XMLHttpRequest = class {
     def test_local_decks_follow_the_board(self):
         self.js(r"""
 const local = () => scRemoteDecks().map(e => e.local);
-scBoard = 'JP21';  // SC LIVE 4: four decks
+scBoard = 'JC11S';  // PRIME 4+: four local decks
 assert.deepEqual(local(), [true, true, true, true]);
-scBoard = 'JP20';  // SC LIVE 2: a 2-deck console
-assert.deepEqual(local(), [true, true, false, false]);
-scBoard = 'JP11';  // PRIME GO
-assert.deepEqual(local(), [true, true, false, false]);
-scBoard = 'JP07'; scIsPlayerBoard = true; deckList = [2, 4];  // a player: only its own decks
-assert.deepEqual(local(), [false, true, false, true]);
 """)
 
-    def test_decks_report_local_only_for_owned_unlocked_decks(self):
+    def test_decks_report_local_for_all_four_prime4plus_decks(self):
         self.js(r"""
 deck(1, {play: true, loaded: true, title: 'A', artist: 'X'});
 deck(2, {});
-locked[2] = true;
 let d = scRemoteDecks();
 assert.deepEqual(d.map(e => e.deck), [1, 2, 3, 4]);
 assert.deepEqual(d[0], {deck: 1, local: true, loaded: true, playing: true, title: 'A', artist: 'X'});
-assert.equal(d[1].local, false);
-// A player in the 4-deck layout owns only its own decks.
-scIsPlayerBoard = true; locked[2] = false; deckList = [1, 3];
-d = scRemoteDecks();
-assert.deepEqual(d.map(e => e.local), [true, false, true, false]);
+assert.deepEqual(d.map(e => e.local), [true, true, true, true]);
 """)
 
     def test_poll_posts_decks_and_updates_and_loads_an_idle_deck(self):
@@ -11957,19 +10485,15 @@ scRemotePoll();
 assert.deepEqual(sent[2].updates, []);
 """)
 
-    def test_never_loads_a_playing_or_locked_deck(self):
+    def test_never_loads_a_playing_or_unavailable_deck(self):
         self.js(r"""
 deck(1, {play: true, loaded: true});
-deck(2, {});
-locked[2] = true;
 scRemoteExecute({id: 'p', deck: 1, file: '/media/USB/a.mp3', path: 'a.mp3'});
-scRemoteExecute({id: 'l', deck: 2, file: '/media/USB/a.mp3', path: 'a.mp3'});
 scRemoteExecute({id: 'n', deck: 3, file: '/media/USB/a.mp3', path: 'a.mp3'});
 assert.equal(engine['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].url, '');
-assert.equal(engine['/Client/Librarian/AddToDatabaseAndLoadToDeck2'].url, '');
 assert.equal(scRemoteActive, null);
 assert.deepEqual(scRemoteUpdates.map(u => [u.id, u.status, u.reason]),
-    [['p', 'rejected', 'deck playing'], ['l', 'rejected', 'deck locked'], ['n', 'failed', 'deck unavailable']]);
+    [['p', 'rejected', 'deck playing'], ['n', 'failed', 'deck unavailable']]);
 """)
 
     def test_an_audible_deck_without_play_state_is_busy(self):
@@ -12446,43 +10970,12 @@ assert.deepEqual(evalLoad({showBrowseView: false, areDialogsOpen: false, wavefor
             res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, res.stderr)
 
-    def test_linked_view_hidden_and_ignored_on_all_in_ones(self):
-        self.assertNotIn("visible: root.scCanFourDeck", bp.FOUR_DECK_ENTRIES)
-        self.assertIn("visible: root.scIsPlayerBoard", bp.FOUR_DECK_ENTRIES)
-        self.assertIn("scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ?", bp.SERVICES_MAIN)
-        self.assertIn("scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform", bp.SERVICES_MAIN)
-        self.assertIn("readonly property bool scPairedOn: scFourDeckRole !== \"\" && scIsPlayerBoard && scDecksTwo && scPairedRoleOk", bp.SERVICES_MAIN)
-        if shutil.which("node"):
-            m_lock = re.search(r"(?m)^\tfunction scDeckLocked\(deck\) \{[^\n]+\}", bp.SERVICES_MAIN)
-            self.assertIsNotNone(m_lock)
-            js = f"""
-const assert = require('node:assert/strict');
-function runBoard(board, v, decksTwo) {{
-    const scBoard = String(board || "");
-    const scIsPlayerBoard = ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0;
-    const scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : "";
-    const scFourDeckOn = scIsPlayerBoard && !!v.fourDeckWaveform;
-    const scDecksTwo = !!decksTwo;
-    const scPairedOn = scFourDeckRole !== "" && scIsPlayerBoard && scDecksTwo && ["13", "24", "1", "2"].indexOf(scFourDeckRole) >= 0;
-    const scPlayer = scIsPlayerBoard, scShadowDisplay = {{}}, scShadowEngineMask = 0, scShadowAt = {{}};
-    function scShadowData() {{ return null; }}
-    {m_lock.group(0)}
-    return {{ scFourDeckRole, scFourDeckOn, scPairedOn, locked: [1, 2, 3, 4].map(d => scDeckLocked(d)) }};
-}}
-for (const b of ["JC11", "JC11S", "JP21", "JP24", "JC16", "JP11", "JP11S", "JP20", "NH08", "NH08S", "NH10"]) {{
-    assert.deepEqual(
-        runBoard(b, {{ fourDeckWaveform: true, fourDeckRoleActive: "12" }}, true),
-        {{ scFourDeckRole: "", scFourDeckOn: false, scPairedOn: false, locked: [false, false, false, false] }},
-        b
-    );
-}}
-assert.deepEqual(
-    runBoard("JP07", {{ fourDeckWaveform: true, fourDeckRoleActive: "13" }}, true),
-    {{ scFourDeckRole: "13", scFourDeckOn: true, scPairedOn: true, locked: [false, true, false, true] }}
-);
-"""
-            res = subprocess.run(["node", "-e", js], capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, res.stderr)
+    def test_linked_view_uses_console_line_in_on_prime4plus(self):
+        self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
+        self.assertIn('text: "Linked View"', bp.CONSOLE_LINE_ENTRIES)
+        self.assertIn('values: ["Stock", "Line In"]', bp.CONSOLE_LINE_ENTRIES)
+        self.assertNotIn("scFourDeckRole", bp.SERVICES_MAIN)
+        self.assertNotIn("scPairedOn", bp.SERVICES_MAIN)
 
     def test_preview_waveform_tap_seek_270(self):
         """#270: tapping preview waveform starts+seeks when idle, seeks on second tap, clears on hide."""
@@ -14153,14 +12646,12 @@ assert.equal(sent(0, 'BeatOrBarSync', centre), 0, 'flipped Off: stock again');
             self.assertIn(word, docs)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the restore logic")
-    def test_ownership_not_the_routing_mask_decides_in_four_deck_player_mode(self):
-        # Review #289 P2.1: the mixed fixture (local role 13, engine peer 2, display-only peer 4) leaves
-        # scShadowEngineMask = 14. Local decks 1 and 3 restore; the peer's deck 2 is never written.
+    def test_prime4plus_all_four_decks_restore_bpm_on_unsync(self):
         self.run_node(r"""
-scFourDeckRole = '13'; scShadowEngineMask = 14;
+scShadowEngineMask = 0;
 for (const d of [1, 2, 3, 4]) deck(d, {speed: 0.7016});
 for (const d of [1, 2, 3, 4]) scUnsyncRestoreBpm(d);
-assert.deepEqual(writes, ['1:0.5', '3:0.5']);
+assert.deepEqual(writes, ['1:0.5', '2:0.5', '3:0.5', '4:0.5']);
 """)
 
     @unittest.skipUnless(shutil.which("node"), "Node is required for the restore logic")
@@ -14222,92 +12713,9 @@ assert.deepEqual(writes, ['2:0.5']); assert.equal(armed, 0);
         self.assertNotIn("hifi-output", bp.PLAYBACK_ENTRIES)
         self.assertNotIn("Hi-Fi Output", bp.load_dict())
 
-    def test_phono_output_menu_player_only_and_i18n(self):
-        main = bp.SERVICES_MAIN
-        self.assertIn('property string scPhonoA: "line"', main)
-        self.assertIn('property string scPhonoB: "line"', main)
-        self.assertIn("function scConfirmPhono(layer, nextVal)", main)
-        self.assertIn('scPhonoA = scIsPlayerBoard ? (v.phonoA || "line") : "line"', main)
-        self.assertIn('scPhonoB = scIsPlayerBoard ? (v.phonoB || "line") : "line"', main)
-        self.assertIn('root.scPhonoA = "line"', main)
-        self.assertIn('root.scPhonoB = "line"', main)
-        self.assertIn('text: "Layer A Output"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('text: "Layer B Output"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")', bp.PLAYBACK_ENTRIES)
-        self.assertIn('root.scConfirmPhono("A", ids[index])', bp.PLAYBACK_ENTRIES)
-        self.assertIn('root.scConfirmPhono("B", ids[index])', bp.PLAYBACK_ENTRIES)
-        d = bp.load_dict()
-        for key in (
-            "Layer A Output", "Layer B Output", "Enable PHONO Output", "Switch to LINE Output",
-            "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!",
-            "Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!",
-        ):
-            self.assertIn(key, d, key)
-            for lang in ("zh-Hans", "zh-Hant", "es"):
-                self.assertTrue(d[key].get(lang), (key, lang))
-        fn_block = extract_qml_js_block(main, "function scConfirmPhono(layer, nextVal)")
-        catch_part = fn_block.split("} catch (e) {")[1]
-        self.assertNotIn("scCall(", catch_part)
-        self.assertIn("console.warn(", catch_part)
-
-    @unittest.skipUnless(shutil.which("node"), "Node is required for PHONO confirm fail-closed test")
-    def test_phono_confirm_prompt_fails_closed_on_error_and_reject(self):
-        fn_src = "function scConfirmPhono(layer, nextVal) " + extract_qml_js_block(
-            bp.SERVICES_MAIN, "function scConfirmPhono(layer, nextVal)"
-        )
-        script = f"""
-const assert = require('node:assert/strict');
-let scPhonoA = 'line', scPhonoB = 'line', calls = [], warns = [];
-const console = {{ warn: (...args) => warns.push(args.join(' ')) }};
-const scT = s => s;
-const Prompt = {{ Warning: 1, RejectRole: 2, AcceptRole: 1 }};
-const root = {{ scCall: arg => calls.push(arg) }};
-let postImpl = () => {{ throw new Error('prompt boom'); }};
-const PlanckGUI = {{ views: {{ prompts: {{ post: cfg => postImpl(cfg) }} }} }};
-{fn_src}
-
-// 1. Prompt throws on LINE -> PHONO: fail CLOSED, do not call scCall, keep 'line'.
-scConfirmPhono('A', '5mv');
-assert.equal(calls.length, 0);
-assert.equal(scPhonoA, 'line');
-assert.ok(warns.length >= 1);
-
-// 2. Prompt returns null: fail CLOSED, keep 'line'.
-postImpl = () => null;
-scConfirmPhono('B', '10mv');
-assert.equal(calls.length, 0);
-assert.equal(scPhonoB, 'line');
-
-// 3. RejectRole keeps prior PHONO setting (and reverting back from 5mv on throw keeps 5mv).
-scPhonoA = '5mv';
-postImpl = () => ({{
-    message: '',
-    finished: {{ connect: cb => cb(Prompt.RejectRole) }}
-}});
-scConfirmPhono('A', 'line');
-assert.equal(calls.length, 0);
-assert.equal(scPhonoA, '5mv');
-
-postImpl = () => {{ throw new Error('boom2'); }};
-scConfirmPhono('A', 'line');
-assert.equal(calls.length, 0);
-assert.equal(scPhonoA, '5mv');
-
-// 4. AcceptRole commits the requested setting once.
-postImpl = () => ({{
-    message: '',
-    finished: {{ connect: cb => cb(Prompt.AcceptRole) }}
-}});
-scConfirmPhono('A', '2mv');
-assert.deepEqual(calls, ['phonoA=2mv']);
-assert.equal(scPhonoA, '2mv');
-"""
-        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-
 
 class PadModeSelectStemsPageTest(unittest.TestCase):
-    """Gate #152's <350 ms double-tap CUE STEMS latch on stock availability across all 16 models (JP07/JP08/JP13/JP14/JC11/JC16/JP11/JP11S/JP20/JP21/JC11S/NH08/NH08S/NH10/JP24/RMZ2) while keeping 4-pad STEMS on page 1 (IndexOffset=0), SWBank no-op inside STEMS (JP20), and clean CUE exit."""
+    """PRIME 4+ (8-pad) PadModeSelect: no dead 4-pad paging or 350 ms HOT CUE swallow; rapid taps toggle CUES <-> STEMS cleanly."""
 
     @staticmethod
     def _block(text, start):
@@ -14320,7 +12728,7 @@ class PadModeSelectStemsPageTest(unittest.TestCase):
                 return text[i:k + 1], text[j + 1:k]
         raise AssertionError(start)
 
-    def test_four_pad_stems_stays_on_page_one_and_preserves_eight_pad_exit(self):
+    def test_prime4plus_eight_pad_hot_cue_rapid_taps_never_swallowed(self):
         stock_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
         if stock_path.is_file():
             qml = stock_path.read_text(encoding="utf-8")
@@ -14354,51 +12762,40 @@ class PadModeSelectStemsPageTest(unittest.TestCase):
             self.assertEqual(qml.count(old), 1, old[:60])
             qml = qml.replace(old, new, 1)
 
+        # Dead 4-pad code and 350 ms HOT CUE swallow are removed on PRIME 4+.
+        for dead in ("scFourPad", "scResetStemsPage", "scStemsLatchedAt", "scExitedStemsAt"):
+            self.assertNotIn(dead, qml)
+
         _, single_body = self._block(qml, "singleAction: function ()")
-        helpers = ""
-        m_four = re.search(r"readonly property bool scFourPad:\s*([^\n]+(?:\n\s+&&[^\n]+)*)", qml)
-        if m_four:
-            helpers += f"Object.defineProperty(module, 'scFourPad', {{ get() {{ return ({m_four.group(1)}); }} }});\n"
-        m_pstemmed = re.search(r"readonly property var scPStemmed:\s*([^\n]+)", qml)
-        if m_pstemmed:
-            helpers += f"Object.defineProperty(module, 'scPStemmed', {{ get() {{ return ({m_pstemmed.group(1)}); }} }});\n"
-        m_av = re.search(r"readonly property bool scStemsAvailable:\s*([^\n]+)", qml)
-        if m_av:
-            expr = m_av.group(1).replace("scPStemmed", "module.scPStemmed")
-            helpers += f"Object.defineProperty(module, 'scStemsAvailable', {{ get() {{ return ({expr}); }} }});\n"
-        if "function scResetStemsPage(" in qml:
-            helpers += self._block(qml, "function scResetStemsPage(")[0].replace("function scResetStemsPage", "module.scResetStemsPage = function") + "\n"
         on_mode = self._block(qml, "function onPadsModeChanged()")[1] if "function onPadsModeChanged()" in qml else ""
-        on_off = self._block(qml, "function onPadIndexOffsetChanged()")[1] if "function onPadIndexOffsetChanged()" in qml else ""
 
         script = r"""
 const assert = require('node:assert/strict');
-let now = 10000;
-Date.now = () => now;
-function runDevice(padsCount, stemsAvailable = true) {
-    let view = 'CUES', offset = 0, triggers = [];
-    const Config = { device: { hardwarePadsCount: padsCount, hasSWBankButton: false } };
-    const globalConfig = { shift: false };
-    const module = {};
-    const button = { scStemsLatchedAt: 0, scExitedStemsAt: 0 };
+function runPrime4Plus(stemsAvailable = true, customSlots = ['Default', 'Default', 'Default', 'Default']) {
+    let view = 'CUES', offset = 0, triggers = [], customBj = false;
+    const Config = { device: { hardwarePadsCount: 8, hasSWBankButton: false }, audio: { deck: { defaultAutoLoopBankPadOffset: 0 } } };
+    const globalConfig = {
+        shift: false,
+        scBeatJumpPads: false,
+        scPadModeSlot: idx => customSlots[idx] || 'Default',
+        scSetBeatJump: () => {},
+        scSetCustomBeatJump: (_, on) => { customBj = !!on; },
+    };
+    const module = { scBeatJumpOn: false, get scCustomBeatJumpOn() { return customBj; } };
     const model = { index: 0 };
-    let onPadsMode = () => {}, onPadOff = () => {};
+    let onPadsMode = () => {};
     const pPadsView = { translator: { get string() { return view; }, set string(v) { const ch = v !== view; view = v; if (ch) onPadsMode(); } } };
-    const pPadIndexOffset = { translator: { get unnormalized() { return offset; }, set unnormalized(v) { const ch = v !== offset; offset = v; if (ch) onPadOff(); } } };
+    const pPadIndexOffset = { translator: { get unnormalized() { return offset; }, set unnormalized(v) { offset = v; } } };
     const deckConfig = {
         activeDeckPath: '/Engine/Deck1/',
         activeDeckTrackPath: '/Engine/Deck1/Track/',
-        pPadsView,
-        pPadIndexOffset,
+        pPadsView, pPadIndexOffset,
         get padsMode() { return view; },
         get padsModeIsStems() { return view === 'STEMS'; },
         get padIndexOffset() { return offset; },
     };
     const Planck = {
         getProperty(path) {
-            if (path.endsWith('/Track/Stemmed')) {
-                return { translator: { get state() { return stemsAvailable; } } };
-            }
             return {
                 translator: {
                     trigger() {
@@ -14407,475 +12804,49 @@ function runDevice(padsCount, stemsAvailable = true) {
                         if (!m) return;
                         const idx = Number(m[1]);
                         if (idx === 0) {
-                            if (padsCount <= 4) {
-                                // Stock 4-pad C++ BankedPadModeSelect flips IndexOffset 0<->4 in CUES and in STEMS.
-                                if (view === 'CUES' || view === 'STEMS') pPadIndexOffset.translator.unnormalized = offset === 0 ? 4 : 0;
-                                else { pPadsView.translator.string = 'CUES'; pPadIndexOffset.translator.unnormalized = 0; }
-                            } else {
-                                // Stock 8-pad Engine toggles CUES <-> STEMS only when isModeAvailable('STEMS') is true (#256).
-                                if (view === 'CUES') {
-                                    if (stemsAvailable) pPadsView.translator.string = 'STEMS';
-                                } else {
-                                    pPadsView.translator.string = 'CUES';
-                                }
-                            }
+                            if (view === 'CUES') { if (stemsAvailable) pPadsView.translator.string = 'STEMS'; }
+                            else pPadsView.translator.string = 'CUES';
                         } else if (idx === 1) {
-                            pPadsView.translator.string = 'LOOPS';
+                            pPadsView.translator.string = view === 'LOOPS' ? 'AUTO' : 'LOOPS';
                         }
                     }
                 }
             };
         }
     };
-    HELPERS
     onPadsMode = () => { ON_MODE };
-    onPadOff = () => { ON_OFF };
-    function press(idx, dt) {
-        now += dt;
-        model.index = idx;
-        SINGLE_BODY
-    }
-    return {
-        press,
-        setMode(v) { pPadsView.translator.string = v; },
-        setOffset(v) { pPadIndexOffset.translator.unnormalized = v; },
-        state() { return { view, offset, triggers: triggers.slice() }; },
-    };
+    function press(idx) { model.index = idx; SINGLE_BODY }
+    return { press, state: () => ({ view, offset, customBj, triggers: triggers.slice() }) };
 }
 
-// 1. 4-pad (NH08/NH08S/NH10): double-tap CUE enters STEMS on page 1 (IndexOffset=0),
-//    single-tap CUE in STEMS exits to CUES on page 1 without touching blank page 2,
-//    single-tap CUE in CUES keeps page 1<->2 bank toggle, and touchscreen STEMS stays on page 1.
-const p4 = runDevice(4);
-p4.press(0, 500);
-assert.deepEqual({ view: p4.state().view, offset: p4.state().offset }, { view: 'CUES', offset: 4 });
-p4.press(0, 500);
-assert.deepEqual({ view: p4.state().view, offset: p4.state().offset }, { view: 'CUES', offset: 0 });
-p4.press(0, 500); // tap 1
-p4.press(0, 120); // tap 2 (<350ms) -> STEMS
-assert.equal(p4.state().view, 'STEMS');
-assert.equal(p4.state().offset, 0, '4-pad double-tap CUE into STEMS must reset IndexOffset to 0');
-p4.press(0, 500); // tap CUE inside STEMS
-assert.equal(p4.state().view, 'CUES', '4-pad CUE inside STEMS must exit to CUES');
-assert.equal(p4.state().offset, 0, '4-pad CUE exit from STEMS must land on page 1');
-p4.press(0, 500); // toggle to CUES page 2
-assert.equal(p4.state().offset, 4);
-p4.setMode('STEMS'); // touchscreen entry from CUES page 2
-assert.equal(p4.state().offset, 0, '4-pad touchscreen STEMS entry must reset IndexOffset to 0');
-p4.setOffset(4);
-assert.equal(p4.state().offset, 0, '4-pad STEMS must never stay on blank page 2');
-p4.press(0, 500); // tap 1 inside STEMS -> exits to CUES page 1
-p4.press(0, 120); // tap 2 (<350ms, double-tap exit) -> stays on CUES page 1
-assert.deepEqual({ view: p4.state().view, offset: p4.state().offset }, { view: 'CUES', offset: 0 }, '4-pad double-tap CUE exit from STEMS must stay on CUES page 1');
-p4.press(1, 500);
-assert.equal(p4.state().view, 'LOOPS');
+// 1. Rapid consecutive taps on HOT CUE toggle CUES -> STEMS -> CUES immediately (never swallowed!).
+const p = runPrime4Plus(true);
+p.press(0);
+assert.equal(p.state().view, 'STEMS');
+p.press(0);
+assert.equal(p.state().view, 'CUES', 'rapid second HOT CUE tap must return to CUES immediately');
+p.press(0);
+assert.equal(p.state().view, 'STEMS', 'rapid third HOT CUE tap must enter STEMS again');
+assert.equal(p.state().triggers.length, 3);
 
-// 2. 8-pad (SC LIVE 4 #256): double-tap CUE enters STEMS when available, single-tap CUE exits via stock Engine trigger.
-const p8 = runDevice(8);
-p8.press(0, 500);
-p8.press(0, 120);
-assert.equal(p8.state().view, 'STEMS');
-const countAtEnter = p8.state().triggers.length;
-p8.press(0, 500);
-assert.equal(p8.state().view, 'CUES');
-assert.equal(p8.state().triggers.length, countAtEnter + 1, '8-pad CUE exit must still trigger PadModeButton0Pressed');
-assert.equal(p8.state().offset, 0);
+// 2. Unstemmed track: rapid HOT CUE taps stay in CUES cleanly.
+const pNo = runPrime4Plus(false);
+pNo.press(0);
+pNo.press(0);
+assert.equal(pNo.state().view, 'CUES');
+pNo.press(1);
+assert.equal(pNo.state().view, 'LOOPS');
+pNo.press(0);
+assert.equal(pNo.state().view, 'CUES');
 
-// 3. When stock STEMS is unavailable, rapid double-tap CUE must never force STEMS on 4-pad or 8-pad models.
-const p4NoStems = runDevice(4, false);
-p4NoStems.press(0, 500);
-p4NoStems.press(0, 120);
-assert.deepEqual({ view: p4NoStems.state().view, offset: p4NoStems.state().offset }, { view: 'CUES', offset: 0 },
-    '4-pad double-tap CUE without STEMS must keep stock CUES page 1/2 toggle');
-p4NoStems.press(1, 500); // LOOPS
-p4NoStems.press(0, 500); // LOOPS -> CUES
-p4NoStems.press(0, 120); // rapid tap must toggle page 2, never force STEMS
-assert.deepEqual({ view: p4NoStems.state().view, offset: p4NoStems.state().offset }, { view: 'CUES', offset: 4 });
-
-const p8NoStems = runDevice(8, false);
-p8NoStems.press(0, 500);
-p8NoStems.press(0, 120);
-assert.equal(p8NoStems.state().view, 'CUES', '8-pad double-tap CUE without STEMS must not force STEMS');
-p8NoStems.press(1, 500); // LOOPS
-p8NoStems.press(0, 500); // LOOPS -> CUES
-p8NoStems.press(0, 120); // rapid tap must stay in CUES
-assert.equal(p8NoStems.state().view, 'CUES');
-""".replace("HELPERS", helpers).replace("ON_MODE", on_mode).replace("ON_OFF", on_off).replace("SINGLE_BODY", single_body)
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_sclive2_jp20_stems_stays_on_page_one_and_bank_keeps_stock_paging(self):
-        pad_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"
-        bank_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml"
-        if pad_path.is_file() and bank_path.is_file():
-            pad_qml = pad_path.read_text(encoding="utf-8")
-            bank_qml = bank_path.read_text(encoding="utf-8")
-        else:
-            pad_qml = (
-                "Item {\n    id: module\n    property int ledType: LedType.None\n"
-                "    Repeater {\n        Item {\n            id: button\n"
-                "            readonly property bool lit: pLit.translator && pLit.translator.state\n"
-                "            readonly property bool flash: pFlash.translator && pFlash.translator.state\n"
-                "            readonly property color color: pColor.translator && pColor.translator.color\n"
-                "            ValueNoteAssignment {\n                id: padModeSelect\n"
-                "                output: ComboActionOutput {\n                    singleAction: function () {\n"
-                "                        if (globalConfig.shift) {\n"
-                "                            Planck.getProperty(\n"
-                "                                `${deckConfig.activeDeckPath}PadModeButton${model.index}ShiftPressed`\n"
-                "                            ).translator.trigger()\n"
-                "                        } else {\n"
-                "                            Planck.getProperty(\n"
-                "                                `${deckConfig.activeDeckPath}PadModeButton${model.index}Pressed`\n"
-                "                            ).translator.trigger()\n"
-                "                        }\n"
-                "                    }\n                }\n            }\n        }\n    }\n}\n"
-            )
-            bank_qml = (
-                "Item {\n    id: module\n    ValueNoteAssignment {\n"
-                "        output: QtObject {\n"
-                "            function setValue(channel, value, assignmentEnabled) {\n"
-                "                if (!assignmentEnabled) {\n                    return\n                }\n\n"
-                "                if (value > 0.5) {\n"
-                "                    deckConfig.pPadIndexOffset.translator.unnormalized =\n"
-                "                        deckConfig.padIndexOffset != deckConfig.maxPadIndexOffset ? deckConfig.maxPadIndexOffset : 0\n"
-                "                }\n"
-                "            }\n"
-                "        }\n"
-                "    }\n"
-                "    OutputAssignment {\n"
-                "        readonly property int ledValue: {\n"
-                "            if (deckConfig.padIndexOffset > 0) {\n"
-                "                deckConfig.halfTempoSyncedFlashState ? 127 : 0\n"
-                "            } else {\n"
-                "                1\n"
-                "            }\n"
-                "        }\n"
-                "    }\n"
-                "}\n"
-            )
-
-        prev_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            all_edits = bp.edits(False)
-            pad_patches = all_edits["ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"]
-            bank_patches = all_edits.get("ControlSurfaceModules/ControlSurfaceModules/private/SWBank.qml", [])
-        finally:
-            bp.ROOT = prev_root
-
-        for old, new in pad_patches:
-            self.assertEqual(pad_qml.count(old), 1, old[:60])
-            pad_qml = pad_qml.replace(old, new, 1)
-        for old, new in bank_patches:
-            self.assertEqual(bank_qml.count(old), 1, old[:60])
-            bank_qml = bank_qml.replace(old, new, 1)
-
-        _, single_body = self._block(pad_qml, "singleAction: function ()")
-        _, bank_set_value = self._block(bank_qml, "function setValue(")
-        helpers = ""
-        m_four = re.search(r"readonly property bool scFourPad:\s*([^\n]+(?:\n\s+&&[^\n]+)*)", pad_qml)
-        if m_four:
-            helpers += f"Object.defineProperty(module, 'scFourPad', {{ get() {{ return ({m_four.group(1)}); }} }});\n"
-        m_pstemmed = re.search(r"readonly property var scPStemmed:\s*([^\n]+)", pad_qml)
-        if m_pstemmed:
-            helpers += f"Object.defineProperty(module, 'scPStemmed', {{ get() {{ return ({m_pstemmed.group(1)}); }} }});\n"
-        m_av = re.search(r"readonly property bool scStemsAvailable:\s*([^\n]+)", pad_qml)
-        if m_av:
-            expr = m_av.group(1).replace("scPStemmed", "module.scPStemmed")
-            helpers += f"Object.defineProperty(module, 'scStemsAvailable', {{ get() {{ return ({expr}); }} }});\n"
-        if "function scResetStemsPage(" in pad_qml:
-            helpers += self._block(pad_qml, "function scResetStemsPage(")[0].replace("function scResetStemsPage", "module.scResetStemsPage = function") + "\n"
-        on_mode = self._block(pad_qml, "function onPadsModeChanged()")[1] if "function onPadsModeChanged()" in pad_qml else ""
-        on_off = self._block(pad_qml, "function onPadIndexOffsetChanged()")[1] if "function onPadIndexOffsetChanged()" in pad_qml else ""
-
-        script = r"""
-const assert = require('node:assert/strict');
-let now = 20000;
-Date.now = () => now;
-function runBoard(padsCount, hasSWBank, stemsAvailable = true, hasSecondaryStems = true) {
-    let view = 'CUES', offset = 0, triggers = [], offsetWrites = [];
-    let cppMode = 'CUES';
-    const primary = ['CUES', 'LOOPS', 'ROLL'];
-    const secondary = [hasSecondaryStems ? 'STEMS' : '', 'AUTO', 'SAMPLER'];
-    const Config = { device: { hardwarePadsCount: padsCount, hasSWBankButton: hasSWBank } };
-    const globalConfig = { shift: false };
-    const module = { scBeatJumpOn: false };
-    const button = { scStemsLatchedAt: 0, scExitedStemsAt: 0 };
-    const model = { index: 0 };
-    let onPadsMode = () => {}, onPadOff = () => {};
-    const pPadsView = {
-        translator: {
-            get string() { return view; },
-            set string(v) {
-                const ch = v !== view;
-                view = v;
-                // Real Engine only updates its internal currentMode/LED when target exists & isModeAvailable(v) is true.
-                if (v !== 'STEMS' || (hasSecondaryStems && stemsAvailable)) cppMode = v;
-                if (ch) onPadsMode();
-            }
-        }
-    };
-    const pPadIndexOffset = {
-        translator: {
-            get unnormalized() { return offset; },
-            set unnormalized(v) { offsetWrites.push(v); const ch = v !== offset; offset = v; if (ch) onPadOff(); }
-        }
-    };
-    const deckConfig = {
-        activeDeckPath: '/Engine/Deck1/',
-        activeDeckTrackPath: '/Engine/Deck1/Track/',
-        pPadsView,
-        pPadIndexOffset,
-        maxPadIndexOffset: Math.max(0, 8 - padsCount),
-        halfTempoSyncedFlashState: true,
-        get padsMode() { return view; },
-        get padsModeIsStems() { return view === 'STEMS'; },
-        get padIndexOffset() { return offset; },
-    };
-    const Planck = {
-        getProperty(path) {
-            if (path.endsWith('/Track/Stemmed')) {
-                return { translator: { get state() { return stemsAvailable; } } };
-            }
-            return {
-                translator: {
-                    trigger() {
-                        triggers.push(path);
-                        const m = /PadModeButton(\d+)Pressed$/.exec(path);
-                        if (!m) return;
-                        const idx = Number(m[1]);
-                        if (hasSWBank) {
-                            // Stock JP20 SimpleLedPadModeSelect: compares against cppMode and checks isModeAvailable(target).
-                            const target = cppMode === primary[idx] ? secondary[idx] : primary[idx];
-                            if (target === 'STEMS' && !stemsAvailable) return;
-                            cppMode = target;
-                            pPadsView.translator.string = target;
-                            pPadIndexOffset.translator.unnormalized = 0;
-                        } else if (padsCount <= 4) {
-                            // Stock 4-pad BankedPadModeSelect: CUE flips 0<->4 in CUES/STEMS; other mode buttons select primary.
-                            if (idx === 0 && (cppMode === 'CUES' || cppMode === 'STEMS')) {
-                                pPadIndexOffset.translator.unnormalized = offset === 0 ? 4 : 0;
-                            } else {
-                                cppMode = primary[idx];
-                                pPadsView.translator.string = primary[idx];
-                                pPadIndexOffset.translator.unnormalized = 0;
-                            }
-                        } else {
-                            // Stock 8-pad PadModeSelect (and live JP11/JP11S PRIME GO with hardware STMBank).
-                            const target = cppMode === primary[idx] ? secondary[idx] : primary[idx];
-                            if (target === 'STEMS' && !stemsAvailable) return;
-                            cppMode = target;
-                            pPadsView.translator.string = target;
-                        }
-                    }
-                }
-            };
-        }
-    };
-    HELPERS
-    onPadsMode = () => { ON_MODE };
-    onPadOff = () => { ON_OFF };
-    function pressMode(idx, dt) {
-        now += dt;
-        model.index = idx;
-        SINGLE_BODY
-    }
-    function bankSetValue(channel, value, assignmentEnabled) {
-        BANK_SET_VALUE
-    }
-    function bankLed() {
-        return deckConfig.padIndexOffset > 0 ? (deckConfig.halfTempoSyncedFlashState ? 127 : 0) : 1;
-    }
-    function c0Flash() {
-        return cppMode === 'STEMS';
-    }
-    return {
-        pressMode,
-        pressBank() { bankSetValue(2, 1.0, true); bankSetValue(2, 0.0, true); },
-        bankSetValue,
-        bankLed,
-        c0Flash,
-        setMode(v) { pPadsView.translator.string = v; },
-        setOffset(v) { pPadIndexOffset.translator.unnormalized = v; },
-        clearWrites() { offsetWrites = []; },
-        state() { return { view, offset, c0Flash: c0Flash(), triggers: triggers.slice(), offsetWrites: offsetWrites.slice(), bankLed: bankLed() }; },
-    };
-}
-
-// 1. SC LIVE 2 (JP20: 4 pads, hasSWBankButton=true):
-//    Stock CUE/LOOP/ROLL primary & secondary modes and BANK 0<->4 paging stay untouched outside STEMS.
-const jp20 = runBoard(4, true);
-assert.equal(jp20.bankLed(), 1, 'JP20 stock BANK LED is dim blue (1) on Bank 1');
-jp20.pressBank();
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, led: jp20.bankLed() }, { view: 'CUES', offset: 4, led: 127 });
-jp20.pressBank();
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, led: jp20.bankLed() }, { view: 'CUES', offset: 0, led: 1 });
-jp20.pressMode(1, 500); // LOOP -> LOOPS
-assert.equal(jp20.state().view, 'LOOPS');
-jp20.pressBank();
-assert.equal(jp20.state().offset, 4, 'JP20 BANK toggles page 2 in LOOPS');
-jp20.pressMode(1, 500); // LOOP again -> AUTO
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset }, { view: 'AUTO', offset: 0 });
-jp20.pressBank();
-assert.equal(jp20.state().offset, 4, 'JP20 BANK toggles page 2 in AUTO');
-jp20.pressMode(2, 500); // ROLL -> ROLL
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset }, { view: 'ROLL', offset: 0 });
-jp20.pressBank();
-assert.equal(jp20.state().offset, 4, 'JP20 BANK toggles page 2 in ROLL');
-jp20.pressMode(2, 500); // ROLL again -> SAMPLER
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset }, { view: 'SAMPLER', offset: 0 });
-jp20.pressBank();
-assert.equal(jp20.state().offset, 4, 'JP20 BANK toggles page 2 in SAMPLER');
-jp20.pressMode(0, 500); // back to CUES
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset }, { view: 'CUES', offset: 0 });
-
-// 2. JP20 STEMS from Bank 2 stays on page 1 (offset 0).
-jp20.pressBank();
-assert.equal(jp20.state().offset, 4);
-jp20.setMode('STEMS');
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, led: jp20.bankLed() }, { view: 'STEMS', offset: 0, led: 1 },
-    'JP20 touchscreen STEMS from Bank 2 must reset IndexOffset to 0');
-
-// 3. JP20 BANK pressed inside STEMS must be a clean no-op (zero IndexOffset write, no blank page 2, no LED flash).
-jp20.clearWrites();
-jp20.pressBank();
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, led: jp20.bankLed(), writes: jp20.state().offsetWrites },
-    { view: 'STEMS', offset: 0, led: 1, writes: [] },
-    'JP20 BANK inside STEMS must not write blank page 2');
-
-// 4. JP20 single CUE in STEMS exits via stock PadModeButton0Pressed (SimpleLedPadModeSelect).
-const triggersBeforeExit = jp20.state().triggers.length;
-jp20.pressMode(0, 500);
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, c0Flash: jp20.state().c0Flash },
-    { view: 'CUES', offset: 0, c0Flash: false });
-assert.equal(jp20.state().triggers.length, triggersBeforeExit + 1, 'JP20 CUE exit from STEMS must stay on stock SimpleLedPadModeSelect');
-
-// 5. JP20 rapid double-tap CUE (<350ms) when STEMS is available:
-//    a) from LOOPS -> CUE -> Bank 2 -> CUE steps cleanly into STEMS page 1 via C++ with flashing LED;
-//    b) from CUES Bank 2 rapid double-tap CUE enters STEMS page 1 (tap 2 absorbed by #152 anti-bounce) and exits cleanly.
-jp20.pressMode(1, 500); // LOOPS
-jp20.pressMode(0, 500); // LOOPS -> CUES (offset=0, sets scStemsLatchedAt)
-jp20.setOffset(4);      // Bank 2
-jp20.pressMode(0, 120); // <350ms in CUES triggers stock C++ CUES -> STEMS with page 1 reset
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, c0Flash: jp20.state().c0Flash },
-    { view: 'STEMS', offset: 0, c0Flash: true },
-    'JP20 rapid double-tap CUE from LOOPS must enter STEMS page 1 with synced C++ state');
-jp20.pressMode(0, 500); // clean exit to CUES
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, c0Flash: jp20.state().c0Flash },
-    { view: 'CUES', offset: 0, c0Flash: false });
-jp20.pressBank();        // Bank 2
-const jp20AntiBounceBase = jp20.state().triggers.length;
-jp20.pressMode(0, 500); // tap 1: C++ enters STEMS page 1
-jp20.pressMode(0, 120); // tap 2 (<350ms): absorbed while already in STEMS (#152 anti-bounce)
-assert.deepEqual({ view: jp20.state().view, offset: jp20.state().offset, c0Flash: jp20.state().c0Flash },
-    { view: 'STEMS', offset: 0, c0Flash: true },
-    'JP20 rapid double-tap CUE from CUES Bank 2 must enter STEMS page 1 and resist tap-2 bounce');
-assert.equal(jp20.state().triggers.length, jp20AntiBounceBase + 1);
-jp20.pressMode(0, 500); // exit cleanly to CUES
-assert.equal(jp20.state().view, 'CUES');
-
-// 6. JP20 on an unstemmed/unloaded deck where C++ isModeAvailable('STEMS') is false:
-//    rapid double-tap CUE (<350ms) from CUES or LOOPS must NEVER force STEMS, Bank 2 offset and LED stay synced, and BANK keeps 0<->4 paging.
-const jp20NoStems = runBoard(4, true, false);
-jp20NoStems.pressBank();
-assert.equal(jp20NoStems.state().offset, 4);
-jp20NoStems.pressMode(0, 500); // tap 1 (isModeAvailable('STEMS') is false -> C++ stays CUES Bank 2)
-jp20NoStems.pressMode(0, 120); // tap 2 (<350ms) -> must stay CUES Bank 2 with c0Flash=false
-assert.deepEqual({ view: jp20NoStems.state().view, offset: jp20NoStems.state().offset, c0Flash: jp20NoStems.state().c0Flash, led: jp20NoStems.bankLed() },
-    { view: 'CUES', offset: 4, c0Flash: false, led: 127 },
-    'JP20 rapid double-tap CUE without STEMS must never force STEMS');
-jp20NoStems.pressBank();
-assert.deepEqual({ offset: jp20NoStems.state().offset, led: jp20NoStems.bankLed() }, { offset: 0, led: 1 }, 'JP20 BANK toggles Bank 2 -> Bank 1 when STEMS is unavailable');
-jp20NoStems.pressBank();
-assert.deepEqual({ offset: jp20NoStems.state().offset, led: jp20NoStems.bankLed() }, { offset: 4, led: 127 }, 'JP20 BANK toggles Bank 1 -> Bank 2 when STEMS is unavailable');
-jp20NoStems.pressMode(1, 500); // LOOPS
-jp20NoStems.pressMode(0, 500); // LOOPS -> CUES Bank 1
-jp20NoStems.pressMode(0, 120); // rapid tap must stay CUES
-assert.deepEqual({ view: jp20NoStems.state().view, offset: jp20NoStems.state().offset, c0Flash: jp20NoStems.state().c0Flash },
-    { view: 'CUES', offset: 0, c0Flash: false });
-
-// 7. Disabled SWBank assignment stays stock (no-op).
-jp20.clearWrites();
-jp20.bankSetValue(2, 1.0, false);
-assert.deepEqual(jp20.state().offsetWrites, [], 'disabled SWBank assignment must do nothing');
-
-// 8. 4-pad BankedPadModeSelect without SWBank (NH08/NH08S/NH10, no STEMS in secondaryPadModes):
-//    when STEMS is available, double-tap CUE enters STEMS on page 1 and single/double CUE exits cleanly (row 354);
-//    when STEMS is unavailable, rapid double-tap CUE from CUES or LOOPS keeps stock 0<->4 paging in CUES.
-const nh08 = runBoard(4, false, true, false);
-nh08.pressMode(0, 500);
-assert.equal(nh08.state().offset, 4);
-nh08.setMode('STEMS');
-assert.equal(nh08.state().offset, 0);
-const nhTriggers = nh08.state().triggers.length;
-nh08.pressMode(0, 500);
-assert.deepEqual({ view: nh08.state().view, offset: nh08.state().offset }, { view: 'CUES', offset: 0 });
-assert.equal(nh08.state().triggers.length, nhTriggers, 'NH08/NH08S/NH10 CUE exit from STEMS keeps BankedPadModeSelect override');
-
-const nh08NoStems = runBoard(4, false, false, false);
-nh08NoStems.pressMode(0, 500); // CUES page 2
-nh08NoStems.pressMode(0, 120); // rapid double-tap -> stock CUES page 1, never STEMS
-assert.deepEqual({ view: nh08NoStems.state().view, offset: nh08NoStems.state().offset, c0Flash: nh08NoStems.state().c0Flash },
-    { view: 'CUES', offset: 0, c0Flash: false },
-    'NH08/NH08S/NH10 rapid double-tap CUE without STEMS must not force STEMS');
-nh08NoStems.pressMode(1, 500); // LOOPS
-nh08NoStems.pressMode(0, 500); // LOOPS -> CUES page 1
-nh08NoStems.pressMode(0, 120); // rapid tap -> CUES page 2, never STEMS
-assert.deepEqual({ view: nh08NoStems.state().view, offset: nh08NoStems.state().offset }, { view: 'CUES', offset: 4 });
-
-// 9. 8-pad players and consoles (JP07/JP08/JP13/JP14/JC11/JC16/JP21/JC11S/JP24/RMZ2):
-//    when STEMS is available, #152 rapid double-tap enters STEMS with synced flashing LED and single CUE exits via stock trigger;
-//    when STEMS is unavailable, rapid double-tap CUE from CUES or LOOPS never forces STEMS and never traps CUE.
-const jp21 = runBoard(8, false, true, true);
-jp21.setMode('STEMS');
-const jp21Triggers = jp21.state().triggers.length;
-jp21.pressMode(0, 500);
-assert.deepEqual({ view: jp21.state().view, c0Flash: jp21.state().c0Flash }, { view: 'CUES', c0Flash: false });
-assert.equal(jp21.state().triggers.length, jp21Triggers + 1);
-const jp21EnterStart = jp21.state().triggers.length;
-jp21.pressMode(0, 500); // tap 1 enters STEMS via C++
-jp21.pressMode(0, 120); // tap 2 (<350ms) absorbed while already in STEMS (#152 anti-bounce)
-assert.deepEqual({ view: jp21.state().view, c0Flash: jp21.state().c0Flash }, { view: 'STEMS', c0Flash: true });
-assert.equal(jp21.state().triggers.length, jp21EnterStart + 1);
-jp21.pressMode(0, 500); // exits via stock trigger
-assert.equal(jp21.state().view, 'CUES');
-jp21.pressMode(1, 500); // LOOPS
-jp21.pressMode(0, 500); // LOOPS -> CUES
-jp21.pressMode(0, 120); // <350ms from LOOPS enters STEMS via C++ with LED synced
-assert.deepEqual({ view: jp21.state().view, c0Flash: jp21.state().c0Flash }, { view: 'STEMS', c0Flash: true });
-jp21.pressMode(0, 500); // exits via stock trigger
-assert.equal(jp21.state().view, 'CUES');
-
-const jp21NoStems = runBoard(8, false, false, true);
-jp21NoStems.pressMode(0, 500);
-jp21NoStems.pressMode(0, 120);
-assert.deepEqual({ view: jp21NoStems.state().view, c0Flash: jp21NoStems.state().c0Flash }, { view: 'CUES', c0Flash: false },
-    '8-pad double-tap CUE from CUES without STEMS must not force STEMS');
-jp21NoStems.pressMode(1, 500); // LOOPS
-jp21NoStems.pressMode(0, 500); // LOOPS -> CUES
-jp21NoStems.pressMode(0, 120);
-assert.deepEqual({ view: jp21NoStems.state().view, c0Flash: jp21NoStems.state().c0Flash }, { view: 'CUES', c0Flash: false },
-    '8-pad double-tap CUE from LOOPS without STEMS must not force STEMS or trap CUE');
-
-// 10. PRIME GO / PRIME GO+ (JP11/JP11S): live Engine reports hardwarePadsCount=8, hasSWBankButton=false
-//     (physical 4-pad paging is hardware STMBank); behaves like 8-pad PadModeSelect.
-const jp11NoStems = runBoard(8, false, false, true);
-jp11NoStems.pressMode(0, 500);
-jp11NoStems.pressMode(0, 120);
-assert.deepEqual({ view: jp11NoStems.state().view, c0Flash: jp11NoStems.state().c0Flash }, { view: 'CUES', c0Flash: false },
-    'JP11/JP11S without STEMS must never force STEMS or trap CUE');
-jp11NoStems.pressMode(1, 500);
-jp11NoStems.pressMode(0, 500);
-jp11NoStems.pressMode(0, 120);
-assert.equal(jp11NoStems.state().view, 'CUES');
-
-const jp11WithStems = runBoard(8, false, true, true);
-jp11WithStems.pressMode(0, 500);
-jp11WithStems.pressMode(0, 120);
-assert.deepEqual({ view: jp11WithStems.state().view, c0Flash: jp11WithStems.state().c0Flash }, { view: 'STEMS', c0Flash: true });
-jp11WithStems.pressMode(0, 500);
-assert.equal(jp11WithStems.state().view, 'CUES');
-""".replace("HELPERS", helpers).replace("ON_MODE", on_mode).replace("ON_OFF", on_off).replace("SINGLE_BODY", single_body).replace("BANK_SET_VALUE", bank_set_value)
+// 3. Custom pad mode slot assignment (STEMS + BEAT_JUMP) works cleanly on PRIME 4+.
+const pCustom = runPrime4Plus(true, ['Default', 'STEMS', 'BEAT_JUMP', 'Default']);
+pCustom.press(2);
+assert.equal(pCustom.state().customBj, true);
+pCustom.press(1);
+assert.equal(pCustom.state().customBj, false);
+assert.equal(pCustom.state().view, 'STEMS');
+""".replace("ON_MODE", on_mode).replace("SINGLE_BODY", single_body)
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -14899,7 +12870,7 @@ class PlayerBeatJumpPadModeTest(unittest.TestCase):
         out = Path(cls._tmp) / "packs"
         subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(out)], check=True,
                        stdout=subprocess.DEVNULL)
-        cls.gen = {name: (out / "en" / cls.CS / name).read_text(encoding="utf-8")
+        cls.gen = {name: ((out / "en" / cls.CS / name) if (out / "en" / cls.CS / name).is_file() else (cls.QRC / cls.CS / name)).read_text(encoding="utf-8")
                    for name in ("ActionPads.qml", "PadModeSelect.qml", "GlobalAssignmentConfig.qml", "MixerChannelCore.qml",
                                 "private/ActionPadRGBLed.qml", "private/ActionPadSimpleLed.qml",
                                 "private/QuadPadsXYMode.qml", "private/QuadPadsQuadrantMode.qml", "private/QuadPadRGBLed.qml")}
@@ -15017,7 +12988,7 @@ ctx.util = util;
         g = self.gen["GlobalAssignmentConfig.qml"]
         palette = dict(re.findall(r'readonly property color (\w+): "(#[0-9A-Fa-f]{6}|black)"', self.stock["GlobalAssignmentConfig.qml"]))
         # state and polled are the generated start values: no setting published, no poll answer yet.
-        return {"palette": palette, "hardware": self.binding(g, "scBeatJumpHardware"), "pads": self.binding(g, "scBeatJumpPads"),
+        return {"palette": palette, "hardware": self.binding(g, "scBeatJumpHardware") if "scBeatJumpHardware" in g else "true", "pads": self.binding(g, "scBeatJumpPads"),
                 "state": self.binding(g, "scBeatJumpPadsState"), "polled": self.binding(g, "scBeatJumpPadsPolled"),
                 "onPads": self.binding(g, "onScBeatJumpPadsChanged"),
                 "functions": [{"name": n, "src": self.function(g, n)} for n in ("scBeatJumpBit", "scSetBeatJump", "scSyncBeatJumpPadsFromState")]}
@@ -15365,61 +13336,24 @@ console.log('ok');
 """)
         self.assertIn("ok", out)
 
-    def test_mixstream_views_keep_their_beat_jump_bank(self):
-        # #166: on the Mixstream the on-screen Beat Jump Pad Bank is part of a view, as before.
-        out = self.run_views(r"""
-for (const name of ['NH08', 'NH08S', 'NH10']) {
-    const b = viewBoard(name, false, false, { 1: savedView({ scBeatJumpPads: true }), 2: savedView({ scBeatJumpPads: false }) });
-    assert.equal(b.root.scIsMixstream, true, name);
-    assert.equal(b.root.scViewApplySlot(1), true, name);
-    assert.deepEqual(b.calls, ['beatJumpPads=1'], name + ' boot');
-    assert.equal(b.root.scBeatJumpPads, true, name);
-    b.calls.length = 0;
-    b.root.scViewSelect(2);
-    assert.deepEqual(b.calls, ['beatJumpPads=0'], name + ' next view');
-    assert.equal(b.root.scBeatJumpPads, false, name);
-    b.root.scBeatJumpPads = true;
-    assert.equal(b.root.scViewSnapshot().scBeatJumpPads, true, name + ' snapshot');
-    b.root.scViewSave();
-    assert.equal(b.posts.at(-1).views['2'].scBeatJumpPads, true, name + ' saved view');
-}
-console.log('ok');
-""")
-        self.assertIn("ok", out)
-
-    def test_boards_that_are_not_players_do_not_look_up_the_beat_jump_property(self):
-        # Mixstream uses its on-screen bank only; its controller's 500 ms timer never asks Engine's C++ for
-        # /GUI/Scripted/EngineXBeatJumpPads. Every other board looks it up and reads it.
+    def test_prime4plus_looks_up_and_caches_the_beat_jump_property(self):
         out = self.run_pads(r"""
 const g = @GLOBALSRC@;
 const lookups = [];
 const getProperty = Planck.getProperty;
 Planck.getProperty = path => { lookups.push(path); return getProperty(path) };
 const initial = () => fn(gScopes, 'function () { return (' + g.initial + ') }')();
-for (const name of ['NH08', 'NH08S', 'NH10']) {
-    board.name = name;
-    lookups.length = 0;
-    assert.equal(initial(), null, name + ' starts without the property');
-    globalConfig.pBeatJumpPads = null;
-    for (let tick = 0; tick < 4; tick++) globalConfig.scSyncBeatJumpPadsFromState();
-    assert.deepEqual(lookups, [], name + ' makes no lookup');
-    assert.equal(globalConfig.pBeatJumpPads, null, name);
-    assert.equal(globalConfig.scBeatJumpPadsState, 0, name);
-    assert.equal(globalConfig.scBeatJumpPads, false, name);
-}
-for (const name of ['JP07', 'JP08', 'JP13', 'JP14', 'JP11', 'JC11', 'JC16', 'JP20', 'JP21', 'JC11S', 'JP11S', 'JP24', 'RMZ2', 'JC20']) {
-    board.name = name;
-    lookups.length = 0;
-    assert.equal(initial().path, '/GUI/Scripted/EngineXBeatJumpPads', name);
-    globalConfig.pBeatJumpPads = { translator: null }; globalConfig.scBeatJumpPadsState = 0;
-    translator('/GUI/Scripted/EngineXBeatJumpPads')._v = 0.5;
-    globalConfig.scSyncBeatJumpPadsFromState();
-    assert.ok(lookups.length >= 1, name + ' looks the property up');
-    assert.equal(globalConfig.scBeatJumpPadsState, 0.5, name);
-    assert.equal(globalConfig.scBeatJumpPads, false, name);
-    lookups.length = 0; globalConfig.scSyncBeatJumpPadsFromState();
-    assert.deepEqual(lookups, [], name + ' keeps the translator once it has it');
-}
+board.name = 'JC11S';
+lookups.length = 0;
+assert.equal(initial().path, '/GUI/Scripted/EngineXBeatJumpPads', 'JC11S');
+globalConfig.pBeatJumpPads = { translator: null }; globalConfig.scBeatJumpPadsState = 0;
+translator('/GUI/Scripted/EngineXBeatJumpPads')._v = 0.5;
+globalConfig.scSyncBeatJumpPadsFromState();
+assert.ok(lookups.length >= 1, 'JC11S looks the property up');
+assert.equal(globalConfig.scBeatJumpPadsState, 0.5, 'JC11S');
+assert.equal(globalConfig.scBeatJumpPads, false, 'JC11S');
+lookups.length = 0; globalConfig.scSyncBeatJumpPadsFromState();
+assert.deepEqual(lookups, [], 'JC11S keeps the translator once it has it');
 console.log('ok');
 """.replace("@GLOBALSRC@", json.dumps({"initial": self.binding(self.gen["GlobalAssignmentConfig.qml"], "pBeatJumpPads")})))
         self.assertIn("ok", out)
@@ -16463,6 +14397,7 @@ const compile = (t, src, ...names) => new Function('timer', ...names, 'with (tim
 const importRender = compile(scStemImport, __RENDER__, 'root', 'Qt');
 const importTick = compile(scStemImport, __TRIGGER__, 'root', 'Planck', 'XMLHttpRequest');
 const scStemMark = (ids, mark) => root.scStemMark(ids, mark);
+__FILEURL__
 __STREAM__
 __TURN__
 __TURNNEXT__
@@ -16470,6 +14405,7 @@ __PENDING__
 __ASK__
 __ANSWERED__
 __EXPIRE__
+root.scFileUrl = typeof scFileUrl === 'function' ? scFileUrl : undefined;
 root.scStemPending = typeof scStemPending === 'function' ? scStemPending : () => ({});
 root.scStemAsk = typeof scStemAsk === 'function' ? scStemAsk : undefined;
 root.scStemAnswered = typeof scStemAnswered === 'function' ? scStemAnswered : undefined;
@@ -16483,7 +14419,7 @@ const tap = uid => stream(uid);
            .replace("__RENDER__", render).replace("__TRIGGER__", trigger) \
            .replace("__EXPIRYHANDLER__", "(() => new Function('root', %s)(root))" % json.dumps((re.search(r"id: scStemExpiry\s*\n\s*onTriggered: (.*)", main) or [None, ""])[1]) if re.search(r"id: scStemExpiry", main) else "(() => {})") \
            .replace("__ASK__", fn("scStemAsk", "gid")).replace("__ANSWERED__", fn("scStemAnswered", "gid, gen")).replace("__EXPIRE__", fn("scStemExpire", "")) \
-           .replace("__STREAM__", fn("scStemStream", "uid")).replace("__TURN__", fn("scStemTurn", "gid, run") or fn("scStemTurn", "job")).replace("__TURNNEXT__", fn("scStemTurnNext", "")).replace("__PENDING__", fn("scStemPending", "")) + scenario
+           .replace("__FILEURL__", fn("scFileUrl", "p")).replace("__STREAM__", fn("scStemStream", "uid")).replace("__TURN__", fn("scStemTurn", "gid, run") or fn("scStemTurn", "job")).replace("__TURNNEXT__", fn("scStemTurnNext", "")).replace("__PENDING__", fn("scStemPending", "")) + scenario
 
     def run_node(self, scenario, **kw):
         res = subprocess.run(["node", "-e", self.script(scenario, **kw)], capture_output=True, text=True)
@@ -17895,7 +15831,7 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block, "Stems Processing ListEntry missing from QUALITY_ENTRY")
         body = block.group(1)
-        self.assertIn('visible: !root.scIsAZ04', body)
+        self.assertNotIn('scIsAZ04', body)
         self.assertIn(f"readonly property var ids: {json.dumps(expected_ids)}", body)
         self.assertIn(f"values: {json.dumps(expected_values)}", body)
         self.assertIn("currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]", body)
@@ -17961,7 +15897,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block)
         body = block.group(1)
-        vis_expr = re.search(r'visible:\s*(.+)', body).group(1).strip()
         ids_expr = re.search(r'readonly property var ids:\s*(.+)', body).group(1).strip()
         vals_expr = re.search(r'values:\s*(.+)', body).group(1).strip()
         cur_expr = re.search(r'currentValue:\s*(.+)', body).group(1).strip()
@@ -17973,9 +15908,9 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
             "const calls = [];\n"
             "const state = {\n"
-            "  scIsAZ04: false, scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
-            "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: false,\n"
-            "  scHasStemsEq: false, scIsPlayerBoard: false, scUiLoaded: true, scLastGoodTimeZone: '',\n"
+            "  scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
+            "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: true,\n"
+            "  scHasStemsEq: true, scUiLoaded: true, scLastGoodTimeZone: '',\n"
             "  Number, String, Array, Math, decodeURIComponent,\n"
             "  scT: s => s, scOff: name => state.scFeaturesOff.indexOf(name) >= 0,\n"
             "  scCall: q => { calls.push(q); state.scApplyQuery(q); },\n"
@@ -17990,11 +15925,9 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const entry = vm.runInContext(`({\n"
             f"  ids: {ids_expr},\n"
             f"  values: {vals_expr},\n"
-            f"  get visible() {{ return {vis_expr}; }},\n"
             f"  get currentValue() {{ const values = this.values, ids = this.ids; return {cur_expr}; }},\n"
             f"  onSelected: function(index) {{ const ids = this.ids; ({sel_expr})(index); }},\n"
             "})`, ctx);\n"
-            "assert.equal(entry.visible, true);\n"
             "assert.equal(entry.currentValue, 'Auto');\n"
             "const expected = [\n"
             "  ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
@@ -18020,11 +15953,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "assert.equal(state.scStemsTarget, 'auto');\n"
             "state.scStemsTarget = 'unknown';\n"
             "assert.equal(entry.currentValue, 'Auto');\n"
-            "// 64-bit AZ04 boards hide the row.\n"
-            "state.scIsAZ04 = true;\n"
-            "assert.equal(entry.visible, false);\n"
-            "state.scIsAZ04 = false;\n"
-            "assert.equal(entry.visible, true);\n"
         )
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -18854,21 +16782,30 @@ console.log('OK');
 
 
 class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
-    """Color FX Option A (default color_fx_slot=all + Reverb), ListEntry overlap fix, and Control Center quick switcher."""
+    """PRIME 4+ Color FX tile (rounded 1-tap toggle, 4-button matrix, no Reverb) and Preferences anti-overlap guards."""
 
-    def test_color_fx_default_slot_all_reverb_and_control_center_tile(self):
+    def test_color_fx_default_slot_all_five_slots_and_control_center_tile(self):
         self.assertIn('property string scColorFxSlot: "all"', bp.SERVICES_MAIN)
-        self.assertIn('"reverb"', bp.PLAYBACK_ENTRIES)
-        self.assertIn('ids: ["all", "filter", "echo", "wash", "noise", "reverb"]', bp.PLAYBACK_ENTRIES)
+        self.assertNotIn('"reverb"', bp.PLAYBACK_ENTRIES)
+        self.assertIn('ids: ["all", "filter", "echo", "wash", "noise"]', bp.PLAYBACK_ENTRIES)
+        for i in range(4):
+            self.assertIn(f'objectName: "EngineX_ColorFxSlot_{i}"', bp.PLAYBACK_ENTRIES)
         self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Toggle"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Reset"', bp.COLOR_FX_TILE)
+        self.assertIn('objectName: "ControlCenter_ColorFx_Matrix"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Popup"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Prev"', bp.COLOR_FX_TILE)
         self.assertIn('objectName: "ControlCenter_ColorFx_Next"', bp.COLOR_FX_TILE)
         self.assertIn('visible: root.scColorFxAvailable && !root.scOff("dsp-guards")', bp.COLOR_FX_TILE)
+        self.assertIn('Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 700)', bp.COLOR_FX_TILE)
+        self.assertIn('columns: 5', bp.COLOR_FX_TILE)
+        self.assertNotIn('spacing: -1', bp.COLOR_FX_TILE)
+        self.assertNotIn('"reverb"', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
         for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"):
             self.assertIn(f'"{style_id}"', bp.COLOR_FX_TILE)
-        for slot_id in ("all", "filter", "echo", "wash", "noise", "reverb"):
+        for slot_id in ("all", "filter", "echo", "wash", "noise"):
             self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
 
     def test_prefs_entry_and_list_entry_prevent_label_overlap_on_540_qrc(self):
@@ -18889,14 +16826,21 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("property real scRightReserve: 0", pe_src)
         self.assertIn("elide: Text.ElideRight", pe_src)
 
+        sw_src = (qrc / (prefs + "Entries/Base/SwitchEntry.qml")).read_text(encoding="utf-8")
+        for old, new in patch_table[prefs + "Entries/Base/SwitchEntry.qml"]:
+            sw_src = bp.patch(sw_src, old, new, "SwitchEntry.qml")
+        self.assertIn("scRightReserve: control.width + 52", sw_src)
+
+        pb_src = (qrc / (prefs + "Entries/Base/PrefsButtonEntry.qml")).read_text(encoding="utf-8")
+        for old, new in patch_table[prefs + "Entries/Base/PrefsButtonEntry.qml"]:
+            pb_src = bp.patch(pb_src, old, new, "PrefsButtonEntry.qml")
+        self.assertIn("scRightReserve: button.visible ? button.width + 40 : 0", pb_src)
+
         le_src = (qrc / (prefs + "Entries/Base/ListEntry.qml")).read_text(encoding="utf-8")
         for old, new in patch_table[prefs + "Entries/Base/ListEntry.qml"]:
             le_src = bp.patch(le_src, old, new, "ListEntry.qml")
         self.assertIn("readonly property bool scUseSpinBox:", le_src)
         self.assertIn("readonly property bool scCompactRow:", le_src)
-        # Widths come from the button font, and every button gets the width its row was sized for: a row whose
-        # total fits kept 136 px buttons and "Waveform Zoom" (172 px) ran into its neighbour (5.4.0.1 deck photos).
-        # The on-screen proof is doc-shots.sh DOC_SHOT_OVERLAP=1 (settings-overlap-probe.qml).
         self.assertIn("Text { visible: false; font: Style.fontH2; text:", le_src)
         self.assertIn("out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))", le_src)
         self.assertNotIn("scEstTextPx", le_src)
@@ -18914,6 +16858,404 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn("import QtQuick.Controls 2.12", cc_src)
         self.assertIn("import Planck 1.0", cc_src)
         self.assertIn('objectName: "ControlCenter_ColorFx"', cc_src)
+
+
+class Prime4PlusHardwareAndMemoryUiTest(unittest.TestCase):
+    """PRIME 4+ on-deck Fan Mode (#37), Performance Mode / Auto Memory Cleanup / Free RAM (#38), and i18n."""
+
+    def test_fan_mode_perf_profile_and_memory_cleanup_entries_and_i18n(self):
+        self.assertIn('objectName: "EngineX_FanMode"', bp.FAN_MODE_ENTRY)
+        self.assertIn('text: "Fan Mode"', bp.FAN_MODE_ENTRY)
+        self.assertIn('ids: ["auto", "cool", "quiet", "max"]', bp.FAN_MODE_ENTRY)
+        self.assertIn('root.scCall("fanMode=" + ids[index])', bp.FAN_MODE_ENTRY)
+
+        self.assertIn('objectName: "EngineX_PerfProfile"', bp.PERF_GC_ENTRIES)
+        self.assertIn('text: "Performance Mode"', bp.PERF_GC_ENTRIES)
+        self.assertIn('ids: ["balanced", "performance", "cool"]', bp.PERF_GC_ENTRIES)
+        self.assertIn('root.scCall("perfProfile=" + ids[index])', bp.PERF_GC_ENTRIES)
+        self.assertIn('objectName: "EngineX_AutoGc"', bp.PERF_GC_ENTRIES)
+        self.assertIn('text: "Auto Memory Cleanup"', bp.PERF_GC_ENTRIES)
+        self.assertIn('root.scCall("autoGc=" + (root.scAutoGc ? 0 : 1))', bp.PERF_GC_ENTRIES)
+        self.assertIn('objectName: "EngineX_MemoryCleanup"', bp.PERF_GC_ENTRIES)
+        self.assertIn('text: "Memory Cleanup"', bp.PERF_GC_ENTRIES)
+        self.assertIn('onClicked: root.scReclaimMemory()', bp.PERF_GC_ENTRIES)
+        self.assertIn('objectName: "EngineX_MemoryCleanupStatus"', bp.PERF_GC_ENTRIES)
+
+        # Wired into DeviceTabContent.qml right beside Pad LED Brightness.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            dev_edits = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"]
+        finally:
+            bp.ROOT = old_root
+        dev_joined = "\n".join(new for _, new in dev_edits)
+        self.assertLess(dev_joined.index('text: "Pad LED Brightness"'), dev_joined.index('objectName: "EngineX_FanMode"'))
+        self.assertLess(dev_joined.index('objectName: "EngineX_FanMode"'), dev_joined.index('objectName: "EngineX_PerfProfile"'))
+        self.assertLess(dev_joined.index('objectName: "EngineX_PerfProfile"'), dev_joined.index('objectName: "EngineX_AutoGc"'))
+        self.assertLess(dev_joined.index('objectName: "EngineX_AutoGc"'), dev_joined.index('objectName: "EngineX_MemoryCleanup"'))
+        self.assertLess(dev_joined.index('objectName: "EngineX_MemoryCleanup"'), dev_joined.index('objectName: "EngineX_GitHubMirror"'))
+
+        # Verify i18n translations and zero collision with stock Max / Performance entries.
+        rows = bp.load_dict()
+        self.assertEqual(rows["Max"]["zh-Hans"], "最高")
+        self.assertEqual(rows["Performance"]["zh-Hans"], "演奏")
+        for en, hans, hant in (
+            ("Fan Mode", "风扇模式", "風扇模式"),
+            ("Auto", "自动", "自動"),
+            ("Cool", "低温", "低溫"),
+            ("Quiet", "静音", "靜音"),
+            ("Full Speed", "全速", "全速"),
+            ("Performance Mode", "性能调度", "效能調度"),
+            ("Balanced", "均衡", "均衡"),
+            ("High Performance", "高性能", "高效能"),
+            ("Auto Memory Cleanup", "自动内存回收", "自動記憶體回收"),
+            ("Memory Cleanup", "内存回收", "記憶體回收"),
+            ("Free RAM", "立即释放内存", "立即釋放記憶體"),
+        ):
+            self.assertIn(en, rows)
+            self.assertEqual(rows[en]["zh-Hans"], hans, en)
+            self.assertEqual(rows[en]["zh-Hant"], hant, en)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_fan_perf_gc_settings_sync_and_reclaim_rpc_js(self):
+        fn_apply_query = re.search(r'\tfunction scApplyQuery\(query\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_apply = re.search(r'\tfunction scApply\(v\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_parse = re.search(r'\tfunction scParseSettingsConf\(text\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_reclaim = re.search(r'\tfunction scReclaimMemory\(\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_same = re.search(r'\tfunction scSameItems\(a, b\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_ms_apply = re.search(r'\tfunction scFxMsApply\(mode, value\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        fn_ms_int = re.search(r'\tfunction scFxMsInteger\(value\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+const vm = require('vm');
+const noop = new Proxy(function() {{}}, {{ get: () => noop, apply: () => noop }});
+let lastXhr = null, clearTimerRestarts = 0;
+class XMLHttpRequest {{
+    open(m, u) {{ this.method = m; this.url = u; }}
+    send() {{ lastXhr = this; }}
+}}
+const state = {{
+    scFanMode: "auto", scPerfProfile: "balanced", scGitHubMirror: "auto", scAutoGc: true,
+    scReclaimBusy: false, scReclaimStatus: "",
+    scReclaimClearTimer: {{ restart() {{ clearTimerRestarts++; }} }},
+    scLedBrightness: 100, scLedBrightnessSaved: 100, scUIScale: 100,
+    scCueCountdown: true, scDriveProtect: true, scBpmDecimals: 2, scTracklistWaveform: true,
+    scRbLibraryView: "folders", scReverseJogLeft: false, scReverseJogRight: false, scSdHighSpeed: false,
+    scBeatJumpPads: false, scRollHideTriplets: false, scPadModeSlots: ["Default","Default","Default","Default"],
+    scPadModeSlotAll: ["Default","CUES","LOOPS","AUTO","ROLL","SLICER","FIXED","SAMPLER","STEMS","BEAT_JUMP"],
+    scColorFxSlot: "all", scColorFxSlots: ["stock","stock","stock","stock"], scCfxLastStyle: "dub_echo",
+    scShadowDebug: false, scSources: [], scLoggedIn: [], scFeaturesOff: [],
+    scHasStemsEq: false, scStemsEqApplied: false, scUiLoaded: true, scLastGoodTimeZone: "",
+    scFxTimeMode: "beats", scFxTimeMs: 500, scFxMsWanted: -1, scSearchFields: ["song", "artist"],
+    XMLHttpRequest, Number, String, Array, Math, JSON, parseInt, isNaN, decodeURIComponent,
+    scT: s => s,
+    Planck: {{ getProperty: () => ({{ translator: {{ index: 0 }} }}) }}, Config: noop,
+}};
+state.root = state;
+String.prototype.arg = function(v) {{
+    const m = this.match(/%[0-9]+/);
+    return m ? this.replace(m[0], String(v)) : String(this);
+}};
+const ctx = new Proxy(state, {{ has: () => true, get: (o, k) => k in o ? o[k] : noop, set: (o, k, v) => {{ o[k] = v; return true; }} }});
+vm.createContext(ctx);
+vm.runInContext('"".constructor.prototype.arg = function(v) {{ const m = this.match(/%[0-9]+/); return m ? this.replace(m[0], String(v)) : String(this); }};', ctx);
+for (const src of {json.dumps([fn_same, fn_ms_apply, fn_ms_int, fn_apply_query, fn_apply, fn_parse, fn_reclaim])}) {{
+    vm.runInContext(src, ctx);
+}}
+// Optimistic query apply
+state.scApplyQuery("fanMode=cool&perfProfile=performance&githubMirror=gh-proxy&autoGc=0");
+assert.equal(state.scFanMode, "cool");
+assert.equal(state.scPerfProfile, "performance");
+assert.equal(state.scGitHubMirror, "gh-proxy");
+assert.equal(state.scAutoGc, false);
+// Invalid values ignored
+state.scApplyQuery("fanMode=bogus&perfProfile=turbo&githubMirror=invalid");
+assert.equal(state.scFanMode, "cool");
+assert.equal(state.scPerfProfile, "performance");
+assert.equal(state.scGitHubMirror, "gh-proxy");
+// JSON apply from /v1/enginex/ui
+state.scApply({{ fanMode: "quiet", perfProfile: "cool", githubMirror: "off", autoGc: true, waveform: "3band" }});
+assert.equal(state.scFanMode, "quiet");
+assert.equal(state.scPerfProfile, "cool");
+assert.equal(state.scGitHubMirror, "off");
+assert.equal(state.scAutoGc, true);
+// settings.conf parser
+state.scParseSettingsConf("fan_mode=max\\nperf_profile=performance\\ngithub_mirror=gh-proxy\\nauto_gc=0\\n");
+assert.equal(state.scFanMode, "max");
+assert.equal(state.scPerfProfile, "performance");
+assert.equal(state.scGitHubMirror, "gh-proxy");
+assert.equal(state.scAutoGc, false);
+state.scParseSettingsConf("");
+assert.equal(state.scFanMode, "auto");
+assert.equal(state.scPerfProfile, "balanced");
+assert.equal(state.scGitHubMirror, "auto");
+assert.equal(state.scAutoGc, true);
+// Free RAM RPC
+state.scReclaimMemory();
+assert.equal(state.scReclaimBusy, true);
+assert.equal(lastXhr.method, "POST");
+assert.equal(lastXhr.url, "http://127.0.0.1:8080/v1/enginex/system/reclaim");
+lastXhr.readyState = 4; lastXhr.status = 200;
+lastXhr.responseText = JSON.stringify({{ reclaimedMB: 48, memAvailMB: 612 }});
+lastXhr.onreadystatechange();
+assert.equal(state.scReclaimBusy, false);
+assert.equal(state.scReclaimStatus, "Freed 48 MB · 612 MB free");
+assert.equal(clearTimerRestarts, 1);
+console.log("fan_perf_gc_reclaim PASS");
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("fan_perf_gc_reclaim PASS", res.stdout)
+
+
+class Wave2BPrime4PlusTest(unittest.TestCase):
+    """Wave 2B PRIME 4+: LaokeQwQ repo & GH-Proxy UI, CJK file:// encoding, 4-button Color FX matrix & SHIFT cycle, ActionPads loop guard."""
+
+    def test_update_repo_github_mirror_and_i18n(self):
+        self.assertIn('property string scUpdateRepo: "LaokeQwQ/EngineX-OS-Prime4Plus"', bp.SERVICES_MAIN)
+        self.assertNotIn("Cd1s/EngineX-OS", bp.SERVICES_MAIN)
+        self.assertIn('objectName: "EngineX_GitHubMirror"', bp.GITHUB_MIRROR_ENTRY)
+        self.assertIn('ids: ["auto", "gh-proxy", "off"]', bp.GITHUB_MIRROR_ENTRY)
+        self.assertIn('root.scCall("githubMirror=" + ids[index])', bp.GITHUB_MIRROR_ENTRY)
+        rows = bp.load_dict()
+        for en in (
+            "GitHub Mirror", "Auto (CN Proxy)", "GH-Proxy", "Direct",
+            "Reset to Stock", "Per-Button Color FX", "Filter Button FX",
+            "Echo Button FX", "Wash Button FX", "Noise Button FX", "4-Button",
+            "Hold SHIFT + Sweep FX button to cycle its effect",
+        ):
+            self.assertIn(en, rows, en)
+            for lang in ("zh-Hans", "zh-Hant", "es"):
+                self.assertTrue(rows[en][lang].strip(), (en, lang))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_scFileUrl_cjk_special_chars_and_no_raw_encodeURI_file_loads(self):
+        self.assertNotIn('"file://" + encodeURI(', bp.SERVICES_MAIN)
+        fn_file_url = re.search(r'\tfunction scFileUrl\(p\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN).group(0)
+        script = f"""
+const assert = require('node:assert/strict');
+{fn_file_url}
+assert.equal(scFileUrl(''), '');
+assert.equal(scFileUrl('file:///already/encoded%20ok.mp3'), 'file:///already/encoded%20ok.mp3');
+assert.equal(scFileUrl('/media/USB A/Mix #1.mp3'), 'file:///media/USB%20A/Mix%20%231.mp3');
+const tricky = '/media/USB/中文/Re:Zero [100%] ? #1 & テスト か\\u3099 한국어 Café.flac';
+const out = scFileUrl(tricky);
+assert.ok(out.startsWith('file:///media/USB/'));
+assert.ok(!out.includes('#'), 'raw # must be escaped as %23');
+assert.ok(!out.includes('?'), 'raw ? must be escaped as %3F');
+assert.ok(out.includes('%231'), out);
+assert.ok(out.includes('%3F'), out);
+assert.ok(out.includes('Re%3AZero'), out);
+assert.ok(out.includes('%5B100%25%5D'), out);
+assert.equal(decodeURIComponent(out.slice(7)), tricky);
+console.log('scFileUrl PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("scFileUrl PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_color_fx_four_button_matrix_toggle_cycle_and_sweep_fx_shift_hardware(self):
+        fns = []
+        for name in (
+            "scColorFxNormalizeSlotStyle", "scColorFxSlotStyle", "scColorFxSetSlot",
+            "scColorFxResetSlots", "scCfxToggle", "scCfxCycleSlot", "scCfxHandleHardwareCycle",
+            "scApplyQuery", "scApply", "scParseSettingsConf", "scSameItems", "scFxMsApply", "scFxMsInteger",
+        ):
+            m = re.search(r'\tfunction ' + name + r'\([^\n]*\) \{[\s\S]*?\n\t\}', bp.SERVICES_MAIN)
+            self.assertIsNotNone(m, name)
+            fns.append(m.group(0))
+
+        # Patch real (or synthetic) SweepFxSelect.qml and verify SHIFT+button cycles EngineXCfxCycle while unshifted is stock.
+        sweep_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/SweepFxSelect.qml"
+        if sweep_path.is_file():
+            sweep_qml = sweep_path.read_text(encoding="utf-8")
+        else:
+            sweep_qml = (
+                "Item {\n    ValueNoteAssignment {\n        output: QtObject {\n"
+                "                    function setValue(channel, value, assignmentEnabled) {\n"
+                "                        if (!assignmentEnabled || !value) {\n"
+                "                            return\n"
+                "                        }\n"
+                "                        for (let i = 0; i < module.properties.length; ++i) {\n"
+                "                            let translator = module.properties[i].translator\n"
+                "                            let sweepFxType = model.fxIndex\n"
+                "                            if (!alwaysOn && translator.unnormalized === sweepFxType) sweepFxType = SweepEffect.Bypass\n"
+                "                            translator.unnormalized = sweepFxType\n"
+                "                        }\n"
+                "                    }\n"
+                "        }\n    }\n}\n"
+            )
+        prev_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            sweep_patches = bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/SweepFxSelect.qml"]
+        finally:
+            bp.ROOT = prev_root
+        for old, new in sweep_patches:
+            self.assertEqual(sweep_qml.count(old), 1, old[:60])
+            sweep_qml = sweep_qml.replace(old, new, 1)
+        _, set_value_body = PadModeSelectStemsPageTest._block(sweep_qml, "function setValue(")
+
+        script = f"""
+const assert = require('node:assert/strict');
+const vm = require('vm');
+const noop = new Proxy(function() {{}}, {{ get: () => noop, apply: () => noop }});
+const calls = [];
+let cyclePropVal = 0;
+const cycleProp = {{ translator: {{ get value() {{ return cyclePropVal; }}, set value(v) {{ cyclePropVal = v; }} }} }};
+const state = {{
+    scPioneerFx: "off", scColorFxSlot: "all", scColorFxAvailable: true,
+    scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"],
+    scColorFxSlots: ["stock", "stock", "stock", "stock"],
+    scCfxLastStyle: "dub_echo", scCfxLastSlots: null,
+    get scColorFxMatrixActive() {{
+        return Array.isArray(this.scColorFxSlots) && this.scColorFxSlots.length === 4 && this.scColorFxSlots.some(s => s && s !== "stock");
+    }},
+    scCfxCycleProp: cycleProp,
+    scOff: () => false,
+    scCall: q => {{ calls.push(q); state.scApplyQuery(q); }},
+    scFanMode: "auto", scPerfProfile: "balanced", scGitHubMirror: "auto", scAutoGc: true,
+    scLedBrightness: 100, scLedBrightnessSaved: 100, scUIScale: 100,
+    scCueCountdown: true, scDriveProtect: true, scBpmDecimals: 2, scTracklistWaveform: true,
+    scRbLibraryView: "folders", scReverseJogLeft: false, scReverseJogRight: false, scSdHighSpeed: false,
+    scBeatJumpPads: false, scRollHideTriplets: false, scPadModeSlots: ["Default","Default","Default","Default"],
+    scPadModeSlotAll: ["Default","CUES","LOOPS","AUTO","ROLL","SLICER","FIXED","SAMPLER","STEMS","BEAT_JUMP"],
+    scShadowDebug: false, scSources: [], scLoggedIn: [], scFeaturesOff: [],
+    scHasStemsEq: false, scStemsEqApplied: false, scUiLoaded: true, scLastGoodTimeZone: "",
+    scFxTimeMode: "beats", scFxTimeMs: 500, scFxMsWanted: -1, scSearchFields: ["song", "artist"],
+    Number, String, Array, Math, JSON, parseInt, isNaN, decodeURIComponent,
+    Planck: {{ getProperty: p => p === "/GUI/Scripted/EngineXCfxCycle" ? cycleProp : ({{ translator: {{ index: 0 }} }}) }}, Config: noop,
+}};
+state.root = state;
+const ctx = new Proxy(state, {{ has: () => true, get: (o, k) => k in o ? o[k] : noop, set: (o, k, v) => {{ o[k] = v; return true; }} }});
+vm.createContext(ctx);
+for (const src of {json.dumps(fns)}) vm.runInContext(src, ctx);
+
+// 1. 1-tap toggle ON remembers last style (default dub_echo), switches OFF, then restores space.
+state.scCfxToggle();
+assert.equal(state.scPioneerFx, "dub_echo");
+state.scApplyQuery("pioneerFx=space");
+assert.equal(state.scCfxLastStyle, "space");
+state.scCfxToggle();
+assert.equal(state.scPioneerFx, "off");
+state.scCfxToggle();
+assert.equal(state.scPioneerFx, "space");
+
+// 2. Per-button 4-slot matrix: map Echo=dub_echo, Wash=space, Noise=spiral; toggle OFF & ON restores matrix!
+state.scColorFxSetSlot(1, "dub_echo");
+state.scColorFxSetSlot(2, "space");
+state.scColorFxSetSlot(3, "spiral");
+assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "dub_echo", "space", "spiral"]);
+assert.equal(state.scColorFxMatrixActive, true);
+state.scCfxToggle();
+assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "stock", "stock", "stock"]);
+assert.equal(state.scPioneerFx, "off");
+state.scCfxToggle();
+assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "dub_echo", "space", "spiral"]);
+
+// 3. Reset to Stock clears both matrix and global style.
+state.scColorFxResetSlots();
+assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "stock", "stock", "stock"]);
+assert.equal(state.scPioneerFx, "off");
+
+// 4. settings.conf cfx_slots= parser + JSON colorFxSlots sync.
+state.scParseSettingsConf("cfx_slots=filter,dub_echo,space,off\\n");
+assert.deepEqual(Array.from(state.scColorFxSlots), ["filter", "dub_echo", "space", "stock"]);
+state.scApply({{ colorFxSlots: ["stock", "spiral", "none", "pitch_echo"], waveform: "rgb" }});
+assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "spiral", "stock", "pitch_echo"]);
+
+// 5. Hardware SweepFxSelect.qml: SHIFT+Echo button cycles slot 1 without touching hardware SweepFx Type; unshifted selects stock!
+const SweepEffect = {{ Bypass: 0, DualFilter: 1, DubEcho: 2, Wash: 3, NoiseSweep: 4 }};
+let hwFx = [0, 0, 0, 0];
+const module = {{ properties: hwFx.map((_, i) => ({{ translator: {{ get unnormalized() {{ return hwFx[i]; }}, set unnormalized(v) {{ hwFx[i] = v; }} }} }})) }};
+const alwaysOn = false;
+const globalConfig = {{ shift: true }};
+const model = {{ fxIndex: SweepEffect.DubEcho }};
+const index = 1;
+const Planck = state.Planck;
+function pressSweep(shift, fxIdx, idx) {{
+    globalConfig.shift = shift;
+    model.fxIndex = fxIdx;
+    const channel = 15, value = 1.0, assignmentEnabled = true;
+    {set_value_body}
+}}
+// SHIFT + Echo (slot 1, currently "spiral") -> cycles to "pitch_echo" via EngineXCfxCycle; hardware hwFx stays untouched!
+pressSweep(true, SweepEffect.DubEcho, 1);
+assert.ok(cyclePropVal > 0.2 && cyclePropVal < 0.25);
+state.scCfxHandleHardwareCycle();
+assert.equal(cyclePropVal, 0);
+assert.equal(state.scColorFxSlots[1], "pitch_echo");
+assert.deepEqual(hwFx, [0, 0, 0, 0]);
+// Unshifted Wash press -> sets all 4 mixer channels to SweepEffect.Wash as stock!
+pressSweep(false, SweepEffect.Wash, 2);
+assert.deepEqual(hwFx, [3, 3, 3, 3]);
+assert.equal(cyclePropVal, 0);
+console.log('cfx_matrix_and_shift_sweep PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("cfx_matrix_and_shift_sweep PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_action_pads_scIsHotCueLoop_rejects_zero_length_or_bogus_loops(self):
+        ap_path = LAB / "5.4.0/qrc/ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml"
+        if ap_path.is_file():
+            ap_qml = ap_path.read_text(encoding="utf-8")
+        else:
+            ap_qml = (
+                "Item {\n    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n"
+                "                output: ActionOutput {\n                    target: PropertyTarget {\n"
+                "                        path: globalConfig.leftParameter\n"
+                "                            ? actionPad.pathActiveOnLoad\n"
+                "                            : actionPad.path + (globalConfig.shift ? \"ShiftAction\" : \"Action\")\n"
+                "                    }\n                }\n"
+                "                    readonly property string label: pLabel && pLabel.translator ? pLabel.translator.string : \"\"\n"
+                "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
+                "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n"
+                "}\n"
+            )
+        prev_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            ap_patches = bp.edits(False)["ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml"]
+        finally:
+            bp.ROOT = prev_root
+        for old, new in ap_patches:
+            self.assertEqual(ap_qml.count(old), 1, old[:60])
+            ap_qml = ap_qml.replace(old, new, 1)
+        fn_hcl, _ = PadModeSelectStemsPageTest._block(ap_qml, "function scIsHotCueLoop(")
+        script = f"""
+const assert = require('node:assert/strict');
+const deckConfig = {{ padsMode: 'CUES', activeDeckTrackPath: '/Engine/Deck1/Track/' }};
+const props = {{}};
+const Planck = {{ getProperty: p => p in props ? {{ translator: props[p] }} : null }};
+{fn_hcl}
+function setSlot(slot, cuePos, inPos, outPos, filled = true, exists = true) {{
+    const b = '/Engine/Deck1/Track/';
+    props[b + 'QuickCue' + slot + 'Exists'] = {{ state: exists }};
+    props[b + 'QuickCue' + slot + 'Position'] = {{ value: cuePos }};
+    props[b + 'LoopRegionFilled' + slot] = {{ state: filled }};
+    props[b + 'LoopRegionInPosition' + slot] = {{ value: inPos }};
+    props[b + 'LoopRegionOutPosition' + slot] = {{ value: outPos }};
+}}
+// Bogus 0-length loop (e.g. djay/OneLibrary dummy out==in): MUST NOT hijack Hot Cue!
+setSlot(1, 44100, 44100, 44100);
+assert.equal(scIsHotCueLoop(1), false, '0-length loop must never hijack Hot Cue');
+// Tiny sub-512-sample bogus loop: MUST NOT hijack Hot Cue!
+setSlot(2, 44100, 44100, 44400);
+assert.equal(scIsHotCueLoop(2), false, '<=512 sample bogus loop must never hijack Hot Cue');
+// Normal Hot Cue with separate Saved Loop elsewhere: MUST NOT hijack!
+setSlot(3, 44100, 200000, 400000);
+assert.equal(scIsHotCueLoop(3), false);
+// Real Hot Cue Loop (Out > In + 512 and Cue aligns with In): activates cleanly!
+setSlot(4, 44100, 44120, 220500);
+assert.equal(scIsHotCueLoop(4), true);
+console.log('scIsHotCueLoop PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("scIsHotCueLoop PASS", res.stdout)
 
 
 if __name__ == "__main__":

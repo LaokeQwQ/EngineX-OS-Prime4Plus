@@ -537,9 +537,12 @@ class DataBundleTest(unittest.TestCase):
         )
         self.assertIn('bin/enginex-sd-highspeed', (src / 'SHA256SUMS').read_text())
         boot = (src / 'boot-activate.sh').read_text()
-        self.assertIn('ExecStartPre=-$bin_dir/enginex-sd-highspeed boot', boot)
-        self.assertIn('"$bin_dir/enginex-sd-highspeed" boot', boot)
-        self.assertLess(boot.index('"$bin_dir/enginex-sd-highspeed" boot'), boot.index('systemctl restart edisksd.service'))
+        self.assertIn('enginex-sd-highspeed.service', boot)
+        self.assertIn('Wants=sys-kernel-debug.mount', boot)
+        self.assertIn('61-enginex-sd-highspeed.rules', boot)
+        self.assertIn('systemctl start --no-block enginex-sd-highspeed.service', boot)
+        self.assertNotIn('ExecStartPre=-$bin_dir/enginex-sd-highspeed boot', boot)
+        self.assertNotIn('"$bin_dir/enginex-sd-highspeed" boot', boot)
 
 
     def test_install_then_uninstall_keeps_user_data(self):
@@ -1099,8 +1102,8 @@ exec REAL "$@"
                      (legacy.PROJECT), (legacy.BOOT_CONVERTED), (legacy.TZ_NEWER)):
             self.assertFalse(os.path.lexists(run_dir / gone), gone)
         self.assertEqual(sorted(p.name for p in units.glob('enginex-*.service')),
-                         ['enginex-data-grow.service', 'enginex-power-profile.service',
-                          'enginex-stream-sync.service'])
+                         ['enginex-data-grow.service', 'enginex-perf-tune.service',
+                          'enginex-sd-highspeed.service', 'enginex-stream-sync.service'])
         ss_text = (units / 'enginex-stream-sync.service').read_text()
         self.assertIn('Environment=GOMEMLIMIT=48MiB', ss_text)
         self.assertIn('Environment=GOGC=50', ss_text)
@@ -1111,10 +1114,10 @@ exec REAL "$@"
         self.assertTrue((run_dir / 'enginex-boot-converted').exists() and (run_dir / 'enginex-tz-newer').exists())
         self.assertIn(('stop ' + legacy.DEEMIX_UNIT), cmds)
         self.assertIn(('reset-failed ' + legacy.DEEMIX_UNIT), cmds)
-        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service', cmds)
+        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service enginex-power-profile.service', cmds)
         self.assertIn('restart --no-block enginex-stream-sync.service engine-guardian.service', cmds)
         self.assertLess(
-            cmds.index('stop enginex-rb-bridge.service enginex-deemixd.service'),
+            cmds.index('stop enginex-rb-bridge.service enginex-deemixd.service enginex-power-profile.service'),
             cmds.index('restart --no-block enginex-stream-sync.service engine-guardian.service'),
         )
         drop = (units / 'engine.service.d/99-enginex.conf').read_text()
@@ -2027,29 +2030,35 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue((src / 'bin/enginex-perf-tune').stat().st_mode & 0o100)
 
         slice_text = (units / 'enginex-background.slice').read_text()
-        for line in ('AllowedCPUs=3', 'CPUWeight=10', 'IOWeight=10'):
+        for line in ('AllowedCPUs=2', 'CPUWeight=10', 'IOWeight=10'):
             self.assertIn(line, slice_text)
 
         guardian_text = (units / 'engine-guardian.service').read_text()
         for line in (f'Environment="ENGINEX_PERF_TUNE={dest}/bundle/bin/enginex-perf-tune"',
-                     'CPUAffinity=3', 'CPUSchedulingPolicy=other', 'Nice=10',
-                     'IOSchedulingClass=best-effort', 'IOSchedulingPriority=7'):
+                     'CPUAffinity=2', 'CPUSchedulingPolicy=other', 'Nice=10',
+                     'IOSchedulingClass=best-effort', 'IOSchedulingPriority=7', 'LimitCORE=0'):
             self.assertIn(line, guardian_text)
 
-        power_text = (units / 'enginex-power-profile.service').read_text()
-        for line in (f'ExecStart={dest}/bundle/bin/enginex-perf-tune --if-changed',
-                     f'Environment="ENGINEX_UI_DIR={dest}/ui"',
-                     'CPUAffinity=3', 'Nice=10'):
-            self.assertIn(line, power_text)
+        self.assertFalse((units / 'enginex-power-profile.service').exists())
+        self.assertFalse((run_dir / 'udev/rules.d/65-enginex-power.rules').exists())
 
-        udev_rule = run_dir / 'udev/rules.d/65-enginex-power.rules'
-        self.assertTrue(udev_rule.exists())
-        self.assertIn('SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"',
-                      udev_rule.read_text())
+        perf_text = (units / 'enginex-perf-tune.service').read_text()
+        for line in (f'ExecStart={dest}/bundle/bin/enginex-perf-tune',
+                     f'Environment="ENGINEX_UI_DIR={dest}/ui"',
+                     'CPUAffinity=2', 'Nice=10'):
+            self.assertIn(line, perf_text)
+
+        block_rule = run_dir / 'udev/rules.d/66-enginex-block-tune.rules'
+        self.assertTrue(block_rule.exists())
+        self.assertIn('ATTRS{idVendor}=="152d", ATTRS{idProduct}=="0578"', block_rule.read_text())
+
+        sd_rule = run_dir / 'udev/rules.d/61-enginex-sd-highspeed.rules'
+        self.assertTrue(sd_rule.exists())
+        self.assertIn('enginex-sd-highspeed.service', sd_rule.read_text())
 
         for svc in ('enginex-stream-sync.service',):
             txt = (units / svc).read_text()
-            for line in ('Slice=enginex-background.slice', 'CPUAffinity=3', 'Nice=19', 'IOSchedulingClass=idle'):
+            for line in ('Slice=enginex-background.slice', 'CPUAffinity=2', '--cpu 2', 'Nice=19', 'IOSchedulingClass=idle'):
                 self.assertIn(line, txt, f'{svc} missing {line}')
 
         uninst = self.tmp / 'uninstall-236.sh'
@@ -2068,12 +2077,21 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         cmds = self.host_commands.read_text()
         self.assertIn('stop enginex-background.slice', cmds)
+        self.assertIn('stop enginex-perf-tune.service', cmds)
+        self.assertIn('stop enginex-sd-highspeed.service', cmds)
         self.assertIn('stop enginex-power-profile.service', cmds)
+        self.assertIn('reload-or-restart --no-block systemd-journald.service', cmds)
         self.host_commands.write_text('')
         self.assertFalse((units / 'enginex-background.slice').exists())
         self.assertFalse((units / 'engine-guardian.service').exists())
+        self.assertFalse((units / 'enginex-perf-tune.service').exists())
+        self.assertFalse((units / 'enginex-sd-highspeed.service').exists())
         self.assertFalse((units / 'enginex-power-profile.service').exists())
-        self.assertFalse(udev_rule.exists())
+        self.assertFalse((run_dir / 'systemd/journald.conf.d/enginex.conf').exists())
+        self.assertFalse((units / 'connman.service.d/disable_dhcp_retries.conf').exists())
+        self.assertFalse((units / 'connman.service.d/zz-enginex-dhcp-retries.conf').exists())
+        self.assertFalse(block_rule.exists())
+        self.assertFalse(sd_rule.exists())
 
     def test_gen2_boot_units_decouple_network_and_skip_stamped_mp3_grids(self):
         src = self.extract(self.build())
@@ -2227,7 +2245,9 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 self.assertFalse((units / 'enginex-deemixd.service').exists())
                 self.assertFalse((units / 'enginex-rb-bridge.service').exists())
                 eng_conf = (units / 'engine.service.d/99-enginex.conf').read_text()
-                for pre in ('enginex-sd-highspeed boot', '--restore-tz', 'engine-ui-guard pre', '--convert-mounted'):
+                self.assertIn('LimitCORE=0', eng_conf)
+                self.assertNotIn('enginex-sd-highspeed boot', eng_conf)
+                for pre in ('--restore-tz', 'engine-ui-guard pre', '--convert-mounted'):
                     self.assertIn(pre, eng_conf)
 
                 # First --convert-mounted binds m.db identity; second skips; older-mtime mutated m.db re-runs.
@@ -2306,7 +2326,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         bg_dropin = run_dir / 'systemd/system/sshd.service.d/50-enginex-background.conf'
         self.assertTrue(bg_dropin.is_file(), 'Gen-2 boot-activate must isolate sshd.service into enginex-background.slice')
         self.assertIn('Slice=enginex-background.slice', bg_dropin.read_text())
-        self.assertIn('CPUAffinity=3', bg_dropin.read_text())
+        self.assertIn('CPUAffinity=2', bg_dropin.read_text())
         self.assertIn('/run/systemd/system/sshd.service.d/50-enginex-background.conf', (dest / 'bundle/uninstall.sh').read_text())
         self.host_commands.write_text('')
 
@@ -2422,6 +2442,234 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 with self.assertRaises(SystemExit) as cm:
                     hiu.inject(fake_img, bad_tar, check=False)
                 self.assertIn('unsafe path in SHA256SUMS', str(cm.exception))
+
+    def test_prime4plus_apfs_fuse_usb_audio_and_gen2_runtime_fixes(self):
+        """PRIME 4+ Gen-2 bundle packages apfs-fuse & enginex-usb-audio and activates CPU 2 isolation,
+        LimitCORE=0, volatile journald, telemetry hosts bind-mount, ConnMan retries, Gigabit eth0,
+        non-blocking perf-tune/sd-highspeed, and hotplug 66-enginex-block-tune.rules."""
+        apfs_bin = self.tmp / 'apfs-fuse'
+        apfs_bytes = fake_elf(bdb.EM_ARM, b'apfs-static')
+        apfs_bin.write_bytes(apfs_bytes)
+        apfs_bin.chmod(0o755)
+        custom_usb_audio = self.tmp / 'custom-usb-audio'
+        custom_usb_audio.write_text('#!/bin/sh\necho custom-usb-audio\n')
+        custom_usb_audio.chmod(0o755)
+
+        # Dynamic ELF apfs-fuse must be refused.
+        dyn_elf = bytearray(64 + 32)
+        dyn_elf[0:4] = b'\x7fELF'
+        dyn_elf[4] = 1  # ELFCLASS32
+        dyn_elf[18:20] = bdb.EM_ARM.to_bytes(2, 'little')
+        dyn_elf[28:32] = (52).to_bytes(4, 'little')  # e_phoff
+        dyn_elf[42:44] = (32).to_bytes(2, 'little')  # e_phentsize
+        dyn_elf[44:46] = (1).to_bytes(2, 'little')   # e_phnum
+        dyn_elf[52:56] = (3).to_bytes(4, 'little')   # PT_INTERP
+        dyn_apfs = self.tmp / 'dyn-apfs-fuse'
+        dyn_apfs.write_bytes(bytes(dyn_elf))
+        with self.assertRaises(SystemExit) as cm:
+            self.build(out='out-dyn-apfs', prefix='PRIME4PLUS', apfs_fuse=dyn_apfs)
+        self.assertIn('must be statically linked', str(cm.exception))
+
+        # Valid static apfs-fuse + default usb-audio are packaged into bundle/bin/.
+        res_default = self.build(out='out-p4p-default', prefix='PRIME4PLUS', apfs_fuse=apfs_bin)
+        src = self.extract(res_default)
+        self.assertEqual((src / 'bin/apfs-fuse').read_bytes(), apfs_bytes)
+        self.assertTrue((src / 'bin/apfs-fuse').stat().st_mode & 0o100)
+        self.assertEqual(
+            (src / 'bin/enginex-usb-audio').read_bytes(),
+            (HERE.parents[1] / 'rootfs-overlay/usr/sbin/enginex-usb-audio').read_bytes(),
+        )
+        self.assertTrue((src / 'bin/enginex-usb-audio').stat().st_mode & 0o100)
+        sums = (src / 'SHA256SUMS').read_text()
+        self.assertIn('bin/apfs-fuse', sums)
+        self.assertIn('bin/enginex-usb-audio', sums)
+
+        # Run boot-activate.sh with full PRIME 4+ fixtures: eth0 speed, hosts, journald, connman, udev, LimitCORE.
+        root = self.tmp / 'p4p-act'
+        dest = root / 'enginex'
+        self.sh(src / 'install.sh', dest, alsa_dest=root / 'alsa')
+
+        # Explicit --usb-audio override via CLI works cleanly.
+        cli_out = self.tmp / 'out-p4p-cli'
+        r_cli = subprocess.run([
+            sys.executable, str(HERE / 'build-data-bundle.py'), '5.4.0.1',
+            '--prefix', 'PRIME4PLUS', '--suite', str(self.suite), '--hook', str(self.hook),
+            '--ui-packs', str(self.ui), '--apfs-fuse', str(apfs_bin),
+            '--usb-audio', str(custom_usb_audio), '--out', str(cli_out),
+        ], capture_output=True, text=True)
+        self.assertEqual(r_cli.returncode, 0, r_cli.stderr)
+        cli_src = self.extract(json.loads(r_cli.stdout))
+        self.assertEqual((cli_src / 'bin/enginex-usb-audio').read_text(), '#!/bin/sh\necho custom-usb-audio\n')
+        run_dir = root / 'run'
+        units = run_dir / 'systemd/system'
+        udev_dir = run_dir / 'udev/rules.d'
+        udev_dir.mkdir(parents=True)
+        # Seed stale battery files from older release to verify upgrade cleanup.
+        (units).mkdir(parents=True)
+        (units / 'enginex-power-profile.service').write_text('[Unit]\n')
+        (udev_dir / '65-enginex-power.rules').write_text('# stale\n')
+
+        hosts_file = root / 'hosts'
+        hosts_file.write_text('127.0.0.1\tlocalhost\n0.0.0.0 inmusicbrands.com\n')
+        eth_log = root / 'eth.log'
+        eth_bin = root / 'az01-ethernet-speed'
+        eth_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{eth_log}"\n')
+        eth_bin.chmod(0o755)
+        eng_script = root / 'engine'
+        eng_script.write_text(
+            '#!/bin/sh\n'
+            '\taz01-ethernet-speed   100 2>/dev/null\n'
+            '\t/usr/bin/az01-ethernet-speed 100; echo ok\n'
+            '\t/usr/Engine/Engine -d0\n'
+            '\t/usr/sbin/az01-update --file "$UPDATE_FILE"\n'
+        )
+        ba = root / 'ba-p4p.sh'
+        ba.write_text(
+            (dest / 'bundle/boot-activate.sh').read_text()
+            .replace('/run/', str(run_dir) + '/')
+            .replace('/usr/Engine/Scripts/engine', str(eng_script))
+        )
+        env = dict(
+            self.env,
+            ENGINEX_CUSTOM=str(dest),
+            ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+            ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
+            ENGINEX_CONFIG_DIR=str(root / '.config'),
+            ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+            ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-prod'),
+            ENGINEX_HOSTS_FILE=str(hosts_file),
+            ENGINEX_ETH_SPEED_BIN=str(eth_bin),
+        )
+        r_ba = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(r_ba.returncode, 0, r_ba.stderr)
+        cmds = self.host_commands.read_text()
+        self.host_commands.write_text('')
+
+        # Gigabit Ethernet: broadened sed + direct boot invocation.
+        rewritten = (run_dir / 'enginex-engine-script').read_text()
+        self.assertIn('\taz01-ethernet-speed   1000 2>/dev/null\n', rewritten)
+        self.assertIn('\t/usr/bin/az01-ethernet-speed 1000; echo ok\n', rewritten)
+        self.assertNotRegex(rewritten, r'az01-ethernet-speed\s+100([\s;&|]|$)')
+        self.assertEqual(eth_log.read_text().splitlines(), ['1000'])
+
+        # LimitCORE=0 on both engine.service drop-in and engine-guardian.service.
+        self.assertIn('LimitCORE=0', (units / 'engine.service.d/99-enginex.conf').read_text())
+        self.assertIn('LimitCORE=0', (units / 'engine-guardian.service').read_text())
+
+        # Journald volatile cap + reload/restart.
+        jconf = (run_dir / 'systemd/journald.conf.d/enginex.conf').read_text()
+        self.assertIn('Storage=volatile', jconf)
+        self.assertIn('RuntimeMaxUse=16M', jconf)
+        self.assertIn('reload-or-restart --no-block systemd-journald.service', cmds)
+
+        # Telemetry hosts bind-mount (never blocking inmusicbrands.com apex).
+        hosts_out = (run_dir / 'enginex/hosts').read_text()
+        self.assertIn('0.0.0.0 logstash.inmusicbrands.com', hosts_out)
+        self.assertIn('0.0.0.0 posthog.com', hosts_out)
+        self.assertIn('0.0.0.0 us.i.posthog.com', hosts_out)
+        self.assertNotIn('0.0.0.0 inmusicbrands.com', hosts_out)
+        self.assertIn(f'mount --bind {run_dir}/enginex/hosts {hosts_file}', cmds)
+
+        # ConnMan DHCP retries drop-ins.
+        for cm in ('disable_dhcp_retries.conf', 'zz-enginex-dhcp-retries.conf'):
+            self.assertIn('CONNMAN_DISCOVER_RETRIES=5', (units / 'connman.service.d' / cm).read_text())
+
+        # Early non-blocking perf-tune + sd-highspeed units, hotplug udev rules, stale battery unit/rule removed.
+        self.assertFalse((units / 'enginex-power-profile.service').exists())
+        self.assertFalse((udev_dir / '65-enginex-power.rules').exists())
+        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service enginex-power-profile.service', cmds)
+        self.assertIn('start --no-block enginex-perf-tune.service', cmds)
+        self.assertIn('start --no-block enginex-sd-highspeed.service', cmds)
+        self.assertIn('Wants=sys-kernel-debug.mount', (units / 'enginex-sd-highspeed.service').read_text())
+        self.assertNotIn('RemainAfterExit=', (units / 'enginex-sd-highspeed.service').read_text())
+        self.assertIn('152d', (udev_dir / '66-enginex-block-tune.rules').read_text())
+        self.assertIn('0578', (udev_dir / '66-enginex-block-tune.rules').read_text())
+        self.assertIn('enginex-sd-highspeed.service', (udev_dir / '61-enginex-sd-highspeed.rules').read_text())
+
+        # Uninstall restores step_wise kernel fan policy on cpu-thermal/gpu-thermal (skips reserve-thermal).
+        mock_sys = root / 'sys'
+        for idx, ztype in ((0, 'reserve-thermal'), (1, 'cpu-thermal'), (2, 'gpu-thermal')):
+            zdir = mock_sys / f'class/thermal/thermal_zone{idx}'
+            zdir.mkdir(parents=True)
+            (zdir / 'type').write_text(ztype + '\n')
+            (zdir / 'policy').write_text('user_space\n')
+        r_un = subprocess.run(
+            ['sh', str(dest / 'bundle/uninstall.sh')],
+            env={**env, 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'), 'ENGINEX_SYS_ROOT': str(mock_sys)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r_un.returncode, 0, r_un.stderr)
+        self.assertEqual((mock_sys / 'class/thermal/thermal_zone1/policy').read_text().strip(), 'step_wise')
+        self.assertEqual((mock_sys / 'class/thermal/thermal_zone2/policy').read_text().strip(), 'step_wise')
+        self.assertEqual((mock_sys / 'class/thermal/thermal_zone0/policy').read_text().strip(), 'user_space')
+
+    def test_post_flash_cache_purge_and_settings_sanitization(self):
+        """Every install/upgrade purges stale qml-cache, browse-v1, FX handshake temp files,
+        and rb-stage dirs; cross-version upgrades also sanitize dead/corrupt settings.conf lines."""
+        src1 = self.extract(self.build(out='out-pf1', version='5.4.0.1', prefix='PRIME4PLUS'))
+        root = self.tmp / 'post-flash'
+        dest = root / 'enginex'
+        alsa = root / 'alsa'
+        self.sh(src1 / 'install.sh', dest, alsa_dest=alsa)
+
+        # Seed stale caches, FX handshake files, rb-stage temp dir, and legacy/corrupt settings.conf.
+        (dest / 'ui/qml-cache').mkdir(parents=True)
+        (dest / 'ui/qml-cache/stale.qmlc').write_bytes(b'x' * 256)
+        (dest / 'ui/qml-cache/.warm').write_text('old-pack\n')
+        (dest / 'ui/mods-overlay/qml-cache').mkdir(parents=True)
+        (dest / 'ui/mods-overlay/qml-cache/mod.qmlc').write_bytes(b'm' * 256)
+        (dest / 'cache/browse-v1').mkdir(parents=True)
+        (dest / 'cache/browse-v1/entry.json').write_text('{}\n')
+        (dest / 'rb-stage/.rb-src-1234').mkdir(parents=True)
+        (dest / 'rb-stage/.rb-src-1234/tmp').write_text('stale')
+        for fn in ('fx-selector.request', 'fx-selector.ack', 'fx-selector.ack.tmp', 'fx-selector.ready'):
+            (dest / 'ui' / fn).write_text('stale\n')
+        (dest / 'ui/settings.conf').write_bytes(
+            b'# user settings\n'
+            b'lang=zh-Hans\n'
+            b'pioneer_fx=spiral\n'
+            b'color_fx_slot=reverb\n'
+            b'four_deck_waveform=1\n'
+            b'four_deck_role=12\n'
+            b'phono_a=1\n'
+            b'mixstream_fx=1\n'
+            b'fan_mode=cool\n'
+            b'perf_profile=performance\n'
+            b'corrupt_line_without_equals\n'
+            b'led_brightness=80\x00\n'
+        )
+
+        # Upgrade to 5.4.0.2 -> must wipe all stale caches/temp files and sanitize settings.conf.
+        src2 = self.extract(self.build(out='out-pf2', version='5.4.0.2', prefix='PRIME4PLUS'))
+        self.sh(src2 / 'install.sh', dest, alsa_dest=alsa)
+        for gone in (
+            dest / 'ui/qml-cache',
+            dest / 'ui/mods-overlay/qml-cache',
+            dest / 'cache/browse-v1',
+            dest / 'rb-stage/.rb-src-1234',
+            dest / 'ui/fx-selector.request',
+            dest / 'ui/fx-selector.ack',
+            dest / 'ui/fx-selector.ack.tmp',
+            dest / 'ui/fx-selector.ready',
+        ):
+            self.assertFalse(gone.exists(), f'stale artifact survived install: {gone}')
+        cleaned = (dest / 'ui/settings.conf').read_text()
+        for keep in ('# user settings', 'lang=zh-Hans', 'pioneer_fx=spiral', 'fan_mode=cool',
+                     'perf_profile=performance', 'led_brightness=80'):
+            self.assertIn(keep, cleaned)
+        for drop in ('color_fx_slot=reverb', 'four_deck_waveform', 'four_deck_role',
+                     'phono_a', 'mixstream_fx', 'corrupt_line_without_equals'):
+            self.assertNotIn(drop, cleaned)
+        self.assertNotIn('\x00', cleaned)
+
+        # Same-version reinstall STILL wipes qml-cache / browse-v1 / fx-selector temp files.
+        (dest / 'ui/qml-cache').mkdir(parents=True)
+        (dest / 'ui/qml-cache/stale2.qmlc').write_bytes(b'y' * 256)
+        (dest / 'ui/fx-selector.request').write_text('stale\n')
+        self.sh(src2 / 'install.sh', dest, alsa_dest=alsa)
+        self.assertFalse((dest / 'ui/qml-cache').exists())
+        self.assertFalse((dest / 'ui/fx-selector.request').exists())
+
 
 if __name__ == '__main__':
     unittest.main()

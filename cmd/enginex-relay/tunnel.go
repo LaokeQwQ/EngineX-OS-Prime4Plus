@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,9 @@ var (
 	// relayCloudflaredDownloadBaseURL points to official cloudflared releases; tests override it.
 	relayCloudflaredDownloadBaseURL = "https://github.com/cloudflare/cloudflared/releases/latest/download"
 
+	// relayGitHubMirrorPrefix is the GH-Proxy prefix used for official GitHub release downloads.
+	relayGitHubMirrorPrefix = "https://gh-proxy.org/"
+
 	// relayCloudflaredGOARCH defaults to runtime.GOARCH; tests may override it.
 	relayCloudflaredGOARCH = runtime.GOARCH
 
@@ -38,6 +42,55 @@ var (
 	// relayCloudflaredLookPath defaults to exec.LookPath; tests may override it.
 	relayCloudflaredLookPath = exec.LookPath
 )
+
+var relayGitHubMirrorHosts = map[string]bool{
+	"github.com":                           true,
+	"api.github.com":                       true,
+	"raw.githubusercontent.com":            true,
+	"objects.githubusercontent.com":        true,
+	"release-assets.githubusercontent.com": true,
+	"gist.githubusercontent.com":           true,
+	"codeload.github.com":                  true,
+}
+
+func relayWrapGitHubMirrorURL(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return "", false
+	}
+	if !relayGitHubMirrorHosts[strings.ToLower(u.Hostname())] {
+		return "", false
+	}
+	prefix := strings.TrimRight(relayGitHubMirrorPrefix, "/")
+	if prefix == "" {
+		return "", false
+	}
+	return prefix + "/" + rawURL, true
+}
+
+func relayCloudflaredCandidateURLs(rawURL string) []string {
+	mirrored, canWrap := relayWrapGitHubMirrorURL(rawURL)
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ENGINEX_GITHUB_MIRROR")))
+	if !canWrap || mode == "off" {
+		return []string{rawURL}
+	}
+	if mode == "gh-proxy" {
+		return []string{mirrored}
+	}
+	// auto mode: prefer mirror when TZ hints China, otherwise direct first with mirror fallback.
+	tz := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TZ")), ":")
+	if tz == "" {
+		if b, err := os.ReadFile("/etc/timezone"); err == nil {
+			tz = strings.TrimSpace(string(b))
+		}
+	}
+	switch tz {
+	case "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "PRC":
+		return []string{mirrored, rawURL}
+	default:
+		return []string{rawURL, mirrored}
+	}
+}
 
 func (s *server) setPublicURL(raw string) {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
@@ -141,10 +194,6 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 	}
 
 	dlURL := strings.TrimRight(relayCloudflaredDownloadBaseURL, "/") + "/" + asset
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-	if err != nil {
-		return "", err
-	}
 	hc := &http.Client{Timeout: 10 * time.Minute}
 	if strings.HasPrefix(strings.ToLower(dlURL), "https://") {
 		hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
@@ -157,14 +206,38 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 			return nil
 		}
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
+	candidates := relayCloudflaredCandidateURLs(dlURL)
+	var resp *http.Response
+	var err error
+	for i, candURL := range candidates {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
+		if rerr != nil {
+			err = rerr
+			continue
+		}
+		req.Header.Set("User-Agent", "EngineX-OS")
+		resp, err = hc.Do(req)
+		if err != nil {
+			if i < len(candidates)-1 && ctx.Err() == nil {
+				continue
+			}
+			return "", fmt.Errorf("download %s: %w", asset, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			code := resp.StatusCode
+			resp.Body.Close()
+			if i < len(candidates)-1 && ctx.Err() == nil {
+				err = fmt.Errorf("download %s: HTTP %d", asset, code)
+				continue
+			}
+			return "", fmt.Errorf("download %s: HTTP %d", asset, code)
+		}
+		break
+	}
+	if resp == nil {
 		return "", fmt.Errorf("download %s: %w", asset, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
-	}
 
 	const maxCloudflaredBytes = 128 << 20
 	f, err := os.CreateTemp(filepath.Dir(dst), ".cloudflared-*.tmp")

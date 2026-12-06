@@ -1,0 +1,348 @@
+#!/bin/sh
+# Dedicated Denon DJ PRIME 4+ (inmusic,jc11s / PRIME4PLUS) release & CI builder.
+# Builds ONLY PRIME 4+ Gen-2 armhf artifacts from official PRIME4PLUS-5.4.0-Update.img.
+#
+# Usage:
+#   sh tools/az01-packer/build-prime4plus.sh [options]
+#
+# Options:
+#   --version <V>         EngineX version (default: rootfs-overlay/etc/enginex/version.txt)
+#   --release-tag <TAG>   Release tag v<V> or v<V>-rN (default: v<V>)
+#   --fw-img <path>       Official PRIME4PLUS-5.4.0-Update.img (else downloaded & verified)
+#   --qrc-dir <dir>       Extracted 5.4.0 QRC directory (else extracted via qemu-arm + qrc_dump.so)
+#   --out <dir>           Output directory (must not exist; default: ./out/prime4plus-<V>)
+#   --skip-installers     Skip building the 4 EngineX-Installer-<V>-* host archives
+#   --apfs-fuse <path>    Static ARMv7 apfs-fuse binary to bundle into bundle/bin/apfs-fuse
+#   --lklfuse <path>      Static-libfuse ARMv7 lklfuse binary to bundle into bundle/bin/lklfuse
+#   --fsck-hfsplus <path> Static ARMv7 fsck.hfsplus binary to bundle into bundle/bin/fsck.hfsplus
+#   --aacenc <path>       ARMv7 enginex-aacenc binary (else built via tools/aacenc/build.sh if headers available)
+#   -h, --help            Show this help
+set -eu
+
+OFFICIAL_FW_URL="https://public.inmusiccdn.com/Engine/5.4.0/RELEASE/dfc200413d8b1d63/PRIME4PLUS-5.4.0-Update.img"
+OFFICIAL_FW_SHA256="d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d"
+MODEL_PREFIX="PRIME4PLUS"
+MODEL_SLUG="Denon-PRIME-4-Plus-JC11S"
+
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+
+usage() {
+    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+die() {
+    printf 'build-prime4plus: %s\n' "$*" >&2
+    exit 2
+}
+
+log() {
+    printf '==> %s\n' "$*"
+}
+
+VERSION=""
+RELEASE_TAG_OPT=""
+FW_IMG=""
+QRC_DIR=""
+OUT=""
+SKIP_INSTALLERS=0
+APFS_FUSE=""
+LKLFUSE=""
+FSCK_HFSPLUS=""
+AACENC=""
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --version) [ "$#" -ge 2 ] || die "--version requires a value"; VERSION=$2; shift 2 ;;
+        --release-tag) [ "$#" -ge 2 ] || die "--release-tag requires a value"; RELEASE_TAG_OPT=$2; shift 2 ;;
+        --fw-img) [ "$#" -ge 2 ] || die "--fw-img requires a path"; FW_IMG=$2; shift 2 ;;
+        --qrc-dir) [ "$#" -ge 2 ] || die "--qrc-dir requires a path"; QRC_DIR=$2; shift 2 ;;
+        --out) [ "$#" -ge 2 ] || die "--out requires a path"; OUT=$2; shift 2 ;;
+        --skip-installers) SKIP_INSTALLERS=1; shift ;;
+        --apfs-fuse) [ "$#" -ge 2 ] || die "--apfs-fuse requires a path"; APFS_FUSE=$2; shift 2 ;;
+        --lklfuse) [ "$#" -ge 2 ] || die "--lklfuse requires a path"; LKLFUSE=$2; shift 2 ;;
+        --fsck-hfsplus) [ "$#" -ge 2 ] || die "--fsck-hfsplus requires a path"; FSCK_HFSPLUS=$2; shift 2 ;;
+        --aacenc) [ "$#" -ge 2 ] || die "--aacenc requires a path"; AACENC=$2; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) die "unknown argument: $1 (use --help)" ;;
+    esac
+done
+
+if [ -z "$VERSION" ]; then
+    [ -f "$ROOT/rootfs-overlay/etc/enginex/version.txt" ] || die "missing version.txt and --version not provided"
+    VERSION=$(tr -d ' \t\r\n' < "$ROOT/rootfs-overlay/etc/enginex/version.txt")
+fi
+case "$VERSION" in
+    ''|*[!0-9.]*) die "version must be digits and dots, got: $VERSION" ;;
+esac
+
+TAG=${RELEASE_TAG_OPT:-${RELEASE_TAG:-v$VERSION}}
+case "$TAG" in
+    "v$VERSION"|"v$VERSION-r"[1-9]|"v$VERSION-r"[1-9][0-9]) ;;
+    *) die "release tag must be v$VERSION or v$VERSION-rN, got: $TAG" ;;
+esac
+
+[ -n "$OUT" ] || OUT="$ROOT/out/prime4plus-$VERSION"
+[ ! -e "$OUT" ] || die "$OUT exists; refusing to overwrite"
+
+resolve_path() {
+    _rp_dir=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || die "invalid path: $1"
+    printf '%s/%s\n' "$_rp_dir" "$(basename "$1")"
+}
+
+[ -z "$FW_IMG" ] || { [ -f "$FW_IMG" ] || die "missing --fw-img: $FW_IMG"; FW_IMG=$(resolve_path "$FW_IMG"); }
+[ -z "$QRC_DIR" ] || { [ -d "$QRC_DIR" ] || die "missing --qrc-dir: $QRC_DIR"; QRC_DIR=$(cd "$QRC_DIR" && pwd -P); }
+[ -z "$APFS_FUSE" ] || { [ -f "$APFS_FUSE" ] || die "missing --apfs-fuse: $APFS_FUSE"; APFS_FUSE=$(resolve_path "$APFS_FUSE"); }
+[ -z "$LKLFUSE" ] || { [ -f "$LKLFUSE" ] || die "missing --lklfuse: $LKLFUSE"; LKLFUSE=$(resolve_path "$LKLFUSE"); }
+[ -z "$FSCK_HFSPLUS" ] || { [ -f "$FSCK_HFSPLUS" ] || die "missing --fsck-hfsplus: $FSCK_HFSPLUS"; FSCK_HFSPLUS=$(resolve_path "$FSCK_HFSPLUS"); }
+[ -z "$AACENC" ] || { [ -f "$AACENC" ] || die "missing --aacenc: $AACENC"; AACENC=$(resolve_path "$AACENC"); }
+
+OUT_PARENT=$(dirname "$OUT")
+mkdir -p "$OUT_PARENT"
+OUT="$(cd "$OUT_PARENT" && pwd -P)/$(basename "$OUT")"
+[ ! -e "$OUT" ] || die "$OUT exists; refusing to overwrite"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/enginex-p4p-build.XXXXXX")
+cleanup() {
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+verify_armhf_elf() {
+    _elf=$1
+    _label=$2
+    [ -f "$_elf" ] || die "missing expected ELF ($_label): $_elf"
+    if command -v arm-linux-gnueabihf-readelf >/dev/null 2>&1; then
+        _re=arm-linux-gnueabihf-readelf
+    elif command -v readelf >/dev/null 2>&1; then
+        _re=readelf
+    else
+        python3 -I - "$_elf" "$_label" <<'PY'
+import sys
+from pathlib import Path
+data = Path(sys.argv[1]).read_bytes()
+if len(data) < 20 or data[:4] != b'\x7fELF' or data[4] != 1 or int.from_bytes(data[18:20], 'little') != 40:
+    raise SystemExit(f'expected 32-bit ARM ELF for {sys.argv[2]}: {sys.argv[1]}')
+PY
+        return 0
+    fi
+    _hdr=$("$_re" -h "$_elf")
+    printf '%s\n' "$_hdr" | grep -Eq 'Class:[[:space:]]+ELF32' || die "expected ELF32 for $_label: $_elf"
+    printf '%s\n' "$_hdr" | grep -q 'Machine:.*ARM' || die "expected ARM ELF for $_label: $_elf"
+}
+
+cd "$ROOT"
+
+# 1. Obtain & verify official PRIME4PLUS-5.4.0-Update.img if needed (or supplied).
+if [ -z "$FW_IMG" ] && [ -z "$QRC_DIR" ]; then
+    log "Downloading official PRIME4PLUS-5.4.0-Update.img..."
+    command -v curl >/dev/null 2>&1 || die "curl is required to download official firmware (or pass --fw-img / --qrc-dir)"
+    FW_IMG="$WORK/PRIME4PLUS-5.4.0-Update.img"
+    curl -fsSL --retry 3 -o "$FW_IMG.part" "$OFFICIAL_FW_URL"
+    mv "$FW_IMG.part" "$FW_IMG"
+fi
+
+if [ -n "$FW_IMG" ]; then
+    log "Verifying official PRIME4PLUS-5.4.0-Update.img SHA-256..."
+    got_fw_sha=$(sha256sum "$FW_IMG" | awk '{print $1}')
+    if [ "$got_fw_sha" != "$OFFICIAL_FW_SHA256" ]; then
+        die "PRIME4PLUS-5.4.0-Update.img SHA-256 mismatch: got $got_fw_sha, want $OFFICIAL_FW_SHA256"
+    fi
+fi
+
+# 2. Extract 5.4.0 QRC via qemu-arm + qrc_dump.so if --qrc-dir was not supplied.
+if [ -z "$QRC_DIR" ]; then
+    log "Extracting official PRIME 4+ 5.4.0 rootfs and QRC..."
+    command -v arm-linux-gnueabihf-gcc >/dev/null 2>&1 || die "arm-linux-gnueabihf-gcc required for QRC extraction"
+    command -v qemu-arm >/dev/null 2>&1 || die "qemu-arm required for QRC extraction"
+    command -v debugfs >/dev/null 2>&1 || die "debugfs required for QRC extraction"
+    python3 -I - "$FW_IMG" "$WORK/rootfs.ext2" <<'PY'
+import hashlib, lzma, sys
+from pathlib import Path
+sys.path.insert(0, 'tools/az01-packer')
+import az0x_packer
+
+img_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+with img_path.open('rb') as f:
+    hdr = az0x_packer.parse_header(f.read(az0x_packer.HEADER_SIZE))
+    recs = [r for r in hdr['records'] if r['magic'] == 'PART' and r['name'] == 'rootfs']
+    if len(recs) != 1:
+        raise SystemExit(f'expected 1 rootfs record in AZ0x image, got {len(recs)}')
+    rec = recs[0]
+    f.seek(rec['offset'])
+    remaining = rec['size']
+    h = hashlib.sha256()
+    dec = lzma.LZMADecompressor()
+    first = True
+    is_xz = False
+    with out_path.open('wb') as out:
+        while remaining > 0:
+            chunk = f.read(min(1048576, remaining))
+            if not chunk:
+                raise SystemExit('unexpected EOF reading rootfs record')
+            remaining -= len(chunk)
+            h.update(chunk)
+            if first:
+                is_xz = chunk.startswith(b'\xfd7zXZ\x00')
+                first = False
+            out.write(dec.decompress(chunk) if is_xz else chunk)
+    if h.hexdigest() != rec['sha256']:
+        raise SystemExit('rootfs record SHA-256 mismatch inside AZ0x container')
+PY
+    mkdir -p "$WORK/tree"
+    debugfs -R "rdump / \"$WORK/tree\"" "$WORK/rootfs.ext2" >/dev/null 2>&1
+    rm -f "$WORK/rootfs.ext2"
+    arm-linux-gnueabihf-gcc -O2 -shared -fPIC -o "$WORK/qrc_dump.so" tools/ui-mod/qrc_dump.c -ldl
+    python3 -I tools/ui-mod/extract_qrc.py --tree "$WORK/tree" --preload "$WORK/qrc_dump.so" --out "$WORK/qrc" >/dev/null
+    rm -rf "$WORK/tree" "$WORK/qrc_dump.so"
+    QRC_DIR="$WORK/qrc"
+fi
+
+# 3. Render versioned PRIME 4+ splash PNG when official firmware image is available.
+SPLASH_PNG=""
+if [ -n "$FW_IMG" ]; then
+    log "Rendering PRIME 4+ splash screen for $VERSION..."
+    python3 -I - "$FW_IMG" "$WORK/stock-splash.bin" <<'PY'
+import hashlib, sys
+from pathlib import Path
+sys.path.insert(0, 'tools/az01-packer')
+import az0x_packer
+
+img_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
+with img_path.open('rb') as f:
+    hdr = az0x_packer.parse_header(f.read(az0x_packer.HEADER_SIZE))
+    recs = [r for r in hdr['records'] if r['magic'] == 'PART' and r['name'] == 'splash']
+    if not recs:
+        raise SystemExit('no PART splash record in AZ0x image')
+    rec = recs[0]
+    f.seek(rec['offset'])
+    blob = f.read(rec['size'])
+    if len(blob) != rec['size'] or hashlib.sha256(blob).hexdigest() != rec['sha256']:
+        raise SystemExit('splash record SHA-256 mismatch inside AZ0x container')
+    out_path.write_bytes(blob)
+PY
+    python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/stock-splash.bin" --version "$VERSION" \
+        --png "$WORK/splash.png" >/dev/null
+    SPLASH_PNG="$WORK/splash.png"
+fi
+
+# 4. Compile armhf Go suite and Cortex-A17 NEON C hooks (+ optional enginex-aacenc).
+log "Building armhf enginex-suite (GOARM=7)..."
+GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath \
+    -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" \
+    -o "$WORK/enginex-suite" ./cmd/enginex-suite
+
+mkdir -p "$WORK/hooks32"
+log "Building armhf Cortex-A17 NEON libengine-ui-hook.so and libedisksd-hook.so..."
+OUT="$WORK/hooks32/libengine-ui-hook.so" sh tools/ui-mod/build.sh
+OUT="$WORK/hooks32/libedisksd-hook.so" sh tools/edisksd-hook/build.sh
+
+if [ -z "$AACENC" ]; then
+    log "Building armhf enginex-aacenc (if FFmpeg 4.4.3 headers available/fetchable)..."
+    if OUT="$WORK/hooks32/enginex-aacenc" sh tools/aacenc/build.sh; then
+        AACENC="$WORK/hooks32/enginex-aacenc"
+    else
+        printf 'build-prime4plus: warning: enginex-aacenc build skipped (FFmpeg 4.4.3 headers unavailable); pass --aacenc <path> or FFMPEG_HEADERS=<dir> to include it\n' >&2
+    fi
+fi
+
+# 5. Build PRIME 4+ 5.4.0 UI packs.
+log "Building PRIME 4+ 5.4.0 UI packs..."
+if [ -n "$SPLASH_PNG" ]; then
+    python3 tools/ui-mod/build_packs.py --release --qrc "$QRC_DIR" --splash "$SPLASH_PNG" --out "$WORK/packs" >/dev/null
+else
+    python3 tools/ui-mod/build_packs.py --release --qrc "$QRC_DIR" --out "$WORK/packs" >/dev/null
+fi
+
+# 6. Assemble PRIME4PLUS Data Bundle (.tar.gz) & Update.img.
+log "Packaging PRIME4PLUS-$VERSION data bundle and Update.img..."
+set -- "$VERSION" \
+    --release-tag "$TAG" \
+    --prefix "$MODEL_PREFIX" \
+    --suite "$WORK/enginex-suite" \
+    --hook "$WORK/hooks32/libengine-ui-hook.so" \
+    --edisksd-hook "$WORK/hooks32/libedisksd-hook.so" \
+    --usb-audio "$ROOT/rootfs-overlay/usr/sbin/enginex-usb-audio" \
+    --ui-packs "$WORK/packs.tar.gz" \
+    --out "$WORK/bundle-$MODEL_PREFIX"
+[ -z "$APFS_FUSE" ] || set -- "$@" --apfs-fuse "$APFS_FUSE"
+[ -z "$LKLFUSE" ] || set -- "$@" --lklfuse "$LKLFUSE"
+[ -z "$FSCK_HFSPLUS" ] || set -- "$@" --fsck-hfsplus "$FSCK_HFSPLUS"
+[ -z "$AACENC" ] || set -- "$@" --aacenc "$AACENC"
+python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null
+
+mkdir -p "$OUT"
+BUNDLE_NAME="${MODEL_PREFIX}-${VERSION}-EngineX-OS-Data-Bundle.tar.gz"
+IMG_NAME="${MODEL_PREFIX}-${VERSION}-EngineX-OS-${MODEL_SLUG}-Update.img"
+cp "$WORK/bundle-$MODEL_PREFIX/$BUNDLE_NAME" "$OUT/$BUNDLE_NAME"
+cp "$WORK/bundle-$MODEL_PREFIX/$IMG_NAME" "$OUT/$IMG_NAME"
+printf '%s\n' "$TAG" > "$OUT/RELEASE-TAG.txt"
+
+# 7. Build cross-platform EngineX-Installer archives unless --skip-installers.
+if [ "$SKIP_INSTALLERS" -eq 0 ]; then
+    log "Building EngineX-Installer-$VERSION host archives..."
+    sh tools/az01-packer/build-installer.sh "$VERSION" "$OUT" >/dev/null
+fi
+
+# 8. Write combined SHA256SUMS.txt covering every generated artifact.
+(
+    cd "$OUT"
+    set -- "$IMG_NAME" "$BUNDLE_NAME"
+    for f in EngineX-Installer-"$VERSION"-*; do
+        [ -e "$f" ] && set -- "$@" "$f"
+    done
+    set -- "$@" RELEASE-TAG.txt
+    sha256sum "$@" > SHA256SUMS.txt
+    rm -f SHA256SUMS.txt.sig
+)
+
+# 9. Self-check all generated outputs.
+log "Self-checking PRIME 4+ artifacts..."
+verify_armhf_elf "$WORK/enginex-suite" "enginex-suite"
+verify_armhf_elf "$WORK/hooks32/libengine-ui-hook.so" "libengine-ui-hook.so"
+verify_armhf_elf "$WORK/hooks32/libedisksd-hook.so" "libedisksd-hook.so"
+[ -z "$AACENC" ] || verify_armhf_elf "$AACENC" "enginex-aacenc"
+[ -z "$APFS_FUSE" ] || verify_armhf_elf "$APFS_FUSE" "apfs-fuse"
+[ -z "$LKLFUSE" ] || verify_armhf_elf "$LKLFUSE" "lklfuse"
+[ -z "$FSCK_HFSPLUS" ] || verify_armhf_elf "$FSCK_HFSPLUS" "fsck.hfsplus"
+
+python3 -I - "$OUT/$IMG_NAME" "$OUT/$BUNDLE_NAME" "$MODEL_PREFIX" "$VERSION" <<'PY'
+import hashlib, sys
+from pathlib import Path
+
+img_path, tar_path, want_prefix, want_ver = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]
+raw = img_path.read_bytes()
+tar_bytes = tar_path.read_bytes()
+if len(raw) <= 128:
+    raise SystemExit(f'{img_path}: image too short ({len(raw)} bytes)')
+head_lines = raw[:128].rstrip(b'\x00').decode('ascii').split('\n')
+if len(head_lines) < 4:
+    raise SystemExit(f'{img_path}: malformed 128-byte header: {head_lines!r}')
+magic, hdr_sha, prefix, ver = head_lines[:4]
+if magic != 'ENGINEX_DATA_BUNDLE_IMG_V1':
+    raise SystemExit(f'{img_path}: bad header magic {magic!r}')
+if prefix != want_prefix or ver != want_ver:
+    raise SystemExit(f'{img_path}: header mismatch prefix={prefix!r} ver={ver!r}')
+payload = raw[128:]
+got_sha = hashlib.sha256(payload).hexdigest()
+if got_sha != hdr_sha:
+    raise SystemExit(f'{img_path}: payload SHA-256 mismatch (header={hdr_sha}, payload={got_sha})')
+if payload != tar_bytes:
+    raise SystemExit(f'{img_path}: payload differs from {tar_path}')
+PY
+
+mkdir -p "$WORK/verify-bundle"
+tar -xzf "$OUT/$BUNDLE_NAME" -C "$WORK/verify-bundle"
+TOP_DIR="$WORK/verify-bundle/${MODEL_PREFIX}-${VERSION}-EngineX-OS-Data-Bundle"
+[ -d "$TOP_DIR" ] || die "missing top-level bundle directory in $BUNDLE_NAME"
+(cd "$TOP_DIR" && sha256sum -c SHA256SUMS >/dev/null) || die "inner bundle SHA256SUMS check failed"
+[ "$(tr -d '\r\n' < "$TOP_DIR/model")" = "$MODEL_PREFIX" ] || die "bundle model marker mismatch"
+[ -x "$TOP_DIR/bin/enginex-usb-audio" ] || die "missing executable bin/enginex-usb-audio in bundle"
+verify_armhf_elf "$TOP_DIR/bin/enginex-suite" "bundle/bin/enginex-suite"
+verify_armhf_elf "$TOP_DIR/lib/libengine-ui-hook.so" "bundle/lib/libengine-ui-hook.so"
+verify_armhf_elf "$TOP_DIR/lib/libedisksd-hook.so" "bundle/lib/libedisksd-hook.so"
+(cd "$OUT" && sha256sum -c SHA256SUMS.txt >/dev/null) || die "outer SHA256SUMS.txt check failed"
+
+log "PRIME 4+ build complete in $OUT:"
+ls -lh "$OUT"

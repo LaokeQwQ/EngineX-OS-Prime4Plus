@@ -68,56 +68,15 @@ static void assert_straight_table(const struct engine_roll_entry table[8]) {
 }
 
 static void test_build_descriptors(void) {
-#if defined(__aarch64__)
-    assert(sizeof(struct engine_roll_entry) == 0x38);
-    assert(offsetof(struct engine_roll_entry, str_ptr) == 0x08);
-    assert(offsetof(struct engine_roll_entry, str_len) == 0x10);
-    assert(offsetof(struct engine_roll_entry, local_buf) == 0x18);
-    assert(offsetof(struct engine_roll_entry, qcolor) == 0x28);
-    assert(sizeof engine_builds / sizeof *engine_builds == 1);
-    assert(!strcmp(engine_builds[0].name, "5.4.0-az04"));
-    assert(engine_builds[0].roll_table == 0x03070c30u);
-#else
     assert(sizeof(struct engine_roll_entry) == 0x2c);
     assert(offsetof(struct engine_roll_entry, str_ptr) == 0x04);
     assert(offsetof(struct engine_roll_entry, str_len) == 0x08);
     assert(offsetof(struct engine_roll_entry, local_buf) == 0x0c);
     assert(offsetof(struct engine_roll_entry, qcolor) == 0x1c);
-    int saw_gen1 = 0, saw_sclive4 = 0;
-    for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
-        if (!strcmp(engine_builds[b].name, "5.4.0")) {
-            assert(engine_builds[b].roll_table == 0x02e15850u);
-            int found_fx = 0;
-            for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
-                const struct engine_edit *e = &engine_builds[b].edits[i];
-                if (e->offset == 0x00e658d8u) {
-                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
-                    assert(!memcmp(e->expected, "\x52\x00\x00\x0a", 4));
-                    assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
-                    found_fx = 1;
-                }
-            }
-            assert(found_fx);
-            saw_gen1 = 1;
-        } else if (!strcmp(engine_builds[b].name, "5.4.0-sclive4")) {
-            assert(engine_builds[b].roll_table == 0x02e95a20u);
-            int found_fx = 0;
-            for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
-                const struct engine_edit *e = &engine_builds[b].edits[i];
-                if (e->offset == 0x00e76364u) {
-                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
-                    assert(!memcmp(e->expected, "\x54\x00\x00\x0a", 4));
-                    assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
-                    found_fx = 1;
-                }
-            }
-            assert(found_fx);
-            saw_sclive4 = 1;
-        }
-    }
-    assert(saw_gen1 && saw_sclive4);
-#endif
-    puts("roll_table VMAs, ABI layout, and Mixstream 26 Beat FX descriptors: PASS");
+    assert(sizeof engine_builds / sizeof *engine_builds == 1);
+    assert(!strcmp(engine_builds[0].name, "5.4.0-sclive4"));
+    assert(engine_builds[0].roll_table == 0x02e95a20u);
+    puts("roll_table VMA and ABI layout (5.4.0-sclive4): PASS");
 }
 
 static void test_apply_happy_path(void) {

@@ -586,6 +586,7 @@ Wants=enginex-stream-sync.service engine-guardian.service
 After=enginex-stream-sync.service
 
 [Service]
+LimitCORE=0
 UnsetEnvironment=LD_PRELOAD
 Environment="ENGINEX_UI_HOOK=$lib_hook"
 Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
@@ -599,7 +600,6 @@ Environment=HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M
 Environment=QML_DISABLE_DISK_CACHE=1
 EnvironmentFile=-/data/enginex/ui-scale.env
 ExecStartPre=/bin/mkdir -p -m 0700 /tmp/enginex-engine-home
-ExecStartPre=-$bin_dir/enginex-sd-highspeed boot
 ExecStartPre=-$bundle_dir/boot-activate.sh --restore-tz
 ExecStartPre=-$bin_dir/engine-ui-guard pre
 ExecStartPre=-$bundle_dir/boot-activate.sh --convert-mounted
@@ -623,7 +623,7 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
         -e "s|^([[:space:]]*(exec[[:space:]]+)?)/usr/sbin/az01-update([[:space:]].*)?\$|\\1env LD_PRELOAD=\"$lib_hook\" /usr/sbin/az01-update\\3|" \
         -e "s|^([[:space:]]*(exec[[:space:]]+)?)az01-update([[:space:]]+--erase-data([[:space:]].*)?)\$|\\1env LD_PRELOAD=\"$lib_hook\" /usr/sbin/az01-update\\3|" \
         -e "s|^([[:space:]]*(exec[[:space:]]+)?)/usr/bin/planck-remote-screen([[:space:]].*)?\$|\\1env LD_PRELOAD=\"$lib_hook\" /usr/bin/planck-remote-screen\\3|" \
-        -e "s|^([[:space:]]*)/usr/bin/az01-ethernet-speed 100([[:space:]]*)\$|\\1/usr/bin/az01-ethernet-speed 1000\\2|" \
+        -e 's@(az01-ethernet-speed[[:space:]]+)100([[:space:];&|]|$)@\11000\2@g' \
         /usr/Engine/Scripts/engine > "$script_stage"
     chmod 755 "$script_stage"
     if grep -Fq "$bin_dir/engine-ui-guard launch /usr/Engine/Engine" "$script_stage"; then
@@ -643,12 +643,24 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
     fi
 fi
 
+# Apply Gigabit Ethernet once at boot so eth0 is not stuck at 100 Mbps before Engine restarts.
+if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_ETH_SPEED_BIN:-}" ]; then
+    eth_bin=${ENGINEX_ETH_SPEED_BIN:-/usr/bin/az01-ethernet-speed}
+    if [ -x "$eth_bin" ]; then
+        "$eth_bin" 1000 >/dev/null 2>&1 || :
+    elif command -v az01-ethernet-speed >/dev/null 2>&1; then
+        az01-ethernet-speed 1000 >/dev/null 2>&1 || :
+    fi
+fi
+
+# Official PRIME 4+ (JC11S) setup-prerequisites.sh pins Audio I2S DMA (ffb20000) to CPU 3
+# (chrt -f 99) and GPU+USB+eth0 to CPU 1, leaving CPU 2 free of stock RT IRQs (#298).
 cat <<EOF > /run/systemd/system/enginex-background.slice
 [Unit]
-Description=EngineX background work on CPU3
+Description=EngineX background work on CPU2
 
 [Slice]
-AllowedCPUs=3
+AllowedCPUs=2
 CPUWeight=10
 IOWeight=10
 EOF
@@ -664,32 +676,54 @@ Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
 Environment="ENGINEX_PERF_TUNE=$bin_dir/enginex-perf-tune"
 Restart=on-failure
 RestartSec=1
-CPUAffinity=3
+CPUAffinity=2
 CPUSchedulingPolicy=other
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+LimitCORE=0
 EOF
 
-cat <<EOF > /run/systemd/system/enginex-power-profile.service
+if [ -x "$bin_dir/enginex-perf-tune" ]; then
+    cat <<EOF > /run/systemd/system/enginex-perf-tune.service
 [Unit]
-Description=EngineX dynamic AC/battery power profile
-After=engine.service
+Description=EngineX RK3288 dynamic clocks, storage read-ahead and USB power
+After=local-fs.target
 
 [Service]
 Type=oneshot
-ExecStart=$bin_dir/enginex-perf-tune --if-changed
+ExecStart=$bin_dir/enginex-perf-tune
 Environment="ENGINEX_UI_DIR=$dest/ui"
-CPUAffinity=3
+CPUAffinity=2
 Nice=10
 EOF
+fi
+
+if [ -x "$bin_dir/enginex-sd-highspeed" ]; then
+    cat <<EOF > /run/systemd/system/enginex-sd-highspeed.service
+[Unit]
+Description=EngineX RK3288 SD card High Speed setup
+After=local-fs.target sys-kernel-debug.mount
+Wants=sys-kernel-debug.mount
+
+[Service]
+Type=oneshot
+ExecStart=-$bin_dir/enginex-sd-highspeed boot
+Environment="ENGINEX_UI_DIR=$dest/ui"
+Environment="ENGINEX_RUN_ROOT=/run/enginex"
+CPUAffinity=2
+Nice=10
+TimeoutStartSec=15
+EOF
+fi
 
 udev_dir=${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}
 mkdir -p "$udev_dir"
-cat <<'EOF' > "$udev_dir/65-enginex-power.rules"
-# Dynamic AC <-> battery power profile switching via systemd (no long udev helpers).
-SUBSYSTEM=="power_supply", ACTION=="change", TAG+="systemd", ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"
-EOF
+rm -f "$udev_dir/65-enginex-power.rules"
+cat <<'EOF' > "$udev_dir/66-enginex-block-tune.rules"
+@BLOCK_TUNE_UDEV@EOF
+cat <<'EOF' > "$udev_dir/61-enginex-sd-highspeed.rules"
+@SD_HIGHSPEED_UDEV@EOF
 
 # Converts a rekordbox stick inside the mount, before Engine sees it (as on the 1st-gen images).
 edisksd_changed=0
@@ -709,6 +743,64 @@ EOF
     else
         mv -f "$dropin.new" "$dropin"
         edisksd_changed=1
+    fi
+fi
+
+# Block telemetry hosts without blocking inmusicbrands.com apex (needed for connman online check).
+hosts_target=${ENGINEX_HOSTS_FILE:-/etc/hosts}
+if [ -f "$hosts_target" ] && [ ! -L "$hosts_target" ]; then
+    mkdir -p /run/enginex
+    hosts_stage=$(mktemp /run/enginex/hosts.XXXXXX)
+    cat "$hosts_target" > "$hosts_stage"
+    sed -i '/^0\.0\.0\.0 inmusicbrands\.com$/d' "$hosts_stage"
+    for _dom in logstash.inmusicbrands.com telemetry.inmusicbrands.com posthog.com app.posthog.com us.i.posthog.com eu.i.posthog.com us.posthog.com eu.posthog.com; do
+        if ! grep -Fqx "0.0.0.0 $_dom" "$hosts_stage"; then
+            printf '0.0.0.0 %s\n' "$_dom" >> "$hosts_stage"
+        fi
+    done
+    chmod 644 "$hosts_stage"
+    if cmp -s "$hosts_stage" "$hosts_target"; then
+        rm -f "$hosts_stage"
+    else
+        mv -f "$hosts_stage" /run/enginex/hosts
+        if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_HOSTS_FILE:-}" ]; then
+            mount --bind /run/enginex/hosts "$hosts_target" 2>/dev/null || :
+        fi
+    fi
+fi
+
+# Override stock ConnMan CONNMAN_DISCOVER_RETRIES=1 (also emit zz- so it sorts after /etc/.../disable_dhcp_retries.conf).
+if [ -d /run/systemd/system ]; then
+    mkdir -p /run/systemd/system/connman.service.d
+    for cm_name in disable_dhcp_retries.conf zz-enginex-dhcp-retries.conf; do
+        cm_dropin="/run/systemd/system/connman.service.d/$cm_name"
+        cat <<'EOF' > "$cm_dropin.new"
+[Service]
+Environment="CONNMAN_DISCOVER_RETRIES=5"
+EOF
+        if cmp -s "$cm_dropin.new" "$cm_dropin"; then
+            rm -f "$cm_dropin.new"
+        else
+            mv -f "$cm_dropin.new" "$cm_dropin"
+        fi
+    done
+fi
+
+# Cap volatile journal RAM usage and avoid eMMC churn.
+journald_changed=0
+if [ -d /run/systemd ]; then
+    j_dropin=/run/systemd/journald.conf.d/enginex.conf
+    mkdir -p /run/systemd/journald.conf.d
+    cat <<'EOF' > "$j_dropin.new"
+[Journal]
+Storage=volatile
+RuntimeMaxUse=16M
+EOF
+    if cmp -s "$j_dropin.new" "$j_dropin"; then
+        rm -f "$j_dropin.new"
+    else
+        mv -f "$j_dropin.new" "$j_dropin"
+        journald_changed=1
     fi
 fi
 
@@ -780,11 +872,11 @@ After=local-fs.target
 Type=simple
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
-ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
+ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 2
 Restart=always
 RestartSec=3
 Slice=enginex-background.slice
-CPUAffinity=3
+CPUAffinity=2
 Nice=19
 IOSchedulingClass=idle
 
@@ -793,7 +885,7 @@ WantedBy=multi-user.target
 EOF
 fi
 
-rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service
+rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service /run/systemd/system/enginex-power-profile.service
 
 # host-install-userdata.py --ssh-key (#116). The root fs is read-only on these decks, so when the
 # copy fails the key is bind-mounted over the stock /root/.ssh/authorized_keys.
@@ -831,7 +923,7 @@ if [ -d /run/systemd/system ]; then
     mkdir -p "${ssh_dropin%/*}" && cat <<'EOF' > /run/systemd/system/sshd.service.d/50-enginex-background.conf || :
 [Service]
 Slice=enginex-background.slice
-CPUAffinity=3
+CPUAffinity=2
 CPUWeight=10
 IOWeight=10
 Nice=19
@@ -882,26 +974,21 @@ if [ ! -e "$dest/ui/safe-mode" ] && [ -d "${accounts%/*}" ] && ! hook_off gatewa
     fi
 fi
 
-# #160: record the 4-deck satellite link role on Gen2/AZ04 consoles when four_deck_waveform=1.
-if [ ! -e "$dest/ui/safe-mode" ] && grep -qx 'four_deck_waveform=1' "$dest/ui/settings.conf" 2>/dev/null; then
-    role=$(sed -n 's/^four_deck_role=//p' "$dest/ui/settings.conf" 2>/dev/null | tail -n 1)
-    case $role in 12|13|24|34|1|2) ;; *) role=12 ;; esac
-    mkdir -p /run/enginex-assignments && echo "$role" > /run/enginex-assignments/role
-fi
-
 # Sticks mounted before this ran never went through the edisksd hook.
 # In a chroot systemctl only prints "Running in chroot, ignoring" and exits 0, so require systemd as PID 1.
 if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
     [ -n "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_UDEV_RUN_DIR:-}" ] || ! command -v udevadm >/dev/null 2>&1 || udevadm control --reload-rules >/dev/null 2>&1 || :
     # Stop legacy Gen-2 standalone units before starting stream-sync so ports release before bind.
-    systemctl stop enginex-rb-bridge.service enginex-deemixd.service 2>/dev/null || :
+    systemctl stop enginex-rb-bridge.service enginex-deemixd.service enginex-power-profile.service 2>/dev/null || :
     systemctl restart --no-block $services || :
     systemctl start --no-block enginex-data-grow.service || :
+    [ ! -f /run/systemd/system/enginex-perf-tune.service ] || systemctl start --no-block enginex-perf-tune.service || :
+    [ ! -f /run/systemd/system/enginex-sd-highspeed.service ] || systemctl start --no-block enginex-sd-highspeed.service || :
     [ -z "$ssh_start" ] || systemctl start --no-block sshd.service || :
-    [ ! -x "$bin_dir/enginex-sd-highspeed" ] || ENGINEX_UI_DIR="$dest/ui" ENGINEX_RUN_ROOT=/run/enginex "$bin_dir/enginex-sd-highspeed" boot || :
     # Blocking, so edisksd is up again before the hooked start converts what is in /media.
     [ "$edisksd_changed" = 0 ] || systemctl restart edisksd.service || :
     [ "$timesyncd_changed" = 0 ] || systemctl restart --no-block systemd-timesyncd.service || :
+    [ "$journald_changed" = 0 ] || systemctl reload-or-restart --no-block systemd-journald.service 2>/dev/null || :
     # The sticks present at boot are converted by the hooked Engine's ExecStartPre (BH-F52-6).
     if check_gen2_tz_newer; then
         : > "${ENGINEX_TZ_NEWER_MARKER:-/run/enginex-tz-newer}" 2>/dev/null || :
@@ -923,7 +1010,7 @@ else
             stream-sync|rb-bridge|enginex-deemixd|"$legacy_deemix") kill "$suite_pid" 2>/dev/null || : ;;
         esac
     done
-    [ -x "$bin_dir/stream-sync" ] && GOMEMLIMIT=48MiB GOGC=50 "$bin_dir/stream-sync" --listen :8080 --cpu 3 >/dev/null 2>&1 &
+    [ -x "$bin_dir/stream-sync" ] && GOMEMLIMIT=48MiB GOGC=50 "$bin_dir/stream-sync" --listen :8080 --cpu 2 >/dev/null 2>&1 &
 fi
 '''
 
@@ -1082,7 +1169,9 @@ mkdir -p "$alsa_dest"
 cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-version repairs preserve fallback. A newly installed version gets one try.
+upgraded_version=0
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
+    upgraded_version=1
     rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
         "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
@@ -1097,6 +1186,45 @@ printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
 rm -rf "$dest/.install-done"
+# Purge stale QML bytecode, browse caches, FX handshake temp files, and rekordbox staging dirs
+# on every install/upgrade so Qt never loads stale .qmlc from the previous build.
+rm -rf "$dest/ui/qml-cache" "$dest/ui/mods-overlay/qml-cache" "$dest/cache/browse-v1" "$dest"/rb-stage/.rb-src-*
+rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/fx-selector.ack.tmp" "$dest/ui/fx-selector.ready"
+if [ "$upgraded_version" = 1 ] && [ -f "$dest/ui/settings.conf" ] && [ ! -L "$dest/ui/settings.conf" ]; then
+    s_conf="$dest/ui/settings.conf"
+    sanitize_settings() {
+        tr -d '\000' < "$s_conf" | awk '
+            /^[[:space:]]*#/ || /^[[:space:]]*$/ { print; next }
+            !/^[A-Za-z0-9_.-]+=/ { next }
+            {
+                key = substr($0, 1, index($0, "=") - 1)
+                val = substr($0, index($0, "=") + 1)
+                gsub(/\r+$/, "", val)
+                if (key == "phono_a" || key == "phono_b" || key == "four_deck_waveform" ||
+                    key == "four_deck_role" || key == "paired_view" || key == "console_decks" ||
+                    key == "share_decks" || key == "mixstream_fx" || key == "deck_bar_action" ||
+                    key == "pitch_bend_beat_jump" || key == "line_in_aux") next
+                if (key == "color_fx_slot" && val == "reverb") next
+                print key "=" val
+            }
+        '
+    }
+    if sanitize_settings > "$s_conf.tmp" 2>/dev/null; then
+        s_want=$(sanitize_settings 2>/dev/null | wc -c | tr -d '[:space:]')
+        s_got=$(wc -c < "$s_conf.tmp" 2>/dev/null | tr -d '[:space:]')
+        if [ -n "$s_want" ] && [ "$s_want" = "$s_got" ]; then
+            if cmp -s "$s_conf" "$s_conf.tmp"; then
+                rm -f "$s_conf.tmp"
+            else
+                mv "$s_conf.tmp" "$s_conf" || rm -f "$s_conf.tmp"
+            fi
+        else
+            rm -f "$s_conf.tmp"
+        fi
+    else
+        rm -f "$s_conf.tmp"
+    fi
+fi
 [ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
 rm -f "$alsa_dest/$legacy_alsa"
 @MIGRATE_IF_DEFAULT@
@@ -1186,11 +1314,16 @@ if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
     ! mountpoint -q /usr/Engine/Scripts/engine || umount /usr/Engine/Scripts/engine || :
     rm -f /run/enginex-engine-script
 fi
+if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex/hosts ]; then
+    ! mountpoint -q /etc/hosts || umount /etc/hosts || :
+    rm -f /run/enginex/hosts
+fi
 rm -rf "$dest/bundle"
 if [ -z "${ENGINEX_CUSTOM:-}" ]; then
+    udev_dir=${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active basic.target >/dev/null 2>&1; then
         # enginex-deemixd: the unit's name before 5.3.0.5 (#234), still loaded until a reboot after an update.
-        for applet in stream-sync rb-bridge deemixd data-grow power-profile "$legacy_deemix"; do
+        for applet in stream-sync rb-bridge deemixd data-grow perf-tune sd-highspeed power-profile "$legacy_deemix"; do
             systemctl stop "enginex-$applet.service" 2>/dev/null || :
             rm -f "/run/systemd/system/enginex-$applet.service"
         done
@@ -1201,16 +1334,23 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
         rm -f /run/systemd/system/engine.service.d/99-enginex.conf /run/systemd/system/edisksd.service.d/99-enginex.conf \
               /run/systemd/system/engine.service.d/${legacy_dropin} /run/systemd/system/edisksd.service.d/${legacy_dropin} \
               /run/systemd/system/sshd.service.d/50-enginex-background.conf \
+              /run/systemd/system/connman.service.d/disable_dhcp_retries.conf \
+              /run/systemd/system/connman.service.d/zz-enginex-dhcp-retries.conf \
+              /run/systemd/journald.conf.d/enginex.conf \
               /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer /run/enginex/leave.sh \
-              /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
+              /run/enginex/power-profile-mode \
+              "$udev_dir/61-enginex-sd-highspeed.rules" "$udev_dir/65-enginex-power.rules" "$udev_dir/66-enginex-block-tune.rules"
         systemctl daemon-reload 2>/dev/null || :
         [ -n "${ENGINEX_UDEV_RUN_DIR:-}" ] || [ "${ENGINEX_PID1_COMM:-/proc/1/comm}" != /proc/1/comm ] || ! command -v udevadm >/dev/null 2>&1 || udevadm control --reload-rules 2>/dev/null || :
         systemctl restart --no-block edisksd.service systemd-timesyncd.service 2>/dev/null || :
+        systemctl reload-or-restart --no-block systemd-journald.service 2>/dev/null || :
     fi
     pkill -x enginex-suite 2>/dev/null || :
     pkill -x "$legacy_suite" 2>/dev/null || :
     rm -f /run/systemd/system/enginex-stream-sync.service \
           /run/systemd/system/enginex-data-grow.service \
+          /run/systemd/system/enginex-perf-tune.service \
+          /run/systemd/system/enginex-sd-highspeed.service \
           /run/systemd/system/enginex-power-profile.service \
           /run/systemd/system/engine-guardian.service \
           /run/systemd/system/enginex-rb-bridge.service \
@@ -1222,11 +1362,29 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           /run/systemd/system/engine.service.d/${legacy_dropin} \
           /run/systemd/system/edisksd.service.d/${legacy_dropin} \
           /run/systemd/system/sshd.service.d/50-enginex-background.conf \
+          /run/systemd/system/connman.service.d/disable_dhcp_retries.conf \
+          /run/systemd/system/connman.service.d/zz-enginex-dhcp-retries.conf \
+          /run/systemd/journald.conf.d/enginex.conf \
           /run/systemd/timesyncd.conf.d/10-enginex-ntp.conf /run/enginex-tz-newer \
-          /run/enginex/power-profile-mode "${ENGINEX_UDEV_RUN_DIR:-/run/udev/rules.d}/65-enginex-power.rules"
+          /run/enginex/power-profile-mode \
+          "$udev_dir/61-enginex-sd-highspeed.rules" "$udev_dir/65-enginex-power.rules" "$udev_dir/66-enginex-block-tune.rules"
 fi
 # Bytecode is disposable and must not outlive the resource pack that produced it.
 rm -rf "$dest/ui/qml-cache"
+# Return hardware fan control cleanly to the kernel (step_wise) on uninstall.
+if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_SYS_ROOT:-}" ]; then
+    _u_sys=${ENGINEX_SYS_ROOT:-/sys}
+    for _u_z in "$_u_sys"/class/thermal/thermal_zone*; do
+        [ -d "$_u_z" ] || continue
+        if [ -r "$_u_z/type" ]; then
+            IFS= read -r _u_zt < "$_u_z/type" 2>/dev/null || _u_zt=
+            [ "$_u_zt" = reserve-thermal ] && continue
+        fi
+        if [ -w "$_u_z/policy" ]; then
+            printf 'step_wise\n' > "$_u_z/policy" 2>/dev/null || :
+        fi
+    done
+fi
 case ${ENGINEX_CUSTOM:-/data/enginex} in
     /data/enginex|${legacy_data}) engine_data=${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine} ;;
     *) engine_data=${ENGINEX_ENGINE_DATA_DIR:-} ;;
@@ -1315,9 +1473,9 @@ README_INSTALL = '''EngineX OS {version} for {model} (data bundle, beta)
 =================================================================
 
 This bundle adds EngineX OS to /data. The system partition and the signed
-official firmware are not touched; Engine OS 5.3.0 must already be installed.
+official firmware are not touched; Engine OS 5.4.0 must already be installed.
 Status: beta. Built from the same files as the released .img; tested in a
-sandbox on the official 5.3.0 root file system, not yet on a real {model}.
+sandbox on the official 5.4.0 root file system, not yet on a real {model}.
 Please report results in the GitHub issues (#61, #68, #69, #76).
 {note}
 Do not flash an .img meant for a first-generation model (PRIME4, PRIMEGO,
@@ -1392,7 +1550,7 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None):
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, apfs_fuse=None, usb_audio=None):
     """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount."""
     if no_edisksd_hook and edisksd_hook:
         fail('--edisksd-hook and --no-edisksd-hook exclude each other')
@@ -1420,6 +1578,9 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     # The live stream's SHOUTcast mode: stream-sync runs enginex-aacenc from its own directory (tools/aacenc).
     if aacenc is None and (Path(hook).parent / 'enginex-aacenc').is_file():
         aacenc = Path(hook).parent / 'enginex-aacenc'
+    # Read-only APFS support: edisksd_hook.c checks /data/enginex/bundle/bin/apfs-fuse.
+    if apfs_fuse is None and (Path(hook).parent / 'apfs-fuse').is_file():
+        apfs_fuse = Path(hook).parent / 'apfs-fuse'
     parts = [(suite, 'bin/enginex-suite'), (hook, 'lib/libengine-ui-hook.so')]
     if edisksd_hook:
         parts.append((edisksd_hook, 'lib/libedisksd-hook.so'))
@@ -1433,6 +1594,10 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         if not Path(aacenc).is_file():
             fail(f'missing enginex-aacenc binary: {aacenc}')
         parts.append((aacenc, 'bin/enginex-aacenc'))
+    if apfs_fuse:
+        if not Path(apfs_fuse).is_file():
+            fail(f'missing apfs-fuse binary: {apfs_fuse}')
+        parts.append((apfs_fuse, 'bin/apfs-fuse'))
     for path, name in parts:
         data = Path(path).read_bytes()
         if data[:4] != b'\x7fELF':
@@ -1440,28 +1605,41 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         # An armhf hook in a 64-bit Engine (or the reverse) is never loaded: refuse it here.
         if int.from_bytes(data[18:20], 'little') != machine:
             fail(f'{path} is not a {"AArch64" if machine == EM_AARCH64 else "32-bit ARM"} ELF, needed for {prefix}')
-        if name == 'bin/fsck.hfsplus' and not is_static_elf(data):
+        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse') and not is_static_elf(data):
             fail(f'{path} must be statically linked for {prefix}')
         if name == 'bin/lklfuse' and b'libfuse3.so' in data:
             fail(f'{path} must link libfuse3 statically for {prefix}')
         files[name] = (data, 0o755)
     for applet in APPLETS:
         files[f'bin/{applet}'] = (WRAPPER.format(applet).encode(), 0o755)
+    repo_root = Path(__file__).resolve().parents[2]
     files['bin/enginex-migration'] = (LEGACY_SHELL.encode(), 0o755)
-    files['bin/engine-ui-guard'] = ((Path(__file__).resolve().parents[2] /
-                                  'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
-    files['bin/enginex-sd-highspeed'] = ((Path(__file__).resolve().parents[2] /
-                                          'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
-    files['bin/enginex-perf-tune'] = ((Path(__file__).resolve().parents[2] /
-                                       'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
+    files['bin/engine-ui-guard'] = ((repo_root / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
+    files['bin/enginex-sd-highspeed'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
+    files['bin/enginex-perf-tune'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
+    usb_audio_path = Path(usb_audio) if usb_audio is not None else (repo_root / 'rootfs-overlay/usr/sbin/enginex-usb-audio')
+    if not usb_audio_path.is_file():
+        fail(f'missing enginex-usb-audio script: {usb_audio_path}')
+    files['bin/enginex-usb-audio'] = (usb_audio_path.read_bytes(), 0o755)
     files['ui-packs.tar'] = (ui_packs_tar(ui_packs), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)
     # The release this bundle belongs to (v<version>, or v<version>-rN for a same-version
     # re-release): stream-sync compares a release's tag with it, see installedRelease.
     files['release-tag'] = (f'{release_tag}\n'.encode(), 0o644)
-    ntp_dropin = (Path(__file__).resolve().parents[2] / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
-    files['boot-activate.sh'] = (BOOT_ACTIVATE.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
+    ntp_dropin = (repo_root / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
+    block_tune_udev = (repo_root / 'rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules').read_text()
+    sd_highspeed_udev = (repo_root / 'rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules').read_text()
+    files['boot-activate.sh'] = (
+        BOOT_ACTIVATE
+        .replace('@SWAP_UNDO@', SWAP_UNDO)
+        .replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
+        .replace('@TIMESYNCD_DROPIN@', ntp_dropin)
+        .replace('@BLOCK_TUNE_UDEV@', block_tune_udev)
+        .replace('@SD_HIGHSPEED_UDEV@', sd_highspeed_udev)
+        .encode(),
+        0o755,
+    )
     files['99-enginex.conf'] = (ALSA_CONF.encode(), 0o644)
     files['alsa-dir'] = (f'{alsa_dir(prefix)}\n'.encode(), 0o644)
     files['install.sh'] = (INSTALL.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).encode(), 0o755)
@@ -1516,6 +1694,8 @@ def main(argv=None):
     p.add_argument('--lklfuse', type=Path, help='static-libfuse lklfuse for armhf Gen-2 (default: next to --hook, if present)')
     p.add_argument('--require-lklfuse', action='store_true', help='fail if lklfuse is missing for armhf Gen-2 models')
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
+    p.add_argument('--apfs-fuse', type=Path, help='static apfs-fuse for read-only APFS support (default: next to --hook, if present)')
+    p.add_argument('--usb-audio', type=Path, help='enginex-usb-audio helper script (default: rootfs-overlay/usr/sbin/enginex-usb-audio)')
     p.add_argument('--no-edisksd-hook', action='store_true',
                    help='leave the mount hook out (no rekordbox conversion or library heal when a stick is inserted)')
     p.add_argument('--ui-packs', required=True, type=Path, help='build_packs.py packs.tar(.gz)')
@@ -1523,7 +1703,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.apfs_fuse, a.usb_audio), sys.stdout, indent=2)
     print()
 
 

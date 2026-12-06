@@ -5,7 +5,7 @@ After=local-fs.target enginex-prepare.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/enginex-perf-tune
-CPUAffinity=3
+CPUAffinity=2
 Nice=10
 
 [Install]

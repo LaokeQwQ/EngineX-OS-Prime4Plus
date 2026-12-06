@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	deemixpkg "github.com/Cd1s/EngineX-OS/internal/deemixd"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -128,7 +129,7 @@ func StreamSync(args []string) error {
 	// background affinity. Never set affinity for Engine/ALSA/Qt processes here.
 	webui.UnblockRadios("/sys/class/rfkill", "/var/lib/connman/settings")
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	defer applyDefaultMemLimit(defaultMemLimitBytes)()
+	defer applyDefaultMemLimit(adaptiveMemLimitBytes())()
 	guard := resourceguard.New(cfg)
 	reports, err := guard.ApplyToProcess(0)
 	if err != nil {
@@ -158,14 +159,17 @@ func StreamSync(args []string) error {
 		}
 	}
 	// The TIDAL gateway and console must run without a front SD card; only
-	// importing into an Engine library needs one.
+	// importing into an Engine library needs one. Prefer internal SATA SSD over
+	// eMMC /data so FLAC downloads do not wear the system flash.
 	var importer webui.Importer
 	var internalCache int64
 	if library, err := analyzer.OpenLibrary(*dbPath); err != nil {
 		log.Printf("stream-sync: library import disabled: %v", err)
 		if *downloads == defaultDownloads {
-			*downloads = fallbackDownloads
-			internalCache = maxInternalCache
+			*downloads = deemixpkg.PreferredDownloadDir()
+			if *downloads == fallbackDownloads {
+				internalCache = maxInternalCache
+			}
 		}
 	} else {
 		defer library.Close()

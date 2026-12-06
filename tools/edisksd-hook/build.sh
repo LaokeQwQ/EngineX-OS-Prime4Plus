@@ -14,7 +14,14 @@ fi
 cd "$(dirname "$0")"
 cross=${CROSS-arm-linux-gnueabihf-}
 mkdir -p "$(dirname "$out")"
-"${cross}gcc" -O2 -Wall -Wextra -shared -fPIC -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
+arch_flags=
+case "$cross" in
+    arm-linux-gnueabihf-*)
+        arch_flags="-mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard -fno-math-errno -fno-trapping-math"
+        ;;
+esac
+# shellcheck disable=SC2086
+"${cross}gcc" -O2 $arch_flags -Wall -Wextra -shared -fPIC -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,max-page-size=4096 -o "$out" edisksd_hook.c -ldl
 "${cross}strip" "$out"
 if "${cross}readelf" -V "$out" | grep -E 'GLIBC_2\.(39\.|[4-9][0-9])'; then

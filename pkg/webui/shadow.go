@@ -610,26 +610,17 @@ func (s *Server) releaseShadowMemory() {
 // and Engine keeps a path's analysis; new paths get the source's (#49).
 func (s *Server) shadowDir() string { return filepath.Join(filepath.Dir(s.uiDir()), "shadow-v3") }
 
-// activeRole is the role engine-ui-guard applied ("13", "24", "12", "34", "1", "2"),
-// or "" without the 4-deck layout.
-func (s *Server) activeRole(v uiSettings) string {
-	if !v.FourDeckWaveform {
+var shadowValidRoles = []string{"13", "24", "12", "34", "1", "2"}
+
+// activeRole reads fourDeckRolePath when present (PRIME 4+ uses Stage 1
+// ConsoleLineView instead and never writes fourDeckRolePath).
+func (s *Server) activeRole(uiSettings) string {
+	b, err := os.ReadFile(fourDeckRolePath)
+	if err != nil {
 		return ""
 	}
-	b, err := os.ReadFile(fourDeckRolePath)
-	if role := strings.TrimSpace(string(b)); slices.Contains(uiFourDeckRoles[1:], role) {
+	if role := strings.TrimSpace(string(b)); slices.Contains(shadowValidRoles, role) {
 		return role
-	}
-	// #160: on an all-in-one console (PRIME 4 / PRIME 4+ / PRIME 4 G2 / SC LIVE 4)
-	// Engine already has its decks and needs no player assignment bind-mount; when
-	// engine-ui-guard has not written fourDeckRolePath yet, resolve the role directly.
-	if err != nil && os.IsNotExist(err) {
-		if p := imagePrefix(deviceCompatible()); p != "" && !playerBoards[p] {
-			if slices.Contains(uiFourDeckRoles[1:], v.FourDeckRole) {
-				return v.FourDeckRole
-			}
-			return "12"
-		}
 	}
 	return ""
 }

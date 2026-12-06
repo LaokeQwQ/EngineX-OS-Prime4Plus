@@ -1277,3 +1277,59 @@ func TestSelfHostedWebDAVChunkedOverflowCleanup(t *testing.T) {
 		t.Fatalf("expected partial temp cleanup on overflow, left files: %v", entries)
 	}
 }
+
+func TestParseExtFromHeaderRFC5987AndCJK(t *testing.T) {
+	cases := []struct {
+		name string
+		cd   string
+		want string
+	}{
+		{
+			name: "rfc5987_utf8_cjk_prefers_star_over_bin_fallback",
+			cd:   `attachment; filename="fallback.bin"; filename*=UTF-8''%E5%91%A8%E6%9D%B0%E4%BC%A6%20-%20%E6%99%B4%E5%A4%A9.flac`,
+			want: ".flac",
+		},
+		{
+			name: "rfc5987_with_raw_utf8_filename_param",
+			cd:   `attachment; filename="周杰伦 - 晴天.mp3"; filename*=utf-8'zh-CN'%E5%91%A8%E6%9D%B0%E4%BC%A6.mp3`,
+			want: ".mp3",
+		},
+		{
+			name: "rfc5987_special_chars_colon_hash_question",
+			cd:   `attachment; filename*=UTF-8''Re%3AZero%20%231%3F.wav`,
+			want: ".wav",
+		},
+		{
+			name: "rfc5987_iso8859_1_latin",
+			cd:   `attachment; filename*=ISO-8859-1''Caf%E9%20%DCber.aiff`,
+			want: ".aiff",
+		},
+		{
+			name: "raw_utf8_cjk_filename_fallback",
+			cd:   `attachment; filename="周杰伦 - 晴天 (Live).m4a"`,
+			want: ".m4a",
+		},
+		{
+			name: "path_traversal_base_extraction",
+			cd:   `attachment; filename="../../evil/dir/track.flac"`,
+			want: ".flac",
+		},
+		{
+			name: "invalid_ext_with_spaces_rejected",
+			cd:   `attachment; filename="song.fl ac"`,
+			want: "",
+		},
+		{
+			name: "no_extension",
+			cd:   `attachment; filename*=UTF-8''%E6%99%B4%E5%A4%A9`,
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseExtFromHeader(tc.cd); got != tc.want {
+				t.Fatalf("parseExtFromHeader(%q) = %q, want %q", tc.cd, got, tc.want)
+			}
+		})
+	}
+}

@@ -230,33 +230,20 @@ static void verify_engine_binary(const char *path) {
     }
     munmap(img, len);
 
-    /* 3. Standalone player boards (JP07, JP13) have no recorder: site must stay stock 4.0 s. */
-    const char *players[2] = {"JP07", "JP13"};
-    for (int pi = 0; pi < 2; pi++) {
-        img = map_elf_copy(path, &len);
-        select_elf_build(img);
-        set_board(players[pi]);
-        set_disable_conf(NULL);
-        apply_engine_edits((uintptr_t)img, page);
-        exec_ctor_insn_pair(img + site, &secs_after, &sleep_after);
-        assert(secs_after == 4.0f && sleep_after == 100u);
-        munmap(img, len);
-    }
-
-    /* 4. Disabling dsp-guards in hook-disable.conf must leave the site stock 4.0 s. */
+    /* 3. Disabling dsp-guards in hook-disable.conf must leave the site stock 4.0 s. */
     img = map_elf_copy(path, &len);
     select_elf_build(img);
-    set_board("JP21");
+    set_board("JC11S");
     set_disable_conf("dsp-guards\n");
     apply_engine_edits((uintptr_t)img, page);
     exec_ctor_insn_pair(img + site, &secs_after, &sleep_after);
     assert(secs_after == 4.0f && sleep_after == 100u);
     munmap(img, len);
 
-    /* 5. A mismatched byte in the surrounding context must be safely refused. */
+    /* 4. A mismatched byte in the surrounding context must be safely refused. */
     img = map_elf_copy(path, &len);
     select_elf_build(img);
-    set_board("JP21");
+    set_board("JC11S");
     set_disable_conf(NULL);
     uchar saved[12];
     memcpy(saved, img + site, sizeof saved);

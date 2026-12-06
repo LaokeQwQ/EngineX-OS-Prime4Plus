@@ -148,7 +148,7 @@ func TestOverlayUnitsAndRuntimePolicy(t *testing.T) {
 	guardian := read(t, root, "etc/systemd/system/engine-guardian.service")
 	// The retired database watch is now the boot watchdog. It must get a fair
 	// CPU slice even while ordinary background work saturates the service core.
-	for _, text := range []string{"CPUAffinity=3", "CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
+	for _, text := range []string{"CPUAffinity=2", "CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
 		if !strings.Contains(guardian, text) {
 			t.Fatal(text)
 		}

@@ -1,7 +1,7 @@
 [Unit]
-Description=EngineX background work on CPU3
+Description=EngineX background work on CPU2
 
 [Slice]
-AllowedCPUs=3
+AllowedCPUs=2
 CPUWeight=10
 IOWeight=10

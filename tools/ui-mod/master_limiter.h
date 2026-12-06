@@ -11,6 +11,10 @@
 #define SC_MASTER_LIMITER_H
 
 #include <stdint.h>
+#include <string.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 #define SC_LIM_KNEE 0.841f                            /* -1.5 dBFS */
 #define SC_LIM_CEIL 0.988f                            /* -0.1 dBFS */
@@ -54,7 +58,7 @@ static inline float sc_lim_clip(float x)
         return 0.0f;
     if (a <= SC_LIM_KNEE)
         return x;
-    float u = (a - SC_LIM_KNEE) / SC_LIM_RANGE, y = SC_LIM_CEIL;
+    float u = (a - SC_LIM_KNEE) * (1.0f / SC_LIM_RANGE), y = SC_LIM_CEIL;
     if (u < 3.0f) /* tanh(u) ~ u(27+u^2)/(27+9u^2): slope 1 at u=0, 0 at u=3, monotonic between */
         y = SC_LIM_KNEE + SC_LIM_RANGE * u * (27.0f + u * u) / (27.0f + 9.0f * u * u);
     if (y > SC_LIM_CEIL)
@@ -62,19 +66,65 @@ static inline float sc_lim_clip(float x)
     return x < 0.0f ? -y : y;
 }
 
+/* Max IEEE-754 |x| bit pattern across stereo pair; NaN/Inf always exceeds any finite threshold. */
+static inline uint32_t sc_lim_max_abs_bits(const float *l, const float *r, unsigned frames)
+{
+    uint32_t max_u = 0u;
+    unsigned i = 0u;
+#if defined(__ARM_NEON)
+    const uint32x4_t abs_mask = vdupq_n_u32(0x7fffffffu);
+    uint32x4_t vmax_u = vdupq_n_u32(0u);
+    for (; i + 4u <= frames; i += 4u) {
+        uint32x4_t al = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(l + i)), abs_mask);
+        vmax_u = vmaxq_u32(vmax_u, al);
+        if (r) {
+            uint32x4_t ar = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(r + i)), abs_mask);
+            vmax_u = vmaxq_u32(vmax_u, ar);
+        }
+    }
+    uint32x2_t m2 = vmax_u32(vget_low_u32(vmax_u), vget_high_u32(vmax_u));
+    max_u = vget_lane_u32(m2, 0);
+    uint32_t m1 = vget_lane_u32(m2, 1);
+    if (m1 > max_u) max_u = m1;
+#endif
+    for (; i < frames; i++) {
+        uint32_t bl;
+        memcpy(&bl, l + i, sizeof bl);
+        bl &= 0x7fffffffu;
+        if (bl > max_u) max_u = bl;
+        if (r) {
+            uint32_t br;
+            memcpy(&br, r + i, sizeof br);
+            br &= 0x7fffffffu;
+            if (br > max_u) max_u = br;
+        }
+    }
+    return max_u;
+}
+
 /* One stereo pair of Engine's planar float output, in place; r may be NULL
  * for a lone channel. Both channels share one gain, so the image does not move. */
 static inline void sc_lim_planar(struct sc_lim *s, float *l, float *r, unsigned frames)
 {
-    if (!s || !l)
+    if (!s || !l || !frames)
         return;
     sc_lim_set_rate(s, s->rate);
     float env = s->env;
+    /* Fast pass-through: if envelope is idle and every sample is finite with |x| <= SC_LIM_KNEE,
+     * the limiter is a bit-exact no-op (NaN/Inf have abs bits >= 0x7f800000 > knee_bits). */
+    if (env == 0.0f) {
+        const float knee = SC_LIM_KNEE;
+        uint32_t knee_bits;
+        memcpy(&knee_bits, &knee, sizeof knee_bits);
+        if (sc_lim_max_abs_bits(l, r, frames) <= knee_bits)
+            return;
+    }
+    const float release = s->release;
     for (unsigned i = 0; i < frames; i++) {
         float a = l[i] < 0.0f ? -l[i] : l[i], b = r ? (r[i] < 0.0f ? -r[i] : r[i]) : 0.0f, peak = 0.0f;
         if (a <= 3.0e38f) peak = a; /* false for NaN/Inf: they do not drive the envelope */
         if (b <= 3.0e38f && b > peak) peak = b;
-        env *= s->release;
+        env *= release;
         if (peak > env)
             env = peak; /* instant attack: no lookahead, no added latency */
         if (env <= SC_LIM_SAT)
@@ -118,7 +168,7 @@ static inline void sc_gain_set_rate(struct sc_gain *s, unsigned rate)
     if (s->rate == rate && s->fall > 0.0f)
         return;
     s->rate = rate;
-    float scale = (float)rate / (float)SC_DSP_DEFAULT_RATE;
+    float scale = (float)rate * (1.0f / (float)SC_DSP_DEFAULT_RATE);
     s->fall = SC_GAIN_FALL * scale;
     s->down = SC_GAIN_DOWN * scale;
     s->up = SC_GAIN_UP * scale;
@@ -130,7 +180,29 @@ static inline void sc_gain_planar(struct sc_gain *s, float *l, float *r, unsigne
         return;
     sc_gain_set_rate(s, s->rate);
     float peak = 0.0f;
-    for (unsigned i = 0; i < frames; i++) {
+    unsigned i = 0u;
+#if defined(__ARM_NEON)
+    const uint32x4_t abs_mask = vdupq_n_u32(0x7fffffffu);
+    const uint32x4_t max_bits = vdupq_n_u32(0x7f61b1e6u); /* 3.0e38f */
+    const uint32x4_t zero_u = vdupq_n_u32(0u);
+    uint32x4_t vmax_u = zero_u;
+    for (; i + 4u <= frames; i += 4u) {
+        uint32x4_t al = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(l + i)), abs_mask);
+        al = vbslq_u32(vcleq_u32(al, max_bits), al, zero_u);
+        vmax_u = vmaxq_u32(vmax_u, al);
+        if (r) {
+            uint32x4_t ar = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(r + i)), abs_mask);
+            ar = vbslq_u32(vcleq_u32(ar, max_bits), ar, zero_u);
+            vmax_u = vmaxq_u32(vmax_u, ar);
+        }
+    }
+    uint32x2_t m2 = vmax_u32(vget_low_u32(vmax_u), vget_high_u32(vmax_u));
+    uint32_t peak_u = vget_lane_u32(m2, 0);
+    uint32_t peak_u1 = vget_lane_u32(m2, 1);
+    if (peak_u1 > peak_u) peak_u = peak_u1;
+    memcpy(&peak, &peak_u, sizeof peak);
+#endif
+    for (; i < frames; i++) {
         float a = l[i] < 0.0f ? -l[i] : l[i], b = r ? (r[i] < 0.0f ? -r[i] : r[i]) : 0.0f;
         if (a <= 3.0e38f && a > peak) peak = a; /* NaN/Inf never drive the level */
         if (b <= 3.0e38f && b > peak) peak = b;
@@ -151,8 +223,24 @@ static inline void sc_gain_planar(struct sc_gain *s, float *l, float *r, unsigne
     if (g0 == 1.0f && g1 == 1.0f)
         return; /* unity: leave the block untouched */
     const float inv_frames = 1.0f / (float)frames;
-    for (unsigned i = 0; i < frames; i++) {
-        float g = g0 + (g1 - g0) * ((float)(i + 1) * inv_frames);
+    i = 0u;
+#if defined(__ARM_NEON)
+    const float32x4_t vg0 = vdupq_n_f32(g0);
+    const float32x4_t vdiff = vdupq_n_f32(g1 - g0);
+    const float32x4_t vinv = vdupq_n_f32(inv_frames);
+    const float32x4_t vfour = vdupq_n_f32(4.0f);
+    const float idx_init[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    float32x4_t vi = vld1q_f32(idx_init);
+    for (; i + 4u <= frames; i += 4u) {
+        float32x4_t vg = vaddq_f32(vg0, vmulq_f32(vdiff, vmulq_f32(vi, vinv)));
+        vst1q_f32(l + i, vmulq_f32(vld1q_f32(l + i), vg));
+        if (r)
+            vst1q_f32(r + i, vmulq_f32(vld1q_f32(r + i), vg));
+        vi = vaddq_f32(vi, vfour);
+    }
+#endif
+    for (; i < frames; i++) {
+        float g = g0 + (g1 - g0) * ((float)(i + 1u) * inv_frames);
         l[i] *= g;
         if (r)
             r[i] *= g;

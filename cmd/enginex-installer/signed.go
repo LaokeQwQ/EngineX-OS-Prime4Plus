@@ -42,27 +42,41 @@ func trustedKeys() ([]ed25519.PublicKey, error) {
 }
 
 func getBytes(ctx context.Context, o *options, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
+	candidates := githubCandidates(ctx, o, url)
+	var lastErr error
+	for _, target := range candidates {
+		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "enginex-installer")
+		resp, err := o.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		resp.Body.Close()
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if int64(len(data)) > limit {
+			lastErr = errors.New("file exceeds size limit")
+			continue
+		}
+		return data, nil
 	}
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, errors.New("file exceeds size limit")
-	}
-	return data, nil
+	return nil, lastErr
 }
 
 // signedSums downloads SHA256SUMS.txt and its signature from rel, verifies the signature and

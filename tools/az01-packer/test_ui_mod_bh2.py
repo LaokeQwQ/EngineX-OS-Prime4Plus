@@ -97,17 +97,16 @@ row=null; tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(
             joined = "\n".join(new for _old, new in edits[key])
             self.assertIn("root.scQuiet() || root.scUnasked(provider)", joined)
 
-    def test_composite_artist_song_has_skip_keys_for_primego_mixstream_bh2_a6_3(self):
+    def test_composite_artist_song_omits_primego_mixstream_skip_keys_for_prime4plus(self):
         bp = load_build_packs()
         bp.ROOT = "Skins/Embedded/"
         edits = bp.edits(False)
         key = "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml"
         joined = "\n".join(new for _old, new in edits[key])
-        self.assertIn("id: scSkipKeys", joined)
-        self.assertIn("scNoSkipKeys", joined)
-        self.assertIn("PreviousTrack", joined)
-        self.assertIn("NextTrack", joined)
-        self.assertIn("eventPoint.position.x >= scSkipKeys.x", joined)
+        self.assertNotIn("id: scSkipKeys", joined)
+        self.assertNotIn("scNoSkipKeys", joined)
+        self.assertIn("scHideTitleArtist", joined)
+        self.assertIn("scSlotIcon", joined)
 
     def test_update_model_clears_when_up_to_date_bh2_a6_4(self):
         bp = load_build_packs()

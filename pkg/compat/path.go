@@ -57,6 +57,14 @@ func NewResolver(root string) (*Resolver, error) {
 
 func canonical(s string) string { return norm.NFC.String(cases.Fold().String(norm.NFC.String(s))) }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func hasWindowsDrivePrefix(s string) bool {
+	return len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' && (len(s) == 2 || s[2] == '/')
+}
+
 // CleanRelative accepts Pioneer volume-absolute paths, but rejects traversal.
 func CleanRelative(s string) (string, error) {
 	s = strings.ReplaceAll(s, "\\", "/")
@@ -69,8 +77,11 @@ func CleanRelative(s string) (string, error) {
 		}
 	}
 	s = strings.TrimLeft(s, "/")
+	if hasWindowsDrivePrefix(s) {
+		return "", fmt.Errorf("invalid volume path %q", s)
+	}
 	s = path.Clean(s)
-	if s == "." || strings.Contains(s, ":") {
+	if s == "." || hasWindowsDrivePrefix(s) {
 		return "", fmt.Errorf("invalid volume path %q", s)
 	}
 	return s, nil

@@ -61,15 +61,11 @@ func isConsoleModel(model string) bool { return consoleLineBoards[model] }
 func (s *Server) applyShadowFlags(v uiSettings) {
 	s.scopeAtom.Store(v.Scope)
 	sh := s.shadow
-	askCon := v.ConsoleDecks && playerBoards[sh.model]
 	hearLine := v.ConsoleLineView && consoleLineBoards[sh.model]
-	shareDecks := v.ShareDecks && !v.FourDeckWaveform && playerBoards[sh.model]
-	sh.askConsole.Store(askCon)
+	sh.askConsole.Store(false)
 	s.consoleAskSync(hearLine)
-	// Share Decks takes effect in the Stock layout only: in the 4-deck layout the player beacons and is shown anyway.
-	s.shareAskSync(shareDecks)
-	activeFlags := v.FourDeckWaveform || hearLine || shareDecks || askCon
-	if sh.shadowFeatureOn.Swap(activeFlags) && !activeFlags {
+	s.shareAskSync(false)
+	if sh.shadowFeatureOn.Swap(hearLine) && !hearLine {
 		s.releaseShadowMemory()
 	}
 }

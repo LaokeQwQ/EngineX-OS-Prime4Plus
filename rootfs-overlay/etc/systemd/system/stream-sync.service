@@ -1,17 +1,17 @@
 [Unit]
-Description=EngineX On-Device Stream Sync & CPU3 Audio Analyzer Console
+Description=EngineX On-Device Stream Sync & CPU2 Audio Analyzer Console
 Wants=enginex-prepare.service
 After=local-fs.target data.mount enginex-prepare.service
 
 [Service]
 Type=simple
 Slice=enginex-background.slice
-CPUAffinity=3
+CPUAffinity=2
 Nice=19
 IOSchedulingClass=idle
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
-ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 3
+ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 2
 Restart=on-failure
 RestartSec=3
 

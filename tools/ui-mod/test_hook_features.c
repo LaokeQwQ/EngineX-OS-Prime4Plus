@@ -66,7 +66,7 @@ static void test_masks(void) {
     use_conf("sso");
     assert(!hf_on(HF_SSO) && !hf_on(HF_GATEWAY));
     use_conf("dsp-guards");
-    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_PHONO_OUT));
+    assert(!hf_on(HF_DSP_GUARDS));
     use_conf("");
     // A commented file longer than 4 KiB: the last name still counts (it once read 4 KiB only).
     static char big[20000];
@@ -136,9 +136,9 @@ static void test_reverb_tail_switch(void) {
             assert(e->feature == HF_REVERB_TAIL);
             sites++;
         }
-    assert(sites == 2); // 5.4.0 and 5.4.0-sclive4
+    assert(sites == 1); // 5.4.0-sclive4 (PRIME 4+)
     assert(!strcmp(hf_names[HF_REVERB_TAIL], "reverb-tail"));
-    puts("the longer Reverb tail (#207) has its own switch on every build: PASS");
+    puts("the longer Reverb tail (#207) has its own switch on PRIME 4+: PASS");
 }
 
 static void test_instant_double_switch(void) {
@@ -146,9 +146,9 @@ static void test_instant_double_switch(void) {
     for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
         for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
             if (engine_builds[b].edits[i].feature == HF_INSTANT_DOUBLE) sites++;
-    assert(sites == 4); // 2 each on 5.4.0 and 5.4.0-sclive4
+    assert(sites == 2); // 2 sites on 5.4.0-sclive4 (PRIME 4+)
     assert(!strcmp(hf_names[HF_INSTANT_DOUBLE], "instant-double"));
-    puts("InstantDouble remote TrackLength fix (#336 S17) has its own switch on every armhf build: PASS");
+    puts("InstantDouble remote TrackLength fix (#336 S17) has its own switch on PRIME 4+: PASS");
 }
 
 static uint32_t noop_master_cb(void *host, void *ctx, int ic, const float *const *in, int oc, float *const *out, int frames) {
@@ -157,13 +157,6 @@ static uint32_t noop_master_cb(void *host, void *ctx, int ic, const float *const
 }
 
 static void test_legacy_hifi_setting_ignored(void) {
-    write_file(board, "JP07");
-    assert(player_board() == 1);
-    write_file(board, "JP14");
-    assert(player_board() == 1);
-    write_file(board, "JP21");
-    assert(player_board() == 0);
-
     float l[512], r[512], ref[512];
     float *outs[2] = {l, r};
     for (int i = 0; i < 512; i++) ref[i] = l[i] = r[i] = (i % 3 == 0) ? 0.25f : -0.125f;
@@ -176,7 +169,6 @@ static void test_legacy_hifi_setting_ignored(void) {
 
     // 5.4.0 uses Engine's native 32-tap Kaiser Sinc resampler; legacy hifi_output=1 from
     // upgraded settings.conf must be silently ignored and leave master audio bit-identical.
-    write_file(board, "JP07");
     use_conf("");
     write_file(settings, "hifi_output=1\n");
     lim_poll_once();
@@ -185,46 +177,263 @@ static void test_legacy_hifi_setting_ignored(void) {
     assert(memcmp(r, ref, sizeof r) == 0);
 
     unlink(settings);
-    write_file(board, "JP21");
     lim_poll_once();
     four_deck_settings = saved_settings;
     dsp_originals[DSP_MASTER] = saved_orig;
     puts("legacy hifi_output=1 in settings.conf is silently ignored on 5.4.0: PASS");
 }
 
-static void test_phono_out_switch(void) {
-    assert(!strcmp(hf_names[HF_PHONO_OUT], "phono-out"));
+// Addendum #1 (#37): Pad LED Brightness C hook fixes:
+// startup sync read, 32-slot handle capacity + eviction, snd_seq_close cleanup, smooth perceptual curve.
+static int fake_seq_calls;
+static uchar fake_seq_last_rgb[3];
+static int fake_seq_direct(void *handle, void *ev) {
+    (void)handle;
+    struct sc_seq_ext ext;
+    memcpy(&ext, (const uchar *)ev + 16, sizeof ext);
+    if (ext.ptr && ext.len == 15) {
+        const uchar *b = (const uchar *)ext.ptr;
+        fake_seq_last_rgb[0] = b[11];
+        fake_seq_last_rgb[1] = b[12];
+        fake_seq_last_rgb[2] = b[13];
+    }
+    fake_seq_calls++;
+    return 0;
+}
+static int fake_seq_close(void *handle) { (void)handle; return 0; }
+
+static void test_led_brightness_fixes(void) {
+    // 1. Smooth perceptual curve anchors & monotonicity across pct = 10..100
+    static const uchar raw127[15] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x00, 0x03, 0x00, 0x05, 0x00, 0x10, 127, 64, 0, 0xF7};
+    static const uchar raw16[15]  = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x00, 0x03, 0x00, 0x05, 0x00, 0x11, 16, 8, 0, 0xF7};
+    static const uchar raw3[15]   = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x00, 0x03, 0x00, 0x05, 0x00, 0x12, 3, 2, 0, 0xF7};
+    static const uchar raw0[15]   = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x00, 0x03, 0x00, 0x05, 0x00, 0x13, 0, 0, 0, 0xF7};
+    uchar out[15];
+    // Exact anchor points on PRIME 4+ gamma=3.5 LEDs
+    static const struct { int pct; uchar r127; uchar r16; } anchors[] = {
+        {100, 127, 16}, {80, 56, 10}, {60, 24, 6}, {40, 10, 3}, {20, 3, 2}, {10, 2, 2}
+    };
+    for (unsigned i = 0; i < sizeof anchors / sizeof *anchors; i++) {
+        led_scaled_sysex(raw127, 15, 11, anchors[i].pct, out);
+        assert(out[11] == anchors[i].r127 && out[13] == 0);
+        if (anchors[i].pct < 100) assert(out[12] >= 1 && out[12] <= out[11]); // hue preserved
+        led_scaled_sysex(raw16, 15, 11, anchors[i].pct, out);
+        assert(out[11] == anchors[i].r16 && out[13] == 0);
+    }
+    // Monotonicity across every integer percentage 10..100, and distinct 0/dim/active bands
+    uchar prev127 = 0, prev16 = 0;
+    for (int pct = 10; pct <= 100; pct++) {
+        led_scaled_sysex(raw127, 15, 11, pct, out);
+        assert(out[11] >= 2 && out[11] >= prev127);
+        prev127 = out[11];
+        led_scaled_sysex(raw16, 15, 11, pct, out);
+        assert(out[11] >= 2 && out[11] >= prev16);
+        prev16 = out[11];
+        led_scaled_sysex(raw3, 15, 11, pct, out);
+        assert(out[11] == (pct == 100 ? 3 : 1)); // dim never becomes 0
+        led_scaled_sysex(raw0, 15, 11, pct, out);
+        assert(out[11] == 0 && out[12] == 0 && out[13] == 0);
+    }
+
+    // 2. Startup sync read before first snd_seq_event_output_direct
     const char *saved_settings = four_deck_settings;
     char settings[sizeof dir + 32];
-    snprintf(settings, sizeof settings, "%s/phono-settings.conf", dir);
+    snprintf(settings, sizeof settings, "%s/led-init.conf", dir);
+    write_file(settings, "led_brightness=40\n");
     four_deck_settings = settings;
-
-    write_file(board, "JP21");
+    __atomic_store_n(&led_init_done, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&led_pct, 100, __ATOMIC_RELEASE);
+    __atomic_store_n(&led_gen, 0, __ATOMIC_RELEASE);
+    memset(led_seen, 0, sizeof led_seen);
+    memset(led_slots, 0, sizeof led_slots);
+    void *saved_direct = seq_direct_cache, *saved_close = seq_close_cache;
+    __atomic_store_n(&seq_direct_cache, (void *)fake_seq_direct, __ATOMIC_RELEASE);
+    __atomic_store_n(&seq_close_cache, (void *)fake_seq_close, __ATOMIC_RELEASE);
+    hook_test_engine = 1;
     use_conf("");
-    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
-    lim_poll_once();
-    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
-    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
 
-    write_file(board, "JP07");
-    use_conf("phono-out");
-    write_file(settings, "phono_a=5mv\nphono_b=2mv\n\n");
-    lim_poll_once();
-    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
-    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+    uchar ev[SEQ_EV_SIZE] __attribute__((aligned(8)));
+    memset(ev, 0, sizeof ev);
+    ev[0] = SEQ_SYSEX;
+    ev[1] = 0x04;
+    struct sc_seq_ext ext = {15, (void *)raw127};
+    memcpy(ev + 16, &ext, sizeof ext);
+    fake_seq_calls = 0;
+    void *h0 = (void *)(uintptr_t)0x1000;
+    assert(snd_seq_event_output_direct(h0, ev) == 0);
+    assert(__atomic_load_n(&led_init_done, __ATOMIC_ACQUIRE) == 1);
+    assert(__atomic_load_n(&led_pct, __ATOMIC_ACQUIRE) == 40);
+    assert(fake_seq_last_rgb[0] == 10); // 40% applied on VERY FIRST send (no boot race!)
 
-    use_conf("");
-    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
-    lim_poll_once();
-    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_5MV);
-    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_2MV);
+    // 3. snd_seq_close clears led_seen[] and led_slots[][] so handle reuse works cleanly
+    led_replay(80);
+    assert(snd_seq_event_output_direct(h0, ev) == 0); // catches up + sends
+    assert(fake_seq_last_rgb[0] == 56);
+    assert(snd_seq_close(h0) == 0);
+    for (int k = 0; k < LED_SEEN_CAP; k++) assert(led_seen[k].handle != h0);
+    assert(led_slots[0][0x10].handle == NULL && led_slots[0][0x10].len == 0);
 
+    // 4. >8 handles (40 distinct handles) exceed old 8-slot limit and exercise 32-slot table + eviction
+    led_replay(60);
+    for (uintptr_t i = 0; i < 40; i++) {
+        void *hi = (void *)(uintptr_t)(0x2000 + i * 16);
+        int before = fake_seq_calls;
+        assert(snd_seq_event_output_direct(hi, ev) == 0);
+        assert(fake_seq_calls == before + 1 && fake_seq_last_rgb[0] == 24);
+    }
+    // Change brightness again: every handle (even beyond 32) replays its cached LEDs cleanly
+    led_replay(20);
+    void *h39 = (void *)(uintptr_t)(0x2000 + 39 * 16);
+    int before = fake_seq_calls;
+    assert(snd_seq_event_output_direct(h39, ev) == 0);
+    assert(fake_seq_calls >= before + 2 && fake_seq_last_rgb[0] == 3);
+    for (uintptr_t i = 0; i < 40; i++) assert(snd_seq_close((void *)(uintptr_t)(0x2000 + i * 16)) == 0);
+
+    __atomic_store_n(&seq_direct_cache, saved_direct, __ATOMIC_RELEASE);
+    __atomic_store_n(&seq_close_cache, saved_close, __ATOMIC_RELEASE);
+    hook_test_engine = 0;
     unlink(settings);
-    write_file(board, "JP21");
-    lim_poll_once();
     four_deck_settings = saved_settings;
-    memset(&phono_state, 0, sizeof phono_state);
-    puts("PHONO output respects phono-out switch and Gen-1 player board gate: PASS");
+    puts("Pad LED Brightness fixes (startup sync, snd_seq_close, >32 handles, smooth curve): PASS");
+}
+
+// Addendum #2 (#38): Non-RT malloc_trim(0) reclamation via trim-request + auto_gc=1.
+static void test_non_rt_malloc_trim(void) {
+    const char *saved_trim = trim_request_path;
+    char tpath[sizeof dir + 32];
+    snprintf(tpath, sizeof tpath, "%s/trim-request", dir);
+    trim_request_path = tpath;
+    trim_last_ms = 0;
+    trim_baseline_ms = 0;
+    trim_last_stat_ms = 0;
+    trim_prev_valid = 0;
+    trim_last_path[0] = 0;
+    __atomic_store_n(&trim_call_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&auto_gc_enabled, 1, __ATOMIC_RELEASE);
+
+    // No file yet at t=1000ms -> sets baseline, no trim.
+    assert(trim_check_at(1000ULL, 1) == 0);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 0u);
+
+    // Explicit trim-request at t=2000ms -> trims immediately.
+    write_file(tpath, "1\n");
+    assert(trim_check_at(2000ULL, 1) == 1);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 1u);
+
+    // Second request within 30s (t=12000ms) -> rate-limited, no trim.
+    write_file(tpath, "22\n");
+    assert(trim_check_at(12000ULL, 1) == 0);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 1u);
+
+    // Request after 30s (t=33000ms) -> trims again.
+    write_file(tpath, "333\n");
+    assert(trim_check_at(33000ULL, 1) == 1);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 2u);
+
+    // Auto-GC periodic trim at +300s (t=333000ms) with auto_gc=1.
+    assert(trim_check_at(332999ULL, 0) == 0);
+    assert(trim_check_at(333000ULL, 0) == 1);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 3u);
+
+    // auto_gc=0 disables periodic 300s trim while explicit trim-request still works.
+    __atomic_store_n(&auto_gc_enabled, 0, __ATOMIC_RELEASE);
+    assert(trim_check_at(900000ULL, 0) == 0);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 3u);
+    write_file(tpath, "4444\n");
+    assert(trim_check_at(900001ULL, 1) == 1);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 4u);
+
+    unlink(tpath);
+    __atomic_store_n(&auto_gc_enabled, 1, __ATOMIC_RELEASE);
+    trim_request_path = saved_trim;
+    puts("non-RT malloc_trim(0) via trim-request (30s rate limit) + auto_gc (300s): PASS");
+}
+
+// PRIME 4+ internal 2.5" SATA bay (ff500000.usb / port 1-1.4 / JMicron JMS578 152d:0578)
+// enables SQLite mmap_size > 0 while external USB sticks remain mmap_size = 0.
+static void test_p4p_sata_sqlite_mmap(void) {
+    char root[sizeof dir + 32], sys[sizeof dir + 32];
+    snprintf(root, sizeof root, "%s/fsroot", dir);
+    snprintf(sys, sizeof sys, "%s/sysroot", dir);
+    assert(mkdir(root, 0755) == 0 && mkdir(sys, 0755) == 0);
+    char media_dir[PATH_MAX], ssd_dir[PATH_MAX], db_path[PATH_MAX];
+    snprintf(media_dir, sizeof media_dir, "%s/media", root);
+    snprintf(ssd_dir, sizeof ssd_dir, "%s/media/MY_SSD", root);
+    snprintf(db_path, sizeof db_path, "%s/media/MY_SSD/m.db", root);
+    assert(mkdir(media_dir, 0755) == 0 && mkdir(ssd_dir, 0755) == 0);
+    write_file(db_path, "sqlite");
+
+    // Build mock sysfs tree for:
+    // 8:1 -> internal SATA bay (ff500000.usb/usb1/1-1/1-1.4/.../block/sda/sda1, removable=0, 152d:0578)
+    // 8:17 -> external USB stick on another port (ff500000.usb/usb1/1-1/1-1.2/.../block/sdb/sdb1, removable=1)
+    // 8:33 -> external USB-SATA dock on another host (ff540000.usb/usb2/2-1/.../block/sdc/sdc1, removable=0, 152d:0578)
+    char p[PATH_MAX];
+    const char *dirs[] = {
+        "dev", "dev/block",
+        "devices", "devices/platform",
+        "devices/platform/ff500000.usb", "devices/platform/ff500000.usb/usb1",
+        "devices/platform/ff500000.usb/usb1/1-1",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.4",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.4/block",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda/sda1",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/sdb1",
+        "devices/platform/ff540000.usb", "devices/platform/ff540000.usb/usb2",
+        "devices/platform/ff540000.usb/usb2/2-1",
+        "devices/platform/ff540000.usb/usb2/2-1/block",
+        "devices/platform/ff540000.usb/usb2/2-1/block/sdc",
+        "devices/platform/ff540000.usb/usb2/2-1/block/sdc/sdc1",
+    };
+    for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        snprintf(p, sizeof p, "%s/%s", sys, dirs[i]);
+        assert(mkdir(p, 0755) == 0);
+    }
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idVendor", sys); write_file(p, "152d\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idProduct", sys); write_file(p, "0578\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda/removable", sys); write_file(p, "0\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda/sda1/partition", sys); write_file(p, "1\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/removable", sys); write_file(p, "1\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/sdb1/partition", sys); write_file(p, "1\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/idVendor", sys); write_file(p, "152d\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/idProduct", sys); write_file(p, "0578\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/block/sdc/removable", sys); write_file(p, "0\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/block/sdc/sdc1/partition", sys); write_file(p, "1\n");
+
+    char target[PATH_MAX], linkp[PATH_MAX];
+    snprintf(target, sizeof target, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda/sda1", sys);
+    snprintf(linkp, sizeof linkp, "%s/dev/block/8:1", sys);
+    assert(symlink(target, linkp) == 0);
+    snprintf(target, sizeof target, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/sdb1", sys);
+    snprintf(linkp, sizeof linkp, "%s/dev/block/8:17", sys);
+    assert(symlink(target, linkp) == 0);
+    snprintf(target, sizeof target, "%s/devices/platform/ff540000.usb/usb2/2-1/block/sdc/sdc1", sys);
+    snprintf(linkp, sizeof linkp, "%s/dev/block/8:33", sys);
+    assert(symlink(target, linkp) == 0);
+
+    sqlite_internal_root_override = root;
+    sqlite_sys_root_override = sys;
+    sqlite_test_dev_override_set = 1;
+    // Internal SATA bay: ALLOWED!
+    sqlite_test_dev_major = 8; sqlite_test_dev_minor = 1;
+    assert(sqlite_is_verified_internal_path(db_path) == 1);
+    // External USB stick on another port: REJECTED!
+    sqlite_test_dev_major = 8; sqlite_test_dev_minor = 17;
+    assert(sqlite_is_verified_internal_path(db_path) == 0);
+    // External USB-SATA dock on another USB host: REJECTED!
+    sqlite_test_dev_major = 8; sqlite_test_dev_minor = 33;
+    assert(sqlite_is_verified_internal_path(db_path) == 0);
+
+    sqlite_test_dev_override_set = 0;
+    sqlite_internal_root_override = NULL;
+    sqlite_sys_root_override = NULL;
+    // Clean up mock trees
+    char rmcmd[PATH_MAX + 32];
+    snprintf(rmcmd, sizeof rmcmd, "rm -rf '%s' '%s'", root, sys);
+    assert(system(rmcmd) == 0);
+    puts("PRIME 4+ internal 2.5\" SATA bay SQLite mmap_size allowlist + USB reject: PASS");
 }
 
 static const uint32_t *config_code(size_t page) {
@@ -240,25 +449,22 @@ static const uint32_t *config_code(size_t page) {
 static void test_config_lines(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     const struct engine_build *saved = build;
-    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
-        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) build = &engine_builds[i];
-    assert(build != saved || !strcmp(saved->name, "5.4.0-sclive4"));
+    build = &engine_builds[0];
+    assert(!strcmp(build->name, "5.4.0-sclive4"));
     const uint32_t nop = 0xe320f000;
-    aux_ready = 0;
     use_conf(NULL);
     const uint32_t *code = config_code(page);
     assert(code[1] != nop && code[2] != nop && code[3] != nop && code[4] != nop); // stems, bluetooth
-    assert(code[6] == 0xe5c02054);                  // #152 stems-eq
-    assert(code[8] != nop);                         // disableHfsPlus = 0
-    assert(code[15] == nop && code[16] == nop);     // zoom30 off in this build
-    assert(code[17] == 0xe5d0212e);                 // #166 sweep-fx
-    use_conf("stems bluetooth filesystems stems-eq sweep-fx");
+    assert(code[5] == 0xe5c02054);                  // #152 stems-eq
+    assert(code[7] != nop);                         // disableHfsPlus = 0
+    assert(code[8] == nop && code[9] == nop);       // zoom30 off in this build
+    use_conf("stems bluetooth filesystems stems-eq");
     code = config_code(page);
-    for (unsigned i = 1; i <= 8; i++) if (i != 7) assert(code[i] == nop);
-    assert(code[7] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
-    for (unsigned i = 9; i <= 23; i++) assert(code[i] == nop);
-    assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
-    assert(code[26] == 0xe59f2004 && code[28] == 0xe59ff004); // the displaced loads and return remain
+    for (unsigned i = 1; i <= 7; i++) if (i != 6) assert(code[i] == nop);
+    assert(code[6] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
+    assert(code[8] == nop && code[9] == nop);
+    assert(code[10] == nop && code[11] == nop);     // bluetooth off
+    assert(code[12] == 0xe59f2004 && code[14] == 0xe59ff004); // the displaced loads and return remain
     use_conf(NULL);
     build = saved;
     puts("getConfig keeps Engine's values for switched-off features, the return path stays: PASS");
@@ -303,8 +509,6 @@ static void test_publish(void) {
     read_state(text, sizeof text);
     snprintf(want, sizeof want, "pid=%d\nbuild=zoom30\noff=zoom30\non=shadow-paused-follow\n", (int)getpid());
     assert(!strcmp(text, want));
-    // A feature this Engine has no verified site for is off like one the build left out,
-    // and the hook does not say it follows: the UI pack then lets the shadow deck play.
     hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     assert(!hf_on(HF_SHADOW_PAUSED_FOLLOW) && hf_on(HF_STEMS));
     hf_publish();
@@ -313,8 +517,6 @@ static void test_publish(void) {
     assert(!strcmp(text, want));
     use_conf(NULL);
     assert(hf_on(HF_SHADOW_PAUSED_FOLLOW));
-    // Installed, but Engine has not done its part yet (the 64-bit Engine's PlanckGUI is
-    // learnt at run time): not under on= until it has, then published at once.
     hf_await(HF_SHADOW_PAUSED_FOLLOW);
     hf_publish();
     read_state(text, sizeof text);
@@ -400,7 +602,7 @@ int main(void) {
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
     snprintf(board, sizeof board, "%s/product-code", dir);
     snprintf(state, sizeof state, "%s/hook-features", dir);
-    write_file(board, "JP21");
+    write_file(board, "JC11S");
     product_code_path = board;
     test_parse();
     test_masks();
@@ -409,7 +611,9 @@ int main(void) {
     test_reverb_tail_switch();
     test_instant_double_switch();
     test_legacy_hifi_setting_ignored();
-    test_phono_out_switch();
+    test_led_brightness_fixes();
+    test_non_rt_malloc_trim();
+    test_p4p_sata_sqlite_mmap();
     test_runtime_hooks();
     test_publish();
     test_concurrent_runtime_off_and_publish();

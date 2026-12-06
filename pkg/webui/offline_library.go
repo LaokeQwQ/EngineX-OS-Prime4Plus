@@ -1301,29 +1301,50 @@ func lookupOfflinePerfData(gwIDs []int64, realPath, title, artist string) (offli
 			if relPath == "" {
 				relPath = streamRel
 			}
-			if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.path IN (?, ?, ?)
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, base, relPath, streamRel); ok {
-				return p, true
+			seen := map[string]bool{}
+			var pathArgs []any
+			for _, raw := range []string{base, relPath, streamRel} {
+				for _, v := range unicodePathVariants(raw) {
+					if !seen[v] {
+						seen[v] = true
+						pathArgs = append(pathArgs, v)
+					}
+				}
 			}
-			if p, ok := queryPerfRow(ctx, db, `
+			if len(pathArgs) > 0 {
+				placeholders := strings.TrimRight(strings.Repeat("?,", len(pathArgs)), ",")
+				if p, ok := queryPerfRow(ctx, db, `
 				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
 				FROM Track t
 				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.filename = ?
+				WHERE t.path IN (`+placeholders+`)
 				  AND length(p.trackData) > 4
 				  AND length(p.overviewWaveFormData) > 4
 				  AND length(p.beatData) > 4
 				ORDER BY t.id DESC
-				LIMIT 1`, base); ok {
-				return p, true
+				LIMIT 1`, pathArgs...); ok {
+					return p, true
+				}
+			}
+			baseVars := unicodePathVariants(base)
+			if len(baseVars) > 0 {
+				fnArgs := make([]any, len(baseVars))
+				for i, v := range baseVars {
+					fnArgs[i] = v
+				}
+				placeholders := strings.TrimRight(strings.Repeat("?,", len(fnArgs)), ",")
+				if p, ok := queryPerfRow(ctx, db, `
+				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+				FROM Track t
+				JOIN PerformanceData p ON p.trackId = t.id
+				WHERE t.filename IN (`+placeholders+`)
+				  AND length(p.trackData) > 4
+				  AND length(p.overviewWaveFormData) > 4
+				  AND length(p.beatData) > 4
+				ORDER BY t.id DESC
+				LIMIT 1`, fnArgs...); ok {
+					return p, true
+				}
 			}
 		}
 		if title != "" {

@@ -128,7 +128,7 @@ func TestSettingsCopyRestartConsentAndByteExactUndo(t *testing.T) {
 	s.uiMu.Lock()
 	changed := s.loadUI()
 	s.uiMu.Unlock()
-	if changed.Waveform != "rgb" || changed.FourDeckRole != "24" || changed.UIScale != 85 {
+	if changed.Waveform != "rgb" || changed.UIScale != 85 {
 		t.Fatalf("wrong applied settings: %+v", changed)
 	}
 	w = copyTestRequest(s, "POST", "/v1/enginex/settings-copy", `{"action":"finish","id":"`+copyTestOpID(t, s)+`","native":{"DisplayFileName":{"type":1,"state":true}}}`, "127.0.0.1:1234", "")
@@ -180,14 +180,14 @@ func TestSettingsCopyUSBCompanionBoundToNativeProfileAndNoRestart(t *testing.T) 
 	if err := os.WriteFile(nativePath, profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=rgb\nfour_deck_role=13\nscope=spotify\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=rgb\nscope=spotify\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.exportCopyUSB(drive); err != nil {
 		t.Fatal(err)
 	}
 	// Receiving deck's identity and account selection must be retained.
-	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=denon\nfour_deck_role=24\nscope=deezer\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=denon\nscope=deezer\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	in := copyControl{Drive: drive, Entries: map[string][]string{"DisplayFileName": {}}, Native: map[string]json.RawMessage{"DisplayFileName": json.RawMessage(`{"type":1,"state":false}`)}}
@@ -214,7 +214,7 @@ func TestSettingsCopyUSBCompanionBoundToNativeProfileAndNoRestart(t *testing.T) 
 	s.uiMu.Lock()
 	result := s.loadUI()
 	s.uiMu.Unlock()
-	if restarts != 0 || result.Waveform != "rgb" || result.FourDeckRole != "24" || result.Scope != "deezer" {
+	if restarts != 0 || result.Waveform != "rgb" || result.Scope != "deezer" {
 		t.Fatalf("USB restart/identity regression: %d %+v", restarts, result)
 	}
 	if err := os.WriteFile(nativePath, append(profile, '\n'), 0600); err != nil {

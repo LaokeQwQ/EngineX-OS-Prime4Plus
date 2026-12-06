@@ -77,13 +77,7 @@ static void test_profile_sso(const char *filename, uintptr_t slot_rva, uintptr_t
 }
 
 int main(int argc, char **argv) {
-#if defined(__aarch64__)
     assert(argc == 2);
-    test_profile_sso(argv[1], 0x2ebe858, 0x73e9e0, 0x2ebed40);
-#else
-    assert(argc == 3);
-    test_profile_sso(argv[1], 0x2cd5e40, 0x589b98, 0x2cd60b4);
-    test_profile_sso(argv[2], 0x2d579d8, 0x59585c, 0x2d57c4c);
-#endif
+    test_profile_sso(argv[1], 0x2d579d8, 0x59585c, 0x2d57c4c);
     return 0;
 }

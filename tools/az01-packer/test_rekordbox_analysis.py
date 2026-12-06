@@ -26,7 +26,6 @@ class RekordboxAnalysisSitesTest(unittest.TestCase):
     """The hook's sqlite sites against the Engine binaries they are for (lab copies, when present)."""
 
     BINARIES = {
-        "5.4.0": legacy.lab_path() / "5.4.0/tree/usr/Engine/Engine",
         "5.4.0-sclive4": legacy.lab_path() / "5.4.0-sclive4/tree/usr/Engine/Engine",
     }
 

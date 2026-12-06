@@ -165,8 +165,8 @@ func TestJC11DisplayRoleWithEngineXAndCDJ(t *testing.T) {
 			s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{MediaCache: cache}}, nil)
 			defer s.Close()
 			os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("prolink_share=1\n"), 0600)
-			if s.activeRole(uiSettings{}) != "" || s.activeRole(uiSettings{FourDeckWaveform: true}) != "12" {
-				t.Fatal("console must opt into role 12")
+			if s.activeRole(uiSettings{}) != "" {
+				t.Fatal("missing role file must yield empty activeRole")
 			}
 			dev.LastSeen = time.Now()
 			prolinkMu.Lock()
@@ -179,7 +179,7 @@ func TestJC11DisplayRoleWithEngineXAndCDJ(t *testing.T) {
 				p := peerDeck{deckState: deckState{Deck: src, Key: "track-a"}, ip: "192.0.2.1", at: now}
 				s.shadow.peerDecks = map[int]peerDeck{src: p}
 				s.shadow.display.entries = map[string]*shadowDisplayEntry{displayPeerID(p): {asset: testDisplayAsset()}}
-				decks := s.shadowComposeDisplay(s.activeRole(uiSettings{FourDeckWaveform: true}), now)
+				decks := s.shadowComposeDisplay("12", now)
 				if len(decks) != 2 || decks[0].Deck != 3 || decks[1].Deck != 4 || decks[0].MetadataOnly || decks[1].MetadataOnly {
 					t.Fatalf("source deck %d: %+v", src, decks)
 				}
@@ -203,7 +203,7 @@ func TestConsoleHostCDJLineInDisplay(t *testing.T) {
 	fourDeckRolePath = filepath.Join(t.TempDir(), "missing-role")
 	deviceCompatiblePath = filepath.Join(t.TempDir(), "compatible")
 	defer func() { fourDeckRolePath, deviceCompatiblePath = oldRole, oldCompatible }()
-	os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11\x00rockchip,rk3288\x00"), 0600)
+	os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11s\x00rockchip,rk3288\x00"), 0600)
 
 	cache, dev := cachedDisplayCDJ(t)
 	dev.Number = 4 // CDJ set to Player 4 as in Reddit user report
@@ -215,7 +215,7 @@ func TestConsoleHostCDJLineInDisplay(t *testing.T) {
 	now := time.Now()
 
 	// 1 CDJ (Player 4) with Channel 3 set to Line In: maps to Deck 3.
-	decks := s.shadowComposeDisplay(s.activeRole(uiSettings{FourDeckWaveform: true}), now, []int{3})
+	decks := s.shadowComposeDisplay("12", now, []int{3})
 	if len(decks) != 1 || decks[0].Deck != 3 || decks[0].MetadataOnly {
 		t.Fatalf("CDJ on Channel 3 Line: %+v", decks)
 	}
@@ -235,13 +235,13 @@ func TestConsoleHostCDJLineInDisplay(t *testing.T) {
 	postedDevices[s][deviceKey(dev2)] = dev2
 	prolinkMu.Unlock()
 
-	decks2 := s.shadowComposeDisplay(s.activeRole(uiSettings{FourDeckWaveform: true}), now, []int{3, 4})
+	decks2 := s.shadowComposeDisplay("12", now, []int{3, 4})
 	if len(decks2) != 2 || decks2[0].Deck != 3 || decks2[1].Deck != 4 {
 		t.Fatalf("2 CDJs on Channels 3 and 4 Line: %+v", decks2)
 	}
 
 	// Without Line channels on console: retains status quo (decks 3 and 4).
-	noLine := s.shadowComposeDisplay(s.activeRole(uiSettings{FourDeckWaveform: true}), now, nil)
+	noLine := s.shadowComposeDisplay("12", now, nil)
 	if len(noLine) != 2 || noLine[0].Deck != 3 || noLine[1].Deck != 4 {
 		t.Fatalf("expected status quo without Line channels on console, got %+v", noLine)
 	}
@@ -1215,17 +1215,20 @@ func TestCDJOverviewFiltersBeatBeyondPDBDuration(t *testing.T) {
 func consoleLineHTTPServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	oldRole, oldCompatible := fourDeckRolePath, deviceCompatiblePath
-	fourDeckRolePath = filepath.Join(t.TempDir(), "missing-role")
+	fourDeckRolePath = filepath.Join(t.TempDir(), "role")
 	deviceCompatiblePath = filepath.Join(t.TempDir(), "compatible")
 	t.Cleanup(func() { fourDeckRolePath, deviceCompatiblePath = oldRole, oldCompatible })
-	if err := os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11\x00"), 0600); err != nil {
+	if err := os.WriteFile(fourDeckRolePath, []byte("12"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11s\x00"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	cache, dev := cachedDisplayCDJ(t)
 	s := displayCDJServer(t, cache, dev)
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	if code, _ := uiPost(t, srv.URL, "fourDeckWaveform=1&prolinkShare=1&shadowMode=cdj"); code != http.StatusOK {
+	if code, _ := uiPost(t, srv.URL, "prolinkShare=1&shadowMode=cdj"); code != http.StatusOK {
 		t.Fatalf("enable shadow: %d", code)
 	}
 	return s, srv.URL

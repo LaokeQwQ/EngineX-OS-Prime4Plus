@@ -2,6 +2,8 @@ package webui
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -138,6 +140,52 @@ func TestDriveKind(t *testing.T) {
 		if got := driveKind(c.dev, c.sys); got != c.want {
 			t.Errorf("%s: %s, want %s", c.dev, got, c.want)
 		}
+	}
+}
+
+func TestDriveKindPRIME4PlusInternalSATA(t *testing.T) {
+	mkUSB := func(host, port, vid, pid, rem, disk, part string) string {
+		t.Helper()
+		base := filepath.Join(t.TempDir(), "sys", "devices", "platform", host, "usb1", "1-1", port)
+		blk := filepath.Join(base, port+":1.0", "host0", "target0:0:0", "0:0:0:0", "block", disk)
+		target := blk
+		if part != "" {
+			target = filepath.Join(blk, part)
+		}
+		if err := os.MkdirAll(target, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "idVendor"), []byte(vid+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "idProduct"), []byte(pid+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(blk, "removable"), []byte(rem+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+
+	cases := []struct {
+		name string
+		dev  string
+		sys  string
+		want string
+	}{
+		{"internal JMS578 on port 1-1.4 partition", "/dev/sda1", mkUSB("ff500000.usb", "1-1.4", "152d", "0578", "1", "sda", "sda1"), "hd"},
+		{"internal JMS578 on port 1-1.4 whole disk", "/dev/sda", mkUSB("ff500000.usb", "1-1.4", "152d", "0578", "0", "sda", ""), "hd"},
+		{"internal JMS578 removable=0 on ff500000.usb", "/dev/sdb1", mkUSB("ff500000.usb", "1-1.3", "152d", "0578", "0", "sdb", "sdb1"), "hd"},
+		{"external JMS578 removable=1 on other port", "/dev/sdc1", mkUSB("ff500000.usb", "1-1.2", "152d", "0578", "1", "sdc", "sdc1"), "usb"},
+		{"external USB stick removable=0 on ff500000.usb", "/dev/sdd1", mkUSB("ff500000.usb", "1-1.4", "0781", "5581", "0", "sdd", "sdd1"), "usb"},
+		{"JMS578 on different USB controller", "/dev/sde1", mkUSB("ff540000.usb", "1-1.4", "152d", "0578", "0", "sde", "sde1"), "usb"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := driveKind(tc.dev, tc.sys); got != tc.want {
+				t.Fatalf("driveKind(%s, %s) = %q, want %q", tc.dev, tc.sys, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -316,5 +364,93 @@ func TestWiFiDropConsoleUIContract(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html missing %q", want)
 		}
+	}
+}
+
+func TestCJKUnicodeFAT32FilenamesAndSQLiteLookup(t *testing.T) {
+	// 1. NFD Japanese dakuten (が), Korean Hangul Jamo (한글), Latin (Café) -> NFC.
+	nfdJP := "か\u3099きくけこ - 夜に駆ける.flac"
+	gotJP := dropFileName(nfdJP)
+	if gotJP != "がきくけこ - 夜に駆ける.flac" {
+		t.Fatalf("Japanese NFD not normalized to NFC: %q", gotJP)
+	}
+	nfdKR := "\u1112\u1161\u11ab\u1100\u1173\u11af.mp3" // 한글 in NFD Jamo
+	gotKR := dropFileName(nfdKR)
+	if gotKR != "한글.mp3" {
+		t.Fatalf("Korean NFD Jamo not normalized to NFC: %q", gotKR)
+	}
+	nfdLatin := "Cafe\u0301: Mix*1?\"<>|.wav"
+	gotLatin := dropFileName(nfdLatin)
+	if gotLatin != "Café_ Mix_1_____.wav" {
+		t.Fatalf("Latin NFD + FAT32 chars: got %q", gotLatin)
+	}
+
+	// 2. Trailing dots/spaces and ASCII control characters stripped; Windows reserved basenames neutralized.
+	if got := dropFileName("Track\x01Name... .mp3"); got != "TrackName.mp3" {
+		t.Fatalf("trailing dots/control chars: got %q", got)
+	}
+	for _, res := range []string{"CON.mp3", "prn.flac", "AUX.wav", "nul.aiff", "COM1.mp3", "lpt9.ogg"} {
+		got := dropFileName(res)
+		if !strings.HasPrefix(got, "_") || !plainName(got) {
+			t.Fatalf("reserved name %q -> %q (plainName=%v)", res, got, plainName(got))
+		}
+	}
+
+	// 3. Long CJK filename (>255 UTF-8 bytes) capped on valid rune boundary, and saveDrop collision suffix stays <= 255 bytes.
+	longCJK := strings.Repeat("中文歌曲名", 30) + ".flac" // 455 bytes
+	capped := dropFileName(longCJK)
+	if len(capped) > 255 || !strings.HasSuffix(capped, ".flac") || !plainName(capped) {
+		t.Fatalf("long CJK cap failed: len=%d name=%q", len(capped), capped)
+	}
+	dir := t.TempDir()
+	first, err := saveDrop(dir, dir, capped, strings.NewReader("audio1"))
+	if err != nil || len(first) > 255 {
+		t.Fatalf("first saveDrop: %v len=%d", err, len(first))
+	}
+	second, err := saveDrop(dir, dir, capped, strings.NewReader("audio2"))
+	if err != nil || len(second) > 255 || second == first || !strings.HasSuffix(second, " (2).flac") {
+		t.Fatalf("collision saveDrop: err=%v len=%d second=%q", err, len(second), second)
+	}
+
+	// 4. dropPlaylist normalizes NFC CJK/JP, strips FAT32 chars, and still rejects traversal/hidden names.
+	if got := dropPlaylist("夜に駆ける: Set*1... "); got != "夜に駆ける_ Set_1" || !plainName(got) {
+		t.Fatalf("dropPlaylist CJK: %q", got)
+	}
+	for _, bad := range []string{"..", "../x", "a/b", `a\b`, ".hidden"} {
+		if got := dropPlaylist(bad); got != "" {
+			t.Fatalf("dropPlaylist(%q) = %q, want empty", bad, got)
+		}
+	}
+
+	// 5. stemsFileName sanitizes FAT32 chars, NFC, reserved names, and caps to <=255 UTF-8 bytes.
+	if got := stemsFileName("Cafe\u0301: DJ?", "Track*<1>|\"#", ".flac"); strings.ContainsAny(got, `:*?"<>|/#?%`) || !strings.HasPrefix(got, "Café") {
+		t.Fatalf("stemsFileName sanitization: %q", got)
+	}
+	if got := stemsFileName("", "CON", ".mp3"); !strings.HasPrefix(got, "_") {
+		t.Fatalf("stemsFileName reserved CON: %q", got)
+	}
+	if got := stemsFileName(strings.Repeat("日本語", 40), strings.Repeat("テスト", 40), ".flac"); len(got)+len(".flac") > 255 {
+		t.Fatalf("stemsFileName exceeded 255 bytes: %d", len(got)+len(".flac"))
+	}
+
+	// 6. SQLite internalTrackID matches macOS NFD Track rows when queried by NFC path (and vice versa).
+	dbPath := filepath.Join(t.TempDir(), "m.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, filename TEXT, path TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	lib := t.TempDir()
+	nfdFile := "か\u3099き.mp3"
+	nfcFile := "がき.mp3"
+	if _, err := db.Exec(`INSERT INTO Track (id, filename, path) VALUES (42, ?, ?)`, nfdFile, "../Music/"+nfdFile); err != nil {
+		t.Fatal(err)
+	}
+	gotID, err := internalTrackID(context.Background(), db, lib, filepath.Join(lib, "..", "Music", nfcFile))
+	if err != nil || gotID != 42 {
+		t.Fatalf("internalTrackID NFC->NFD lookup: id=%d err=%v, want 42", gotID, err)
 	}
 }

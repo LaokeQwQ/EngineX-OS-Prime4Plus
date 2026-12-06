@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // DeviceSQL string encodings (see Deep Symmetry crate-digger rekordbox_pdb.ksy).
@@ -15,6 +16,20 @@ const (
 )
 
 var errShortString = errors.New("rekordbox: truncated DeviceSQL string")
+
+// decodeDeviceSQLASCII preserves valid ASCII/UTF-8 bytes and decodes legacy
+// ISO-8859-1 / Latin-1 high bytes (0x80..0xFF) to valid UTF-8 runes.
+func decodeDeviceSQLASCII(body []byte) string {
+	if utf8.Valid(body) {
+		return string(body)
+	}
+	var b strings.Builder
+	b.Grow(len(body) * 2)
+	for _, c := range body {
+		b.WriteRune(rune(c))
+	}
+	return b.String()
+}
 
 // readDeviceSQLString decodes the DeviceSQL string starting at buf[off].
 func readDeviceSQLString(buf []byte, off int) (string, error) {
@@ -30,7 +45,7 @@ func readDeviceSQLString(buf []byte, off int) (string, error) {
 		if off+n > len(buf) {
 			return "", errShortString
 		}
-		return string(buf[off+1 : off+n]), nil
+		return decodeDeviceSQLASCII(buf[off+1 : off+n]), nil
 	}
 	if off+4 > len(buf) {
 		return "", errShortString
@@ -42,7 +57,7 @@ func readDeviceSQLString(buf []byte, off int) (string, error) {
 	body := buf[off+4 : off+n]
 	switch kind {
 	case strKindLongASCII:
-		return string(body), nil
+		return decodeDeviceSQLASCII(body), nil
 	case strKindLongUTF16:
 		if len(body)%2 != 0 {
 			body = body[:len(body)-1]

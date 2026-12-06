@@ -90,8 +90,10 @@ func TestRunCancellationWhileWaitingForSemaphore(t *testing.T) {
 	sem := d.sem
 	d.mu.Unlock()
 
-	// Hold the single semaphore slot so job1 blocks waiting for it.
-	sem <- struct{}{}
+	// Hold all semaphore slots so job1 blocks waiting for one.
+	for range cap(sem) {
+		sem <- struct{}{}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -104,7 +106,9 @@ func TestRunCancellationWhileWaitingForSemaphore(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued job did not abort when daemon context canceled")
 	}
-	<-sem
+	for range cap(sem) {
+		<-sem
+	}
 
 	d.mu.Lock()
 	j := d.jobs["job1"]

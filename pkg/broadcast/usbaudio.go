@@ -185,10 +185,52 @@ type USBAudioManager struct {
 	cfg        USBAudioConfig
 }
 
+const (
+	usbAudioBundleScript = "/data/enginex/bundle/bin/enginex-usb-audio"
+	usbAudioLegacyScript = "/usr/sbin/enginex-usb-audio"
+)
+
+// Overridable in tests so script resolution is deterministic off the deck.
+var (
+	usbAudioExecutable = os.Executable
+	usbAudioBundlePath = usbAudioBundleScript
+	usbAudioLegacyPath = usbAudioLegacyScript
+)
+
+func isExecutableFile(path string) bool {
+	if path == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0111 != 0
+}
+
+// resolveUSBAudioScript locates enginex-usb-audio across Gen-2 bundle and legacy installs:
+//  1. ENGINEX_USB_AUDIO_SCRIPT env var
+//  2. Sibling of os.Executable() (e.g. /data/enginex/bundle/bin/enginex-usb-audio)
+//  3. /data/enginex/bundle/bin/enginex-usb-audio
+//  4. /usr/sbin/enginex-usb-audio
+func resolveUSBAudioScript() string {
+	if env := strings.TrimSpace(os.Getenv("ENGINEX_USB_AUDIO_SCRIPT")); env != "" {
+		return env
+	}
+	var candidates []string
+	if exe, err := usbAudioExecutable(); err == nil && exe != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "enginex-usb-audio"))
+	}
+	candidates = append(candidates, usbAudioBundlePath, usbAudioLegacyPath)
+	for _, c := range candidates {
+		if isExecutableFile(c) {
+			return c
+		}
+	}
+	return usbAudioLegacyPath
+}
+
 // NewUSBAudioManager creates a new USBAudioManager.
 func NewUSBAudioManager(configPath, scriptPath, cardsPath string) *USBAudioManager {
 	if scriptPath == "" {
-		scriptPath = "/usr/sbin/enginex-usb-audio"
+		scriptPath = resolveUSBAudioScript()
 	}
 	if cardsPath == "" {
 		cardsPath = "/proc/asound/cards"
@@ -298,7 +340,7 @@ func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
 	}
 
 	// Invoke script if present and executable
-	if st, err := os.Stat(m.scriptPath); err == nil && st.Mode()&0111 != 0 {
+	if isExecutableFile(m.scriptPath) {
 		if cfg.GadgetUAC2 {
 			run("enable-uac2", strconv.Itoa(cfg.SampleRate)) // the rate the gadget offers the computer
 		} else {

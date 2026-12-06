@@ -151,7 +151,7 @@ func releaseServerTag(t *testing.T, b bundleFile, digest string, downloads *int,
 	if digest == "" {
 		digest = "sha256:" + sha(t, b.Path)
 	}
-	mux.HandleFunc("/repos/Cd1s/EngineX-OS/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/"+defaultGitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"tag_name": tag, "assets": []map[string]string{
 			{"name": "SC5000-" + b.Version + "-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img", "browser_download_url": srv.URL + "/dl/img", "digest": "sha256:00"},
 			{"name": name, "browser_download_url": srv.URL + "/dl/" + name, "digest": digest},
@@ -224,7 +224,7 @@ func announceFrom(t *testing.T, src string, udpPort int, pkt []byte) {
 func testOpts(t *testing.T) *options {
 	t.Helper()
 	return &options{
-		Repo: "Cd1s/EngineX-OS", Yes: true, USB: &testUSB{},
+		Repo: defaultGitHubRepo, Yes: true, USB: &testUSB{},
 		AirDAddr: fmt.Sprintf("127.0.0.1:%d", freeUDP(t)),
 		EAASAddr: fmt.Sprintf("127.0.0.1:%d", freeUDP(t)),
 		AirDWait: 800 * time.Millisecond,
@@ -2043,7 +2043,7 @@ func gen2ImageReleaseServer(t *testing.T, imgPath string, alsoBundlePath string,
 	mux := http.NewServeMux()
 	imgName := filepath.Base(imgPath)
 	imgDigest := "sha256:" + sha(t, imgPath)
-	mux.HandleFunc("/repos/Cd1s/EngineX-OS/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/"+defaultGitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		var assets []map[string]string
 		assets = append(assets, map[string]string{
 			"name":                 "SC5000-5.3.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img",
@@ -2419,7 +2419,7 @@ func TestGen2SameVersionReReleaseReplacesStaleWorkDirPackage(t *testing.T) {
 	var srv *httptest.Server
 	srv = signedTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/Cd1s/EngineX-OS/releases/latest":
+		case "/repos/" + defaultGitHubRepo + "/releases/latest":
 			json.NewEncoder(w).Encode(map[string]any{
 				"tag_name": "v5.3.0.4-r3",
 				"assets": []map[string]string{{

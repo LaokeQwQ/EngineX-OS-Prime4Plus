@@ -49,7 +49,7 @@ static void reset(unsigned decks) {
     shadow_capture_waveform_item(&planck);
     build = NULL;
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
-        if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) build = &engine_builds[i];
     assert(build && build->shadow_array_offset == offsetof(__typeof__(planck), begin));
 }
 
@@ -264,8 +264,8 @@ static void test_install_refuses_unverified_engines(void) {
         assert(!install_shadow_position_hooks((uintptr_t)image, 4096) && !shadow_feed);
     }
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
-        if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
-    assert(build->shadow_position_fn == 0x4f72dc && build->shadow_capture_site == 0xab3574);
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) build = &engine_builds[i];
+    assert(build->shadow_position_fn == 0x5004f4 && build->shadow_capture_site == 0xab58cc);
     puts("an Engine without a verified site keeps its own function: PASS");
 }
 
@@ -336,7 +336,7 @@ static void test_install_by_pointer(void) {
     pointer.shadow_owner_slot = 0x2b00040;
     pointer.shadow_owner_fn = 0x9000;
     build = &pointer;
-    size_t size = 0x2c00000, page = 4096;
+    size_t size = 0x2e00000, page = 4096;
     unsigned char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     memcpy(image + pointer.shadow_position_fn, pointer.shadow_position_prefix, pointer.shadow_position_prefix_size);

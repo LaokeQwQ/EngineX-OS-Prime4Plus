@@ -294,12 +294,11 @@ func TestResolveRemoteFile(t *testing.T) {
 }
 
 func TestRemoteSide(t *testing.T) {
-	for deck, want := range map[int]string{1: "left", 2: "right", 3: "left", 4: "right", 5: ""} {
-		if got := remoteSide("SCLIVE4", deck); got != want {
-			t.Errorf("SCLIVE4 deck %d = %q, want %q", deck, got, want)
-		}
-		if got := remoteSide("JP21", deck); got != want {
-			t.Errorf("JP21 deck %d = %q, want %q", deck, got, want)
+	for _, board := range []string{"SCLIVE4", "JP21", "PRIME4PLUS", "JC11S"} {
+		for deck, want := range map[int]string{1: "left", 2: "right", 3: "left", 4: "right", 5: ""} {
+			if got := remoteSide(board, deck); got != want {
+				t.Errorf("%s deck %d = %q, want %q", board, deck, got, want)
+			}
 		}
 	}
 	if remoteSide("JP07", 1) != "" {

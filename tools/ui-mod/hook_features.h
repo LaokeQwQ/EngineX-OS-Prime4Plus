@@ -37,14 +37,10 @@
     X(READONLY_STICKS, "readonly-sticks") \
     X(LIMITER_MENU, "limiter-menu") \
     X(STEMS_EQ, "stems-eq") \
-    X(SWEEP_FX, "sweep-fx") \
     X(ZOOM30, "zoom30") \
     X(REC_STREAMING, "rec-streaming") \
-    X(AUX_INPUT, "aux-input") \
-    X(FOUR_DECK, "four-deck") \
     X(INSTANT_DOUBLE, "instant-double") \
     X(DSP_GUARDS, "dsp-guards") \
-    X(PHONO_OUT, "phono-out") \
     X(REVERB_TAIL, "reverb-tail") \
     X(SQLITE_TUNING, "sqlite-tuning") \
     X(TELEMETRY_BLOCK, "telemetry-block") \
@@ -79,7 +75,6 @@ static const char *const hf_names[HF_COUNT] = {
 #define HF_CONFIG(feature, word) (hf_on(feature) ? (uint32_t)(word) : UINT32_C(0xe320f000))
 #define HF_CONFIG_COPY(feature, dst, src, size) do { if (hf_on(feature)) memcpy(dst, src, size); } while (0)
 #define HF_INTERPOSE(feature) _Static_assert((feature) >= HF_ALWAYS && (feature) < HF_COUNT, "missing hook feature");
-#define AZ04_EXEMPT(reason)
 
 #ifndef ENGINEX_HOOK_DISABLE
 #define ENGINEX_HOOK_DISABLE ""
@@ -178,7 +173,6 @@ static void hf_log(const char *text) {
 
 static uint64_t hf_with_needs(uint64_t mask) {
     if (mask & (UINT64_C(1) << HF_SSO)) mask |= UINT64_C(1) << HF_GATEWAY;
-    if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= UINT64_C(1) << HF_PHONO_OUT;
     return mask;
 }
 

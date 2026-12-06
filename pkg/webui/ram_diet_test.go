@@ -139,13 +139,15 @@ func TestShadowLazyDebugAndRelease(t *testing.T) {
 	}
 	s.shadow.dbg.mu.Unlock()
 
-	// Turning FourDeckWaveform off releases display caches.
+	// Turning ConsoleLineView off releases display caches on PRIME 4+.
+	s.shadow.model = "PRIME4PLUS"
+	s.applyShadowFlags(uiSettings{ConsoleLineView: true})
 	s.shadow.display.mu.Lock()
 	s.shadow.display.entries = map[string]*shadowDisplayEntry{"k": {at: time.Now()}}
 	s.shadow.display.mu.Unlock()
 	s.uiMu.Lock()
 	v := s.loadUI()
-	v.FourDeckWaveform = false
+	v.ConsoleLineView = false
 	err := s.saveUI(v)
 	s.uiMu.Unlock()
 	if err != nil {
@@ -154,7 +156,7 @@ func TestShadowLazyDebugAndRelease(t *testing.T) {
 	s.shadow.display.mu.Lock()
 	if s.shadow.display.entries != nil {
 		s.shadow.display.mu.Unlock()
-		t.Fatal("display cache not released when FourDeckWaveform disabled")
+		t.Fatal("display cache not released when ConsoleLineView disabled")
 	}
 	s.shadow.display.mu.Unlock()
 }

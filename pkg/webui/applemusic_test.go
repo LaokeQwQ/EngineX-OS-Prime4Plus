@@ -134,7 +134,7 @@ func TestAppleMusicPageOffersMusicKitWithOwnToken(t *testing.T) {
 // stays hidden when no developer token could be found.
 func TestAppleMusicPageFallsBackToBookmarklet(t *testing.T) {
 	p := appleMusicPhonePage(1, "/m/applemusic?t=x", "tok")
-	if !strings.Contains(p, `id="amb" hidden`) || !strings.Contains(p, "javascript:void(") || !strings.Contains(p, `getElementById("amb").hidden=false`) || !strings.Contains(p, `build:"5.3.0.2"`) {
+	if !strings.Contains(p, `id="amb" hidden`) || !strings.Contains(p, "javascript:void(") || !strings.Contains(p, `getElementById("amb").hidden=false`) || !strings.Contains(p, `build:"5.4.0"`) {
 		t.Fatalf("page: %s", p)
 	}
 	if strings.Contains(appleMusicPhonePage(0, "/m/applemusic?t=x", ""), "musickit.js") {

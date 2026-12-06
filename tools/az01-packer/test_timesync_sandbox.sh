@@ -125,8 +125,8 @@ CAPPY
     cat > "$R/etc/hosts" << 'HOSTS'
 127.0.0.1 localhost
 127.0.0.99 time.google.com time1.google.com time2.google.com time3.google.com time4.google.com
-127.0.0.99 ntp.aliyun.com
-127.0.0.10 ntp.tencent.com time.apple.com time.cloudflare.com pool.ntp.org
+127.0.0.99 ntp.aliyun.com ntp1.aliyun.com
+127.0.0.10 ntp.tencent.com ntp.ntsc.ac.cn cn.ntp.org.cn ntp.tuna.tsinghua.edu.cn time.apple.com
 127.0.0.10 api.inmusicbrands.com
 HOSTS
 
@@ -492,8 +492,14 @@ managed = sorted(p.relative_to(repo / "rootfs-overlay/etc").as_posix()
 bspec = importlib.util.spec_from_file_location("build_data_bundle", repo / "tools/az01-packer/build-data-bundle.py")
 bdb = importlib.util.module_from_spec(bspec); bspec.loader.exec_module(bdb)
 ntp = (repo / "rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf").read_text()
+block_udev = (repo / "rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules").read_text()
+sd_udev = (repo / "rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules").read_text()
 # The same placeholders, in the same order, as build-data-bundle.py's boot-activate.sh.
-ba = bdb.BOOT_ACTIVATE.replace("@SWAP_UNDO@", bdb.SWAP_UNDO).replace("@MIGRATE_IF_DEFAULT@", bdb.MIGRATE_IF_DEFAULT).replace("@TIMESYNCD_DROPIN@", ntp)
+ba = (bdb.BOOT_ACTIVATE.replace("@SWAP_UNDO@", bdb.SWAP_UNDO)
+      .replace("@MIGRATE_IF_DEFAULT@", bdb.MIGRATE_IF_DEFAULT)
+      .replace("@TIMESYNCD_DROPIN@", ntp)
+      .replace("@BLOCK_TUNE_UDEV@", block_udev)
+      .replace("@SD_HIGHSPEED_UDEV@", sd_udev))
 # Stop before daemon startup at the bottom of boot-activate.sh; we start timesyncd under vclock_shim below.
 ba = ba.split("# Sticks mounted before this ran")[0] + "\nrestore_gen2_timezone 0 || :\n"
 (w / "gen2-boot-activate.sh").write_text(ba)

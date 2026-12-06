@@ -1409,6 +1409,26 @@ type pendingTrackPathUpdate struct {
 	newName string
 }
 
+func trackHasIsAvailableCol(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}) bool {
+	rows, err := q.Query(`PRAGMA main.table_info("Track")`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && strings.EqualFold(name, "isAvailable") {
+			return true
+		}
+	}
+	return false
+}
+
 func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrackPathUpdate, r *Report) (committed int, lastUncommittedID int64, err error) {
 	if len(batch) == 0 {
 		return 0, 0, nil
@@ -1416,6 +1436,7 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 	if ctx.Err() != nil {
 		return 0, batch[0].row.id, nil
 	}
+	hasAvail := trackHasIsAvailableCol(tx)
 	batchFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
@@ -1423,7 +1444,11 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 			break
 		}
 		if upd.row.filename == upd.newName {
-			_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			if hasAvail {
+				_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			} else {
+				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			}
 		} else {
 			var lastEditType string
 			var lastEditTime any
@@ -1436,7 +1461,12 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 					lastEditTime = []byte{}
 				}
-				if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path); err == nil {
+				if hasAvail {
+					_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+				} else {
+					_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+				}
+				if err == nil {
 					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
 				}
 			}
@@ -1471,6 +1501,7 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 	if err != nil {
 		return 0, batch[0].row.id, err
 	}
+	hasAvail := trackHasIsAvailableCol(tx)
 	batchFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
@@ -1478,7 +1509,11 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 			break
 		}
 		if upd.row.filename == upd.newName {
-			_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			if hasAvail {
+				_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			} else {
+				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			}
 		} else {
 			var lastEditType string
 			var lastEditTime any
@@ -1491,7 +1526,12 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 					lastEditTime = []byte{}
 				}
-				if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path); err == nil {
+				if hasAvail {
+					_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+				} else {
+					_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+				}
+				if err == nil {
 					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
 				}
 			}

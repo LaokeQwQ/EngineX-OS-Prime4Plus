@@ -68,9 +68,12 @@ func (l *remoteLoader) setBoard(board string) {
 	l.mu.Unlock()
 }
 
-// remoteSide maps a deck number to the side of the SC LIVE 4 (JP21).
+// remoteSide maps a deck number to the physical side on 4-deck consoles
+// (SC LIVE 4 JP21 and PRIME 4+ JC11S).
 func remoteSide(board string, deck int) string {
-	if board != "JP21" && board != "SCLIVE4" {
+	switch board {
+	case "JP21", "SCLIVE4", "JC11S", "PRIME4PLUS":
+	default:
 		return ""
 	}
 	switch deck {

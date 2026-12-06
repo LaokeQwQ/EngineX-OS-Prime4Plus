@@ -57,6 +57,9 @@ var installerExecutable = os.Executable
 type options struct {
 	Bundle, Backup, Key, Password string
 	Repo, API                     string
+	Mirror                        string   // auto, gh-proxy, or off
+	MirrorBase                    string   // optional GH-Proxy base override for tests (default https://gh-proxy.org/)
+	GeoIPURLs                     []string // optional GeoIP probe URLs for tests
 	Yes                           bool
 	Uninstall                     bool
 	RestoreStock                  bool
@@ -73,6 +76,9 @@ type options struct {
 	In                            io.Reader
 	ListUSB                       func(context.Context) string // host USB devices, one "vid:pid name" per line
 	hinted                        map[string]bool
+	mirrorMu                      sync.Mutex
+	chinaChecked                  bool
+	chinaDetected                 bool
 	// release is the tag the signed list of the package fetched from GitHub (or kept from such a
 	// download) proves; empty for a file the user named. modeA checks it against the deck.
 	release string
@@ -80,10 +86,13 @@ type options struct {
 
 func (o *options) defaults() {
 	if o.Repo == "" {
-		o.Repo = "Cd1s/EngineX-OS"
+		o.Repo = defaultGitHubRepo
 	}
 	if o.API == "" {
 		o.API = "https://api.github.com"
+	}
+	if o.Mirror == "" {
+		o.Mirror = defaultMirrorMode
 	}
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: 10 * time.Minute}
@@ -150,6 +159,15 @@ func (o *options) say(zh, en string) {
 // firstGenGuide is shown at start-up and when no deck is found: the first-generation decks
 // are invisible to this tool in normal operation (#104, "flasher doesn't see Prime Go").
 const firstGenGuide = `==================================================================
+ EngineX OS Installer · Denon DJ PRIME 4+ (JC11S) Edition
+ [推荐 / Primary: Denon DJ PRIME 4+ (JC11S, Engine OS 5.4.0+)]
+  保持 PRIME 4+ 正常开机并与电脑在同一局域网，或进入 Firmware Update Mode 并连接 USB-B 线，
+  本工具将自动识别 PRIME 4+ 并完成一键安装 / 升级。
+  Keep PRIME 4+ powered on in the same LAN as this computer, or boot into Firmware Update Mode
+  and connect USB-B; this installer detects PRIME 4+ automatically for 1-click install/update.
+ [二代机 / 2nd-gen: PRIME 4+, SC LIVE 2/4, Mixstream Pro+/Go, PRIME GO+, PRIME 4 G2, SYSTEM ONE]
+  碟机正常开机，并与电脑在同一 Wi-Fi / 局域网，本工具会自动发现并一键安装。
+  Keep the deck powered on and on the same Wi-Fi / LAN as this computer; it is found and installed automatically.
  [一代机 / 1st-gen: SC5000 SC5000M SC6000 SC6000M PRIME GO PRIME 4 PRIME 2 Mixstream Pro]
   本工具在碟机正常开机时看不到一代机 / this tool cannot see a 1st-gen deck while it runs normally.
   方式 A（最简单，无需电脑）/ Option A (easiest, no computer):
@@ -162,9 +180,6 @@ const firstGenGuide = `=========================================================
     （进入电脑更新模式，USB ID 15e4:d006 等），再接 USB-B 线运行本工具。
     First tap Settings -> Update -> Reboot to Computer Update Mode on the deck
     (USB IDs 15e4:d006 and other model-specific IDs), then connect the USB-B cable and run this tool.
- [二代机 / 2nd-gen: SC LIVE 2/4, Mixstream Pro+/Go, PRIME 4+, PRIME GO+, PRIME 4 G2, SYSTEM ONE]
-  碟机正常开机，并与电脑在同一 Wi-Fi / 局域网，本工具会自动发现并一键安装。
-  Keep the deck powered on and on the same Wi-Fi / LAN as this computer; it is found and installed automatically.
 ==================================================================`
 
 func (o *options) guide() { fmt.Fprintln(o.Out, firstGenGuide) }
@@ -676,21 +691,37 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 }
 
 func getJSON(ctx context.Context, o *options, url string, v any) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return err
+	candidates := githubCandidates(ctx, o, url)
+	var lastErr error
+	for _, target := range candidates {
+		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", "enginex-installer")
+		resp, err := o.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			continue
+		}
+		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v)
+		resp.Body.Close()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
 	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v)
+	return lastErr
 }
 
 func download(ctx context.Context, o *options, url, wantSHA, dest string) error {
@@ -698,6 +729,22 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 }
 
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
+	candidates := githubCandidates(ctx, o, url)
+	var lastErr error
+	for _, target := range candidates {
+		err := downloadOne(ctx, o, target, wantSHA, dest, limit)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return lastErr
+}
+
+func downloadOne(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
@@ -1250,8 +1297,8 @@ func firewallHint(o *options) {
 	default:
 		how = "sudo ufw allow 51337/udp && sudo ufw allow 11224/udp   (firewalld: sudo firewall-cmd --add-port=51337/udp --add-port=11224/udp)"
 	}
-	o.say("局域网里没有碟机应答。如果电脑开着防火墙，请放行 UDP 51337（StageLinQ）与 11224（EAAS）后重试：\n  "+how+"\n  原厂未解锁的二代机（如 Mixstream Pro+、SC LIVE 系列）也可以直接进入 Firmware Update Mode 并用 USB 线连接后再运行本工具。",
-		"No deck answered on the LAN. If this computer runs a firewall, allow UDP 51337 (StageLinQ) and 11224 (EAAS) and try again:\n  "+how+"\n  A stock 2nd-gen deck (e.g. Mixstream Pro+, SC LIVE) can also be booted into Firmware Update Mode and connected via USB before running this tool.")
+	o.say("局域网里没有碟机应答。如果电脑开着防火墙，请放行 UDP 51337（StageLinQ）与 11224（EAAS）后重试：\n  "+how+"\n  原厂未解锁的二代机（如 Denon DJ PRIME 4+ / JC11S、SC LIVE、Mixstream Pro+）也可以直接进入 Firmware Update Mode 并用 USB 线连接后再运行本工具。",
+		"No deck answered on the LAN. If this computer runs a firewall, allow UDP 51337 (StageLinQ) and 11224 (EAAS) and try again:\n  "+how+"\n  A stock 2nd-gen deck (e.g. Denon DJ PRIME 4+ / JC11S, SC LIVE, Mixstream Pro+) can also be booted into Firmware Update Mode and connected via USB before running this tool.")
 }
 
 // modeAB: a stock deck is on the LAN but has no SSH. Ask the user to put it in fastboot and wait.
@@ -1717,6 +1764,13 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 func run(ctx context.Context, o *options) error {
 	ignoreSIGPIPE()
 	o.defaults()
+	if o.Mirror != "" {
+		mode, err := normalizeMirrorMode(o.Mirror)
+		if err != nil {
+			return err
+		}
+		o.Mirror = mode
+	}
 	if o.SetupBackend {
 		return setupBackend(ctx, o)
 	}
@@ -1800,7 +1854,8 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Backup, "userdata-backup", "", "mode B: a backup image of the deck's data partition to inject into (keeps the user's files; if omitted, a fresh partition is created)")
 	fs.StringVar(&o.Key, "key", "", "mode A: SSH private key (default ~/.ssh/id_*; password denon is also tried)")
 	fs.StringVar(&o.Password, "password", "", "mode A: SSH password for root")
-	fs.StringVar(&o.Repo, "repo", "Cd1s/EngineX-OS", "GitHub repository to download from")
+	fs.StringVar(&o.Repo, "repo", defaultGitHubRepo, "GitHub repository to download from")
+	fs.StringVar(&o.Mirror, "mirror", defaultMirrorMode, "GitHub download mirror mode: auto (China IP GH-Proxy acceleration + fallback), gh-proxy, or off")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")
 	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.4.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
 	fs.BoolVar(&o.SetupBackend, "setup-backend", false, "set the backend address on a running deck (asks for its console code; no firmware write)")

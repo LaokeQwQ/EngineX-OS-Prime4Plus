@@ -61,16 +61,11 @@ func siblingURL(assetURL, name string) (string, error) {
 // getSmall downloads a small release file. A missing file (HTTP 404) is reported separately
 // from a network failure: the first one means the release is not signed.
 func (s *Server) getSmall(ctx context.Context, rawURL string, limit int64) (data []byte, missing bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", rawURL, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("User-Agent", "EngineX-OS")
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: signedFetchTimeout}
 	}
-	resp, err := hc.Do(req)
+	resp, err := s.githubDoGET(ctx, hc, rawURL, nil)
 	if err != nil {
 		return nil, false, err
 	}

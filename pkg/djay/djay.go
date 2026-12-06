@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	_ "modernc.org/sqlite"
 )
 
@@ -969,6 +970,7 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		evalMount = mountClean
 	}
 
+	var res *compat.Resolver
 	for _, cand := range candidates {
 		candClean := filepath.Clean(cand)
 
@@ -978,6 +980,22 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		}
 
 		st, err := os.Stat(candClean)
+		if err != nil {
+			if res == nil {
+				res, _ = compat.NewResolver(mountClean)
+			}
+			if res != nil {
+				if resolvedRel, rerr := res.Resolve(filepath.ToSlash(rel)); rerr == nil {
+					resolvedAbs := filepath.Join(mountClean, filepath.FromSlash(resolvedRel))
+					if rst, serr := os.Stat(resolvedAbs); serr == nil && rst.Mode().IsRegular() {
+						candClean = resolvedAbs
+						rel = filepath.FromSlash(resolvedRel)
+						st = rst
+						err = nil
+					}
+				}
+			}
+		}
 		if err != nil || !st.Mode().IsRegular() {
 			continue
 		}

@@ -139,3 +139,77 @@ func TestUSBAudioManagerConfigAndApply(t *testing.T) {
 		t.Errorf("expected error on invalid sampleRate")
 	}
 }
+
+func TestResolveUSBAudioScript(t *testing.T) {
+	tmp := t.TempDir()
+	siblingDir := filepath.Join(tmp, "exe-dir")
+	bundleDir := filepath.Join(tmp, "bundle-bin")
+	legacyDir := filepath.Join(tmp, "legacy-sbin")
+	for _, d := range []string{siblingDir, bundleDir, legacyDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	siblingScript := filepath.Join(siblingDir, "enginex-usb-audio")
+	bundleScript := filepath.Join(bundleDir, "enginex-usb-audio")
+	legacyScript := filepath.Join(legacyDir, "enginex-usb-audio")
+	envScript := filepath.Join(tmp, "env-usb-audio")
+
+	oldExe, oldBundle, oldLegacy := usbAudioExecutable, usbAudioBundlePath, usbAudioLegacyPath
+	usbAudioExecutable = func() (string, error) { return filepath.Join(siblingDir, "enginex-suite"), nil }
+	usbAudioBundlePath = bundleScript
+	usbAudioLegacyPath = legacyScript
+	t.Cleanup(func() {
+		usbAudioExecutable, usbAudioBundlePath, usbAudioLegacyPath = oldExe, oldBundle, oldLegacy
+	})
+	t.Setenv("ENGINEX_USB_AUDIO_SCRIPT", "")
+
+	// 1. Nothing exists yet -> falls back to legacy path.
+	if got := resolveUSBAudioScript(); got != legacyScript {
+		t.Fatalf("fallback = %q, want %q", got, legacyScript)
+	}
+
+	// 2. Non-executable sibling/bundle are skipped; executable legacy wins.
+	if err := os.WriteFile(siblingScript, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacyScript, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveUSBAudioScript(); got != legacyScript {
+		t.Fatalf("non-exec sibling skipped: got %q, want %q", got, legacyScript)
+	}
+
+	// 3. Executable Gen-2 bundle path beats legacy path.
+	if err := os.WriteFile(bundleScript, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveUSBAudioScript(); got != bundleScript {
+		t.Fatalf("bundle priority: got %q, want %q", got, bundleScript)
+	}
+
+	// 4. Executable sibling of os.Executable() beats bundle path.
+	if err := os.Chmod(siblingScript, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveUSBAudioScript(); got != siblingScript {
+		t.Fatalf("sibling priority: got %q, want %q", got, siblingScript)
+	}
+
+	// 5. ENGINEX_USB_AUDIO_SCRIPT env var beats everything and runs through NewUSBAudioManager.
+	logPath := filepath.Join(tmp, "env.log")
+	if err := os.WriteFile(envScript, []byte("#!/bin/sh\necho \"$@\" >> \""+logPath+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ENGINEX_USB_AUDIO_SCRIPT", envScript)
+	if got := resolveUSBAudioScript(); got != envScript {
+		t.Fatalf("env priority: got %q, want %q", got, envScript)
+	}
+	mgr := NewUSBAudioManager(filepath.Join(tmp, "usb-audio.json"), "", filepath.Join(tmp, "no-cards"))
+	if err := mgr.Apply(USBAudioConfig{HostDACMode: "default", SampleRate: 48000, GadgetUAC2: true}); err != nil {
+		t.Fatalf("Apply via env script: %v", err)
+	}
+	if b, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(b), "enable-uac2 48000") {
+		t.Fatalf("env script did not run: %q %v", b, err)
+	}
+}

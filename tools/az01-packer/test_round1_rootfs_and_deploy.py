@@ -33,16 +33,40 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
 
             sys_root = root / 'sys'
             (sys_root / 'class/net/wlan0').mkdir(parents=True)
-            (sys_root / 'class/power_supply/BAT0').mkdir(parents=True)
-            (sys_root / 'class/power_supply/BAT0/type').write_text('Battery\n')
-            (sys_root / 'class/power_supply/BAT0/status').write_text('Discharging\n')
+            # JMicron JMS578 internal SATA bay (152d:0578) must get 2048 KiB read-ahead even when < 1 TB.
+            usb_dev = sys_root / 'devices/platform/ff500000.usb/usb1/1-1/1-1.4'
+            scsi_dev = usb_dev / '1-1.4:1.0/host0/target0:0:0/0:0:0:0'
+            scsi_dev.mkdir(parents=True)
+            (usb_dev / 'idVendor').write_text('152d\n')
+            (usb_dev / 'idProduct').write_text('0578\n')
+            (sys_root / 'block/sda/queue').mkdir(parents=True)
+            (sys_root / 'block/sda/device').symlink_to(scsi_dev)
+            (sys_root / 'block/sda/size').write_text('500000000\n')
+            (sys_root / 'block/sda/queue/read_ahead_kb').write_text('128\n')
+            (sys_root / 'class/thermal/thermal_zone0').mkdir(parents=True)
+            (sys_root / 'class/thermal/thermal_zone0/type').write_text('reserve-thermal\n')
+            (sys_root / 'class/thermal/thermal_zone0/temp').write_text('99000\n')
+            (sys_root / 'class/thermal/thermal_zone0/policy').write_text('user_space\n')
+            (sys_root / 'class/thermal/thermal_zone1').mkdir(parents=True)
+            (sys_root / 'class/thermal/thermal_zone1/type').write_text('cpu-thermal\n')
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('65000\n')
+            (sys_root / 'class/thermal/thermal_zone1/policy').write_text('user_space\n')
+            (sys_root / 'class/thermal/thermal_zone2').mkdir(parents=True)
+            (sys_root / 'class/thermal/thermal_zone2/type').write_text('gpu-thermal\n')
+            (sys_root / 'class/thermal/thermal_zone2/temp').write_text('60000\n')
+            (sys_root / 'class/thermal/thermal_zone2/policy').write_text('user_space\n')
+            gpu = sys_root / 'class/devfreq/ffa30000.gpu'
+            gpu.mkdir(parents=True)
+            (gpu / 'governor').write_text('performance\n')
+            (gpu / 'available_frequencies').write_text('100000000 200000000 300000000 400000000\n')
+            (gpu / 'min_freq').write_text('400000000\n')
             proc_root = root / 'proc'
             proc_root.mkdir()
 
             # PATH without iw or enginex-suite-exec so only sibling enginex-suite is available.
             clean_bin = root / 'clean-bin'
             clean_bin.mkdir()
-            for cmd in ('sh', 'cat', 'printf', 'dirname', 'mkdir', 'tr', 'sort', 'awk'):
+            for cmd in ('sh', 'cat', 'printf', 'dirname', 'mkdir', 'tr', 'sort', 'awk', 'readlink'):
                 found = shutil.which(cmd)
                 if found:
                     (clean_bin / cmd).symlink_to(found)
@@ -56,23 +80,135 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                 'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
                 'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
             }
+            # reserve-thermal at 99C must be ignored: GPU stays at 300 MHz (mains:balanced:cool).
             r = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune')],
                                env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(iw_log.read_text().splitlines(), ['iw dev wlan0 set power_save on'])
+            self.assertEqual(iw_log.read_text().splitlines(), ['iw dev wlan0 set power_save off'])
+            self.assertEqual((sys_root / 'block/sda/queue/read_ahead_kb').read_text().strip(), '2048')
+            self.assertEqual((gpu / 'min_freq').read_text().strip(), '300000000')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:cool')
 
-            # Switch to mains -> power_save off.
-            (sys_root / 'class/power_supply/BAT0/status').write_text('Full\n')
-            (sys_root / 'class/power_supply/AC').mkdir(parents=True)
-            (sys_root / 'class/power_supply/AC/type').write_text('Mains\n')
-            (sys_root / 'class/power_supply/AC/online').write_text('1\n')
-            r2 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune')],
+            # Thermal hysteresis on cpu-thermal: >85C drops GPU floor to 100 MHz, 82C holds hot, <=80C restores 300 MHz.
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('86000\n')
+            r2 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune'), '--if-changed'],
                                 env=env, capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stderr)
-            self.assertEqual(iw_log.read_text().splitlines(), [
-                'iw dev wlan0 set power_save on',
-                'iw dev wlan0 set power_save off',
-            ])
+            self.assertEqual((gpu / 'min_freq').read_text().strip(), '100000000')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:hot')
+
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('82000\n')
+            r3 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune'), '--if-changed'],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertEqual((gpu / 'min_freq').read_text().strip(), '100000000')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:hot')
+
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('80000\n')
+            r4 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune'), '--if-changed'],
+                                env=env, capture_output=True, text=True)
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertEqual((gpu / 'min_freq').read_text().strip(), '300000000')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:cool')
+
+            # Safe-mode entry via engine-ui-guard fallback restores step_wise on cpu-thermal/gpu-thermal (skips reserve-thermal).
+            r_fb = subprocess.run(
+                ['sh', str(UI_GUARD), 'fallback', 'ui-ready-timeout'],
+                env={**os.environ, 'ENGINEX_MIGRATION': str(MIGRATION), 'ENGINEX_SYS_ROOT': str(sys_root),
+                     'ENGINEX_UI_DIR': str(root / 'ui'), 'ENGINEX_PRIMARY_UI_DIR': str(root / 'ui'),
+                     'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'), 'ENGINEX_GUARD_RUN_DIR': str(root / 'guard-run')},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r_fb.returncode, 0, r_fb.stderr)
+            self.assertEqual((sys_root / 'class/thermal/thermal_zone1/policy').read_text().strip(), 'step_wise')
+            self.assertEqual((sys_root / 'class/thermal/thermal_zone2/policy').read_text().strip(), 'step_wise')
+            self.assertEqual((sys_root / 'class/thermal/thermal_zone0/policy').read_text().strip(), 'user_space')
+
+    def test_perf_tune_profiles_and_thermal_pullback(self):
+        with tempfile.TemporaryDirectory(prefix='r1-perfprof-') as td:
+            root = Path(td)
+            sys_root = root / 'sys'
+            proc_root = root / 'proc'
+            ui_dir = root / 'ui'
+            proc_root.mkdir()
+            ui_dir.mkdir()
+            for cpu in range(4):
+                cdir = sys_root / f'devices/system/cpu/cpu{cpu}/cpufreq'
+                cdir.mkdir(parents=True)
+                (cdir / 'scaling_governor').write_text('powersave\n')
+                (cdir / 'scaling_min_freq').write_text('600000\n')
+            od = sys_root / 'devices/system/cpu/cpufreq/ondemand'
+            od.mkdir(parents=True)
+            for knob in ('up_threshold', 'sampling_down_factor', 'ignore_nice_load'):
+                (od / knob).write_text('0\n')
+            gpu = sys_root / 'class/devfreq/ffa30000.gpu'
+            gpu.mkdir(parents=True)
+            (gpu / 'governor').write_text('performance\n')
+            (gpu / 'available_frequencies').write_text('100000000 200000000 300000000 400000000 600000000\n')
+            (gpu / 'min_freq').write_text('600000000\n')
+            (sys_root / 'class/thermal/thermal_zone0').mkdir(parents=True)
+            (sys_root / 'class/thermal/thermal_zone0/type').write_text('reserve-thermal\n')
+            (sys_root / 'class/thermal/thermal_zone0/temp').write_text('99000\n')
+            (sys_root / 'class/thermal/thermal_zone1').mkdir(parents=True)
+            (sys_root / 'class/thermal/thermal_zone1/type').write_text('cpu-thermal\n')
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('60000\n')
+
+            env = {
+                **os.environ,
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_SYS_ROOT': str(sys_root),
+                'ENGINEX_PROC_ROOT': str(proc_root),
+                'ENGINEX_UI_DIR': str(ui_dir),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui_dir),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
+            }
+
+            def run_tune(*args):
+                r = subprocess.run(['sh', str(PERF_TUNE), *args], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+            def check(cpu_min, up, down, gpu_min, state):
+                for cpu in range(4):
+                    cdir = sys_root / f'devices/system/cpu/cpu{cpu}/cpufreq'
+                    self.assertEqual((cdir / 'scaling_governor').read_text().strip(), 'ondemand')
+                    self.assertEqual((cdir / 'scaling_min_freq').read_text().strip(), str(cpu_min))
+                self.assertEqual((od / 'up_threshold').read_text().strip(), str(up))
+                self.assertEqual((od / 'sampling_down_factor').read_text().strip(), str(down))
+                self.assertEqual((od / 'ignore_nice_load').read_text().strip(), '1')
+                self.assertEqual((gpu / 'governor').read_text().strip(), 'simple_ondemand')
+                self.assertEqual((gpu / 'min_freq').read_text().strip(), str(gpu_min))
+                self.assertEqual((root / 'state').read_text().strip(), state)
+
+            # 1. Default balanced (and invalid values fall back to balanced).
+            (ui_dir / 'settings.conf').write_text('perf_profile=bogus\n')
+            run_tune()
+            check(1200000, 50, 10, 300000000, 'mains:balanced:cool')
+
+            # 2. Switch to cool via --if-changed.
+            (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')
+            run_tune('--if-changed')
+            check(816000, 65, 8, 200000000, 'mains:cool:cool')
+
+            # 3. Switch to performance via --if-changed: 1.416 GHz CPU floor, 400 MHz GPU floor.
+            (ui_dir / 'settings.conf').write_text('perf_profile=performance\n')
+            run_tune('--if-changed')
+            check(1416000, 35, 15, 400000000, 'mains:performance:cool')
+
+            # 4. Performance thermal floor pullback: above 82C (83C), CPU floor pulls down to 1.2 GHz even with --if-changed.
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('83000\n')
+            run_tune('--if-changed')
+            check(1200000, 35, 15, 400000000, 'mains:performance:cool')
+
+            # 5. Above 85C (86C): thermal=hot drops GPU floor to 100 MHz and keeps CPU at 1.2 GHz.
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('86000\n')
+            run_tune('--if-changed')
+            check(1200000, 35, 15, 100000000, 'mains:performance:hot')
+
+            # 6. Cool back to 79C: restores performance 1.416 GHz CPU & 400 MHz GPU floors.
+            (sys_root / 'class/thermal/thermal_zone1/temp').write_text('79000\n')
+            run_tune('--if-changed')
+            check(1416000, 35, 15, 400000000, 'mains:performance:cool')
 
     def _sdhs_setup(self, root: Path):
         for sub in ('sys/class/mmc_host/mmc1/device', 'sys/bus/mmc/devices/mmc1:aaaa/block/mmcblk1',
@@ -380,6 +516,68 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
         r = subprocess.run(['unshare', '-r', '-m', '-n', '--propagation', 'private', 'bash', '-c', script],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_engine_ui_guard_clean_boot_qml_cache_and_corrupt_gui_state(self):
+        with tempfile.TemporaryDirectory(prefix='r1-postflash-') as td:
+            root = Path(td)
+            ui = root / 'ui'
+            state_dir = root / 'state'
+            engine_data = root / 'engine-data'
+            guard_run = root / 'guard-run'
+            ui.mkdir()
+            state_dir.mkdir()
+            engine_data.mkdir()
+            (ui / 'settings.conf').write_text('engine_lighting=1\n')
+            (ui / '.pack-id').write_text('pack-v2\n')
+
+            env = {
+                **os.environ,
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_UI_DIR': str(ui),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_STATE_DIR': str(state_dir),
+                'ENGINEX_ENGINE_DATA_DIR': str(engine_data),
+                'ENGINEX_GUARD_RUN_DIR': str(guard_run),
+                'ENGINEX_GUARD_PRE_MARK': str(root / 'pre-mark'),
+                'ENGINEX_STREAMING_ACCOUNTS': str(root / 'StreamingAccounts.json'),
+            }
+
+            # 1. Clean boot (no running-sentinel, no last-crash) with mismatched .warm MUST wipe qml-cache.
+            qcache = ui / 'qml-cache'
+            qcache.mkdir()
+            (qcache / 'old.qmlc').write_bytes(b'Q' * 256)
+            (qcache / '.warm').write_text('pack-v1\n')
+            # Corrupt truncated PlanckGuiState.json MUST be backed up and recreated cleanly.
+            gui = state_dir / 'PlanckGuiState.json'
+            gui.write_text('{"data":{"GUI":{"broken": ')
+
+            r = subprocess.run(['sh', str(UI_GUARD), 'pre'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(qcache.exists(), 'clean boot must wipe qml-cache when .warm != .pack-id')
+            self.assertTrue((state_dir / 'PlanckGuiState.json.corrupt').is_file())
+            self.assertEqual((state_dir / 'PlanckGuiState.json.corrupt').read_text(), '{"data":{"GUI":{"broken": ')
+            self.assertIn('"SoundSwitchViewEnabled":{"state":true,"type":1}', gui.read_text())
+
+            # 2. Clean boot with missing .warm when .pack-id exists MUST also wipe qml-cache.
+            (ui / 'running-sentinel').unlink(missing_ok=True)
+            qcache.mkdir()
+            (qcache / 'unsealed.qmlc').write_bytes(b'U' * 256)
+            # 0-byte PlanckGuiState.json is also recovered cleanly.
+            gui.write_text('')
+            r2 = subprocess.run(['sh', str(UI_GUARD), 'pre'], env=env, capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertFalse(qcache.exists(), 'clean boot must wipe unsealed qml-cache when .warm is missing')
+            self.assertIn('"SoundSwitchViewEnabled":{"state":true,"type":1}', gui.read_text())
+
+            # 3. Clean boot with matching .warm == .pack-id KEEPS warm qml-cache intact.
+            (ui / 'running-sentinel').unlink(missing_ok=True)
+            qcache.mkdir()
+            (qcache / 'fresh.qmlc').write_bytes(b'F' * 256)
+            (qcache / '.warm').write_text('pack-v2\n')
+            r3 = subprocess.run(['sh', str(UI_GUARD), 'pre'], env=env, capture_output=True, text=True)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertTrue((qcache / 'fresh.qmlc').is_file(), 'matching .warm == .pack-id must be kept on clean boot')
 
 
 if __name__ == '__main__':

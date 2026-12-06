@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
@@ -22,14 +23,13 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/release"
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
-	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // EngineX checks its own GitHub repository for releases; the UI pack hides
 // Engine's Denon firmware check, whose updates would replace the whole mod.
 
 const (
-	defaultGitHubRepo = "Cd1s/EngineX-OS"
+	defaultGitHubRepo = "LaokeQwQ/EngineX-OS-Prime4Plus"
 	// releaseTagName holds the tag of the release a build belongs to, e.g. v5.3.0.4-r2.
 	// build-release.sh puts it in the image and build-data-bundle.py in the bundle.
 	releaseTagName   = "release-tag"
@@ -195,18 +195,11 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		_ = os.Remove(staged + ".url")
 		_ = os.Remove(staged) // not this release's image: it only holds space the download may need
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-		req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
-		if err != nil {
-			cancel()
-			s.setUpdateProgress(0, "update download failed", true)
-			return
-		}
-		req.Header.Set("User-Agent", "EngineX-OS")
 		hc := s.cfg.HTTP
 		if hc == nil {
 			hc = &http.Client{Timeout: 20 * time.Minute}
 		}
-		resp, err := hc.Do(req)
+		resp, err := s.githubDoGET(ctx, hc, downloadURL, nil)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			if resp != nil {
 				resp.Body.Close()
@@ -425,14 +418,30 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 			URL  string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	h := http.Header{"Accept": {"application/vnd.github+json"}, "User-Agent": {"EngineX-OS"}}
-	if err := providers.JSON(ctx, s.cfg.HTTP, "GET", base+"/repos/"+repo+"/releases/latest", nil, h, &rel); err != nil {
+	h := http.Header{"Accept": {"application/vnd.github+json"}}
+	hc := s.cfg.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
+	}
+	resp, err := s.githubDoGET(ctx, hc, base+"/repos/"+repo+"/releases/latest", h)
+	if err != nil {
+		v.Error = "GitHub unreachable"
+		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
+		return v
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
 		// GitHub answers 404 both for no release yet and for a private repository.
 		v.Error = "no release found (no releases yet, or the repository is private)"
-		if !strings.Contains(err.Error(), "HTTP 404") {
+		if resp.StatusCode != http.StatusNotFound {
 			v.Error = "GitHub unreachable"
 		}
 		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
+		return v
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+		v.Error = "GitHub unreachable"
+		v.checked = time.Now().Add(time.Minute - updateCacheFor)
 		return v
 	}
 	v.Latest, v.URL = rel.Tag, rel.URL
@@ -723,16 +732,11 @@ var (
 func (s *Server) downloadBundle(url, dest, want string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return "update download failed"
-	}
-	req.Header.Set("User-Agent", "EngineX-OS")
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Minute}
 	}
-	resp, err := hc.Do(req)
+	resp, err := s.githubDoGET(ctx, hc, url, nil)
 	if err != nil {
 		return "update download failed"
 	}

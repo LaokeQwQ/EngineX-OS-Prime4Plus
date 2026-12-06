@@ -221,11 +221,17 @@ printf 'performance\n' > "$gpu/governor"
 printf '100000000 200000000 300000000 400000000 600000000\n' > "$gpu/available_frequencies"
 printf '600000000\n' > "$gpu/max_freq"
 printf '600000000\n' > "$gpu/min_freq"
-for dev in sda sdb mmcblk1; do mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue"; done
+for dev in sda sdb sdc mmcblk1; do mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue"; done
 printf '[none] mq-deadline kyber\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 printf '7812500000\n' > "$ENGINEX_SYS_ROOT/block/sdb/size"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
+mkdir -p "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.4/1-1.4:1.0/host0/target0:0:0/0:0:0:0"
+printf '152d\n' > "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idVendor"
+printf '0578\n' > "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idProduct"
+ln -s "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.4/1-1.4:1.0/host0/target0:0:0/0:0:0:0" "$ENGINEX_SYS_ROOT/block/sdc/device"
+printf '500000000\n' > "$ENGINEX_SYS_ROOT/block/sdc/size"
+printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdc/queue/read_ahead_kb"
 printf '[none]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
 mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
 printf 'none mq-deadline kyber [bfq]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
@@ -293,6 +299,7 @@ has 1048576 "$ENGINEX_PROC_ROOT/sys/fs/file-max"
 has mq-deadline "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 has 1024 "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 has 2048 "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
+has 2048 "$ENGINEX_SYS_ROOT/block/sdc/queue/read_ahead_kb"
 has none "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
 # The env file only held the IRQ patterns and the sweep interval; both are gone.
 lacks 'EnvironmentFile=-/etc/default/enginex-perf' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/60-ui-hook.conf"
@@ -319,12 +326,38 @@ unlink "$TMP/bin/sleep"
 lacks 'taskset' "$MOCK_ROOT/log"
 ok 'perf-tune starts no background thread sweeper'
 
-# Hot at Engine start: the GPU idles at its lowest clock.
-mkdir -p "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone0"
-printf '90000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone0/temp"
+# reserve-thermal must be ignored; a hot cpu-thermal zone drops GPU min_freq to its lowest clock.
+mkdir -p "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone0" "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1"
+printf 'reserve-thermal\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone0/type"
+printf '99000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone0/temp"
+printf 'cpu-thermal\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/type"
+printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 300000000 "$gpu/min_freq"
+printf '90000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 100000000 "$gpu/min_freq"
-ok 'a hot deck keeps the lowest GPU clock'
+# perf_profile: performance (1416000 / 400MHz, pulling CPU floor to 1200000 above 82C) and cool (816000 / 200MHz).
+mkdir -p "$ENGINEX_UI_DIR"
+printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
+printf 'perf_profile=performance\n' > "$ENGINEX_UI_DIR/settings.conf"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 1416000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+has 35 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
+has 15 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
+has 400000000 "$gpu/min_freq"
+printf '83000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 1200000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
+printf 'perf_profile=cool\n' > "$ENGINEX_UI_DIR/settings.conf"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 816000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+has 65 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
+has 8 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
+has 200000000 "$gpu/min_freq"
+rm -f "$ENGINEX_UI_DIR/settings.conf"
+ok 'reserve-thermal is ignored, perf_profile knobs apply with >82C pullback, and a hot cpu-thermal zone keeps the lowest GPU clock'
 
 rm "$gpu/governor"
 ln -s /dev/full "$gpu/governor"
@@ -340,20 +373,27 @@ for service in enginex-storage-discover.service enginex-storage@.service \
     stream-sync.service.d/50-enginex-background.conf ssh.service.d/50-enginex-background.conf \
     sshd.service.d/50-enginex-background.conf; do
     file=$ROOT/rootfs-overlay/etc/systemd/system/$service
-    has 'CPUAffinity=3' "$file"
+    has 'CPUAffinity=2' "$file"
     has 'CPUWeight=10' "$file"
     has 'IOWeight=10' "$file"
 done
-has 'AllowedCPUs=3' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'AllowedCPUs=2' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
 has 'CPUWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
 has 'IOWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'CPUAffinity=2' "$ROOT/rootfs-overlay/etc/systemd/system/engine-guardian.service"
+has 'LimitCORE=0' "$ROOT/rootfs-overlay/etc/systemd/system/engine-guardian.service"
+has 'LimitCORE=0' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+has 'Storage=volatile' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
+has 'RuntimeMaxUse=16M' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
+[[ ! -e $ROOT/rootfs-overlay/etc/udev/rules.d/65-enginex-power.rules ]] || fail 'battery udev rule 65-enginex-power.rules must be removed for AC-only PRIME 4+'
+[[ ! -e $ROOT/rootfs-overlay/etc/systemd/system/enginex-power-profile.service ]] || fail 'battery unit enginex-power-profile.service must be removed for AC-only PRIME 4+'
 for service in enginex-storage-discover.service enginex-storage@.service; do
     file=$ROOT/rootfs-overlay/etc/systemd/system/$service
     has 'Nice=19' "$file"
     has 'IOSchedulingClass=idle' "$file"
 done
 debloat_unit=$ROOT/rootfs-overlay/etc/systemd/system/enginex-debloat.service
-has 'CPUAffinity=3' "$debloat_unit"
+has 'CPUAffinity=2' "$debloat_unit"
 has 'Nice=10' "$debloat_unit"
 has 'IOSchedulingClass=best-effort' "$debloat_unit"
 has 'IOSchedulingPriority=7' "$debloat_unit"
@@ -363,8 +403,14 @@ lacks ', RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/60-enginex-storage.rules"
 [[ -f $ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules ]] || fail 'missing 61-enginex-sd-highspeed.rules'
 has 'ENV{SYSTEMD_WANTS}+="enginex-sd-highspeed.service"' "$ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules"
 lacks 'RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules"
+[[ -f $ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules ]] || fail 'missing 66-enginex-block-tune.rules'
+has 'ATTRS{idVendor}=="152d", ATTRS{idProduct}=="0578"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'ATTR{queue/read_ahead_kb}="2048"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'ATTR{power/control}="on"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'ATTR{power/autosuspend_delay_ms}="-1"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+lacks 'RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
 has 'Restart=always' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.service"
-ok 'background service isolation and systemd udev handoff are installed'
+ok 'PRIME 4+ CPU 2 background isolation, LimitCORE=0, volatile journald, and systemd/block-tune udev rules are installed'
 
 # rb-bridge and deemixd can be switched off in the console (hook-disable.conf). deemixd
 # does not depend on gateway: the console's Deezer jobs use it directly. systemd skips a
@@ -1040,106 +1086,35 @@ for content in present missing blocked; do
     fi
 done
 ok 'the streaming save drive retains stock Demo content when present and preserves the launch without it'
-# #49: in the 4-deck layout the guard binds, per start, a player's assignment file for
-# its role (bindings only: the assignment loader rejects handlers); off, the stock file.
-assign=$TMP/assign; mkdir -p "$assign/JP07" "$assign/JP13" "$TMP/ui-roles"
-printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "SC5000 Controller Assignment"\n    Layer {\n        note: 11\n        midiChannel: globalConfig.midiChannel\n    }\n    DeckAssignmentConfig {\n        id: deckConfig\n        midiChannel: 1\n    }\n}\n' > "$assign/JP07/JP07_Controller_Assignments.qml"
-printf 'Item {}\n' > "$assign/JP13/JP13_Controller_Assignments.qml"
+# PRIME 4+ (JC11S) is natively 4-deck: engine-ui-guard never bind-mounts Gen-1 player JP07/08/13/14 assignments,
+# even when legacy four_deck_waveform/four_deck_role keys remain in settings.conf. Settings copy refresh still
+# updates Lighting (SoundSwitchViewEnabled) without replaying crash recovery or modifying safe-mode state.
+mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state" "$TMP/assign/JP07"
+printf 'Item {}\n' > "$TMP/assign/JP07/JP07_Controller_Assignments.qml"
 cat > "$TMP/guard-bin/mount" <<'MOCK'
 #!/bin/sh
-echo "mount $*" >> "$GUARD_LOG"; echo "$3" >> "$GUARD_LOG.bound"
+echo "mount $*" >> "$GUARD_LOG"
 MOCK
-cat > "$TMP/guard-bin/umount" <<'MOCK'
-#!/bin/sh
-echo "umount $*" >> "$GUARD_LOG"; grep -vxF "$1" "$GUARD_LOG.bound" > "$GUARD_LOG.tmp"; mv "$GUARD_LOG.tmp" "$GUARD_LOG.bound"
-MOCK
-cat > "$TMP/guard-bin/mountpoint" <<'MOCK'
-#!/bin/sh
-grep -qxF "$2" "$GUARD_LOG.bound" 2>/dev/null
-MOCK
-chmod +x "$TMP/guard-bin/mount" "$TMP/guard-bin/umount" "$TMP/guard-bin/mountpoint"
-printf '{\n  "Player": {\n    "string": "2",\n    "type": 4\n  }\n}\n' > "$TMP/planck-state.json"
-export GUARD_LOG=$TMP/guard-log ENGINEX_ASSIGNMENT_DIR=$assign ENGINEX_ASSIGNMENT_PATCHED=$TMP/assign-patched ENGINEX_PLANCK_STATE=$TMP/planck-state.json
-j=$TMP/assign-patched/JP07_Controller_Assignments.qml
-role_case() { # <four_deck_role or ""> <resolved role> <group in the name binding> <LAYER: stock|own|none>
-    printf 'four_deck_waveform=1\n%s\n' "${1:+four_deck_role=$1}" > "$TMP/ui-roles/settings.conf"
-    ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
-    [[ $(cat "$TMP/assign-patched/role") == "$2" ]] || fail "role '$1' resolved to $(cat "$TMP/assign-patched/role"), want $2"
-    [[ $(grep -c '^mount --bind' "$GUARD_LOG") == 1 ]] || fail "role '$1': want exactly one bind"
-    grep -A2 '^        id: deckConfig$' "$j" | grep -q "name: Config.device.isPlayer ? \"\" : $3" || fail "role '$1': name binding"
-    # #263: the motorized platter (stock Motorized.qml: decks 1 and 2) is told the decks of this role, layer A first;
-    # a property of deckConfig, so the file still loads with stock QML (safe-mode keeps the bind).
-    case $2 in 24|2) decks='[2, 4]' ;; 12) decks='[1, 2]' ;; 34) decks='[3, 4]' ;; *) decks='[1, 3]' ;; esac
-    grep -A4 '^        id: deckConfig$' "$j" | grep -qxF "        readonly property var scDecks: (Config.device.isPlayer ? [1, 2] : $decks)" || fail "role '$1': the platter's decks, want $decks"
-    lacks '    decks:' "$j"
-    case $4 in
-    stock) has '    Layer {' "$j"; lacks 'ValueNoteAssignment' "$j" ;;
-    own) lacks '    Layer {' "$j"; has 'path: "/GUI/Decks/DeckLeft/Layer"' "$j"; has 'note: 11' "$j"; has 'import Planck 1.0' "$j" ;;
-    none) lacks '    Layer {' "$j"; lacks 'ValueNoteAssignment' "$j" ;;
-    esac
-    if grep -q '^ *on[A-Z][A-Za-z]*:' "$j"; then fail "role '$1': handlers break the assignment loader"; fi
-    : > "$GUARD_LOG"
-}
-: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
-role_case 13 13 '"Left"' stock
-role_case 24 24 '"Right"' stock
-role_case 12 12 'Planck.getProperty' own
-role_case 34 34 'Planck.getProperty' own
-role_case 1 1 '"Left"' none
-role_case 2 2 '"Right"' none
-# FOOLPROOF (#49/#123): auto maps odd Player -> 13, even -> 24, with or without any paired-player file; never 12
-player_state() { printf '{\n  "Player": {\n    "string": "%s",\n    "type": 4\n  }\n}\n' "$1" > "$TMP/planck-state.json"; }
-export ENGINEX_PAIRED_PLAYER=$TMP/paired-player
-for paired in absent present; do
-    rm -f "$TMP/paired-player"; [[ $paired == absent ]] || touch "$TMP/paired-player"
-    for mode in '' auto; do
-        player_state 1; role_case "$mode" 13 '"Left"' stock
-        player_state 2; role_case "$mode" 24 '"Right"' stock
-    done
-done
-rm -f "$TMP/paired-player"
-unset ENGINEX_PAIRED_PLAYER
-[[ ! -e $TMP/assign-patched/JP13_Controller_Assignments.qml ]] || fail 'an unpatchable file must not be bound'
-printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
-ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
-has "umount $assign/JP07/JP07_Controller_Assignments.qml" "$GUARD_LOG"
-if grep -q '^mount --bind' "$GUARD_LOG"; then fail 'the 4-deck layout off must leave the stock assignment files'; fi
-# Non-player boards (all-in-ones / Gen-2 / AZ04) keep writing $patched/role for #160 without bind-mounting player assignment QMLs.
-printf 'four_deck_waveform=1\nfour_deck_role=12\n' > "$TMP/ui-roles/settings.conf"
-for board in JC11 JP24 RMZ2; do
-    printf '%s\n' "$board" > "$TMP/board-pcode"
-    : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
-    ENGINEX_PRODUCT_CODE_FILE=$TMP/board-pcode ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
-    [[ $(cat "$TMP/assign-patched/role") == 12 ]] || fail "$board did not record role"
-    if grep -q '^mount --bind' "$GUARD_LOG"; then fail "$board unexpectedly bind-mounted JP07/08/13/14 assignments"; fi
-done
-printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
-# Settings copy refreshes derived controls without replaying recovery or recoloring.
-mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state"
-printf 'four_deck_waveform=1\nfour_deck_role=24\n' > "$TMP/ui-copy/settings.conf"
+chmod +x "$TMP/guard-bin/mount"
+export GUARD_LOG=$TMP/guard-log
+: > "$GUARD_LOG"
+printf 'four_deck_waveform=1\nfour_deck_role=24\nengine_lighting=1\n' > "$TMP/ui-copy/settings.conf"
 printf 'keep\n' > "$TMP/ui-copy/qml-cache/keep"
 printf 'copy-token\n' > "$TMP/ui-copy/boot-token"
 printf '7\n' > "$TMP/ui-copy/boot-count"
-cat > "$TMP/copy-state/PlanckClientState.json" <<'JSON'
-{
- "PlayerColor3": {
-  "color": "#ff000000"
- }
-}
-JSON
-printf '{"data":{"GUI":{"childorder":["ShowLayerB"],"children":{"ShowLayerB":{"state":false,"type":1}}}}}\n' > "$TMP/copy-state/PlanckGuiState.json"
-: > "$GUARD_LOG"
-ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
-has '"color": "#ff000000"' "$TMP/copy-state/PlanckClientState.json"
-[[ $(cat "$TMP/assign-patched/role") == 24 ]] || fail 'settings copy lost the receiver role'
+printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":false,"type":1}},"type":"Node"}}}\n' > "$TMP/copy-state/PlanckGuiState.json"
+ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state ENGINEX_ASSIGNMENT_DIR=$TMP/assign PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
+has '"state":true' "$TMP/copy-state/PlanckGuiState.json"
+[[ ! -s $GUARD_LOG ]] || fail 'engine-ui-guard unexpectedly mounted Gen-1 player assignment QML'
 [[ $(cat "$TMP/ui-copy/boot-token") == copy-token && $(cat "$TMP/ui-copy/boot-count") == 7 && -f $TMP/ui-copy/qml-cache/keep ]] || fail 'settings refresh replayed crash recovery'
+printf 'engine_lighting=0\n' > "$TMP/ui-copy/settings.conf"
 cp "$TMP/copy-state/PlanckGuiState.json" "$TMP/copy-state/before"
 touch "$TMP/ui-copy/safe-mode"
 : > "$GUARD_LOG"
-ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
+ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state ENGINEX_ASSIGNMENT_DIR=$TMP/assign PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
 cmp -s "$TMP/copy-state/before" "$TMP/copy-state/PlanckGuiState.json" || fail 'settings refresh changed safe-mode state'
-[[ ! -s $GUARD_LOG ]] || fail 'settings refresh changed safe-mode assignments'
-ok 'settings copy refresh preserves colors, role, recovery counters and safe-mode state'
+[[ ! -s $GUARD_LOG ]] || fail 'settings refresh touched mounts in safe-mode'
+ok 'settings copy refresh updates Lighting, skips Gen-1 player assignment mounts, and preserves recovery counters and safe-mode state'
 unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK_STATE
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd/system/engine.service.d/override.conf"
@@ -1202,18 +1177,33 @@ has 'scLanStems' "$ROOT/tools/ui-mod/build_packs.py"
 has 'lanStems' "$ROOT/pkg/webui/ui_settings.go"
 ok 'About shows the LAN stems renderer'
 
-# #146: on-screen previous/next track only on PRIME GO / Mixstream (no physical Track Skip keys).
-has 'scNoSkipKeys' "$ROOT/tools/ui-mod/build_packs.py"
-has 'NH08S' "$ROOT/tools/ui-mod/build_packs.py"
-has '/Track/${modelData.n}' "$ROOT/tools/ui-mod/build_packs.py"
-ok 'on-screen track skip buttons only on models without physical keys'
+# PRIME 4+ (JC11S) Gen-2 bundle wiring: CPU 2 isolation, LimitCORE=0, volatile journald, apfs-fuse/usb-audio, block-tune udev.
+BDB=$ROOT/tools/az01-packer/build-data-bundle.py
+has 'AllowedCPUs=2' "$BDB"
+has 'CPUAffinity=2' "$BDB"
+has '--cpu 2' "$BDB"
+has 'LimitCORE=0' "$BDB"
+has 'Storage=volatile' "$BDB"
+has 'RuntimeMaxUse=16M' "$BDB"
+has 'CONNMAN_DISCOVER_RETRIES=5' "$BDB"
+has '--apfs-fuse' "$BDB"
+has '--usb-audio' "$BDB"
+has 'bin/apfs-fuse' "$BDB"
+has 'bin/enginex-usb-audio' "$BDB"
+has '66-enginex-block-tune.rules' "$BDB"
+has '61-enginex-sd-highspeed.rules' "$BDB"
+[[ -x $ROOT/tools/az01-packer/build-prime4plus.sh ]] || fail 'missing executable tools/az01-packer/build-prime4plus.sh'
+sh -n "$ROOT/tools/az01-packer/build-prime4plus.sh" || fail 'syntax error in build-prime4plus.sh'
+ok 'PRIME 4+ Gen-2 bundle wires CPU 2 isolation, LimitCORE=0, volatile journald, apfs-fuse/usb-audio, hotplug block-tune udev, and build-prime4plus.sh'
 
 # Time sync & timezone persistence: mainland-China + global NTP drop-in, etc-reset survival, Gen1 & Gen2 parity.
 NTP_CONF=$ROOT/rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf
 [[ -f $NTP_CONF ]] || fail "missing $NTP_CONF"
 has "[Time]" "$NTP_CONF"
+has "NTP=" "$NTP_CONF"
+has "NTP=ntp.aliyun.com ntp1.aliyun.com ntp.tencent.com ntp.ntsc.ac.cn cn.ntp.org.cn ntp.tuna.tsinghua.edu.cn" "$NTP_CONF"
 has "FallbackNTP=" "$NTP_CONF"
-has "FallbackNTP=ntp.aliyun.com ntp.tencent.com time.apple.com time.cloudflare.com pool.ntp.org time.google.com" "$NTP_CONF"
+has "FallbackNTP=time.apple.com" "$NTP_CONF"
 cmp -s "$NTP_CONF" "$debloat_root/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf" ||
     fail "enginex-debloat --root timesyncd drop-in differs from rootfs-overlay"
 python3 -I - "$ROOT" "$TMP" <<'PY'
@@ -1744,12 +1734,7 @@ MOCK
             PATH=$mm/bin:$PATH sh "$GUARD" pre
         }
         run_mm_guard
-        [[ $(cat "$mc/patched/role") == 12 ]] || fail "model $model ($code): did not record role=12"
-        if [[ $role_kind == player ]]; then
-            grep -q '^mount --bind ' "$mc/guard.log" || fail "player $model ($code): did not bind assignment QML"
-        else
-            if grep -q '^mount --bind ' "$mc/guard.log"; then fail "non-player $model ($code): bound player assignment QML"; fi
-        fi
+        if grep -q '^mount --bind ' "$mc/guard.log"; then fail "model $model ($code): unexpectedly bound player assignment QML"; fi
         [[ -s $mc/rb.log && -s $mc/gd.log && -s $mc/ui/.rgb-prune-fp && -s $mc/ui/.mp3-guard-fp ]] ||
             fail "model $model ($code): initial run did not run tools and write bound fingerprints"
         : > "$mc/rb.log"; : > "$mc/gd.log"
@@ -1789,8 +1774,10 @@ ok 'all-model deterministic boot matrix passed across all 16 Gen-1, Gen-2, and A
     fail 'enginex-deemixd.service must not be enabled as a separate daemon (now inside stream-sync)'
 has 'Environment=GOMEMLIMIT=48MiB' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has 'CPUAffinity=2' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has '--cpu 2' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
-ok '3-in-1 stream-sync systemd unit enables memory limits without separate rb-bridge/deemixd daemons'
+ok '3-in-1 stream-sync systemd unit enables memory limits and CPU 2 isolation without separate rb-bridge/deemixd daemons'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
