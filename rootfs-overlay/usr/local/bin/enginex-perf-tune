@@ -121,19 +121,28 @@ case $perf_profile in
         fi
         cpu_up=35
         cpu_down=15
+        cpu_sr=20000
+        cpu_io_busy=1
         gpu_floor=400000000
+        gpu_poll=30
         ;;
     cool)
         cpu_floor=816000
         cpu_up=65
         cpu_down=8
+        cpu_sr=50000
+        cpu_io_busy=0
         gpu_floor=200000000
+        gpu_poll=80
         ;;
     *)
         cpu_floor=1200000
         cpu_up=50
         cpu_down=10
+        cpu_sr=30000
+        cpu_io_busy=1
         gpu_floor=300000000
+        gpu_poll=50
         ;;
 esac
 if [ "$thermal" = hot ]; then
@@ -157,15 +166,27 @@ for cpu in 0 1 2 3; do
     write_knob "$dir/scaling_min_freq" "$cpu_floor"
 done
 # stream-sync is niced and must not raise the clock.
-write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/up_threshold" "$cpu_up" quiet
-write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/sampling_down_factor" "$cpu_down" quiet
-write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/ignore_nice_load" 1 quiet
+od_dir=$SYS/devices/system/cpu/cpufreq/ondemand
+write_knob "$od_dir/up_threshold" "$cpu_up" quiet
+write_knob "$od_dir/sampling_down_factor" "$cpu_down" quiet
+write_knob "$od_dir/ignore_nice_load" 1 quiet
+_sr_min=
+if [ -r "$od_dir/sampling_rate_min" ]; then
+    { IFS= read -r _sr_min < "$od_dir/sampling_rate_min" || [ -n "$_sr_min" ]; } 2>/dev/null || _sr_min=
+    case $_sr_min in
+        ''|*[!0-9]*) ;;
+        *) [ "$cpu_sr" -lt "$_sr_min" ] && cpu_sr=$_sr_min ;;
+    esac
+fi
+write_knob "$od_dir/sampling_rate" "$cpu_sr" quiet
+write_knob "$od_dir/io_is_busy" "$cpu_io_busy" quiet
 # The Mali GPU scales on demand from its profile floor; above 85 C (clearing at <=80 C)
 # it idles at its lowest clock. Engine's setup script sets it to performance at each start,
 # so engine.service runs this script afterwards.
 for gpu in "$SYS"/class/devfreq/*ffa30000* "$SYS"/devices/platform/ffa30000.gpu/devfreq/*; do
     [ -d "$gpu" ] || continue
     write_knob "$gpu/governor" simple_ondemand
+    write_knob "$gpu/polling_interval" "$gpu_poll" quiet
     # The lowest available clock at or above the floor, else the highest.
     min=$(tr ' ' '\n' < "$gpu/available_frequencies" 2>/dev/null | sort -n | awk -v f="$gpu_floor" '$1 ~ /^[0-9]+$/ { last = $1; if ($1 >= f) { print; done = 1; exit } } END { if (!done && last != "") print last }') || min=
     case $min in ''|*[!0-9]*) ;; *) write_knob "$gpu/min_freq" "$min" ;; esac
@@ -175,11 +196,23 @@ write_knob "$PROC/sys/vm/swappiness" 10
 write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
 write_knob "$PROC/sys/vm/dirty_background_ratio" 5
 write_knob "$PROC/sys/vm/dirty_ratio" 15
+# 32-bit ARM RK3288 ZONE_NORMAL lowmem headroom and smooth trickle writeback.
+write_knob "$PROC/sys/vm/min_free_kbytes" 32768 quiet
+write_knob "$PROC/sys/vm/watermark_scale_factor" 100 quiet
+write_knob "$PROC/sys/vm/dirty_writeback_centisecs" 200 quiet
+write_knob "$PROC/sys/vm/dirty_expire_centisecs" 500 quiet
 write_knob "$PROC/sys/fs/file-max" 1048576
 write_knob "$PROC/sys/net/core/rmem_max" 8388608 quiet
 write_knob "$PROC/sys/net/core/wmem_max" 8388608 quiet
+write_knob "$PROC/sys/net/core/netdev_max_backlog" 4096 quiet
+write_knob "$PROC/sys/net/core/optmem_max" 65536 quiet
+write_knob "$PROC/sys/net/core/default_qdisc" fq_codel quiet
 write_knob "$PROC/sys/net/ipv4/tcp_rmem" "4096 131072 8388608" quiet
 write_knob "$PROC/sys/net/ipv4/tcp_wmem" "4096 65536 8388608" quiet
+write_knob "$PROC/sys/net/ipv4/tcp_fastopen" 3 quiet
+write_knob "$PROC/sys/net/ipv4/tcp_slow_start_after_idle" 0 quiet
+write_knob "$PROC/sys/net/ipv4/tcp_mtu_probing" 1 quiet
+write_knob "$PROC/sys/net/ipv4/tcp_tw_reuse" 1 quiet
 # LC003: 1 MiB read-ahead keeps far seeks in long MP3 sets fed; 2 MiB for large storage (>= 1TB)
 # or PRIME 4+'s internal 2.5" JMicron JMS578 USB-SATA bay (152d:0578).
 for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
@@ -204,6 +237,23 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
         fi
     fi
     write_knob "$ra" "$ra_val" quiet
+    write_knob "$dev_dir/queue/add_random" 0 quiet
+    write_knob "$dev_dir/queue/rq_affinity" 2 quiet
+    _b_sched=
+    _b_rot=
+    if [ -r "$dev_dir/queue/scheduler" ]; then
+        { IFS= read -r _b_sched < "$dev_dir/queue/scheduler" || [ -n "$_b_sched" ]; } 2>/dev/null || _b_sched=
+    fi
+    if [ -r "$dev_dir/queue/rotational" ]; then
+        { IFS= read -r _b_rot < "$dev_dir/queue/rotational" || [ -n "$_b_rot" ]; } 2>/dev/null || _b_rot=
+    fi
+    case " $_b_sched " in
+        *\[bfq\]*)
+            if [ "$_b_rot" = 0 ]; then
+                write_knob "$dev_dir/queue/iosched/low_latency" 1 quiet
+                write_knob "$dev_dir/queue/iosched/slice_idle" 0 quiet
+            fi ;;
+    esac
 done
 for scheduler in "$SYS"/block/*/queue/scheduler; do
     _sched=

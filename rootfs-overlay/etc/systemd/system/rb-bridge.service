@@ -11,6 +11,9 @@ Slice=enginex-background.slice
 CPUAffinity=2
 Nice=19
 IOSchedulingClass=idle
+OOMScoreAdjust=800
+Environment=GOMEMLIMIT=48MiB
+Environment=GOGC=50
 ExecCondition=/usr/local/bin/enginex-feature-on rb-bridge
 ExecStart=/usr/local/bin/rb-bridge --prolink
 Restart=always

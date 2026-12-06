@@ -65,6 +65,7 @@
 #include "drive_protect.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
+#include "cjk_pinyin_like.h"
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
@@ -5024,9 +5025,21 @@ static int analytics_db(const char *filename) {
 typedef int (*sqlite_open_v2_fn)(const char *, void **, int, const char *);
 typedef int (*sqlite_open_fn)(const char *, void **);
 typedef int (*sqlite_exec_fn)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **);
+typedef int (*sqlite_create_fn_v2_fn)(void *, const char *, int, int, void *,
+                                      void (*)(void *, int, void **),
+                                      void (*)(void *, int, void **),
+                                      void (*)(void *),
+                                      void (*)(void *));
 static sqlite_open_v2_fn sqlite_open_v2_original;
 static sqlite_open_fn sqlite_open_original;
 static sqlite_exec_fn sqlite_exec_original;
+static sqlite_create_fn_v2_fn sqlite_create_function_v2_fn;
+static struct sc_pinyin_sqlite_api pinyin_sqlite_api;
+static int pinyin_like_ready;
+
+static void sc_sqlite_like_func(void *ctx, int argc, void **argv) {
+    sc_pinyin_like_sqlite_eval(ctx, argc, argv, &pinyin_sqlite_api);
+}
 
 static unsigned sqlite_test_mem_mib;
 #ifdef ENGINE_UI_HOOK_TEST
@@ -5554,8 +5567,20 @@ __attribute__((unused)) static void db_prewarm_wait_idle_for_test(void) {
     pthread_mutex_unlock(&db_prewarm_mu);
 }
 
+static void register_pinyin_like(void *db) {
+    if (!db || !hf_on(HF_PINYIN_SEARCH) ||
+        !__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) ||
+        !sqlite_create_function_v2_fn)
+        return;
+    /* SQLITE_UTF8 (0x001) | SQLITE_DETERMINISTIC (0x800) = 0x801 */
+    sqlite_create_function_v2_fn(db, "like", 2, 0x801, NULL, sc_sqlite_like_func, NULL, NULL, NULL);
+    sqlite_create_function_v2_fn(db, "like", 3, 0x801, NULL, sc_sqlite_like_func, NULL, NULL, NULL);
+}
+
 static void tune_database(int rc, const char *filename, void **db) {
-    if (rc || !db || !*db || !hf_on(HF_SQLITE_TUNING)) return;
+    if (rc || !db || !*db) return;
+    register_pinyin_like(*db);
+    if (!hf_on(HF_SQLITE_TUNING)) return;
     char local_path[PATH_MAX];
     int is_mem = 0, is_net = 0;
     int local_ok = sqlite_extract_local_path(filename, local_path, sizeof local_path, &is_mem, &is_net);
@@ -6655,6 +6680,47 @@ static void install_shadow_analysis(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: shadow analysis hooks installed (Offline Library)\n");
 }
 
+static void init_pinyin_like_api(uintptr_t base, const struct engine_build *b, const uint32_t *api) {
+    if (!hf_on(HF_PINYIN_SEARCH)) return;
+    if (strcmp(b->name, "5.4.0-sclive4") != 0) return;
+    /* Verified sqlite3_api_routines slots & ARM prologues in PRIME 4+ 5.4.0-sclive4. */
+    static const uint32_t p_res_int[3]   = {0xe5900000u, 0xe1a03fc1u, 0xe1a02001u};
+    static const uint32_t p_res_null[3]  = {0xe5900000u, 0xe1d031b0u, 0xe3130a09u};
+    static const uint32_t p_val_bytes[3] = {0xe1d021b0u, 0xe1a03000u, 0xe3120002u};
+    static const uint32_t p_val_text[3]  = {0xe3500000u, 0x0a000008u, 0xe1d021b0u};
+    static const uint32_t p_val_type[3]  = {0xe1d021b0u, 0xe59f3010u, 0xe202203fu};
+    static const uint32_t p_create_fn[3] = {0xe52de004u, 0xe24dd024u, 0xe59dc028u};
+    uintptr_t f_res_int   = (uintptr_t)api[82];
+    uintptr_t f_res_null  = (uintptr_t)api[84];
+    uintptr_t f_val_bytes = (uintptr_t)api[103];
+    uintptr_t f_val_text  = (uintptr_t)api[109];
+    uintptr_t f_val_type  = (uintptr_t)api[113];
+    uintptr_t f_create_fn = (uintptr_t)api[162];
+    uintptr_t lim = base + b->sqlite_api;
+    if (f_res_int <= base || f_res_int >= lim || (f_res_int & 3u) ||
+        f_res_null <= base || f_res_null >= lim || (f_res_null & 3u) ||
+        f_val_bytes <= base || f_val_bytes >= lim || (f_val_bytes & 3u) ||
+        f_val_text <= base || f_val_text >= lim || (f_val_text & 3u) ||
+        f_val_type <= base || f_val_type >= lim || (f_val_type & 3u) ||
+        f_create_fn <= base || f_create_fn >= lim || (f_create_fn & 3u))
+        return;
+    if (memcmp((const void *)f_res_int,   p_res_int,   sizeof p_res_int) ||
+        memcmp((const void *)f_res_null,  p_res_null,  sizeof p_res_null) ||
+        memcmp((const void *)f_val_bytes, p_val_bytes, sizeof p_val_bytes) ||
+        memcmp((const void *)f_val_text,  p_val_text,  sizeof p_val_text) ||
+        memcmp((const void *)f_val_type,  p_val_type,  sizeof p_val_type) ||
+        memcmp((const void *)f_create_fn, p_create_fn, sizeof p_create_fn))
+        return;
+    pinyin_sqlite_api.result_int  = (void (*)(void *, int))f_res_int;
+    pinyin_sqlite_api.result_null = (void (*)(void *))f_res_null;
+    pinyin_sqlite_api.value_bytes = (int (*)(void *))f_val_bytes;
+    pinyin_sqlite_api.value_text  = (const unsigned char *(*)(void *))f_val_text;
+    pinyin_sqlite_api.value_type  = (int (*)(void *))f_val_type;
+    sqlite_create_function_v2_fn  = (sqlite_create_fn_v2_fn)f_create_fn;
+    __atomic_store_n(&pinyin_like_ready, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "engine-ui-hook: SQLite Pinyin LIKE search enabled\n");
+}
+
 static void install_sqlite_hooks(uintptr_t base, size_t page) {
     // Identified through sqlite3_api_routines slots 55/70/135 and ARM disassembly.
     const struct engine_build *b = build;
@@ -6662,8 +6728,8 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     if (api[55] != base + b->sqlite_exec || api[70] != base + b->sqlite_open || api[135] != base + b->sqlite_open_v2) return;
     if (memcmp((const void *)(base + b->sqlite_exec), b->sqlite_prefix[0], 8)) return;
     sqlite_exec_original = (sqlite_exec_fn)(base + b->sqlite_exec);
-    // Analysis uses the stock exec even if neither feature needs the open wrappers.
-    if (!hf_on(HF_SQLITE_TUNING) && !hf_on(HF_TELEMETRY_BLOCK)) return;
+    // Analysis uses the stock exec even if none of the open-hook features are on.
+    if (!hf_on(HF_SQLITE_TUNING) && !hf_on(HF_TELEMETRY_BLOCK) && !hf_on(HF_PINYIN_SEARCH)) return;
     if (b->sqlite_opendb) {
         // open = "mov r3,#0; mov r2,#6; b opendb", open_v2 = "b opendb": opendb has
         // open_v2's signature and is the only way in, so hooking it covers both.
@@ -6681,6 +6747,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
         redirect_function(HF_ALWAYS, base + b->sqlite_open, tuned_sqlite_open, page);
         redirect_function(HF_ALWAYS, base + b->sqlite_open_v2, tuned_sqlite_open_v2, page);
     }
+    init_pinyin_like_api(base, b, api);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
 

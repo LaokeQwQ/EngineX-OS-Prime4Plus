@@ -30,15 +30,18 @@ var (
 )
 
 const (
-	reclaimInterval         = 15 * time.Second
-	reclaimGentleCooldown   = 60 * time.Second
-	reclaimPressureCooldown = 45 * time.Second
-	reclaimHeapIdleBytes    = 16 << 20 // 16 MiB reclaimable Go heap
-	reclaimGentleAvailMB    = 384      // Gentle tier threshold
-	reclaimPressureAvailMB  = 256      // Pressure tier threshold
-	reclaimEmergencyAvailMB = 160      // Idle-only clean pagecache drop threshold
-	playingDeckFreshness    = 10 * time.Second
-	audioActivityFreshness  = 15 * time.Second
+	reclaimInterval           = 15 * time.Second
+	reclaimGentleCooldown     = 60 * time.Second
+	reclaimPressureCooldown   = 45 * time.Second
+	reclaimHeapIdleBytes      = 16 << 20 // 16 MiB reclaimable Go heap
+	reclaimGentleAvailMB      = 384      // Gentle tier threshold
+	reclaimPressureAvailMB    = 256      // Pressure tier threshold
+	reclaimEmergencyAvailMB   = 160      // Idle-only clean pagecache drop threshold
+	reclaimGentleLowFreeMB    = 96       // 32-bit ARM ZONE_NORMAL lowmem gentle threshold
+	reclaimPressureLowFreeMB  = 64       // 32-bit ARM ZONE_NORMAL lowmem pressure threshold
+	reclaimEmergencyLowFreeMB = 48       // 32-bit ARM ZONE_NORMAL idle-only clean pagecache drop threshold
+	playingDeckFreshness      = 10 * time.Second
+	audioActivityFreshness    = 15 * time.Second
 )
 
 type procMemInfo struct {
@@ -47,6 +50,8 @@ type procMemInfo struct {
 	MemFreeKB      int64
 	BuffersKB      int64
 	CachedKB       int64
+	LowTotalKB     int64
+	LowFreeKB      int64
 }
 
 func readProcMemInfo(path string) procMemInfo {
@@ -77,6 +82,10 @@ func readProcMemInfo(path string) procMemInfo {
 			m.BuffersKB = val
 		case "Cached:":
 			m.CachedKB = val
+		case "LowTotal:":
+			m.LowTotalKB = val
+		case "LowFree:":
+			m.LowFreeKB = val
 		}
 	}
 	if m.MemAvailableKB == 0 && (m.MemFreeKB > 0 || m.BuffersKB > 0 || m.CachedKB > 0) {
@@ -372,6 +381,8 @@ func (r *memReclaimer) step() (ran bool) {
 	info := readProcMemInfo(memPath)
 	availMB := int(info.MemAvailableKB / 1024)
 	hasMemInfo := info.MemTotalKB > 0
+	hasLowMem := info.LowTotalKB > 0
+	lowFreeMB := int(info.LowFreeKB / 1024)
 
 	var ms runtime.MemStats
 	if readMS != nil {
@@ -383,16 +394,19 @@ func (r *memReclaimer) step() (ran bool) {
 	}
 	_, confirmedIdle := r.s.playbackTelemetry()
 
-	// Pressure tier: MemAvailable < 256 MiB (cooldown >= 45s).
-	if hasMemInfo && availMB < reclaimPressureAvailMB && (lastPressure.IsZero() || now.Sub(lastPressure) >= reclaimPressureCooldown) {
+	pressureMem := (hasMemInfo && availMB < reclaimPressureAvailMB) || (hasLowMem && lowFreeMB < reclaimPressureLowFreeMB)
+	emergencyMem := (hasMemInfo && availMB < reclaimEmergencyAvailMB) || (hasLowMem && lowFreeMB < reclaimEmergencyLowFreeMB)
+
+	// Pressure tier: MemAvailable < 256 MiB OR 32-bit ARM ZONE_NORMAL LowFree < 64 MiB (cooldown >= 45s).
+	if pressureMem && (lastPressure.IsZero() || now.Sub(lastPressure) >= reclaimPressureCooldown) {
 		r.evictCaches(true)
 		if runGC != nil {
 			runGC()
 		}
 		_ = touchTrimRequest(trimPath, now)
 		// Emergency idle tier: ONLY when fresh telemetry explicitly confirms idle and
-		// MemAvailable < 160 MiB, drop clean pagecache ("1\n").
-		if confirmedIdle && availMB < reclaimEmergencyAvailMB {
+		// (MemAvailable < 160 MiB OR 32-bit ARM ZONE_NORMAL LowFree < 48 MiB), drop clean pagecache ("1\n").
+		if confirmedIdle && emergencyMem {
 			_ = dropCleanPageCache(dropPath)
 		}
 		r.mu.Lock()
@@ -404,10 +418,13 @@ func (r *memReclaimer) step() (ran bool) {
 		return true
 	}
 
-	// Gentle tier: HeapIdle-HeapReleased > 16 MiB OR MemAvailable < 384 MiB (cooldown >= 60s),
-	// only when confirmed idle OR MemAvailable < 256 MiB.
-	gentleNeeded := reclaimableIdle > reclaimHeapIdleBytes || (hasMemInfo && availMB < reclaimGentleAvailMB)
-	gentleAllowed := confirmedIdle || (hasMemInfo && availMB < reclaimPressureAvailMB)
+	// Gentle tier: HeapIdle-HeapReleased > 16 MiB OR MemAvailable < 384 MiB OR
+	// 32-bit ARM ZONE_NORMAL LowFree < 96 MiB (cooldown >= 60s),
+	// only when confirmed idle OR under memory pressure.
+	gentleNeeded := reclaimableIdle > reclaimHeapIdleBytes ||
+		(hasMemInfo && availMB < reclaimGentleAvailMB) ||
+		(hasLowMem && lowFreeMB < reclaimGentleLowFreeMB)
+	gentleAllowed := confirmedIdle || pressureMem
 	if gentleNeeded && gentleAllowed && (lastGentle.IsZero() || now.Sub(lastGentle) >= reclaimGentleCooldown) {
 		r.evictCaches(false)
 		if runGC != nil {

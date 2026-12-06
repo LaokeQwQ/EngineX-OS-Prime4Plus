@@ -70,7 +70,9 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			clSetBoard(t, board)
 			dir := t.TempDir()
 			cfg := Config{UIDir: dir, StateDir: t.TempDir()}
-			srv := httptest.NewServer(New(cfg, nil))
+			s := New(cfg, nil)
+			defer s.Close()
+			srv := httptest.NewServer(s)
 			defer srv.Close()
 			if v := clUI(t, srv.URL, ""); v["consoleLineView"] != false {
 				t.Fatalf("default must be off and served: %v", v["consoleLineView"])
@@ -82,7 +84,9 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !slices.Contains(splitLines(b), "console_line_view=1") {
 				t.Fatalf("not stored: %q", b)
 			}
-			srv2 := httptest.NewServer(New(cfg, nil))
+			s2 := New(cfg, nil)
+			defer s2.Close()
+			srv2 := httptest.NewServer(s2)
 			defer srv2.Close()
 			if v := clUI(t, srv2.URL, ""); v["consoleLineView"] != true {
 				t.Fatalf("not reloaded: %v", v["consoleLineView"])
@@ -105,7 +109,9 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			clSetBoard(t, board)
 			dir := t.TempDir()
 			os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("console_line_view=1\n"), 0o600)
-			srv := httptest.NewServer(New(Config{UIDir: dir, StateDir: t.TempDir()}, nil))
+			s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+			defer s.Close()
+			srv := httptest.NewServer(s)
 			defer srv.Close()
 			if v := clUI(t, srv.URL, ""); v["consoleLineView"] != false {
 				t.Fatalf("a stored value must not be honoured here: %v", v["consoleLineView"])

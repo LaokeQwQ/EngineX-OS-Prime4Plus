@@ -83,6 +83,9 @@ jobs:
             tools/ui-mod/test_perf_optimizations.c -lsqlite3 -ldl -lpthread -lm -o "$TMPB/test_perf_optimizations"
           "$TMPB/test_perf_optimizations"
           gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tools/ui-mod/test_pinyin_like.c -lsqlite3 -o "$TMPB/test_pinyin_like"
+          "$TMPB/test_pinyin_like"
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
             tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_asan"
           "$TMPB/test_color_fx_hook_asan"
           gcc -O2 -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
@@ -125,7 +128,7 @@ jobs:
             ./cmd/enginex-installer ./cmd/enginex-sign ./cmd/enginex-stemsd ./cmd/enginex-suite \
             ./internal/... \
             ./pkg/analyzer ./pkg/broadcast ./pkg/compat ./pkg/deemixclient ./pkg/djay \
-            ./pkg/enginedb ./pkg/mods ./pkg/prolink ./pkg/providers ./pkg/rbstate \
+            ./pkg/enginedb ./pkg/mods ./pkg/pinyin ./pkg/prolink ./pkg/providers ./pkg/rbstate \
             ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
           TMPDIR=/dev/shm/go-test go test -count=1 ./cmd/enginex-relay
           TMPDIR=/dev/shm/go-test go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay

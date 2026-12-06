@@ -865,6 +865,8 @@ SERVICES_MAIN = """
 	// EngineX UI mod: settings owned by stream-sync (see pkg/webui/ui_settings.go).
 	property string scVersion: ""
 	property string scLang: "@LANG@"
+	property string scImeMode: "native"
+	property bool scImeFuzzy: true
 	property string scWave: "denon"
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
@@ -5293,6 +5295,8 @@ SERVICES_MAIN = """
 			const val = decodeURIComponent(parts[i].slice(eq + 1))
 			const on = val === "1" || val === "true"
 			if (key === "lang" && val) scLang = val
+			else if (key === "imeMode" && (val === "native" || val === "zh")) scImeMode = val
+			else if (key === "imeFuzzy") scImeFuzzy = on
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
@@ -5931,6 +5935,10 @@ SERVICES_MAIN = """
 			}
 			if (v.debugTelemetry !== undefined) scShadowDebug = !!v.debugTelemetry
 			else if (v.debug_telemetry !== undefined) scShadowDebug = v.debug_telemetry === "1" || v.debug_telemetry === 1 || v.debug_telemetry === true
+			if (v.imeMode !== undefined && (v.imeMode === "native" || v.imeMode === "zh")) scImeMode = v.imeMode
+			else if (v.ime_mode !== undefined && (v.ime_mode === "native" || v.ime_mode === "zh")) scImeMode = v.ime_mode
+			if (v.imeFuzzy !== undefined) scImeFuzzy = !!v.imeFuzzy
+			else if (v.ime_fuzzy !== undefined) scImeFuzzy = v.ime_fuzzy !== "0" && v.ime_fuzzy !== 0 && v.ime_fuzzy !== false
 		}
 		if (scHasStemsEq && scStemsEqMode && !scStemsEqApplied) {
 			scStemsEqApplied = true
@@ -6012,6 +6020,8 @@ SERVICES_MAIN = """
 		root.scColorFxSlot = "all"
 		root.scColorFxSlots = ["stock", "stock", "stock", "stock"]
 		root.scShadowDebug = false
+		root.scImeMode = "native"
+		root.scImeFuzzy = true
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
 		for (const line of (text || "").split("\\n")) {
@@ -6056,6 +6066,8 @@ SERVICES_MAIN = """
 				if (cs.length === 4 && cs.every(s => ok.indexOf(s) >= 0)) root.scColorFxSlots = cs
 			}
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
+			else if (key === "ime_mode" && (val === "native" || val === "zh")) root.scImeMode = val
+			else if (key === "ime_fuzzy") root.scImeFuzzy = val !== "0" && val !== "false"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (sf.length > 0) searchFields = sf
@@ -8323,6 +8335,1370 @@ LANGUAGE_ENTRY = """
 				if (ids[index] !== root.scLang) root.scCall("lang=" + ids[index])
 			}
 		},
+"""
+
+IME_ENTRIES = ("""
+		EntryBase.ListEntry {
+			objectName: "EngineX_ImeMode"
+			text: "Keyboard IME"
+			readonly property var ids: ["native", "zh"]
+			values: ["Native", "Chinese Pinyin"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scImeMode))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scImeMode) root.scCall("imeMode=" + ids[index])
+			}
+		},
+""" + switch_entry("Fuzzy Pinyin", "scImeFuzzy", "imeFuzzy", '\t\t\tobjectName: "EngineX_ImeFuzzy"\n'))
+
+# Hijacked Skins/Embedded/Items/Keyboard.qml: wraps stock QtQuick.VirtualKeyboard InputPanel
+# with a 1-tap toggle to a 26-key Chinese Pinyin IME (full/initial/mixed pinyin, typo
+# correction, fuzzy pinyin, word prediction, and persistent user-frequency / custom-phrase
+# learning via http://127.0.0.1:8080/v1/enginex/ime/*). Password/sensitive inputs ALWAYS
+# fall back to the stock native keyboard and hide the Chinese switch pill.
+KEYBOARD_QML_BODY = r"""Item {
+    id: kbRoot
+    objectName: "EngineXKeyboardRoot"
+    anchors.fill: parent
+
+    readonly property bool hasRoot: typeof root !== "undefined" && !!root
+    readonly property bool isQuitting: hasRoot && !!root.isQuitting
+    readonly property bool isPortraitView: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views ? !!PlanckGUI.views.isPortrait : (height > width)
+    readonly property bool kbVisible: !!Qt.inputMethod.visible && !isQuitting
+    readonly property var activeInput: typeof InputContext !== "undefined" && InputContext ? InputContext.inputItem : null
+    readonly property bool isPasswordField: {
+        var it = activeInput
+        if (!it) return false
+        if (it.echoMode === TextInput.Password || it.echoMode === TextInput.PasswordEchoOnEdit) return true
+        var hints = it.inputMethodHints || 0
+        if ((hints & (Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText)) !== 0) return true
+        if (it.parent && typeof it.parent.showPassword === "boolean") return true
+        return false
+    }
+
+    property string localImeMode: "native"
+    property bool localFuzzy: true
+    readonly property string imeModePref: hasRoot && typeof root.scImeMode === "string"
+        ? (root.scImeMode === "zh" ? "zh" : "native")
+        : localImeMode
+    readonly property bool fuzzyOn: hasRoot && typeof root.scImeFuzzy === "boolean"
+        ? root.scImeFuzzy
+        : localFuzzy
+    readonly property bool useZh: imeModePref === "zh" && !isPasswordField
+
+    readonly property string imeBaseUrl: "http://127.0.0.1:8080"
+    readonly property int keyGap: isPortraitView ? 5 : 6
+
+    // Composing, prediction, and multi-segment user-phrase learning state
+    property string preeditRaw: ""
+    property string preeditDisplay: ""
+    property string correctedHint: ""
+    property var candidates: []
+    property var predictions: []
+    property string lastCommitted: ""
+    property string sessionText: ""
+    property string sessionPinyin: ""
+    property string sessionPrev: ""
+    property int sessionSegments: 0
+    property bool drawerOpen: false
+    property bool symbolMode: false
+    property bool symCjkPage: false
+    property bool enSubMode: false
+    property bool shiftOn: false
+
+    // Request pipelining state
+    property int candReqSeq: 0
+    property int predReqSeq: 0
+    property var candXhr: null
+    property var predXhr: null
+    property int bsRepeatTicks: 0
+
+    readonly property var displayList: preeditRaw.length > 0 ? candidates : predictions
+    readonly property bool showingPredictions: preeditRaw.length === 0 && predictions.length > 0
+    readonly property string correctionLabel: {
+        if (!correctedHint || correctedHint === preeditRaw) return ""
+        return correctedHint.indexOf("→") >= 0 ? correctedHint : (preeditRaw + " → " + correctedHint)
+    }
+
+    // Minimal offline fallback used ONLY if localhost stream-sync HTTP errors/restarts
+    readonly property var offlineFallbackDict: ({
+        "dy": ["电音", "抖音", "电影"],
+        "dianyin": ["电音", "电音节"],
+        "douyin": ["抖音", "抖音热歌"],
+        "dyrg": ["抖音热歌"],
+        "wq": ["舞曲"],
+        "wuqu": ["舞曲"],
+        "rg": ["热歌"],
+        "rege": ["热歌"],
+        "rs": ["热搜"],
+        "resou": ["热搜"],
+        "cz": ["车载", "车载舞曲", "车载串烧"],
+        "chezai": ["车载", "车载舞曲"],
+        "czwq": ["车载舞曲"],
+        "czcs": ["车载串烧"],
+        "yng": ["越南鼓"],
+        "yuenangu": ["越南鼓"],
+        "yxg": ["原乡鼓"],
+        "yuanxianggu": ["原乡鼓"],
+        "dj": ["独家", "大家"],
+        "dujia": ["独家", "独家版"],
+        "sf": ["司凤", "十分"],
+        "sifeng": ["司凤"],
+        "jb": ["劲爆", "劲爆舞曲"],
+        "jbwq": ["劲爆舞曲"],
+        "my": ["慢摇", "没有"],
+        "manyao": ["慢摇"],
+        "dg": ["弹鼓"],
+        "dangu": ["弹鼓"],
+        "zdy": ["重低音"],
+        "zhongdiyin": ["重低音"],
+        "nh": ["你好"],
+        "nihao": ["你好"],
+        "yy": ["音乐", "摇滚"],
+        "yinyue": ["音乐", "音乐节"],
+        "hy": ["混音"],
+        "hunyin": ["混音"],
+        "ss": ["搜索"],
+        "sousuo": ["搜索"],
+        "zjl": ["周杰伦"],
+        "zhoujielun": ["周杰伦"],
+        "qhc": ["青花瓷"],
+        "qinghuaci": ["青花瓷"],
+        "dz": ["电子", "电子音乐"],
+        "dianzi": ["电子", "电子音乐"],
+        "zg": ["中国"],
+        "zhongguo": ["中国"],
+        "xx": ["谢谢"],
+        "xiexie": ["谢谢"]
+    })
+
+    // Static key-row descriptors so normal typing never churns Repeater delegates
+    readonly property var alphaRows: [
+        [
+            { k: "q", kind: "letter", w: 1.0 },
+            { k: "w", kind: "letter", w: 1.0 },
+            { k: "e", kind: "letter", w: 1.0 },
+            { k: "r", kind: "letter", w: 1.0 },
+            { k: "t", kind: "letter", w: 1.0 },
+            { k: "y", kind: "letter", w: 1.0 },
+            { k: "u", kind: "letter", w: 1.0 },
+            { k: "i", kind: "letter", w: 1.0 },
+            { k: "o", kind: "letter", w: 1.0 },
+            { k: "p", kind: "letter", w: 1.0 },
+            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "", kind: "spacer", w: 0.35 },
+            { k: "a", kind: "letter", w: 1.0 },
+            { k: "s", kind: "letter", w: 1.0 },
+            { k: "d", kind: "letter", w: 1.0 },
+            { k: "f", kind: "letter", w: 1.0 },
+            { k: "g", kind: "letter", w: 1.0 },
+            { k: "h", kind: "letter", w: 1.0 },
+            { k: "j", kind: "letter", w: 1.0 },
+            { k: "k", kind: "letter", w: 1.0 },
+            { k: "l", kind: "letter", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.1 }
+        ],
+        [
+            { k: "中/英", kind: "special", act: "shiftOrLang", w: 1.45 },
+            { k: "z", kind: "letter", w: 1.0 },
+            { k: "x", kind: "letter", w: 1.0 },
+            { k: "c", kind: "letter", w: 1.0 },
+            { k: "v", kind: "letter", w: 1.0 },
+            { k: "b", kind: "letter", w: 1.0 },
+            { k: "n", kind: "letter", w: 1.0 },
+            { k: "m", kind: "letter", w: 1.0 },
+            { k: "'", kind: "special", act: "sep", w: 1.0 },
+            { k: "清空", kind: "special", act: "clear", w: 2.0 }
+        ],
+        [
+            { k: "123/符", kind: "special", act: "symbols", w: 1.5 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
+            { k: "空格", kind: "space", act: "space", w: 4.8 },
+            { k: "，", kind: "special", act: "comma", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.4 },
+            { k: "⌄", kind: "special", act: "hide", w: 1.4 }
+        ]
+    ]
+
+    readonly property var symAsciiRows: [
+        [
+            { k: "1", kind: "sym", w: 1.0 },
+            { k: "2", kind: "sym", w: 1.0 },
+            { k: "3", kind: "sym", w: 1.0 },
+            { k: "4", kind: "sym", w: 1.0 },
+            { k: "5", kind: "sym", w: 1.0 },
+            { k: "6", kind: "sym", w: 1.0 },
+            { k: "7", kind: "sym", w: 1.0 },
+            { k: "8", kind: "sym", w: 1.0 },
+            { k: "9", kind: "sym", w: 1.0 },
+            { k: "0", kind: "sym", w: 1.0 },
+            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "-", kind: "sym", w: 1.0 },
+            { k: "_", kind: "sym", w: 1.0 },
+            { k: "/", kind: "sym", w: 1.0 },
+            { k: ".", kind: "sym", w: 1.0 },
+            { k: ",", kind: "sym", w: 1.0 },
+            { k: "?", kind: "sym", w: 1.0 },
+            { k: "!", kind: "sym", w: 1.0 },
+            { k: "(", kind: "sym", w: 1.0 },
+            { k: ")", kind: "sym", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.45 }
+        ],
+        [
+            { k: "中符", kind: "special", act: "symPage", w: 1.45 },
+            { k: "[", kind: "sym", w: 1.0 },
+            { k: "]", kind: "sym", w: 1.0 },
+            { k: "&", kind: "sym", w: 1.0 },
+            { k: "#", kind: "sym", w: 1.0 },
+            { k: "@", kind: "sym", w: 1.0 },
+            { k: "+", kind: "sym", w: 1.0 },
+            { k: ":", kind: "sym", w: 1.0 },
+            { k: "~", kind: "sym", w: 1.0 },
+            { k: "'", kind: "sym", w: 1.0 },
+            { k: "原生", kind: "special", act: "native", w: 1.0 }
+        ],
+        [
+            { k: "返回", kind: "special", act: "symbols", w: 1.6 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
+            { k: "空格", kind: "space", act: "space", w: 4.7 },
+            { k: "，", kind: "sym", w: 1.0 },
+            { k: "。", kind: "sym", w: 1.0 },
+            { k: "⌄", kind: "special", act: "hide", w: 1.75 }
+        ]
+    ]
+
+    readonly property var symCjkRows: [
+        [
+            { k: "1", kind: "sym", w: 1.0 },
+            { k: "2", kind: "sym", w: 1.0 },
+            { k: "3", kind: "sym", w: 1.0 },
+            { k: "4", kind: "sym", w: 1.0 },
+            { k: "5", kind: "sym", w: 1.0 },
+            { k: "6", kind: "sym", w: 1.0 },
+            { k: "7", kind: "sym", w: 1.0 },
+            { k: "8", kind: "sym", w: 1.0 },
+            { k: "9", kind: "sym", w: 1.0 },
+            { k: "0", kind: "sym", w: 1.0 },
+            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "，", kind: "sym", w: 1.0 },
+            { k: "。", kind: "sym", w: 1.0 },
+            { k: "？", kind: "sym", w: 1.0 },
+            { k: "！", kind: "sym", w: 1.0 },
+            { k: "（", kind: "sym", w: 1.0 },
+            { k: "）", kind: "sym", w: 1.0 },
+            { k: "《", kind: "sym", w: 1.0 },
+            { k: "》", kind: "sym", w: 1.0 },
+            { k: "、", kind: "sym", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.45 }
+        ],
+        [
+            { k: "英符", kind: "special", act: "symPage", w: 1.45 },
+            { k: "【", kind: "sym", w: 1.0 },
+            { k: "】", kind: "sym", w: 1.0 },
+            { k: "“", kind: "sym", w: 1.0 },
+            { k: "”", kind: "sym", w: 1.0 },
+            { k: "：", kind: "sym", w: 1.0 },
+            { k: "；", kind: "sym", w: 1.0 },
+            { k: "—", kind: "sym", w: 1.0 },
+            { k: "…", kind: "sym", w: 1.0 },
+            { k: "·", kind: "sym", w: 1.0 },
+            { k: "原生", kind: "special", act: "native", w: 1.0 }
+        ],
+        [
+            { k: "返回", kind: "special", act: "symbols", w: 1.6 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
+            { k: "空格", kind: "space", act: "space", w: 4.7 },
+            { k: "-", kind: "sym", w: 1.0 },
+            { k: "/", kind: "sym", w: 1.0 },
+            { k: "⌄", kind: "special", act: "hide", w: 1.75 }
+        ]
+    ]
+
+    readonly property var activeRows: symbolMode ? (symCjkPage ? symCjkRows : symAsciiRows) : alphaRows
+
+    function abortXhr(x) {
+        if (!x) return
+        try { x.abort() } catch (e) {}
+    }
+
+    function candidateText(cand) {
+        if (!cand) return ""
+        return typeof cand === "string" ? cand : String(cand.text || "")
+    }
+
+    function clearPhraseSession() {
+        sessionText = ""
+        sessionPinyin = ""
+        sessionPrev = ""
+        sessionSegments = 0
+    }
+
+    function clearComposing(alsoPredictions) {
+        candReqSeq = candReqSeq + 1
+        abortXhr(candXhr)
+        candXhr = null
+        preeditRaw = ""
+        preeditDisplay = ""
+        correctedHint = ""
+        candidates = []
+        drawerOpen = false
+        clearPhraseSession()
+        if (alsoPredictions) {
+            predReqSeq = predReqSeq + 1
+            abortXhr(predXhr)
+            predXhr = null
+            predictions = []
+            lastCommitted = ""
+        }
+    }
+
+    function stopBackspaceHold() {
+        if (typeof backspaceHoldTimer !== "undefined" && backspaceHoldTimer) backspaceHoldTimer.stop()
+        if (typeof backspaceRepeatTimer !== "undefined" && backspaceRepeatTimer) backspaceRepeatTimer.stop()
+        bsRepeatTicks = 0
+    }
+
+    function resetSession() {
+        stopBackspaceHold()
+        clearComposing(true)
+        symbolMode = false
+        symCjkPage = false
+        enSubMode = false
+        shiftOn = false
+    }
+
+    function setImeMode(mode) {
+        var next = mode === "zh" ? "zh" : "native"
+        stopBackspaceHold()
+        clearComposing(true)
+        symbolMode = false
+        symCjkPage = false
+        localImeMode = next
+        if (hasRoot) {
+            root.scImeMode = next
+            if (typeof root.scCall === "function") {
+                root.scCall("imeMode=" + next)
+            }
+        }
+    }
+
+    function toggleFuzzy() {
+        var next = !fuzzyOn
+        localFuzzy = next
+        if (hasRoot) {
+            root.scImeFuzzy = next
+            if (typeof root.scCall === "function") {
+                root.scCall("imeFuzzy=" + (next ? "1" : "0"))
+            }
+        }
+        if (preeditRaw.length > 0) {
+            queryCandidates(preeditRaw)
+        }
+    }
+
+    function applyOfflineFallback(q) {
+        var key = String(q || "").toLowerCase().replace(/'+/g, "")
+        var out = []
+        var seen = {}
+        function pushWord(w, consumed) {
+            if (!w || seen[w]) return
+            seen[w] = true
+            out.push({ text: w, pinyin: key, consumed: consumed, kind: "fallback" })
+        }
+        var exact = offlineFallbackDict[key]
+        if (exact && exact.length) {
+            for (var i = 0; i < exact.length; ++i) pushWord(exact[i], q.length)
+        }
+        if (out.length < 6 && key.length >= 2) {
+            for (var k in offlineFallbackDict) {
+                if (k !== key && k.indexOf(key) === 0) {
+                    var arr = offlineFallbackDict[k]
+                    for (var j = 0; j < arr.length && out.length < 10; ++j) {
+                        pushWord(arr[j], q.length)
+                    }
+                }
+            }
+        }
+        if (out.length === 0 && q) {
+            pushWord(q, q.length)
+        }
+        preeditDisplay = q
+        correctedHint = ""
+        candidates = out
+        if (out.length <= 4) drawerOpen = false
+    }
+
+    function queryCandidates(raw) {
+        abortXhr(candXhr)
+        candXhr = null
+        var q = String(raw || "")
+        if (!q) {
+            clearComposing(false)
+            return
+        }
+        var seq = ++candReqSeq
+        var url = imeBaseUrl + "/v1/enginex/ime/candidates?q=" + encodeURIComponent(q)
+            + "&fuzzy=" + (fuzzyOn ? "1" : "0") + "&correct=1&limit=24"
+        var x = new XMLHttpRequest()
+        candXhr = x
+        x.open("GET", url)
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || seq !== kbRoot.candReqSeq) return
+            if (kbRoot.candXhr === x) kbRoot.candXhr = null
+            if (x.status === 200) {
+                try {
+                    var data = JSON.parse(x.responseText)
+                    if (data && typeof data === "object") {
+                        kbRoot.preeditDisplay = (typeof data.preedit === "string" && data.preedit) ? data.preedit : q
+                        kbRoot.correctedHint = (typeof data.corrected === "string") ? data.corrected : ""
+                        var list = Array.isArray(data.candidates) ? data.candidates : []
+                        kbRoot.candidates = list
+                        if (list.length <= 4) kbRoot.drawerOpen = false
+                        return
+                    }
+                } catch (e) {}
+            }
+            kbRoot.applyOfflineFallback(q)
+        }
+        x.send()
+    }
+
+    function queryPredictions(prevText) {
+        abortXhr(predXhr)
+        predXhr = null
+        var prev = String(prevText || "")
+        if (!prev) {
+            predictions = []
+            return
+        }
+        var seq = ++predReqSeq
+        var url = imeBaseUrl + "/v1/enginex/ime/predict?prev=" + encodeURIComponent(prev) + "&limit=16"
+        var x = new XMLHttpRequest()
+        predXhr = x
+        x.open("GET", url)
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || seq !== kbRoot.predReqSeq) return
+            if (kbRoot.predXhr === x) kbRoot.predXhr = null
+            if (kbRoot.preeditRaw.length > 0) return
+            if (x.status === 200) {
+                try {
+                    var data = JSON.parse(x.responseText)
+                    if (data && Array.isArray(data.predictions)) {
+                        kbRoot.predictions = data.predictions
+                        if (data.predictions.length <= 4) kbRoot.drawerOpen = false
+                        return
+                    }
+                } catch (e) {}
+            }
+            kbRoot.predictions = []
+        }
+        x.send()
+    }
+
+    function postCommit(text, pinyin, prevText) {
+        if (!text) return
+        var url = imeBaseUrl + "/v1/enginex/ime/commit?text=" + encodeURIComponent(text)
+            + "&pinyin=" + encodeURIComponent(pinyin || "")
+            + "&prev=" + encodeURIComponent(prevText || "")
+        var x = new XMLHttpRequest()
+        x.open("POST", url)
+        x.send()
+    }
+
+    function commitLiteral(ch) {
+        if (!ch) return
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(ch)
+        }
+        lastCommitted = ""
+        predictions = []
+        drawerOpen = false
+    }
+
+    function commitRawPreedit() {
+        var raw = preeditRaw
+        if (!raw) return
+        clearComposing(true)
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(raw)
+        }
+    }
+
+    function commitCandidate(cand) {
+        var text = candidateText(cand)
+        if (!text) return
+        var py = (typeof cand === "object" && cand && cand.pinyin) ? String(cand.pinyin) : ""
+        var consumed = (typeof cand === "object" && cand && typeof cand.consumed === "number") ? cand.consumed : 0
+        var prev = lastCommitted
+        var wasComposing = preeditRaw.length > 0
+        var consumedSlice = (wasComposing && consumed > 0 && consumed <= preeditRaw.length)
+            ? preeditRaw.slice(0, consumed)
+            : preeditRaw
+        var segPy = (py || consumedSlice).replace(/'+/g, " ").trim()
+
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(text)
+        }
+        postCommit(text, py || (wasComposing ? segPy : ""), prev)
+        lastCommitted = text
+        drawerOpen = false
+
+        if (wasComposing && consumed > 0 && consumed < preeditRaw.length) {
+            if (sessionSegments === 0) {
+                sessionPrev = prev
+            }
+            sessionText = sessionText + text
+            sessionPinyin = sessionPinyin ? (sessionPinyin + (segPy ? (" " + segPy) : "")) : segPy
+            sessionSegments = sessionSegments + 1
+
+            var rest = preeditRaw.slice(consumed)
+            while (rest.length > 0 && rest.charAt(0) === "'") rest = rest.slice(1)
+            preeditRaw = rest
+            if (rest.length > 0) {
+                predictions = []
+                queryCandidates(rest)
+                return
+            }
+        }
+
+        // If this finished a multi-segment partial-commit session, also teach the combined phrase
+        if (wasComposing && sessionSegments > 0) {
+            var combinedText = sessionText + text
+            var combinedPinyin = sessionPinyin ? (sessionPinyin + (segPy ? (" " + segPy) : "")) : segPy
+            if (combinedText.length > text.length) {
+                postCommit(combinedText, combinedPinyin, sessionPrev)
+            }
+        }
+
+        candReqSeq = candReqSeq + 1
+        abortXhr(candXhr)
+        candXhr = null
+        preeditRaw = ""
+        preeditDisplay = ""
+        correctedHint = ""
+        candidates = []
+        clearPhraseSession()
+        queryPredictions(text)
+    }
+
+    function handleLetterKey(ch) {
+        if (!ch) return
+        if (enSubMode) {
+            var out = shiftOn ? ch.toUpperCase() : ch.toLowerCase()
+            commitLiteral(out)
+            if (shiftOn) shiftOn = false
+            return
+        }
+        if (preeditRaw.length >= 48) return
+        predReqSeq = predReqSeq + 1
+        abortXhr(predXhr)
+        predXhr = null
+        predictions = []
+        drawerOpen = false
+        preeditRaw = preeditRaw + ch.toLowerCase()
+        queryCandidates(preeditRaw)
+    }
+
+    function handleSeparatorKey() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (preeditRaw.charAt(preeditRaw.length - 1) !== "'" && preeditRaw.length < 48) {
+                preeditRaw = preeditRaw + "'"
+                queryCandidates(preeditRaw)
+            }
+            return
+        }
+        commitLiteral("'")
+    }
+
+    function handleClearOrDash() {
+        if (preeditRaw.length > 0) {
+            clearComposing(false)
+            return
+        }
+        commitLiteral("-")
+    }
+
+    function handleBackspace() {
+        if (preeditRaw.length > 0) {
+            preeditRaw = preeditRaw.slice(0, -1)
+            if (preeditRaw.length > 0) {
+                queryCandidates(preeditRaw)
+            } else {
+                clearComposing(false)
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Backspace, "", Qt.NoModifier)
+        }
+    }
+
+    function startBackspaceHold() {
+        handleBackspace()
+        bsRepeatTicks = 0
+        backspaceHoldTimer.restart()
+    }
+
+    function handleEnter() {
+        if (preeditRaw.length > 0) {
+            if (!enSubMode && candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Return, "", Qt.NoModifier)
+        }
+    }
+
+    function handleSpace() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Space, " ", Qt.NoModifier)
+        }
+    }
+
+    function handleComma() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+        }
+        commitLiteral(enSubMode ? "," : "，")
+    }
+
+    function toggleEnSubMode() {
+        if (preeditRaw.length > 0) {
+            commitRawPreedit()
+        }
+        symbolMode = false
+        symCjkPage = false
+        enSubMode = !enSubMode
+        shiftOn = false
+        predictions = []
+        drawerOpen = false
+    }
+
+    function handleKeyAction(item) {
+        if (!item || item.kind === "spacer") return
+        if (item.kind === "letter") {
+            handleLetterKey(item.k)
+            return
+        }
+        if (item.kind === "sym") {
+            if (preeditRaw.length > 0) clearComposing(false)
+            commitLiteral(item.k)
+            return
+        }
+        var act = item.act || ""
+        if (act === "enter") handleEnter()
+        else if (act === "space") handleSpace()
+        else if (act === "sep") handleSeparatorKey()
+        else if (act === "clear") handleClearOrDash()
+        else if (act === "comma") handleComma()
+        else if (act === "shiftOrLang") {
+            if (enSubMode) shiftOn = !shiftOn
+            else toggleEnSubMode()
+        } else if (act === "toggleEn") {
+            toggleEnSubMode()
+        } else if (act === "symbols") {
+            if (preeditRaw.length > 0) clearComposing(false)
+            drawerOpen = false
+            symbolMode = !symbolMode
+            if (!symbolMode) symCjkPage = false
+        } else if (act === "symPage") {
+            symCjkPage = !symCjkPage
+        } else if (act === "native") {
+            setImeMode("native")
+        } else if (act === "hide") {
+            resetSession()
+            Qt.inputMethod.hide()
+        }
+    }
+
+    function keyLabel(item) {
+        if (!item) return ""
+        if (item.kind === "letter") {
+            return enSubMode ? (shiftOn ? item.k.toUpperCase() : item.k.toLowerCase()) : item.k.toUpperCase()
+        }
+        var act = item.act || ""
+        if (act === "space") {
+            if (!enSubMode && preeditRaw.length > 0 && candidates.length > 0) {
+                return "选首项 · " + candidateText(candidates[0])
+            }
+            return "空格"
+        }
+        if (act === "clear") return preeditRaw.length > 0 ? "清空" : "-"
+        if (act === "shiftOrLang") return enSubMode ? "⇧" : "中/英"
+        if (act === "toggleEn") return enSubMode ? "英/中" : "中/英"
+        if (act === "comma") return enSubMode ? "," : "，"
+        return item.k || ""
+    }
+
+    function keyActive(item) {
+        if (!item) return false
+        var act = item.act || ""
+        if (act === "shiftOrLang") return enSubMode && shiftOn
+        if (act === "toggleEn") return enSubMode
+        if (act === "symPage") return symCjkPage
+        return false
+    }
+
+    onKbVisibleChanged: {
+        if (!kbVisible) resetSession()
+    }
+    onActiveInputChanged: {
+        resetSession()
+    }
+    onUseZhChanged: {
+        if (!useZh) resetSession()
+    }
+    onFuzzyOnChanged: {
+        if (useZh && preeditRaw.length > 0) queryCandidates(preeditRaw)
+    }
+    onDisplayListChanged: {
+        if (typeof candFlick !== "undefined" && candFlick) candFlick.contentX = 0
+    }
+    onDrawerOpenChanged: {
+        if (drawerOpen && typeof drawerFlick !== "undefined" && drawerFlick) drawerFlick.contentY = 0
+    }
+    Component.onDestruction: {
+        resetSession()
+    }
+
+    Timer {
+        id: backspaceHoldTimer
+        interval: 420
+        repeat: false
+        onTriggered: {
+            kbRoot.bsRepeatTicks = 0
+            backspaceRepeatTimer.start()
+        }
+    }
+
+    Timer {
+        id: backspaceRepeatTimer
+        interval: 75
+        repeat: true
+        onTriggered: {
+            kbRoot.bsRepeatTicks = kbRoot.bsRepeatTicks + 1
+            if (kbRoot.preeditRaw.length > 0 && kbRoot.bsRepeatTicks >= 8) {
+                kbRoot.clearComposing(false)
+                kbRoot.stopBackspaceHold()
+                return
+            }
+            kbRoot.handleBackspace()
+        }
+    }
+
+    // 1. Stock native Engine OS InputPanel kept instantiated at all times so InputContext stays bound
+    InputPanel {
+        id: inputPanel
+        z: 1
+        readonly property bool isPortraitView: kbRoot.isPortraitView
+        y: kbRoot.kbVisible && !kbRoot.useZh ? kbRoot.height - inputPanel.height : kbRoot.height
+        anchors.left: parent.left
+        anchors.right: parent.right
+        opacity: kbRoot.kbVisible && !kbRoot.useZh ? 1.0 : 0.0
+        visible: opacity > 0.01 || (!kbRoot.useZh && kbRoot.kbVisible)
+        enabled: kbRoot.kbVisible && !kbRoot.useZh
+
+        Behavior on y {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        Component.onCompleted: {
+            VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"
+        }
+    }
+
+    // 2. Floating 1-tap switch pill above native keyboard (strictly hidden on password fields)
+    Rectangle {
+        id: nativeSwitchPill
+        objectName: "EngineX_ImeNativeSwitchPill"
+        z: 3
+        anchors.right: parent.right
+        anchors.rightMargin: 12
+        y: Math.max(8, inputPanel.y - height - 6)
+        width: 112
+        height: 42
+        radius: 10
+        color: nativeSwitchArea.pressed ? "#00b0ff" : "#1f242b"
+        border.width: 1.5
+        border.color: "#00b0ff"
+        opacity: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField ? 1.0 : 0.0
+        visible: opacity > 0.01 || (kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField)
+        enabled: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 160
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 6
+            Text {
+                text: "拼"
+                font.pixelSize: 18
+                font.bold: true
+                color: nativeSwitchArea.pressed ? "#0d1117" : "#00b0ff"
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Text {
+                text: "中文"
+                font.pixelSize: 18
+                font.bold: true
+                color: nativeSwitchArea.pressed ? "#0d1117" : "#f2f5f8"
+                anchors.verticalCenter: parent.verticalCenter
+            }
+        }
+
+        MouseArea {
+            id: nativeSwitchArea
+            anchors.fill: parent
+            onClicked: kbRoot.setImeMode("zh")
+        }
+    }
+
+    // 3. EngineX 26-Key Chinese Pinyin Keyboard Panel
+    Rectangle {
+        id: zhPanel
+        objectName: "EngineX_ZhPinyinPanel"
+        z: 2
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Math.min(Math.round(kbRoot.height * 0.50), 400)
+        y: kbRoot.kbVisible && kbRoot.useZh ? kbRoot.height - zhPanel.height : kbRoot.height
+        opacity: kbRoot.kbVisible && kbRoot.useZh ? 1.0 : 0.0
+        visible: opacity > 0.01 || (kbRoot.kbVisible && kbRoot.useZh)
+        enabled: kbRoot.kbVisible && kbRoot.useZh
+        color: "#121519"
+
+        Behavior on y {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        // Absorb stray touches in key gaps so focus stays in the active text input
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { mouse.accepted = true }
+        }
+
+        // Top hairline
+        Rectangle {
+            id: topHairline
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: "#2d3540"
+        }
+
+        // Top Candidate & Composing Bar (~64px)
+        Item {
+            id: topBar
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topHairline.bottom
+            height: 64
+
+            // Left Preedit + Typo-Correction Chip (tap commits raw ASCII preedit)
+            Rectangle {
+                id: preeditChip
+                objectName: "EngineX_ImePreeditChip"
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: kbRoot.preeditRaw.length > 0
+                height: 48
+                width: visible ? Math.min(Math.round(topBar.width * 0.28), Math.max(76, Math.max(preeditText.implicitWidth, corrText.implicitWidth) + 22)) : 0
+                radius: 8
+                color: preeditArea.pressed ? "#00b0ff" : "#1a222c"
+                border.width: 1
+                border.color: "#00b0ff"
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 1
+
+                    Text {
+                        id: preeditText
+                        width: parent.width
+                        elide: Text.ElideLeft
+                        text: kbRoot.preeditDisplay || kbRoot.preeditRaw
+                        font.pixelSize: kbRoot.correctionLabel ? 17 : 20
+                        font.bold: true
+                        color: preeditArea.pressed ? "#0d1117" : "#4fc3f7"
+                    }
+
+                    Text {
+                        id: corrText
+                        visible: kbRoot.correctionLabel.length > 0
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: kbRoot.correctionLabel
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: preeditArea.pressed ? "#0d1117" : "#ffb74d"
+                    }
+                }
+
+                MouseArea {
+                    id: preeditArea
+                    anchors.fill: parent
+                    onClicked: kbRoot.commitRawPreedit()
+                }
+            }
+
+            // Left Prediction ("联想") Badge when preedit is empty and predictions are available
+            Rectangle {
+                id: predBadge
+                objectName: "EngineX_ImePredictBadge"
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: kbRoot.showingPredictions
+                width: visible ? 58 : 0
+                height: 36
+                radius: 8
+                color: "#133447"
+                border.width: 1
+                border.color: "#00b0ff"
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "联想"
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: "#4fc3f7"
+                }
+            }
+
+            // Right Quick Action Pills: Expand Drawer (▾), Fuzzy (模糊), Native (原生)
+            Row {
+                id: topActions
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Rectangle {
+                    id: drawerToggleBtn
+                    objectName: "EngineX_ImeDrawerToggle"
+                    visible: kbRoot.displayList.length > 4
+                    width: 48
+                    height: 44
+                    radius: 8
+                    color: drawerBtnArea.pressed ? "#00b0ff" : (kbRoot.drawerOpen ? "#173245" : "#1d2229")
+                    border.width: 1
+                    border.color: kbRoot.drawerOpen ? "#00b0ff" : "#303844"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: kbRoot.drawerOpen ? "▴" : "▾"
+                        font.pixelSize: 22
+                        font.bold: true
+                        color: drawerBtnArea.pressed ? "#0d1117" : (kbRoot.drawerOpen ? "#4fc3f7" : "#f2f5f8")
+                    }
+
+                    MouseArea {
+                        id: drawerBtnArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.drawerOpen = !kbRoot.drawerOpen
+                    }
+                }
+
+                Rectangle {
+                    id: fuzzyToggleBtn
+                    objectName: "EngineX_ImeFuzzyToggle"
+                    width: 64
+                    height: 44
+                    radius: 8
+                    color: fuzzyBtnArea.pressed ? "#00b0ff" : (kbRoot.fuzzyOn ? "#133447" : "#1d2229")
+                    border.width: 1
+                    border.color: kbRoot.fuzzyOn ? "#00b0ff" : "#303844"
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Rectangle {
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? "#00b0ff" : "#56606e")
+                        }
+                        Text {
+                            text: "模糊"
+                            font.pixelSize: 16
+                            font.bold: kbRoot.fuzzyOn
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? "#4fc3f7" : "#8e9aa8")
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+
+                    MouseArea {
+                        id: fuzzyBtnArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.toggleFuzzy()
+                    }
+                }
+
+                Rectangle {
+                    id: topNativeBtn
+                    objectName: "EngineX_ImeTopNativeBtn"
+                    width: 64
+                    height: 44
+                    radius: 8
+                    color: topNativeArea.pressed ? "#00b0ff" : "#262b33"
+                    border.width: 1
+                    border.color: "#3c4654"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "原生"
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: topNativeArea.pressed ? "#0d1117" : "#f2f5f8"
+                    }
+
+                    MouseArea {
+                        id: topNativeArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.setImeMode("native")
+                    }
+                }
+            }
+
+            // Center Horizontally Scrollable Candidate / Prediction Strip
+            Flickable {
+                id: candFlick
+                objectName: "EngineX_ImeCandidateStrip"
+                anchors.left: preeditChip.visible ? preeditChip.right : (predBadge.visible ? predBadge.right : parent.left)
+                anchors.leftMargin: 8
+                anchors.right: topActions.left
+                anchors.rightMargin: 8
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                clip: true
+                contentWidth: candRow.implicitWidth
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+
+                Row {
+                    id: candRow
+                    height: candFlick.height
+                    spacing: 6
+
+                    Repeater {
+                        model: kbRoot.displayList
+                        Rectangle {
+                            id: candPill
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 46
+                            width: Math.max(58, candLabel.implicitWidth + 28)
+                            radius: 8
+                            readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
+                            color: candArea.pressed ? "#00b0ff" : (isPrimary ? "#173245" : "#1c2128")
+                            border.width: isPrimary ? 1.5 : 1
+                            border.color: candArea.pressed ? "#29b6f6" : (isPrimary ? "#00b0ff" : "#2c333e")
+
+                            Text {
+                                id: candLabel
+                                anchors.centerIn: parent
+                                text: kbRoot.candidateText(modelData)
+                                font.pixelSize: 22
+                                font.bold: candPill.isPrimary
+                                color: candArea.pressed ? "#0d1117" : (candPill.isPrimary ? "#4fc3f7" : "#f2f5f8")
+                            }
+
+                            MouseArea {
+                                id: candArea
+                                anchors.fill: parent
+                                onClicked: kbRoot.commitCandidate(modelData)
+                            }
+                        }
+                    }
+                }
+
+                // Idle status hint when neither preedit nor predictions are active
+                Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: kbRoot.displayList.length === 0 && kbRoot.preeditRaw.length === 0
+                    text: kbRoot.symbolMode ? "数字 / 符号" : (kbRoot.enSubMode ? "英文直输 · EN" : "中文26键拼音 · 简拼 / 联想 / 纠错 / 模糊音")
+                    font.pixelSize: 16
+                    color: "#8e9aa8"
+                }
+            }
+        }
+
+        // Divider between candidate bar and key area
+        Rectangle {
+            id: barDivider
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topBar.bottom
+            height: 1
+            color: "#232933"
+        }
+
+        // Main 4-Row Key Area
+        Item {
+            id: keyArea
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: barDivider.bottom
+            anchors.bottom: parent.bottom
+
+            readonly property int pad: 8
+            readonly property real innerH: Math.max(40, height - pad * 2)
+            readonly property real rowH: Math.max(36, (innerH - kbRoot.keyGap * 3) / 4)
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: keyArea.pad
+                spacing: kbRoot.keyGap
+
+                Repeater {
+                    model: kbRoot.activeRows
+
+                    Item {
+                        id: rowWrap
+                        width: parent.width
+                        height: keyArea.rowH
+
+                        Row {
+                            id: keyRow
+                            anchors.fill: parent
+                            spacing: kbRoot.keyGap
+                            readonly property var keys: modelData
+                            readonly property real totalWeight: {
+                                var s = 0
+                                for (var i = 0; i < keys.length; ++i) s += (keys[i].w || 1)
+                                return s > 0 ? s : 1
+                            }
+                            readonly property real unitW: Math.max(12, (width - kbRoot.keyGap * Math.max(0, keys.length - 1)) / totalWeight)
+
+                            Repeater {
+                                model: keyRow.keys
+
+                                Item {
+                                    id: keyCell
+                                    width: Math.max(10, keyRow.unitW * (modelData.w || 1))
+                                    height: keyRow.height
+
+                                    Rectangle {
+                                        id: keyRect
+                                        anchors.fill: parent
+                                        visible: modelData.kind !== "spacer"
+                                        radius: 8
+                                        readonly property bool isPrimary: modelData.kind === "primary"
+                                        readonly property bool isSpecial: modelData.kind === "special"
+                                        readonly property bool isActive: kbRoot.keyActive(modelData)
+                                        color: keyMouse.pressed
+                                            ? (isPrimary ? "#29b6f6" : "#00b0ff")
+                                            : (isPrimary ? "#0095d9" : (isActive ? "#133447" : (isSpecial ? "#1d2229" : "#262b33")))
+                                        border.width: isActive ? 1.5 : 1
+                                        border.color: keyMouse.pressed
+                                            ? "#4fc3f7"
+                                            : (isPrimary ? "#29b6f6" : (isActive ? "#00b0ff" : "#313844"))
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            width: parent.width - 8
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
+                                            text: kbRoot.keyLabel(modelData)
+                                            font.pixelSize: modelData.kind === "letter" || modelData.kind === "sym" ? 24 : (modelData.act === "space" ? 20 : 19)
+                                            font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive
+                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive ? "#4fc3f7" : "#f2f5f8")
+                                        }
+
+                                        MouseArea {
+                                            id: keyMouse
+                                            anchors.fill: parent
+                                            onPressed: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.startBackspaceHold()
+                                                }
+                                            }
+                                            onReleased: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.stopBackspaceHold()
+                                                }
+                                            }
+                                            onCanceled: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.stopBackspaceHold()
+                                                }
+                                            }
+                                            onClicked: {
+                                                if (modelData.act !== "backspace") {
+                                                    kbRoot.handleKeyAction(modelData)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable 4-column Candidate Drawer Overlay over keyArea
+            Rectangle {
+                id: candidateDrawer
+                objectName: "EngineX_ImeCandidateDrawer"
+                z: 10
+                anchors.fill: parent
+                visible: kbRoot.drawerOpen && kbRoot.displayList.length > 0
+                color: "#14181e"
+
+                MouseArea {
+                    anchors.fill: parent
+                    onPressed: function(mouse) { mouse.accepted = true }
+                }
+
+                Flickable {
+                    id: drawerFlick
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: drawerFooter.top
+                    anchors.margins: 8
+                    clip: true
+                    contentWidth: width
+                    contentHeight: drawerGrid.implicitHeight
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Grid {
+                        id: drawerGrid
+                        width: drawerFlick.width
+                        columns: 4
+                        spacing: 8
+
+                        Repeater {
+                            model: kbRoot.drawerOpen ? kbRoot.displayList : []
+
+                            Rectangle {
+                                id: drawerCell
+                                width: Math.max(40, Math.floor((drawerGrid.width - drawerGrid.spacing * 3) / 4))
+                                height: 58
+                                radius: 8
+                                readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
+                                color: drawerCellArea.pressed ? "#00b0ff" : (isPrimary ? "#173245" : "#222730")
+                                border.width: isPrimary ? 1.5 : 1
+                                border.color: drawerCellArea.pressed ? "#29b6f6" : (isPrimary ? "#00b0ff" : "#303844")
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 14
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    text: kbRoot.candidateText(modelData)
+                                    font.pixelSize: 22
+                                    font.bold: drawerCell.isPrimary
+                                    color: drawerCellArea.pressed ? "#0d1117" : (drawerCell.isPrimary ? "#4fc3f7" : "#f2f5f8")
+                                }
+
+                                MouseArea {
+                                    id: drawerCellArea
+                                    anchors.fill: parent
+                                    onClicked: kbRoot.commitCandidate(modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: drawerFooter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 46
+                    color: "#1a1f26"
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 1
+                        color: "#2d3540"
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "▴ 收起候选"
+                        font.pixelSize: 17
+                        font.bold: true
+                        color: drawerCloseArea.pressed ? "#00b0ff" : "#8e9aa8"
+                    }
+
+                    MouseArea {
+                        id: drawerCloseArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.drawerOpen = false
+                    }
+                }
+            }
+        }
+    }
+}
 """
 
 # #213: per-side jog wheel direction inversion using stock HighSpeedJogWheelAssignment.invert
@@ -11423,6 +12799,40 @@ def edits(dev: bool):
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
         ],
+        # Hijack stock on-screen keyboard with 1-tap toggle between native Engine OS keyboard
+        # and EngineX 26-key Chinese Pinyin IME (password fields always stay on native keyboard).
+        ROOT + "Items/Keyboard.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),
+            (
+                "InputPanel {\n"
+                "    id: inputPanel\n"
+                "    readonly property bool isPortraitView: PlanckGUI.views.isPortrait\n"
+                "    y: Qt.inputMethod.visible ? parent.height - inputPanel.height : parent.height\n"
+                "    anchors.left: parent.left\n"
+                "    anchors.right: parent.right\n"
+                "\n"
+                "    opacity: Qt.inputMethod.visible && !root.isQuitting ? 1.0 : 0.0\n"
+                "\n"
+                "    Behavior on y {\n"
+                "        NumberAnimation {\n"
+                "            duration: 200\n"
+                "            easing.type: Easing.OutQuad\n"
+                "        }\n"
+                "    }\n"
+                "    Behavior on opacity {\n"
+                "        NumberAnimation {\n"
+                "            duration: 200\n"
+                "            easing.type: Easing.OutQuad\n"
+                "        }\n"
+                "    }\n"
+                "\n"
+                "    Component.onCompleted: {\n"
+                "        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? \"EngineOSPortrait\" : \"EngineOS\"\n"
+                "    }\n"
+                "}\n",
+                KEYBOARD_QML_BODY,
+            ),
+        ],
         v + "Common/Waveform/Waveform.qml": wave,
         # EngineX: Denon firmware would replace the whole mod, so its prompt never
         # shows; the Update page checks the GitHub repository instead.
@@ -11604,7 +13014,7 @@ def edits(dev: bool):
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + LED_ENTRY + FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + IME_ENTRIES + LED_ENTRY + FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -15175,12 +16585,22 @@ BARE_LITERAL = re.compile(r'^(\s*(?:;\()?)"((?:[^"\\]|\\n)+)"((?:\))?\s*,?\s*)$'
 LITERAL = re.compile(r'"([^"\\\n]*)"|`([^`\\\n]*)`')
 
 
+_BUILTIN_I18N = {
+    "Keyboard IME": {"zh-Hans": "键盘输入法", "zh-Hant": "鍵盤輸入法", "es": "Teclado IME"},
+    "Native": {"zh-Hans": "原生", "zh-Hant": "原生", "es": "Nativo"},
+    "Chinese Pinyin": {"zh-Hans": "中文拼音", "zh-Hant": "中文拼音", "es": "Pinyin chino"},
+    "Fuzzy Pinyin": {"zh-Hans": "模糊音", "zh-Hant": "模糊音", "es": "Pinyin aproximado"},
+}
+
+
 def load_dict():
     rows = {}
     for line in (HERE / "i18n.tsv").read_text(encoding="utf-8").splitlines():
         if line and not line.startswith("#"):
             en, hans, hant, es = line.split("\t")
             rows[en] = {"zh-Hans": hans, "zh-Hant": hant, "es": es}
+    for en, vals in _BUILTIN_I18N.items():
+        rows.setdefault(en, dict(vals))
     return rows
 
 

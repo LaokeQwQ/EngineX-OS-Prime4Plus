@@ -11,8 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -693,4 +695,102 @@ func TestOmniSourceReporter59PlaylistsAndUnconfiguredDeezer(t *testing.T) {
 		}
 		runCase(t, providers.NASConfig{Protocol: "smb", URL: smbSrv.URL, Username: smbSrv.User, Password: smbSrv.Password, Enabled: true}, "[NAS] Root", "[NAS] Set 58")
 	})
+}
+
+func TestOmniSourcePinyinDriveSearch(t *testing.T) {
+	dbPath, root, db := testlibrary.Create(t)
+	mp3 := []byte("ID3 mp3 data")
+	files := []string{
+		"Contents/QingHuaCi.mp3",
+		"Contents/YueNanGu.mp3",
+		"Contents/YuanXiangGu.mp3",
+		"Contents/YinYueJie.mp3",
+		"Contents/NanJing.mp3",
+		"Contents/EnglishTrack.mp3",
+	}
+	for _, rel := range files {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, mp3, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO Track(id,path,filename,title,artist,album,length,bpmAnalyzed) VALUES
+		(1,'../Contents/QingHuaCi.mp3','QingHuaCi.mp3','青花瓷','周杰伦','我很忙',239,104.0),
+		(2,'../Contents/YueNanGu.mp3','YueNanGu.mp3','抖音热歌 越南鼓','独家DJ','车载舞曲',210,128.0),
+		(3,'../Contents/YuanXiangGu.mp3','YuanXiangGu.mp3','原乡鼓 现场版','司凤','电音精选',198,130.0),
+		(4,'../Contents/YinYueJie.mp3','YinYueJie.mp3','电子音乐节','电音派对','现场',245,126.0),
+		(5,'../Contents/NanJing.mp3','NanJing.mp3','南京之夜','独立艺人','夜色',220,118.0),
+		(6,'../Contents/EnglishTrack.mp3','EnglishTrack.mp3','Omni One','Local Artist','Club',200,124.0)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	before, _ := os.ReadFile(dbPath)
+	_, base := omniServer(t, root, true)
+
+	search := func(q string) []string {
+		var res struct{ Tracks tidalList }
+		tidalGet(t, base, "/v1/search?query="+url.QueryEscape(q)+"&limit=50&offset=0&types=TRACKS", 200, &res)
+		got, _ := titles(t, res.Tracks.Items)
+		return got
+	}
+
+	// Initials, full pinyin, polyphones, cross-field artist+title, and fuzzy (on by default).
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"qhc", "青花瓷"},
+		{"zjl", "青花瓷"},
+		{"zjl qhc", "青花瓷"},
+		{"qinghuaci", "青花瓷"},
+		{"zhouj", "青花瓷"},
+		{"yng", "抖音热歌 越南鼓"},
+		{"dyrg", "抖音热歌 越南鼓"},
+		{"czwq", "抖音热歌 越南鼓"},
+		{"yxg", "原乡鼓 现场版"},
+		{"sf", "原乡鼓 现场版"},
+		{"yyj", "电子音乐节"},
+		{"ylj", "电子音乐节"}, // polyphone 乐 -> le
+		{"dzyyj", "电子音乐节"},
+		{"lanjing", "南京之夜"}, // fuzzy n↔l enabled by default
+	} {
+		got := search(tc.query)
+		if !slices.Contains(got, tc.want) {
+			t.Errorf("search(%q) = %v, missing %q", tc.query, got, tc.want)
+		}
+	}
+
+	// Disabling imeFuzzy turns off fuzzy drive search while keeping exact/initial matching working.
+	if code, v := uiPost(t, base, "imeFuzzy=0"); code != 200 || v.ImeFuzzy {
+		t.Fatalf("disable imeFuzzy: code=%d fuzzy=%v", code, v.ImeFuzzy)
+	}
+	if got := search("lanjing"); slices.Contains(got, "南京之夜") {
+		t.Errorf("search(lanjing) with imeFuzzy=0 unexpectedly matched 南京之夜: %v", got)
+	}
+	if got := search("njzy"); !slices.Contains(got, "南京之夜") {
+		t.Errorf("search(njzy) with imeFuzzy=0 lost exact initial match: %v", got)
+	}
+
+	// SQL LIKE wildcard characters remain literal and never trigger Pinyin scans.
+	for _, wild := range []string{"%", "_"} {
+		got := search(wild)
+		if len(got) != 0 {
+			t.Errorf("wildcard %q must stay literal (0 drive matches): got %v", wild, got)
+		}
+	}
+
+	// m.db must remain byte-for-byte untouched and strictly read-only.
+	after, _ := os.ReadFile(dbPath)
+	if sha256.Sum256(before) != sha256.Sum256(after) {
+		t.Fatal("Pinyin search modified drive m.db")
+	}
+	for _, side := range []string{"-journal", "-wal", "-shm"} {
+		if _, err := os.Stat(dbPath + side); err == nil {
+			t.Fatal("Pinyin search left sidecar file", side)
+		}
+	}
 }

@@ -856,6 +856,115 @@ static void test_concurrent_runtime_off_and_publish(void) {
     puts("concurrent hf_disabled/hf_runtime_off/hf_publish loses no bits or tmp files: PASS");
 }
 
+static int fake_like_reg_count;
+static int fake_like_narg_mask;
+static int fake_like_exec_count;
+static int fake_create_fn_v2(void *db, const char *name, int narg, int rep, void *app,
+                             void (*xfunc)(void *, int, void **),
+                             void (*xstep)(void *, int, void **),
+                             void (*xfinal)(void *),
+                             void (*xdestroy)(void *)) {
+    assert(db != NULL && !strcmp(name, "like") && rep == 0x801 && app == NULL);
+    assert(xfunc == sc_sqlite_like_func && !xstep && !xfinal && !xdestroy);
+    assert(narg == 2 || narg == 3);
+    fake_like_reg_count++;
+    fake_like_narg_mask |= (1 << narg);
+    return 0;
+}
+static int fake_like_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
+    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
+    fake_like_exec_count++;
+    return 0;
+}
+
+static void test_pinyin_search_switch(void) {
+    assert(!strcmp(hf_names[HF_PINYIN_SEARCH], "pinyin-search"));
+    const struct engine_build *b = &engine_builds[0];
+    assert(!strcmp(b->name, "5.4.0-sclive4"));
+
+    size_t span = (size_t)b->sqlite_api + 0x1000u;
+    uchar *img = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(img != MAP_FAILED);
+
+    static const uint32_t prologues[6][3] = {
+        {0xe5900000u, 0xe1a03fc1u, 0xe1a02001u}, /* [82]  result_int */
+        {0xe5900000u, 0xe1d031b0u, 0xe3130a09u}, /* [84]  result_null */
+        {0xe1d021b0u, 0xe1a03000u, 0xe3120002u}, /* [103] value_bytes */
+        {0xe3500000u, 0x0a000008u, 0xe1d021b0u}, /* [109] value_text */
+        {0xe1d021b0u, 0xe59f3010u, 0xe202203fu}, /* [113] value_type */
+        {0xe52de004u, 0xe24dd024u, 0xe59dc028u}, /* [162] create_function_v2 */
+    };
+    static const int slots[6] = {82, 84, 103, 109, 113, 162};
+    uint32_t *api = (uint32_t *)(img + b->sqlite_api);
+    for (int i = 0; i < 6; i++) {
+        uintptr_t off = 0x1000u + (uintptr_t)i * 0x40u;
+        memcpy(img + off, prologues[i], sizeof prologues[i]);
+        api[slots[i]] = (uint32_t)((uintptr_t)img + off);
+    }
+
+    int saved_ready = __atomic_load_n(&pinyin_like_ready, __ATOMIC_RELAXED);
+    sqlite_create_fn_v2_fn saved_create = sqlite_create_function_v2_fn;
+    sqlite_exec_fn saved_exec = sqlite_exec_original;
+    struct sc_pinyin_sqlite_api saved_api = pinyin_sqlite_api;
+
+    /* 1. Disabled via hook-disable.conf -> stays off */
+    __atomic_store_n(&pinyin_like_ready, 0, __ATOMIC_RELEASE);
+    use_conf("pinyin-search");
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
+
+    /* 2. Corrupted prologue -> fails closed */
+    use_conf(NULL);
+    img[0x1000] ^= 1u;
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
+    img[0x1000] ^= 1u;
+
+    /* 3. Exact 6 verified prologues -> enabled */
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 1);
+    assert((uintptr_t)sqlite_create_function_v2_fn == (uintptr_t)api[162]);
+    assert((uintptr_t)pinyin_sqlite_api.result_int == (uintptr_t)api[82]);
+    assert((uintptr_t)pinyin_sqlite_api.result_null == (uintptr_t)api[84]);
+    assert((uintptr_t)pinyin_sqlite_api.value_bytes == (uintptr_t)api[103]);
+    assert((uintptr_t)pinyin_sqlite_api.value_text == (uintptr_t)api[109]);
+    assert((uintptr_t)pinyin_sqlite_api.value_type == (uintptr_t)api[113]);
+
+    /* 4. tune_database registers like/2 and like/3 on :memory: and disk DBs even with sqlite-tuning OFF */
+    sqlite_create_function_v2_fn = fake_create_fn_v2;
+    sqlite_exec_original = fake_like_exec;
+    void *fake_db = (void *)(uintptr_t)0xdeadbeefu;
+
+    use_conf("sqlite-tuning");
+    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
+    tune_database(0, ":memory:", &fake_db);
+    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
+
+    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
+    tune_database(0, "/media/USB/Engine Library/Database2/m.db", &fake_db);
+    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
+
+    /* 5. Failed open or NULL db skips registration */
+    fake_like_reg_count = 0;
+    tune_database(1, ":memory:", &fake_db);
+    tune_database(0, ":memory:", NULL);
+    assert(fake_like_reg_count == 0);
+
+    /* 6. pinyin-search disabled skips registration */
+    use_conf("pinyin-search");
+    fake_like_reg_count = 0;
+    tune_database(0, ":memory:", &fake_db);
+    assert(fake_like_reg_count == 0);
+
+    use_conf(NULL);
+    __atomic_store_n(&pinyin_like_ready, saved_ready, __ATOMIC_RELEASE);
+    sqlite_create_function_v2_fn = saved_create;
+    sqlite_exec_original = saved_exec;
+    pinyin_sqlite_api = saved_api;
+    munmap(img, span);
+    puts("pinyin-search switch, 6-slot ARM prologue verification, and :memory:/disk DB registration: PASS");
+}
+
 int main(void) {
     assert(mkdtemp(dir));
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
@@ -874,6 +983,7 @@ int main(void) {
     test_non_rt_malloc_trim();
     test_fx_selector_ntp_jumps_and_wall_stepped();
     test_p4p_sata_sqlite_mmap();
+    test_pinyin_search_switch();
     test_runtime_hooks();
     test_publish();
     test_concurrent_runtime_off_and_publish();

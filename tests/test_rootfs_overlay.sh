@@ -203,8 +203,12 @@ has 'not mounted by edisksd: /dev/sdb' "$MOCK_ROOT/output"
 ok 'coldplug discovery skips partitioned whole disks at once; a superfloppy stick is still waited for'
 
 fixture
-mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs}
-for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio fs/file-max; do
+mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs,net/core,net/ipv4}
+for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio \
+    vm/min_free_kbytes vm/watermark_scale_factor vm/dirty_writeback_centisecs vm/dirty_expire_centisecs \
+    fs/file-max net/core/rmem_max net/core/wmem_max net/core/netdev_max_backlog net/core/optmem_max \
+    net/core/default_qdisc net/ipv4/tcp_rmem net/ipv4/tcp_wmem net/ipv4/tcp_fastopen \
+    net/ipv4/tcp_slow_start_after_idle net/ipv4/tcp_mtu_probing net/ipv4/tcp_tw_reuse; do
     printf '99\n' > "$ENGINEX_PROC_ROOT/sys/$knob"
 done
 for cpu in 0 1 2 3; do
@@ -221,7 +225,15 @@ printf 'performance\n' > "$gpu/governor"
 printf '100000000 200000000 300000000 400000000 600000000\n' > "$gpu/available_frequencies"
 printf '600000000\n' > "$gpu/max_freq"
 printf '600000000\n' > "$gpu/min_freq"
-for dev in sda sdb sdc mmcblk1; do mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue"; done
+printf '100\n' > "$gpu/polling_interval"
+for dev in sda sdb sdc sdd mmcblk1; do
+    mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched"
+    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/add_random"
+    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rq_affinity"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rotational"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/low_latency"
+    printf '8\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/slice_idle"
+done
 printf '[none] mq-deadline kyber\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 printf '7812500000\n' > "$ENGINEX_SYS_ROOT/block/sdb/size"
@@ -232,10 +244,20 @@ printf '0578\n' > "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.
 ln -s "$ENGINEX_SYS_ROOT/devices/platform/ff500000.usb/usb1/1-1/1-1.4/1-1.4:1.0/host0/target0:0:0/0:0:0:0" "$ENGINEX_SYS_ROOT/block/sdc/device"
 printf '500000000\n' > "$ENGINEX_SYS_ROOT/block/sdc/size"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdc/queue/read_ahead_kb"
+# sdd: spinning 2.5" HDD (rotational=1) on BFQ must NEVER receive slice_idle=0 or low_latency=1.
+printf 'none mq-deadline [bfq]\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/scheduler"
+printf '1\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/rotational"
+printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/read_ahead_kb"
 printf '[none]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
-mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
 printf 'none mq-deadline kyber [bfq]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
-for knob in up_threshold sampling_down_factor ignore_nice_load; do printf '0\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/$knob"; done
+printf '1\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/add_random"
+printf '1\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/rq_affinity"
+printf '0\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/rotational"
+printf '0\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched/low_latency"
+printf '8\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched/slice_idle"
+for knob in up_threshold sampling_down_factor ignore_nice_load sampling_rate io_is_busy; do printf '0\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/$knob"; done
+printf '10000\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate_min"
 mkdir -p "$ENGINEX_SYS_ROOT/devices/virtual/workqueue"
 printf '6\n' > "$ENGINEX_SYS_ROOT/devices/virtual/workqueue/cpumask"
 printf ' CPU0 CPU1 CPU2 CPU3\n 42: 1 0 0 0 GIC i2s-audio\n 43: 0 1 0 0 GIC ehci\n' > "$ENGINEX_PROC_ROOT/interrupts"
@@ -289,13 +311,38 @@ for cpu in 0 1 2 3; do
 done
 has simple_ondemand "$gpu/governor"
 has 300000000 "$gpu/min_freq"
+has 50 "$gpu/polling_interval"
 has 50 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
 has 10 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
+has 30000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
+has 1 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/io_is_busy"
 has '[bfq]' "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
+has 1 "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched/low_latency"
+has 0 "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched/slice_idle"
+has '[bfq]' "$ENGINEX_SYS_ROOT/block/sdd/queue/scheduler"
+has 0 "$ENGINEX_SYS_ROOT/block/sdd/queue/iosched/low_latency"
+has 8 "$ENGINEX_SYS_ROOT/block/sdd/queue/iosched/slice_idle"
+has 0 "$ENGINEX_SYS_ROOT/block/sda/queue/iosched/low_latency"
+has 8 "$ENGINEX_SYS_ROOT/block/sda/queue/iosched/slice_idle"
+for dev in sda sdb sdc sdd mmcblk0 mmcblk1; do
+    has 0 "$ENGINEX_SYS_ROOT/block/$dev/queue/add_random"
+    has 2 "$ENGINEX_SYS_ROOT/block/$dev/queue/rq_affinity"
+done
 has 10 "$ENGINEX_PROC_ROOT/sys/vm/swappiness"
 has 50 "$ENGINEX_PROC_ROOT/sys/vm/vfs_cache_pressure"
 has 5 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_ratio"
+has 32768 "$ENGINEX_PROC_ROOT/sys/vm/min_free_kbytes"
+has 100 "$ENGINEX_PROC_ROOT/sys/vm/watermark_scale_factor"
+has 200 "$ENGINEX_PROC_ROOT/sys/vm/dirty_writeback_centisecs"
+has 500 "$ENGINEX_PROC_ROOT/sys/vm/dirty_expire_centisecs"
 has 1048576 "$ENGINEX_PROC_ROOT/sys/fs/file-max"
+has 4096 "$ENGINEX_PROC_ROOT/sys/net/core/netdev_max_backlog"
+has 65536 "$ENGINEX_PROC_ROOT/sys/net/core/optmem_max"
+has fq_codel "$ENGINEX_PROC_ROOT/sys/net/core/default_qdisc"
+has 3 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_fastopen"
+has 0 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_slow_start_after_idle"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_mtu_probing"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_tw_reuse"
 has mq-deadline "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 has 1024 "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 has 2048 "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
@@ -345,7 +392,10 @@ sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 1416000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 has 35 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
 has 15 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
+has 20000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
+has 1 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/io_is_busy"
 has 400000000 "$gpu/min_freq"
+has 30 "$gpu/polling_interval"
 printf '83000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 1200000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
@@ -355,7 +405,19 @@ sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 816000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 has 65 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
 has 8 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
+has 50000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
+has 0 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/io_is_busy"
 has 200000000 "$gpu/min_freq"
+has 80 "$gpu/polling_interval"
+# sampling_rate_min clamp: 35000 clamps performance/balanced to 35000 while cool stays 50000.
+printf '35000\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate_min"
+printf 'perf_profile=performance\n' > "$ENGINEX_UI_DIR/settings.conf"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 35000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
+printf 'perf_profile=cool\n' > "$ENGINEX_UI_DIR/settings.conf"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 50000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
+printf '10000\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate_min"
 rm -f "$ENGINEX_UI_DIR/settings.conf"
 ok 'reserve-thermal is ignored, perf_profile knobs apply with >82C pullback, and a hot cpu-thermal zone keeps the lowest GPU clock'
 
@@ -380,9 +442,17 @@ done
 has 'AllowedCPUs=2' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
 has 'CPUWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
 has 'IOWeight=10' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'MemoryHigh=160M' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
+has 'MemoryMax=240M' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-background.slice"
 has 'CPUAffinity=2' "$ROOT/rootfs-overlay/etc/systemd/system/engine-guardian.service"
 has 'LimitCORE=0' "$ROOT/rootfs-overlay/etc/systemd/system/engine-guardian.service"
 has 'LimitCORE=0' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+has 'OOMScoreAdjust=-900' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+has 'OOMScoreAdjust=800' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has 'OOMScoreAdjust=800' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.service"
+has 'Environment=GOMEMLIMIT=48MiB' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.service"
+has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.service"
+has 'OOMScoreAdjust=900' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.service"
 has 'Storage=volatile' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
 has 'RuntimeMaxUse=16M' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
 [[ ! -e $ROOT/rootfs-overlay/etc/udev/rules.d/65-enginex-power.rules ]] || fail 'battery udev rule 65-enginex-power.rules must be removed for AC-only PRIME 4+'
@@ -406,6 +476,10 @@ lacks 'RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rul
 [[ -f $ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules ]] || fail 'missing 66-enginex-block-tune.rules'
 has 'ATTRS{idVendor}=="152d", ATTRS{idProduct}=="0578"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
 has 'ATTR{queue/read_ahead_kb}="2048"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'TEST=="queue/add_random", ATTR{queue/add_random}="0"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'TEST=="queue/rq_affinity", ATTR{queue/rq_affinity}="2"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'ATTR{queue/rotational}=="0", TEST=="queue/iosched/low_latency", ATTR{queue/iosched/low_latency}="1"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
+has 'ATTR{queue/rotational}=="0", TEST=="queue/iosched/slice_idle", ATTR{queue/iosched/slice_idle}="0"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
 has 'ATTR{power/control}="on"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
 has 'ATTR{power/autosuspend_delay_ms}="-1"' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
 lacks 'RUN+=' "$ROOT/rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules"
@@ -1121,6 +1195,7 @@ unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd/system/engine.service.d/override.conf"
 for conf in "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf" "$debloat_root/etc/systemd/system/engine.service.d/override.conf"; do
+    has 'OOMScoreAdjust=-900' "$conf"
     has 'Environment=HOME=/tmp/enginex-engine-home' "$conf"
     has "command -v connmanctl >/dev/null || exit 0" "$conf"
 done
@@ -1182,9 +1257,13 @@ ok 'About shows the LAN stems renderer'
 # PRIME 4+ (JC11S) Gen-2 bundle wiring: CPU 2 isolation, LimitCORE=0, volatile journald, apfs-fuse/usb-audio, block-tune udev.
 BDB=$ROOT/tools/az01-packer/build-data-bundle.py
 has 'AllowedCPUs=2' "$BDB"
+has 'MemoryHigh=160M' "$BDB"
+has 'MemoryMax=240M' "$BDB"
 has 'CPUAffinity=2' "$BDB"
 has '--cpu 2' "$BDB"
 has 'LimitCORE=0' "$BDB"
+has 'OOMScoreAdjust=-900' "$BDB"
+has 'OOMScoreAdjust=800' "$BDB"
 has 'Storage=volatile' "$BDB"
 has 'RuntimeMaxUse=16M' "$BDB"
 has 'CONNMAN_DISCOVER_RETRIES=5' "$BDB"

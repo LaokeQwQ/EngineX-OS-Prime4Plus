@@ -2030,8 +2030,11 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue((src / 'bin/enginex-perf-tune').stat().st_mode & 0o100)
 
         slice_text = (units / 'enginex-background.slice').read_text()
-        for line in ('AllowedCPUs=2', 'CPUWeight=10', 'IOWeight=10'):
+        for line in ('AllowedCPUs=2', 'CPUWeight=10', 'IOWeight=10', 'MemoryHigh=160M', 'MemoryMax=240M'):
             self.assertIn(line, slice_text)
+
+        eng_dropin = (units / 'engine.service.d/99-enginex.conf').read_text()
+        self.assertIn('OOMScoreAdjust=-900', eng_dropin)
 
         guardian_text = (units / 'engine-guardian.service').read_text()
         for line in (f'Environment="ENGINEX_PERF_TUNE={dest}/bundle/bin/enginex-perf-tune"',
@@ -2050,7 +2053,16 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
 
         block_rule = run_dir / 'udev/rules.d/66-enginex-block-tune.rules'
         self.assertTrue(block_rule.exists())
-        self.assertIn('ATTRS{idVendor}=="152d", ATTRS{idProduct}=="0578"', block_rule.read_text())
+        block_rule_text = block_rule.read_text()
+        for frag in (
+            'ATTRS{idVendor}=="152d", ATTRS{idProduct}=="0578"',
+            'TEST=="queue/add_random", ATTR{queue/add_random}="0"',
+            'TEST=="queue/rq_affinity", ATTR{queue/rq_affinity}="2"',
+            'ATTR{queue/rotational}=="0", TEST=="queue/iosched/low_latency", ATTR{queue/iosched/low_latency}="1"',
+            'ATTR{queue/rotational}=="0", TEST=="queue/iosched/slice_idle", ATTR{queue/iosched/slice_idle}="0"',
+        ):
+            self.assertIn(frag, block_rule_text)
+        self.assertNotIn('RUN+=', block_rule_text)
 
         sd_rule = run_dir / 'udev/rules.d/61-enginex-sd-highspeed.rules'
         self.assertTrue(sd_rule.exists())
@@ -2058,7 +2070,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
 
         for svc in ('enginex-stream-sync.service',):
             txt = (units / svc).read_text()
-            for line in ('Slice=enginex-background.slice', 'CPUAffinity=2', '--cpu 2', 'Nice=19', 'IOSchedulingClass=idle'):
+            for line in ('Slice=enginex-background.slice', 'CPUAffinity=2', '--cpu 2', 'Nice=19', 'IOSchedulingClass=idle', 'OOMScoreAdjust=800'):
                 self.assertIn(line, txt, f'{svc} missing {line}')
 
         uninst = self.tmp / 'uninstall-236.sh'
@@ -2552,8 +2564,9 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertNotRegex(rewritten, r'az01-ethernet-speed\s+100([\s;&|]|$)')
         self.assertEqual(eth_log.read_text().splitlines(), ['1000'])
 
-        # LimitCORE=0 on both engine.service drop-in and engine-guardian.service.
+        # LimitCORE=0 and OOMScoreAdjust=-900 on engine.service drop-in; LimitCORE=0 on engine-guardian.service.
         self.assertIn('LimitCORE=0', (units / 'engine.service.d/99-enginex.conf').read_text())
+        self.assertIn('OOMScoreAdjust=-900', (units / 'engine.service.d/99-enginex.conf').read_text())
         self.assertIn('LimitCORE=0', (units / 'engine-guardian.service').read_text())
 
         # Journald volatile cap + reload/restart.

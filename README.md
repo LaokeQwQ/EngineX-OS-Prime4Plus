@@ -36,26 +36,33 @@
 
 ### 1. JC11S 硬件深度专精与实时音频保护
 - **单机型精简与 Cortex-A17 调优**：移除非 PRIME 4+（独立播放器、双盘机、Mixstream、64 位 AZ04、电池机型）专用逻辑；原生 C 音频 Hook 与 DSP 代码针对 RK3288 四核 Cortex-A17（`NEON + VFPv4`、2 GB RAM、10.1" 1280×800 四盘一体机）定向编译与优化。
-- **后台隔离与原厂中断保护**：EngineX 后台服务严格绑定 **CPU 2**，完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）；启用 `LimitCORE=0` 与内存日志降噪。
-- **内置 2.5" SATA 硬盘位 SQLite 安全加速**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）后安全启用 SQLite `mmap_size`，外接 U 盘 / 移动硬盘严格禁用 `mmap`，彻底杜绝热插拔 `SIGBUS`。
+- **后台隔离、内存 cgroup 护栏与 OOM 优先级保护**：EngineX 后台服务严格绑定 **CPU 2**，并在 `enginex-background.slice` 施加 `MemoryHigh=160M` / `MemoryMax=240M` 与 `rb-bridge` / `stream-sync` `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`，同时赋予 `engine.service` `OOMScoreAdjust=-900`，配合 32 位 ARM `ZONE_NORMAL` 低内存预留（`min_free_kbytes=32768`、`watermark_scale_factor=100`）与 `LowFree` 压力感知回收，彻底杜绝演出中 OOM 恐慌与内存抢占；完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）。
+- **内置 2.5" SATA SSD / USB / SD 深度 I/O 与网络栈调优**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）安全启用 SQLite `mmap_size`（外接盘禁用 `mmap` 防热拔 `SIGBUS`）；块队列开启 `add_random=0`、`rq_affinity=2`，对非旋转盘（SSD/U 盘/SD 卡，`rotational=0`）自动启用 BFQ `low_latency=1` / `slice_idle=0`（机械硬盘保持原状）；同步优化 Pro DJ Link 与流媒体低延迟网络栈（`fq_codel`、`tcp_fastopen=3`、`tcp_slow_start_after_idle=0`、`tcp_mtu_probing=1`、`netdev_max_backlog=4096`）。
 
-### 2. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
+### 2. 26 键中文拼音输入法与原生键盘中文首字母搜索
+- **一键切换 26 键中文拼音输入法**：劫持原厂 `Keyboard.qml` 屏幕键盘，提供 **原生键盘 ↔ 26 键中文输入法** 一键无感切换（密码输入框自动强制切回原生键盘，绝不劫持密码）；支持：
+  - **全拼与整句组词 / 简拼与混拼**：内嵌 7.4 万+ 常用词库与中文 DJ 现场高频词（`电音`、`抖音`、`热搜`、`独家`、`车载`、`热歌`、`舞曲`、`原乡鼓`、`越南鼓`、`司凤`、`串烧`、`慢摇` 等），例如输入 `yng`→`越南鼓`、`yxg`→`原乡鼓`、`dyrg`→`抖音热歌`、`zjl`→`周杰伦`。
+  - **智能联想与高频词记忆（自造词学习）**：提交选词后即时推送下一词联想，并在 `/data/enginex/state/ime-user-dict.json` 持久记录用户的选词频次与自定义组合短语——选择次数越多的词语自动优先排在候选栏最前面，重启不丢失。
+  - **智能纠错与可开关模糊音**：支持邻键错按、换位与漏/多键纠错（如 `nihoa → nihao` 提示），以及全套 12 组模糊音（`zh↔z`、`ch↔c`、`sh↔s`、`n↔l`、`f↔h`、`r↔l`、`in↔ing`、`en↔eng`、`an↔ang`、`ian↔iang`、`uan↔uang`、`v↔u`），可在输入法顶部栏、设备设置及 Web 控制台随时切换。
+- **原生键盘中文歌名拼音首字母检索**：在 Engine OS 内部 SQLite `LIKE` 层（零堆分配、零 RT 阻塞，支持 `pinyin-search` 开关）及 OmniSource 曲库搜索全面接入 Unihan 多音字拼音匹配——直接使用**原生英文键盘**输入拼音首字母、全拼、混拼、多词或模糊音（如 `yng`、`yxg`、`zjl qhc`、`yyj`/`ylj`）即可秒搜内置 SATA、U 盘、SD 卡、Rekordbox、OneLibrary 与离线曲库中的中文歌曲。
+
+### 3. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
 - **PWM 风扇控制与温控安全**：
   - 在设备端与 Web 控制台支持 `auto`（原厂温控）/ `cool`（低温积极）/ `quiet`（静音）/ `max`（全速）四档风扇模式，并实时展示 SoC 温度与风扇状态遥测。
   - **硬件级故障安全**：绝不禁用内核 `thermal_zone*/mode`；一旦温度传感器读数异常，强制故障安全回退原厂 `step_wise` 策略并拉满风速；进入安全模式、关机或卸载时自动恢复原厂温控。
 - **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
 
-### 3. 播放感知自动 GC / 内存回收 / RK3288 性能调度
-- **性能档位调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置。
-- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`）。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
+### 4. 播放感知自动 GC / 内存回收 / RK3288 性能调度
+- **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（30/50/80 ms），触控、波形缩放与多轨加载更跟手。
+- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`），同时监测 `MemAvailable` 与 32 位 ARM `LowFree`。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
 
-### 4. Color FX 交互重构与控制器映射优化
+### 5. Color FX 交互重构与控制器映射优化
 - **更顺手的 Color FX 触发方式**：
   - 控制中心下拉菜单提供圆角 `Color FX` 快捷磁贴，支持**单击直接开/关**并自动记忆上次风格/模式。
   - 新增 **4 键 DJM 风格 Color FX 矩阵槽位**（`cfx_slots`），可将不同 Sweep FX 物理按键映射到各自喜爱的 Color FX 风格，支持 `SHIFT + Sweep FX 按键` 实体快捷循环切换。
 - **控制器与打击垫映射细节修复**：修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯与 PAD 状态同步等交互问题。
 
-### 5. 国内网络加速、国内 NTP 接管与本仓库 OTA
+### 6. 国内网络加速、国内 NTP 接管与本仓库 OTA
 - **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持时区回退与并发合并），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
 - **国内多节点 NTP 接管**：优先配置阿里云、腾讯云、国家授时中心、中国 NTP 池、清华大学等国内授时节点（`ntp.aliyun.com`、`ntp1.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn`、`cn.ntp.org.cn`、`ntp.tuna.tsinghua.edu.cn`），国际回退服务器设为 `time.apple.com`；安全模式与卸载时自动还原原厂配置。
 - **独立 OTA 更新源**：本机在线检查更新与 `EngineX-Installer` 默认更新源已切换至本仓库 **[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**。
@@ -129,4 +136,5 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 ## 致谢与免责声明
 
 - 衷心感谢原项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 作者及社区贡献者奠定的卓越架构与全部核心特性。
+- 中文拼音单字与词库数据基于开源项目 **[mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)**（MIT 协议）与 **[rime-pinyin-simp / AOSP PinyinIME](https://github.com/rime/rime-pinyin-simp)**（Apache-2.0 协议）生成。
 - 本项目为社区开源定制固件，与 Denon DJ / inMusic Brands 无任何官方关联；刷机前请务必备份重要演出曲库与数据库。

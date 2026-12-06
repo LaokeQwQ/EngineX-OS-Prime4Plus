@@ -5,3 +5,5 @@ Description=EngineX background work on CPU2
 AllowedCPUs=2
 CPUWeight=10
 IOWeight=10
+MemoryHigh=160M
+MemoryMax=240M

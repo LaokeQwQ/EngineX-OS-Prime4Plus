@@ -36,26 +36,33 @@
 
 ### 1. JC11S Hardware Specialization & Real-Time Audio Safety
 - **Single-model slimming & Cortex-A17 tuning**: Prunes standalone-player, 2-deck, Mixstream, 64-bit AZ04, and battery-model-only paths. Native C audio hooks and DSP paths are built specifically for RK3288 quad-core Cortex-A17 (`NEON + VFPv4`, 2 GB RAM, 10.1" 1280×800 4-deck console).
-- **CPU 2 background isolation & stock IRQ preservation**: Background EngineX daemons run isolated on **CPU 2**, keeping stock kernel/audio IRQs untouched (`#298`, never interfering with CPU 3 Audio I2S DMA), alongside `LimitCORE=0` and volatile journald logging.
-- **Internal 2.5" SATA bay SQLite `mmap` allowlist**: Strictly verifies PRIME 4+'s internal bay (`ff500000.usb` port `1-1.4` AND JMS578 `152d:0578` AND `removable=0`) before enabling SQLite `mmap_size`, keeping external USB drives completely free of hot-unplug `SIGBUS` risks.
+- **CPU 2 isolation, cgroup memory guardrails & OOM shielding**: Background EngineX daemons run isolated on **CPU 2** inside `enginex-background.slice` (`MemoryHigh=160M`, `MemoryMax=240M`) with `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`, while `engine.service` gets `OOMScoreAdjust=-900`. Combined with 32-bit ARM `ZONE_NORMAL` lowmem headroom (`min_free_kbytes=32768`, `watermark_scale_factor=100`) and `LowFree`-aware memory reclamation, live playback stays shielded from OOM panics; stock kernel/audio IRQs remain untouched (`#298`, never interfering with CPU 3 Audio I2S DMA).
+- **Internal 2.5" SATA SSD, USB/SD queue & low-latency network tuning**: Strictly verifies PRIME 4+'s internal bay (`ff500000.usb` port `1-1.4` + JMS578 `152d:0578` + `removable=0`) before enabling SQLite `mmap_size` (external drives never use `mmap`); applies `add_random=0`, `rq_affinity=2`, and non-rotational flash BFQ `low_latency=1` / `slice_idle=0` (`rotational=0` only, spinning HDDs untouched), plus low-latency Pro DJ Link / streaming sysctls (`fq_codel`, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, `tcp_mtu_probing=1`, `netdev_max_backlog=4096`).
 
-### 2. Hardware PWM Fan Management & Pad LED Brightness Fix
+### 2. 26-Key Chinese Pinyin IME & Native-Keyboard Pinyin Initial Search
+- **One-tap 26-key Chinese Pinyin IME**: Hijacks Engine OS's `Keyboard.qml` with an instant **Native Keyboard ↔ 26-Key Chinese IME** switcher (password fields strictly force the native keyboard):
+  - **Full Pinyin, Sentence Composition, Shorthand & Mixed Pinyin**: Backed by a 74k+ Simplified Chinese & DJ booth lexicon (`电音`, `抖音`, `热搜`, `独家`, `车载`, `热歌`, `舞曲`, `原乡鼓`, `越南鼓`, `司凤`, `串烧`, `慢摇`, etc.) supporting initial shorthand (`yng` → `越南鼓`, `yxg` → `原乡鼓`, `dyrg` → `抖音热歌`, `zjl` → `周杰伦`) and mixed input.
+  - **Next-Word Prediction & Frequency-Weighted User Memory**: Predicts follow-up words immediately after selection and persistently remembers user selection frequencies & custom multi-segment phrases in `/data/enginex/state/ime-user-dict.json` — frequently chosen phrases automatically promote to the front of the candidate bar across reboots.
+  - **Typo Correction & Toggleable Fuzzy Pinyin**: Handles adjacent transposition, QWERTY neighbor typos, and extra/missing letters (with live `nihoa → nihao` hint), plus all 12 Mandarin fuzzy pairs (`zh↔z`, `ch↔c`, `sh↔s`, `n↔l`, `f↔h`, `r↔l`, `in↔ing`, `en↔eng`, `an↔ang`, `ian↔iang`, `uan↔uang`, `v↔u`), toggleable directly on the keyboard bar, Deck Settings, and Web Console.
+- **Native-Keyboard Chinese Track Pinyin Initial Search**: Registers a zero-allocation, zero-RT-overhead Unihan + polyphone Pinyin matcher inside Engine OS's SQLite `LIKE` function (switchable via `pinyin-search`) and OmniSource search — typing initials, full pinyin, mixed queries, or fuzzy pinyin (`yng`, `yxg`, `zjl qhc`, `yyj`/`ylj`) on the **stock native keyboard** instantly finds Chinese tracks across internal SATA, USB, SD, Rekordbox, OneLibrary, and Offline Library.
+
+### 3. Hardware PWM Fan Management & Pad LED Brightness Fix
 - **Hardware-safe PWM fan control**:
   - Supports `auto` (stock thermal governor), `cool`, `quiet`, and `max` modes on-deck and in the Web Console, with live SoC temperature and fan state telemetry.
   - **Fail-safe thermal guard**: Never disables kernel `thermal_zone*/mode`; automatically fails safe to stock `step_wise` + max cooling state on sensor read errors, and restores stock thermal control on `auto`, shutdown, safe-mode, or uninstall.
 - **Pad LED brightness fix**: Fixes broken pad brightness control with startup sync, lock-free updates, and a smooth 10%–100% brightness curve.
 
-### 3. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
-- **Performance scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles.
-- **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default). Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
+### 4. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
+- **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (30/50/80 ms).
+- **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default), monitoring both `MemAvailable` and 32-bit ARM `LowFree`. Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
 
-### 4. Color FX UX Overhaul & Controller Mapping Polish
+### 5. Color FX UX Overhaul & Controller Mapping Polish
 - **Intuitive Color FX control**:
   - Rounded Control Center `Color FX` tile supporting **single-tap ON/OFF** while remembering the last selected style/matrix.
   - **4-button DJM-style Color FX matrix** (`cfx_slots`) allowing independent per-button Color FX assignments and `SHIFT + Sweep FX Button` hardware quick-cycling.
 - **Pad & layer mapping refinements**: Fixes first layer-switch Beat Jump cancellation (`PadModeSelect.qml`) and aligns Hot Cue Loop pad/LED indicators.
 
-### 5. China GitHub Acceleration, Domestic NTP Takeover & Fork OTA
+### 6. China GitHub Acceleration, Domestic NTP Takeover & Fork OTA
 - **GH-Proxy China GitHub Accelerator**: Implements [GH-Proxy](https://gh-proxy.com/docs/github-accelerator) acceleration (`https://gh-proxy.org/<original_https_url>`) for mainland China IP devices (with timezone fallback and singleflight detection) across OTA updates, `SHA256SUMS.txt`, installer downloads, and tunnel binaries. Automatically falls back to direct GitHub on non-200 responses, empty/HTML bodies, or failed SHA-256/Ed25519 verification; configurable via `auto` / `gh-proxy` / `off`.
 - **Domestic China NTP takeover**: Prioritizes multiple mainland China NTP servers (`ntp.aliyun.com`, `ntp1.aliyun.com`, `ntp.tencent.com`, `ntp.ntsc.ac.cn`, `cn.ntp.org.cn`, `ntp.tuna.tsinghua.edu.cn`) with `FallbackNTP=time.apple.com`, restoring stock NTP settings automatically in safe-mode or on uninstall.
 - **Repository-scoped OTA**: On-deck OTA checks and `EngineX-Installer` default to this repository (**[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**).
@@ -129,4 +136,5 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 ## Credits & Disclaimer
 
 - All credit for the EngineX OS architecture and core features goes to **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** and its contributors.
+- Chinese Unihan Pinyin and phrase lexicon data are derived from **[mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)** (MIT) and **[rime-pinyin-simp / AOSP PinyinIME](https://github.com/rime/rime-pinyin-simp)** (Apache-2.0).
 - This is an unofficial open-source community project not affiliated with Denon DJ or inMusic Brands. Always back up your music library and databases before flashing.

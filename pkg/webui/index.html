@@ -161,6 +161,8 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="quality"></b><span class="sub" data-i18n="qualitySub"></span></div><div class="seg" data-seg="quality"><button data-v="flac">FLAC</button><button data-v="320k">320 kbps</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><div class="seg" data-seg="lang"><button data-v="en">English</button><button data-v="zh-Hans">简体中文</button><button data-v="zh-Hant">繁體中文</button><button data-v="es">Español</button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tImeMode"></b><span class="sub" data-i18n="sImeMode"></span></div><div class="seg" data-seg="imeMode"><button data-v="native" data-i18n="imeModeNative"></button><button data-v="zh" data-i18n="imeModeZh"></button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tImeFuzzy"></b><span class="sub" data-i18n="sImeFuzzy"></span></div><label class="sw"><input type="checkbox" data-toggle="imeFuzzy"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPioneerFx"></b><span class="sub" data-i18n="sPioneerFx"></span></div><select id="pioneerFx" data-i18n-aria="tPioneerFx"><option value="off" data-i18n="cfxOff"></option><option value="spiral">Spiral</option><option value="pitch_echo">Pitch Echo</option><option value="slip_roll">Slip Roll</option><option value="dub_echo">Dub Echo</option><option value="space">Space</option><option value="filter">Filter</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"><option value="all" data-i18n="cfxSlotAll"></option><option value="filter">Filter</option><option value="echo">Echo</option><option value="wash">Wash</option><option value="noise">Noise</option></select></div>
@@ -423,6 +425,12 @@ btLayerA:['Layer A','Layer A','Layer A','Capa A'],
 btLayerB:['Layer B','Layer B','Layer B','Capa B'],
 tOmni:['OmniSource','OmniSource 全源同屏混排','OmniSource 全源同屏混排','OmniSource'],
 sOmni:['Show USB / SD drives next to streaming in one browser and search','在流媒体浏览和搜索里同时显示 U 盘 / SD 卡','在串流瀏覽和搜尋裡同時顯示隨身碟 / SD 卡','Muestra las unidades USB / SD junto al streaming en un mismo explorador y búsqueda'],
+tImeMode:['Keyboard input method','屏幕键盘输入法','螢幕鍵盤輸入法','Método de entrada del teclado'],
+sImeMode:['Switch between the stock Engine OS keyboard and the 26-key Chinese Pinyin IME (initials, fuzzy pinyin, typo correction and word memory)','在原厂 Engine OS 键盘与 26 键中文拼音输入法间切换（支持简拼、模糊音、智能纠错与常用词记忆）','在原廠 Engine OS 鍵盤與 26 鍵中文拼音輸入法間切換（支援簡拼、模糊音、智慧糾錯與常用詞記憶）','Cambia entre el teclado original de Engine OS y el IME chino Pinyin de 26 teclas (iniciales, pinyin difuso, corrección y memoria)'],
+imeModeNative:['Native','原生键盘','原生鍵盤','Original'],
+imeModeZh:['Chinese Pinyin','中文拼音','中文拼音','Pinyin chino'],
+tImeFuzzy:['Fuzzy Pinyin','拼音模糊音','拼音模糊音','Pinyin difuso'],
+sImeFuzzy:['Match common Mandarin sound pairs (zh/z, ch/c, sh/s, n/l, f/h, r/l, in/ing, en/eng, an/ang) in the keyboard IME and track search','在键盘输入法与曲库拼音搜索中启用常见模糊音（zh/z、ch/c、sh/s、n/l、f/h、r/l、in/ing、en/eng、an/ang）','在鍵盤輸入法與曲庫拼音搜尋中啟用常見模糊音（zh/z、ch/c、sh/s、n/l、f/h、r/l、in/ing、en/eng、an/ang）','Admite pares fonéticos frecuentes (zh/z, ch/c, sh/s, n/l, f/h, r/l, in/ing, en/eng, an/ang) en el teclado IME y la búsqueda de pistas'],
 tRbLibraryView:['rekordbox Library View','rekordbox 曲库视图','rekordbox 曲庫檢視','Vista de biblioteca rekordbox'],
 sRbLibraryView:['Root playlist view for USB drives with both Device Library and OneLibrary (applies at next insert)','同时包含 Device Library 与 OneLibrary 的 U 盘根目录视图（将在下次插入时生效）','同時包含 Device Library 與 OneLibrary 的隨身碟根目錄檢視（將在下次插入時生效）','Vista raíz de listas para unidades USB con Device Library y OneLibrary (se aplicará al volver a insertar)'],
 rbViewFolders:['Three Folders','三个文件夹','三個資料夾','Tres carpetas'],
@@ -605,6 +613,7 @@ hfd_reverb_tail:['Longer Reverb tail: above 82 % of its knob the stock Reverb (C
 hfd_alsa_timestamp:['ALSA time stamps from the monotonic clock.','ALSA 时间戳改用单调时钟。','ALSA 時間戳改用單調時鐘。','Marcas de tiempo ALSA del reloj monotónico.'],
 hfd_thread_tuning:['Engine background threads at lower priority.','降低 Engine 后台线程优先级。','降低 Engine 背景執行緒優先權。','Hilos en segundo plano de Engine con menor prioridad.'],
 hfd_sqlite_tuning:['Faster SQLite settings for Engine\'s databases.','为 Engine 数据库使用更快的 SQLite 设置。','為 Engine 資料庫使用更快的 SQLite 設定。','Ajustes de SQLite más rápidos para las bases de datos de Engine.'],
+hfd_pinyin_search:['Chinese Pinyin track search (initials, full, polyphone, fuzzy) inside Engine\'s native SQLite LIKE search.','在 Engine 原生 SQLite 搜索中启用中文拼音检索（首字母简拼、全拼、多音字、模糊音）。','在 Engine 原生 SQLite 搜尋中啟用中文拼音檢索（首字母簡拼、全拼、多音字、模糊音）。','Búsqueda de pistas en pinyin chino (iniciales, completo, polífonos y difuso) en el LIKE nativo de SQLite de Engine.'],
 hfd_telemetry_block:['Usage statistics stay in RAM, no crash uploads.','使用统计只留在内存中，不上传崩溃报告。','使用統計只留在記憶體中，不上傳當機報告。','Las estadísticas de uso se quedan en la RAM, sin envíos de informes de fallos.'],
 hfd_vendor_update_block:['No inMusic firmware update offers.','不显示 inMusic 固件更新提示。','不顯示 inMusic 韌體更新提示。','Sin ofertas de actualización de firmware de inMusic.'],
 hfd_shadow_paused_follow:['Shadow decks stay paused: the waveform line follows the source deck without playing the copy (less CPU; only verified Engine builds). Off: the shadow deck plays muted as before.','影子碟机保持暂停：波形播放线跟随来源碟机，不实际播放副本（占用更少 CPU；仅在已验证的 Engine 版本上启用）。关闭后影子碟机照旧静音播放。','影子碟機保持暫停：波形播放線跟隨來源碟機，不實際播放副本（佔用更少 CPU；僅在已驗證的 Engine 版本上啟用）。關閉後影子碟機照舊靜音播放。','Los decks sombra quedan en pausa: la línea de la forma de onda sigue al deck de origen sin reproducir la copia (menos CPU; solo en versiones de Engine verificadas). Desactivado: el deck sombra se reproduce en silencio como antes.'],
@@ -850,7 +859,7 @@ function showUI(v){lastUI=v;
  why(sdEl,v.sdHighSpeedPending?t('sdHighSpeedPending'):'');
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
- const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats'};
+ const segs={quality:v.quality,lang:v.language,fxTimeMode:v.fxTimeMode||'beats',imeMode:v.imeMode||'native'};
  for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.classList.toggle('on',b.dataset.v===segs[g.dataset.seg]);
  const lname={en:'English','zh-Hans':'简体中文','zh-Hant':'繁體中文',es:'Español'}[v.language]||v.language;
  $('bootRetryActions').hidden=!v.safeMode;

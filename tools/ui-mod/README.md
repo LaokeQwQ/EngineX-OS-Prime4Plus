@@ -104,6 +104,7 @@ alive on 4-core decks are never switched off.
 | `phono-out` | Native calibrated inverse-RIAA PHONO output for Gen-1 standalone players (`JP07`/`JP08`/`JP13`/`JP14`) |
 | `reverb-tail` | #207: the stock Reverb (Classic) decay formula; off, the Reverb rings out as stock at every knob position |
 | `sqlite-tuning` | the PRAGMAs on every database Engine opens |
+| `pinyin-search` | SQLite `LIKE` Chinese Pinyin track matcher (initials, full pinyin, mixed CJK, polyphones, fuzzy pairs) for native-keyboard track search |
 | `telemetry-block` | PostHog/events databases and crash reports stay on disk, Crashpad starts |
 | `vendor-update-block` | `autoupdate.airmusictech.com` resolves again |
 | `thread-tuning` | thread priorities and CPU sets of Engine's background threads and OfflineAnalyzer |

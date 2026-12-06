@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/djay"
+	"github.com/Cd1s/EngineX-OS/pkg/pinyin"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -330,8 +331,30 @@ func (s *Server) mountTracks(ctx context.Context, m RemoteMount) ([]trackRef, er
 	return refs, nil
 }
 
+func matchTrackPinyin(title, artist, album, filename, query string, fuzzy bool) bool {
+	if !pinyin.HasCJK(title) && !pinyin.HasCJK(artist) && !pinyin.HasCJK(album) && !pinyin.HasCJK(filename) {
+		return false
+	}
+	if pinyin.MatchQuery(title, query, fuzzy) ||
+		pinyin.MatchQuery(artist, query, fuzzy) ||
+		pinyin.MatchQuery(album, query, fuzzy) ||
+		pinyin.MatchQuery(filename, query, fuzzy) {
+		return true
+	}
+	// Multi-token cross-field query (e.g. "zjl qhc" -> Artist "周杰伦" + Title "青花瓷").
+	if strings.ContainsAny(query, " \t") {
+		combined := artist + " " + title + " " + album
+		return pinyin.MatchQuery(combined, query, fuzzy)
+	}
+	return false
+}
+
 // searchDrive finds tracks by title, artist or album on one drive.
 func searchDrive(ctx context.Context, d drive, query string) ([]trackRef, error) {
+	return searchDriveWithFuzzy(ctx, d, query, true)
+}
+
+func searchDriveWithFuzzy(ctx context.Context, d drive, query string, fuzzy bool) ([]trackRef, error) {
 	db, err := openDrive(d)
 	if err != nil {
 		return nil, err
@@ -344,7 +367,42 @@ func searchDrive(ctx context.Context, d drive, query string) ([]trackRef, error)
 		return nil, err
 	}
 	refs, _, err := scanTracks(d, rows, false)
-	return refs, err
+	if err != nil || len(refs) >= maxLocalResults || !pinyin.IsPinyinQuery(query) {
+		return refs, err
+	}
+
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		seen[ref.track.ID] = true
+	}
+
+	pyRows, err := db.QueryContext(ctx, `SELECT `+localTrackColumns+` FROM Track t ORDER BY t.id`)
+	if err != nil {
+		return refs, nil
+	}
+	defer pyRows.Close()
+	for pyRows.Next() {
+		if len(refs) >= maxLocalResults {
+			break
+		}
+		var r localRow
+		if err := pyRows.Scan(&r.id, &r.rel, &r.title, &r.artist, &r.album, &r.length, &r.bpm); err != nil {
+			return refs, err
+		}
+		idKey := d.db + "\x00" + strconv.FormatInt(r.id, 10)
+		if seen[idKey] {
+			continue
+		}
+		baseName := filepath.Base(filepath.FromSlash(r.rel))
+		if !matchTrackPinyin(r.title, r.artist, r.album, baseName, query, fuzzy) {
+			continue
+		}
+		if ref, ok := localTrack(d, r.id, r.rel, r.title, r.artist, r.album, r.length, r.bpm); ok {
+			seen[ref.track.ID] = true
+			refs = append(refs, ref)
+		}
+	}
+	return refs, pyRows.Err()
 }
 
 // localFile resolves a drive row to its file once more when it plays: a
@@ -477,6 +535,8 @@ func (s *Server) omniTracks(ctx context.Context, query string) ([]trackRef, erro
 		return nil, nil
 	}
 	qLower := strings.ToLower(query)
+	tryPinyin := pinyin.IsPinyinQuery(query)
+	fuzzy := s.imeFuzzy()
 	var out []trackRef
 	seenFiles := make(map[string]bool)
 
@@ -498,7 +558,9 @@ func (s *Server) omniTracks(ctx context.Context, query string) ([]trackRef, erro
 				artistMatch := strings.Contains(strings.ToLower(tr.Artist), qLower)
 				albumMatch := strings.Contains(strings.ToLower(tr.Album), qLower)
 				if !titleMatch && !artistMatch && !albumMatch {
-					continue
+					if !tryPinyin || !matchTrackPinyin(tr.Title, tr.Artist, tr.Album, filepath.Base(tr.AbsPath), query, fuzzy) {
+						continue
+					}
 				}
 				seenFiles[tr.AbsPath] = true
 				trackID := tr.ID
@@ -537,12 +599,15 @@ func (s *Server) omniTracks(ctx context.Context, query string) ([]trackRef, erro
 			}
 			titleMatch := strings.Contains(strings.ToLower(ref.track.Title), qLower)
 			artistMatch := strings.Contains(strings.ToLower(ref.track.Artist), qLower)
-			if titleMatch || artistMatch {
-				seenFiles[ref.file] = true
-				out = append(out, ref)
-				if len(out) >= maxLocalResults {
-					return out, nil
+			if !titleMatch && !artistMatch {
+				if !tryPinyin || !matchTrackPinyin(ref.track.Title, ref.track.Artist, ref.track.Album, filepath.Base(ref.file), query, fuzzy) {
+					continue
 				}
+			}
+			seenFiles[ref.file] = true
+			out = append(out, ref)
+			if len(out) >= maxLocalResults {
+				return out, nil
 			}
 		}
 	}
@@ -566,6 +631,7 @@ func (s *Server) omniTracks(ctx context.Context, query string) ([]trackRef, erro
 func (g *tidalGateway) omniSearch(ctx context.Context, query string, selected <-chan struct{}) []any {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel() // ends the drives' and djay's searches still running
+	fuzzy := g.s.imeFuzzy()
 	var found omniRows
 	search := func(group, pos, n int, find func() ([]trackRef, error)) {
 		defer func() {
@@ -584,7 +650,7 @@ func (g *tidalGateway) omniSearch(ctx context.Context, query string, selected <-
 		drives := g.s.drives()
 		for i, d := range drives {
 			extras.Go(func() {
-				search(omniDrives, i, len(drives), func() ([]trackRef, error) { return searchDrive(ctx, d, query) })
+				search(omniDrives, i, len(drives), func() ([]trackRef, error) { return searchDriveWithFuzzy(ctx, d, query, fuzzy) })
 			})
 		}
 	})

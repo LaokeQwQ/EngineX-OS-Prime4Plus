@@ -53,6 +53,7 @@ After=enginex-prepare.service enginex-sd-highspeed.service
 
 [Service]
 LimitCORE=0
+OOMScoreAdjust=-900
 ExecStopPost=
 # The vendor script only calls connmanctl, which 5.0.4 does not ship (#33).
 ExecStopPost=-/bin/sh -c 'command -v connmanctl >/dev/null || exit 0; exec /usr/Engine/Scripts/cleanup-JP07.sh'

@@ -53,7 +53,8 @@
     X(RB_BRIDGE, "rb-bridge") \
     X(DEEMIXD, "deemixd") \
     X(INTERNAL_HEAL, "internal-heal") \
-    X(DRIVE_PROTECT, "drive-protect")
+    X(DRIVE_PROTECT, "drive-protect") \
+    X(PINYIN_SEARCH, "pinyin-search")
 
 enum {
     HF_ALWAYS = 0,

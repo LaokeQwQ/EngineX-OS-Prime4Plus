@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/pinyin"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/skip2/go-qrcode"
@@ -320,6 +321,9 @@ type Server struct {
 	peerServers          peerServersState
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
+
+	imeOnce   sync.Once
+	imeEngine *pinyin.Engine
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -612,6 +616,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.tidal = newTidalGateway(s)
 	s.startRekordboxOnDemand()
 	s.RegisterTunnelRoutes()
+	s.RegisterIMERoutes()
 	// Resume before accepting requests: a delayed resume could see a newly
 	// enabled tunnel and restart it underneath its first Configure call.
 	s.tunnelResume()

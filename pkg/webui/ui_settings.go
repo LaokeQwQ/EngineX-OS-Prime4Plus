@@ -198,6 +198,7 @@ var (
 	uiFanModes         = []string{"auto", "cool", "quiet", "max"}
 	uiPerfProfiles     = []string{"balanced", "performance", "cool"}
 	uiGitHubMirrors    = []string{"auto", "gh-proxy", "off"}
+	uiImeModes         = []string{"native", "zh"}
 	// Per-button Color FX matrix for PRIME 4+'s 4 physical Sweep FX buttons (Filter, Echo, Wash, Noise).
 	uiColorFxSlotStyleDefaults = []string{"stock", "stock", "stock", "stock"}
 	uiColorFxSlotStyles        = []string{"stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
@@ -455,6 +456,8 @@ type uiSettings struct {
 	AutoGC              bool     `json:"autoGc"`
 	ColorFxSlots        []string `json:"colorFxSlots"`
 	GitHubMirror        string   `json:"githubMirror"`
+	ImeMode             string   `json:"imeMode"`
+	ImeFuzzy            bool     `json:"imeFuzzy"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -564,6 +567,7 @@ func (s *Server) loadUI() uiSettings {
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
 		FanMode: "auto", PerfProfile: "balanced", AutoGC: true,
 		ColorFxSlots: slices.Clone(uiColorFxSlotStyleDefaults), GitHubMirror: "auto",
+		ImeMode: "native", ImeFuzzy: true,
 	}
 	b, _ := readSettingsBytes(s.uiDir())
 	for _, line := range strings.Split(string(b), "\n") {
@@ -776,6 +780,12 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "auto_gc":
 			v.AutoGC = val != "0" && !strings.EqualFold(val, "false")
+		case "ime_mode":
+			if slices.Contains(uiImeModes, val) {
+				v.ImeMode = val
+			}
+		case "ime_fuzzy":
+			v.ImeFuzzy = val != "0" && !strings.EqualFold(val, "false")
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
 		case "webdav":
@@ -1030,6 +1040,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.AutoGC {
 		text += "auto_gc=0\n"
+	}
+	if slices.Contains(uiImeModes, v.ImeMode) && v.ImeMode != "native" {
+		text += "ime_mode=" + v.ImeMode + "\n"
+	}
+	if !v.ImeFuzzy {
+		text += "ime_fuzzy=0\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -1832,6 +1848,31 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGC = b
+	}
+	if q.Has("imeMode") || q.Has("ime_mode") {
+		val := q.Get("imeMode")
+		if !q.Has("imeMode") {
+			val = q.Get("ime_mode")
+		}
+		if !slices.Contains(uiImeModes, val) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ImeMode = val
+	}
+	if q.Has("imeFuzzy") || q.Has("ime_fuzzy") {
+		raw := q.Get("imeFuzzy")
+		if !q.Has("imeFuzzy") {
+			raw = q.Get("ime_fuzzy")
+		}
+		b, ok := parseBoolParam(raw)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ImeFuzzy = b
 	}
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")

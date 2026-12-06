@@ -940,6 +940,168 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
                     watch.kill()
                     watch.wait()
 
+    def test_perf_tune_p4p_deep_tuning_sampling_clamp_vm_net_and_bfq_rotational(self):
+        """PRIME 4+ (JC11S) deep tuning: CPU sampling_rate (clamped to sampling_rate_min) & io_is_busy,
+        Mali-T760 polling_interval, 32-bit ARM lowmem/writeback & network sysctls, and block queue /
+        non-rotational BFQ tuning (skipping spinning HDD rotational=1 and non-BFQ devices)."""
+        with tempfile.TemporaryDirectory(prefix='p4p-deep-tune-') as td:
+            root = Path(td)
+            sys_root = root / 'sys'
+            proc_root = root / 'proc'
+            ui_dir = root / 'ui'
+            ui_dir.mkdir()
+
+            for cpu in range(4):
+                cdir = sys_root / f'devices/system/cpu/cpu{cpu}/cpufreq'
+                cdir.mkdir(parents=True)
+                (cdir / 'scaling_governor').write_text('powersave\n')
+                (cdir / 'scaling_min_freq').write_text('600000\n')
+            od = sys_root / 'devices/system/cpu/cpufreq/ondemand'
+            od.mkdir(parents=True)
+            for knob in ('up_threshold', 'sampling_down_factor', 'ignore_nice_load', 'sampling_rate', 'io_is_busy'):
+                (od / knob).write_text('0\n')
+            (od / 'sampling_rate_min').write_text('10000\n')
+
+            gpu = sys_root / 'class/devfreq/ffa30000.gpu'
+            gpu.mkdir(parents=True)
+            (gpu / 'governor').write_text('performance\n')
+            (gpu / 'available_frequencies').write_text('100000000 200000000 300000000 400000000 600000000\n')
+            (gpu / 'min_freq').write_text('600000000\n')
+            (gpu / 'polling_interval').write_text('100\n')
+
+            # VM, FS, and network sysctl knobs.
+            for rel in (
+                'sys/vm/swappiness', 'sys/vm/vfs_cache_pressure', 'sys/vm/dirty_background_ratio',
+                'sys/vm/dirty_ratio', 'sys/vm/min_free_kbytes', 'sys/vm/watermark_scale_factor',
+                'sys/vm/dirty_writeback_centisecs', 'sys/vm/dirty_expire_centisecs', 'sys/fs/file-max',
+                'sys/net/core/rmem_max', 'sys/net/core/wmem_max', 'sys/net/core/netdev_max_backlog',
+                'sys/net/core/optmem_max', 'sys/net/core/default_qdisc',
+                'sys/net/ipv4/tcp_rmem', 'sys/net/ipv4/tcp_wmem', 'sys/net/ipv4/tcp_fastopen',
+                'sys/net/ipv4/tcp_slow_start_after_idle', 'sys/net/ipv4/tcp_mtu_probing', 'sys/net/ipv4/tcp_tw_reuse',
+            ):
+                p = proc_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('99\n')
+
+            # Block devices:
+            # - sda: SSD (rotational=0) on [bfq] -> add_random=0, rq_affinity=2, low_latency=1, slice_idle=0
+            # - sdb: spinning 2.5" HDD (rotational=1) on [bfq] -> add_random=0, rq_affinity=2, iosched UNTOUCHED!
+            # - sdc: SSD (rotational=0) on [mq-deadline] -> add_random=0, rq_affinity=2, iosched UNTOUCHED!
+            # - mmcblk1: SD card (rotational=0) on [bfq] -> add_random=0, rq_affinity=2, low_latency=1, slice_idle=0
+            block_specs = {
+                'sda': ('none mq-deadline [bfq]\n', '0\n'),
+                'sdb': ('none mq-deadline [bfq]\n', '1\n'),
+                'sdc': ('none [mq-deadline] bfq\n', '0\n'),
+                'mmcblk1': ('none mq-deadline [bfq]\n', '0\n'),
+            }
+            for dev, (sched, rot) in block_specs.items():
+                q = sys_root / f'block/{dev}/queue'
+                (q / 'iosched').mkdir(parents=True)
+                (q / 'read_ahead_kb').write_text('128\n')
+                (q / 'add_random').write_text('1\n')
+                (q / 'rq_affinity').write_text('1\n')
+                (q / 'scheduler').write_text(sched)
+                (q / 'rotational').write_text(rot)
+                (q / 'iosched/low_latency').write_text('0\n')
+                (q / 'iosched/slice_idle').write_text('8\n')
+
+            # Ensure IRQ affinity & workqueue cpumask stay untouched (#298).
+            (sys_root / 'devices/virtual/workqueue').mkdir(parents=True)
+            (sys_root / 'devices/virtual/workqueue/cpumask').write_text('6\n')
+            (proc_root / 'irq/42').mkdir(parents=True)
+            (proc_root / 'irq/42/smp_affinity').write_text('8\n')
+
+            env = {
+                **os.environ,
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_SYS_ROOT': str(sys_root),
+                'ENGINEX_PROC_ROOT': str(proc_root),
+                'ENGINEX_UI_DIR': str(ui_dir),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui_dir),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
+            }
+
+            def run_tune(*args):
+                r = subprocess.run(['sh', str(PERF_TUNE), *args], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr, '', f'quiet knobs must not log warnings: {r.stderr}')
+
+            # 1. Balanced profile (default)
+            run_tune()
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '30000')
+            self.assertEqual((od / 'io_is_busy').read_text().strip(), '1')
+            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '50')
+
+            # VM + Network sysctls
+            expected_proc = {
+                'sys/vm/swappiness': '10',
+                'sys/vm/vfs_cache_pressure': '50',
+                'sys/vm/dirty_background_ratio': '5',
+                'sys/vm/dirty_ratio': '15',
+                'sys/vm/min_free_kbytes': '32768',
+                'sys/vm/watermark_scale_factor': '100',
+                'sys/vm/dirty_writeback_centisecs': '200',
+                'sys/vm/dirty_expire_centisecs': '500',
+                'sys/fs/file-max': '1048576',
+                'sys/net/core/rmem_max': '8388608',
+                'sys/net/core/wmem_max': '8388608',
+                'sys/net/core/netdev_max_backlog': '4096',
+                'sys/net/core/optmem_max': '65536',
+                'sys/net/core/default_qdisc': 'fq_codel',
+                'sys/net/ipv4/tcp_rmem': '4096 131072 8388608',
+                'sys/net/ipv4/tcp_wmem': '4096 65536 8388608',
+                'sys/net/ipv4/tcp_fastopen': '3',
+                'sys/net/ipv4/tcp_slow_start_after_idle': '0',
+                'sys/net/ipv4/tcp_mtu_probing': '1',
+                'sys/net/ipv4/tcp_tw_reuse': '1',
+            }
+            for rel, want in expected_proc.items():
+                self.assertEqual((proc_root / rel).read_text().strip(), want, rel)
+
+            # Block queue & BFQ non-rotational safety
+            for dev in block_specs:
+                q = sys_root / f'block/{dev}/queue'
+                self.assertEqual((q / 'add_random').read_text().strip(), '0', dev)
+                self.assertEqual((q / 'rq_affinity').read_text().strip(), '2', dev)
+            for flash_bfq in ('sda', 'mmcblk1'):
+                q = sys_root / f'block/{flash_bfq}/queue'
+                self.assertEqual((q / 'iosched/low_latency').read_text().strip(), '1', flash_bfq)
+                self.assertEqual((q / 'iosched/slice_idle').read_text().strip(), '0', flash_bfq)
+            # Spinning HDD (rotational=1) and non-BFQ SSD MUST NOT get slice_idle=0 or low_latency=1!
+            for untouched in ('sdb', 'sdc'):
+                q = sys_root / f'block/{untouched}/queue'
+                self.assertEqual((q / 'iosched/low_latency').read_text().strip(), '0', untouched)
+                self.assertEqual((q / 'iosched/slice_idle').read_text().strip(), '8', untouched)
+            self.assertEqual((sys_root / 'devices/virtual/workqueue/cpumask').read_text().strip(), '6')
+            self.assertEqual((proc_root / 'irq/42/smp_affinity').read_text().strip(), '8')
+
+            # 2. Performance profile
+            (ui_dir / 'settings.conf').write_text('perf_profile=performance\n')
+            run_tune('--if-changed')
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '20000')
+            self.assertEqual((od / 'io_is_busy').read_text().strip(), '1')
+            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '30')
+
+            # 3. Cool profile
+            (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')
+            run_tune('--if-changed')
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '50000')
+            self.assertEqual((od / 'io_is_busy').read_text().strip(), '0')
+            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '80')
+
+            # 4. sampling_rate_min clamp: when kernel minimum is 40000 us, performance & balanced clamp to 40000, cool stays 50000.
+            (od / 'sampling_rate_min').write_text('40000\n')
+            (ui_dir / 'settings.conf').write_text('perf_profile=performance\n')
+            run_tune()
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '40000')
+            (ui_dir / 'settings.conf').write_text('perf_profile=balanced\n')
+            run_tune()
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '40000')
+            (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')
+            run_tune()
+            self.assertEqual((od / 'sampling_rate').read_text().strip(), '50000')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -9,6 +9,7 @@ Slice=enginex-background.slice
 CPUAffinity=2
 Nice=19
 IOSchedulingClass=idle
+OOMScoreAdjust=800
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
 ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 2

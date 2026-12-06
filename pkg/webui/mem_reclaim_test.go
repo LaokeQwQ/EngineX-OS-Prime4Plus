@@ -458,3 +458,167 @@ func TestTriggerPerfTuneAsyncSerializesCoalescesAndCancelsOnClose(t *testing.T) 
 		t.Fatal("Server.Close() hung waiting for perf-tune")
 	}
 }
+
+func writeMockMemInfoLowMem(t *testing.T, path string, totalMB, availMB, lowTotalMB, lowFreeMB int) {
+	t.Helper()
+	content := fmt.Sprintf(
+		"MemTotal:       %d kB\nMemFree:        %d kB\nMemAvailable:   %d kB\nBuffers:         16384 kB\nCached:         131072 kB\nLowTotal:       %d kB\nLowFree:        %d kB\n",
+		totalMB*1024, availMB*512, availMB*1024, lowTotalMB*1024, lowFreeMB*1024,
+	)
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReadProcMemInfoLowMem(t *testing.T) {
+	tmp := t.TempDir()
+	arm32 := filepath.Join(tmp, "meminfo-arm32")
+	writeMockMemInfoLowMem(t, arm32, 2000, 640, 768, 52)
+	got := readProcMemInfo(arm32)
+	if got.MemTotalKB != 2000*1024 || got.MemAvailableKB != 640*1024 ||
+		got.LowTotalKB != 768*1024 || got.LowFreeKB != 52*1024 {
+		t.Fatalf("unexpected arm32 meminfo: %+v", got)
+	}
+
+	arm64 := filepath.Join(tmp, "meminfo-arm64")
+	writeMockMemInfo(t, arm64, 2000, 640)
+	got64 := readProcMemInfo(arm64)
+	if got64.LowTotalKB != 0 || got64.LowFreeKB != 0 {
+		t.Fatalf("64-bit meminfo without LowTotal/LowFree should parse as zero: %+v", got64)
+	}
+}
+
+func TestMemReclaimer32BitArmLowMemPressure(t *testing.T) {
+	tmp := t.TempDir()
+	memFile := filepath.Join(tmp, "meminfo")
+	trimFile := filepath.Join(tmp, "run", "enginex", "trim-request")
+	dropFile := filepath.Join(tmp, "drop_caches")
+	audioFile := filepath.Join(tmp, "audio-activity")
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	clk := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	s.tidal.browse.now = func() time.Time { return clk }
+	s.tidal.browse.insert("expired", &browseEntry{data: []byte("old"), at: clk.Add(-2 * time.Hour)})
+	s.tidal.browse.insert("fresh", &browseEntry{data: []byte("new"), at: clk})
+	s.tidal.searches.insert("q1", &browseEntry{data: []byte("res"), at: clk})
+
+	var gcCalls atomic.Int32
+	r := s.reclaim
+	r.memInfoPath = memFile
+	r.trimReqPath = trimFile
+	r.dropCachesPath = dropFile
+	r.audioActivityPath = audioFile
+	r.now = func() time.Time { return clk }
+	// Keep Go idle heap below 16 MiB so ONLY LowFree can trigger reclaim.
+	r.readMemStats = func(ms *runtime.MemStats) {
+		ms.HeapInuse = 12 << 20
+		ms.HeapIdle = 4 << 20
+		ms.HeapReleased = 0
+	}
+	r.runGC = func() { gcCalls.Add(1) }
+
+	// 1. Healthy MemAvailable (640 MiB) AND healthy LowFree (128 MiB) -> no reclaim even when idle.
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeMockMemInfoLowMem(t, memFile, 2000, 640, 768, 128)
+	if ran := r.step(); ran || gcCalls.Load() != 0 {
+		t.Fatalf("healthy lowmem should not trigger reclaim: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+
+	// 2. LowFree < 96 MiB (80 MiB) with healthy MemAvailable (640 MiB):
+	//    While playing -> gentle tier MUST NOT run.
+	writeMockMemInfoLowMem(t, memFile, 2000, 640, 768, 80)
+	if err := os.WriteFile(audioFile, []byte("busy=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ran := r.step(); ran || gcCalls.Load() != 0 {
+		t.Fatalf("gentle lowmem tier ran while playing: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+
+	//    When confirmed idle -> gentle tier runs (evicts expired browse entry, keeps searches, no trim/drop).
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ran := r.step(); !ran || gcCalls.Load() != 1 {
+		t.Fatalf("gentle lowmem tier did not run when idle: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	s.tidal.browse.mu.Lock()
+	_, hasExpired := s.tidal.browse.entries["expired"]
+	_, hasFresh := s.tidal.browse.entries["fresh"]
+	s.tidal.browse.mu.Unlock()
+	if hasExpired || !hasFresh {
+		t.Fatalf("gentle lowmem cache eviction wrong: hasExpired=%v hasFresh=%v", hasExpired, hasFresh)
+	}
+	if _, err := os.Stat(trimFile); !os.IsNotExist(err) {
+		t.Fatal("gentle lowmem tier must not touch trim-request")
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("gentle lowmem tier must not touch drop_caches")
+	}
+
+	// 3. LowFree < 64 MiB (56 MiB, >= 48 MiB) with healthy MemAvailable (640 MiB), even while playing:
+	//    Pressure tier runs (clears searchCache, runs GC, touches trim-request), NEVER touches drop_caches.
+	writeMockMemInfoLowMem(t, memFile, 2000, 640, 768, 56)
+	if err := os.WriteFile(audioFile, []byte("busy=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clk = clk.Add(2 * time.Minute)
+	if ran := r.step(); !ran || gcCalls.Load() != 2 {
+		t.Fatalf("pressure lowmem tier did not run: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	s.tidal.searches.mu.Lock()
+	searchLen := len(s.tidal.searches.entries)
+	s.tidal.searches.mu.Unlock()
+	if searchLen != 0 {
+		t.Fatalf("pressure lowmem tier did not clear searchCache: len=%d", searchLen)
+	}
+	if _, err := os.Stat(trimFile); err != nil {
+		t.Fatalf("pressure lowmem tier did not touch trim-request: %v", err)
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("pressure lowmem (56 MiB >= 48 MiB) must not touch drop_caches")
+	}
+
+	// 4. LowFree < 48 MiB (40 MiB) with healthy MemAvailable (640 MiB):
+	//    While playing -> pressure tier runs, MUST NEVER touch drop_caches!
+	writeMockMemInfoLowMem(t, memFile, 2000, 640, 768, 40)
+	clk = clk.Add(2 * time.Minute)
+	if ran := r.step(); !ran || gcCalls.Load() != 3 {
+		t.Fatalf("emergency lowmem playing step did not run pressure tier: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("emergency lowmem MUST NEVER drop_caches while playing")
+	}
+
+	//    With unknown playback telemetry (audio-activity removed, no QML) -> fails closed, NO drop_caches!
+	_ = os.Remove(audioFile)
+	clk = clk.Add(2 * time.Minute)
+	if ran := r.step(); !ran || gcCalls.Load() != 4 {
+		t.Fatalf("emergency lowmem unknown-telemetry step did not run pressure tier: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("emergency lowmem MUST fail closed on drop_caches when playback state is unknown")
+	}
+
+	//    When confirmed idle -> writes ONLY "1\n" to drop_caches!
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clk = clk.Add(2 * time.Minute)
+	if ran := r.step(); !ran || gcCalls.Load() != 5 {
+		t.Fatalf("emergency lowmem idle step did not run: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	if b, err := os.ReadFile(dropFile); err != nil || string(b) != "1\n" {
+		t.Fatalf("emergency lowmem drop_caches = %q (err=%v), want 1\\n", b, err)
+	}
+
+	// 5. 64-bit system (no LowTotal field) with healthy MemAvailable (640 MiB) -> unaffected (no reclaim).
+	writeMockMemInfo(t, memFile, 2000, 640)
+	clk = clk.Add(2 * time.Minute)
+	if ran := r.step(); ran || gcCalls.Load() != 5 {
+		t.Fatalf("64-bit meminfo without LowTotal unexpectedly triggered lowmem reclaim: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+}

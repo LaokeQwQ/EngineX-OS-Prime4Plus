@@ -633,6 +633,7 @@ After=enginex-stream-sync.service
 
 [Service]
 LimitCORE=0
+OOMScoreAdjust=-900
 UnsetEnvironment=LD_PRELOAD
 Environment="ENGINEX_UI_HOOK=$lib_hook"
 Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
@@ -709,6 +710,8 @@ Description=EngineX background work on CPU2
 AllowedCPUs=2
 CPUWeight=10
 IOWeight=10
+MemoryHigh=160M
+MemoryMax=240M
 EOF
 
 cat <<EOF > /run/systemd/system/engine-guardian.service
@@ -932,6 +935,7 @@ Slice=enginex-background.slice
 CPUAffinity=2
 Nice=19
 IOSchedulingClass=idle
+OOMScoreAdjust=800
 
 [Install]
 WantedBy=multi-user.target
