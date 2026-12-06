@@ -724,9 +724,25 @@ static void test_config_lines(void) {
     assert(code[8] == nop && code[9] == nop);
     assert(code[10] == nop && code[11] == nop);     // bluetooth off
     assert(code[12] == 0xe59f2004 && code[14] == 0xe59ff004); // the displaced loads and return remain
+    // Feature trampoline unlocks Stems and OutputEQ independently via hook-disable.conf.
+    use_conf(NULL);
+    prepare_stems_feature(0x10000u, page);
+    const uint32_t *fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0x10000u + build->output_eq_object);
+    use_conf("output-eq");
+    prepare_stems_feature(0x10000u, page);
+    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0u);
+    use_conf("stems");
+    prepare_stems_feature(0x10000u, page);
+    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0u && fcode[13] == 0x10000u + build->output_eq_object);
+    use_conf("stems output-eq");
+    prepare_stems_feature(0x10000u, page);
+    assert(stems_feature_jump[0] == 0u && stems_feature_jump[1] == 0u);
     use_conf(NULL);
     build = saved;
-    puts("getConfig keeps Engine's values for switched-off features, the return path stays: PASS");
+    puts("getConfig & Feature trampoline (Stems + OutputEQ) keep Engine's values for switched-off features: PASS");
 }
 
 static void test_runtime_hooks(void) {

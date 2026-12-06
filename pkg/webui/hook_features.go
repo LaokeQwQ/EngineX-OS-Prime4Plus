@@ -41,6 +41,7 @@ var hookFeatures = []hookFeature{
 	{Name: "stems-encode", Group: "engine", About: "a LAN renderer that also encodes the stems hands Engine its packets, so the deck does not encode them (Engine still writes the file)"},
 	{Name: "bluetooth", Group: "engine", About: "config: hasBluetooth / send Bluetooth to assignment"},
 	{Name: "stems-eq", Group: "engine", About: "3-band Stems level EQ (ChannelStrip)"},
+	{Name: "output-eq", Group: "engine", About: "unlocks native 10-band Main / Booth / Zone Output Equalizer DSP and UI"},
 	{Name: "zoom30", Group: "engine", About: "waveform zooms out to 30 s (stock all-in-ones 10 s)"},
 	{Name: "rec-streaming", Group: "engine", About: "load and record streaming tracks during a recording"},
 	{Name: "instant-double", Group: "engine", About: "treat missing or zero remote TrackLength as unknown on multi-unit Instant Double so local/Link tracks do not false-trigger Streaming quality mismatch"},

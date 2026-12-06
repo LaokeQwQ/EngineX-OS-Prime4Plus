@@ -190,9 +190,11 @@ def assert_keyboard_qml_contract(tc: unittest.TestCase, qml: str, label: str = "
     tc.assertIn("/v1/enginex/ime/predict?prev=", qml, label)
     tc.assertIn("/v1/enginex/ime/commit?text=", qml, label)
 
-    # Core UI features: 1-tap switchers, composing/correction, candidate strip + 4-col drawer, predictions, fuzzy toggle.
+    # Core UI features: bottom-docked 1-tap switchers, composing/correction, candidate strip + 4-col drawer, predictions, fuzzy toggle.
     for feature_tok in (
+        "EngineX_ImeNativeBottomBar",
         "EngineX_ImeNativeSwitchPill",
+        "EngineX_ImeBottomNativeBtn",
         "EngineX_ZhPinyinPanel",
         "EngineX_ImePreeditChip",
         "EngineX_ImePredictBadge",
@@ -200,7 +202,6 @@ def assert_keyboard_qml_contract(tc: unittest.TestCase, qml: str, label: str = "
         "EngineX_ImeCandidateDrawer",
         "EngineX_ImeDrawerToggle",
         "EngineX_ImeFuzzyToggle",
-        "EngineX_ImeTopNativeBtn",
         "拼",
         "中文",
         "原生",
@@ -220,6 +221,9 @@ def assert_keyboard_qml_contract(tc: unittest.TestCase, qml: str, label: str = "
         "Qt.inputMethod.hide()",
     ):
         tc.assertIn(feature_tok, qml, f"{label}: missing UI feature token {feature_tok}")
+    # Top candidate bar must not duplicate the Native switcher; switching lives strictly at the bottom.
+    tc.assertNotIn("EngineX_ImeTopNativeBtn", qml, f"{label}: top native button should be removed")
+    tc.assertIn("y: inputPanel.y + inputPanel.height", qml, f"{label}: native switcher must dock at keyboard bottom")
 
     # All 26 lowercase letters in QWERTY alphaRows, digits 0..9, and required ASCII/CJK symbols.
     for ch in "qwertyuiopasdfghjklzxcvbnm":
@@ -239,12 +243,10 @@ class ChineseImeKeyboardStaticTest(unittest.TestCase):
         self.assertIn('property string scImeMode: "native"', bp.SERVICES_MAIN)
         self.assertIn("property bool scImeFuzzy: true", bp.SERVICES_MAIN)
 
-        # Settings entries use ListEntry for Keyboard IME and SwitchEntry for Fuzzy Pinyin.
-        self.assertIn('objectName: "EngineX_ImeMode"', bp.IME_ENTRIES)
-        self.assertIn('text: "Keyboard IME"', bp.IME_ENTRIES)
-        self.assertIn('ids: ["native", "zh"]', bp.IME_ENTRIES)
-        self.assertIn('values: ["Native", "Chinese Pinyin"]', bp.IME_ENTRIES)
-        self.assertIn('root.scCall("imeMode=" + ids[index])', bp.IME_ENTRIES)
+        # IME mode switching lives at the bottom of the keyboard itself (not in Device Settings);
+        # only Fuzzy Pinyin stays in Device Settings.
+        self.assertNotIn('objectName: "EngineX_ImeMode"', bp.IME_ENTRIES)
+        self.assertNotIn('text: "Keyboard IME"', bp.IME_ENTRIES)
         self.assertIn("EntryBase.SwitchEntry {", bp.IME_ENTRIES)
         self.assertIn('objectName: "EngineX_ImeFuzzy"', bp.IME_ENTRIES)
         self.assertIn('text: "Fuzzy Pinyin"', bp.IME_ENTRIES)
@@ -256,9 +258,15 @@ class ChineseImeKeyboardStaticTest(unittest.TestCase):
         bp.ROOT = "Skins/Embedded/"
         dev_edits = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"]
         dev_joined = "\n".join(new for _, new in dev_edits)
-        self.assertLess(dev_joined.index('text: "Language"'), dev_joined.index('objectName: "EngineX_ImeMode"'))
-        self.assertLess(dev_joined.index('objectName: "EngineX_ImeMode"'), dev_joined.index('objectName: "EngineX_ImeFuzzy"'))
+        self.assertNotIn('objectName: "EngineX_ImeMode"', dev_joined)
+        self.assertLess(dev_joined.index('text: "Language"'), dev_joined.index('objectName: "EngineX_ImeFuzzy"'))
         self.assertLess(dev_joined.index('objectName: "EngineX_ImeFuzzy"'), dev_joined.index('text: "Pad LED Brightness"'))
+
+        # AboutTabContent.qml introduces this PRIME 4+ edition (LaokeQwQ/EngineX-OS-Prime4Plus).
+        about_edits = bp.edits(False)["Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml"]
+        about_joined = "\n".join(new for _, new in about_edits)
+        self.assertIn('objectName: "EngineX_AboutProjectCard"', about_joined)
+        self.assertIn("LaokeQwQ/EngineX-OS-Prime4Plus", about_joined)
 
         # Verify 4-language i18n coverage and zero lookup collisions.
         rows = bp.load_dict()
@@ -666,11 +674,11 @@ class ChineseImeKeyboardReal540BuildTest(unittest.TestCase):
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-            expected_device_labels = {
-                "en": ("Keyboard IME", "Fuzzy Pinyin"),
-                "zh-Hans": ("键盘输入法", "模糊音"),
-                "zh-Hant": ("鍵盤輸入法", "模糊音"),
-                "es": ("Teclado IME", "Pinyin aproximado"),
+            expected_fuzzy_labels = {
+                "en": "Fuzzy Pinyin",
+                "zh-Hans": "模糊音",
+                "zh-Hant": "模糊音",
+                "es": "Pinyin aproximado",
             }
             for lang in bp.LANGUAGES:
                 with self.subTest(lang=lang):
@@ -692,11 +700,16 @@ class ChineseImeKeyboardReal540BuildTest(unittest.TestCase):
                     dev_text = (
                         out / lang / "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"
                     ).read_text(encoding="utf-8")
-                    self.assertIn('objectName: "EngineX_ImeMode"', dev_text)
+                    self.assertNotIn('objectName: "EngineX_ImeMode"', dev_text)
                     self.assertIn('objectName: "EngineX_ImeFuzzy"', dev_text)
-                    ime_label, fuzzy_label = expected_device_labels[lang]
-                    self.assertIn(ime_label, dev_text, (lang, ime_label))
+                    fuzzy_label = expected_fuzzy_labels[lang]
                     self.assertIn(fuzzy_label, dev_text, (lang, fuzzy_label))
+
+                    about_text = (
+                        out / lang / "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml"
+                    ).read_text(encoding="utf-8")
+                    self.assertIn('objectName: "EngineX_AboutProjectCard"', about_text)
+                    self.assertIn("LaokeQwQ/EngineX-OS-Prime4Plus", about_text)
 
 
 if __name__ == "__main__":

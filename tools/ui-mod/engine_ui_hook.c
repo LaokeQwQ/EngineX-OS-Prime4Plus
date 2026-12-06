@@ -1811,8 +1811,9 @@ struct engine_build {
     // assignment, onboard Stems rendering, disableHfsPlus).
     uint32_t config_site, config_r2, config_r3;
     uint16_t config_field[5];
-    // Stems feature registration: site, feature object, native true byte, enabled path, displaced instruction.
-    uint32_t feature_site, feature_object, feature_true, feature_enabled, feature_displaced;
+    // Feature::Flag registration: site, Stems object, native true byte, enabled path, displaced instruction,
+    // and OutputEQ feature object (Main/Booth/Zone Output Equalizer).
+    uint32_t feature_site, feature_object, feature_true, feature_enabled, feature_displaced, output_eq_object;
     // sqlite3_api_routines and the functions it lists ([55] exec, [70] open,
     // [135] open_v2). opendb != 0: open and open_v2 only tail-call it, hook it once.
     uint32_t sqlite_api, sqlite_exec, sqlite_open, sqlite_open_v2, sqlite_opendb;
@@ -3253,17 +3254,33 @@ static void prepare_config(uintptr_t base, size_t page) {
 }
 
 static void prepare_stems_feature(uintptr_t base, size_t page) {
-    // The old exit misses models configured False; intercept before that split.
+    // The old exit misses models configured False; intercept before that split so both
+    // Stems (HF_STEMS) and native Main/Booth/Zone Output Equalizer (HF_OUTPUT_EQ) can
+    // be unlocked independently according to hook-disable.conf.
+    uint32_t stems_obj = hf_on(HF_STEMS) ? (uint32_t)(base + build->feature_object) : 0u;
+    uint32_t out_eq_obj = (build->output_eq_object && hf_on(HF_OUTPUT_EQ))
+                              ? (uint32_t)(base + build->output_eq_object)
+                              : 0u;
+    if (!stems_obj && !out_eq_obj) {
+        stems_feature_jump[0] = 0;
+        stems_feature_jump[1] = 0;
+        return;
+    }
     uint32_t code[] = {
-        0xe59f3018, // ldr r3, [pc, #24] (Stems feature object)
-        0xe1570003, // cmp r7, r3
-        0x059f3014, // ldreq r3, [pc, #20] (native true byte)
-        0x05873004, // streq r3, [r7, #4]
-        0x059ff010, // ldreq pc, [pc, #16] (native enabled-feature registration)
-        build->feature_displaced ? build->feature_displaced : 0xe51b3340, // displaced instruction
-        0xe3540000, // cmp r4, #0 (displaced flags)
-        0xe59ff008, // ldr pc, [pc, #8] (original store/branch)
-        (uint32_t)(base + build->feature_object),
+        0xe59f3028, // 0x00: ldr r3, [pc, #40] (Stems feature object, or 0 if off)
+        0xe1570003, // 0x04: cmp r7, r3
+        0x0a000002, // 0x08: beq 0x18 (match Stems)
+        0xe59f3020, // 0x0c: ldr r3, [pc, #32] (OutputEQ feature object, or 0 if off)
+        0xe1570003, // 0x10: cmp r7, r3
+        0x1a000002, // 0x14: bne 0x24 (ordinary feature)
+        0xe59f3018, // 0x18: ldr r3, [pc, #24] (native true byte)
+        0xe5873004, // 0x1c: str r3, [r7, #4]
+        0xe59ff014, // 0x20: ldr pc, [pc, #20] (native enabled-feature registration)
+        build->feature_displaced ? build->feature_displaced : 0xe51b3340, // 0x24: displaced instruction
+        0xe3540000, // 0x28: cmp r4, #0 (displaced flags)
+        0xe59ff00c, // 0x2c: ldr pc, [pc, #12] (original store/branch)
+        stems_obj,
+        out_eq_obj,
         (uint32_t)(base + build->feature_true),
         (uint32_t)(base + build->feature_enabled),
         (uint32_t)(base + build->feature_site + 8),
@@ -3281,7 +3298,7 @@ static const struct engine_edit edits_540_sclive[] = {
     {0x16b40dcu, "\xe0\x20\x9f\xe5\xd8\x30\x9f\xe5", (const char *)config_jump, 8, EDIT_STEMS, HF_ALWAYS},
     {0x209efecu, "aac", "mp3", 4, EDIT_ONE, HF_GATEWAY},
     {0x16cbb28u, "\x24\x30\xc4\xe5", "\x00\xf0\x20\xe3", 4, EDIT_ONE, HF_LIMITER_MENU},
-    {0x9271d8u, "\x38\x33\x1b\xe5\x00\x00\x54\xe3", (const char *)stems_feature_jump, 8, EDIT_ONE, HF_STEMS},
+    {0x9271d8u, "\x38\x33\x1b\xe5\x00\x00\x54\xe3", (const char *)stems_feature_jump, 8, EDIT_ONE, HF_ALWAYS},
     {0x77af44u, "\x07\x00\x00\x0a", "\x07\x00\x00\xea", 4, EDIT_ONE, HF_STEMS},
     {0x1ba25acu, "\x00\x60\xa0\xe3", "\x04\x60\xa0\xe3", 4, EDIT_ONE, HF_FILESYSTEMS},
     {0x1ba2508u, "\x00\x40\xa0\x03", "\x01\x40\xa0\x03", 4, EDIT_ONE, HF_FILESYSTEMS},
@@ -3314,7 +3331,7 @@ static const struct engine_build engine_builds[] = {
       0x1886034, 0x18846b8, 0xeb14bc, 0xe1811c, 0xe18148, 0xe18174, 0xffed88, 0x1809d04, 0x10014a8, 0x1002518, 0xffe908, 0xd31b58},
      edits_540_sclive, sizeof edits_540_sclive / sizeof *edits_540_sclive,
      0x16b40dc, 0x16b41c4, 0x16b41c0, {0xe3, 0x264, 0x266, 0x2b7, 0x2ca},
-     0x9271d8, 0x2e823e0, 0x2375785, 0x927554, 0xe51b3338,
+     0x9271d8, 0x2e823e0, 0x2375785, 0x927554, 0xe51b3338, 0x2e823a0,
      0x2d8ddb4, 0x1f1187c, 0x1ee6304, 0x1f1d29c, 0x1ee5a4c,
      {"\xf4\x42\x6d\xe1\xf8\x60\xcd\xe1", "\xf4\x42\x6d\xe1\x20\xe0\x8d\xe5", ""}, 0x55c, 0x103d1d4,
      0x2d579d8, 0x59585c,
@@ -3844,7 +3861,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     prepare_config(base, page);
     prepare_reverb_time(base, page);
     uint32_t expected_feature[2] = {build->feature_displaced ? build->feature_displaced : 0xe51b3340, 0xe3540000};
-    if (build->feature_true && hf_on(HF_STEMS) && !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
+    if (build->feature_true && (hf_on(HF_STEMS) || (build->output_eq_object && hf_on(HF_OUTPUT_EQ))) &&
+        !memcmp((const void *)(base + build->feature_site), expected_feature, 8))
         prepare_stems_feature(base, page);
     apply_engine_edits(base, page);
     install_sqlite_hooks(base, page);

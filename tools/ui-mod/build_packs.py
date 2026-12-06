@@ -9093,6 +9093,97 @@ ABOUT_CONSOLE_QR = """
 \t\t},
 """
 
+ABOUT_PROJECT_CARD = """
+\t\tRectangle {
+\t\t\tid: scAboutProjectCard
+\t\t\tobjectName: "EngineX_AboutProjectCard"
+\t\t\tLayout.fillWidth: true
+\t\t\tLayout.topMargin: 4
+\t\t\tLayout.bottomMargin: 12
+\t\t\tLayout.preferredHeight: scAboutProjectCol.implicitHeight + 28
+\t\t\timplicitHeight: scAboutProjectCol.implicitHeight + 28
+\t\t\tradius: 12
+\t\t\tcolor: Style.surface02Color
+\t\t\tborder.width: 1
+\t\t\tborder.color: Style.surface03Color
+
+\t\t\tRectangle {
+\t\t\t\tanchors.left: parent.left
+\t\t\t\tanchors.top: parent.top
+\t\t\t\tanchors.bottom: parent.bottom
+\t\t\t\tanchors.margins: 1
+\t\t\t\twidth: 4
+\t\t\t\tradius: 2
+\t\t\t\tcolor: Style.active01Color
+\t\t\t}
+
+\t\t\tColumnLayout {
+\t\t\t\tid: scAboutProjectCol
+\t\t\t\tanchors.left: parent.left
+\t\t\t\tanchors.right: parent.right
+\t\t\t\tanchors.top: parent.top
+\t\t\t\tanchors.leftMargin: 20
+\t\t\t\tanchors.rightMargin: 18
+\t\t\t\tanchors.topMargin: 14
+\t\t\t\tspacing: 8
+
+\t\t\t\tRowLayout {
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\tspacing: 10
+\t\t\t\t\tText {
+\t\t\t\t\t\tobjectName: "EngineX_AboutProjectTitle"
+\t\t\t\t\t\ttext: root.scT("EngineX OS · PRIME 4+ Edition")
+\t\t\t\t\t\tfont.pixelSize: 20
+\t\t\t\t\t\tfont.bold: true
+\t\t\t\t\t\tcolor: Style.active01Color
+\t\t\t\t\t\telide: Text.ElideRight
+\t\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\t}
+\t\t\t\t\tRectangle {
+\t\t\t\t\t\tradius: 6
+\t\t\t\t\t\tcolor: Style.surface03Color
+\t\t\t\t\t\timplicitWidth: scAboutRepoLbl.implicitWidth + 16
+\t\t\t\t\t\timplicitHeight: 26
+\t\t\t\t\t\tText {
+\t\t\t\t\t\t\tid: scAboutRepoLbl
+\t\t\t\t\t\t\tobjectName: "EngineX_AboutProjectRepo"
+\t\t\t\t\t\t\tanchors.centerIn: parent
+\t\t\t\t\t\t\ttext: "github.com/" + root.scUpdateRepo
+\t\t\t\t\t\t\tfont.pixelSize: 13
+\t\t\t\t\t\t\tcolor: Style.font01Color
+\t\t\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t\t\t}
+\t\t\t\t\t}
+\t\t\t\t}
+
+\t\t\t\tText {
+\t\t\t\t\tobjectName: "EngineX_AboutProjectIntro"
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\twrapMode: Text.WordWrap
+\t\t\t\t\tlineHeight: 1.25
+\t\t\t\t\tfont.pixelSize: 15
+\t\t\t\t\tcolor: Style.font02Color
+\t\t\t\t\ttext: root.scT("Independent open-source custom OS built specifically for Denon DJ PRIME 4+ (JC11S / RK3288), maintained at github.com/LaokeQwQ/EngineX-OS-Prime4Plus.")
+\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t}
+
+\t\t\t\tText {
+\t\t\t\t\tobjectName: "EngineX_AboutProjectHighlights"
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\twrapMode: Text.WordWrap
+\t\t\t\t\tlineHeight: 1.32
+\t\t\t\t\tfont.pixelSize: 14
+\t\t\t\t\tcolor: Style.font01Color
+\t\t\t\t\ttext: "• " + root.scT("DreamSkin Glass UI & 60fps Boot Studio: full-bleed skins, smoked glass native UI & live Web editor (/skin-editor)")
+\t\t\t\t\t\t+ "\\n• " + root.scT("Chinese 26-Key Pinyin IME & Library Search: bottom-bar keyboard switcher, initials, fuzzy pinyin, frequency memory & native Pinyin search")
+\t\t\t\t\t\t+ "\\n• " + root.scT("Native Main / Booth / Zone Output EQ & Pro Audio: unlocked 10-band Output Equalizer DSP, 3-band Stems EQ & soft-clip master limiter")
+\t\t\t\t\t\t+ "\\n• " + root.scT("PRIME 4+ Hardware & Network Tuning: RK3288 audio-core isolation, fan & memory controls, StageLinQ bridge & BBR low-latency networking")
+\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t}
+\t\t\t}
+\t\t},
+"""
+
 SETTINGS_COPY_ENTRIES = """
         EntryBase.ListEntry {
             text: "Copy settings from another deck"
@@ -9241,18 +9332,9 @@ LANGUAGE_ENTRY = """
 		},
 """
 
-IME_ENTRIES = ("""
-		EntryBase.ListEntry {
-			objectName: "EngineX_ImeMode"
-			text: "Keyboard IME"
-			readonly property var ids: ["native", "zh"]
-			values: ["Native", "Chinese Pinyin"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scImeMode))]
-			onSelected: function(index) {
-				if (ids[index] !== root.scImeMode) root.scCall("imeMode=" + ids[index])
-			}
-		},
-""" + switch_entry("Fuzzy Pinyin", "scImeFuzzy", "imeFuzzy", '\t\t\tobjectName: "EngineX_ImeFuzzy"\n'))
+# IME switching lives at the bottom bar of the keyboard itself (not in Device Settings);
+# only the Fuzzy Pinyin preference switch stays here (and is also toggleable on the IME bar).
+IME_ENTRIES = switch_entry("Fuzzy Pinyin", "scImeFuzzy", "imeFuzzy", '\t\t\tobjectName: "EngineX_ImeFuzzy"\n')
 
 THEME_BOOT_ENTRIES = ("""
 		EntryBase.ListEntry {
@@ -9422,7 +9504,7 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: "i", kind: "letter", w: 1.0 },
             { k: "o", kind: "letter", w: 1.0 },
             { k: "p", kind: "letter", w: 1.0 },
-            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
         ],
         [
             { k: "", kind: "spacer", w: 0.35 },
@@ -9450,12 +9532,12 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: "清空", kind: "special", act: "clear", w: 2.0 }
         ],
         [
-            { k: "123/符", kind: "special", act: "symbols", w: 1.5 },
-            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
-            { k: "空格", kind: "space", act: "space", w: 4.8 },
+            { k: "123/符", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.35 },
+            { k: "空格", kind: "space", act: "space", w: 4.65 },
             { k: "，", kind: "special", act: "comma", w: 0.95 },
-            { k: "原生", kind: "special", act: "native", w: 1.4 },
-            { k: "⌄", kind: "special", act: "hide", w: 1.4 }
+            { k: "原生", kind: "special", act: "native", w: 1.65 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
         ]
     ]
 
@@ -9471,7 +9553,7 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: "8", kind: "sym", w: 1.0 },
             { k: "9", kind: "sym", w: 1.0 },
             { k: "0", kind: "sym", w: 1.0 },
-            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
         ],
         [
             { k: "-", kind: "sym", w: 1.0 },
@@ -9496,15 +9578,16 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: ":", kind: "sym", w: 1.0 },
             { k: "~", kind: "sym", w: 1.0 },
             { k: "'", kind: "sym", w: 1.0 },
-            { k: "原生", kind: "special", act: "native", w: 1.0 }
+            { k: "=", kind: "sym", w: 1.0 }
         ],
         [
-            { k: "返回", kind: "special", act: "symbols", w: 1.6 },
-            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
-            { k: "空格", kind: "space", act: "space", w: 4.7 },
-            { k: "，", kind: "sym", w: 1.0 },
-            { k: "。", kind: "sym", w: 1.0 },
-            { k: "⌄", kind: "special", act: "hide", w: 1.75 }
+            { k: "返回", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.3 },
+            { k: "空格", kind: "space", act: "space", w: 3.85 },
+            { k: "，", kind: "sym", w: 0.95 },
+            { k: "。", kind: "sym", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.55 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
         ]
     ]
 
@@ -9520,7 +9603,7 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: "8", kind: "sym", w: 1.0 },
             { k: "9", kind: "sym", w: 1.0 },
             { k: "0", kind: "sym", w: 1.0 },
-            { k: "⌫", kind: "special", act: "backspace", w: 1.45 }
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
         ],
         [
             { k: "，", kind: "sym", w: 1.0 },
@@ -9545,15 +9628,16 @@ KEYBOARD_QML_BODY = r"""Item {
             { k: "—", kind: "sym", w: 1.0 },
             { k: "…", kind: "sym", w: 1.0 },
             { k: "·", kind: "sym", w: 1.0 },
-            { k: "原生", kind: "special", act: "native", w: 1.0 }
+            { k: "￥", kind: "sym", w: 1.0 }
         ],
         [
-            { k: "返回", kind: "special", act: "symbols", w: 1.6 },
-            { k: "中/英", kind: "special", act: "toggleEn", w: 1.4 },
-            { k: "空格", kind: "space", act: "space", w: 4.7 },
-            { k: "-", kind: "sym", w: 1.0 },
-            { k: "/", kind: "sym", w: 1.0 },
-            { k: "⌄", kind: "special", act: "hide", w: 1.75 }
+            { k: "返回", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.3 },
+            { k: "空格", kind: "space", act: "space", w: 3.85 },
+            { k: "-", kind: "sym", w: 0.95 },
+            { k: "/", kind: "sym", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.55 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
         ]
     ]
 
@@ -9992,7 +10076,7 @@ KEYBOARD_QML_BODY = r"""Item {
             return "空格"
         }
         if (act === "clear") return preeditRaw.length > 0 ? "清空" : "-"
-        if (act === "shiftOrLang") return enSubMode ? "⇧" : "中/英"
+        if (act === "shiftOrLang") return enSubMode ? (shiftOn ? "大写" : "Shift") : "中/英"
         if (act === "toggleEn") return enSubMode ? "英/中" : "中/英"
         if (act === "comma") return enSubMode ? "," : "，"
         return item.k || ""
@@ -10055,11 +10139,12 @@ KEYBOARD_QML_BODY = r"""Item {
     }
 
     // 1. Stock native Engine OS InputPanel kept instantiated at all times so InputContext stays bound
+    readonly property int nativeBottomBarH: !isPasswordField ? 44 : 0
     InputPanel {
         id: inputPanel
         z: 1
         readonly property bool isPortraitView: kbRoot.isPortraitView
-        y: kbRoot.kbVisible && !kbRoot.useZh ? kbRoot.height - inputPanel.height : kbRoot.height
+        y: kbRoot.kbVisible && !kbRoot.useZh ? Math.max(0, kbRoot.height - inputPanel.height - kbRoot.nativeBottomBarH) : kbRoot.height
         anchors.left: parent.left
         anchors.right: parent.right
         opacity: kbRoot.kbVisible && !kbRoot.useZh ? 1.0 : 0.0
@@ -10084,20 +10169,17 @@ KEYBOARD_QML_BODY = r"""Item {
         }
     }
 
-    // 2. Floating 1-tap switch pill above native keyboard (strictly hidden on password fields)
+    // 2. Bottom IME Switcher Bar docked directly underneath native InputPanel (strictly hidden on password fields)
+    readonly property color skinKbdPanelBg: Qt.rgba(skinPanelBg.r, skinPanelBg.g, skinPanelBg.b, Math.max(skinPanelBg.a, 0.92))
     Rectangle {
-        id: nativeSwitchPill
-        objectName: "EngineX_ImeNativeSwitchPill"
+        id: nativeBottomBar
+        objectName: "EngineX_ImeNativeBottomBar"
         z: 3
+        anchors.left: parent.left
         anchors.right: parent.right
-        anchors.rightMargin: 12
-        y: Math.max(8, inputPanel.y - height - 6)
-        width: 112
-        height: 42
-        radius: 10
-        color: nativeSwitchArea.pressed ? kbRoot.skinAccent : kbRoot.skinSpecialBg
-        border.width: 1.5
-        border.color: kbRoot.skinAccent
+        y: inputPanel.y + inputPanel.height
+        height: kbRoot.nativeBottomBarH
+        color: kbRoot.skinKbdPanelBg
         opacity: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField ? 1.0 : 0.0
         visible: opacity > 0.01 || (kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField)
         enabled: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField
@@ -10109,29 +10191,89 @@ KEYBOARD_QML_BODY = r"""Item {
             }
         }
 
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { mouse.accepted = true }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: kbRoot.skinDivider
+        }
+
         Row {
             anchors.centerIn: parent
-            spacing: 6
-            Text {
-                text: "拼"
-                font.pixelSize: 18
-                font.bold: true
-                color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinAccent
+            spacing: 10
+
+            // Current Native indicator pill
+            Rectangle {
+                width: 96
+                height: 32
+                radius: 8
+                color: kbRoot.skinAccentDeep
+                border.width: 1
+                border.color: kbRoot.skinAccent
                 anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "EN 原生"
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: kbRoot.skinAccentBright
+                }
             }
-            Text {
-                text: "中文"
-                font.pixelSize: 18
-                font.bold: true
-                color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinText
+
+            // 1-tap bottom switch to 26-key Chinese Pinyin IME
+            Rectangle {
+                id: nativeSwitchPill
+                objectName: "EngineX_ImeNativeSwitchPill"
+                width: 168
+                height: 32
+                radius: 8
+                color: nativeSwitchArea.pressed ? kbRoot.skinAccent : kbRoot.skinKeyBg
+                border.width: 1.5
+                border.color: kbRoot.skinAccent
                 anchors.verticalCenter: parent.verticalCenter
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        text: "拼"
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinAccent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: "切换中文拼音"
+                        font.pixelSize: 15
+                        font.bold: true
+                        color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinText
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+
+                MouseArea {
+                    id: nativeSwitchArea
+                    anchors.fill: parent
+                    onClicked: kbRoot.setImeMode("zh")
+                }
             }
         }
 
-        MouseArea {
-            id: nativeSwitchArea
-            anchors.fill: parent
-            onClicked: kbRoot.setImeMode("zh")
+        Text {
+            visible: !kbRoot.isPortraitView
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "原生键盘支持曲库拼音首字母检索"
+            font.pixelSize: 13
+            color: kbRoot.skinTextMuted
         }
     }
 
@@ -10147,7 +10289,7 @@ KEYBOARD_QML_BODY = r"""Item {
         opacity: kbRoot.kbVisible && kbRoot.useZh ? 1.0 : 0.0
         visible: opacity > 0.01 || (kbRoot.kbVisible && kbRoot.useZh)
         enabled: kbRoot.kbVisible && kbRoot.useZh
-        color: kbRoot.skinPanelBg
+        color: kbRoot.skinKbdPanelBg
 
         Behavior on y {
             NumberAnimation {
@@ -10262,7 +10404,7 @@ KEYBOARD_QML_BODY = r"""Item {
                 }
             }
 
-            // Right Quick Action Pills: Expand Drawer (▾), Fuzzy (模糊), Native (原生)
+            // Right Quick Action Pills: Expand Drawer (▾) and Fuzzy (模糊); IME mode switching lives on the bottom row
             Row {
                 id: topActions
                 anchors.right: parent.right
@@ -10274,7 +10416,7 @@ KEYBOARD_QML_BODY = r"""Item {
                     id: drawerToggleBtn
                     objectName: "EngineX_ImeDrawerToggle"
                     visible: kbRoot.displayList.length > 4
-                    width: 48
+                    width: 58
                     height: 44
                     radius: 8
                     color: drawerBtnArea.pressed ? kbRoot.skinAccent : (kbRoot.drawerOpen ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
@@ -10283,8 +10425,8 @@ KEYBOARD_QML_BODY = r"""Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: kbRoot.drawerOpen ? "▴" : "▾"
-                        font.pixelSize: 22
+                        text: kbRoot.drawerOpen ? "收起" : "更多"
+                        font.pixelSize: 16
                         font.bold: true
                         color: drawerBtnArea.pressed ? "#0d1117" : (kbRoot.drawerOpen ? kbRoot.skinAccentBright : kbRoot.skinText)
                     }
@@ -10329,31 +10471,6 @@ KEYBOARD_QML_BODY = r"""Item {
                         id: fuzzyBtnArea
                         anchors.fill: parent
                         onClicked: kbRoot.toggleFuzzy()
-                    }
-                }
-
-                Rectangle {
-                    id: topNativeBtn
-                    objectName: "EngineX_ImeTopNativeBtn"
-                    width: 64
-                    height: 44
-                    radius: 8
-                    color: topNativeArea.pressed ? kbRoot.skinAccent : kbRoot.skinKeyBg
-                    border.width: 1
-                    border.color: kbRoot.skinDivider
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: "原生"
-                        font.pixelSize: 16
-                        font.bold: true
-                        color: topNativeArea.pressed ? "#0d1117" : kbRoot.skinText
-                    }
-
-                    MouseArea {
-                        id: topNativeArea
-                        anchors.fill: parent
-                        onClicked: kbRoot.setImeMode("native")
                     }
                 }
             }
@@ -10479,19 +10596,21 @@ KEYBOARD_QML_BODY = r"""Item {
 
                                     Rectangle {
                                         id: keyRect
+                                        objectName: modelData.act === "native" ? "EngineX_ImeBottomNativeBtn" : ""
                                         anchors.fill: parent
                                         visible: modelData.kind !== "spacer"
                                         radius: 8
                                         readonly property bool isPrimary: modelData.kind === "primary"
                                         readonly property bool isSpecial: modelData.kind === "special"
+                                        readonly property bool isImeSwitch: modelData.act === "native"
                                         readonly property bool isActive: kbRoot.keyActive(modelData)
                                         color: keyMouse.pressed
                                             ? (isPrimary ? kbRoot.skinAccentBright : kbRoot.skinAccent)
                                             : (isPrimary ? Qt.darker(kbRoot.skinAccent, 1.35) : (isActive ? kbRoot.skinAccentDeep : (isSpecial ? kbRoot.skinSpecialBg : kbRoot.skinKeyBg)))
-                                        border.width: isActive ? 1.5 : 1
+                                        border.width: isActive || isImeSwitch ? 1.5 : 1
                                         border.color: keyMouse.pressed
                                             ? kbRoot.skinAccentBright
-                                            : (isPrimary || isActive ? kbRoot.skinAccent : kbRoot.skinDivider)
+                                            : (isPrimary || isActive || isImeSwitch ? kbRoot.skinAccent : kbRoot.skinDivider)
 
                                         Text {
                                             anchors.centerIn: parent
@@ -10500,8 +10619,8 @@ KEYBOARD_QML_BODY = r"""Item {
                                             elide: Text.ElideRight
                                             text: kbRoot.keyLabel(modelData)
                                             font.pixelSize: modelData.kind === "letter" || modelData.kind === "sym" ? 24 : (modelData.act === "space" ? 20 : 19)
-                                            font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive
-                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive ? kbRoot.skinAccentBright : kbRoot.skinText)
+                                            font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive || keyRect.isImeSwitch
+                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive || keyRect.isImeSwitch ? kbRoot.skinAccentBright : kbRoot.skinText)
                                         }
 
                                         MouseArea {
@@ -10621,7 +10740,7 @@ KEYBOARD_QML_BODY = r"""Item {
 
                     Text {
                         anchors.centerIn: parent
-                        text: "▴ 收起候选"
+                        text: "收起候选"
                         font.pixelSize: 17
                         font.bold: true
                         color: drawerCloseArea.pressed ? kbRoot.skinAccent : kbRoot.skinTextMuted
@@ -13964,6 +14083,8 @@ def edits(dev: bool):
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
+            ('import QtQuick.Layouts 1.12\n', 'import QtQuick.Layouts 1.12\nimport EngineOS.UI.Style 1.0\n'),
+            ("        Update {},\n", "        Update {},\n" + ABOUT_PROJECT_CARD),
             ("        FactoryReset {}\n", "        FactoryReset {},\n" + ABOUT_CONSOLE_QR.rstrip().rstrip(",") + "\n"),
         ],
         **{prefs + f"{name}TabContent.qml": [
@@ -17549,6 +17670,36 @@ _BUILTIN_I18N = {
     "StageLinQ Bridge": {"zh-Hans": "StageLinQ 桥接", "zh-Hant": "StageLinQ 橋接", "es": "Puente StageLinQ"},
     "Boot Animation Preview": {"zh-Hans": "开机动画预览", "zh-Hant": "開機動畫預覽", "es": "Vista previa de inicio"},
     "Tap to dismiss": {"zh-Hans": "轻触任意处关闭", "zh-Hant": "輕觸任意處關閉", "es": "Toca para cerrar"},
+    "EngineX OS · PRIME 4+ Edition": {
+        "zh-Hans": "EngineX OS · PRIME 4+ 专版",
+        "zh-Hant": "EngineX OS · PRIME 4+ 專版",
+        "es": "EngineX OS · Edición PRIME 4+",
+    },
+    "Independent open-source custom OS built specifically for Denon DJ PRIME 4+ (JC11S / RK3288), maintained at github.com/LaokeQwQ/EngineX-OS-Prime4Plus.": {
+        "zh-Hans": "专为 Denon DJ PRIME 4+ (JC11S / RK3288) 深度定制与重构的独立开源系统，由 github.com/LaokeQwQ/EngineX-OS-Prime4Plus 持续维护。",
+        "zh-Hant": "專為 Denon DJ PRIME 4+ (JC11S / RK3288) 深度定製與重構的獨立開源系統，由 github.com/LaokeQwQ/EngineX-OS-Prime4Plus 持續維護。",
+        "es": "Sistema personalizado de código abierto diseñado específicamente para Denon DJ PRIME 4+ (JC11S / RK3288), mantenido en github.com/LaokeQwQ/EngineX-OS-Prime4Plus.",
+    },
+    "DreamSkin Glass UI & 60fps Boot Studio: full-bleed skins, smoked glass native UI & live Web editor (/skin-editor)": {
+        "zh-Hans": "DreamSkin 梦幻皮肤 & 60fps 开机动画：全屏壁纸烟熏玻璃界面、内置主题库与 Web 在线皮肤工作台 (/skin-editor)",
+        "zh-Hant": "DreamSkin 夢幻皮膚 & 60fps 開機動畫：全螢幕桌布煙燻玻璃介面、內建主題庫與 Web 線上皮膚工作台 (/skin-editor)",
+        "es": "DreamSkin Glass UI y Boot Studio 60fps: temas a pantalla completa, vidrio ahumado nativo y editor web (/skin-editor)",
+    },
+    "Chinese 26-Key Pinyin IME & Library Search: bottom-bar keyboard switcher, initials, fuzzy pinyin, frequency memory & native Pinyin search": {
+        "zh-Hans": "26 键中文拼音输入法 & 曲库简拼检索：键盘底部一键切换、简拼/联想/纠错/模糊音、词频记忆与原生曲库首字母搜索",
+        "zh-Hant": "26 鍵中文拼音輸入法 & 曲庫簡拼檢索：鍵盤底部一鍵切換、簡拼/聯想/糾錯/模糊音、詞頻記憶與原生曲庫首字母搜尋",
+        "es": "IME Pinyin chino de 26 teclas y búsqueda: selector inferior en teclado, iniciales, pinyin aproximado y memoria de frecuencia",
+    },
+    "Native Main / Booth / Zone Output EQ & Pro Audio: unlocked 10-band Output Equalizer DSP, 3-band Stems EQ & soft-clip master limiter": {
+        "zh-Hans": "高端机型输出均衡 & 专业音频解锁：原生 10 段 Main / Booth / Zone 输出均衡器 DSP、3 段 Stems EQ 与软削波限幅器",
+        "zh-Hant": "高階機型輸出等化 & 專業音訊解鎖：原生 10 段 Main / Booth / Zone 輸出等化器 DSP、3 段 Stems EQ 與軟削波限幅器",
+        "es": "EQ de salida Main / Booth / Zone nativo y audio Pro: ecualizador DSP de 10 bandas, Stems EQ de 3 bandas y limitador suave",
+    },
+    "PRIME 4+ Hardware & Network Tuning: RK3288 audio-core isolation, fan & memory controls, StageLinQ bridge & BBR low-latency networking": {
+        "zh-Hans": "PRIME 4+ 硬件与网络深度调优：RK3288 实时音频核隔离、温控/内存管理、StageLinQ 桥接中继与 BBR 低延迟网络",
+        "zh-Hant": "PRIME 4+ 硬體與網路深度調校：RK3288 即時音訊核隔離、溫控/記憶體管理、StageLinQ 橋接中繼與 BBR 低延遲網路",
+        "es": "Ajuste de hardware y red PRIME 4+: aislamiento de núcleos de audio RK3288, ventilador/RAM, puente StageLinQ y red BBR",
+    },
 }
 
 

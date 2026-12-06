@@ -94,6 +94,7 @@ alive on 4-core decks are never switched off.
 | `readonly-sticks` | read-only volumes are ejected and reported read-only as in stock |
 | `limiter-menu` | the stock Master Limiter menu stays where Engine hides it |
 | `stems-eq` | #152 Stems Level EQ (5.4.0 builds) |
+| `output-eq` | Native 10-band Main / Booth / Zone Output Equalizer DSP and UI (`Settings → Mixer → Output Equalizer`) |
 | `sweep-fx` | #166 full Sweep FX collection on NH (Mixstream) consoles |
 | `zoom30` | #77 30 s waveform zoom-out |
 | `rec-streaming` | #206 recording with streaming tracks (all 8 sites) |

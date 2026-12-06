@@ -36,11 +36,12 @@
 
 ### 1. JC11S 硬件深度专精与实时音频保护
 - **单机型精简与 Cortex-A17 调优**：移除非 PRIME 4+（独立播放器、双盘机、Mixstream、64 位 AZ04、电池机型）专用逻辑；原生 C 音频 Hook 与 DSP 代码针对 RK3288 四核 Cortex-A17（`NEON + VFPv4`、2 GB RAM、10.1" 1280×800 四盘一体机）定向编译与优化。
+- **解锁高端机型原生 Main / Booth / Zone 输出均衡器（Output EQ）**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **主输出（Main Out EQ）**、**监听输出（Booth Out EQ）** 与 **副区（Zone Out EQ）** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音器 → 输出均衡器`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
 - **后台隔离、内存 cgroup 护栏与 OOM 优先级保护**：EngineX 后台服务严格绑定 **CPU 2**，并在 `enginex-background.slice` 施加 `MemoryHigh=160M` / `MemoryMax=240M` 与 `rb-bridge` / `stream-sync` `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`，同时赋予 `engine.service` `OOMScoreAdjust=-900`，配合 32 位 ARM `ZONE_NORMAL` 低内存预留（`min_free_kbytes=32768`、`watermark_scale_factor=100`）与 `LowFree` 压力感知回收，彻底杜绝演出中 OOM 恐慌与内存抢占；完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）。
 - **内置 2.5" SATA SSD / USB / SD 深度 I/O 与网络栈调优**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）安全启用 SQLite `mmap_size`（外接盘禁用 `mmap` 防热拔 `SIGBUS`）；块队列开启 `add_random=0`、`rq_affinity=2`，对非旋转盘（SSD/U 盘/SD 卡，`rotational=0`）自动启用 BFQ `low_latency=1` / `slice_idle=0`（机械硬盘保持原状）；同步优化 Pro DJ Link 与流媒体低延迟网络栈（`fq_codel`、`tcp_fastopen=3`、`tcp_slow_start_after_idle=0`、`tcp_mtu_probing=1`、`netdev_max_backlog=4096`）。
 
 ### 2. 26 键中文拼音输入法与原生键盘中文首字母搜索
-- **一键切换 26 键中文拼音输入法**：劫持原厂 `Keyboard.qml` 屏幕键盘，提供 **原生键盘 ↔ 26 键中文输入法** 一键无感切换（密码输入框自动强制切回原生键盘，绝不劫持密码）；支持：
+- **键盘底部一键切换 26 键中文拼音输入法**：劫持原厂 `Keyboard.qml` 屏幕键盘，直接在**输入法底部栏**提供 **原生键盘 ↔ 26 键中文输入法** 一键无感切换（无需进入系统设置，密码输入框自动强制切回原生键盘并隐藏底部切换栏，绝不劫持密码）；支持：
   - **全拼与整句组词 / 简拼与混拼**：内嵌 7.4 万+ 常用词库与中文 DJ 现场高频词（`电音`、`抖音`、`热搜`、`独家`、`车载`、`热歌`、`舞曲`、`原乡鼓`、`越南鼓`、`司凤`、`串烧`、`慢摇` 等），例如输入 `yng`→`越南鼓`、`yxg`→`原乡鼓`、`dyrg`→`抖音热歌`、`zjl`→`周杰伦`。
   - **智能联想与高频词记忆（自造词学习）**：提交选词后即时推送下一词联想，并在 `/data/enginex/state/ime-user-dict.json` 持久记录用户的选词频次与自定义组合短语——选择次数越多的词语自动优先排在候选栏最前面，重启不丢失。
   - **智能纠错与可开关模糊音**：支持邻键错按、换位与漏/多键纠错（如 `nihoa → nihao` 提示），以及全套 12 组模糊音（`zh↔z`、`ch↔c`、`sh↔s`、`n↔l`、`f↔h`、`r↔l`、`in↔ing`、`en↔eng`、`an↔ang`、`ian↔iang`、`uan↔uang`、`v↔u`），可在输入法顶部栏、设备设置及 Web 控制台随时切换。

@@ -466,9 +466,11 @@ static void test_stems(void) {
     image[build->feature_true] = 1;
     prepare_stems_feature((uintptr_t)image, page);
     uint32_t *feature = (void *)(image + build->feature_object);
+    uint32_t *output_eq = build->output_eq_object ? (void *)(image + build->output_eq_object) : NULL;
     uint32_t *other = feature + 8;
     uint32_t false_ptr = (uint32_t)(uintptr_t)(image + (build->feature_true + 1));
     feature[1] = other[1] = false_ptr;
+    if (output_eq) output_eq[1] = false_ptr;
     uint32_t frame[0x100] = {0}, out[4];
     char *fp = (char *)frame + 0x350;
     *(uint32_t *)(fp - fp_enabled1) = 1234;
@@ -479,10 +481,16 @@ static void test_stems(void) {
     assert(feature[1] == (uint32_t)(uintptr_t)(image + build->feature_true));
     assert(*(char *)(uintptr_t)feature[1] == 1);
     assert(out[0] == 17 && out[1] == 23 && out[2] == 1234 && out[3] == 5678);
+    if (output_eq) {
+        invoke_stub(output_eq, fp, stub, out);
+        assert(output_eq[1] == (uint32_t)(uintptr_t)(image + build->feature_true));
+        assert(*(char *)(uintptr_t)output_eq[1] == 1);
+        assert(out[0] == 17 && out[1] == 23 && out[2] == 1234 && out[3] == 5678);
+    }
     invoke_stub(other, fp, stub, out);
     assert(other[1] == false_ptr);
     assert(out[0] == 17 && out[1] == 23 && out[2] == 29 && out[3] == false_ptr);
-    puts("ARM Stems binding, other-feature isolation and register replay: PASS");
+    puts("ARM Stems + OutputEQ binding, other-feature isolation and register replay: PASS");
     munmap(image, 0x2f00000);
 }
 
@@ -1188,6 +1196,32 @@ static void test_patch_files(const char *filename) {
     uint32_t fn[4];
     memcpy(fn, image + fn_off, sizeof fn);
     assert(fn[0] == 0xe5903004 && fn[1] == 0xe52db004 && fn[2] == 0xe28db000 && fn[3] == 0xe5d30000);
+    if (build->output_eq_object) {
+        size_t oeq_off = 0;
+        for (unsigned i = 0; i < info.dlpi_phnum; i++) {
+            const ElfW(Phdr) *p = &info.dlpi_phdr[i];
+            if (p->p_type == PT_LOAD && build->output_eq_object >= p->p_vaddr &&
+                build->output_eq_object + 16 <= p->p_vaddr + p->p_filesz && (p->p_flags & PF_W)) {
+                oeq_off = p->p_offset + build->output_eq_object - p->p_vaddr;
+                break;
+            }
+        }
+        assert(oeq_off && oeq_off + 16 <= (size_t)size);
+        uint32_t oeq_words[4];
+        memcpy(oeq_words, image + oeq_off, sizeof oeq_words);
+        assert(oeq_words[1] == 0);
+        assert(oeq_words[2] == oeq_words[0] + 0x10 && oeq_words[3] == oeq_words[0] + 0x1c);
+        uint32_t oeq_vt0 = 0;
+        for (unsigned i = 0; i < info.dlpi_phnum; i++) {
+            const ElfW(Phdr) *p = &info.dlpi_phdr[i];
+            if (p->p_type == PT_LOAD && oeq_words[0] >= p->p_vaddr &&
+                oeq_words[0] + 4 <= p->p_vaddr + p->p_filesz) {
+                memcpy(&oeq_vt0, image + p->p_offset + oeq_words[0] - p->p_vaddr, 4);
+                break;
+            }
+        }
+        assert(oeq_vt0 == vt0); // same Feature::isEnabled()
+    }
     free(image);
     printf("Stock/patched/mismatched edit classification: %s PASS\n", filename);
 }

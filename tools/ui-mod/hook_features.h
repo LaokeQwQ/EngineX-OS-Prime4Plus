@@ -37,6 +37,7 @@
     X(READONLY_STICKS, "readonly-sticks") \
     X(LIMITER_MENU, "limiter-menu") \
     X(STEMS_EQ, "stems-eq") \
+    X(OUTPUT_EQ, "output-eq") \
     X(ZOOM30, "zoom30") \
     X(REC_STREAMING, "rec-streaming") \
     X(INSTANT_DOUBLE, "instant-double") \
