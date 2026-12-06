@@ -21,8 +21,10 @@ arm_run=()
 case "$(uname -m)" in
     arm*|aarch64) ;;
     *)
-        if ! grep -qs '^enabled' /proc/sys/fs/binfmt_misc/qemu-arm 2>/dev/null; then
+        if command -v qemu-arm >/dev/null 2>&1; then
             arm_run=(qemu-arm -L /usr/arm-linux-gnueabihf)
+        else
+            export QEMU_LD_PREFIX=/usr/arm-linux-gnueabihf
         fi
         ;;
 esac
