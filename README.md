@@ -46,23 +46,39 @@
   - **智能纠错与可开关模糊音**：支持邻键错按、换位与漏/多键纠错（如 `nihoa → nihao` 提示），以及全套 12 组模糊音（`zh↔z`、`ch↔c`、`sh↔s`、`n↔l`、`f↔h`、`r↔l`、`in↔ing`、`en↔eng`、`an↔ang`、`ian↔iang`、`uan↔uang`、`v↔u`），可在输入法顶部栏、设备设置及 Web 控制台随时切换。
 - **原生键盘中文歌名拼音首字母检索**：在 Engine OS 内部 SQLite `LIKE` 层（零堆分配、零 RT 阻塞，支持 `pinyin-search` 开关）及 OmniSource 曲库搜索全面接入 Unihan 多音字拼音匹配——直接使用**原生英文键盘**输入拼音首字母、全拼、混拼、多词或模糊音（如 `yng`、`yxg`、`zjl qhc`、`yyj`/`ylj`）即可秒搜内置 SATA、U 盘、SD 卡、Rekordbox、OneLibrary 与离线曲库中的中文歌曲。
 
-### 3. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
+### 3. 自定义皮肤 / 主题工作室与自定义开机动画
+- **实机免重启实时换肤（基于 Engine 5.4.0 原生 `EngineOS.UI.Style`）**：内置 **6 套精选 DJ 主题**（`原厂 Denon`、`暗夜黑金 OLED`、`赛博霓虹`、`先锋俱乐部蓝`、`翡翠脉冲`、`绯红电音`）及 **`自定义皮肤`**：
+  - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，26 键中文输入法配色自动跟随主题联动。
+  - Web 控制台内置 **配色工作室**：支持可视化调色（底色、面板、强调色、焦点、文字、Loop、Stems、网格线等 32 项令牌）、**JSON 皮肤包导入/导出**，以及可选 **自定义背景壁纸上传**（PNG/JPG/WebP ≤ 8 MiB，支持 0–90% 暗化透明度护眼遮罩）。
+- **自定义开机动画（60fps GPU 加速）**：劫持原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退）：
+  - 内置 **4 套 60fps 预设**（`原厂`、`赛博脉冲`、`黑胶唱盘`、`极简暗夜`），并支持在 Web 控制台上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，利用原厂 Qt `libqgif.so`/`libqwebp.so` 硬件加速播放，文件缺失或异常自动无缝回退原厂图）。
+  - 支持 Web 控制台一键 **实机即时预览开机动画**（无需重启，点击屏幕任意处关闭）。
+
+### 4. StageLinQ 增强、自动 BBR 与低延迟网络栈
+- **StageLinQ 实时观测、跨网卡发现桥接与即时唤醒**：
+  - 被动监听 UDP `51337`（`SO_REUSEADDR`/`SO_REUSEPORT`，与原厂 StageLinQ 零冲突），在 Web 控制台实时展示局域网内所有 StageLinQ 设备（SoundSwitch、Resolume、Engine DJ、姊妹机等）的名称、软件、版本、IP、端口与自广播健康度。
+  - 新增可选 **StageLinQ 跨网卡发现桥接**（`stagelinq_relay`，默认关闭，可在设备端或 Web 控制台一键开启），采用跨子网定向转发 + 1.5 秒防环去重，解决 `eth0` 有线与 `wlan0` 无线并存时灯光/VJ 软件互相搜不到的问题；内置一键 **Ping 唤醒** 与 **一键优化网络与路由**。
+  - 双网卡自动强制 `rp_filter=2`（宽松反向路径校验）配合 `arp_announce=2`/`arp_ignore=1` 与 `igmp_max_memberships=64`，避免双网卡环境下 StageLinQ / Pro DJ Link / Ableton Link 丢包。
+- **自动 TCP BBR 检测与低缓冲膨胀（Low-Bufferbloat）调优**：
+  - 启动时自动探测 `/proc/sys/net/ipv4/tcp_available_congestion_control`：当内核支持 `bbr` 时自动启用 `fq` + `bbr`；在**原厂签名 LoadPin 5.4.0 内核**（官方内核仅内置 `tcp_cubic`，不开放加载未签名第三方 `tcp_bbr.ko`）下，自动启用 `fq_codel` + `cubic` + `tcp_notsent_lowat=16384` + `tcp_autocorking=0` + `rmem/wmem_default=262144` + `tcp_fastopen=3` + `tcp_slow_start_after_idle=0` + 保活/SACK 全套低延迟调优，并在 Web 控制台透明展示当前生效算法。
+
+### 5. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
 - **PWM 风扇控制与温控安全**：
   - 在设备端与 Web 控制台支持 `auto`（原厂温控）/ `cool`（低温积极）/ `quiet`（静音）/ `max`（全速）四档风扇模式，并实时展示 SoC 温度与风扇状态遥测。
   - **硬件级故障安全**：绝不禁用内核 `thermal_zone*/mode`；一旦温度传感器读数异常，强制故障安全回退原厂 `step_wise` 策略并拉满风速；进入安全模式、关机或卸载时自动恢复原厂温控。
 - **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
 
-### 4. 播放感知自动 GC / 内存回收 / RK3288 性能调度
+### 6. 播放感知自动 GC / 内存回收 / RK3288 性能调度
 - **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（30/50/80 ms），触控、波形缩放与多轨加载更跟手。
 - **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`），同时监测 `MemAvailable` 与 32 位 ARM `LowFree`。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
 
-### 5. Color FX 交互重构与控制器映射优化
+### 7. Color FX 交互重构与控制器映射优化
 - **更顺手的 Color FX 触发方式**：
   - 控制中心下拉菜单提供圆角 `Color FX` 快捷磁贴，支持**单击直接开/关**并自动记忆上次风格/模式。
   - 新增 **4 键 DJM 风格 Color FX 矩阵槽位**（`cfx_slots`），可将不同 Sweep FX 物理按键映射到各自喜爱的 Color FX 风格，支持 `SHIFT + Sweep FX 按键` 实体快捷循环切换。
 - **控制器与打击垫映射细节修复**：修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯与 PAD 状态同步等交互问题。
 
-### 6. 国内网络加速、国内 NTP 接管与本仓库 OTA
+### 8. 国内网络加速、国内 NTP 接管与本仓库 OTA
 - **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持时区回退与并发合并），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
 - **国内多节点 NTP 接管**：优先配置阿里云、腾讯云、国家授时中心、中国 NTP 池、清华大学等国内授时节点（`ntp.aliyun.com`、`ntp1.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn`、`cn.ntp.org.cn`、`ntp.tuna.tsinghua.edu.cn`），国际回退服务器设为 `time.apple.com`；安全模式与卸载时自动还原原厂配置。
 - **独立 OTA 更新源**：本机在线检查更新与 `EngineX-Installer` 默认更新源已切换至本仓库 **[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**。

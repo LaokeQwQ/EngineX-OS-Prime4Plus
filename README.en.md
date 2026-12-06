@@ -46,23 +46,39 @@
   - **Typo Correction & Toggleable Fuzzy Pinyin**: Handles adjacent transposition, QWERTY neighbor typos, and extra/missing letters (with live `nihoa → nihao` hint), plus all 12 Mandarin fuzzy pairs (`zh↔z`, `ch↔c`, `sh↔s`, `n↔l`, `f↔h`, `r↔l`, `in↔ing`, `en↔eng`, `an↔ang`, `ian↔iang`, `uan↔uang`, `v↔u`), toggleable directly on the keyboard bar, Deck Settings, and Web Console.
 - **Native-Keyboard Chinese Track Pinyin Initial Search**: Registers a zero-allocation, zero-RT-overhead Unihan + polyphone Pinyin matcher inside Engine OS's SQLite `LIKE` function (switchable via `pinyin-search`) and OmniSource search — typing initials, full pinyin, mixed queries, or fuzzy pinyin (`yng`, `yxg`, `zjl qhc`, `yyj`/`ylj`) on the **stock native keyboard** instantly finds Chinese tracks across internal SATA, USB, SD, Rekordbox, OneLibrary, and Offline Library.
 
-### 3. Hardware PWM Fan Management & Pad LED Brightness Fix
+### 3. Custom UI Skins, Color Studio & Custom Boot Animations
+- **Live Reboot-Free Skin Switching (via Native Engine 5.4.0 `EngineOS.UI.Style`)**: Includes **6 curated DJ skins** (`Stock Denon`, `Club OLED`, `Cyber Neon`, `Club Pro Blue`, `Emerald Pulse`, `Crimson Club`) plus **`Custom`**:
+  - Switch live from on-deck `Settings → Device` or the `:8080` Web Console with zero reboot; the 26-key Chinese Pinyin IME automatically harmonizes with the active skin.
+  - Web Console **Color Studio**: visual color pickers across 32 verified `Style` tokens, **JSON skin pack import/export**, and optional **custom background wallpaper** upload (PNG/JPG/WebP ≤ 8 MiB with adjustable 0–90% readability dim scrim).
+- **Custom 60fps Boot Animations**: Enhances `SplashScreen.qml` while keeping stock safety confirmations and safe-mode fallback intact:
+  - **4 built-in 60fps presets** (`Stock`, `Cyber Pulse`, `Vinyl Spin`, `Minimal Dark`) plus **custom animated GIF / animated WebP / PNG / JPG upload** (≤ 12 MiB, hardware-decoded via stock Qt `libqgif.so`/`libqwebp.so`, automatic stock fallback on missing/corrupt files).
+  - One-tap **Live On-Deck Boot Preview** right from the Web Console without rebooting.
+
+### 4. StageLinQ Enhancements, Auto-BBR & Low-Latency Network Stack
+- **StageLinQ Passive Observer, Cross-Interface Bridge & Wake Ping**:
+  - Passively monitors UDP `51337` (`SO_REUSEADDR`/`SO_REUSEPORT`, zero conflict with stock StageLinQ) and displays all live LAN StageLinQ peers (SoundSwitch, Resolume, Engine DJ, peer decks) with software, version, IP, port, and self-announcement health in the Web Console.
+  - Optional **StageLinQ Cross-Interface Discovery Bridge** (`stagelinq_relay`, opt-in toggle on-deck & in Web Console) relays `airD` discovery beacons across `eth0`/`wlan0` subnets with strict 1.5s loop-prevention deduplication, plus 1-tap **Ping StageLinQ** and **Optimize Network & Routes Now**.
+  - Enforces loose reverse-path filtering (`rp_filter=2`) alongside `arp_announce=2`/`arp_ignore=1` and `igmp_max_memberships=64` so dual-homed StageLinQ / Pro DJ Link / Ableton Link traffic never drops.
+- **Auto-BBR Probing & Low-Bufferbloat TCP Stack**:
+  - Probes `/proc/sys/net/ipv4/tcp_available_congestion_control` at boot and automatically enables `fq` + `bbr` whenever a kernel ships `tcp_bbr`. On the **stock signed LoadPin 5.4.0 kernel** (which compiles in `tcp_cubic` only and rejects unsigned out-of-tree modules), automatically applies BBR-grade low-bufferbloat tuning on `fq_codel` + `cubic` (`tcp_notsent_lowat=16384`, `tcp_autocorking=0`, `rmem/wmem_default=262144`, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, SACK/keepalive) and transparently displays active congestion status in the Web Console.
+
+### 5. Hardware PWM Fan Management & Pad LED Brightness Fix
 - **Hardware-safe PWM fan control**:
   - Supports `auto` (stock thermal governor), `cool`, `quiet`, and `max` modes on-deck and in the Web Console, with live SoC temperature and fan state telemetry.
   - **Fail-safe thermal guard**: Never disables kernel `thermal_zone*/mode`; automatically fails safe to stock `step_wise` + max cooling state on sensor read errors, and restores stock thermal control on `auto`, shutdown, safe-mode, or uninstall.
 - **Pad LED brightness fix**: Fixes broken pad brightness control with startup sync, lock-free updates, and a smooth 10%–100% brightness curve.
 
-### 4. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
+### 6. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
 - **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (30/50/80 ms).
 - **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default), monitoring both `MemAvailable` and 32-bit ARM `LowFree`. Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
 
-### 5. Color FX UX Overhaul & Controller Mapping Polish
+### 7. Color FX UX Overhaul & Controller Mapping Polish
 - **Intuitive Color FX control**:
   - Rounded Control Center `Color FX` tile supporting **single-tap ON/OFF** while remembering the last selected style/matrix.
   - **4-button DJM-style Color FX matrix** (`cfx_slots`) allowing independent per-button Color FX assignments and `SHIFT + Sweep FX Button` hardware quick-cycling.
 - **Pad & layer mapping refinements**: Fixes first layer-switch Beat Jump cancellation (`PadModeSelect.qml`) and aligns Hot Cue Loop pad/LED indicators.
 
-### 6. China GitHub Acceleration, Domestic NTP Takeover & Fork OTA
+### 8. China GitHub Acceleration, Domestic NTP Takeover & Fork OTA
 - **GH-Proxy China GitHub Accelerator**: Implements [GH-Proxy](https://gh-proxy.com/docs/github-accelerator) acceleration (`https://gh-proxy.org/<original_https_url>`) for mainland China IP devices (with timezone fallback and singleflight detection) across OTA updates, `SHA256SUMS.txt`, installer downloads, and tunnel binaries. Automatically falls back to direct GitHub on non-200 responses, empty/HTML bodies, or failed SHA-256/Ed25519 verification; configurable via `auto` / `gh-proxy` / `off`.
 - **Domestic China NTP takeover**: Prioritizes multiple mainland China NTP servers (`ntp.aliyun.com`, `ntp1.aliyun.com`, `ntp.tencent.com`, `ntp.ntsc.ac.cn`, `cn.ntp.org.cn`, `ntp.tuna.tsinghua.edu.cn`) with `FallbackNTP=time.apple.com`, restoring stock NTP settings automatically in safe-mode or on uninstall.
 - **Repository-scoped OTA**: On-deck OTA checks and `EngineX-Installer` default to this repository (**[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**).

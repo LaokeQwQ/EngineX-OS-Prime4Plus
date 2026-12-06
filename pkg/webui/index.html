@@ -45,8 +45,15 @@ details.card{padding:0}details.card>summary{list-style:none;cursor:pointer;paddi
 #notice{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);max-width:92vw;z-index:9}#notice:empty{display:none}
 #login{display:none;margin-top:12px;padding:14px;border-radius:8px;background:var(--raise);border:1px solid var(--line)}#qr{width:200px;max-width:60vw;background:#fff;border-radius:8px;padding:6px}#consoleQr{display:block;margin-bottom:10px;max-width:60vw;height:auto}
 a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:pointer}
+.skin-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;margin:8px 0 4px}
+.skin-btn{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:8px;border:1px solid var(--soft);background:var(--raise);cursor:pointer;text-align:left;transition:border-color .15s,background-color .15s}.skin-btn:hover{border-color:var(--accent)}.skin-btn.on{border-color:var(--accent);background:rgba(46,230,214,.12)}.skin-btn b{font-size:13.5px;font-weight:600;line-height:1.25}
+.swatches{display:flex;gap:5px;align-items:center}.swatches i{width:14px;height:14px;border-radius:4px;border:1px solid rgba(255,255,255,.2);display:inline-block}
+.color-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}.color-cell{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:var(--raise);border:1px solid var(--line);min-width:0}.color-cell label{font-size:13px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.color-cell input[type=color]{width:38px;height:30px;min-height:0;padding:2px;border-radius:6px;flex:none;cursor:pointer}
+.media-thumb{display:block;max-width:100%;max-height:128px;border-radius:8px;border:1px solid var(--line);background:#07090c;margin-top:8px;object-fit:contain}
+.range-row{display:flex;align-items:center;gap:10px;width:100%;margin-top:6px}.range-row input[type=range]{flex:1;min-height:0;padding:0;border:0;background:transparent;accent-color:var(--accent)}.range-row output{font-family:var(--mono);font-size:13px;color:var(--accent);min-width:38px;text-align:right}
+.net-pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.net-sub{margin-top:12px;font-size:13px;font-weight:650;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 @media(max-width:880px){.grid{grid-template-columns:minmax(0,1fr)}#guard{max-width:70vw}.langs button,.seg button{min-height:40px}}
-@media(max-width:560px){header{padding:12px 14px 10px}.health-strip{padding:0 14px 10px}.nav{padding:0 6px}.wrap{padding:0 12px 88px}.sec{padding-top:22px}.card{padding:14px}details.card>summary{padding:14px}details.card>.in{padding:0 14px 14px}.spacer{display:none}.langs{width:100%}.langs button{flex:1;padding:6px 4px}.setting{flex-wrap:wrap}.setting .txt{flex:1 1 60%}.setting .seg,.setting select,.setting>input:not([type=checkbox]){width:100%}.seg button{flex:1}.cfx-grid{grid-template-columns:minmax(0,1fr)}.bar>input{min-width:55%}.bar>select{flex:1 1 100%}.row{flex-wrap:wrap}.row span{flex:1 1 200px}}
+@media(max-width:560px){header{padding:12px 14px 10px}.health-strip{padding:0 14px 10px}.nav{padding:0 6px}.wrap{padding:0 12px 88px}.sec{padding-top:22px}.card{padding:14px}details.card>summary{padding:14px}details.card>.in{padding:0 14px 14px}.spacer{display:none}.langs{width:100%}.langs button{flex:1;padding:6px 4px}.setting{flex-wrap:wrap}.setting .txt{flex:1 1 60%}.setting .seg,.setting select,.setting>input:not([type=checkbox]){width:100%}.seg button{flex:1}.cfx-grid,.color-grid{grid-template-columns:minmax(0,1fr)}.bar>input{min-width:55%}.bar>select{flex:1 1 100%}.row{flex-wrap:wrap}.row span{flex:1 1 200px}}
 @media(pointer:coarse){.langs button,.seg button{min-height:40px}}
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}@media(prefers-reduced-motion:reduce){*,::after{transition:none!important}}
 </style>
@@ -208,6 +215,89 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="verboseLog"></b><span class="sub" data-i18n="verboseLogSub"></span></div><label class="sw"><input type="checkbox" data-toggle="verboseLog"><span></span></label><a class="btn" href="/api/logs" download="enginex-logs.txt" data-i18n="downloadLogs"></a></div>
   <div class="setting"><div class="txt"><b data-i18n="audioXruns"></b><span class="sub" data-i18n="audioXrunsSub"></span><span class="sub" id="audioXrunsVal"></span></div><button class="btn" id="refreshXruns" type="button" data-i18n="refreshXruns"></button></div>
   <div id="bootRetryActions" hidden><button class="btn" id="bootRetry" data-i18n="bootRetry"></button> <a class="btn" href="/api/boot-report" download data-i18n="bootReport"></a></div>
+ </section>
+</div>
+</div>
+<div class="grid">
+<div class="col">
+ <section class="card" id="themeCard">
+  <h3><span data-i18n="themeTitle"></span></h3>
+  <div class="setting cfx-wrap">
+   <div class="txt"><b data-i18n="themeSkin"></b><span class="sub" data-i18n="themeSkinSub"></span></div>
+   <div class="skin-grid" id="skinGrid"></div>
+   <details id="themeStudioBox" style="margin-top:6px">
+    <summary style="cursor:pointer;color:var(--accent);font-size:13.5px;font-weight:600" data-i18n="themeStudioToggle"></summary>
+    <div class="color-grid">
+     <div class="color-cell"><label for="colBase" data-i18n="themeColBase"></label><input type="color" id="colBase" data-color-key="base01Color" value="#050608"></div>
+     <div class="color-cell"><label for="colSurface" data-i18n="themeColSurface"></label><input type="color" id="colSurface" data-color-key="surface01Color" value="#0d1015"></div>
+     <div class="color-cell"><label for="colAccent" data-i18n="themeColAccent"></label><input type="color" id="colAccent" data-color-key="active01Color" value="#2ee6d6"></div>
+     <div class="color-cell"><label for="colFocus" data-i18n="themeColFocus"></label><input type="color" id="colFocus" data-color-key="focus01Color" value="#ffb300"></div>
+     <div class="color-cell"><label for="colText" data-i18n="themeColText"></label><input type="color" id="colText" data-color-key="font01Color" value="#f5f7fa"></div>
+     <div class="color-cell"><label for="colLoop" data-i18n="themeColLoop"></label><input type="color" id="colLoop" data-color-key="loopActiveColor" value="#00e676"></div>
+     <div class="color-cell"><label for="colStems" data-i18n="themeColStems"></label><input type="color" id="colStems" data-color-key="stemsEnabledColor" value="#ff2a85"></div>
+     <div class="color-cell"><label for="colGrid" data-i18n="themeColGrid"></label><input type="color" id="colGrid" data-color-key="gridlinesColor" value="#282f3b"></div>
+    </div>
+    <div class="bar">
+     <button class="btn primary" id="themeSaveColors" type="button" data-i18n="themeSaveColors"></button>
+     <button class="btn" id="themeExportJson" type="button" data-i18n="themeExportJson"></button>
+     <label class="btn" for="themeImportFile"><span data-i18n="themeImportJson"></span><input id="themeImportFile" type="file" accept=".json,application/json" hidden></label>
+     <button class="btn" id="themeResetColors" type="button" data-i18n="themeResetColors"></button>
+    </div>
+   </details>
+  </div>
+  <div class="setting cfx-wrap">
+   <div class="txt"><b data-i18n="themeWpTitle"></b><span class="sub" data-i18n="themeWpSub"></span><span class="sub" id="wpState"></span></div>
+   <img id="wpPreview" class="media-thumb" data-i18n-alt="themeWpAlt" hidden>
+   <div class="range-row"><label for="wpOpacity" class="sub" data-i18n="themeWpOpacity" style="white-space:nowrap"></label><input id="wpOpacity" type="range" min="0" max="90" step="5" value="45" data-i18n-aria="themeWpOpacity"><output id="wpOpacityVal">45%</output></div>
+   <div class="bar">
+    <label class="btn" for="wpFile"><span data-i18n="themeWpUpload"></span><input id="wpFile" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden></label>
+    <button class="btn" id="wpRemoveBtn" type="button" data-i18n="themeRemove" disabled></button>
+   </div>
+  </div>
+  <div class="setting cfx-wrap">
+   <div class="cfx-head">
+    <div class="txt"><b data-i18n="themeBootTitle"></b><span class="sub" data-i18n="themeBootSub"></span><span class="sub" id="bsState"></span></div>
+    <select id="bootAnim" data-i18n-aria="themeBootTitle">
+     <option value="stock" data-i18n="bootStock"></option>
+     <option value="cyber" data-i18n="bootCyber"></option>
+     <option value="vinyl" data-i18n="bootVinyl"></option>
+     <option value="minimal" data-i18n="bootMinimal"></option>
+     <option value="custom" data-i18n="bootCustom"></option>
+    </select>
+   </div>
+   <img id="bsPreview" class="media-thumb" data-i18n-alt="themeBsAlt" hidden>
+   <div class="bar">
+    <label class="btn" for="bsFile"><span data-i18n="themeBsUpload"></span><input id="bsFile" type="file" accept=".gif,.webp,.png,.jpg,.jpeg,image/gif,image/webp,image/png,image/jpeg" hidden></label>
+    <button class="btn primary" id="bsPreviewDeckBtn" type="button" data-i18n="themeBsPreviewBtn"></button>
+    <button class="btn" id="bsRemoveBtn" type="button" data-i18n="themeRemove" disabled></button>
+   </div>
+  </div>
+ </section>
+</div>
+<div class="col">
+ <section class="card" id="netDiagCard">
+  <h3><span data-i18n="netTitle"></span></h3>
+  <div class="setting cfx-wrap">
+   <div class="txt"><b data-i18n="netTcpLabel"></b></div>
+   <div class="net-pills">
+    <span class="pill badge" id="netTcpPill"><span class="dot"></span><span id="netTcpVal">—</span></span>
+   </div>
+   <small id="netBbrHint"></small>
+  </div>
+  <div class="setting cfx-wrap">
+   <div class="txt"><b data-i18n="netIfacesTitle"></b></div>
+   <div id="netIfaces" class="rows"></div>
+  </div>
+  <div class="setting"><div class="txt"><b data-i18n="tStageLinqRelay"></b><span class="sub" data-i18n="sStageLinqRelay"></span></div><label class="sw"><input type="checkbox" data-toggle="stageLinqRelay"><span></span></label></div>
+  <div class="setting cfx-wrap">
+   <div class="txt"><b data-i18n="netSlPeersTitle"></b><span class="sub" id="netSlState"></span></div>
+   <div id="netSlPeers" class="rows"></div>
+   <div class="bar">
+    <button class="btn" id="netPingBtn" type="button" data-i18n="netPingBtn"></button>
+    <button class="btn primary" id="netOptBtn" type="button" data-i18n="netOptBtn"></button>
+    <button class="btn" id="netRefreshBtn" type="button" data-i18n="netRefreshBtn"></button>
+   </div>
+  </div>
  </section>
 </div>
 </div>
@@ -681,7 +771,87 @@ bcEncFailed:['the AAC encoder stopped','AAC 编码器停止了','AAC 編碼器�
 bcScAuth:['the Shoutcast server refused the password (or stream ID)','Shoutcast 服务器拒绝了密码（或流 ID）','Shoutcast 伺服器拒絕了密碼（或串流 ID）','el servidor Shoutcast rechazó la contraseña (o el ID del stream)'],
 bcUrl:['Server, e.g. http://stream.example.com:8000','推流地址，如 http://stream.example.com:8000','推流位址，如 http://stream.example.com:8000','Servidor, p. ej. http://stream.example.com:8000'],
 rbWbNone:['All cues on this stick are already up to date ({0} checked).','该 U 盘上的 Cue 均已最新（已检查 {0} 首）。','該隨身碟上的 Cue 皆已是最新（已檢查 {0} 首）。','Todos los cues del USB ya están al día ({0} revisadas).'],
-rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).']
+rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).'],
+themeTitle:['Theme & Boot Animation Studio','主题皮肤与开机动画工作台','主題皮膚與開機動畫工作台','Estudio de temas y animación de arranque'],
+themeSkin:['UI Skin','界面皮肤','介面皮膚','Tema de interfaz'],
+themeSkinSub:['Applies live to the deck via EngineOS.UI.Style.','通过 EngineOS.UI.Style 实时应用到碟机界面。','透過 EngineOS.UI.Style 即時套用到碟機介面。','Se aplica en vivo al deck mediante EngineOS.UI.Style.'],
+skinStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+skinClubOled:['Club OLED','夜店 OLED','夜店 OLED','Club OLED'],
+skinCyberNeon:['Cyber Neon','赛博霓虹','賽博霓虹','Neón Ciber'],
+skinPioneerPro:['Club Pro Blue','专业蓝黑','專業藍黑','Azul Club Pro'],
+skinEmeraldPulse:['Emerald Pulse','翡翠脉冲','翡翠脈衝','Pulso Esmeralda'],
+skinCrimsonBooth:['Crimson Booth','绯红打碟台','緋紅打碟台','Cabina Carmesí'],
+skinCustom:['Custom Studio','自定义配色','自訂配色','Personalizado'],
+themeStudioToggle:['Custom Color Studio','自定义配色编辑器','自訂配色編輯器','Editor de colores personalizados'],
+themeColBase:['Base','主背景','主背景','Base'],
+themeColSurface:['Surface','面板表面','面板表面','Superficie'],
+themeColAccent:['Accent','主强调色','主強調色','Acento'],
+themeColFocus:['Focus','焦点高亮','焦點高亮','Foco'],
+themeColText:['Primary Text','主文字','主文字','Texto principal'],
+themeColLoop:['Loop Active','循环激活','循環啟用','Bucle activo'],
+themeColStems:['Stems Active','Stems 激活','Stems 啟用','Stems activo'],
+themeColGrid:['Gridlines','网格线','網格線','Líneas de cuadrícula'],
+themeSaveColors:['Save Colors','保存配色','儲存配色','Guardar colores'],
+themeExportJson:['Export Skin JSON','导出皮肤 JSON','匯出皮膚 JSON','Exportar JSON'],
+themeImportJson:['Import Skin JSON','导入皮肤 JSON','匯入皮膚 JSON','Importar JSON'],
+themeResetColors:['Reset','重置','重設','Restablecer'],
+themeColorsSaved:['Custom skin colors saved.','自定义配色已保存。','自訂配色已儲存。','Colores personalizados guardados.'],
+themeColorsReset:['Custom colors reset.','自定义配色已重置。','自訂配色已重設。','Colores personalizados restablecidos.'],
+themeImportOk:['Skin JSON imported.','皮肤 JSON 已导入。','皮膚 JSON 已匯入。','JSON del tema importado.'],
+themeImportBad:['Invalid skin JSON file.','皮肤 JSON 文件格式无效。','皮膚 JSON 檔案格式無效。','Archivo JSON de tema no válido.'],
+themeWpTitle:['Background Wallpaper','自定义背景壁纸','自訂背景桌布','Fondo de pantalla'],
+themeWpSub:['Optional custom skin backdrop (PNG / JPG / WebP, max 8 MB).','自定义皮肤可选背景图（PNG / JPG / WebP，最大 8 MB）。','自訂皮膚可選背景圖（PNG / JPG / WebP，最大 8 MB）。','Fondo opcional para el tema personalizado (PNG / JPG / WebP, máx. 8 MB).'],
+themeWpUpload:['Upload Wallpaper','上传壁纸','上傳桌布','Subir fondo'],
+themeWpOpacity:['Wallpaper Opacity','壁纸透明度','桌布透明度','Opacidad del fondo'],
+themeWpAlt:['Wallpaper preview','壁纸预览','桌布預覽','Vista previa del fondo'],
+themeWpSaved:['Wallpaper uploaded.','壁纸已上传。','桌布已上傳。','Fondo subido.'],
+themeWpRemoved:['Wallpaper removed.','壁纸已移除。','桌布已移除。','Fondo eliminado.'],
+themeWpNone:['No wallpaper uploaded','未上传壁纸','未上傳桌布','Sin fondo subido'],
+themeWpTooBig:['Wallpaper exceeds 8 MB limit.','壁纸大小超过 8 MB 限制。','桌布大小超過 8 MB 限制。','El fondo supera el límite de 8 MB.'],
+themeBootTitle:['Boot Animation','开机动画','開機動畫','Animación de arranque'],
+themeBootSub:['Plays while Engine starts. Custom upload supports GIF / WebP / PNG / JPG (max 12 MB).','在 Engine 启动期间播放。自定义上传支持 GIF / WebP / PNG / JPG（最大 12 MB）。','在 Engine 啟動期間播放。自訂上傳支援 GIF / WebP / PNG / JPG（最大 12 MB）。','Se muestra al iniciar Engine. La subida personalizada admite GIF / WebP / PNG / JPG (máx. 12 MB).'],
+bootStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+bootCyber:['Cyber Pulse','赛博脉冲','賽博脈衝','Pulso Ciber'],
+bootVinyl:['Vinyl Spin','黑胶唱盘','黑膠唱盤','Giro Vinilo'],
+bootMinimal:['Minimal Dark','极简暗夜','極簡暗夜','Minimal Oscuro'],
+bootCustom:['Custom Upload','自定义动画 / 图片','自訂動畫 / 圖片','Personalizado'],
+themeBsUpload:['Upload Boot Media','上传开机动画/图','上傳開機動畫/圖','Subir animación'],
+themeBsPreviewBtn:['Preview on Deck','在碟机上预览','在碟機上預覽','Previsualizar en deck'],
+themeBsPreviewSent:['Boot animation preview triggered on deck (3.5s).','已在碟机屏幕触发开机动画预览（3.5 秒）。','已在碟機螢幕觸發開機動畫預覽（3.5 秒）。','Vista previa de arranque activada en el deck (3,5 s).'],
+themeBsAlt:['Boot splash preview','开机画面预览','開機畫面預覽','Vista previa de arranque'],
+themeBsSaved:['Boot media uploaded and activated.','开机动画/图片已上传并设为自定义。','開機動畫/圖片已上傳並設為自訂。','Animación de arranque subida y activada.'],
+themeBsRemoved:['Custom boot media removed.','已移除自定义开机动画/图片。','已移除自訂開機動畫/圖片。','Animación personalizada eliminada.'],
+themeBsNone:['No custom boot media uploaded','未上传自定义开机动画/图片','未上傳自訂開機動畫/圖片','Sin animación personalizada subida'],
+themeBsTooBig:['Boot media exceeds 12 MB limit.','开机文件大小超过 12 MB 限制。','開機檔案大小超過 12 MB 限制。','El archivo supera el límite de 12 MB.'],
+themeRemove:['Remove','移除','移除','Eliminar'],
+themeUploading:['Uploading {0}...','正在上传 {0}…','正在上傳 {0}…','Subiendo {0}...'],
+netTitle:['StageLinQ & Network Diagnostics','StageLinQ 与网络诊断','StageLinQ 與網路診斷','StageLinQ y diagnóstico de red'],
+netTcpLabel:['TCP Congestion & Bufferbloat','TCP 拥塞控制与低缓冲','TCP 壅塞控制與低緩衝','Congestión TCP y baja latencia'],
+netBbrOn:['BBR congestion control is active with fair-queue pacing.','BBR 拥塞控制已启用，并配合公平队列平滑发包。','BBR 壅塞控制已啟用，並搭配公平佇列平滑發包。','El control de congestión BBR está activo con pacing de cola justa.'],
+netBbrStockHint:['Signed stock 5.4.0 kernel ships tcp_cubic only; BBR auto-enables on kernels with tcp_bbr, while low-bufferbloat fq_codel + tcp_notsent_lowat is active.','原厂签名 5.4.0 内核仅内置 tcp_cubic；如内核含 tcp_bbr 会自动切换 BBR，当前已启用低延迟 fq_codel 与 tcp_notsent_lowat 优化。','原廠簽名 5.4.0 核心僅內建 tcp_cubic；若核心含 tcp_bbr 會自動切換 BBR，目前已啟用低延遲 fq_codel 與 tcp_notsent_lowat 最佳化。','El kernel firmado 5.4.0 solo incluye tcp_cubic; BBR se activa automáticamente si hay tcp_bbr, mientras fq_codel + tcp_notsent_lowat reduce la latencia.'],
+netBbrReadyHint:['Kernel supports BBR; click Optimize Network Now to activate it.','当前内核支持 BBR；点击“立即优化网络”即可启用。','目前核心支援 BBR；點擊「立即最佳化網路」即可啟用。','El kernel admite BBR; pulsa Optimizar red ahora para activarlo.'],
+netIfacesTitle:['Active Interfaces','活动网络接口','作用中網路介面','Interfaces activas'],
+netIfacesEmpty:['No network interfaces reported','未检测到网络接口','未偵測到網路介面','No se detectaron interfaces de red'],
+netLinkUp:['UP','在线','上線','ACTIVA'],
+netLinkDown:['DOWN','离线','離線','INACTIVA'],
+netCarrier:['Carrier','链路连通','鏈路連通','Portadora'],
+netNoCarrier:['No link','无链路','無鏈路','Sin enlace'],
+netWifiPsOff:['Wi-Fi PS off','Wi-Fi 省电已关','Wi-Fi 省電已關','Ahorro Wi-Fi desactivado'],
+netWifiPsOn:['Wi-Fi PS on','Wi-Fi 省电已开','Wi-Fi 省電已開','Ahorro Wi-Fi activado'],
+tStageLinqRelay:['StageLinQ Cross-Interface Bridge','StageLinQ 跨网口发现桥接','StageLinQ 跨網口探索橋接','Puente StageLinQ entre interfaces'],
+sStageLinqRelay:['Safely forwards StageLinQ discovery between Ethernet and Wi-Fi subnets with loop protection.','在有线网口与 Wi-Fi 子网之间安全转发 StageLinQ 发现广播（内置防环路去重）。','在有線網口與 Wi-Fi 子網路之間安全轉發 StageLinQ 探索廣播（內建防迴圈去重）。','Reenvía con seguridad el descubrimiento StageLinQ entre Ethernet y Wi-Fi con protección contra bucles.'],
+netSlPeersTitle:['Live StageLinQ Peers','实时 StageLinQ 设备','即時 StageLinQ 裝置','Dispositivos StageLinQ en vivo'],
+netSlListening:['Listening on UDP 51337','正在监听 UDP 51337','正在監聽 UDP 51337','Escuchando en UDP 51337'],
+netSlIdle:['Listener inactive','监听未启动','監聽未啟動','Escucha inactiva'],
+netSlRelayed:['Relayed: {0}','已桥接转发：{0}','已橋接轉發：{0}','Reenviados: {0}'],
+netSlSelf:['This Deck','本机','本機','Este deck'],
+netSlEmpty:['No StageLinQ peers seen in the last 15 s. Tap Ping StageLinQ to probe lighting/VJ apps.','最近 15 秒未收到 StageLinQ 广播。点击“探测 StageLinQ”可唤醒灯光或 VJ 软件。','最近 15 秒未收到 StageLinQ 廣播。點擊「探測 StageLinQ」可喚醒燈光或 VJ 軟體。','Sin dispositivos StageLinQ en los últimos 15 s. Pulsa Probar StageLinQ para detectar apps de luces/VJ.'],
+netPingBtn:['Ping StageLinQ','探测 StageLinQ','探測 StageLinQ','Probar StageLinQ'],
+netOptBtn:['Optimize Network Now','立即优化网络','立即最佳化網路','Optimizar red ahora'],
+netRefreshBtn:['Refresh','刷新','重新整理','Actualizar'],
+netPingDone:['StageLinQ discovery ping sent on {0} interface(s).','已向 {0} 个网络接口发送 StageLinQ 探测广播。','已向 {0} 個網路介面發送 StageLinQ 探測廣播。','Sonda StageLinQ enviada en {0} interfaz(ces).'],
+netOptDone:['Network tuning and route guards applied.','网络参数与双网口路由保护已重新应用。','網路參數與雙網口路由保護已重新套用。','Ajustes de red y protección de rutas aplicados.'],
+netUnavailable:['Network diagnostics unavailable.','网络诊断暂不可用。','網路診斷暫不可用。','Diagnóstico de red no disponible.']
 };
 const LANGS=['en','zh-Hans','zh-Hant','es'];
 // ?lang= (a shared link) wins, then the saved choice, then the browser; the deck's language once known.
@@ -694,7 +864,7 @@ function applyLang(){document.documentElement.lang={en:'en','zh-Hans':'zh-CN','z
  for(const e of document.querySelectorAll('[data-i18n-aria]'))e.setAttribute('aria-label',t(e.dataset.i18nAria));
  for(const e of document.querySelectorAll('[data-i18n-alt]'))e.alt=t(e.dataset.i18nAlt);
  for(const b of document.querySelectorAll('[data-lang]'))b.classList.toggle('on',b.dataset.lang===lang)}
-function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastThermal)renderThermal(lastThermal);if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
+function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastThermal)renderThermal(lastThermal);if(lastTheme)renderTheme(lastTheme);if(lastNet)renderNetwork(lastNet);if(!skipFetch)action(async()=>{await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{})})}
 for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>setLang(b.dataset.lang,true);
 async function showNAS(){const v=await api('nas');$('nasProtocol').value=v.protocol||'webdav';const u=v.url?new URL(v.url):null;$('nasHost').value=u?u.protocol+'//'+u.hostname:'';$('nasPort').value=u?.port||'';$('nasPath').value=u?decodeURIComponent(u.pathname):'';$('nasUser').value=v.username||'';$('nasPassword').value='';$('nasPassword').placeholder=t('nasPassword')+((v.hasPassword||v.hasToken)?' ●●●':'');$('nasState').textContent=t(v.enabled?'nasSaved':'nasOff')}
 async function saveNAS(){const protocol=$('nasProtocol').value,host=$('nasHost').value.trim(),u=new URL(host.includes('://')?host:(protocol==='smb'?'smb://':'http://')+host);u.port=$('nasPort').value;u.pathname=$('nasPath').value.trim();const b={protocol,url:u.href,username:$('nasUser').value.trim(),enabled:true};if($('nasPassword').value)b[protocol==='plex'?'token':'password']=$('nasPassword').value;try{await post('nas',b)}finally{$('nasPassword').value=''}await showNAS()}
@@ -875,7 +1045,7 @@ $('githubMirror').onchange=()=>action(async()=>showUI(await post('ui?githubMirro
 $('bootRetry').onclick=()=>action(async()=>{if(!confirm(t('restartAsk')))return;await post('boot-reset');$('bootRetryActions').hidden=true;notice(t('bootRetryStarted'))});
 async function showBootStatus(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
-for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')))}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
+for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{const restart=e.dataset.toggle==='verboseLog';if(restart&&!confirm(t('restartAsk'))){e.checked=!e.checked;return}e.disabled=true;try{why(e);showUI(await post('ui?'+e.dataset.toggle+'='+(e.checked?1:0)+(restart?'&restart=1':'')));if(e.dataset.toggle==='stageLinqRelay')showNetwork().catch(()=>{})}catch(err){e.checked=!e.checked;why(e,err.message)}finally{e.disabled=false}};
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
 for(const g of document.querySelectorAll('[data-seg]'))for(const b of g.querySelectorAll('button'))b.onclick=()=>action(async()=>{let q=g.dataset.seg+'='+b.dataset.v;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1),DROP_RESERVE=256*1024*1024,DROP_EXTS=['.mp3','.flac','.wav','.aiff','.aif','.m4a','.aac','.ogg','.opus'];
@@ -955,6 +1125,128 @@ $('fanMode').onchange=()=>action(async()=>{showUI(await post('ui?fanMode='+encod
 $('perfProfile').onchange=()=>action(async()=>{showUI(await post('ui?perfProfile='+encodeURIComponent($('perfProfile').value)));await showThermal().catch(()=>{})});
 $('reclaimBtn').onclick=()=>action(async()=>{const b=$('reclaimBtn');b.disabled=true;try{const r=await post('system/reclaim');notice(r.playingDecks>0?t('reclaimDonePlaying',r.memAvailMB||0,r.playingDecks):t('reclaimDone',r.reclaimedMB||0,r.memAvailMB||0));await showThermal().catch(()=>{})}finally{b.disabled=false}});
 $('refreshXruns').onclick=()=>action(showXruns);
+let lastTheme=null,lastNet=null;
+const SKIN_KEYS={stock:'skinStock','club-oled':'skinClubOled','cyber-neon':'skinCyberNeon','pioneer-pro':'skinPioneerPro','emerald-pulse':'skinEmeraldPulse','crimson-booth':'skinCrimsonBooth',custom:'skinCustom'};
+const SKIN_DEFAULT_COLORS={base01Color:'#050608',surface01Color:'#0d1015',active01Color:'#2ee6d6',focus01Color:'#ffb300',font01Color:'#f5f7fa',loopActiveColor:'#00e676',stemsEnabledColor:'#ff2a85',gridlinesColor:'#282f3b'};
+function fmtBytes(n){if(!n||n<=0)return'0 B';if(n>=1048576)return(n/1048576).toFixed(2)+' MB';if(n>=1024)return Math.round(n/1024)+' KB';return n+' B'}
+function syncThemeColorPickers(ct){const cols=(ct&&ct.colors)||{};for(const inp of document.querySelectorAll('[data-color-key]')){const k=inp.dataset.colorKey;const v=cols[k]||SKIN_DEFAULT_COLORS[k]||'#111111';if(/^#[0-9a-f]{6}$/i.test(v)&&document.activeElement!==inp)inp.value=v.toLowerCase()}}
+function renderTheme(v){lastTheme=v;if(!v)return;
+ const grid=$('skinGrid');grid.replaceChildren();
+ const presets=Array.isArray(v.presets)&&v.presets.length?v.presets:[{id:'stock',swatches:['#141414','#1f1f1f','#00c853','#29b6f6']}];
+ for(const p of presets){
+  const b=document.createElement('button');b.type='button';b.className='skin-btn'+(v.uiTheme===p.id?' on':'');b.dataset.skin=p.id;
+  const nm=document.createElement('b');nm.textContent=SKIN_KEYS[p.id]?t(SKIN_KEYS[p.id]):(p.name||p.id);
+  const sw=document.createElement('div');sw.className='swatches';
+  const swList=p.id==='custom'&&v.customTheme&&v.customTheme.colors&&Object.keys(v.customTheme.colors).length?[v.customTheme.colors.base01Color||'#050608',v.customTheme.colors.surface01Color||'#0d1015',v.customTheme.colors.active01Color||'#2ee6d6',v.customTheme.colors.focus01Color||'#ffb300']:(p.swatches||[]);
+  for(const c of swList.slice(0,4)){const dot=document.createElement('i');dot.style.background=c;sw.append(dot)}
+  b.append(nm,sw);
+  b.onclick=()=>action(async()=>{const res=await post('theme',{uiTheme:p.id});renderTheme(res);if(p.id==='custom')$('themeStudioBox').open=true});
+  grid.append(b);
+ }
+ if(v.uiTheme==='custom')$('themeStudioBox').open=true;
+ syncThemeColorPickers(v.customTheme);
+ setVal('bootAnim',v.bootAnim||'stock');
+ const wp=v.wallpaper||{};const op=typeof wp.opacity==='number'?wp.opacity:45;
+ if(document.activeElement!==$('wpOpacity'))$('wpOpacity').value=String(op);
+ $('wpOpacityVal').textContent=op+'%';
+ $('wpRemoveBtn').disabled=!wp.present;
+ $('wpState').textContent=wp.present?(wp.file+' · '+fmtBytes(wp.size)):t('themeWpNone');
+ if(wp.present){$('wpPreview').src='/api/theme/wallpaper?rev='+(v.themeRev||0);$('wpPreview').hidden=false}else{$('wpPreview').hidden=true;$('wpPreview').removeAttribute('src')}
+ const bs=v.bootSplash||{};
+ $('bsRemoveBtn').disabled=!bs.present;
+ $('bsState').textContent=bs.present?(bs.file+' · '+fmtBytes(bs.size)):t('themeBsNone');
+ if(bs.present){$('bsPreview').src='/api/theme/boot-splash?rev='+(v.themeRev||0);$('bsPreview').hidden=false}else{$('bsPreview').hidden=true;$('bsPreview').removeAttribute('src')}
+}
+async function showTheme(){renderTheme(await api('theme'))}
+async function uploadThemeAsset(endpoint,file,maxBytes,tooBigKey,doneKey,stateEl){
+ if(!file)return;
+ if(file.size>maxBytes)throw Error(t(tooBigKey));
+ stateEl.textContent=t('themeUploading',file.name);
+ const fd=new FormData();fd.append('file',file,file.name);
+ const r=await fetch('/api/'+endpoint,{method:'POST',body:fd});
+ let v={};try{v=await r.json()}catch(e){}
+ if(!r.ok)throw Error(v.error||('HTTP '+r.status));
+ renderTheme(v);notice(t(doneKey));
+}
+$('themeSaveColors').onclick=()=>action(async()=>{
+ const colors={};for(const inp of document.querySelectorAll('[data-color-key]'))colors[inp.dataset.colorKey]=inp.value;
+ if(colors.base01Color)colors.opaqueBase01Color=colors.base01Color;
+ const res=await post('theme',{uiTheme:'custom',colors});renderTheme(res);notice(t('themeColorsSaved'));
+});
+$('themeResetColors').onclick=()=>action(async()=>{const res=await post('theme',{resetColors:true,wallpaperOpacity:45});renderTheme(res);notice(t('themeColorsReset'))});
+$('themeExportJson').onclick=()=>{
+ const ct=(lastTheme&&lastTheme.customTheme)||{};
+ const colors={...(ct.colors||{})};
+ for(const inp of document.querySelectorAll('[data-color-key]'))if(!colors[inp.dataset.colorKey])colors[inp.dataset.colorKey]=inp.value;
+ const payload={name:ct.name||'Custom',colors,wallpaperOpacity:Number($('wpOpacity').value)||45};
+ const blob=new Blob([JSON.stringify(payload,null,2)+'\n'],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='enginex-skin.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('themeImportFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;action(async()=>{
+ let parsed;try{parsed=JSON.parse(await f.text())}catch{throw Error(t('themeImportBad'))}
+ if(!parsed||typeof parsed!=='object'||!parsed.colors||typeof parsed.colors!=='object'||Array.isArray(parsed.colors))throw Error(t('themeImportBad'));
+ const body={uiTheme:'custom',colors:parsed.colors,replaceColors:true};
+ if(typeof parsed.name==='string'&&parsed.name.trim())body.name=parsed.name.trim();
+ if(typeof parsed.wallpaperOpacity==='number')body.wallpaperOpacity=Math.min(90,Math.max(0,Math.round(parsed.wallpaperOpacity)));
+ const res=await post('theme',body);renderTheme(res);$('themeStudioBox').open=true;notice(t('themeImportOk'));
+})};
+$('wpOpacity').oninput=()=>{$('wpOpacityVal').textContent=$('wpOpacity').value+'%'};
+$('wpOpacity').onchange=()=>action(async()=>{const res=await post('theme',{wallpaperOpacity:Number($('wpOpacity').value)});renderTheme(res)});
+$('wpFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>uploadThemeAsset('theme/wallpaper',f,8*1024*1024,'themeWpTooBig','themeWpSaved',$('wpState')))};
+$('wpRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/wallpaper',{method:'DELETE'});renderTheme(res);notice(t('themeWpRemoved'))});
+$('bootAnim').onchange=()=>action(async()=>{const res=await post('theme',{bootAnim:$('bootAnim').value});renderTheme(res)});
+$('bsFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>uploadThemeAsset('theme/boot-splash',f,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState')))};
+$('bsRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/boot-splash',{method:'DELETE'});renderTheme(res);notice(t('themeBsRemoved'))});
+$('bsPreviewDeckBtn').onclick=()=>action(async()=>{await post('theme/preview-boot');notice(t('themeBsPreviewSent'))});
+
+function renderNetwork(v){lastNet=v;if(!v)return;
+ const pill=$('netTcpPill'),val=$('netTcpVal'),hint=$('netBbrHint');
+ const cc=(v.tcpCongestion||'unknown').toUpperCase();
+ const qd=v.defaultQdisc||'-';
+ const lowat=v.tcpNotsentLowat!==undefined?v.tcpNotsentLowat:'-';
+ val.textContent=cc+' · '+qd+' · lowat '+lowat;
+ pill.classList.toggle('ok',!!v.bbrActive||qd==='fq_codel'||qd==='fq');
+ pill.classList.toggle('warn',!v.bbrActive&&qd!=='fq_codel'&&qd!=='fq');
+ hint.textContent=v.bbrActive?t('netBbrOn'):v.bbrAvailable?t('netBbrReadyHint'):t('netBbrStockHint');
+ const ifBox=$('netIfaces');ifBox.replaceChildren();
+ const ifaces=Array.isArray(v.interfaces)?v.interfaces:[];
+ if(!ifaces.length){const em=document.createElement('small');em.textContent=t('netIfacesEmpty');ifBox.append(em)}
+ for(const n of ifaces){
+  const r=document.createElement('div');r.className='row';
+  const sp=document.createElement('span');
+  const title=document.createElement('b');title.textContent=(n.name||'?')+' · '+t(n.up?'netLinkUp':'netLinkDown')+(n.ipv4?' · '+n.ipv4:'');
+  const sub=document.createElement('small');
+  const parts=[t(n.carrier?'netCarrier':'netNoCarrier')];
+  if(n.speedMbps>0)parts.push(n.speedMbps+' Mbps');
+  parts.push('ARP '+(n.arpAnnounce??'-')+'/'+(n.arpIgnore??'-'));
+  parts.push('rp_filter='+(n.rpFilter??'-'));
+  if(typeof n.wifiPowerSave==='boolean')parts.push(t(n.wifiPowerSave?'netWifiPsOn':'netWifiPsOff'));
+  sub.textContent=parts.join(' · ');
+  sp.append(title,sub);r.append(sp);ifBox.append(r);
+ }
+ const sl=v.stageLinq||{};
+ const slParts=[t(sl.listening?'netSlListening':'netSlIdle')];
+ if(sl.relayEnabled||sl.relayedPackets>0)slParts.push(t('netSlRelayed',sl.relayedPackets||0));
+ $('netSlState').textContent=slParts.join(' · ');
+ const peerBox=$('netSlPeers');peerBox.replaceChildren();
+ const peers=Array.isArray(sl.peers)?sl.peers:[];
+ if(!peers.length){const em=document.createElement('small');em.textContent=t('netSlEmpty');peerBox.append(em)}
+ for(const p of peers){
+  const r=document.createElement('div');r.className='row';
+  const sp=document.createElement('span');
+  const title=document.createElement('b');title.textContent=p.deviceName||p.software||p.ip||'?';
+  if(p.self){const tag=document.createElement('i');tag.className='tag';tag.style.fontStyle='normal';tag.textContent=t('netSlSelf');title.append(tag)}
+  const sub=document.createElement('small');
+  const meta=[p.software,p.version,p.ip?(p.port?p.ip+':'+p.port:p.ip):'',p.ageSec!==undefined?p.ageSec+'s':''].filter(Boolean);
+  sub.textContent=meta.join(' · ');
+  sp.append(title,sub);r.append(sp);peerBox.append(r);
+ }
+}
+async function showNetwork(){try{renderNetwork(await api('network/status'))}catch(e){$('netBbrHint').textContent=t('netUnavailable');throw e}}
+$('netPingBtn').onclick=()=>action(async()=>{const r=await post('network/stagelinq/ping');notice(t('netPingDone',r.sentInterfaces||0));setTimeout(()=>showNetwork().catch(()=>{}),400)});
+$('netOptBtn').onclick=()=>action(async()=>{const b=$('netOptBtn');b.disabled=true;try{renderNetwork(await post('network/optimize'));notice(t('netOptDone'))}finally{b.disabled=false}});
+$('netRefreshBtn').onclick=()=>action(showNetwork);
+
 applyLang();renderSessions();renderDrives();renderTracklists();
-action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showXruns().catch(()=>{});await showThermal().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);setInterval(()=>{if(!document.hidden)showThermal().catch(()=>{})},15000);
+action(async()=>{const v=await api('ui');if(!localStorage.getItem('enginex-console-lang')&&LANGS.includes(v.language))setLang(v.language,false,true);showUI(v);await showDrives();await showRelay();await showTunnel().catch(()=>{});await showSpotify();await showAppleMusic();await showBt().catch(()=>{});await showBpm();await showNAS();await showBroadcast();await showTailscale().catch(()=>{});await showSSH().catch(()=>{});await showHF().catch(()=>{});await showGen2().catch(()=>{});await showMods().catch(()=>{});await refreshSessions();await showXruns().catch(()=>{});await showThermal().catch(()=>{});await showTheme().catch(()=>{});await showNetwork().catch(()=>{});await jobs()});setInterval(()=>{jobs().catch(()=>{})},2000);setInterval(()=>{if(!document.hidden){showThermal().catch(()=>{});showNetwork().catch(()=>{})}},15000);
 </script></html>

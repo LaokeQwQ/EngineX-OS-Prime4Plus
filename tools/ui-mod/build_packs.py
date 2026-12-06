@@ -867,6 +867,249 @@ SERVICES_MAIN = """
 	property string scLang: "@LANG@"
 	property string scImeMode: "native"
 	property bool scImeFuzzy: true
+	property string scUiTheme: "stock"
+	property string scBootAnim: "stock"
+	property bool scStageLinqRelay: false
+	property int scThemeRev: 0
+	property int scBootPreviewSeq: -1
+	property bool scBootPreviewSynced: false
+	property string scWallpaperUrl: ""
+	property int scWallpaperOpacity: 45
+	property var scCustomThemeColors: ({})
+	property var scThemeXhr: null
+	property int scThemeReqSeq: 0
+	property bool scBootPreviewVisible: false
+	property string scBootPreviewCustomUrl: ""
+	readonly property var scStyleColorKeys: ({
+		base01Color: true, opaqueBase01Color: true,
+		surface01Color: true, surface02Color: true, surface03Color: true, surface04Color: true,
+		font01Color: true, font02Color: true, fontStaticBrightColor: true,
+		icon01Color: true, icon02Color: true, icon03Color: true,
+		active01Color: true, active02Color: true, active03Color: true,
+		focus01Color: true, focus02Color: true,
+		loopActiveColor: true, loopInactiveColor: true,
+		stemsEnabledColor: true, gridlinesColor: true,
+		keyboardAlphanumericColor: true, keyboardNonAlphanumericColor: true,
+		screenSaverBackgroundColor: true,
+		deckBlueColor: true, deckCyanColor: true, deckGreenColor: true, deckLimeColor: true,
+		deckOrangeColor: true, deckPurpleColor: true, deckRedColor: true, deckYellowColor: true
+	})
+	readonly property var scUiThemePalettes: ({
+		"club-oled": {
+			base01Color: "#050608", opaqueBase01Color: "#050608",
+			surface01Color: "#0d1015", surface02Color: "#12161d", surface03Color: "#171c24", surface04Color: "#1d222b",
+			font01Color: "#a6b0c0", font02Color: "#f5f7fa", fontStaticBrightColor: "#ffffff",
+			icon01Color: "#9ca6b6", icon02Color: "#f5f7fa", icon03Color: "#636c7a",
+			active01Color: "#ffb300", active02Color: "#ff8f00", active03Color: "#5c3e00",
+			focus01Color: "#ffb300", focus02Color: "#8a5a00",
+			loopActiveColor: "#ffb300", loopInactiveColor: "#3b424f",
+			stemsEnabledColor: "#ffd54f", gridlinesColor: "#232934",
+			keyboardAlphanumericColor: "#181d25", keyboardNonAlphanumericColor: "#101319",
+			screenSaverBackgroundColor: "#000000"
+		},
+		"cyber-neon": {
+			base01Color: "#080a14", opaqueBase01Color: "#080a14",
+			surface01Color: "#11162a", surface02Color: "#161c34", surface03Color: "#1b223f", surface04Color: "#20294a",
+			font01Color: "#98a9cf", font02Color: "#eef6ff", fontStaticBrightColor: "#ffffff",
+			icon01Color: "#8fa5d1", icon02Color: "#e8f7ff", icon03Color: "#5a6a91",
+			active01Color: "#00e5ff", active02Color: "#18ffff", active03Color: "#004d66",
+			focus01Color: "#ff2a85", focus02Color: "#7a1848",
+			loopActiveColor: "#00e5ff", loopInactiveColor: "#2a355c",
+			stemsEnabledColor: "#ff2a85", gridlinesColor: "#263159",
+			keyboardAlphanumericColor: "#1a213d", keyboardNonAlphanumericColor: "#12172b",
+			screenSaverBackgroundColor: "#05070e"
+		},
+		"pioneer-pro": {
+			base01Color: "#121417", opaqueBase01Color: "#121417",
+			surface01Color: "#1b1f26", surface02Color: "#21262f", surface03Color: "#262c36", surface04Color: "#2c333d",
+			font01Color: "#a2acb8", font02Color: "#f2f5f9", fontStaticBrightColor: "#ffffff",
+			icon01Color: "#99a4b2", icon02Color: "#eef2f7", icon03Color: "#646e7c",
+			active01Color: "#1e90ff", active02Color: "#4da6ff", active03Color: "#103d6e",
+			focus01Color: "#ff6b00", focus02Color: "#8c3d00",
+			loopActiveColor: "#ff6b00", loopInactiveColor: "#38414e",
+			stemsEnabledColor: "#1e90ff", gridlinesColor: "#323a46",
+			keyboardAlphanumericColor: "#242a33", keyboardNonAlphanumericColor: "#191d24",
+			screenSaverBackgroundColor: "#0a0c0e"
+		},
+		"emerald-pulse": {
+			base01Color: "#07110d", opaqueBase01Color: "#07110d",
+			surface01Color: "#0f1f19", surface02Color: "#132720", surface03Color: "#173026", surface04Color: "#1c382d",
+			font01Color: "#93b8a8", font02Color: "#ecfff6", fontStaticBrightColor: "#ffffff",
+			icon01Color: "#8ab3a1", icon02Color: "#e3fff1", icon03Color: "#537365",
+			active01Color: "#00e676", active02Color: "#69f0ae", active03Color: "#00522b",
+			focus01Color: "#00c853", focus02Color: "#0e5c35",
+			loopActiveColor: "#00e676", loopInactiveColor: "#27473a",
+			stemsEnabledColor: "#1de9b6", gridlinesColor: "#224235",
+			keyboardAlphanumericColor: "#162d24", keyboardNonAlphanumericColor: "#0e1e18",
+			screenSaverBackgroundColor: "#040a07"
+		},
+		"crimson-booth": {
+			base01Color: "#11090c", opaqueBase01Color: "#11090c",
+			surface01Color: "#1d1015", surface02Color: "#231319", surface03Color: "#29171e", surface04Color: "#301b23",
+			font01Color: "#c29ea9", font02Color: "#fff0f4", fontStaticBrightColor: "#ffffff",
+			icon01Color: "#b8919e", icon02Color: "#ffe8ee", icon03Color: "#785360",
+			active01Color: "#ff3b5c", active02Color: "#ff9100", active03Color: "#691426",
+			focus01Color: "#ff9100", focus02Color: "#802235",
+			loopActiveColor: "#ff9100", loopInactiveColor: "#422731",
+			stemsEnabledColor: "#ff3b5c", gridlinesColor: "#3d232d",
+			keyboardAlphanumericColor: "#28161d", keyboardNonAlphanumericColor: "#1a0e13",
+			screenSaverBackgroundColor: "#090406"
+		}
+	})
+	Timer {
+		id: scBootPreviewTimer
+		interval: 3500
+		repeat: false
+		onTriggered: root.scDismissBootPreview()
+	}
+	function scReadLocalText(url, cb) {
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", url)
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				const ok = (x.status === 0 || x.status === 200) && x.responseText
+				if (typeof cb === "function") cb(ok ? String(x.responseText) : "")
+			}
+			x.send()
+		} catch (e) {
+			if (typeof cb === "function") cb("")
+		}
+	}
+	function scApplyUiTheme() {
+		try {
+			if (typeof Style === "undefined" || !Style) return
+			if (typeof Style.resetTheme === "function") Style.resetTheme()
+			const mode = typeof scUiTheme === "string" ? scUiTheme : "stock"
+			if (mode === "stock") return
+			let palette = null
+			if (mode === "custom") {
+				palette = (typeof scCustomThemeColors === "object" && scCustomThemeColors) ? scCustomThemeColors : null
+			} else if (typeof scUiThemePalettes === "object" && scUiThemePalettes && scUiThemePalettes[mode]) {
+				palette = scUiThemePalettes[mode]
+			}
+			if (!palette || typeof palette !== "object") return
+			const keys = Object.keys(palette)
+			for (let i = 0; i < keys.length; i++) {
+				const k = keys[i]
+				if (!scStyleColorKeys || !scStyleColorKeys[k]) continue
+				const val = palette[k]
+				if (typeof val !== "string" || !/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(val)) continue
+				if (typeof Style !== "undefined" && Style && (k in Style)) {
+					try { Style[k] = val } catch (e) {}
+				}
+			}
+		} catch (e) {}
+	}
+	function scApplyThemePayload(data) {
+		if (!data || typeof data !== "object") return
+		const colors = (data.customTheme && typeof data.customTheme.colors === "object" && data.customTheme.colors)
+			? data.customTheme.colors
+			: (typeof data.colors === "object" && data.colors ? data.colors : {})
+		scCustomThemeColors = colors
+		let wf = ""
+		if (data.wallpaper && typeof data.wallpaper === "object") {
+			wf = (data.wallpaper.present && data.wallpaper.file) ? String(data.wallpaper.file).trim() : ""
+		} else if (data.customTheme && typeof data.customTheme.wallpaperFile === "string") {
+			wf = data.customTheme.wallpaperFile.trim()
+		} else if (typeof data.wallpaperFile === "string") {
+			wf = data.wallpaperFile.trim()
+		}
+		if (wf && (wf.indexOf("/") >= 0 || wf.indexOf("\\\\") >= 0 || wf.indexOf("..") >= 0)) wf = ""
+		let op = typeof scWallpaperOpacity === "number" ? scWallpaperOpacity : 45
+		if (data.wallpaper && typeof data.wallpaper.opacity === "number") op = data.wallpaper.opacity
+		else if (data.customTheme && typeof data.customTheme.wallpaperOpacity === "number") op = data.customTheme.wallpaperOpacity
+		else if (typeof data.wallpaperOpacity === "number") op = data.wallpaperOpacity
+		scWallpaperOpacity = Math.max(0, Math.min(90, Math.round(op)))
+		const nextUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
+		if (nextUrl && nextUrl === scWallpaperUrl) scWallpaperUrl = ""
+		scWallpaperUrl = nextUrl
+		if (data.bootSplash && typeof data.bootSplash === "object") {
+			const bf = (data.bootSplash.present && data.bootSplash.file) ? String(data.bootSplash.file).trim() : ""
+			scBootPreviewCustomUrl = (bf && bf.indexOf("/") < 0 && bf.indexOf("\\\\") < 0 && bf.indexOf("..") < 0)
+				? ("file:///data/enginex/ui/" + bf) : ""
+		}
+		scApplyUiTheme()
+	}
+	function scLoadLocalCustomTheme() {
+		scReadLocalText("file:///data/enginex/ui/custom-theme.json", function(raw) {
+			if (!raw) { scApplyUiTheme(); return }
+			try {
+				const data = JSON.parse(raw)
+				if (data && typeof data === "object") {
+					scApplyThemePayload(data)
+					return
+				}
+			} catch (e) {}
+			scApplyUiTheme()
+		})
+	}
+	function scFetchCustomTheme() {
+		try {
+			if (scThemeXhr) { try { scThemeXhr.abort() } catch (e) {} }
+			const seq = ++scThemeReqSeq
+			const x = new XMLHttpRequest()
+			scThemeXhr = x
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/theme")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4 || seq !== scThemeReqSeq) return
+				if (scThemeXhr === x) scThemeXhr = null
+				if (x.status !== 200) return
+				let data = null
+				try { data = JSON.parse(x.responseText) } catch (e) {}
+				if (data && typeof data === "object") scApplyThemePayload(data)
+			}
+			x.send()
+		} catch (e) {}
+	}
+	function scBootstrapUiTheme() {
+		scReadLocalText("file:///data/enginex/ui/settings.conf", function(conf) {
+			if (conf) {
+				const validThemes = ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
+				const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+				const lines = conf.split(/\\r?\\n/)
+				for (let i = 0; i < lines.length; i++) {
+					const eq = lines[i].indexOf("=")
+					if (eq < 0) continue
+					const k = lines[i].slice(0, eq).trim()
+					const v = lines[i].slice(eq + 1).trim()
+					if (k === "ui_theme" && validThemes.indexOf(v) >= 0) scUiTheme = v
+					else if (k === "boot_anim" && validAnims.indexOf(v) >= 0) scBootAnim = v
+					else if (k === "stagelinq_relay") scStageLinqRelay = (v === "1" || v === "true")
+				}
+			}
+			if (scUiTheme === "custom") scLoadLocalCustomTheme()
+			else if (scUiTheme !== "stock") scApplyUiTheme()
+		})
+	}
+	function scTriggerBootPreview() {
+		if (scBootAnim === "custom") {
+			scReadLocalText("file:///data/enginex/ui/boot-splash.json", function(raw) {
+				let nextUrl = ""
+				if (raw) {
+					try {
+						const meta = JSON.parse(raw)
+						const f = meta && typeof meta.file === "string" ? meta.file.trim() : ""
+						if (f && f.indexOf("/") < 0 && f.indexOf("\\\\") < 0 && f.indexOf("..") < 0)
+							nextUrl = "file:///data/enginex/ui/" + f
+					} catch (e) {}
+				}
+				if (nextUrl && nextUrl === scBootPreviewCustomUrl) scBootPreviewCustomUrl = ""
+				scBootPreviewCustomUrl = nextUrl
+			})
+		}
+		scBootPreviewVisible = true
+		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.restart === "function")
+			scBootPreviewTimer.restart()
+	}
+	function scDismissBootPreview() {
+		scBootPreviewVisible = false
+		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.stop === "function")
+			scBootPreviewTimer.stop()
+	}
+	Item {
+		Component.onCompleted: root.scBootstrapUiTheme()
+	}
 	property string scWave: "denon"
 	property string scQuality: "flac"
 	property string scNeteaseMode: "official"
@@ -5297,6 +5540,16 @@ SERVICES_MAIN = """
 			if (key === "lang" && val) scLang = val
 			else if (key === "imeMode" && (val === "native" || val === "zh")) scImeMode = val
 			else if (key === "imeFuzzy") scImeFuzzy = on
+			else if (key === "uiTheme" && ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"].indexOf(val) >= 0) {
+				scUiTheme = val
+				if (val === "custom") {
+					if (typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
+					if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+				}
+				if (typeof scApplyUiTheme === "function") scApplyUiTheme()
+			}
+			else if (key === "bootAnim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) scBootAnim = val
+			else if (key === "stageLinqRelay") scStageLinqRelay = on
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
 			else if (key === "neteaseMode" && val) scNeteaseMode = val
@@ -5939,6 +6192,46 @@ SERVICES_MAIN = """
 			else if (v.ime_mode !== undefined && (v.ime_mode === "native" || v.ime_mode === "zh")) scImeMode = v.ime_mode
 			if (v.imeFuzzy !== undefined) scImeFuzzy = !!v.imeFuzzy
 			else if (v.ime_fuzzy !== undefined) scImeFuzzy = v.ime_fuzzy !== "0" && v.ime_fuzzy !== 0 && v.ime_fuzzy !== false
+			const scValidThemes = ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
+			const scValidAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+			let scThemeChanged = false
+			if (v.uiTheme !== undefined && scValidThemes.indexOf(v.uiTheme) >= 0) {
+				if (scUiTheme !== v.uiTheme) scThemeChanged = true
+				scUiTheme = v.uiTheme
+			} else if (v.ui_theme !== undefined && scValidThemes.indexOf(v.ui_theme) >= 0) {
+				if (scUiTheme !== v.ui_theme) scThemeChanged = true
+				scUiTheme = v.ui_theme
+			}
+			if (v.bootAnim !== undefined && scValidAnims.indexOf(v.bootAnim) >= 0) scBootAnim = v.bootAnim
+			else if (v.boot_anim !== undefined && scValidAnims.indexOf(v.boot_anim) >= 0) scBootAnim = v.boot_anim
+			if (v.stageLinqRelay !== undefined) scStageLinqRelay = !!v.stageLinqRelay
+			else if (v.stagelinq_relay !== undefined) scStageLinqRelay = v.stagelinq_relay === "1" || v.stagelinq_relay === 1 || v.stagelinq_relay === true
+			let scThemeRevChanged = false
+			if (v.themeRev !== undefined) {
+				const trev = parseInt(v.themeRev)
+				if (!isNaN(trev)) {
+					const prevRev = typeof scThemeRev === "number" ? scThemeRev : 0
+					if (trev !== prevRev) scThemeRevChanged = true
+					scThemeRev = trev
+				}
+			}
+			if (scThemeChanged || scThemeRevChanged) {
+				if (scUiTheme === "custom" || scThemeRevChanged) {
+					if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+				}
+				if (typeof scApplyUiTheme === "function") scApplyUiTheme()
+			}
+			if (v.bootPreviewSeq !== undefined) {
+				const pseq = parseInt(v.bootPreviewSeq)
+				if (!isNaN(pseq)) {
+					const synced = typeof scBootPreviewSynced === "boolean" && scBootPreviewSynced
+					const prevSeq = typeof scBootPreviewSeq === "number" ? scBootPreviewSeq : -1
+					scBootPreviewSeq = pseq
+					scBootPreviewSynced = true
+					if (synced && prevSeq >= 0 && pseq > prevSeq && typeof scTriggerBootPreview === "function")
+						scTriggerBootPreview()
+				}
+			}
 		}
 		if (scHasStemsEq && scStemsEqMode && !scStemsEqApplied) {
 			scStemsEqApplied = true
@@ -6022,6 +6315,9 @@ SERVICES_MAIN = """
 		root.scShadowDebug = false
 		root.scImeMode = "native"
 		root.scImeFuzzy = true
+		root.scUiTheme = "stock"
+		root.scBootAnim = "stock"
+		root.scStageLinqRelay = false
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
 		for (const line of (text || "").split("\\n")) {
@@ -6068,6 +6364,9 @@ SERVICES_MAIN = """
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "ime_mode" && (val === "native" || val === "zh")) root.scImeMode = val
 			else if (key === "ime_fuzzy") root.scImeFuzzy = val !== "0" && val !== "false"
+			else if (key === "ui_theme" && ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"].indexOf(val) >= 0) root.scUiTheme = val
+			else if (key === "boot_anim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) root.scBootAnim = val
+			else if (key === "stagelinq_relay") root.scStageLinqRelay = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (sf.length > 0) searchFields = sf
@@ -6078,6 +6377,8 @@ SERVICES_MAIN = """
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
+		if (root.scUiTheme === "custom" && typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
+		if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 		scFxMsApply(fxMode, fxMs)
 	}
 	function scSyncBroadcastMeta() {
@@ -7142,6 +7443,544 @@ USB_PREPARING_BANNER = """
 				font.family: root.robotoMediumFontLoader.name
 			}
 		}
+"""
+
+
+def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_id, static_id):
+    """Pure QtQuick 2.12 GPU-accelerated boot splash visuals shared by SplashScreen.qml
+    and EmbeddedMain.qml's live boot preview overlay (cyber, vinyl, minimal, custom)."""
+    is_anim = f"/\\.(gif|webp)$/i.test({custom_url_expr})"
+    return f"""
+			// 1. Cyber Pulse: midnight obsidian backdrop, glowing rotating cyan/blue orbital rings, 7-bar audio spectrum
+			Rectangle {{
+				id: {prefix}CyberMode
+				objectName: "EngineX_BootMode_cyber"
+				anchors.fill: parent
+				color: "#05070d"
+				visible: {mode_expr} === "cyber"
+
+				Column {{
+					anchors.centerIn: parent
+					spacing: 24
+
+					Item {{
+						id: {prefix}CyberRingWrap
+						anchors.horizontalCenter: parent.horizontalCenter
+						readonly property real ringSize: Math.max(160, Math.min({prefix}CyberMode.width, {prefix}CyberMode.height) * 0.44)
+						width: ringSize
+						height: ringSize
+
+						Rectangle {{
+							id: {prefix}CyberOuterRing
+							anchors.fill: parent
+							radius: width / 2
+							color: "#081220"
+							border.width: 3
+							border.color: "#123454"
+
+							RotationAnimator on rotation {{
+								from: 0
+								to: 360
+								duration: 2400
+								loops: Animation.Infinite
+								running: {prefix}CyberMode.visible && ({running_expr})
+							}}
+
+							Repeater {{
+								model: 4
+								Rectangle {{
+									readonly property real ang: (index * 90) * Math.PI / 180
+									readonly property real rad: {prefix}CyberOuterRing.width * 0.5 - 3
+									width: index % 2 === 0 ? 12 : 8
+									height: width
+									radius: width / 2
+									x: {prefix}CyberOuterRing.width / 2 + Math.cos(ang) * rad - width / 2
+									y: {prefix}CyberOuterRing.height / 2 + Math.sin(ang) * rad - height / 2
+									color: index % 2 === 0 ? "#00e5ff" : "#2979ff"
+								}}
+							}}
+						}}
+
+						Rectangle {{
+							id: {prefix}CyberInnerRing
+							anchors.centerIn: parent
+							width: parent.width * 0.78
+							height: width
+							radius: width / 2
+							color: "transparent"
+							border.width: 2
+							border.color: "#1b4a78"
+
+							RotationAnimator on rotation {{
+								from: 360
+								to: 0
+								duration: 3400
+								loops: Animation.Infinite
+								running: {prefix}CyberMode.visible && ({running_expr})
+							}}
+
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: -5
+								width: 10
+								height: 10
+								radius: 5
+								color: "#00e5ff"
+							}}
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: parent.height - 5
+								width: 8
+								height: 8
+								radius: 4
+								color: "#2979ff"
+							}}
+						}}
+
+						Row {{
+							anchors.centerIn: parent
+							spacing: 8
+							Repeater {{
+								model: 7
+								Item {{
+									width: 9
+									height: 76
+									Rectangle {{
+										anchors.centerIn: parent
+										width: 9
+										radius: 4.5
+										height: 20
+										color: index % 2 === 0 ? "#00e5ff" : "#2979ff"
+										SequentialAnimation on height {{
+											loops: Animation.Infinite
+											running: {prefix}CyberMode.visible && ({running_expr})
+											NumberAnimation {{
+												from: 14 + (index % 3) * 6
+												to: 40 + ((index * 17) % 34)
+												duration: 270 + (index % 4) * 90
+												easing.type: Easing.InOutSine
+											}}
+											NumberAnimation {{
+												from: 40 + ((index * 17) % 34)
+												to: 14 + (index % 3) * 6
+												duration: 270 + (index % 4) * 90
+												easing.type: Easing.InOutSine
+											}}
+										}}
+									}}
+								}}
+							}}
+						}}
+					}}
+
+					Column {{
+						anchors.horizontalCenter: parent.horizontalCenter
+						spacing: 6
+						Text {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							text: "EngineX OS"
+							color: "#f2f7ff"
+							font.pixelSize: 42
+							font.bold: true
+							font.letterSpacing: 4
+						}}
+						Text {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							text: "PRIME 4+ · JC11S"
+							color: "#00e5ff"
+							opacity: 0.88
+							font.pixelSize: 18
+							font.bold: true
+							font.letterSpacing: 5
+						}}
+					}}
+				}}
+			}}
+
+			// 2. Vinyl Spin: 33.3 RPM jog platter with concentric grooves, 24 glowing strobe ticks, emerald/cyan spindle
+			Rectangle {{
+				id: {prefix}VinylMode
+				objectName: "EngineX_BootMode_vinyl"
+				anchors.fill: parent
+				color: "#08090c"
+				visible: {mode_expr} === "vinyl"
+
+				Column {{
+					anchors.centerIn: parent
+					spacing: 24
+
+					Rectangle {{
+						id: {prefix}VinylPlatter
+						anchors.horizontalCenter: parent.horizontalCenter
+						readonly property real platterSize: Math.max(170, Math.min({prefix}VinylMode.width, {prefix}VinylMode.height) * 0.45)
+						width: platterSize
+						height: platterSize
+						radius: width / 2
+						color: "#0f1217"
+						border.width: 2
+						border.color: "#222a35"
+
+						RotationAnimator on rotation {{
+							from: 0
+							to: 360
+							duration: 1800
+							loops: Animation.Infinite
+							running: {prefix}VinylMode.visible && ({running_expr})
+						}}
+
+						Rectangle {{
+							anchors.centerIn: parent
+							width: parent.width * 0.84
+							height: width
+							radius: width / 2
+							color: "transparent"
+							border.width: 1
+							border.color: "#1b212c"
+						}}
+						Rectangle {{
+							anchors.centerIn: parent
+							width: parent.width * 0.68
+							height: width
+							radius: width / 2
+							color: "transparent"
+							border.width: 1
+							border.color: "#202835"
+						}}
+						Rectangle {{
+							anchors.centerIn: parent
+							width: parent.width * 0.52
+							height: width
+							radius: width / 2
+							color: "transparent"
+							border.width: 1
+							border.color: "#1a202b"
+						}}
+
+						Repeater {{
+							model: 24
+							Rectangle {{
+								readonly property real ang: (index * 15) * Math.PI / 180
+								readonly property real rad: {prefix}VinylPlatter.width * 0.46
+								width: index % 6 === 0 ? 7 : 4
+								height: width
+								radius: width / 2
+								x: {prefix}VinylPlatter.width / 2 + Math.cos(ang) * rad - width / 2
+								y: {prefix}VinylPlatter.height / 2 + Math.sin(ang) * rad - height / 2
+								color: index % 6 === 0 ? "#00e676" : (index % 2 === 0 ? "#00e5ff" : "#2f3a4a")
+							}}
+						}}
+
+						Rectangle {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							y: parent.height * 0.08
+							width: 4
+							height: parent.height * 0.17
+							radius: 2
+							color: "#00e676"
+						}}
+
+						Rectangle {{
+							anchors.centerIn: parent
+							width: parent.width * 0.30
+							height: width
+							radius: width / 2
+							color: "#0c221b"
+							border.width: 2
+							border.color: "#00e676"
+
+							Rectangle {{
+								anchors.centerIn: parent
+								width: parent.width * 0.38
+								height: width
+								radius: width / 2
+								color: "#00e5ff"
+							}}
+							Rectangle {{
+								anchors.centerIn: parent
+								width: 8
+								height: 8
+								radius: 4
+								color: "#08090c"
+							}}
+						}}
+					}}
+
+					Text {{
+						anchors.horizontalCenter: parent.horizontalCenter
+						text: "EngineX OS · PRIME 4+"
+						color: "#f2f5f8"
+						font.pixelSize: 32
+						font.bold: true
+						font.letterSpacing: 3
+					}}
+				}}
+			}}
+
+			// 3. Minimal Dark: pure OLED black backdrop, crisp wordmark, sweeping cyan progress glow bar
+			Rectangle {{
+				id: {prefix}MinimalMode
+				objectName: "EngineX_BootMode_minimal"
+				anchors.fill: parent
+				color: "#000000"
+				visible: {mode_expr} === "minimal"
+
+				Column {{
+					anchors.centerIn: parent
+					spacing: 20
+
+					Text {{
+						anchors.horizontalCenter: parent.horizontalCenter
+						text: "EngineX OS"
+						color: "#ffffff"
+						font.pixelSize: 46
+						font.bold: true
+						font.letterSpacing: 6
+					}}
+
+					Rectangle {{
+						id: {prefix}MinimalTrack
+						anchors.horizontalCenter: parent.horizontalCenter
+						width: Math.max(180, Math.min({prefix}MinimalMode.width * 0.42, 420))
+						height: 4
+						radius: 2
+						color: "#151a22"
+						clip: true
+
+						Rectangle {{
+							id: {prefix}MinimalGlow
+							width: Math.max(48, Math.round({prefix}MinimalTrack.width * 0.36))
+							height: parent.height
+							radius: 2
+							color: "#00e5ff"
+							x: 0
+							SequentialAnimation on x {{
+								loops: Animation.Infinite
+								running: {prefix}MinimalMode.visible && ({running_expr})
+								NumberAnimation {{
+									from: 0
+									to: Math.max(0, {prefix}MinimalTrack.width - {prefix}MinimalGlow.width)
+									duration: 1100
+									easing.type: Easing.InOutSine
+								}}
+								NumberAnimation {{
+									from: Math.max(0, {prefix}MinimalTrack.width - {prefix}MinimalGlow.width)
+									to: 0
+									duration: 1100
+									easing.type: Easing.InOutSine
+								}}
+							}}
+						}}
+					}}
+
+					Text {{
+						anchors.horizontalCenter: parent.horizontalCenter
+						text: "PRIME 4+"
+						color: "#6e7b8b"
+						font.pixelSize: 15
+						font.bold: true
+						font.letterSpacing: 6
+					}}
+				}}
+			}}
+
+			// 4. Custom Uploaded GIF / WebP (AnimatedImage) + PNG / JPG fallback (Image)
+			Rectangle {{
+				anchors.fill: parent
+				color: "#000000"
+				visible: {mode_expr} === "custom" && ({anim_id}.status === Image.Ready || {static_id}.status === Image.Ready)
+			}}
+			AnimatedImage {{
+				id: {anim_id}
+				objectName: "EngineX_BootMode_customAnim"
+				anchors.fill: parent
+				fillMode: Image.PreserveAspectCrop
+				smooth: true
+				cache: false
+				visible: {mode_expr} === "custom" && ({is_anim}) && status === Image.Ready
+				playing: ({running_expr}) && {mode_expr} === "custom" && ({is_anim}) && {custom_url_expr} !== ""
+				source: {mode_expr} === "custom" && ({is_anim}) ? {custom_url_expr} : ""
+			}}
+			Image {{
+				id: {static_id}
+				objectName: "EngineX_BootMode_customStatic"
+				anchors.fill: parent
+				fillMode: Image.PreserveAspectCrop
+				smooth: true
+				cache: false
+				visible: {mode_expr} === "custom" && status === Image.Ready && (!({is_anim}) || {anim_id}.status === Image.Error)
+				source: {mode_expr} === "custom" && {custom_url_expr} !== "" && (!({is_anim}) || {anim_id}.status === Image.Error) ? {custom_url_expr} : ""
+			}}"""
+
+
+CUSTOM_WALLPAPER_LAYER = """	Image {
+		id: scCustomWallpaper
+		objectName: "EngineX_CustomWallpaper"
+		anchors.fill: parent
+		z: -999
+		enabled: false
+		fillMode: Image.PreserveAspectCrop
+		smooth: true
+		asynchronous: true
+		cache: false
+		source: root.scUiTheme === "custom" ? root.scWallpaperUrl : ""
+		opacity: Math.max(0.0, Math.min(0.90, (root.scWallpaperOpacity || 0) / 100.0))
+		visible: root.scWallpaperUrl !== "" && root.scUiTheme === "custom"
+	}
+	Rectangle {
+		id: scCustomWallpaperScrim
+		objectName: "EngineX_CustomWallpaperScrim"
+		anchors.fill: parent
+		z: -998
+		enabled: false
+		color: "#000000"
+		opacity: Math.max(0.20, Math.min(0.75, 0.72 - (root.scWallpaperOpacity || 0) / 180.0))
+		visible: scCustomWallpaper.visible && scCustomWallpaper.status === Image.Ready
+	}
+"""
+
+BOOT_PREVIEW_OVERLAY = """
+		// Live on-deck Boot Animation Preview overlay triggered by /v1/enginex/theme/preview-boot
+		Item {
+			id: scBootPreviewOverlay
+			objectName: "EngineX_BootPreviewOverlay"
+			z: ZValues.SplashScreen
+			parent: Overlay.overlay ? Overlay.overlay : uiContainer
+			anchors.fill: parent
+			visible: root.scBootPreviewVisible
+			enabled: visible
+
+			Rectangle {
+				anchors.fill: parent
+				color: "#000000"
+				visible: root.scBootAnim === "stock" || (root.scBootAnim === "custom" && scPreviewCustomAnim.status !== Image.Ready && scPreviewCustomStatic.status !== Image.Ready)
+				Image {
+					anchors.fill: parent
+					fillMode: Image.PreserveAspectCrop
+					source: root.scBootPreviewVisible ? Qt.resolvedUrl("./img/SplashScreen" + (PlanckGUI.views.isPortrait ? "_portrait" : PlanckGUI.views.isAspect16x9 ? "_16x9" : "") + ".png") : ""
+				}
+			}
+""" + _boot_anim_modes_qml(
+    "scPreview",
+    "root.scBootAnim",
+    "root.scBootPreviewVisible",
+    "root.scBootPreviewCustomUrl",
+    "scPreviewCustomAnim",
+    "scPreviewCustomStatic",
+) + """
+			Rectangle {
+				anchors.horizontalCenter: parent.horizontalCenter
+				anchors.bottom: parent.bottom
+				anchors.bottomMargin: 28
+				height: 40
+				width: Math.min(parent.width - 48, scBootPreviewHint.implicitWidth + 32)
+				radius: 20
+				color: "#cc0b0f16"
+				border.width: 1
+				border.color: "#4400e5ff"
+				Text {
+					id: scBootPreviewHint
+					anchors.centerIn: parent
+					text: root.scT("Boot Animation Preview") + " · " + root.scT("Tap to dismiss")
+					color: "#e6eef8"
+					font.pixelSize: 16
+					font.bold: true
+				}
+			}
+
+			MouseArea {
+				anchors.fill: parent
+				onClicked: root.scDismissBootPreview()
+			}
+		}
+"""
+
+SPLASH_SCREEN_CUSTOM_PROPS = """
+        property string bootAnim: "stock"
+        property string customSplashUrl: ""
+        readonly property bool ackActive: splashscreen.hasConfirmation && splashscreen.isReady
+        readonly property bool customIsAnimated: /\\.(gif|webp)$/i.test(customSplashUrl)
+        readonly property bool customSplashReady: (customIsAnimated && customSplashAnim.status === Image.Ready) || customSplashStatic.status === Image.Ready
+        readonly property bool showStockSplash: ackActive || bootAnim === "stock" || (bootAnim === "custom" && !customSplashReady)
+        readonly property bool animRunning: splashscreenLoader.active && !ackActive
+
+        function readLocalText(url, cb) {
+            try {
+                var x = new XMLHttpRequest()
+                x.open("GET", url)
+                x.onreadystatechange = function() {
+                    if (x.readyState !== 4) return
+                    var ok = (x.status === 0 || x.status === 200) && x.responseText
+                    if (typeof cb === "function") cb(ok ? String(x.responseText) : "")
+                }
+                x.send()
+            } catch (e) {
+                if (typeof cb === "function") cb("")
+            }
+        }
+
+        function readBootSplashConfig() {
+            readLocalText("file:///data/enginex/ui/settings.conf", function(conf) {
+                var mode = "stock"
+                try {
+                    if (conf) {
+                        var lines = conf.split(/\\r?\\n/)
+                        for (var i = 0; i < lines.length; i++) {
+                            var eq = lines[i].indexOf("=")
+                            if (eq < 0) continue
+                            var k = lines[i].slice(0, eq).trim()
+                            var v = lines[i].slice(eq + 1).trim()
+                            if (k === "boot_anim" && (v === "stock" || v === "cyber" || v === "vinyl" || v === "minimal" || v === "custom")) {
+                                mode = v
+                            }
+                        }
+                    }
+                } catch (e) {
+                    mode = "stock"
+                }
+                if (mode !== "custom") {
+                    bootAnim = mode
+                    customSplashUrl = ""
+                    return
+                }
+                readLocalText("file:///data/enginex/ui/boot-splash.json", function(raw) {
+                    var customUrl = ""
+                    var resolvedMode = "custom"
+                    try {
+                        if (raw) {
+                            var meta = JSON.parse(raw)
+                            var f = meta && typeof meta.file === "string" ? meta.file.trim() : ""
+                            if (f && f.indexOf("/") < 0 && f.indexOf("\\\\") < 0 && f.indexOf("..") < 0) {
+                                customUrl = "file:///data/enginex/ui/" + f
+                            }
+                        }
+                    } catch (e) {
+                        resolvedMode = "stock"
+                        customUrl = ""
+                    }
+                    bootAnim = resolvedMode
+                    customSplashUrl = customUrl
+                })
+            })
+        }
+
+        Component.onCompleted: readBootSplashConfig()
+"""
+
+SPLASH_SCREEN_CUSTOM_LAYER = """        Item {
+            id: customBootLayer
+            objectName: "EngineX_CustomBootSplash"
+            anchors.fill: parent
+            visible: !splashscreen.ackActive && splashscreen.bootAnim !== "stock"
+""" + _boot_anim_modes_qml(
+    "splash",
+    "splashscreen.bootAnim",
+    "splashscreen.animRunning",
+    "splashscreen.customSplashUrl",
+    "customSplashAnim",
+    "customSplashStatic",
+) + """
+        }
+
 """
 
 # One field of a WebDAV or NAS server typed on the deck: stock EmbeddedTextInputLayout
@@ -8350,6 +9189,29 @@ IME_ENTRIES = ("""
 		},
 """ + switch_entry("Fuzzy Pinyin", "scImeFuzzy", "imeFuzzy", '\t\t\tobjectName: "EngineX_ImeFuzzy"\n'))
 
+THEME_BOOT_ENTRIES = ("""
+		EntryBase.ListEntry {
+			objectName: "EngineX_UiTheme"
+			text: "UI Skin"
+			readonly property var ids: ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
+			values: ["Stock", "Club OLED", "Cyber Neon", "Club Pro Blue", "Emerald Pulse", "Crimson Club", "Custom"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scUiTheme))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scUiTheme) root.scCall("uiTheme=" + ids[index])
+			}
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_BootAnim"
+			text: "Boot Animation"
+			readonly property var ids: ["stock", "cyber", "vinyl", "minimal", "custom"]
+			values: ["Stock", "Cyber Pulse", "Vinyl Spin", "Minimal Dark", "Custom"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scBootAnim))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scBootAnim) root.scCall("bootAnim=" + ids[index])
+			}
+		},
+""" + switch_entry("StageLinQ Bridge", "scStageLinqRelay", "stageLinqRelay", '\t\t\tobjectName: "EngineX_StageLinqRelay"\n'))
+
 # Hijacked Skins/Embedded/Items/Keyboard.qml: wraps stock QtQuick.VirtualKeyboard InputPanel
 # with a 1-tap toggle to a 26-key Chinese Pinyin IME (full/initial/mixed pinyin, typo
 # correction, fuzzy pinyin, word prediction, and persistent user-frequency / custom-phrase
@@ -8387,6 +9249,17 @@ KEYBOARD_QML_BODY = r"""Item {
 
     readonly property string imeBaseUrl: "http://127.0.0.1:8080"
     readonly property int keyGap: isPortraitView ? 5 : 6
+
+    // Skin-harmonized colors (follow EngineOS.UI.Style 1.0 with safe fallbacks)
+    readonly property color skinAccent: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00b0ff"
+    readonly property color skinAccentBright: typeof Style !== "undefined" && Style && Style.active02Color ? Style.active02Color : "#4fc3f7"
+    readonly property color skinAccentDeep: typeof Style !== "undefined" && Style && Style.active03Color ? Style.active03Color : "#133447"
+    readonly property color skinPanelBg: typeof Style !== "undefined" && Style && Style.surface01Color ? Style.surface01Color : "#121519"
+    readonly property color skinKeyBg: typeof Style !== "undefined" && Style && Style.keyboardAlphanumericColor ? Style.keyboardAlphanumericColor : "#262b33"
+    readonly property color skinSpecialBg: typeof Style !== "undefined" && Style && Style.keyboardNonAlphanumericColor ? Style.keyboardNonAlphanumericColor : "#1d2229"
+    readonly property color skinDivider: typeof Style !== "undefined" && Style && Style.gridlinesColor ? Style.gridlinesColor : "#2d3540"
+    readonly property color skinText: typeof Style !== "undefined" && Style && Style.font02Color ? Style.font02Color : "#f2f5f8"
+    readonly property color skinTextMuted: typeof Style !== "undefined" && Style && Style.font01Color ? Style.font01Color : "#8e9aa8"
 
     // Composing, prediction, and multi-segment user-phrase learning state
     property string preeditRaw: ""
@@ -9157,9 +10030,9 @@ KEYBOARD_QML_BODY = r"""Item {
         width: 112
         height: 42
         radius: 10
-        color: nativeSwitchArea.pressed ? "#00b0ff" : "#1f242b"
+        color: nativeSwitchArea.pressed ? kbRoot.skinAccent : kbRoot.skinSpecialBg
         border.width: 1.5
-        border.color: "#00b0ff"
+        border.color: kbRoot.skinAccent
         opacity: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField ? 1.0 : 0.0
         visible: opacity > 0.01 || (kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField)
         enabled: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField
@@ -9178,14 +10051,14 @@ KEYBOARD_QML_BODY = r"""Item {
                 text: "拼"
                 font.pixelSize: 18
                 font.bold: true
-                color: nativeSwitchArea.pressed ? "#0d1117" : "#00b0ff"
+                color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinAccent
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
                 text: "中文"
                 font.pixelSize: 18
                 font.bold: true
-                color: nativeSwitchArea.pressed ? "#0d1117" : "#f2f5f8"
+                color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinText
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -9209,7 +10082,7 @@ KEYBOARD_QML_BODY = r"""Item {
         opacity: kbRoot.kbVisible && kbRoot.useZh ? 1.0 : 0.0
         visible: opacity > 0.01 || (kbRoot.kbVisible && kbRoot.useZh)
         enabled: kbRoot.kbVisible && kbRoot.useZh
-        color: "#121519"
+        color: kbRoot.skinPanelBg
 
         Behavior on y {
             NumberAnimation {
@@ -9237,7 +10110,7 @@ KEYBOARD_QML_BODY = r"""Item {
             anchors.right: parent.right
             anchors.top: parent.top
             height: 1
-            color: "#2d3540"
+            color: kbRoot.skinDivider
         }
 
         // Top Candidate & Composing Bar (~64px)
@@ -9259,9 +10132,9 @@ KEYBOARD_QML_BODY = r"""Item {
                 height: 48
                 width: visible ? Math.min(Math.round(topBar.width * 0.28), Math.max(76, Math.max(preeditText.implicitWidth, corrText.implicitWidth) + 22)) : 0
                 radius: 8
-                color: preeditArea.pressed ? "#00b0ff" : "#1a222c"
+                color: preeditArea.pressed ? kbRoot.skinAccent : kbRoot.skinSpecialBg
                 border.width: 1
-                border.color: "#00b0ff"
+                border.color: kbRoot.skinAccent
 
                 Column {
                     anchors.verticalCenter: parent.verticalCenter
@@ -9278,7 +10151,7 @@ KEYBOARD_QML_BODY = r"""Item {
                         text: kbRoot.preeditDisplay || kbRoot.preeditRaw
                         font.pixelSize: kbRoot.correctionLabel ? 17 : 20
                         font.bold: true
-                        color: preeditArea.pressed ? "#0d1117" : "#4fc3f7"
+                        color: preeditArea.pressed ? "#0d1117" : kbRoot.skinAccentBright
                     }
 
                     Text {
@@ -9311,16 +10184,16 @@ KEYBOARD_QML_BODY = r"""Item {
                 width: visible ? 58 : 0
                 height: 36
                 radius: 8
-                color: "#133447"
+                color: kbRoot.skinAccentDeep
                 border.width: 1
-                border.color: "#00b0ff"
+                border.color: kbRoot.skinAccent
 
                 Text {
                     anchors.centerIn: parent
                     text: "联想"
                     font.pixelSize: 15
                     font.bold: true
-                    color: "#4fc3f7"
+                    color: kbRoot.skinAccentBright
                 }
             }
 
@@ -9339,16 +10212,16 @@ KEYBOARD_QML_BODY = r"""Item {
                     width: 48
                     height: 44
                     radius: 8
-                    color: drawerBtnArea.pressed ? "#00b0ff" : (kbRoot.drawerOpen ? "#173245" : "#1d2229")
+                    color: drawerBtnArea.pressed ? kbRoot.skinAccent : (kbRoot.drawerOpen ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
                     border.width: 1
-                    border.color: kbRoot.drawerOpen ? "#00b0ff" : "#303844"
+                    border.color: kbRoot.drawerOpen ? kbRoot.skinAccent : kbRoot.skinDivider
 
                     Text {
                         anchors.centerIn: parent
                         text: kbRoot.drawerOpen ? "▴" : "▾"
                         font.pixelSize: 22
                         font.bold: true
-                        color: drawerBtnArea.pressed ? "#0d1117" : (kbRoot.drawerOpen ? "#4fc3f7" : "#f2f5f8")
+                        color: drawerBtnArea.pressed ? "#0d1117" : (kbRoot.drawerOpen ? kbRoot.skinAccentBright : kbRoot.skinText)
                     }
 
                     MouseArea {
@@ -9364,9 +10237,9 @@ KEYBOARD_QML_BODY = r"""Item {
                     width: 64
                     height: 44
                     radius: 8
-                    color: fuzzyBtnArea.pressed ? "#00b0ff" : (kbRoot.fuzzyOn ? "#133447" : "#1d2229")
+                    color: fuzzyBtnArea.pressed ? kbRoot.skinAccent : (kbRoot.fuzzyOn ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
                     border.width: 1
-                    border.color: kbRoot.fuzzyOn ? "#00b0ff" : "#303844"
+                    border.color: kbRoot.fuzzyOn ? kbRoot.skinAccent : kbRoot.skinDivider
 
                     Row {
                         anchors.centerIn: parent
@@ -9376,13 +10249,13 @@ KEYBOARD_QML_BODY = r"""Item {
                             height: 6
                             radius: 3
                             anchors.verticalCenter: parent.verticalCenter
-                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? "#00b0ff" : "#56606e")
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? kbRoot.skinAccent : kbRoot.skinTextMuted)
                         }
                         Text {
                             text: "模糊"
                             font.pixelSize: 16
                             font.bold: kbRoot.fuzzyOn
-                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? "#4fc3f7" : "#8e9aa8")
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? kbRoot.skinAccentBright : kbRoot.skinTextMuted)
                             anchors.verticalCenter: parent.verticalCenter
                         }
                     }
@@ -9400,16 +10273,16 @@ KEYBOARD_QML_BODY = r"""Item {
                     width: 64
                     height: 44
                     radius: 8
-                    color: topNativeArea.pressed ? "#00b0ff" : "#262b33"
+                    color: topNativeArea.pressed ? kbRoot.skinAccent : kbRoot.skinKeyBg
                     border.width: 1
-                    border.color: "#3c4654"
+                    border.color: kbRoot.skinDivider
 
                     Text {
                         anchors.centerIn: parent
                         text: "原生"
                         font.pixelSize: 16
                         font.bold: true
-                        color: topNativeArea.pressed ? "#0d1117" : "#f2f5f8"
+                        color: topNativeArea.pressed ? "#0d1117" : kbRoot.skinText
                     }
 
                     MouseArea {
@@ -9450,9 +10323,9 @@ KEYBOARD_QML_BODY = r"""Item {
                             width: Math.max(58, candLabel.implicitWidth + 28)
                             radius: 8
                             readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
-                            color: candArea.pressed ? "#00b0ff" : (isPrimary ? "#173245" : "#1c2128")
+                            color: candArea.pressed ? kbRoot.skinAccent : (isPrimary ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
                             border.width: isPrimary ? 1.5 : 1
-                            border.color: candArea.pressed ? "#29b6f6" : (isPrimary ? "#00b0ff" : "#2c333e")
+                            border.color: candArea.pressed ? kbRoot.skinAccentBright : (isPrimary ? kbRoot.skinAccent : kbRoot.skinDivider)
 
                             Text {
                                 id: candLabel
@@ -9460,7 +10333,7 @@ KEYBOARD_QML_BODY = r"""Item {
                                 text: kbRoot.candidateText(modelData)
                                 font.pixelSize: 22
                                 font.bold: candPill.isPrimary
-                                color: candArea.pressed ? "#0d1117" : (candPill.isPrimary ? "#4fc3f7" : "#f2f5f8")
+                                color: candArea.pressed ? "#0d1117" : (candPill.isPrimary ? kbRoot.skinAccentBright : kbRoot.skinText)
                             }
 
                             MouseArea {
@@ -9479,7 +10352,7 @@ KEYBOARD_QML_BODY = r"""Item {
                     visible: kbRoot.displayList.length === 0 && kbRoot.preeditRaw.length === 0
                     text: kbRoot.symbolMode ? "数字 / 符号" : (kbRoot.enSubMode ? "英文直输 · EN" : "中文26键拼音 · 简拼 / 联想 / 纠错 / 模糊音")
                     font.pixelSize: 16
-                    color: "#8e9aa8"
+                    color: kbRoot.skinTextMuted
                 }
             }
         }
@@ -9491,7 +10364,7 @@ KEYBOARD_QML_BODY = r"""Item {
             anchors.right: parent.right
             anchors.top: topBar.bottom
             height: 1
-            color: "#232933"
+            color: kbRoot.skinDivider
         }
 
         // Main 4-Row Key Area
@@ -9548,12 +10421,12 @@ KEYBOARD_QML_BODY = r"""Item {
                                         readonly property bool isSpecial: modelData.kind === "special"
                                         readonly property bool isActive: kbRoot.keyActive(modelData)
                                         color: keyMouse.pressed
-                                            ? (isPrimary ? "#29b6f6" : "#00b0ff")
-                                            : (isPrimary ? "#0095d9" : (isActive ? "#133447" : (isSpecial ? "#1d2229" : "#262b33")))
+                                            ? (isPrimary ? kbRoot.skinAccentBright : kbRoot.skinAccent)
+                                            : (isPrimary ? Qt.darker(kbRoot.skinAccent, 1.35) : (isActive ? kbRoot.skinAccentDeep : (isSpecial ? kbRoot.skinSpecialBg : kbRoot.skinKeyBg)))
                                         border.width: isActive ? 1.5 : 1
                                         border.color: keyMouse.pressed
-                                            ? "#4fc3f7"
-                                            : (isPrimary ? "#29b6f6" : (isActive ? "#00b0ff" : "#313844"))
+                                            ? kbRoot.skinAccentBright
+                                            : (isPrimary || isActive ? kbRoot.skinAccent : kbRoot.skinDivider)
 
                                         Text {
                                             anchors.centerIn: parent
@@ -9563,7 +10436,7 @@ KEYBOARD_QML_BODY = r"""Item {
                                             text: kbRoot.keyLabel(modelData)
                                             font.pixelSize: modelData.kind === "letter" || modelData.kind === "sym" ? 24 : (modelData.act === "space" ? 20 : 19)
                                             font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive
-                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive ? "#4fc3f7" : "#f2f5f8")
+                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive ? kbRoot.skinAccentBright : kbRoot.skinText)
                                         }
 
                                         MouseArea {
@@ -9605,7 +10478,7 @@ KEYBOARD_QML_BODY = r"""Item {
                 z: 10
                 anchors.fill: parent
                 visible: kbRoot.drawerOpen && kbRoot.displayList.length > 0
-                color: "#14181e"
+                color: kbRoot.skinPanelBg
 
                 MouseArea {
                     anchors.fill: parent
@@ -9640,9 +10513,9 @@ KEYBOARD_QML_BODY = r"""Item {
                                 height: 58
                                 radius: 8
                                 readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
-                                color: drawerCellArea.pressed ? "#00b0ff" : (isPrimary ? "#173245" : "#222730")
+                                color: drawerCellArea.pressed ? kbRoot.skinAccent : (isPrimary ? kbRoot.skinAccentDeep : kbRoot.skinKeyBg)
                                 border.width: isPrimary ? 1.5 : 1
-                                border.color: drawerCellArea.pressed ? "#29b6f6" : (isPrimary ? "#00b0ff" : "#303844")
+                                border.color: drawerCellArea.pressed ? kbRoot.skinAccentBright : (isPrimary ? kbRoot.skinAccent : kbRoot.skinDivider)
 
                                 Text {
                                     anchors.centerIn: parent
@@ -9652,7 +10525,7 @@ KEYBOARD_QML_BODY = r"""Item {
                                     text: kbRoot.candidateText(modelData)
                                     font.pixelSize: 22
                                     font.bold: drawerCell.isPrimary
-                                    color: drawerCellArea.pressed ? "#0d1117" : (drawerCell.isPrimary ? "#4fc3f7" : "#f2f5f8")
+                                    color: drawerCellArea.pressed ? "#0d1117" : (drawerCell.isPrimary ? kbRoot.skinAccentBright : kbRoot.skinText)
                                 }
 
                                 MouseArea {
@@ -9671,14 +10544,14 @@ KEYBOARD_QML_BODY = r"""Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     height: 46
-                    color: "#1a1f26"
+                    color: kbRoot.skinSpecialBg
 
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
                         height: 1
-                        color: "#2d3540"
+                        color: kbRoot.skinDivider
                     }
 
                     Text {
@@ -9686,7 +10559,7 @@ KEYBOARD_QML_BODY = r"""Item {
                         text: "▴ 收起候选"
                         font.pixelSize: 17
                         font.bold: true
-                        color: drawerCloseArea.pressed ? "#00b0ff" : "#8e9aa8"
+                        color: drawerCloseArea.pressed ? kbRoot.skinAccent : kbRoot.skinTextMuted
                     }
 
                     MouseArea {
@@ -12770,12 +13643,14 @@ def edits(dev: bool):
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
-            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
+            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + CUSTOM_WALLPAPER_LAYER + f"\n	Connections {{\n		target: planckQuickView\n"),
             # The overlay (Control Center, popups) fills uiContainer's unscaled box: scale it
             # the same way about the same centre, or its top bar sits above the screen.
             ("		Overlay.overlay.anchors.fill = uiContainer\n",
              "		Overlay.overlay.anchors.fill = uiContainer\n		Overlay.overlay.scale = Qt.binding(function() { return uiContainer.scale })\n"),
-            ("		id: uiContainer\n", "		id: uiContainer\n" + (LOGIN_POPUP_OPEN_530 + LOGIN_DIALOG.replace("@LOGIN_LAYER@", LOGIN_LAYER_530) + LOGIN_POPUP_CLOSE_530) + USB_PREPARING_BANNER),
+            ("		id: uiContainer\n", "		id: uiContainer\n" + (LOGIN_POPUP_OPEN_530 + LOGIN_DIALOG.replace("@LOGIN_LAYER@", LOGIN_LAYER_530) + LOGIN_POPUP_CLOSE_530) + USB_PREPARING_BANNER + BOOT_PREVIEW_OVERLAY),
+            ("                Rectangle {\n                    anchors.fill: parent\n                    color: Style.base01Color\n",
+             "                Rectangle {\n                    anchors.fill: parent\n                    color: (root.scUiTheme === \"custom\" && root.scWallpaperUrl !== \"\" && scCustomWallpaper.status === Image.Ready) ? \"transparent\" : Style.base01Color\n"),
             # UI Scale: QT_SCALE_FACTOR leaves a black band under EGLFS (nativeScreenSize and
             # defaultScreenSize drift apart), so scale uiContainer itself: it is centred in its
             # parent and scales about its centre, so width*scale stays the screen size and
@@ -12798,11 +13673,17 @@ def edits(dev: bool):
             ("\t\tImage {\n\t\t\tsource:",
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),
+            ("        readonly property bool isReady: PlanckGUI.views.splashScreenController.viewModel.isReady\n",
+             "        readonly property bool isReady: PlanckGUI.views.splashScreenController.viewModel.isReady\n" + SPLASH_SCREEN_CUSTOM_PROPS),
+            ("                : splashscreenLoader.source\n",
+             "                : splashscreenLoader.source\n            id: stockSplashImg\n            visible: splashscreen.showStockSplash\n"),
+            ("        SequentialAnimation {\n", SPLASH_SCREEN_CUSTOM_LAYER + "        SequentialAnimation {\n"),
         ],
         # Hijack stock on-screen keyboard with 1-tap toggle between native Engine OS keyboard
         # and EngineX 26-key Chinese Pinyin IME (password fields always stay on native keyboard).
         ROOT + "Items/Keyboard.qml": [
-            ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\nimport EngineOS.UI.Style 1.0\n"),
             (
                 "InputPanel {\n"
                 "    id: inputPanel\n"
@@ -13014,7 +13895,7 @@ def edits(dev: bool):
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + IME_ENTRIES + LED_ENTRY + FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + IME_ENTRIES + THEME_BOOT_ENTRIES + LED_ENTRY + FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -16590,6 +17471,20 @@ _BUILTIN_I18N = {
     "Native": {"zh-Hans": "原生", "zh-Hant": "原生", "es": "Nativo"},
     "Chinese Pinyin": {"zh-Hans": "中文拼音", "zh-Hant": "中文拼音", "es": "Pinyin chino"},
     "Fuzzy Pinyin": {"zh-Hans": "模糊音", "zh-Hant": "模糊音", "es": "Pinyin aproximado"},
+    "UI Skin": {"zh-Hans": "界面皮肤", "zh-Hant": "介面皮膚", "es": "Tema de interfaz"},
+    "Club OLED": {"zh-Hans": "暗夜 OLED", "zh-Hant": "暗夜 OLED", "es": "OLED Club"},
+    "Cyber Neon": {"zh-Hans": "赛博霓虹", "zh-Hant": "賽博霓虹", "es": "Neón Ciber"},
+    "Club Pro Blue": {"zh-Hans": "先锋钴蓝", "zh-Hant": "先鋒鈷藍", "es": "Azul Club Pro"},
+    "Emerald Pulse": {"zh-Hans": "翡翠脉冲", "zh-Hant": "翡翠脈衝", "es": "Pulso Esmeralda"},
+    "Crimson Club": {"zh-Hans": "绯红打碟", "zh-Hant": "緋紅打碟", "es": "Carmesí Club"},
+    "Custom": {"zh-Hans": "自定义", "zh-Hant": "自訂", "es": "Personalizado"},
+    "Boot Animation": {"zh-Hans": "开机动画", "zh-Hant": "開機動畫", "es": "Animación de inicio"},
+    "Cyber Pulse": {"zh-Hans": "赛博脉冲", "zh-Hant": "賽博脈衝", "es": "Pulso Ciber"},
+    "Vinyl Spin": {"zh-Hans": "黑胶旋转", "zh-Hant": "黑膠旋轉", "es": "Vinilo giratorio"},
+    "Minimal Dark": {"zh-Hans": "极简暗黑", "zh-Hant": "極簡暗黑", "es": "Oscuro minimalista"},
+    "StageLinQ Bridge": {"zh-Hans": "StageLinQ 桥接", "zh-Hant": "StageLinQ 橋接", "es": "Puente StageLinQ"},
+    "Boot Animation Preview": {"zh-Hans": "开机动画预览", "zh-Hant": "開機動畫預覽", "es": "Vista previa de inicio"},
+    "Tap to dismiss": {"zh-Hans": "轻触任意处关闭", "zh-Hant": "輕觸任意處關閉", "es": "Toca para cerrar"},
 }
 
 

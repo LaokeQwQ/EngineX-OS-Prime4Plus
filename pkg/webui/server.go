@@ -140,6 +140,9 @@ type Config struct {
 	// Factory is useful for embedded integrations and deterministic tests.
 	Factory func(provider string, guest bool, userID string) (providers.Provider, error)
 
+	// StageLinQAddr overrides the passive StageLinQ UDP listener address in tests (e.g. "127.0.0.1:0").
+	StageLinQAddr string
+
 	// Optional in-process callbacks used by stream-sync when hosting embedded services.
 	OnProlinkChange      func(bool)
 	OnHookFeaturesChange func()
@@ -325,6 +328,12 @@ type Server struct {
 	imeOnce          sync.Once
 	imeEngine        *pinyin.Engine
 	imeFuzzyDisabled atomic.Bool
+
+	stageLinq        *stageLinqMonitor
+	stageLinqRelayOn atomic.Bool
+	bootPreviewSeq   atomic.Int64
+	themeRev         atomic.Int64
+	themeMu          sync.Mutex
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -618,6 +627,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.startRekordboxOnDemand()
 	s.RegisterTunnelRoutes()
 	s.RegisterIMERoutes()
+	s.RegisterThemeRoutes()
+	s.RegisterNetworkRoutes()
+	s.startStageLinQ()
 	// Resume before accepting requests: a delayed resume could see a newly
 	// enabled tunnel and restart it underneath its first Configure call.
 	s.tunnelResume()
@@ -945,6 +957,7 @@ func (s *Server) Close() {
 	delete(postedDevices, s)
 	prolinkMu.Unlock()
 	s.closeBroadcast()
+	s.closeStageLinQ()
 	tunnelRoutesRegistered.Delete(s)
 	if m, ok := tunnelManagers.LoadAndDelete(s); ok {
 		m.(*TunnelManager).Stop() // its helper process does not outlive the server

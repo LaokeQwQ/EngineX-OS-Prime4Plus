@@ -199,6 +199,8 @@ var (
 	uiPerfProfiles     = []string{"balanced", "performance", "cool"}
 	uiGitHubMirrors    = []string{"auto", "gh-proxy", "off"}
 	uiImeModes         = []string{"native", "zh"}
+	uiThemes           = []string{"stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"}
+	uiBootAnims        = []string{"stock", "cyber", "vinyl", "minimal", "custom"}
 	// Per-button Color FX matrix for PRIME 4+'s 4 physical Sweep FX buttons (Filter, Echo, Wash, Noise).
 	uiColorFxSlotStyleDefaults = []string{"stock", "stock", "stock", "stock"}
 	uiColorFxSlotStyles        = []string{"stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
@@ -458,6 +460,11 @@ type uiSettings struct {
 	GitHubMirror        string   `json:"githubMirror"`
 	ImeMode             string   `json:"imeMode"`
 	ImeFuzzy            bool     `json:"imeFuzzy"`
+	UiTheme             string   `json:"uiTheme"`
+	BootAnim            string   `json:"bootAnim"`
+	StageLinqRelay      bool     `json:"stageLinqRelay"`
+	ThemeRev            int64    `json:"themeRev"`
+	BootPreviewSeq      int64    `json:"bootPreviewSeq"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -568,6 +575,7 @@ func (s *Server) loadUI() uiSettings {
 		FanMode: "auto", PerfProfile: "balanced", AutoGC: true,
 		ColorFxSlots: slices.Clone(uiColorFxSlotStyleDefaults), GitHubMirror: "auto",
 		ImeMode: "native", ImeFuzzy: true,
+		UiTheme: "stock", BootAnim: "stock",
 	}
 	b, _ := readSettingsBytes(s.uiDir())
 	for _, line := range strings.Split(string(b), "\n") {
@@ -786,6 +794,16 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "ime_fuzzy":
 			v.ImeFuzzy = val != "0" && !strings.EqualFold(val, "false")
+		case "ui_theme":
+			if slices.Contains(uiThemes, val) {
+				v.UiTheme = val
+			}
+		case "boot_anim":
+			if slices.Contains(uiBootAnims, val) {
+				v.BootAnim = val
+			}
+		case "stagelinq_relay":
+			v.StageLinqRelay = val == "1" || strings.EqualFold(val, "true")
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
 		case "webdav":
@@ -815,6 +833,9 @@ func (s *Server) loadUI() uiSettings {
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
 	s.prolinkShareOn.Store(v.ProlinkShare)
 	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
+	s.stageLinqRelayOn.Store(v.StageLinqRelay)
+	v.ThemeRev = s.themeRev.Load()
+	v.BootPreviewSeq = s.bootPreviewSeq.Load()
 	return v
 }
 
@@ -845,6 +866,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		if err == nil {
 			s.prolinkShareOn.Store(v.ProlinkShare)
 			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
+			s.stageLinqRelayOn.Store(v.StageLinqRelay)
 			s.applyShadowFlags(v)
 			s.syncSpotifyMDNS(v)
 			s.wakeProlinkExport()
@@ -863,6 +885,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
 			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)
+			s.stageLinqRelayOn.Store(prev.StageLinqRelay)
 		}
 		endMut(err == nil)
 	}()
@@ -1049,6 +1072,15 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.ImeFuzzy {
 		text += "ime_fuzzy=0\n"
+	}
+	if slices.Contains(uiThemes, v.UiTheme) && v.UiTheme != "stock" {
+		text += "ui_theme=" + v.UiTheme + "\n"
+	}
+	if slices.Contains(uiBootAnims, v.BootAnim) && v.BootAnim != "stock" {
+		text += "boot_anim=" + v.BootAnim + "\n"
+	}
+	if v.StageLinqRelay {
+		text += "stagelinq_relay=1\n"
 	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
@@ -1876,6 +1908,43 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ImeFuzzy = b
+	}
+	if q.Has("uiTheme") || q.Has("ui_theme") {
+		val := q.Get("uiTheme")
+		if !q.Has("uiTheme") {
+			val = q.Get("ui_theme")
+		}
+		if !slices.Contains(uiThemes, val) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.UiTheme = val
+	}
+	if q.Has("bootAnim") || q.Has("boot_anim") {
+		val := q.Get("bootAnim")
+		if !q.Has("bootAnim") {
+			val = q.Get("boot_anim")
+		}
+		if !slices.Contains(uiBootAnims, val) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.BootAnim = val
+	}
+	if q.Has("stageLinqRelay") || q.Has("stagelinq_relay") {
+		raw := q.Get("stageLinqRelay")
+		if !q.Has("stageLinqRelay") {
+			raw = q.Get("stagelinq_relay")
+		}
+		b, ok := parseBoolParam(raw)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StageLinqRelay = b
 	}
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")

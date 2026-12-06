@@ -364,6 +364,48 @@ find "$ENGINEX_SYS_ROOT" "$ENGINEX_PROC_ROOT" -type f -exec sha256sum {} + | sor
 cmp -s "$MOCK_ROOT/before" "$MOCK_ROOT/after" || fail 'performance tuning is not idempotent'
 ok 'CPU/GPU clocks, sysctl, read-ahead and schedulers are set and idempotent; IRQs, IRQ threads, Engine threads and the workqueue mask are left to stock'
 
+# Auto-BBR probing + low-bufferbloat TCP/UDP/multicast + loose rp_filter=2 across dual-homed NICs.
+mkdir -p "$ENGINEX_PROC_ROOT/sys/net/ipv4/conf/"{all,default,eth0,wlan0,lo}
+for knob in net/core/rmem_default net/core/wmem_default \
+    net/ipv4/tcp_congestion_control net/ipv4/tcp_notsent_lowat net/ipv4/tcp_autocorking \
+    net/ipv4/tcp_sack net/ipv4/tcp_dsack net/ipv4/tcp_window_scaling net/ipv4/tcp_timestamps \
+    net/ipv4/tcp_rfc1337 net/ipv4/tcp_fin_timeout net/ipv4/tcp_keepalive_time \
+    net/ipv4/tcp_keepalive_intvl net/ipv4/tcp_keepalive_probes net/ipv4/igmp_max_memberships; do
+    printf '99\n' > "$ENGINEX_PROC_ROOT/sys/$knob"
+done
+for iface in all default eth0 wlan0 lo; do
+    printf '1\n' > "$ENGINEX_PROC_ROOT/sys/net/ipv4/conf/$iface/rp_filter"
+done
+# Stock PRIME 4+ 5.4.0 signed kernel (cubic + reno only): fq_codel + cubic.
+printf 'cubic reno\n' > "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_available_congestion_control"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has fq_codel "$ENGINEX_PROC_ROOT/sys/net/core/default_qdisc"
+has cubic "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_congestion_control"
+has 262144 "$ENGINEX_PROC_ROOT/sys/net/core/rmem_default"
+has 262144 "$ENGINEX_PROC_ROOT/sys/net/core/wmem_default"
+has 16384 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_notsent_lowat"
+has 0 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_autocorking"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_sack"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_dsack"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_window_scaling"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_timestamps"
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_rfc1337"
+has 15 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_fin_timeout"
+has 60 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_keepalive_time"
+has 10 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_keepalive_intvl"
+has 6 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_keepalive_probes"
+has 64 "$ENGINEX_PROC_ROOT/sys/net/ipv4/igmp_max_memberships"
+for iface in all default eth0 wlan0; do
+    has 2 "$ENGINEX_PROC_ROOT/sys/net/ipv4/conf/$iface/rp_filter"
+done
+has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/conf/lo/rp_filter"
+# Kernel with tcp_bbr available: auto-enables fq + bbr.
+printf 'cubic reno bbr\n' > "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_available_congestion_control"
+sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has fq "$ENGINEX_PROC_ROOT/sys/net/core/default_qdisc"
+has bbr "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_congestion_control"
+ok 'Auto-BBR selects fq+bbr when tcp_bbr is available and fq_codel+cubic otherwise, with low-bufferbloat TCP, igmp_max_memberships=64, and rp_filter=2'
+
 # No thread sweeper any more: the script leaves nothing running behind Engine.
 printf '#!/bin/sh\ntouch "$MOCK_ROOT/slept"\n' > "$TMP/bin/sleep"
 chmod +x "$TMP/bin/sleep"

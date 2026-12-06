@@ -1108,6 +1108,107 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             run_tune()
             self.assertEqual((od / 'sampling_rate').read_text().strip(), '50000')
 
+    def test_perf_tune_auto_bbr_low_bufferbloat_and_rp_filter(self):
+        """Auto-BBR probes tcp_available_congestion_control (bbr -> fq+bbr; cubic/reno -> fq_codel+cubic),
+        sets low-bufferbloat TCP/multicast knobs (tcp_notsent_lowat=16384, tcp_autocorking=0,
+        igmp_max_memberships=64), and enables loose rp_filter=2 on all/default/eth0/wlan0."""
+        with tempfile.TemporaryDirectory(prefix='p4p-bbr-net-') as td:
+            root = Path(td)
+            sys_root = root / 'sys'
+            proc_root = root / 'proc'
+            ui_dir = root / 'ui'
+            sys_root.mkdir()
+            ui_dir.mkdir()
+
+            knobs = (
+                'sys/net/core/rmem_default',
+                'sys/net/core/wmem_default',
+                'sys/net/core/rmem_max',
+                'sys/net/core/wmem_max',
+                'sys/net/core/default_qdisc',
+                'sys/net/ipv4/tcp_congestion_control',
+                'sys/net/ipv4/tcp_available_congestion_control',
+                'sys/net/ipv4/tcp_notsent_lowat',
+                'sys/net/ipv4/tcp_autocorking',
+                'sys/net/ipv4/tcp_sack',
+                'sys/net/ipv4/tcp_dsack',
+                'sys/net/ipv4/tcp_window_scaling',
+                'sys/net/ipv4/tcp_timestamps',
+                'sys/net/ipv4/tcp_rfc1337',
+                'sys/net/ipv4/tcp_fin_timeout',
+                'sys/net/ipv4/tcp_keepalive_time',
+                'sys/net/ipv4/tcp_keepalive_intvl',
+                'sys/net/ipv4/tcp_keepalive_probes',
+                'sys/net/ipv4/igmp_max_memberships',
+                'sys/net/ipv4/conf/all/rp_filter',
+                'sys/net/ipv4/conf/default/rp_filter',
+                'sys/net/ipv4/conf/eth0/rp_filter',
+                'sys/net/ipv4/conf/wlan0/rp_filter',
+                'sys/net/ipv4/conf/lo/rp_filter',
+            )
+            for rel in knobs:
+                p = proc_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text('1\n')
+
+            env = {
+                **os.environ,
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_SYS_ROOT': str(sys_root),
+                'ENGINEX_PROC_ROOT': str(proc_root),
+                'ENGINEX_UI_DIR': str(ui_dir),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui_dir),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
+            }
+
+            def run_tune():
+                r = subprocess.run(['sh', str(PERF_TUNE)], env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stderr, '', f'quiet net knobs must not emit warnings: {r.stderr}')
+
+            # 1. Stock PRIME 4+ 5.4.0 signed kernel (cubic + reno only): fq_codel + cubic.
+            (proc_root / 'sys/net/ipv4/tcp_available_congestion_control').write_text('cubic reno\n')
+            run_tune()
+            expected_common = {
+                'sys/net/core/rmem_default': '262144',
+                'sys/net/core/wmem_default': '262144',
+                'sys/net/ipv4/tcp_notsent_lowat': '16384',
+                'sys/net/ipv4/tcp_autocorking': '0',
+                'sys/net/ipv4/tcp_sack': '1',
+                'sys/net/ipv4/tcp_dsack': '1',
+                'sys/net/ipv4/tcp_window_scaling': '1',
+                'sys/net/ipv4/tcp_timestamps': '1',
+                'sys/net/ipv4/tcp_rfc1337': '1',
+                'sys/net/ipv4/tcp_fin_timeout': '15',
+                'sys/net/ipv4/tcp_keepalive_time': '60',
+                'sys/net/ipv4/tcp_keepalive_intvl': '10',
+                'sys/net/ipv4/tcp_keepalive_probes': '6',
+                'sys/net/ipv4/igmp_max_memberships': '64',
+                'sys/net/ipv4/conf/all/rp_filter': '2',
+                'sys/net/ipv4/conf/default/rp_filter': '2',
+                'sys/net/ipv4/conf/eth0/rp_filter': '2',
+                'sys/net/ipv4/conf/wlan0/rp_filter': '2',
+                'sys/net/ipv4/conf/lo/rp_filter': '1',
+            }
+            for rel, want in expected_common.items():
+                self.assertEqual((proc_root / rel).read_text().strip(), want, rel)
+            self.assertEqual((proc_root / 'sys/net/core/default_qdisc').read_text().strip(), 'fq_codel')
+            self.assertEqual((proc_root / 'sys/net/ipv4/tcp_congestion_control').read_text().strip(), 'cubic')
+
+            # 2. BBR-capable kernel (cubic reno bbr): auto-switches to fq + bbr.
+            (proc_root / 'sys/net/ipv4/tcp_available_congestion_control').write_text('cubic reno bbr\n')
+            run_tune()
+            self.assertEqual((proc_root / 'sys/net/core/default_qdisc').read_text().strip(), 'fq')
+            self.assertEqual((proc_root / 'sys/net/ipv4/tcp_congestion_control').read_text().strip(), 'bbr')
+
+            # 3. Reno-only kernel (neither bbr nor cubic): fq_codel, leaves tcp_congestion_control untouched.
+            (proc_root / 'sys/net/ipv4/tcp_available_congestion_control').write_text('reno\n')
+            (proc_root / 'sys/net/ipv4/tcp_congestion_control').write_text('reno\n')
+            run_tune()
+            self.assertEqual((proc_root / 'sys/net/core/default_qdisc').read_text().strip(), 'fq_codel')
+            self.assertEqual((proc_root / 'sys/net/ipv4/tcp_congestion_control').read_text().strip(), 'reno')
+
 
 if __name__ == '__main__':
     unittest.main()

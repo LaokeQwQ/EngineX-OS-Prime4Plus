@@ -466,6 +466,8 @@ const arpConf = "/proc/sys/net/ipv4/conf"
 // was answered there, with the cable's hardware address. Either way the router then sent
 // that address's traffic to the cable, where a socket bound to wlan0 never gets it:
 // Engine's Wi-Fi online check is one, it timed out and Engine disconnected Wi-Fi.
+// It also enables loose reverse-path filtering (rp_filter 2) when present so dual-homed
+// StageLinQ and Pro DJ Link UDP traffic is never dropped by strict rp_filter=1.
 func ownARPAddress(conf string) error {
 	for _, dev := range []string{"eth0", "wlan0"} {
 		for _, set := range [][2]string{{"arp_announce", "2"}, {"arp_ignore", "1"}} {
@@ -473,13 +475,18 @@ func ownARPAddress(conf string) error {
 				return err
 			}
 		}
+		rpPath := filepath.Join(conf, dev, "rp_filter")
+		if _, err := os.Stat(rpPath); err == nil {
+			_ = os.WriteFile(rpPath, []byte("2"), 0o644)
+		}
 	}
 	return nil
 }
 
-// ownARPReady reports whether eth0 and wlan0 already carry arp_announce=2 and
-// arp_ignore=1 so steady-state guard passes stay read-only while an interface
-// reset (which restores kernel defaults 0/0) is detected before DHCP completes.
+// ownARPReady reports whether eth0 and wlan0 already carry arp_announce=2,
+// arp_ignore=1, and (when present) rp_filter=2 so steady-state guard passes
+// stay read-only while an interface reset (which restores kernel defaults)
+// is detected before DHCP completes.
 func ownARPReady(conf string) bool {
 	for _, dev := range []string{"eth0", "wlan0"} {
 		for _, want := range [][2]string{{"arp_announce", "2"}, {"arp_ignore", "1"}} {
@@ -487,6 +494,10 @@ func ownARPReady(conf string) bool {
 			if err != nil || strings.TrimSpace(string(b)) != want[1] {
 				return false
 			}
+		}
+		rpPath := filepath.Join(conf, dev, "rp_filter")
+		if b, err := os.ReadFile(rpPath); err == nil && strings.TrimSpace(string(b)) != "2" {
+			return false
 		}
 	}
 	return true

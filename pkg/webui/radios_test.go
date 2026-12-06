@@ -214,6 +214,76 @@ func TestGuardRoutesReappliesARPAfterInterfaceReset(t *testing.T) {
 	}
 }
 
+func TestOwnARPAndRPFilterAppliedAndRestoredAfterReset(t *testing.T) {
+	dir := t.TempDir()
+	conf, table := filepath.Join(dir, "conf"), filepath.Join(dir, "table")
+	writeStock := func(dev string) {
+		os.MkdirAll(filepath.Join(conf, dev), 0o755)
+		os.WriteFile(filepath.Join(conf, dev, "arp_announce"), []byte("0\n"), 0o644)
+		os.WriteFile(filepath.Join(conf, dev, "arp_ignore"), []byte("0\n"), 0o644)
+		os.WriteFile(filepath.Join(conf, dev, "rp_filter"), []byte("1\n"), 0o644)
+	}
+	readVal := func(rel string) string {
+		b, _ := os.ReadFile(filepath.Join(conf, rel))
+		return strings.TrimSpace(string(b))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ip"), []byte("#!/bin/sh\nif [ \"$2\" = show ]; then cat '"+table+"'; fi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeStock("lo")
+	writeStock("eth0")
+	writeStock("wlan0")
+	os.WriteFile(table, nil, 0o644)
+
+	if ownARPReady(conf) {
+		t.Fatal("ownARPReady returned true while arp/rp_filter still at stock defaults")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); guardRoutes(ctx, conf, 5*time.Millisecond) }()
+	t.Cleanup(func() { cancel(); <-done })
+
+	wantAll := func(what string) {
+		t.Helper()
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+			if readVal("eth0/arp_announce") == "2" && readVal("eth0/arp_ignore") == "1" && readVal("eth0/rp_filter") == "2" &&
+				readVal("wlan0/arp_announce") == "2" && readVal("wlan0/arp_ignore") == "1" && readVal("wlan0/rp_filter") == "2" {
+				return
+			}
+		}
+		t.Fatalf("%s: eth0=(%s,%s,%s) wlan0=(%s,%s,%s), want (2,1,2) on both",
+			what,
+			readVal("eth0/arp_announce"), readVal("eth0/arp_ignore"), readVal("eth0/rp_filter"),
+			readVal("wlan0/arp_announce"), readVal("wlan0/arp_ignore"), readVal("wlan0/rp_filter"))
+	}
+
+	wantAll("initial boot")
+	if !ownARPReady(conf) {
+		t.Fatal("ownARPReady returned false after rp_filter=2 applied")
+	}
+	// Unrelated lo must stay untouched.
+	if got := readVal("lo/rp_filter"); got != "1" {
+		t.Fatalf("lo/rp_filter changed to %q, want 1", got)
+	}
+
+	// Case 1: Only eth0/rp_filter reverts to strict (1) while ARP knobs remain 2/1 -> must be detected and restored!
+	os.WriteFile(filepath.Join(conf, "eth0/rp_filter"), []byte("1\n"), 0o644)
+	if ownARPReady(conf) {
+		t.Fatal("ownARPReady returned true when eth0/rp_filter reverted to 1")
+	}
+	wantAll("after eth0 rp_filter reset to 1")
+
+	// Case 2: wlan0 removed and recreated with stock 0/0/1 -> must restore 2/1/2.
+	if err := os.RemoveAll(filepath.Join(conf, "wlan0")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	writeStock("wlan0")
+	wantAll("after wlan0 remove-and-recreate reset")
+}
+
 func TestOnBatteryPowerMatchesPerfTunePolicy(t *testing.T) {
 	writeSupply := func(root, name string, files map[string]string) {
 		dir := filepath.Join(root, name)
