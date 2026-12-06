@@ -11,6 +11,7 @@ on:
 
 jobs:
   deploy:
+    if: github.repository == 'Cd1s/EngineX-OS'
     runs-on: ubuntu-latest
     permissions:
       contents: read

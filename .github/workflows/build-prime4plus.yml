@@ -1,0 +1,337 @@
+name: Build & Verify EngineX OS (PRIME 4+)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (e.g. v5.4.0.1 or v5.4.0.1-r1; empty = v<version.txt>)"
+        required: false
+        default: ""
+      build_fs_helpers:
+        description: "Build armhf lklfuse (HFS+) and apfs-fuse (APFS) helpers"
+        type: boolean
+        default: true
+
+concurrency:
+  group: prime4plus-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  verify:
+    name: Verify (Go / C-NEON-RT / Overlay / Python)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install verification toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc g++ gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+
+      - name: Static checks, ARMv7 build & shellcheck
+        run: |
+          set -eu
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=linux GOARCH=arm GOARM=7 go build -o /dev/null ./cmd/enginex-suite
+          cmp -s rootfs-overlay/etc/enginex/libengine-ui-hook.so rootfs-overlay/usr/local/lib/enginex/libengine-ui-hook.so
+          python3 tools/ui-mod/check_hook_features.py
+          shellcheck \
+            tools/az01-packer/build-prime4plus.sh \
+            tools/az01-packer/check-release-manifest.sh \
+            tools/az01-packer/sign-release.sh \
+            tools/aacenc/build.sh \
+            tools/stems/run-home-worker.sh
+
+      - name: Rootfs overlay & boot safety tests
+        run: |
+          set -eu
+          bash tests/test_rootfs_overlay.sh
+          bash tests/test_boot_safety.sh
+
+      - name: C DSP, NEON, sanitizer, RT callback & edisksd-hook tests
+        run: |
+          set -eu
+          bash tools/ui-mod/test_fx_selector.sh
+          TMPB=$(mktemp -d)
+          trap 'rm -rf "$TMPB"' EXIT
+          arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' \
+            -o "$TMPB/test_hook_features" tools/ui-mod/test_hook_features.c -ldl -lpthread
+          qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/test_hook_features"
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tools/ui-mod/test_perf_optimizations.c -lsqlite3 -ldl -lpthread -lm -o "$TMPB/test_perf_optimizations"
+          "$TMPB/test_perf_optimizations"
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_asan"
+          "$TMPB/test_color_fx_hook_asan"
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+            tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_tsan"
+          "$TMPB/test_color_fx_hook_tsan"
+          gcc -O2 -Wall -Wextra tools/edisksd-hook/test_edisksd_hook.c -o "$TMPB/test_edisksd_hook" -ldl
+          "$TMPB/test_edisksd_hook"
+          W="-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=pthread_mutex_lock"
+          W="$W,--wrap=pthread_cond_wait,--wrap=read,--wrap=write,--wrap=close,--wrap=usleep"
+          W="$W,--wrap=nanosleep,--wrap=poll,--wrap=fwrite,--wrap=fputs,--wrap=puts,--wrap=fprintf"
+          W="$W,--wrap=vfprintf,--wrap=printf,--wrap=fopen,--wrap=readlink,--wrap=dlsym"
+          gcc -std=gnu11 -O2 -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c $W -ldl -lpthread -lm -o "$TMPB/rt-callback"
+          "$TMPB/rt-callback"
+          "$TMPB/rt-callback" selftest
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard \
+            -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c $W -ldl -lpthread -lm -o "$TMPB/rt-callback-armhf"
+          # Under qemu-arm software emulation, wall-clock misses reflect JIT overhead; strictly verify banned=0 and selftest.
+          arm_rt_out=$(qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" || true)
+          echo "$arm_rt_out"
+          printf '%s\n' "$arm_rt_out" | grep -q 'blocks=5600 .*banned=0 '
+          qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" selftest
+
+      - name: Python unit & packer tests
+        run: |
+          set -eu
+          python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
+          python3 -m unittest \
+            tools/az01-packer/test_data_bundle.py \
+            tools/az01-packer/test_round1_rootfs_and_deploy.py \
+            tools/az01-packer/test_release_manifest.py \
+            tools/az01-packer/test_docs_audit.py \
+            tools/az01-packer/test_ui_mod_bh2.py
+
+      - name: Go race & full package tests
+        run: |
+          set -eu
+          mkdir -p /dev/shm/go-test
+          trap 'rm -rf /dev/shm/go-test' EXIT
+          TMPDIR=/dev/shm/go-test go test -race -count=1 \
+            ./cmd/enginex-installer ./cmd/enginex-sign ./cmd/enginex-stemsd ./cmd/enginex-suite \
+            ./internal/... \
+            ./pkg/analyzer ./pkg/broadcast ./pkg/compat ./pkg/deemixclient ./pkg/djay \
+            ./pkg/enginedb ./pkg/mods ./pkg/prolink ./pkg/providers ./pkg/rbstate \
+            ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
+          TMPDIR=/dev/shm/go-test go test -count=1 ./cmd/enginex-relay
+          TMPDIR=/dev/shm/go-test go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
+          TMPDIR=/dev/shm/go-test go test -race -count=1 ./pkg/webui
+          TMPDIR=/dev/shm/go-test go test -race -count=1 -run 'TestR3_' ./pkg/bridge ./pkg/dbhealer
+          TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/bridge
+          TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/dbhealer
+
+  build-prime4plus:
+    name: Build PRIME 4+ Firmware & Installers
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version & release tag
+        id: meta
+        run: |
+          set -eu
+          VERSION=$(tr -d ' \t\r\n' < rootfs-overlay/etc/enginex/version.txt)
+          TAG=""
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v${VERSION}"
+          fi
+          BUILD_FS="${{ inputs.build_fs_helpers }}"
+          if [ -z "$BUILD_FS" ]; then
+            BUILD_FS="true"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_fs_helpers=${BUILD_FS}" >> "$GITHUB_OUTPUT"
+          echo "Building EngineX OS PRIME 4+ version=${VERSION} tag=${TAG} build_fs_helpers=${BUILD_FS}"
+
+      - name: Configure Ubuntu 24.04 armhf multiarch & install build toolchain
+        run: |
+          set -eu
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          ubuntu_sources = Path("/etc/apt/sources.list.d/ubuntu.sources")
+          if ubuntu_sources.exists():
+              blocks = ubuntu_sources.read_text().strip().split("\n\n")
+              fixed = []
+              for b in blocks:
+                  if "Architectures:" not in b and "Types:" in b:
+                      b = b + "\nArchitectures: amd64"
+                  fixed.append(b)
+              ubuntu_sources.write_text("\n\n".join(fixed) + "\n")
+
+          for p in [Path("/etc/apt/sources.list"), *sorted(Path("/etc/apt/sources.list.d").glob("*.list"))]:
+              if not p.exists():
+                  continue
+              lines = []
+              for line in p.read_text().splitlines():
+                  if re.match(r"^\s*deb(-src)?\s+", line) and "[arch=" not in line and "ports.ubuntu.com" not in line:
+                      line = re.sub(r"^(\s*deb(?:-src)?\s+)(?!\[)", r"\1[arch=amd64] ", line)
+                  lines.append(line)
+              p.write_text("\n".join(lines) + "\n")
+
+          for p in sorted(Path("/etc/apt/sources.list.d").glob("*.sources")):
+              if p.name in ("ubuntu.sources", "ubuntu-armhf.sources"):
+                  continue
+              blocks = p.read_text().strip().split("\n\n")
+              fixed = []
+              for b in blocks:
+                  if "Architectures:" not in b and "Types:" in b and "ports.ubuntu.com" not in b:
+                      b = b + "\nArchitectures: amd64"
+                  fixed.append(b)
+              p.write_text("\n\n".join(fixed) + "\n")
+          PY
+          sudo tee /etc/apt/sources.list.d/ubuntu-armhf.sources >/dev/null <<'EOF'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Architectures: armhf
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl git xz-utils zstd patch file make cmake meson ninja-build pkg-config \
+            python3 bc flex bison libssl-dev libelf-dev \
+            gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            libc6:armhf libc6-dev:armhf zlib1g-dev:armhf libbz2-dev:armhf \
+            e2fsprogs qemu-user
+
+      - name: Cache official PRIME 4+ 5.4.0 firmware & extracted QRC
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-prime4plus-5.4.0
+          key: prime4plus-5.4.0-fw-qrc-d125ea57-v1
+
+      - name: Cache FFmpeg 4.4.3 headers (for enginex-aacenc)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-ffmpeg-headers
+          key: enginex-ffmpeg-4.4.3-${{ hashFiles('tools/aacenc/build.sh') }}
+
+      - name: Cache armhf apfs-fuse helper
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-apfs-fuse
+          key: enginex-apfs-fuse-armhf-${{ hashFiles('tools/apfs-fuse/**') }}
+
+      - name: Cache armhf lklfuse helper
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-lklfuse
+          key: enginex-lklfuse-armhf-${{ hashFiles('prototypes/hfs-lkl/**') }}
+
+      - name: Stage & verify official PRIME4PLUS-5.4.0-Update.img
+        run: |
+          set -eu
+          FW_DIR="$HOME/.cache/enginex-prime4plus-5.4.0"
+          FW_IMG="$FW_DIR/PRIME4PLUS-5.4.0-Update.img"
+          WANT_SHA="d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d"
+          mkdir -p "$FW_DIR"
+          if [ ! -f "$FW_IMG" ] || [ "$(sha256sum "$FW_IMG" | awk '{print $1}')" != "$WANT_SHA" ]; then
+            curl -fsSL --retry 3 -o "$FW_IMG.part" \
+              "https://public.inmusiccdn.com/Engine/5.4.0/RELEASE/dfc200413d8b1d63/PRIME4PLUS-5.4.0-Update.img"
+            echo "${WANT_SHA}  ${FW_IMG}.part" | sha256sum -c -
+            mv "$FW_IMG.part" "$FW_IMG"
+          fi
+
+      - name: Build & cache armhf lklfuse (HFS+ FUSE helper)
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        run: |
+          set -eu
+          CACHE_OUT="$HOME/.cache/enginex-lklfuse"
+          if [ ! -x "$CACHE_OUT/bin/lklfuse" ]; then
+            TMP_BUILD=$(mktemp -d)
+            trap 'rm -rf "$TMP_BUILD"' EXIT
+            BUILD_ROOT="$TMP_BUILD/lkl" OUTPUT_ROOT="$CACHE_OUT" bash prototypes/hfs-lkl/build_lklfuse.sh
+          fi
+          ls -lh "$CACHE_OUT/bin/lklfuse"
+
+      - name: Build PRIME 4+ firmware image, Data Bundle & host installers
+        run: |
+          set -eu
+          FW_IMG="$HOME/.cache/enginex-prime4plus-5.4.0/PRIME4PLUS-5.4.0-Update.img"
+          set -- \
+            --version "${{ steps.meta.outputs.version }}" \
+            --release-tag "${{ steps.meta.outputs.tag }}" \
+            --fw-img "$FW_IMG" \
+            --require-aacenc \
+            --out out/prime4plus
+          if [ "${{ steps.meta.outputs.build_fs_helpers }}" = "true" ]; then
+            set -- "$@" --lklfuse "$HOME/.cache/enginex-lklfuse/bin/lklfuse" --build-fs-helpers
+          fi
+          sh tools/az01-packer/build-prime4plus.sh "$@"
+
+      - name: Validate PRIME 4+ release manifest & bundle contents
+        run: |
+          set -eu
+          sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
+          (cd out/prime4plus && sha256sum -c SHA256SUMS.txt)
+          TMPV=$(mktemp -d)
+          trap 'rm -rf "$TMPV"' EXIT
+          tar -xzf out/prime4plus/PRIME4PLUS-*-EngineX-OS-Data-Bundle.tar.gz -C "$TMPV"
+          TOP=$(echo "$TMPV"/PRIME4PLUS-*-EngineX-OS-Data-Bundle)
+          test -x "$TOP/bin/enginex-suite"
+          test -x "$TOP/bin/enginex-usb-audio"
+          test -x "$TOP/bin/enginex-aacenc"
+          if [ "${{ steps.meta.outputs.build_fs_helpers }}" = "true" ]; then
+            test -x "$TOP/bin/lklfuse"
+            test -x "$TOP/bin/apfs-fuse"
+          fi
+          ls -lh out/prime4plus
+          cat out/prime4plus/SHA256SUMS.txt
+
+      - name: Upload PRIME 4+ build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: enginex-os-prime4plus-${{ steps.meta.outputs.tag }}
+          path: out/prime4plus/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/prime4plus/* --clobber
+          else
+            gh release create "$TAG" out/prime4plus/* \
+              --title "EngineX OS ${TAG} — Denon DJ PRIME 4+" \
+              --generate-notes
+          fi

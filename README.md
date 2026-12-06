@@ -1,241 +1,132 @@
 <div align="center">
 
-<img src="./docs/assets/hero-banner.svg" alt="EngineX OS 5.4.0.1" width="100%">
+# EngineX OS — Denon DJ PRIME 4+ 专属定制版
 
-<br>
+<p>
+  <a href="./README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-00e676?style=for-the-badge" alt="简体中文"></a>
+  <a href="./README.en.md"><img src="https://img.shields.io/badge/English-30363d?style=for-the-badge" alt="English"></a>
+</p>
 
-<a href="./README.md"><img src="https://img.shields.io/badge/English-00e676?style=for-the-badge" alt="English"></a>
-<a href="./README.zh-CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-30363d?style=for-the-badge" alt="简体中文"></a>
-<a href="./README.zh-TW.md"><img src="https://img.shields.io/badge/%E7%B9%81%E9%AB%94%E4%B8%AD%E6%96%87-30363d?style=for-the-badge" alt="繁體中文"></a>
+<p>
+  <a href="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml"><img src="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml/badge.svg" alt="Build PRIME 4+"></a>
+  <img src="https://img.shields.io/badge/Target-Denon%20DJ%20PRIME%204%2B%20(JC11S)-00b0ff?style=flat-square" alt="Denon DJ PRIME 4+ (JC11S)">
+  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.1-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
+  <a href="https://github.com/Cd1s/EngineX-OS"><img src="https://img.shields.io/badge/Upstream-Cd1s%2FEngineX--OS-2ea043?style=flat-square" alt="Upstream Cd1s/EngineX-OS"></a>
+</p>
 
-<br>
+**[简体中文](./README.md)** · **[English](./README.en.md)**
 
-**[Features](#features)** · **[Download & Install](#install)** · **[Screenshots](#gallery)** · **[Benchmarks](#benchmarks)** · **[Sponsor](#sponsor)**
-
-**Online User Guide**: <https://enginexdj.com> · **Roadmap**: <https://enginexdj.com/#roadmap>
+**[专属特性](#features)** · **[问题修复](#fixes)** · **[安装与更新](#install)** · **[安全模式与恢复](#recovery)** · **[从源码构建](#build)** · **[致谢上游](#credits)**
 
 </div>
 
-<br>
+---
 
-**EngineX OS 5.4.0.1** is a custom system built on the official Engine OS 5.4.0 base for all 16 Denon DJ, Numark, and Rane standalone units:
-
-| Generation | Architecture | Models (board) |
-| :--- | :--- | :--- |
-| First generation, 8 models | 32-bit (ARM) | `SC5000 Prime` (JP07) · `SC5000M Prime` (JP08) · `PRIME GO` (JP11) · `SC6000 Prime` (JP13) · `SC6000M Prime` (JP14) · `PRIME 4` (JC11) · `PRIME 2` (JC16) · `Mixstream Pro` (NH08) |
-| Second generation, 6 models | 32-bit (ARM) | `PRIME 4+` (JC11S) · `PRIME GO+` (JP11S) · `SC LIVE 2` (JP20) · `SC LIVE 4` (JP21) · `Mixstream Pro Go` (NH10) · `Mixstream Pro+` (NH08S) |
-| Second generation, 2 models | 64-bit (ARM64) | `PRIME 4 G2` (JP24) · `Rane SYSTEM ONE` (RMZ2) |
-
-All 16 models use unified `*-Update.img` packages. First-generation units install directly from a USB drive; second-generation units run `EngineX-Installer` over USB once to unlock the `.img` update chain and update from a USB drive or on-screen OTA from then on (see [How to Install & Update](#install)).
+> **项目说明与上游引用**  
+> 本仓库是基于优秀开源项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)**（当前同步至 EngineX OS `5.4.0.1` / 官方 Engine OS `5.4.0` 底座）维护的 **Denon DJ PRIME 4+（`inmusic,jc11s` / `PRIME4PLUS`）单机型专属分支**。  
+> EngineX OS 原生核心能力（4 轨 Stems 分离、7 大流媒体与离线曲库、Rekordbox USB 即插直读与 Pro DJ Link、WebDAV/NAS、`:8080` Web 控制台、四语言界面、21 项实时音频保护等）的完整功能介绍与使用手册，请参阅原项目仓库 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 及官方文档 **[enginexdj.com](https://enginexdj.com)**。
+>
+> **⚠️ 仅适用于 Denon DJ PRIME 4+（JC11S，32-bit ARMv7 / RK3288）**：本分支已精简其他 15 款机型的专用逻辑与打包目标，请勿将本仓库产出的固件刷入非 PRIME 4+ 机型。
 
 ---
 
 <a id="features"></a>
 
-## Core Features
+## PRIME 4+ 专属增强特性
 
-- **4-Part Stems**: swipe left on a local, rekordbox-folder, or streaming track to split Vocals, Melody, Bass, and Drums into `Stems` (streaming taps use an empty deck first so cued tracks stay untouched). Control stems from Performance Pads or channel EQ knobs (`Profile → Playback → Stems EQ Mode` or `Shift + Cue`). Runs on the deck alone (basic quality) or over LAN on a computer running `htdemucs` (`PRIME 4 G2` and `SYSTEM ONE` use stock Stems Pro for both local and streaming tracks, with `Stems EQ Mode` enabled).
-- **7 Streaming Services & WebDAV/NAS**: TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport, and `Apple Music (EngineX)` (alongside stock `Apple Music`) appear in `Sources` with phone QR sign-in, FLAC / 320 kbps selection (`Settings → Services → Streaming Quality`), per-service caching, cross-source search in `Profile → Library → OmniSource (Drives in Streaming)`, and a playlist Sort button across all 16 models. `Settings → Services → Cloud` manages named `WebDAV` and `NAS` servers (each listed separately in `Sources` and shared over Engine Link), and `Settings → Device → Copy logins from another deck` transfers logins and servers via `Device code`.
-- **Rekordbox USB & Pro DJ Link**: reads rekordbox 5/6/7 USB drives (`FAT32`, `exFAT`, `NTFS`, and Mac `HFS+` read-write; `APFS` unsupported) immediately at mount—showing `Device Library` lists right away and completing `OneLibrary` import in the background while playing—with artwork read in place, automatic Hot Cue / Memory Cue / Loop write-back, `Genre` / `Label` / `Comment` editing in `Track Info`, Engine's `Stems` row at the top of each `Three Folders` folder, and `Profile → Library → rekordbox Library View` (`Three Folders`, `Merged`, `Device Library`, `OneLibrary`). `Settings → Services → Pro DJ Link` connects CDJs, XDJ-AZ, and rekordbox 7 (`Export` mode with `LINK`), loads grids and cues on demand, shares USB/SD drives, hands over `MASTER`, and displays CDJ or linked EngineX waveforms on shadow lanes or console `Line In` channels.
-- **Views, Waveforms & 4 Languages**: `Layout → ENGINEX VIEW PRESET → Show Linked Player` (`Off / On`) switches standalone players between stock layout and linked waveforms where stock `Layout → PERFORMANCE LAYOUT → Decks` (`2 Decks` vs. `4 Decks`) and `Waveforms` (`2 Waveforms` vs. `4 Waveforms`) work independently (`2 Decks + 2 Waveforms` is Paired Player; `4 Decks + 2 Waveforms` gives four track headers with two large waveforms; `4 Decks + 4 Waveforms` shows all four waveforms; Deck 1 stays on top on both units in every 2-lane layout), while `Deck Role` offers `Auto`, `1`, and `2` in `2 Decks` and all seven choices in `4 Decks`, with the note under `Show Linked Player` naming this unit's deck and warning on conflicts (plus `Show Console` or `Share Decks`; 4-channel consoles use `Linked View` `Stock / Line In`). Includes `View 1`–`View 5`, `UI Scale`, `Cue Countdown`, `Dual-Column Browser` (`Genre`, or the active `Year` / `Date Added` / `Comment` sort), `Beat Jump Pad Bank` (`Shift + LOOP` on players, Off by default), `Denon` / `RGB` / `3-Band` waveforms (`Profile → Display → Waveform Style`), and live English, 简体中文, 繁體中文, and Español switching (`Settings → Device → Language`).
-- **Audio, Protection & Web Console**: includes `Profile → Safety → Drive Removal Protection` (keeps cached local tracks up to 150 MiB playing on `Eject anyway` or surprise drive pulls), `Master Soft Clipper`, `Auto-Gain`, `Fader Echo`, `Crossfader Reverse` on `PRIME 4 G2` (`Settings → Mixer`), `PRIME 4` `(PX)` effects, channel `FILTER` knob `Color FX Style`, double-tap FX `Frequency` reset to `All Bands`, `SC LIVE 2/4` on-screen FX routing target badge, `PX Delay Time Mode`, `Smart Sync`, 21 real-time DSP guards, 1 Gbps Ethernet, and `:8080` Web Console (Wi-Fi Music Drop, track relocate, Icecast WAV / Shoutcast AAC `Live Stream`, `Audio underruns (xruns)`, and Mod Hub with `minimal-club-mode`).
+### 1. JC11S 硬件深度专精与实时音频保护
+- **单机型精简与 Cortex-A17 调优**：移除非 PRIME 4+（独立播放器、双盘机、Mixstream、64 位 AZ04、电池机型）专用逻辑；原生 C 音频 Hook 与 DSP 代码针对 RK3288 四核 Cortex-A17（`NEON + VFPv4`、2 GB RAM、10.1" 1280×800 四盘一体机）定向编译与优化。
+- **后台隔离与原厂中断保护**：EngineX 后台服务严格绑定 **CPU 2**，完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）；启用 `LimitCORE=0` 与内存日志降噪。
+- **内置 2.5" SATA 硬盘位 SQLite 安全加速**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）后安全启用 SQLite `mmap_size`，外接 U 盘 / 移动硬盘严格禁用 `mmap`，彻底杜绝热插拔 `SIGBUS`。
 
----
+### 2. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
+- **PWM 风扇控制与温控安全**：
+  - 在设备端与 Web 控制台支持 `auto`（原厂温控）/ `cool`（低温积极）/ `quiet`（静音）/ `max`（全速）四档风扇模式，并实时展示 SoC 温度与风扇状态遥测。
+  - **硬件级故障安全**：绝不禁用内核 `thermal_zone*/mode`；一旦温度传感器读数异常，强制故障安全回退原厂 `step_wise` 策略并拉满风速；进入安全模式、关机或卸载时自动恢复原厂温控。
+- **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
 
-## What's New in 5.4.0.1 (Built on Official Engine OS 5.4.0)
+### 3. 播放感知自动 GC / 内存回收 / RK3288 性能调度
+- **性能档位调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置。
+- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`）。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
 
-- **Official Engine OS 5.4.0 base**: Upgrades all 16 models to official Engine OS `5.4.0` (`5.4.0`, `5.4.0-sclive4`, `5.4.0-az04`), requires stock `5.4.0+` in `EngineX-Installer`, and removes unmaintained `5.0.4` and `5.3.0` compatibility paths.
-- **Official high-frequency fix adopted & `#172` removed**: Official Engine OS `5.4.0` natively switches to a 32-tap Kaiser Sinc `FFmpegResampler`, eliminating the old `48 → 96 kHz` Catmull-Rom high-frequency roll-off; EngineX removes the `#172` Hi-Fi Output toggle and DSP (legacy `hifi_output=1` entries in `settings.conf` are silently ignored on upgrade with zero errors).
-- **Memory & real-time audio path slimming**: Removes 5.0.4-only master-bus Echo Out, master-bus Pioneer FX dead code, and the `#172` compensation chain, cutting the 32-bit (armhf) hook's `mlockall` resident BSS from **`56.8 MiB` to `41.5 MiB`** (~`15.3 MiB` physical RAM saved) while keeping per-channel Color FX (Sweep FX / `FILTER` knob), PRIME 4 Beat FX selection, and native Transition FX.
-- **Rekordbox on-demand beat grid / cue offset refill & M4A edit-list fix (#318)**: Rekordbox USB sticks used in on-demand mode under `5.3.0.5` r1 or r2 kept the old beat grid, cue, and loop offsets (about 23–26 ms early on LAME CBR MP3, Lavc VBR MP3, and FFmpeg M4A) even after updating, because rows already loaded once were never refilled. On the first insert of such a stick in `5.4.0.1`, every track EngineX filled under the older rules is reset and refilled with the corrected offsets the next time it is loaded, while tracks analysed on the deck itself and tracks whose grid, cues, or loops the DJ changed on the deck are kept as they are. M4A files whose edit list starts with an empty edit now also get the correct encoder-delay offset (previously about 23 ms off); iTunes files still use `iTunSMPB` first.
-- **XDJ-AZ + dual SC6000 Pro DJ Link / Shadow fix**: Fixes shadow waveform display recovery and compatibility recognition when linked to an XDJ-AZ sharing USB drives.
-- **Streaming Stems without taking over a deck**: Tapping Stems on a streamed track no longer needs an empty deck, never asks you to eject a loaded deck, never pretends to load the track onto a deck and never resets the browse list. You can load and play the track right away; it switches to the Stems version only once the render finishes.
-- **Multi-service Offline Library browser & instant waveforms**: Open **Offline Library** completely offline to browse and load cached tracks across Spotify, Deezer, NetEase, Apple Music (EngineX), SoundCloud, and Beatport (with a one-tap switch to stock `TIDAL (Engine)` and the stock TIDAL icon fixed). Cached tracks embed real `TITLE`/`ARTIST`/`ALBUM` tags in place (no numeric or Spotify-code filenames) and reuse existing `stm.db`/`m.db` overview waveforms and beat grids immediately on load without re-analysis.
-- **Engine 5.4.0 database schema `3.0.3`, first-load turntable cover art & Gen-1 PHONO DAC fix**: Widens `m.db`/`hm.db` schema support cleanly to accept Engine 5.4.0's `3.0.3` alongside `3.0.2`; stages streaming cover art synchronously before playback so jog-wheel displays show artwork on the very first load; and binds Gen-1 PHONO output dynamically to the board's internal AK4458 DAC (`hw:2` `JP07` on SC5000) regardless of USB ALSA card ordering.
-- **USB and Pro DJ Link stability (#372–#378, #381)**: USB sticks are recognised faster, and one stalled stick no longer holds up other USB or SD mounts (#372, #373). Deck 2 playback stays stable when a deck registers late (#374). Freshly cached streaming tracks are kept even when Engine's start time cannot be read (#375). Large rekordbox collections over Pro DJ Link (more than 40,000 tracks) no longer lose their first page, skipped tracks no longer shift or crash the analysis, and the analysis cache stays within a size limit and leaves free space (#376–#378). The `Show Stems List` setting now survives a reboot, and re-exporting an existing rekordbox stick (on-demand mode included) brings over the updated Cue Points while keeping tracks analysed on the deck and edits made on the deck (#381).
-- **Performance Pads, Beat Jump, Cue Display & Mixstream Pro upgrades (#381)**:
-  - **Hot Cue Loops in Hot Cue mode**: Hot Cue Loops now trigger directly from Hot Cue pad mode (with tempo-synced pad LED pulse and Shift+pad delete) while leaving plain Hot Cues and unrelated Memory Loops untouched.
-  - **Cleaner Cue & Mixstream Pad layout**: Tightens Mixstream Pro's pad bar vertical spacing to enlarge scrolling waveforms, adds `Cue N` / `Loop N` fallback labels and an inline Loop icon on Hot Cue Loop pads, and displays compact `1`–`8` numbered cue badges directly beneath Overview Waveform markers.
-  - **Beat Jump popover & Mixstream Deck Bar quick action**: Tap the Beat Jump value to open a 5-second `×1/2` / `×2` popover; Mixstream Pro adds a configurable Deck Bar quick slot (`SLIP` by default, or inline `Beat Jump ×1/2 ×2` / `Off`).
-  - **Mixstream Pro 26 Beat FX & on-screen FX popup**: Unlocks all 26 Engine Beat FX on Mixstream Pro / Pro+ / Pro Go and adds a bottom-left `EFFECT` popup with a 4-slot bar to assign any effect straight to the 4 physical FX buttons.
-  - **Hide Roll Triplets & Custom Pad Mode Buttons 1–4**: Adds a `Hide Roll Triplets (1/4T, 1/2T)` switch for straight `1/32`–`4` beat rolls after restart, plus customizable Pad Mode Buttons 1–4 (`Default`, `Hot Cue`, `Saved Loop`, `Auto Loop`, `Roll`, `Slicer`, `Slicer Loop`, `Sampler`, `Stems`, `Beat Jump`) configurable on-deck and in the Web Console.
-- **Wi-Fi & network tuning**: Tunes system network and Wi-Fi parameters to improve online streaming and remote sync throughput.
-- **Open-source Stems acceleration (Plan A)**: Upgrades the open-source separation pipeline and `aac2` encoding support (100% open-source; never bundles, extracts, distributes, or hardcodes downloads of proprietary inMusic / zplane `stems-processor` binaries or model weights).
-- **Streamlined 20-artifact releases, Gen-2 1-click official `5.4.0` base OTA & `/data` space guard (#215)**: Retires legacy `*-Data-Bundle.tar.gz` so Releases ship 20 unified artifacts (`16 *-Update.img` + `4 EngineX-Installer`). Existing Gen-2 EngineX `5.3.0.x` units (all 8 models) can upgrade straight to `5.4.0.1` via a single on-screen OTA tap — the installer automatically stages and SHA-256-verifies official Engine OS `5.4.0` (from USB or Denon's public CDN), upgrades the system partition, and boots straight into EngineX `5.4.0.1` while keeping all music, library, and settings. Boot activation also verifies the `5.4.0` BuildID and triggers automatic `/data` partition expansion (`#244`) even if activation is skipped on an older base.
-- **Color FX Option A (`All` default + `Reverb`), Control Center quick switcher & settings layout polish**: `Color FX Button` now defaults to `All` (so `Filter`, `Echo`, `Wash`, `Noise`, and `Reverb` on `PRIME 4 G2` all trigger Pioneer-style Color FX immediately while `None` stays bypassed), adds a `Color FX` tile (`<` / modal style & trigger picker / `>`) to the Control Center pull-down drawer, fixes `ListEntry` option/label overlap on wide and narrow screens, fixes Windows installer UTF-8 console output, and prevents Web Console text-input crowding.
+### 4. Color FX 交互重构与控制器映射优化
+- **更顺手的 Color FX 触发方式**：
+  - 控制中心下拉菜单提供圆角 `Color FX` 快捷磁贴，支持**单击直接开/关**并自动记忆上次风格/模式。
+  - 新增 **4 键 DJM 风格 Color FX 矩阵槽位**（`cfx_slots`），可将不同 Sweep FX 物理按键映射到各自喜爱的 Color FX 风格，支持 `SHIFT + Sweep FX 按键` 实体快捷循环切换。
+- **控制器与打击垫映射细节修复**：修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯与 PAD 状态同步等交互问题。
+
+### 5. 国内网络加速、国内 NTP 接管与本仓库 OTA
+- **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持时区回退与并发合并），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
+- **国内多节点 NTP 接管**：优先配置阿里云、腾讯云、国家授时中心、中国 NTP 池、清华大学等国内授时节点（`ntp.aliyun.com`、`ntp1.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn`、`cn.ntp.org.cn`、`ntp.tuna.tsinghua.edu.cn`），国际回退服务器设为 `time.apple.com`；安全模式与卸载时自动还原原厂配置。
+- **独立 OTA 更新源**：本机在线检查更新与 `EngineX-Installer` 默认更新源已切换至本仓库 **[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**。
 
 ---
 
-<a id="gallery"></a>
+<a id="fixes"></a>
 
-## On-Deck Screenshots
+## 重点问题修复清单
 
-<table>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/12-4deck-shadow.png" width="100%" alt="Linked 4-Deck View & Shadow Waveforms"><br>
-<b>Linked 4-Deck View & Shadow Waveforms</b><br>
-<sub>Local dual-layer decks paired with live shadow waveforms from a linked player</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/22-paired-player.png" width="100%" alt="Paired Player 2-Deck View"><br>
-<b>Paired Player 2-Deck View (SC5000 / SC6000)</b><br>
-<sub>Your active layer on top and the partner player's active layer below</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/01-deck-stems-official-pads.png" width="100%" alt="4-Part Stems Playback"><br>
-<b>4-Part Stems & 3-Band Waveforms</b><br>
-<sub>Vocal, Melody, Bass, and Drums pad controls on the main view</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/02-library-native-stems-list.png" width="100%" alt="Stems Playlist in Library"><br>
-<b>Stems List in the Library</b><br>
-<sub>Split tracks organized in the sidebar</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/03-sources-5-streaming-platforms.png" width="100%" alt="7 Streaming Services"><br>
-<b>7 Streaming Services in the Source Menu</b><br>
-<sub>TIDAL · NetEase · Spotify · Deezer · SoundCloud · Beatport · Apple Music (EngineX)</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/04-streaming-qr-login.png" width="100%" alt="Phone QR Login"><br>
-<b>Phone QR Code Login</b><br>
-<sub>Scan with your phone to sign in and sync playlists</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/08-control-center.png" width="100%" alt="Control Center"><br>
-<b>Control Center</b><br>
-<sub>Quantize, Smart Scratch, Waveform Style, and Smart Sync</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/11-layout-manager.png" width="100%" alt="Layout Views 1–5"><br>
-<b>Layout Tab (Views 1–5 & EngineX View Preset)</b><br>
-<sub>Views 1–5, Cue Countdown, UI Scale, Dual-Column Browser, Beat Jump Pad Bank, Show Linked Player, and Share Decks</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/05-streaming-playlists-bpm-swipe.png" width="100%" alt="Streaming Playlists with BPM & Key"><br>
-<b>BPM & Key Preview + Swipe Left for Stems</b><br>
-<sub>Track BPM and key before loading; swipe left to split Stems</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/06b-preferences-device.png" width="100%" alt="Device Settings"><br>
-<b>Device Settings Menu</b><br>
-<sub>Language, Pad LED Brightness, Power, Copy settings, Copy logins, and High-speed SD card</sub>
-</td>
-</tr>
-<tr>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/06-preferences-enginex-github-update.png" width="100%" alt="One-Click On-Deck Update"><br>
-<b>Settings → About / Update: Online Upgrade</b><br>
-<sub>Tap Update on screen to download and install new releases</sub>
-</td>
-<td width="50%" align="center" valign="top">
-<img src="./docs/assets/screenshots/en/07-bluetooth-audio.png" width="100%" alt="Native Bluetooth Audio"><br>
-<b>Bluetooth Audio Input & Output</b><br>
-<sub>Stream from a phone or route deck audio to a Bluetooth speaker</sub>
-</td>
-</tr>
-</table>
-
----
-
-<a id="benchmarks"></a>
-
-## Performance & Footprint (Measured on SC5000)
-
-| Metric | Stock / Earlier Build | `EngineX OS 5.4.0.1` (measured on SC5000) | Practical Result |
-| :--- | :--- | :--- | :--- |
-| **Internal Storage Used After Flash** | `~243 MB` on older builds | **`17.2 MB` core + UI** (`45.6 MB` with filesystem drivers) | About `200 MB` more free flash space |
-| **Free RAM (out of `2 GB`)** | `~680 – 780 MB` free | **`1,042 MB` free** (background services use `29.2 MB`) | `~260 MB` more free memory |
-| **Rekordbox USB Read Time** | ~8 min first import, 15–24 s re-plug | **`< 2 s` first insert**, **`0.03 s`** re-insert | Play from a rekordbox USB drive right away |
-| **Hook Resident Memory (`mlockall` BSS)** | `56.8 MiB` (prior EngineX armhf) | **`41.5 MiB`** (armhf) | `~15.3 MiB` physical RAM saved; native 5.4.0 32-tap Kaiser Sinc resampler |
-| **Ethernet Speed** | Limited to `100 Mbps` | **`1 Gbps`** full duplex (Wi-Fi `~9–10 MB/s`) | Faster track transfers over Ethernet |
+| 实际问题 | 根因与修复方案 |
+| :--- | :--- |
+| **CJK / 日韩文 / 拉丁文 / 特殊字符曲目文件名读写异常** | 全链路统一 UTF-8 与 NFC/NFD 规范化（SQLite 双形态查询、DeviceSQL CP1252/UTF-8 兼容）；FAT32/exFAT 挂载支持 `utf8=1`/`iocharset=utf8` 带 `mnt_reset_context` 回退并容忍 `Chmod` `EPERM`/`EOPNOTSUPP`；修补 255 字节 UTF-8 截断（含标签写入临时文件）、QML `scFileUrl` 编码与 RFC 5987 下载文件名头。 |
+| **U 盘存在固件 `.img` 文件时 OneLibrary 列表无法识别** | 放宽 `rb-bridge` 按需模式空间预留判断、跳过 staging 冗余容量计入、空间紧张时支持分块就地回退，并修复 `swapNext()` 基准状态同步（`h.Base`），U 盘同时存放固件 `.img` 时 OneLibrary 列表与导入完全正常。 |
+| **打开量化（Q）后 djay 移植 OneLibrary Hot Cue 无法触发** | 修复非单调/单锚点/2–15 拍截断节拍网格前后外推，为亚毫秒占位 `outUsec` 添加预取整过滤防止普通 Hot Cue 被误判为 Loop，修正 `fastSR` 解码与 `LoopRegionOutPosition` 判定，并支持无波形 djay OneLibrary 轨迹合成。 |
+| **刷机后 FX 失效、部分 UI 溢出、歌曲标红（`isAvailable=0`），重置后才恢复** | 启动时按 `.pack-id` 与 `.warm` 自动清理陈旧 `qml-cache` / `browse-v1` / `fx-selector.*` 缓存并净化异常 `settings.conf` 与 `PlanckGuiState.json`；修复 NTP 时间跳变导致 FX 选择器轮询失灵；`dbhealer` 增量零额外扫表恢复可用歌曲的 `isAvailable` 标志；修复 1280×800 屏幕及 Web 控制台多处文本/控件溢出。 |
+| **三轮全仓库代码审计与安全加固** | 完成三轮全栈代码审查（Go / C 实时音频与 NEON DSP / QML / systemd 与开机守护脚本 / 打包链路），覆盖竞态检测（`-race`）、ASan/UBSan/TSan、RT 零阻塞校验（`banned=0`）与真实 Engine 5.4.0 QRC 回归测试。 |
 
 ---
 
 <a id="install"></a>
 
-## How to Install & Update
+## 安装与更新（PRIME 4+）
 
-### 1. Command-Line `EngineX-Installer` (All 16 Models — Required Once on Stock 2nd-Gen)
+### 获取构建产物
+前往本仓库的 **[Releases](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)** 或 **[GitHub Actions](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml)** 下载最新 PRIME 4+ 产物：
+- `PRIME4PLUS-<版本>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`（U 盘/OTA 统一更新包）
+- `PRIME4PLUS-<版本>-EngineX-OS-Data-Bundle.tar.gz`（数据归档包）
+- `EngineX-Installer-<版本>-<平台>`（Windows / macOS Intel & Apple Silicon / Linux 安装器）
+- `SHA256SUMS.txt`（完整性校验清单）
 
-- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.1-windows-amd64.zip)
-- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.1-macos-arm64.zip)
-- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.1-macos-amd64.zip)
-- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.1-linux-amd64.tar.gz)
-
-Extract the archive and run `Install-EngineX.bat` (Windows), `Install-EngineX.command` (macOS), or `./install-enginex.sh` (Linux) in a terminal. The installer finds decks over LAN or in USB Firmware Update Mode, verifies `SHA256SUMS.txt.sig`, and flashes `*-Update.img` natively without Python, fastboot, libusb, or WSL (Windows binds Microsoft's signed WinUSB driver when prompted; Linux USB may need `sudo`).
-**Warning**: update stock 2nd-gen decks to official Engine OS 5.4.0 or newer first with Engine DJ's official updater (check the version in `Settings → About / Update`: the installer requires stock `5.4.0+` and stops on older stock firmware, and 2nd-gen boot activation verifies the 5.4.0 BuildID), unplug USB/SD drives, and back up your deck while it is running—first-time USB unlock on 2nd-gen erases internal storage (LAN install via root SSH preserves it). On `PRIME 4 G2` and `SYSTEM ONE`, power the unit off and back on after USB writing finishes. Never interrupt power or USB during a flash.
-
-### 2. First-Generation Models — Direct USB Stick (`*-Update.img`)
-
-Copy the matching `*-Update.img` unrenamed to the root of a FAT32 or exFAT USB drive, plug it into the deck, and choose **Settings → About / Update → Firmware Update Mode → Options → USB/SD**:
-
-- **Denon DJ SC5000 Prime**: [`SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
-- **Denon DJ SC5000M Prime**: [`SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.1-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
-- **Denon DJ SC6000 Prime**: [`SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.1-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
-- **Denon DJ SC6000M Prime**: [`SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.1-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
-- **Denon DJ PRIME 4**: [`PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.1-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
-- **Denon DJ PRIME 2**: [`PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.1-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
-- **Denon DJ PRIME GO**: [`PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.1-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
-- **Numark Mixstream Pro**: [`MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
-
-### 3. Second-Generation Models — Unified `*-Update.img` & On-Deck OTA
-
-After a stock 2nd-gen deck has been updated to official Engine OS `5.4.0+` and unlocked once with `EngineX-Installer`, update it from a FAT32/exFAT USB drive with `*-Update.img` below, or tap **Settings → About / Update → Update** over Wi-Fi/Ethernet. Already running EngineX `5.3.0.x` on a 2nd-gen deck? Just tap **Settings → About / Update → Update** — `5.4.0.1` automatically downloads, SHA-256-verifies, and flashes the official Engine OS `5.4.0` system base in one step (no PC or data wipe; an official `<PREFIX>-5.4.0-Update.img` on USB also works offline). Legacy `*-Data-Bundle.tar.gz` archives are retired in `5.4.0.1` (#215; Releases ship 20 unified artifacts: `16 *-Update.img` + `4 EngineX-Installer`):
-
-- **Denon DJ SC LIVE 4**: [`SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.1-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
-- **Denon DJ SC LIVE 2**: [`SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.1-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
-- **Denon DJ PRIME 4+**: [`PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
-- **Denon DJ PRIME GO+**: [`PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.1-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
-- **Numark Mixstream Pro+**: [`MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
-- **Numark Mixstream Pro Go**: [`MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.1-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
-- **Denon DJ PRIME 4 G2**: [`PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.1-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
-- **Rane SYSTEM ONE**: [`SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.1-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
-
-### 4. Restore Official Firmware & Optional Companion Services
-
-- **Restore official Engine OS 5.4.0**: boot `5.4.0.1` on the deck once, connect it to the same LAN as your computer, and run `Restore-Official-Firmware.bat` / `.command` / `.sh` (`enginex-installer --restore-stock`). On 1st-gen units, confirm the cache cleanup, remove drives with update files, enter Computer Update mode (on SC5000/SC6000 hold `MEDIA EJECT + SOURCE + LAYER` while powering on; on other 1st-gen models follow the [official update guide](https://support.enginedj.com/support/solutions/articles/69000797882)), and keep power and USB connected while it flashes official `5.4.0`; if a 1st-gen deck already hangs at the stock logo, flash EngineX and boot it once first. On 2nd-gen units, click `Revert to Stock` in the `:8080` console or run `enginex-installer --uninstall` over LAN (keeps your library and settings).
-- **Computer Stems & Self-Hosted Backend (Two Modes)**:
-  - **Mode A — All-in-one server**: run the login relay, optional Apple Music helper, and Stems renderer on one `Debian 12`, `Debian 13`, or `Ubuntu 24.04` server (`amd64`/`arm64`, `systemd`): `sudo bash deploy/one-click-backend.sh` (defaults to `--stems auto`, which picks `htdemucs` on hosts with an NVIDIA GPU or `>= 8 GB` RAM and falls back to `hpss` on smaller servers — r2 decks skip `hpss`-only servers in favor of a LAN worker or on-deck Stems, #238; pass `--stems demucs` to force `htdemucs`). Works anywhere decks can reach the relay URL; bind once with `enginex-installer --setup-backend` or `:8080` (fresh installs start a Quick Tunnel, or pass `--public https://relay.example.com`).
-  - **Mode B — Split (lightweight relay + home computer Stems)**: run only the relay and optional Apple Music helper on a small VPS with `sudo bash deploy/one-click-backend.sh --stems none` (the relay console's Stems card shows offline by design; rerunning without `--stems none` restores Stems without re-downloading models or tokens), while a Mac/Windows/Linux computer on the decks' LAN (with Python 3) runs `stems/run-home-worker.command` (macOS Finder), `./stems/run-home-worker.sh` (macOS/Linux), or `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1` (Windows) from the unzipped installer folder (keep the window open while DJing; auto-discovered on the same LAN with no IP or password).
-  - **Deck Stems order & fallback**: per track, the deck tries (1) its configured backend offering `htdemucs` (skipping `hpss`-only, busy, `--stems none`, or 5 s timeouts) → (2) an auto-discovered LAN `htdemucs` worker → (3) the on-deck basic separator (which also finishes tracks mid-render if remote Stems stops, #197; status shows in `Profile → Library` and `Settings → About / Update`).
-  - **4G/5G QR logins & docs**: enable `Cloudflare Quick Tunnel` in `http://<deck-ip>:8080` (`Settings → Device → Remote access`) or use a backend above; see [`deploy/relay-host/README.md`](./deploy/relay-host/README.md), the [Online User Guide](https://enginexdj.com), and [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+### 安装步骤
+1. **前提要求**：请先将 PRIME 4+ 升级至官方 **Engine OS 5.4.0**。
+2. **首次安装（仅需执行一次）**：通过 USB-B 连接电脑，运行对应平台的 `EngineX-Installer`，按提示完成 PRIME 4+ 解锁与首次安装（不清空用户音乐与曲库）。
+3. **后续更新**：
+   - **本机在线 OTA**：在 PRIME 4+ 屏幕 `Settings → Device` 或 `:8080` Web 控制台直接检查并一键更新（默认从本仓库拉取，国内 IP 自动走 GH-Proxy 加速）。
+   - **U 盘更新**：将 `PRIME4PLUS-*-Update.img` 拷入 U 盘根目录，在设备端或安装器中触发更新。
 
 ---
 
-<a id="sponsor"></a>
+<a id="recovery"></a>
 
-## Sponsor & Support
+## 安全模式与恢复原厂
 
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-wechat.jpg" height="260" alt="WeChat Appreciation QR Code"><br>
-<b>WeChat Pay</b><br>
-<sub>Scan with WeChat</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-binance-pay.jpg" height="260" alt="Binance Pay QR Code"><br>
-<b>Binance Pay</b><br>
-<sub>Binance ID: <code>565380652</code> (0 fee)</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-evm-usdt.jpg" height="260" alt="USDT EVM QR Code"><br>
-<b>USDT / USDC (EVM Chains)</b><br>
-<sub><code>0x35e0c53dd887b37cd5db0064291f7c5a7442bc91</code></sub>
-</td>
-</tr>
-</table>
+- **自动安全模式回退**：内置 `engine-ui-guard` 开机守护，若连续三次启动异常、超时或 `/data` 空间耗尽（ENOSPC），下一次开机将自动以**纯净原厂 Engine OS**启动，同时恢复原厂风扇温控与 NTP 配置，确保演出不断音。
+- **恢复原厂固件**：可随时在 Web 控制台/安装器选择卸载，或直接刷入官方 Denon DJ `PRIME4PLUS-5.4.0-Update.img` 完整还原原厂系统。
 
-<div align="center">
-<sub>MIT License · EngineX OS is an independent open-source project not affiliated with inMusic Brands, Denon DJ, Numark, or Rane. No stock firmware binaries are distributed in this repository.</sub>
-</div>
+---
+
+<a id="build"></a>
+
+## 从源码本地构建与 CI
+
+本仓库配置了自动化 GitHub Actions 工作流（[`.github/workflows/build-prime4plus.yml`](./.github/workflows/build-prime4plus.yml)），每次推送到 `main`、打 `v*` 标签或手动触发时自动完成全套验证并打包所有 PRIME 4+ 产物。
+
+在 Ubuntu 24.04（已安装 `gcc-arm-linux-gnueabihf`、`g++-arm-linux-gnueabihf`、`qemu-user`、`e2fsprogs`、`cmake`、`meson`、`ninja-build`、armhf `zlib1g-dev:armhf` / `libbz2-dev:armhf` 及 Go 1.26+）本地构建完整产物：
+
+```sh
+sh tools/az01-packer/build-prime4plus.sh \
+  --build-fs-helpers \
+  --require-aacenc \
+  --out out/prime4plus
+
+sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
+```
+
+---
+
+<a id="credits"></a>
+
+## 致谢与免责声明
+
+- 衷心感谢原项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 作者及社区贡献者奠定的卓越架构与全部核心特性。
+- 本项目为社区开源定制固件，与 Denon DJ / inMusic Brands 无任何官方关联；刷机前请务必备份重要演出曲库与数据库。
