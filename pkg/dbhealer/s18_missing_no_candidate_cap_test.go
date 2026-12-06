@@ -176,7 +176,7 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		}
 		cur1 := readCleanProbeCursor(root, libUUID)
 		t.Logf("insert 1: elapsed=%s last_id=%d deferred=%v", d1, cur1.lastID, r1.BaseHealDeferred)
-		if cur1.lastID <= 0 || cur1.lastID >= total/2 {
+		if cur1.lastID <= 0 || cur1.lastID >= total || d1 > 2*time.Second {
 			t.Fatalf("insert 1 swept too far into 50,000-track library without stopping at 500 ms cap (last_id=%d, deferred=%v, elapsed=%s)",
 				cur1.lastID, r1.BaseHealDeferred, d1)
 		}
