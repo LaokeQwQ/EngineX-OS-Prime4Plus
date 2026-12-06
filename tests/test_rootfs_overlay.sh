@@ -946,7 +946,9 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
     tok=$(cat "$warm_root/ui/boot-token")
     sh "$GUARD" ready "$tok"
     sh "$GUARD" watch >/dev/null 2>&1 &
-    wpid=$!; sleep .25; kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
+    wpid=$!
+    for _ in $(seq 1 300); do [[ -f $warm_root/ui/qml-cache/.warm ]] && break; sleep .1; done
+    kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
     [[ -f $warm_root/ui/qml-cache/.warm && $(cat "$warm_root/ui/qml-cache/.warm") == pack-a ]] ||
         fail 'watch did not seal warm qml-cache on ui-ready'
     # Healthy power cut: stop hook never ran, running-sentinel remains, no boot-token.
