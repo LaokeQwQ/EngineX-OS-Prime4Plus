@@ -493,7 +493,7 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 		var candRel releaseResp
 		derr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&candRel)
 		resp.Body.Close()
-		if derr != nil {
+		if derr != nil || strings.TrimSpace(candRel.Tag) == "" {
 			lastStatus = 0
 			if hasFallback {
 				continue

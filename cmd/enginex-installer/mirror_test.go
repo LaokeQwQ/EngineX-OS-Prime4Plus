@@ -418,3 +418,136 @@ func stubTestReleaseKey(t *testing.T) func() {
 	releaseKeys = func() ([]ed25519.PublicKey, error) { return []ed25519.PublicKey{testReleasePub}, nil }
 	return func() { releaseKeys = prev }
 }
+
+func TestInstallerReleaseEmptyJSONMirrorFallback(t *testing.T) {
+	restoreKeys := stubTestReleaseKey(t)
+	defer restoreKeys()
+
+	const (
+		tag       = "v5.4.0.1"
+		apiBase   = "https://api.github.com"
+		repo      = "LaokeQwQ/EngineX-OS-Prime4Plus"
+		apiURL    = apiBase + "/repos/" + repo + "/releases/latest"
+		mirrorAPI = "https://gh-proxy.org/" + apiURL
+		dlBase    = "https://github.com/" + repo + "/releases/download/" + tag + "/"
+		gen2Asset = "PRIME4PLUS-5.4.0.1-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img"
+		gen1Asset = "SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-JP07-Update.img"
+		gen2Bytes = "GEN2-SIGNED-UPDATE-IMAGE"
+		gen1Bytes = "AZ01-GEN1-SIGNED-UPDATE-IMAGE"
+	)
+
+	gen2Sum := sha256.Sum256([]byte(gen2Bytes))
+	gen1Sum := sha256.Sum256([]byte(gen1Bytes))
+	gen2Hex := hex.EncodeToString(gen2Sum[:])
+	gen1Hex := hex.EncodeToString(gen1Sum[:])
+	sums := []byte(gen2Hex + "  " + gen2Asset + "\n" +
+		gen1Hex + "  " + gen1Asset + "\n" +
+		releasesig.TagDigest(tag) + "  " + releasesig.TagEntryName + "\n")
+	sig, err := releasesig.Sign(testReleasePriv, sums)
+	if err != nil {
+		t.Fatalf("sign sums: %v", err)
+	}
+	releaseBody := `{"tag_name":"` + tag + `","assets":[` +
+		`{"name":"` + gen2Asset + `","browser_download_url":"` + dlBase + gen2Asset + `","digest":"sha256:` + gen2Hex + `"},` +
+		`{"name":"` + gen1Asset + `","browser_download_url":"` + dlBase + gen1Asset + `","digest":"sha256:` + gen1Hex + `"},` +
+		`{"name":"` + sumsFile + `","browser_download_url":"` + dlBase + sumsFile + `"},` +
+		`{"name":"` + sigFile + `","browser_download_url":"` + dlBase + sigFile + `"}` +
+		`]}`
+
+	newOpts := func(t *testing.T, proxyReleaseBody string, visited *[]string, mu *sync.Mutex) *options {
+		t.Helper()
+		return &options{
+			API:     apiBase,
+			Repo:    repo,
+			Mirror:  "gh-proxy",
+			WorkDir: t.TempDir(),
+			Out:     &bytes.Buffer{},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				u := r.URL.String()
+				mu.Lock()
+				*visited = append(*visited, u)
+				mu.Unlock()
+				switch u {
+				case mirrorAPI:
+					return httpResp(200, proxyReleaseBody), nil
+				case apiURL:
+					return httpResp(200, releaseBody), nil
+				case "https://gh-proxy.org/" + dlBase + sumsFile, dlBase + sumsFile:
+					return httpResp(200, string(sums)), nil
+				case "https://gh-proxy.org/" + dlBase + sigFile, dlBase + sigFile:
+					return httpResp(200, string(sig)), nil
+				case "https://gh-proxy.org/" + dlBase + gen2Asset, dlBase + gen2Asset:
+					return httpResp(200, gen2Bytes), nil
+				case "https://gh-proxy.org/" + dlBase + gen1Asset, dlBase + gen1Asset:
+					return httpResp(200, gen1Bytes), nil
+				default:
+					return httpResp(404, "not found"), nil
+				}
+			})},
+		}
+	}
+
+	t.Run("fetchBundle falls back when mirror returns empty JSON", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		o := newOpts(t, `{}`, &visited, &mu)
+		gotPath, err := fetchBundle(context.Background(), o, "PRIME4PLUS", o.WorkDir)
+		if err != nil {
+			t.Fatalf("fetchBundle failed to fall back on empty mirror JSON: %v (visited=%v)", err, visited)
+		}
+		if o.release != tag {
+			t.Fatalf("o.release = %q, want %q", o.release, tag)
+		}
+		got, err := os.ReadFile(gotPath)
+		if err != nil || string(got) != gen2Bytes {
+			t.Fatalf("bundle content = %q err=%v", got, err)
+		}
+		if len(visited) < 2 || visited[0] != mirrorAPI || visited[1] != apiURL {
+			t.Fatalf("expected mirror then direct API fallback, got %v", visited)
+		}
+	})
+
+	t.Run("fetchImage falls back when mirror returns proxy error JSON", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		o := newOpts(t, `{"code":403,"msg":"blocked"}`, &visited, &mu)
+		gotPath, err := fetchImage(context.Background(), o, "SC5000")
+		if err != nil {
+			t.Fatalf("fetchImage failed to fall back on proxy error JSON: %v (visited=%v)", err, visited)
+		}
+		if o.release != tag {
+			t.Fatalf("o.release = %q, want %q", o.release, tag)
+		}
+		got, err := os.ReadFile(gotPath)
+		if err != nil || string(got) != gen1Bytes {
+			t.Fatalf("image content = %q err=%v", got, err)
+		}
+		if len(visited) < 2 || visited[0] != mirrorAPI || visited[1] != apiURL {
+			t.Fatalf("expected mirror then direct API fallback, got %v", visited)
+		}
+	})
+
+	t.Run("all candidates returning empty JSON fails cleanly", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		o := &options{
+			API:     apiBase,
+			Repo:    repo,
+			Mirror:  "gh-proxy",
+			WorkDir: t.TempDir(),
+			Out:     &bytes.Buffer{},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				mu.Lock()
+				visited = append(visited, r.URL.String())
+				mu.Unlock()
+				return httpResp(200, `{}`), nil
+			})},
+		}
+		if _, err := fetchImage(context.Background(), o, "SC5000"); err == nil || !strings.Contains(err.Error(), "not a GitHub release") {
+			t.Fatalf("expected not a GitHub release error, got %v", err)
+		}
+		if len(visited) != 2 || visited[0] != mirrorAPI || visited[1] != apiURL {
+			t.Fatalf("visited = %v, want [%s %s]", visited, mirrorAPI, apiURL)
+		}
+	})
+}

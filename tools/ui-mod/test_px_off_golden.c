@@ -27,7 +27,7 @@ int main(void) {
         }
 #ifndef PX_HEADER_BASELINE
         /* Refreshed for Cortex-A17 VFPv4 Fused-MAC + steady-state 32-sample subblock processing. */
-#if defined(__arm__) || defined(GOLDEN_FP_OFF)
+#if defined(__ARM_FEATURE_FMA) && !defined(GOLDEN_FP_OFF)
         static const uint64_t expected[] = {UINT64_C(0x29b4ee4472c41f34),UINT64_C(0xeed110e1d45c844a),UINT64_C(0xd02aae0861f11c97),UINT64_C(0x8b0055655bbd534a),UINT64_C(0x904924ca6fe70741)};
 #else
         static const uint64_t expected[] = {UINT64_C(0x9052ebf1e2113614),UINT64_C(0x1d7b8834928d7b8b),UINT64_C(0x692f570e9819db03),UINT64_C(0xc3ddd502bb8771aa),UINT64_C(0x2d715506e55b1c7c)};

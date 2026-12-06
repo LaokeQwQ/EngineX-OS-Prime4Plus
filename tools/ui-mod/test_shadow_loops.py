@@ -23,7 +23,7 @@ bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
-LAB_QRC = Path(legacy.LAB) / "5.4.0/qrc"
+LAB_QRC = legacy.lab_path() / "5.4.0/qrc"
 
 STOCK_WAVEFORM_QML = """import QtQuick 2.0
 import StateMap 1.0
@@ -258,7 +258,6 @@ def _apply_patches(rel: str, stock_text: str) -> str:
 
 def _extract_services_shadow_js() -> str:
     names = (
-        "scDeckLocked",
         "scPhaseMeterOf",
         "scWaveformPositionOf",
         "scShadowVisible",
@@ -309,9 +308,6 @@ def _extract_services_shadow_js() -> str:
         "scShadowMasterBack",
         "scPressWrite",
         "scMasterPresses",
-        "scLayerPath",
-        "scPairedLanes",
-        "scPairedFollow",
         "scShadowHeldBy",
         "scShadowEngineHeld",
         "scConsoleSendDecks",
@@ -532,7 +528,7 @@ let now = 10000;
 Date.now = () => now;
 globalThis.root = globalThis;
 Object.assign(globalThis, {
-    scFourDeckRole: "13", scPlayer: true, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
+    scLineMask: 0, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [], scShareLive: false,
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},
@@ -682,7 +678,7 @@ const props = {};
 const forbiddenWrites = [];
 const feeds = [];
 Object.assign(globalThis, {
-    scFourDeckRole: "13", scPlayer: true, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
+    scLineMask: 0, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [], scShareLive: false,
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},

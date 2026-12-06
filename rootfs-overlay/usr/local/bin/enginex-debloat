@@ -123,7 +123,7 @@ if [ "$runtime" = 1 ]; then
     boot_ui=${ENGINEX_UI_DIR:-${ENGINEX_PRIMARY_UI_DIR:-/data/enginex/ui}}
     legacy_ui=${ENGINEX_LEGACY_UI_DIR:-$legacy_ui}
     [ -d "$boot_ui" ] || [ ! -d "$legacy_ui" ] || boot_ui=$legacy_ui
-    if [ -e "$boot_ui/safe-mode" ]; then
+    if [ -e "$boot_ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]; then
         # This independent unit keeps Wi-Fi reachable without tuning stock Engine.
         if command -v rfkill >/dev/null 2>&1; then rfkill unblock wifi || :; fi
         exit 0

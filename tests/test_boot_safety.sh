@@ -114,6 +114,7 @@ for step in 1 2 3 4; do
     [ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail 'genuine completed progress triggered fallback'
 done
 has_file "$ENGINEX_UI_DIR/safe-mode"
+has_text 'restart --no-block engine.service' "$BOOT_TEST_LOG"
 echo 'PASS completed work extends deadline; stalled progress times out'
 
 # ui-packs switched off in hook-disable.conf: the stock interface never acknowledges the

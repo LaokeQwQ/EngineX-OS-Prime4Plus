@@ -1161,11 +1161,21 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		return nil, fmt.Errorf("%w: audio header: %v", ErrOnDemandDegraded, err)
 	}
 
+	dur := 0.0
+	if req.EngineLen > 0 {
+		dur = float64(req.EngineLen)
+	} else if tr.Duration > 0 && !math.IsNaN(tr.Duration) && !math.IsInf(tr.Duration, 0) {
+		dur = tr.Duration
+	}
+	bpm := req.EngineBPM
+	if bpm < 0 || math.IsNaN(bpm) || math.IsInf(bpm, 0) {
+		bpm = 0
+	}
 	rt := rekordbox.Track{
 		ID:       uint32(tr.EngineID),
 		Path:     "/" + audioRel,
-		Duration: float64(req.EngineLen),
-		BPM:      req.EngineBPM,
+		Duration: dur,
+		BPM:      bpm,
 	}
 	if req.EngineKey >= 0 && req.EngineKey < len(engineKeyToCamelot) {
 		rt.Key = engineKeyToCamelot[req.EngineKey]

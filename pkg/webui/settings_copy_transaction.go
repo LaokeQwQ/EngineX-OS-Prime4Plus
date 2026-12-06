@@ -417,6 +417,8 @@ func (s *Server) finishCopy(in copyControl) error {
 		if err != nil {
 			return err
 		}
+		s.notifyFanMode()
+		s.triggerPerfTuneAsync()
 	}
 	if op.Operation == "copy" || op.Operation == "usb" {
 		var undo copyUndo

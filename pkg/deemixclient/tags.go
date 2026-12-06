@@ -29,7 +29,7 @@ func TagInPlace(path, title, artist, album string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	tmpPath := filepath.Join(filepath.Dir(path), ".part-tag-"+strconv.FormatUint(tagInPlaceSeq.Add(1), 10)+"-"+filepath.Base(path))
+	tmpPath := filepath.Join(filepath.Dir(path), ".part-tag-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatUint(tagInPlaceSeq.Add(1), 10)+".tmp")
 	tagged, err := CopyTagged(path, tmpPath, title, artist, album)
 	if err != nil {
 		_ = os.Remove(tmpPath)

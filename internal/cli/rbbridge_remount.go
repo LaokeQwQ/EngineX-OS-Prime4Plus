@@ -650,7 +650,11 @@ func isEngineProc(dir string) bool {
 		return filepath.Base(arg0) == "Engine"
 	}
 	comm, err := os.ReadFile(filepath.Join(dir, "comm"))
-	return err == nil && strings.TrimSpace(string(comm)) == "Engine"
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(string(comm))
+	return name == "Engine" || name == "EMain"
 }
 
 // engines are the pids of Engine.

@@ -95,13 +95,15 @@ func saveRGBVerifiedCache(dir, library, uuid string, files map[int64]rgbVerified
 	}
 }
 
+var rgbChmodFile = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+
 // writeRenamed replaces dir/name with data, mode 0644, through a temp file and a rename.
 func writeRenamed(dir, name string, data []byte) error {
 	f, err := os.CreateTemp(dir, ".rb-tmp-*")
 	if err != nil {
 		return err
 	}
-	err = f.Chmod(0o644)
+	err = ignoreChmodErr(rgbChmodFile(f, 0o644))
 	if err == nil {
 		_, err = f.Write(data)
 	}

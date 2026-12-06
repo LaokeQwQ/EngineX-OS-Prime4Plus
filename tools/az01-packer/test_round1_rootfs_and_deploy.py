@@ -758,6 +758,188 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
                     with lzma.open(rdr2, 'rb') as xf:
                         xf.read()
 
+        # Round 3 P1 #2: build-prime4plus.sh must chmod 0755 "$WORK" "$WORK/tree" before extract_qrc.py --tree.
+        chmod_idx = script_txt.find('chmod 0755 "$WORK" "$WORK/tree"')
+        extract_idx = script_txt.find('extract_qrc.py --tree "$WORK/tree"')
+        self.assertGreater(chmod_idx, 0, 'missing chmod 0755 "$WORK" "$WORK/tree" in build-prime4plus.sh')
+        self.assertGreater(extract_idx, chmod_idx, 'chmod 0755 must run before extract_qrc.py --tree')
+
+        import importlib.util
+        eq_spec = importlib.util.spec_from_file_location('extract_qrc_test', REPO / 'tools/ui-mod/extract_qrc.py')
+        eq = importlib.util.module_from_spec(eq_spec)
+        eq_spec.loader.exec_module(eq)
+        with tempfile.TemporaryDirectory(prefix='r3-qrc-perm-') as td:
+            work = Path(td) / 'work'
+            tree = work / 'tree'
+            tree.mkdir(parents=True)
+            os.chmod(td, 0o755)
+            os.chmod(work, 0o700)
+            os.chmod(tree, 0o755)
+            with self.assertRaises(SystemExit) as cm:
+                eq.check_nobody_traverse(tree, 65534, 65534)
+            self.assertIn('not traversable by nobody', str(cm.exception))
+            os.chmod(work, 0o755)
+            eq.check_nobody_traverse(tree, 65534, 65534)
+
+    def test_guard_thermal_warm_hysteresis_and_live_perf_pullback(self):
+        """Round 3 P2 #4: read_thermal_state_var supports cool -> warm (83C) -> hot (86C) -> warm (80C) -> cool (78C),
+        triggering enginex-perf-tune --if-changed live in performance mode between 82C and 85C."""
+        guard_src = UI_GUARD.read_text()
+        fn_sys = guard_src[guard_src.index('read_sys_var() {'):guard_src.index('read_thermal_state_var() {')]
+        fn_therm = guard_src[guard_src.index('read_thermal_state_var() {'):guard_src.index('# Safe-mode returns hardware fan control')]
+        with tempfile.TemporaryDirectory(prefix='r3-therm-') as td:
+            root = Path(td)
+            sys_root = root / 'sys'
+            proc_root = root / 'proc'
+            ui_dir = root / 'ui'
+            run_ui = root / 'guard-run'
+            proc_root.mkdir()
+            ui_dir.mkdir()
+            run_ui.mkdir()
+
+            z0 = sys_root / 'class/thermal/thermal_zone0'
+            z1 = sys_root / 'class/thermal/thermal_zone1'
+            z0.mkdir(parents=True)
+            z1.mkdir(parents=True)
+            (z0 / 'type').write_text('reserve-thermal\n')
+            (z0 / 'temp').write_text('99000\n')
+            (z1 / 'type').write_text('cpu-thermal\n')
+            (z1 / 'temp').write_text('70000\n')
+
+            # 1. Verify full state machine sequence directly in /bin/sh.
+            seq_script = (
+                f'watch_sys="{sys_root}"\n'
+                f'{fn_sys}\n{fn_therm}\n'
+                'st=""\n'
+                'for t in 70000 82000 83000 80000 86000 81000 80000 78000 83000 79000; do\n'
+                f'  printf "%s\\n" "$t" > "{z1}/temp"\n'
+                '  read_thermal_state_var st "$st"\n'
+                '  printf "%s:%s " "$t" "$st"\n'
+                'done\n'
+            )
+            r = subprocess.run(['sh', '-c', seq_script], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(
+                r.stdout.strip(),
+                '70000:cool 82000:cool 83000:warm 80000:warm 86000:hot 81000:hot 80000:warm 78000:cool 83000:warm 79000:cool',
+            )
+
+            # 2. Live engine-ui-guard watch + real enginex-perf-tune in performance mode:
+            #    83C (cool->warm) pulls CPU floor 1416000->1200000; 86C (warm->hot) drops GPU to 100MHz;
+            #    80C (hot->warm) restores GPU 400MHz; 78C (warm->cool) restores CPU floor 1416000.
+            for cpu in range(4):
+                cdir = sys_root / f'devices/system/cpu/cpu{cpu}/cpufreq'
+                cdir.mkdir(parents=True)
+                (cdir / 'scaling_governor').write_text('ondemand\n')
+                (cdir / 'scaling_min_freq').write_text('1416000\n')
+            od = sys_root / 'devices/system/cpu/cpufreq/ondemand'
+            od.mkdir(parents=True)
+            for knob in ('up_threshold', 'sampling_down_factor', 'ignore_nice_load'):
+                (od / knob).write_text('0\n')
+            gpu = sys_root / 'class/devfreq/ffa30000.gpu'
+            gpu.mkdir(parents=True)
+            (gpu / 'governor').write_text('simple_ondemand\n')
+            (gpu / 'available_frequencies').write_text('100000000 200000000 300000000 400000000\n')
+            (gpu / 'min_freq').write_text('400000000\n')
+            (ui_dir / 'settings.conf').write_text('perf_profile=performance\n')
+            (ui_dir / 'boot-token').write_text('tok-1\n')
+            (ui_dir / 'boot-ready').write_text('tok-1\n')
+            (ui_dir / 'boot-stage').write_text('engine-start\n')
+            (z1 / 'temp').write_text('70000\n')
+
+            calls_log = root / 'perf-calls.log'
+            perf_wrap = root / 'perf-wrap.sh'
+            perf_wrap.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls_log}"\nexec sh "{PERF_TUNE}" "$@"\n'
+            )
+            perf_wrap.chmod(0o755)
+            uptime = root / 'uptime'
+            uptime.write_text('100.00 100.00\n')
+
+            env = {
+                **os.environ,
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_SYS_ROOT': str(sys_root),
+                'ENGINEX_PROC_ROOT': str(proc_root),
+                'ENGINEX_UI_DIR': str(ui_dir),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui_dir),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_GUARD_RUN_DIR': str(run_ui),
+                'ENGINEX_POWER_STATE_FILE': str(root / 'power-state'),
+                'ENGINEX_BOOT_UPTIME': str(uptime),
+                'ENGINEX_BOOT_POLL_INTERVAL': '0.1',
+                'ENGINEX_BOOT_IDLE_POLL_INTERVAL': '0.1',
+                'ENGINEX_PERF_TUNE': str(perf_wrap),
+                'ENGINEX_ENGINE_GUARDIAN': '/bin/true',
+            }
+            # Prime initial performance profile at 70C.
+            r0 = subprocess.run(['sh', str(PERF_TUNE)], env=env, capture_output=True, text=True)
+            self.assertEqual(r0.returncode, 0, r0.stderr)
+            self.assertEqual((sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq').read_text().strip(), '1416000')
+            self.assertEqual((gpu / 'min_freq').read_text().strip(), '400000000')
+
+            watch = subprocess.Popen(['sh', str(UI_GUARD), 'watch'], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                def wait_for(path, expected, timeout=3.0):
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        if path.exists() and path.read_text().strip() == expected:
+                            return
+                        time.sleep(0.05)
+                    self.fail(f'{path} stayed {path.read_text().strip()!r}, want {expected!r}')
+
+                def wait_calls(expected, timeout=3.0):
+                    deadline = time.monotonic() + timeout
+                    while time.monotonic() < deadline:
+                        n = len(calls_log.read_text().splitlines()) if calls_log.exists() else 0
+                        if n >= expected:
+                            return n
+                        time.sleep(0.05)
+                    n = len(calls_log.read_text().splitlines()) if calls_log.exists() else 0
+                    self.fail(f'perf-tune call count stayed {n}, want {expected}')
+
+                # Wait until watch finishes its first loop tick at 70C (recording boot-stage=ui-ready).
+                wait_for(ui_dir / 'boot-stage', 'ui-ready')
+
+                # 70C -> 83C (cool -> warm): pulls CPU floor down to 1200000 live!
+                (z1 / 'temp').write_text('83000\n')
+                wait_for(sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq', '1200000')
+                self.assertEqual((gpu / 'min_freq').read_text().strip(), '400000000')
+                self.assertEqual(wait_calls(1), 1)
+
+                # 83C -> 80C (stays warm due to >79C hysteresis): zero extra forks, CPU floor stays 1200000.
+                (z1 / 'temp').write_text('80000\n')
+                time.sleep(0.35)
+                self.assertEqual(len(calls_log.read_text().splitlines()), 1)
+                self.assertEqual((sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq').read_text().strip(), '1200000')
+
+                # 80C -> 86C (warm -> hot): drops GPU floor to 100MHz.
+                (z1 / 'temp').write_text('86000\n')
+                wait_for(gpu / 'min_freq', '100000000')
+                self.assertEqual((sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq').read_text().strip(), '1200000')
+                self.assertEqual(wait_calls(2), 2)
+
+                # 86C -> 80C (hot -> warm): restores GPU floor to 400MHz.
+                (z1 / 'temp').write_text('80000\n')
+                wait_for(gpu / 'min_freq', '400000000')
+                self.assertEqual(wait_calls(3), 3)
+
+                # 80C -> 78C (warm -> cool): triggers warm->cool transition and keeps 1416000 CPU floor.
+                (z1 / 'temp').write_text('78000\n')
+                self.assertEqual(wait_calls(4), 4)
+                wait_for(sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq', '1416000')
+
+                # Steady cool state must not spawn extra perf-tune calls.
+                time.sleep(0.35)
+                self.assertEqual(len(calls_log.read_text().splitlines()), 4, 'steady-state watch must not fork perf-tune')
+            finally:
+                watch.terminate()
+                try:
+                    watch.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    watch.kill()
+                    watch.wait()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2,12 +2,18 @@ package webui
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -136,4 +142,255 @@ exec sleep 30
 	if got := s.PublicTunnelURL(); got != "" {
 		t.Fatalf("expected empty PublicTunnelURL after stop, got %q", got)
 	}
+}
+
+type tunnelErrAfterReader struct {
+	prefix []byte
+	sent   bool
+	err    error
+}
+
+func (r *tunnelErrAfterReader) Read(p []byte) (int, error) {
+	if !r.sent && len(r.prefix) > 0 {
+		r.sent = true
+		n := copy(p, r.prefix)
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func (r *tunnelErrAfterReader) Close() error { return nil }
+
+func TestTunnelInstallBinaryMirrorFallbackAndValidation(t *testing.T) {
+	const (
+		baseURL   = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+		directURL = baseURL + "/cloudflared-linux-arm64"
+		mirrorURL = "https://gh-proxy.org/" + directURL
+	)
+	elfBinary := append([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, []byte("webui-cloudflared-elf")...)
+	scriptBinary := []byte("#!/bin/sh\necho ok\n")
+
+	makeResp := func(status int, body []byte, contentLength int64) *http.Response {
+		return &http.Response{
+			StatusCode:    status,
+			Status:        http.StatusText(status),
+			ContentLength: contentLength,
+			Header:        make(http.Header),
+			Body:          io.NopCloser(bytes.NewReader(body)),
+		}
+	}
+
+	setup := func(t *testing.T, rt func(*http.Request) (*http.Response, error), maxBytes int64) (*TunnelManager, string) {
+		t.Helper()
+		oldBase := cloudflaredDownloadBaseURL
+		oldArch := cloudflaredGOARCH
+		oldMax := cloudflaredMaxBytes
+		oldPaths := cloudflaredSearchPaths
+		oldLook := cloudflaredLookPath
+		oldInstall := cloudflaredInstallPath
+		t.Cleanup(func() {
+			cloudflaredDownloadBaseURL = oldBase
+			cloudflaredGOARCH = oldArch
+			cloudflaredMaxBytes = oldMax
+			cloudflaredSearchPaths = oldPaths
+			cloudflaredLookPath = oldLook
+			cloudflaredInstallPath = oldInstall
+		})
+		stateDir := t.TempDir()
+		installTarget := filepath.Join(stateDir, "bin", "cloudflared")
+		cloudflaredDownloadBaseURL = baseURL
+		cloudflaredGOARCH = "arm64"
+		cloudflaredMaxBytes = maxBytes
+		cloudflaredSearchPaths = nil
+		cloudflaredLookPath = func(string) (string, error) { return "", os.ErrNotExist }
+		cloudflaredInstallPath = installTarget
+		t.Setenv("ENGINEX_CLOUDFLARED_SHA256", "")
+
+		m := NewTunnelManager(stateDir, "http://127.0.0.1:8080", &http.Client{Transport: mirrorRoundTripFunc(rt)})
+		m.mirrorSettings = func() (string, string) { return "gh-proxy", "" }
+		return m, installTarget
+	}
+
+	t.Run("HTML HTTP 200 from mirror falls back to direct ELF", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		m, target := setup(t, func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			visited = append(visited, r.URL.String())
+			mu.Unlock()
+			if r.URL.String() == mirrorURL {
+				html := []byte("<html><body>Just a moment...</body></html>")
+				return makeResp(http.StatusOK, html, int64(len(html))), nil
+			}
+			return makeResp(http.StatusOK, elfBinary, int64(len(elfBinary))), nil
+		}, 128<<20)
+
+		dst, err := m.installBinary(context.Background())
+		if err != nil {
+			t.Fatalf("installBinary failed to fall back on HTML 200: %v", err)
+		}
+		if dst != target {
+			t.Fatalf("dst = %q, want %q", dst, target)
+		}
+		if !slices.Equal(visited, []string{mirrorURL, directURL}) {
+			t.Fatalf("visited = %v, want [%s %s]", visited, mirrorURL, directURL)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, elfBinary) {
+			t.Fatalf("installed bytes = %q err=%v, want ELF", got, err)
+		}
+		if info, err := os.Stat(dst); err != nil || info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("installed binary not executable: %v %v", info, err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(dst), ".cloudflared-*.tmp")); len(left) != 0 {
+			t.Fatalf("temp files left behind: %v", left)
+		}
+	})
+
+	t.Run("HTML HTTP 200 from mirror falls back to direct script fixture", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		m, _ := setup(t, func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			visited = append(visited, r.URL.String())
+			mu.Unlock()
+			if r.URL.String() == mirrorURL {
+				return makeResp(http.StatusOK, []byte("<html>waf</html>"), -1), nil
+			}
+			return makeResp(http.StatusOK, scriptBinary, int64(len(scriptBinary))), nil
+		}, 128<<20)
+
+		dst, err := m.installBinary(context.Background())
+		if err != nil {
+			t.Fatalf("installBinary failed to fall back to script: %v", err)
+		}
+		if !slices.Equal(visited, []string{mirrorURL, directURL}) {
+			t.Fatalf("visited = %v", visited)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, scriptBinary) {
+			t.Fatalf("installed script = %q err=%v", got, err)
+		}
+	})
+
+	t.Run("mid-stream EOF and Content-Length truncation fall back to direct", func(t *testing.T) {
+		for _, mode := range []string{"unexpected_eof", "truncated_content_length"} {
+			t.Run(mode, func(t *testing.T) {
+				var mu sync.Mutex
+				var visited []string
+				m, _ := setup(t, func(r *http.Request) (*http.Response, error) {
+					mu.Lock()
+					visited = append(visited, r.URL.String())
+					mu.Unlock()
+					if r.URL.String() == mirrorURL {
+						if mode == "unexpected_eof" {
+							return &http.Response{
+								StatusCode:    http.StatusOK,
+								ContentLength: -1,
+								Header:        make(http.Header),
+								Body:          &tunnelErrAfterReader{prefix: elfBinary[:8], err: io.ErrUnexpectedEOF},
+							}, nil
+						}
+						return makeResp(http.StatusOK, elfBinary[:8], int64(len(elfBinary)+100)), nil
+					}
+					return makeResp(http.StatusOK, elfBinary, int64(len(elfBinary))), nil
+				}, 128<<20)
+
+				dst, err := m.installBinary(context.Background())
+				if err != nil {
+					t.Fatalf("%s fallback failed: %v", mode, err)
+				}
+				if !slices.Equal(visited, []string{mirrorURL, directURL}) {
+					t.Fatalf("%s visited = %v", mode, visited)
+				}
+				got, err := os.ReadFile(dst)
+				if err != nil || !bytes.Equal(got, elfBinary) {
+					t.Fatalf("%s installed content mismatch: err=%v", mode, err)
+				}
+			})
+		}
+	})
+
+	t.Run("oversize and zero-byte mirror bodies fall back to direct", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body []byte
+		}{
+			{"oversize", append([]byte{0x7f, 'E', 'L', 'F'}, bytes.Repeat([]byte{'A'}, 64)...)},
+			{"zero_bytes", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var mu sync.Mutex
+				var visited []string
+				m, _ := setup(t, func(r *http.Request) (*http.Response, error) {
+					mu.Lock()
+					visited = append(visited, r.URL.String())
+					mu.Unlock()
+					if r.URL.String() == mirrorURL {
+						return makeResp(http.StatusOK, tc.body, int64(len(tc.body))), nil
+					}
+					return makeResp(http.StatusOK, elfBinary, int64(len(elfBinary))), nil
+				}, 64)
+
+				dst, err := m.installBinary(context.Background())
+				if err != nil {
+					t.Fatalf("%s fallback failed: %v", tc.name, err)
+				}
+				if !slices.Equal(visited, []string{mirrorURL, directURL}) {
+					t.Fatalf("%s visited = %v", tc.name, visited)
+				}
+				got, err := os.ReadFile(dst)
+				if err != nil || !bytes.Equal(got, elfBinary) {
+					t.Fatalf("%s installed content mismatch: err=%v", tc.name, err)
+				}
+			})
+		}
+	})
+
+	t.Run("SHA-256 mismatch on mirror falls back to direct", func(t *testing.T) {
+		sum := sha256.Sum256(elfBinary)
+		wantSHA := hex.EncodeToString(sum[:])
+		var mu sync.Mutex
+		var visited []string
+		m, _ := setup(t, func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			visited = append(visited, r.URL.String())
+			mu.Unlock()
+			if r.URL.String() == mirrorURL {
+				wrongELF := append([]byte{0x7f, 'E', 'L', 'F'}, []byte("tampered-elf")...)
+				return makeResp(http.StatusOK, wrongELF, int64(len(wrongELF))), nil
+			}
+			return makeResp(http.StatusOK, elfBinary, int64(len(elfBinary))), nil
+		}, 128<<20)
+		t.Setenv("ENGINEX_CLOUDFLARED_SHA256", wantSHA)
+
+		dst, err := m.installBinary(context.Background())
+		if err != nil {
+			t.Fatalf("SHA-256 fallback failed: %v", err)
+		}
+		if !slices.Equal(visited, []string{mirrorURL, directURL}) {
+			t.Fatalf("visited = %v", visited)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || !bytes.Equal(got, elfBinary) {
+			t.Fatalf("installed bytes mismatch: err=%v", err)
+		}
+	})
+
+	t.Run("all candidates returning HTML never installs corrupt binary", func(t *testing.T) {
+		m, target := setup(t, func(r *http.Request) (*http.Response, error) {
+			html := []byte("<!DOCTYPE html><html>blocked</html>")
+			return makeResp(http.StatusOK, html, int64(len(html))), nil
+		}, 128<<20)
+
+		if _, err := m.installBinary(context.Background()); err == nil || !strings.Contains(err.Error(), "non-executable") {
+			t.Fatalf("expected non-executable error, got %v", err)
+		}
+		if _, err := os.Stat(target); !os.IsNotExist(err) {
+			t.Fatalf("corrupt binary must not be installed: stat=%v", err)
+		}
+		if left, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".cloudflared-*.tmp")); len(left) != 0 {
+			t.Fatalf("temp files left behind: %v", left)
+		}
+	})
 }

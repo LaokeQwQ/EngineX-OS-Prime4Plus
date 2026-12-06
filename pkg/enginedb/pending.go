@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -65,6 +66,20 @@ func readPending(path string) (Pending, error) {
 	return p, json.Unmarshal(b, &p)
 }
 
+var pendingChmod = os.Chmod
+
+// ignoreChmodErr ignores chmod errors returned by FAT32/exFAT/FUSE mounts without quiet.
+func ignoreChmodErr(err error) error {
+	if err == nil ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOTSUP) ||
+		errors.Is(err, syscall.ENOSYS) {
+		return nil
+	}
+	return err
+}
+
 func writePending(path string, p Pending) error {
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -91,7 +106,7 @@ func writePending(path string, p Pending) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil {
+	if err := ignoreChmodErr(pendingChmod(tmpPath, 0o644)); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {

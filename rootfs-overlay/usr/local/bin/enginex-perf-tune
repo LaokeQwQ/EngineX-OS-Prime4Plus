@@ -8,7 +8,7 @@ set -u
 boot_ui=${ENGINEX_UI_DIR:-${ENGINEX_PRIMARY_UI_DIR:-/data/enginex/ui}}
 legacy_ui=${ENGINEX_LEGACY_UI_DIR:-$legacy_ui}
 [ -d "$boot_ui" ] || [ ! -d "$legacy_ui" ] || boot_ui=$legacy_ui
-[ ! -e "$boot_ui/safe-mode" ] || exit 0
+[ ! -e "$boot_ui/safe-mode" ] && [ ! -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ] || exit 0
 SYS=${ENGINEX_SYS_ROOT:-/sys}
 PROC=${ENGINEX_PROC_ROOT:-/proc}
 export LC_ALL=C

@@ -495,21 +495,21 @@ static void test_bss_lazy_and_inotify_poll(const char *root_in) {
     alsa_xrun_path = xpath;
 
     /* Warm settings reader/stdio/QEMU translator before enabling FX and taking RssAnon delta */
-    cfx_installed = 0;
-    cfx_style = 0;
-    cfx_ever_armed = 0;
+    __atomic_store_n(&cfx_installed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
 #if !defined(__aarch64__)
-    fx_selector_supported = 0;
+    __atomic_store_n(&fx_selector_supported, 0, __ATOMIC_RELAXED);
     memset(px_unit_ever_armed, 0, sizeof px_unit_ever_armed);
 #endif
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
     lim_poll_once();
 
-    cfx_installed = 1;
-    cfx_style = 0;
-    cfx_ever_armed = 0;
+    __atomic_store_n(&cfx_installed, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
 #if !defined(__aarch64__)
-    fx_selector_supported = 1;
+    __atomic_store_n(&fx_selector_supported, 1, __ATOMIC_RELAXED);
     memset(px_unit_ever_armed, 0, sizeof px_unit_ever_armed);
 #endif
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
@@ -565,11 +565,11 @@ static void test_bss_lazy_and_inotify_poll(const char *root_in) {
         assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[0], __ATOMIC_ACQUIRE) == SC_PFX_READY);
     }
 
-    cfx_installed = 0;
-    cfx_style = 0;
-    cfx_ever_armed = 0;
+    __atomic_store_n(&cfx_installed, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
 #if !defined(__aarch64__)
-    fx_selector_supported = 0;
+    __atomic_store_n(&fx_selector_supported, 0, __ATOMIC_RELAXED);
     usleep(100000);
     unlink("/run/enginex-fx-selector.ready");
 #endif
@@ -940,8 +940,8 @@ int main(void) {
     test_prewarm_crash_proof(root);
     test_sql_prefix_and_hooks(root);
     test_stream_overview_neg_cache(root);
-    test_bss_lazy_and_inotify_poll(root);
     test_rbb_epoch_and_prep_invalidation(root);
+    test_bss_lazy_and_inotify_poll(root);
 
     char cmd[PATH_MAX + 32];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);

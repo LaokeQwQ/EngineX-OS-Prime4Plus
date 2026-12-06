@@ -838,3 +838,70 @@ func TestRemountNeverRemovesAReadWriteHFSVolume(t *testing.T) {
 		t.Fatalf("uevent writes %q on a read-write HFS+ volume", got)
 	}
 }
+
+// Round 3 P1 #2: Engine 5.3.0+/5.4.0 renames its main thread to EMain; isEngineProc must accept
+// EMain in its comm fallback in addition to cmdline argv[0] == Engine and qemu-* wrappers.
+func TestIsEngineProcEMainAndQemuFallback(t *testing.T) {
+	proc := t.TempDir()
+	copies := filepath.Join(t.TempDir(), "inMusicTempFiles")
+	if err := os.MkdirAll(copies, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldProc, oldCopies := procDir, engineCopies
+	procDir, engineCopies = proc, copies+"/"
+	t.Cleanup(func() {
+		procDir, engineCopies = oldProc, oldCopies
+	})
+
+	mkProc := func(pid, comm, cmdline string) string {
+		dir := filepath.Join(proc, pid)
+		for _, sub := range []string{"fd", "fdinfo"} {
+			if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if comm != "" {
+			if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(comm), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if cmdline != "" {
+			if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte(cmdline), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	emainFallback := mkProc("101", "EMain\n", "")
+	emainCmdline := mkProc("102", "EMain\n", "/usr/Engine/Engine\x00")
+	qemuEngine := mkProc("103", "qemu-arm\n", "/usr/bin/qemu-arm\x00-L\x00/rootfs\x00/usr/Engine/Engine\x00")
+	otherProc := mkProc("104", "bash\n", "/bin/bash\x00")
+
+	if !isEngineProc(emainFallback) {
+		t.Fatal("isEngineProc rejected comm==EMain fallback")
+	}
+	if !isEngineProc(emainCmdline) {
+		t.Fatal("isEngineProc rejected EMain with /usr/Engine/Engine cmdline")
+	}
+	if !isEngineProc(qemuEngine) {
+		t.Fatal("isEngineProc rejected qemu-arm wrapped Engine")
+	}
+	if isEngineProc(otherProc) {
+		t.Fatal("isEngineProc accepted unrelated bash process")
+	}
+
+	// Verify engineCopying() detects an O_WRONLY copy held by the EMain comm-only process.
+	if engineCopying() {
+		t.Fatal("engineCopying should be false before write fd opens")
+	}
+	if err := os.Symlink(filepath.Join(copies, "loading.mp3"), filepath.Join(emainFallback, "fd", "8")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emainFallback, "fdinfo", "8"), []byte("pos:\t0\nflags:\t0100001\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !engineCopying() {
+		t.Fatal("engineCopying must detect O_WRONLY copy by comm==EMain process")
+	}
+}

@@ -58,6 +58,10 @@ read_thermal_state_var() {
         eval "$1=hot"
     elif [ "${2:-cool}" = hot ] && [ "$_rt_hot" -gt 80000 ]; then
         eval "$1=hot"
+    elif [ "$_rt_hot" -gt 82000 ]; then
+        eval "$1=warm"
+    elif [ "$_rt_hot" -gt 79000 ] && { [ "${2:-cool}" = warm ] || [ "${2:-cool}" = hot ]; }; then
+        eval "$1=warm"
     else
         eval "$1=cool"
     fi

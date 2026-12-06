@@ -773,23 +773,25 @@ func writeArtworkFileAtomic(artDir, fname string, data []byte) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tmp := dst + ".tmp"
-	if st, err := os.Lstat(tmp); err == nil && !st.Mode().IsRegular() {
-		return fmt.Errorf("artwork temp path %s is not a regular file", fname+".tmp")
-	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	f, err := os.CreateTemp(artDir, ".art-*.tmp")
 	if err != nil {
 		return err
 	}
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr != nil {
+	tmp := f.Name()
+	_ = f.Chmod(0o644) // best-effort; FAT32/exFAT mounts may reject chmod
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		_ = os.Remove(tmp)
-		return werr
+		return err
 	}
-	if cerr != nil {
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		_ = os.Remove(tmp)
-		return cerr
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		_ = os.Remove(tmp)

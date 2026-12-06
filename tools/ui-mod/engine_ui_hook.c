@@ -1091,7 +1091,8 @@ static int64_t wall_ms_now(void) {
 }
 
 static int cfx_any_dirty(void) {
-    if (!cfx_installed || !cfx_ever_armed) return 0;
+    if (!__atomic_load_n(&cfx_installed, __ATOMIC_RELAXED) ||
+        !__atomic_load_n(&cfx_ever_armed, __ATOMIC_RELAXED)) return 0;
     for (unsigned i = 0; i < CFX_CHANNELS; ++i)
         for (unsigned b = 0; b < 2; ++b)
             if (__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
@@ -1100,9 +1101,9 @@ static int cfx_any_dirty(void) {
 }
 
 static void cfx_poll(void) {
-    if (!cfx_installed) return;
-    if (cfx_ever_armed || cfx_any_style_enabled()) {
-        cfx_ever_armed = 1;
+    if (!__atomic_load_n(&cfx_installed, __ATOMIC_RELAXED)) return;
+    if (__atomic_load_n(&cfx_ever_armed, __ATOMIC_RELAXED) || cfx_any_style_enabled()) {
+        __atomic_store_n(&cfx_ever_armed, 1, __ATOMIC_RELAXED);
         for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
     }
     uint64_t now_ms = mono_ms_now();
@@ -1137,7 +1138,7 @@ static int fx_time_in_window(int64_t t_ms, unsigned long long expires) {
 }
 
 static int px_any_active(void) {
-    struct sc_pfx_route *routes = fx_selector_supported ? sc_pfx_routes_ptr() : NULL;
+    struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
     if (!routes) return 0;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         if (!px_unit_ever_armed[i] && !(__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7))
@@ -1153,7 +1154,7 @@ static int px_any_active(void) {
 
 /* Ordinary worker only: never poll files, log, or wait in an audio callback. */
 static void fx_selector_poll_mode(int check_req) {
-    struct sc_pfx_route *routes = fx_selector_supported ? sc_pfx_routes_ptr() : NULL;
+    struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
     if (!routes) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7)) {
@@ -1542,12 +1543,12 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         fclose(f);
     }
     int any_cfx = slots_active ? (slots[0] || slots[1] || slots[2] || slots[3]) : (style != SC_PFX_OFF);
-    if (cfx_installed && any_cfx) {
-        cfx_ever_armed = 1;
+    if (__atomic_load_n(&cfx_installed, __ATOMIC_RELAXED) && any_cfx) {
+        __atomic_store_n(&cfx_ever_armed, 1, __ATOMIC_RELAXED);
         for (unsigned i = 0; i < CFX_CHANNELS; ++i) sc_pfx_instance_prepare(&cfx_channels[i].dsp);
     }
     if (timing.enabled) {
-        struct sc_pfx_route *routes = fx_selector_supported ? sc_pfx_routes_ptr() : NULL;
+        struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
         if (routes) for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
             if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7)) {
                 px_unit_ever_armed[i] = 1;
@@ -1617,7 +1618,7 @@ static void *lim_poll(void *arg) {
         char sdir[PATH_MAX], tdir[PATH_MAX];
         lim_poll_dir_of(four_deck_settings, sdir, sizeof sdir);
         lim_poll_sync_watch(ifd, sdir, watched_settings, sizeof watched_settings, &wd_settings);
-        int need_fx_watch = fx_selector_supported && strcmp(sdir, UI_ROOT) != 0 && access(UI_ROOT, F_OK) == 0;
+        int need_fx_watch = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) && strcmp(sdir, UI_ROOT) != 0 && access(UI_ROOT, F_OK) == 0;
         if (need_fx_watch) {
             lim_poll_sync_watch(ifd, UI_ROOT, watched_fx, sizeof watched_fx, &wd_fx);
         } else if (wd_fx >= 0 && ifd >= 0) {
@@ -1640,12 +1641,14 @@ static void *lim_poll(void *arg) {
         lim_poll_step(fs_event, inotify_ok);
         __atomic_add_fetch(&lim_poll_wakeups, 1ULL, __ATOMIC_RELAXED);
         int timeout_ms;
+        int cfx_on = __atomic_load_n(&cfx_installed, __ATOMIC_RELAXED);
+        int px_on = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED);
         if (!inotify_ok) {
             timeout_ms = 250;
-        } else if (cfx_any_dirty() || (cfx_installed && cfx_any_style_enabled()) ||
+        } else if (cfx_any_dirty() || (cfx_on && cfx_any_style_enabled()) ||
                    px_any_active()) {
             timeout_ms = 80;
-        } else if (cfx_installed || fx_selector_supported) {
+        } else if (cfx_on || px_on) {
             timeout_ms = 900;
         } else {
             timeout_ms = 2000;
@@ -2019,12 +2022,14 @@ static int tidal_profile_sso(void *provider) {
 }
 
 // A tagged vtable write restores the original read-only data protection.
-static void patch_pointer(int feature, uintptr_t *slot, uintptr_t value, size_t page) {
+static void patch_pointer(int feature, void *slot, uintptr_t value, size_t page) {
     if (!hf_on(feature)) return;
-    void *start = (void *)((uintptr_t)slot & ~(uintptr_t)(page - 1));
-    if (mprotect(start, page, PROT_READ | PROT_WRITE)) _exit(127);
-    *slot = value;
-    if (mprotect(start, page, PROT_READ)) _exit(127);
+    uintptr_t addr = (uintptr_t)slot;
+    uintptr_t start = addr & ~(uintptr_t)(page - 1);
+    size_t span = ((addr + sizeof value + page - 1) & ~(uintptr_t)(page - 1)) - start;
+    if (mprotect((void *)start, span, PROT_READ | PROT_WRITE)) _exit(127);
+    memcpy(slot, &value, sizeof value);
+    if (mprotect((void *)start, span, PROT_READ)) _exit(127);
 }
 
 static int try_patch_bytes(int feature, uintptr_t entry, const void *bytes, size_t size, size_t page);
@@ -2438,7 +2443,7 @@ static void hook_px_rate(void *handler, const void *event) {
     /* Preserve every native event, including stock effects and their full
      * Rate range. This dispatcher is installed only in the verified PX scope. */
     ((dsp_event_fn)px_rate_original)(handler, event);
-    if (!fx_selector_supported || !event) return;
+    if (!__atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) || !event) return;
     const char *name = NULL; uint32_t length, index;
     memcpy(&name, (const char *)event + 8, 4);
     memcpy(&length, (const char *)event + 12, 4);
@@ -2453,11 +2458,12 @@ static void hook_px_rate(void *handler, const void *event) {
 }
 
 static void dsp_transition(unsigned slot, uint32_t kind, void *handler, const void *event) {
-    if (fx_selector_supported && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
+    int px_on = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED);
+    if (px_on && (slot == DSP_SWITCH || slot == DSP_CHANGE)) {
         px_restore_owner(dsp_bound_owner(handler));
         sc_pfx_unbind_owner(dsp_bound_owner(handler));
     }
-    if (fx_selector_supported && (slot == DSP_TURN_OFF || slot == DSP_TURN_ON))
+    if (px_on && (slot == DSP_TURN_OFF || slot == DSP_TURN_ON))
         sc_pfx_reset_owner(dsp_bound_owner(handler));
     sc_dsp_fx_mark_transition(dsp_bound_owner(handler), kind);
     ((dsp_event_fn)dsp_originals[slot])(handler, event);
@@ -2486,7 +2492,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
         float value;
         memcpy(&value, (const char *)event + offset, sizeof value);
         if (!sc_dsp_finite_f32(value)) return;
-        struct sc_pfx_route *routes = fx_selector_supported ? sc_pfx_routes_ptr() : NULL;
+        struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
         if (routes && (slot == DSP_MIX || slot == DSP_PARAMETER)) {
             void *owner = dsp_bound_owner(handler);
             if (slot == DSP_MIX && sc_pfx_challenge(owner, value)) {
@@ -2592,7 +2598,7 @@ static void hook_autogate_process(void *self, float *const *input, float *const 
 // holds the final block on return (#54).
 typedef void (*dsp_effect_fn)(void *, float *const *, int, uint32_t);
 static void hook_flanger(void *self, float *const *input, float *const *output, uint32_t frames) {
-    if (!fx_selector_supported) {
+    if (!__atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED)) {
         /* Unverified armhf builds/boards retain the original opaque ABI/body. */
         float dry = sc_dsp_block_energy(input, frames);
         ((dsp_process_fn)dsp_originals[DSP_FLANGER])(self, input, output, frames);
@@ -3166,7 +3172,9 @@ static int install_cfx_scope(uintptr_t base, size_t page, const char *version) {
     static const uint32_t value_prefix[] = {0xe52d400c, 0xe98d4800};   // str r4,[sp,#-12]!; stmib sp,{fp,lr}
     static const uint32_t process_prefix[] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
     if (memcmp((void *)value, value_prefix, 8) || memcmp((void *)process, process_prefix, 8)) return 0;
-    if (*(uintptr_t *)value_slot != value) {
+    uintptr_t cur_slot = 0;
+    memcpy(&cur_slot, (const void *)value_slot, sizeof cur_slot);
+    if (cur_slot != value) {
         /* Nothing is patched and no ready marker is written: stock Sweep FX, no Color FX Style row. */
         fprintf(stderr, "engine-ui-hook: Color FX slot 4 mismatch, not installed\n");
         return 0;
@@ -3181,7 +3189,7 @@ static int install_cfx_scope(uintptr_t base, size_t page, const char *version) {
     patch_bytes(HF_DSP_GUARDS, value, value_jump, sizeof value_jump, page);
     /* SweepFxStateMapAdaptor's Value observer and setType speculatively devirtualize setValue
      * against vtable slot 4: overwrite that slot so the guard misses and calls hook_cfx_value. */
-    patch_pointer(HF_DSP_GUARDS, (uintptr_t *)value_slot, (uintptr_t)hook_cfx_value, page);
+    patch_pointer(HF_DSP_GUARDS, (void *)value_slot, (uintptr_t)hook_cfx_value, page);
     patch_bytes(HF_DSP_GUARDS, process, process_jump, sizeof process_jump, page);
     fprintf(stderr, "engine-ui-hook: Color FX channel knobs installed\n");
     return 1;
@@ -3850,8 +3858,8 @@ __attribute__((constructor)) static void edit_engine(void) {
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
     if (dsp_ready) {
         if (hf_on(HF_BLUETOOTH)) install_bt_send(base, page);
-        fx_selector_supported = install_px_scope(base, page, build->name);
-        cfx_installed = install_cfx_scope(base, page, build->name);
+        __atomic_store_n(&fx_selector_supported, install_px_scope(base, page, build->name), __ATOMIC_RELAXED);
+        __atomic_store_n(&cfx_installed, install_cfx_scope(base, page, build->name), __ATOMIC_RELAXED);
     }
     start_feature_workers(dsp_ready);
 }
@@ -5234,7 +5242,7 @@ static int sqlite_sysfs_leaf_is_fixed_internal(const char *disk_dir) {
          * External USB sticks and external USB-SATA docks on other ports/hosts stay rejected. */
         const char *host = strstr(disk_dir, "ff500000.usb");
         if (!host) return 0;
-        if (sqlite_sysfs_path_has_p4p_sata_port(host) || sqlite_sysfs_usb_parent_is_jms578(disk_dir, host))
+        if (sqlite_sysfs_path_has_p4p_sata_port(host) && sqlite_sysfs_usb_parent_is_jms578(disk_dir, host))
             return 2;
         return 0;
     }

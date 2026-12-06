@@ -568,10 +568,7 @@ func fetchBundle(ctx context.Context, o *options, prefix, dir string) (string, e
 		return path, err
 	}
 	var rel release
-	err := getJSON(ctx, o, o.API+"/repos/"+o.Repo+"/releases/latest", &rel)
-	if err == nil && rel.Tag == "" && len(rel.Assets) == 0 {
-		err = errors.New("unexpected response (not a GitHub release)")
-	}
+	err := getReleaseJSON(ctx, o, o.API+"/repos/"+o.Repo+"/releases/latest", &rel)
 	if err != nil {
 		if ctx.Err() == nil {
 			if local := localBundle(dir, prefix); local != "" {
@@ -667,7 +664,7 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 		return path, err
 	}
 	var rel release
-	if err := getJSON(ctx, o, o.API+"/repos/"+o.Repo+"/releases/latest", &rel); err != nil {
+	if err := getReleaseJSON(ctx, o, o.API+"/repos/"+o.Repo+"/releases/latest", &rel); err != nil {
 		return "", err
 	}
 	for _, a := range rel.Assets {
@@ -693,7 +690,7 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 	return "", fmt.Errorf("release %s has no %s update image", rel.Tag, prefix)
 }
 
-func getJSON(ctx context.Context, o *options, url string, v any) error {
+func getJSONWith(ctx context.Context, o *options, url string, decode func(io.Reader) error) error {
 	candidates := githubCandidates(ctx, o, url)
 	var lastErr error
 	for i, target := range candidates {
@@ -708,16 +705,42 @@ func getJSON(ctx context.Context, o *options, url string, v any) error {
 		if resp.StatusCode != 200 {
 			resp.Body.Close()
 			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			continue
 		}
-		err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v)
+		err = decode(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if err == nil {
 			return nil
 		}
 		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 	return lastErr
+}
+
+func getJSON(ctx context.Context, o *options, url string, v any) error {
+	return getJSONWith(ctx, o, url, func(r io.Reader) error {
+		return json.NewDecoder(r).Decode(v)
+	})
+}
+
+func getReleaseJSON(ctx context.Context, o *options, url string, out *release) error {
+	return getJSONWith(ctx, o, url, func(r io.Reader) error {
+		var cand release
+		if err := json.NewDecoder(r).Decode(&cand); err != nil {
+			return err
+		}
+		if strings.TrimSpace(cand.Tag) == "" && len(cand.Assets) == 0 {
+			return errors.New("unexpected response (not a GitHub release)")
+		}
+		*out = cand
+		return nil
+	})
 }
 
 func download(ctx context.Context, o *options, url, wantSHA, dest string) error {

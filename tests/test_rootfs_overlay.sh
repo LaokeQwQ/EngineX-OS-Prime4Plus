@@ -1779,6 +1779,48 @@ has '--cpu 2' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 ok '3-in-1 stream-sync systemd unit enables memory limits and CPU 2 isolation without separate rb-bridge/deemixd daemons'
 
+# Round 3 P1 #3: ENOSPC safe-mode marker in ENGINEX_GUARD_RUN_DIR/safe-mode (without $UI/safe-mode)
+# must gate enginex-perf-tune, enginex-sd-highspeed, and enginex-debloat --apply-runtime.
+(
+    sm=$TMP/enospc-safe-mode
+    mkdir -p "$sm/ui" "$sm/guard-run" "$sm/sys/devices/system/cpu/cpu0/cpufreq" "$sm/sys/class/devfreq/ffa30000.gpu" "$sm/proc/sys/vm" "$sm/bin"
+    : > "$sm/guard-run/safe-mode"
+    printf 'powersave\n' > "$sm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    printf '600000\n' > "$sm/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+    printf 'performance\n' > "$sm/sys/class/devfreq/ffa30000.gpu/governor"
+    printf '100000000 300000000 600000000\n' > "$sm/sys/class/devfreq/ffa30000.gpu/available_frequencies"
+    printf '600000000\n' > "$sm/sys/class/devfreq/ffa30000.gpu/min_freq"
+    printf '60\n' > "$sm/proc/sys/vm/swappiness"
+    ENGINEX_SYS_ROOT=$sm/sys ENGINEX_PROC_ROOT=$sm/proc \
+    ENGINEX_UI_DIR=$sm/ui ENGINEX_PRIMARY_UI_DIR=$sm/ui ENGINEX_LEGACY_UI_DIR=$sm/legacy \
+    ENGINEX_GUARD_RUN_DIR=$sm/guard-run \
+    ENGINEX_POWER_STATE_FILE=$sm/power-state \
+        sh "$PERF" > "$sm/perf.out" 2>&1
+    [[ $(cat "$sm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") == powersave ]] || fail 'perf-tune overrode CPU governor during ENOSPC safe-mode'
+    [[ $(cat "$sm/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq") == 600000 ]] || fail 'perf-tune overrode CPU min_freq during ENOSPC safe-mode'
+    [[ $(cat "$sm/sys/class/devfreq/ffa30000.gpu/min_freq") == 600000000 ]] || fail 'perf-tune overrode GPU min_freq during ENOSPC safe-mode'
+    [[ $(cat "$sm/proc/sys/vm/swappiness") == 60 ]] || fail 'perf-tune overrode vm.swappiness during ENOSPC safe-mode'
+
+    sdhs_fixture
+    printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+    mkdir -p "$sd_root/guard-run"
+    : > "$sd_root/guard-run/safe-mode"
+    chmod 0444 "$sd_root/dbg/mmc1/caps"
+    ENGINEX_GUARD_RUN_DIR="$sd_root/guard-run" run_sdhs boot
+    [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 ]] || fail 'sd-highspeed enabled 0x4 during ENOSPC safe-mode'
+
+    printf '#!/bin/sh\necho "rfkill $*" >> "%s/debloat.log"\n' "$sm" > "$sm/bin/rfkill"
+    printf '#!/bin/sh\necho "eth $*" >> "%s/debloat.log"\n' "$sm" > "$sm/bin/az01-ethernet-speed"
+    chmod +x "$sm/bin/rfkill" "$sm/bin/az01-ethernet-speed"
+    : > "$sm/debloat.log"
+    PATH="$sm/bin:$PATH" ENGINEX_UI_DIR=$sm/ui ENGINEX_PRIMARY_UI_DIR=$sm/ui ENGINEX_LEGACY_UI_DIR=$sm/legacy \
+    ENGINEX_GUARD_RUN_DIR=$sm/guard-run \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --apply-runtime
+    [[ $(cat "$sm/debloat.log") == 'rfkill unblock wifi' ]] ||
+        fail "debloat --apply-runtime did not stop in ENOSPC safe-mode: $(cat "$sm/debloat.log")"
+)
+ok 'ENOSPC safe-mode marker (ENGINEX_GUARD_RUN_DIR/safe-mode) gates perf-tune, sd-highspeed, and debloat --apply-runtime'
+
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"
 ok 'host systemctl, pkill, killall, reboot and ip were never called'

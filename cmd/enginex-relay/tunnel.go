@@ -34,6 +34,9 @@ var (
 	// relayCloudflaredGOARCH defaults to runtime.GOARCH; tests may override it.
 	relayCloudflaredGOARCH = runtime.GOARCH
 
+	// relayCloudflaredMaxBytes caps downloaded cloudflared binary size; tests may lower it.
+	relayCloudflaredMaxBytes int64 = 128 << 20
+
 	// relayCloudflaredSearchPaths lists candidate locations checked before PATH.
 	relayCloudflaredSearchPaths = []string{
 		"/data/enginex/bin/cloudflared",
@@ -213,19 +216,6 @@ func relayAttemptContext(ctx context.Context, idx, total int, clientTimeout time
 	return ctx, func() {}
 }
 
-type relayCancelReadCloser struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (c *relayCancelReadCloser) Close() error {
-	err := c.ReadCloser.Close()
-	if c.cancel != nil {
-		c.cancel()
-	}
-	return err
-}
-
 func (s *server) setPublicURL(raw string) {
 	u := strings.TrimRight(strings.TrimSpace(raw), "/")
 	s.publicMu.Lock()
@@ -288,7 +278,107 @@ func relayListenLocalURL(listenAddr string) string {
 
 func relayIsExecutable(p string) bool {
 	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 && st.Size() > 0
+}
+
+type relayExecMagicSniffer struct {
+	buf [4]byte
+	n   int
+}
+
+func (s *relayExecMagicSniffer) Write(p []byte) (int, error) {
+	if s.n < len(s.buf) {
+		s.n += copy(s.buf[s.n:], p)
+	}
+	return len(p), nil
+}
+
+func (s *relayExecMagicSniffer) isExecutable() bool {
+	b := s.buf[:s.n]
+	return (len(b) >= 4 && b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F') ||
+		(len(b) >= 2 && b[0] == '#' && b[1] == '!')
+}
+
+func downloadRelayCloudflaredCandidate(
+	ctx context.Context,
+	hc *http.Client,
+	candURL string,
+	idx, total int,
+	asset, dst string,
+	maxBytes int64,
+	wantSHA string,
+) error {
+	attemptCtx, attemptCancel := relayAttemptContext(ctx, idx, total, hc.Timeout)
+	defer attemptCancel()
+
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, candURL, nil)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", asset, err)
+	}
+	req.Header.Set("User-Agent", "EngineX-OS")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("download %s: %w", asset, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(dst), ".cloudflared-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+
+	h := sha256.New()
+	var magic relayExecMagicSniffer
+	n, copyErr := io.Copy(io.MultiWriter(f, h, &magic), io.LimitReader(resp.Body, maxBytes+1))
+	if copyErr != nil {
+		_ = f.Close()
+		return fmt.Errorf("download %s: %w", asset, copyErr)
+	}
+	if n == 0 || n > maxBytes {
+		_ = f.Close()
+		return fmt.Errorf("download %s: invalid size %d", asset, n)
+	}
+	if resp.ContentLength >= 0 && n != resp.ContentLength {
+		_ = f.Close()
+		return fmt.Errorf("download %s: truncated body (%d of %d bytes)", asset, n, resp.ContentLength)
+	}
+	if !magic.isExecutable() {
+		_ = f.Close()
+		return fmt.Errorf("download %s: unexpected non-executable payload", asset)
+	}
+	if wantSHA != "" {
+		gotSHA := hex.EncodeToString(h.Sum(nil))
+		if !strings.EqualFold(gotSHA, wantSHA) {
+			_ = f.Close()
+			return fmt.Errorf("download %s: SHA-256 mismatch (got %s)", asset, gotSHA)
+		}
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, error) {
@@ -330,81 +420,27 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 	dlURL := strings.TrimRight(relayCloudflaredDownloadBaseURL, "/") + "/" + asset
 	hc := cloneRelayHTTPClient(relayCloudflaredHTTPClient, dlURL)
 	candidates := relayCloudflaredCandidateURLs(dlURL)
-	var resp *http.Response
-	var err error
+	maxBytes := relayCloudflaredMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 128 << 20
+	}
+	wantSHA := strings.TrimSpace(os.Getenv("ENGINEX_CLOUDFLARED_SHA256"))
+	var lastErr error
 	for i, candURL := range candidates {
-		attemptCtx, attemptCancel := relayAttemptContext(ctx, i, len(candidates), hc.Timeout)
-		req, rerr := http.NewRequestWithContext(attemptCtx, http.MethodGet, candURL, nil)
-		if rerr != nil {
-			attemptCancel()
-			err = rerr
-			continue
-		}
-		req.Header.Set("User-Agent", "EngineX-OS")
-		resp, err = hc.Do(req)
-		if err != nil {
-			attemptCancel()
-			if i < len(candidates)-1 && ctx.Err() == nil {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		if err := downloadRelayCloudflaredCandidate(ctx, hc, candURL, i, len(candidates), asset, dst, maxBytes, wantSHA); err != nil {
+			lastErr = err
+			if hasFallback {
 				continue
 			}
-			return "", fmt.Errorf("download %s: %w", asset, err)
+			return "", err
 		}
-		if resp.StatusCode != http.StatusOK {
-			code := resp.StatusCode
-			resp.Body.Close()
-			attemptCancel()
-			if i < len(candidates)-1 && ctx.Err() == nil {
-				err = fmt.Errorf("download %s: HTTP %d", asset, code)
-				continue
-			}
-			return "", fmt.Errorf("download %s: HTTP %d", asset, code)
-		}
-		resp.Body = &relayCancelReadCloser{ReadCloser: resp.Body, cancel: attemptCancel}
-		break
+		return dst, nil
 	}
-	if resp == nil {
-		return "", fmt.Errorf("download %s: %w", asset, err)
+	if lastErr != nil {
+		return "", lastErr
 	}
-	defer resp.Body.Close()
-
-	const maxCloudflaredBytes = 128 << 20
-	f, err := os.CreateTemp(filepath.Dir(dst), ".cloudflared-*.tmp")
-	if err != nil {
-		return "", err
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxCloudflaredBytes+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		return "", copyErr
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if n == 0 || n > maxCloudflaredBytes {
-		return "", fmt.Errorf("download %s: invalid size %d", asset, n)
-	}
-	if wantSHA := strings.TrimSpace(os.Getenv("ENGINEX_CLOUDFLARED_SHA256")); wantSHA != "" {
-		gotSHA := hex.EncodeToString(h.Sum(nil))
-		if !strings.EqualFold(gotSHA, wantSHA) {
-			return "", fmt.Errorf("download %s: SHA-256 mismatch (got %s)", asset, gotSHA)
-		}
-	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return "", err
-	}
-	cleanup = false
-	return dst, nil
+	return "", fmt.Errorf("download %s: no candidates", asset)
 }
 
 // startQuickTunnel launches cloudflared Quick Tunnel for listenAddr, downloading the binary

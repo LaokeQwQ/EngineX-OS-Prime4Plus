@@ -49,8 +49,9 @@ if "${cross}readelf" -V "$out" | grep -E 'GLIBC_2\.(39\.|[4-9][0-9])'; then
     echo "enginex-aacenc needs glibc newer than the target's 2.39" >&2
     exit 1
 fi
-# Only libc and libdl: libavcodec is opened at run time, so a base without it still starts the binary.
-needed=$("${cross}readelf" -d "$out" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
+# Only libc, libdl, and the glibc dynamic linker (glibc 2.39+ emits ld-linux-*.so.* in DT_NEEDED):
+# libavcodec is opened at run time, so a base without it still starts the binary.
+needed=$("${cross}readelf" -d "$out" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -Ev '^ld-linux-[^ ]+\.so\.[0-9]+$' | sort | tr '\n' ' ')
 case $needed in
     "libc.so.6 "|"libc.so.6 libdl.so.2 ") ;;
     *) echo "enginex-aacenc links unexpected libraries: $needed" >&2; exit 1 ;;

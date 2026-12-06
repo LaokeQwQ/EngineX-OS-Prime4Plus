@@ -1,8 +1,13 @@
 package prolink
 
 import (
+	"bytes"
+	"errors"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -31,4 +36,56 @@ func TestBuildPDBRejectsInvalidAudioMetadata(t *testing.T) {
 	if _, err := buildPDB([]rekordbox.Track{{ID: 1, Path: "/Music/test.wav"}}, nil); err != nil {
 		t.Fatalf("zero/unknown metadata must remain valid: %v", err)
 	}
+}
+
+func TestWriteEngineExportFileToleratesFATChmodErrors(t *testing.T) {
+	origChmod := engineExportChmod
+	t.Cleanup(func() { engineExportChmod = origChmod })
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"EPERM", syscall.EPERM},
+		{"EOPNOTSUPP", syscall.EOPNOTSUPP},
+		{"ENOTSUP", syscall.ENOTSUP},
+		{"ENOSYS", syscall.ENOSYS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engineExportChmod = func(f *os.File, _ os.FileMode) error {
+				return &os.PathError{Op: "chmod", Path: f.Name(), Err: tc.err}
+			}
+			dir := t.TempDir()
+			outPath := filepath.Join(dir, "export.pdb")
+			payload := []byte("PIONEER-PDB-BYTES-" + tc.name)
+			if err := writeEngineExportFile(outPath, payload, 0o644); err != nil {
+				t.Fatalf("writeEngineExportFile failed on FAT chmod %s: %v", tc.name, err)
+			}
+			got, err := os.ReadFile(outPath)
+			if err != nil || !bytes.Equal(got, payload) {
+				t.Fatalf("written content = %q err=%v, want %q", got, err, payload)
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, ".enginex-*")); len(left) != 0 {
+				t.Fatalf("temp files left behind: %v", left)
+			}
+		})
+	}
+
+	t.Run("unexpected_chmod_error_fails_closed", func(t *testing.T) {
+		engineExportChmod = func(f *os.File, _ os.FileMode) error {
+			return &os.PathError{Op: "chmod", Path: f.Name(), Err: syscall.EIO}
+		}
+		dir := t.TempDir()
+		outPath := filepath.Join(dir, "export.pdb")
+		err := writeEngineExportFile(outPath, []byte("should-not-commit"), 0o644)
+		if !errors.Is(err, syscall.EIO) {
+			t.Fatalf("expected EIO error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+			t.Fatalf("destination file should not exist on chmod EIO: %v", statErr)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dir, ".enginex-*")); len(left) != 0 {
+			t.Fatalf("temp files left behind on error: %v", left)
+		}
+	})
 }

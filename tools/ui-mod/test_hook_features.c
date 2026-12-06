@@ -460,8 +460,8 @@ static void test_fx_selector_ntp_jumps_and_wall_stepped(void) {
     const char *saved_px_ready = px_ready_path;
     const char *saved_px_req = px_req_path;
     const char *saved_px_ack = px_ack_path;
-    int saved_cfx_inst = cfx_installed;
-    int saved_px_supp = fx_selector_supported;
+    int saved_cfx_inst = __atomic_load_n(&cfx_installed, __ATOMIC_RELAXED);
+    int saved_px_supp = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED);
 
     char cfx_r[sizeof dir + 32], px_r[sizeof dir + 32], px_q[sizeof dir + 32], px_a[sizeof dir + 32];
     snprintf(cfx_r, sizeof cfx_r, "%s/cfx.ready", dir);
@@ -474,8 +474,8 @@ static void test_fx_selector_ntp_jumps_and_wall_stepped(void) {
     px_ready_path = px_r;
     px_req_path = px_q;
     px_ack_path = px_a;
-    cfx_installed = 1;
-    fx_selector_supported = 1;
+    __atomic_store_n(&cfx_installed, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&fx_selector_supported, 1, __ATOMIC_RELAXED);
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
     memset(&px_ready_state, 0, sizeof px_ready_state);
     px_last_request = 0;
@@ -579,8 +579,8 @@ static void test_fx_selector_ntp_jumps_and_wall_stepped(void) {
     px_ready_path = saved_px_ready;
     px_req_path = saved_px_req;
     px_ack_path = saved_px_ack;
-    cfx_installed = saved_cfx_inst;
-    fx_selector_supported = saved_px_supp;
+    __atomic_store_n(&cfx_installed, saved_cfx_inst, __ATOMIC_RELAXED);
+    __atomic_store_n(&fx_selector_supported, saved_px_supp, __ATOMIC_RELAXED);
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
     memset(&px_ready_state, 0, sizeof px_ready_state);
     px_prev_mono_ms = 0;
@@ -608,6 +608,7 @@ static void test_p4p_sata_sqlite_mmap(void) {
     // 8:1 -> internal SATA bay (ff500000.usb/usb1/1-1/1-1.4/.../block/sda/sda1, removable=0, 152d:0578)
     // 8:17 -> external USB stick on another port (ff500000.usb/usb1/1-1/1-1.2/.../block/sdb/sdb1, removable=1)
     // 8:33 -> external USB-SATA dock on another host (ff540000.usb/usb2/2-1/.../block/sdc/sdc1, removable=0, 152d:0578)
+    // 8:49 -> external USB-SATA JMS578 enclosure on ff500000.usb/usb1/1-1/1-1.2 (removable=0, 152d:0578)
     char p[PATH_MAX];
     const char *dirs[] = {
         "dev", "dev/block",
@@ -622,6 +623,8 @@ static void test_p4p_sata_sqlite_mmap(void) {
         "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block",
         "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb",
         "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/sdb1",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdd",
+        "devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdd/sdd1",
         "devices/platform/ff540000.usb", "devices/platform/ff540000.usb/usb2",
         "devices/platform/ff540000.usb/usb2/2-1",
         "devices/platform/ff540000.usb/usb2/2-1/block",
@@ -638,6 +641,8 @@ static void test_p4p_sata_sqlite_mmap(void) {
     snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/block/sda/sda1/partition", sys); write_file(p, "1\n");
     snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/removable", sys); write_file(p, "1\n");
     snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdb/sdb1/partition", sys); write_file(p, "1\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdd/removable", sys); write_file(p, "0\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdd/sdd1/partition", sys); write_file(p, "1\n");
     snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/idVendor", sys); write_file(p, "152d\n");
     snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/idProduct", sys); write_file(p, "0578\n");
     snprintf(p, sizeof p, "%s/devices/platform/ff540000.usb/usb2/2-1/block/sdc/removable", sys); write_file(p, "0\n");
@@ -653,6 +658,9 @@ static void test_p4p_sata_sqlite_mmap(void) {
     snprintf(target, sizeof target, "%s/devices/platform/ff540000.usb/usb2/2-1/block/sdc/sdc1", sys);
     snprintf(linkp, sizeof linkp, "%s/dev/block/8:33", sys);
     assert(symlink(target, linkp) == 0);
+    snprintf(target, sizeof target, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/block/sdd/sdd1", sys);
+    snprintf(linkp, sizeof linkp, "%s/dev/block/8:49", sys);
+    assert(symlink(target, linkp) == 0);
 
     sqlite_internal_root_override = root;
     sqlite_sys_root_override = sys;
@@ -665,6 +673,16 @@ static void test_p4p_sata_sqlite_mmap(void) {
     assert(sqlite_is_verified_internal_path(db_path) == 0);
     // External USB-SATA dock on another USB host: REJECTED!
     sqlite_test_dev_major = 8; sqlite_test_dev_minor = 33;
+    assert(sqlite_is_verified_internal_path(db_path) == 0);
+    // External removable=0 JMS578 (152d:0578) enclosure on ff500000.usb/usb1/1-1/1-1.2: REJECTED!
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/idVendor", sys); write_file(p, "152d\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.2/idProduct", sys); write_file(p, "0578\n");
+    sqlite_test_dev_major = 8; sqlite_test_dev_minor = 49;
+    assert(sqlite_is_verified_internal_path(db_path) == 0);
+    // Non-JMS578 removable=0 device on port 1-1.4: REJECTED!
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idVendor", sys); write_file(p, "0781\n");
+    snprintf(p, sizeof p, "%s/devices/platform/ff500000.usb/usb1/1-1/1-1.4/idProduct", sys); write_file(p, "5583\n");
+    sqlite_test_dev_major = 8; sqlite_test_dev_minor = 1;
     assert(sqlite_is_verified_internal_path(db_path) == 0);
 
     sqlite_test_dev_override_set = 0;

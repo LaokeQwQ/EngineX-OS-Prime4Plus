@@ -12701,8 +12701,23 @@ class PadModeSelectStemsPageTest(unittest.TestCase):
         for dead in ("scFourPad", "scResetStemsPage", "scStemsLatchedAt", "scExitedStemsAt"):
             self.assertNotIn(dead, qml)
 
+        # Round 3 P1 #1: scLastDeckPath must be a plain literal (NO declarative QML binding)
+        # initialized imperatively inside Connections so the very first layer switch does not
+        # re-evaluate scLastDeckPath synchronously before onPadsModeChanged runs.
+        m_last = re.search(r'^\s*property string scLastDeckPath:\s*([^\n]+)$', qml, re.M)
+        self.assertIsNotNone(m_last, "missing scLastDeckPath declaration")
+        self.assertEqual(m_last.group(1).strip(), '""', "scLastDeckPath must not use a declarative binding")
+        self.assertIn("Component.onCompleted:", qml)
+        self.assertIn("onTargetChanged:", qml)
+
         _, single_body = self._block(qml, "singleAction: function ()")
         on_mode = self._block(qml, "function onPadsModeChanged()")[1] if "function onPadsModeChanged()" in qml else ""
+        on_deck_path = self._block(qml, "function onActiveDeckPathChanged()")[1] if "function onActiveDeckPathChanged()" in qml else ""
+        m_comp = re.search(r"^\s*Component\.onCompleted:\s*([^\n]+)$", qml, re.M)
+        m_tgt = re.search(r"^\s*onTargetChanged:\s*([^\n]+)$", qml, re.M)
+        on_comp = m_comp.group(1).strip() if m_comp else ""
+        on_tgt = m_tgt.group(1).strip() if m_tgt else ""
+        last_init_expr = m_last.group(1).strip()
 
         script = r"""
 const assert = require('node:assert/strict');
@@ -12716,7 +12731,7 @@ function runPrime4Plus(stemsAvailable = true, customSlots = ['Default', 'Default
         scSetBeatJump: () => {},
         scSetCustomBeatJump: (_, on) => { customBj = !!on; },
     };
-    const module = { scBeatJumpOn: false, get scCustomBeatJumpOn() { return customBj; } };
+    const module = { scBeatJumpOn: false, scLastDeckPath: '/Engine/Deck1/', get scCustomBeatJumpOn() { return customBj; } };
     const model = { index: 0 };
     let onPadsMode = () => {};
     const pPadsView = { translator: { get string() { return view; }, set string(v) { const ch = v !== view; view = v; if (ch) onPadsMode(); } } };
@@ -12781,7 +12796,74 @@ assert.equal(pCustom.state().customBj, true);
 pCustom.press(1);
 assert.equal(pCustom.state().customBj, false);
 assert.equal(pCustom.state().view, 'STEMS');
-""".replace("ON_MODE", on_mode).replace("SINGLE_BODY", single_body)
+
+// 4. First layer switch (Deck 1 -> Deck 3) with faithful QML declarative binding semantics:
+//    If scLastDeckPath had a declarative binding on deckConfig.activeDeckPath, QML would re-evaluate
+//    it synchronously on activeDeckPath change BEFORE onPadsModeChanged, cancelling Deck 3 custom Beat Jump!
+{
+    const deferred = [];
+    const Qt = { callLater: cb => deferred.push(cb) };
+    const bjState = { '/Engine/Deck1/': false, '/Engine/Deck3/': true };
+    const globalConfig = {
+        scSetCustomBeatJump(path, on) { bjState[path] = !!on; },
+    };
+    let activePath = '/Engine/Deck1/';
+    let padsModeVal = 'CUES';
+    const deckConfig = {
+        get activeDeckPath() { return activePath; },
+        get padsMode() { return padsModeVal; },
+    };
+    const isLiteralInit = /^["'][^"']*["']$/.test(LAST_INIT_EXPR);
+    let bindingAlive = !isLiteralInit;
+    let storedLast = isLiteralInit ? eval(LAST_INIT_EXPR) : '';
+    const module = {
+        get scLastDeckPath() {
+            return bindingAlive ? eval(LAST_INIT_EXPR) : storedLast;
+        },
+        set scLastDeckPath(v) {
+            bindingAlive = false;
+            storedLast = v;
+        },
+    };
+    const target = deckConfig;
+    const onTargetChanged = () => { ON_TGT };
+    const onCompleted = () => { ON_COMP };
+    const onActiveDeckPathChanged = () => { ON_DECK_PATH };
+    const onPadsModeChanged = () => { ON_MODE };
+
+    // Component startup on Deck 1:
+    onTargetChanged();
+    onCompleted();
+    assert.equal(module.scLastDeckPath, '/Engine/Deck1/');
+    assert.equal(bindingAlive, false, 'scLastDeckPath must not hold a live binding after startup');
+
+    // Very first layer switch: Deck 1 (CUES) -> Deck 3 (LOOPS, custom Beat Jump ON).
+    activePath = '/Engine/Deck3/';
+    onActiveDeckPathChanged();
+    padsModeVal = 'LOOPS';
+    onPadsModeChanged();
+    assert.equal(bjState['/Engine/Deck3/'], true, 'first layer switch must NOT cancel Deck 3 custom Beat Jump');
+    while (deferred.length) deferred.shift()();
+    assert.equal(module.scLastDeckPath, '/Engine/Deck3/');
+
+    // Same-deck pad mode change on Deck 3 DOES cancel Deck 3 custom Beat Jump:
+    padsModeVal = 'CUES';
+    onPadsModeChanged();
+    assert.equal(bjState['/Engine/Deck3/'], false, 'same-deck padsMode change must clear custom Beat Jump');
+
+    // Layer switch back Deck 3 -> Deck 1 where both decks have padsMode=CUES (no onPadsModeChanged):
+    // Qt.callLater updates scLastDeckPath so a later same-deck mode change on Deck 1 clears custom Beat Jump.
+    bjState['/Engine/Deck1/'] = true;
+    activePath = '/Engine/Deck1/';
+    onActiveDeckPathChanged();
+    while (deferred.length) deferred.shift()();
+    assert.equal(module.scLastDeckPath, '/Engine/Deck1/');
+    assert.equal(bjState['/Engine/Deck1/'], true);
+    padsModeVal = 'LOOPS';
+    onPadsModeChanged();
+    assert.equal(bjState['/Engine/Deck1/'], false);
+}
+""".replace("ON_MODE", on_mode).replace("SINGLE_BODY", single_body).replace("ON_DECK_PATH", on_deck_path).replace("ON_COMP", on_comp).replace("ON_TGT", on_tgt).replace("LAST_INIT_EXPR", json.dumps(last_init_expr))
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -16492,7 +16574,7 @@ console.log('OK');
         rgb_led = self.read_en(self.CS + "private/ActionPadRGBLed.qml")
         sim_led = self.read_en(self.CS + "private/ActionPadSimpleLed.qml")
 
-        self.assertIn("property string scLastDeckPath:", pms)
+        self.assertIn('property string scLastDeckPath: ""', pms)
         parse_conf = re.search(r"function scParseSettingsConf\(text\)\s*\{[\s\S]*?\n\t\}", main).group(0)
         sync_pm_ui = PlayerBeatJumpPadModeTest.function(main, "scSyncPadModeSlots")
         sync_pm_ctl = PlayerBeatJumpPadModeTest.function(gcfg, "scSyncPadModeSlotsFromState")

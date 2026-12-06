@@ -426,6 +426,8 @@ func readDropboxCursor(mount, dbUUID string) (int64, bool) {
 	return id, true
 }
 
+var dropboxChmodFile = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+
 func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 	if lastID <= 0 {
 		return
@@ -452,7 +454,12 @@ func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 		_ = os.Remove(tmpName)
 		return
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := ignoreChmodErr(dropboxChmodFile(tmp, 0o644)); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return

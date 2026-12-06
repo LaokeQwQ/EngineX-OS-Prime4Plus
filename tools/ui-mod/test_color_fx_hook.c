@@ -18,7 +18,7 @@ static void stock_value(void *control, float v) { (void)control; stored_knob = v
 /* Stand-in for stock: a fixed gain, which the style path never produces. */
 static void stock_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     (void)node; (void)a; (void)b;
-    ++stock_calls;
+    __atomic_add_fetch(&stock_calls, 1u, __ATOMIC_RELAXED);
     for (int ch = 0; ch < outs; ++ch)
         for (int i = 0; i < frames; ++i) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * 0.25f;
 }
@@ -48,9 +48,9 @@ static struct result run(void *node, unsigned blocks) {
         float il[FRAMES], ir[FRAMES], ol[FRAMES], orr[FRAMES], kl[FRAMES], kr[FRAMES];
         float *in[2] = {il, ir}, *out[2] = {ol, orr};
         for (unsigned i = 0; i < FRAMES; ++i) { il[i] = kl[i] = noise(); ir[i] = kr[i] = noise(); ol[i] = orr[i] = 7.0f; }
-        unsigned calls = stock_calls;
+        unsigned calls = __atomic_load_n(&stock_calls, __ATOMIC_RELAXED);
         hook_cfx_process(node, 2, in, 2, out, FRAMES, NULL, NULL);
-        if (stock_calls != calls + 1) r.stock = 0;
+        if (__atomic_load_n(&stock_calls, __ATOMIC_RELAXED) != calls + 1) r.stock = 0;
         for (unsigned i = 0; i < FRAMES; ++i) {
             float sl = kl[i] * 0.25f, sr = kr[i] * 0.25f;
             assert(isfinite(ol[i]) && isfinite(orr[i]));
@@ -147,6 +147,25 @@ static void test_install_scope_mismatch(void) {
         memset(img + sites[i].value, 0, PFX_BYTES);
         log = capture_stderr(install_cfx_scope, (uintptr_t)img, sites[i].version, &rc);
         assert(rc == 0 && !strstr(log, "slot 4"));
+
+        /* Matching prologue + matching 4-byte-aligned slot: patches slot cleanly with no UBSan misalignment. */
+        memcpy(img + sites[i].value, value_prefix, PFX_BYTES);
+        char ready_dir[] = "/tmp/cfx-scope-XXXXXX";
+        assert(mkdtemp(ready_dir));
+        char ready_tmp[PATH_MAX];
+        snprintf(ready_tmp, sizeof ready_tmp, "%s/cfx.ready", ready_dir);
+        const char *saved_ready = cfx_ready_path;
+        void *saved_val_orig = cfx_value_original, *saved_proc_orig = cfx_process_original;
+        cfx_ready_path = ready_tmp;
+        log = capture_stderr(install_cfx_scope, (uintptr_t)img, sites[i].version, &rc);
+        assert(rc == 1 && strstr(log, "Color FX channel knobs installed"));
+        memcpy(&held, img + sites[i].slot, sizeof held);
+        assert(held == (uintptr_t)hook_cfx_value);
+        cfx_ready_path = saved_ready;
+        cfx_value_original = saved_val_orig;
+        cfx_process_original = saved_proc_orig;
+        unlink(ready_tmp);
+        rmdir(ready_dir);
         munmap(img, len);
     }
     int rc = -1;
@@ -752,8 +771,8 @@ int main(void) {
                parsed[2] == SC_PFX_PITCH_ECHO && parsed[3] == SC_PFX_SLIP_ROLL);
 
         // Hot-reload via settings.conf: arms Color FX banks even when pioneer_fx=off!
-        cfx_installed = 1;
-        cfx_ever_armed = 0;
+        __atomic_store_n(&cfx_installed, 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
         for (unsigned i = 0; i < CFX_CHANNELS; ++i)
             for (unsigned b = 0; b < 2; ++b)
                 __atomic_store_n(&cfx_channels[i].dsp.bank_state[b], SC_PFX_DIRTY, __ATOMIC_RELEASE);
@@ -766,7 +785,7 @@ int main(void) {
         assert(__atomic_load_n(&cfx_slot_styles[1], __ATOMIC_RELAXED) == SC_PFX_DUB_ECHO);
         assert(__atomic_load_n(&cfx_slot_styles[2], __ATOMIC_RELAXED) == SC_PFX_SPACE);
         assert(__atomic_load_n(&cfx_slot_styles[3], __ATOMIC_RELAXED) == SC_PFX_OFF);
-        assert(cfx_ever_armed == 1);
+        assert(__atomic_load_n(&cfx_ever_armed, __ATOMIC_RELAXED) == 1);
         for (unsigned i = 0; i < CFX_CHANNELS; ++i)
             assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[0], __ATOMIC_ACQUIRE) == SC_PFX_READY);
 
@@ -840,7 +859,7 @@ int main(void) {
         set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0);
         set_ctrl_type(1, "None"); knob(1, 0.50f); settles(1);
         set_ctrl_type(0, NULL); set_ctrl_type(1, NULL);
-        cfx_installed = 0;
+        __atomic_store_n(&cfx_installed, 0, __ATOMIC_RELAXED);
         prepare();
     }
     unlink(board); unlink(conf); rmdir(dir);
@@ -848,7 +867,7 @@ int main(void) {
     // 5j. Concurrent pre-fader + post-fader audio threads switching styles must not race c->dsp.
     {
         __atomic_store_n(&cfx_race_stop, 0, __ATOMIC_RELEASE);
-        cfx_slot = CFX_SLOT_ALL;
+        __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELEASE);
         set_ctrl_type(0, "Dub Echo");
         knob(0, 0.90f);
         sc_pfx_instance_prepare(&cfx_channels[0].dsp);

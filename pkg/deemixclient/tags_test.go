@@ -295,3 +295,63 @@ func TestTagInPlaceFLACAndMP3(t *testing.T) {
 		t.Fatalf("part temp files left: %s", strings.Join(left, ", "))
 	}
 }
+
+func TestTagInPlaceLongUTF8CJKFilename(t *testing.T) {
+	dir := t.TempDir()
+	info := bytes.Repeat([]byte{7}, 34)
+
+	// 81 * 3 + len("ab.flac") = 243 + 7 = 250 UTF-8 bytes (< 255 NAME_MAX, but > 243).
+	longFLACName := strings.Repeat("音", 81) + "ab.flac"
+	if len(longFLACName) != 250 {
+		t.Fatalf("longFLACName length = %d, want 250", len(longFLACName))
+	}
+	flacPath := filepath.Join(dir, longFLACName)
+	origFLAC := flacFile("CJK-LONG-FLAC-AUDIO", flacMeta{0, info}, flacMeta{4, vorbis("libFLAC")})
+	if err := os.WriteFile(flacPath, origFLAC, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	tagged, err := TagInPlace(flacPath, "超长中文标题测试", "测试歌手", "测试专辑")
+	if err != nil || !tagged {
+		t.Fatalf("TagInPlace 250-byte CJK FLAC = (%v, %v), want (true, nil)", tagged, err)
+	}
+	if st, err := os.Stat(flacPath); err != nil || st.Mode().Perm() != 0o640 {
+		t.Fatalf("FLAC stat/mode after TagInPlace: err=%v mode=%o", err, st.Mode().Perm())
+	}
+	gotFLAC, err := os.ReadFile(flacPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFLAC := flacFile("CJK-LONG-FLAC-AUDIO", flacMeta{0, info}, flacMeta{4, vorbis("EngineX", "TITLE=超长中文标题测试", "ARTIST=测试歌手", "ALBUM=测试专辑")})
+	if !bytes.Equal(gotFLAC, wantFLAC) {
+		t.Fatalf("250-byte CJK FLAC mismatch")
+	}
+	if tagged, err := TagInPlace(flacPath, "Ignored", "", ""); err != nil || tagged {
+		t.Fatalf("idempotent 250-byte CJK FLAC = (%v, %v), want (false, nil)", tagged, err)
+	}
+
+	// 82 * 3 + len(".mp3") = 246 + 4 = 250 UTF-8 bytes.
+	longMP3Name := strings.Repeat("乐", 82) + ".mp3"
+	if len(longMP3Name) != 250 {
+		t.Fatalf("longMP3Name length = %d, want 250", len(longMP3Name))
+	}
+	mp3Path := filepath.Join(dir, longMP3Name)
+	audio := []byte{0xff, 0xfb, 0x90, 0x00, 'm', 'p', '3'}
+	if err := os.WriteFile(mp3Path, audio, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tagged, err = TagInPlace(mp3Path, "夜晚的节奏", "周杰伦", "")
+	if err != nil || !tagged {
+		t.Fatalf("TagInPlace 250-byte CJK MP3 = (%v, %v), want (true, nil)", tagged, err)
+	}
+	gotMP3, err := os.ReadFile(mp3Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ver, frames, rest := id3Frames(t, gotMP3)
+	if ver != 3 || !bytes.Equal(frames["TIT2"], id3Text(3, "夜晚的节奏")) || !bytes.Equal(frames["TPE1"], id3Text(3, "周杰伦")) || !bytes.Equal(rest, audio) {
+		t.Fatalf("250-byte CJK MP3 mismatch: ver=%d frames=%q rest=%x", ver, frames, rest)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".part-*")); len(left) != 0 {
+		t.Fatalf("part temp files left: %s", strings.Join(left, ", "))
+	}
+}

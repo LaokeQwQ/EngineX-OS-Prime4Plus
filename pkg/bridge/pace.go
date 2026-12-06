@@ -57,6 +57,39 @@ func flushWindow() int64 {
 
 func init() { enginedb.MirrorFlushLimit = flushWindow }
 
+// isEngineProcDir reports whether the /proc/<pid> directory belongs to Engine.
+// Engine 5.3.0+/5.4.0 renames its main thread to EMain so /proc/<pid>/comm reads "EMain",
+// while cmdline argv[0] remains /usr/Engine/Engine (or follows a qemu-* wrapper under binfmt).
+func isEngineProcDir(dir string) bool {
+	if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil && len(cmd) > 0 {
+		args := strings.Split(string(cmd), "\x00")
+		arg0 := args[0]
+		if strings.HasPrefix(filepath.Base(arg0), "qemu-") {
+			arg0 = ""
+			for i := 1; i < len(args); i++ {
+				if args[i] == "" {
+					continue
+				}
+				if strings.HasPrefix(args[i], "-") {
+					if i+1 < len(args) && filepath.Base(args[i+1]) != "Engine" && !strings.HasPrefix(args[i+1], "-") {
+						i++
+					}
+					continue
+				}
+				arg0 = args[i]
+				break
+			}
+		}
+		return filepath.Base(arg0) == "Engine"
+	}
+	comm, err := os.ReadFile(filepath.Join(dir, "comm"))
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(string(comm))
+	return name == "Engine" || name == "EMain"
+}
+
 func engineProcessIDs() []string {
 	enginePIDMu.Lock()
 	defer enginePIDMu.Unlock()
@@ -69,7 +102,7 @@ func engineProcessIDs() []string {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		if comm, err := os.ReadFile(filepath.Join(engineProcDir, e.Name(), "comm")); err == nil && strings.TrimSpace(string(comm)) == "Engine" {
+		if isEngineProcDir(filepath.Join(engineProcDir, e.Name())) {
 			pids = append(pids, e.Name())
 		}
 	}

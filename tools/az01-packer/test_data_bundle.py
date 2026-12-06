@@ -2770,6 +2770,80 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             f'--heal-mount {media}/GEN_EXPORT --fix-mp3-grids --timeout 5s',
         })
 
+    def test_enospc_run_dir_safe_mode_honored_across_boot_activate(self):
+        """Round 3 P1 #3: ENGINEX_GUARD_RUN_DIR/safe-mode (without $dest/ui/safe-mode) must gate
+        convert_mounted, NTP drop-in removal, StreamingAccounts.json seeding, and engine.service restart."""
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-enospc-safemode'
+        dest = root / 'enginex'
+        (dest / 'bundle/bin').mkdir(parents=True)
+        (dest / 'ui').mkdir(parents=True)
+        (dest / 'state').mkdir(parents=True)
+
+        # Safe-mode exists ONLY in ENGINEX_GUARD_RUN_DIR (ENOSPC on /data), NOT in $dest/ui/safe-mode.
+        guard_run = root / 'guard-run'
+        guard_run.mkdir(parents=True)
+        (guard_run / 'safe-mode').write_text('ui-ready-timeout\n')
+
+        rb_calls = root / 'rb.calls'
+        g_calls = root / 'guardian.calls'
+        guard_calls = root / 'ui-guard.calls'
+        for name, logf in (('rb-bridge', rb_calls), ('engine-guardian', g_calls), ('engine-ui-guard', guard_calls)):
+            p = dest / 'bundle/bin' / name
+            p.write_text(f'#!/bin/sh\necho "$*" >> "{logf}"\n')
+            p.chmod(0o755)
+
+        media = root / 'media'
+        (media / 'USB1/PIONEER/rekordbox').mkdir(parents=True)
+        (media / 'USB1/PIONEER/rekordbox/export.pdb').write_bytes(b'pdb')
+        (media / 'USB2/Engine Library/Database2').mkdir(parents=True)
+        (media / 'USB2/Engine Library/Database2/m.db').write_bytes(b'm')
+
+        accounts = root / 'StreamingAccounts.json'
+        accounts.write_text('{}\n')
+
+        run_dir = self.tmp / 'run-enospc-safemode'
+        (run_dir / 'systemd/timesyncd.conf.d').mkdir(parents=True)
+        stale_ntp = run_dir / 'systemd/timesyncd.conf.d/10-enginex-ntp.conf'
+        stale_ntp.write_text('[Time]\nNTP=ntp.aliyun.com\n')
+
+        ba = self.tmp / 'boot-activate-enospc-safemode.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        env = dict(
+            self.env,
+            ENGINEX_CUSTOM=str(dest),
+            ENGINEX_GUARD_RUN_DIR=str(guard_run),
+            ENGINEX_MEDIA_ROOT=str(media),
+            ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'),
+            ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+            ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
+            ENGINEX_STREAMING_ACCOUNTS=str(accounts),
+            ENGINEX_CONFIG_DIR=str(root / '.config'),
+            ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+            ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+            ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'),
+        )
+
+        # 1. --convert-mounted must skip rb-bridge and engine-guardian.
+        res_cm = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(res_cm.returncode, 0, res_cm.stderr)
+        self.assertFalse(rb_calls.exists(), 'convert_mounted ran rb-bridge during ENOSPC safe-mode')
+        self.assertFalse(g_calls.exists(), 'convert_mounted ran engine-guardian during ENOSPC safe-mode')
+
+        # 2. Full systemd boot-activate must remove NTP drop-in, leave StreamingAccounts.json untouched,
+        #    NOT restart engine.service, and invoke engine-ui-guard pre instead.
+        self.host_commands.write_text('')
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(stale_ntp.exists(), 'ENOSPC safe-mode must remove stale 10-enginex-ntp.conf')
+        self.assertEqual(accounts.read_text(), '{}\n', 'ENOSPC safe-mode must not mutate StreamingAccounts.json')
+        cmds = self.host_commands.read_text()
+        self.assertIn('restart --no-block systemd-timesyncd.service', cmds)
+        self.assertNotIn('restart --no-block engine.service', cmds)
+        self.assertNotIn('restart engine.service', cmds)
+        self.assertEqual(guard_calls.read_text().splitlines(), ['pre'])
+        self.host_commands.write_text('')
+
 
 if __name__ == '__main__':
     unittest.main()

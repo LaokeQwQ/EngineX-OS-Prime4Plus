@@ -105,7 +105,6 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             console.warn = l => lines.push(l)
             const root = {{
                 scShadowDebug: false,
-                scFourDeckOn: false,
                 scShadowEngineMask: 12, // bits 2 & 3 -> 2 copies
                 scShadowVisible: d => false,
                 scShadowDbg: o => posted.push(o),
@@ -119,10 +118,9 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             const rOff2 = scPerfEmit(scPerfGridLine(gridEv), Object.assign({{act: "perf-grid"}}, gridEv))
             const offCount = [lines.length, posted.length, flushes, rOff1, rOff2]
 
-            // On (2-deck): logs <=110 chars and flushes immediately.
+            // On: logs <=110 chars and flushes immediately on PRIME 4+.
             root.scShadowDebug = true
             scPerfEmit(scPerfLayerLine(layerEv), Object.assign({{act: "perf-layer"}}, layerEv))
-            root.scFourDeckOn = true // On (4-deck): relies on 4-deck tick flush
             scPerfEmit(scPerfGridLine(gridEv), Object.assign({{}}, gridEv, {{mode: gridEv.act, act: "perf-grid"}}))
             scPerfEmit("EngineX perf long " + "x".repeat(200), {{act: "perf-long"}})
 
@@ -133,7 +131,7 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             console.log(JSON.stringify({{offCount, lines, posted, flushes, ages: [a1, a2, a3]}}))
         """)
         self.assertEqual(out["offCount"], [0, 0, 0, "", ""])
-        self.assertEqual(out["flushes"], 1)
+        self.assertEqual(out["flushes"], 3)
         self.assertEqual(len(out["lines"]), 3)
         self.assertEqual(out["lines"][0], "EngineX perf layer side=L 0->1 ms=9999 set=8888 src=btn d4=1 copy=2 pads=1 prx=0")
         self.assertEqual(out["lines"][1], "EngineX perf grid d=1 act=shift max=9999 o33=999 fps=120 bg=1 d4=1 copy=2 j=9999")

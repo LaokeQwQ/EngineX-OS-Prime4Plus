@@ -371,7 +371,7 @@ console.log(JSON.stringify({ ok: true, medLagMs: Math.round(medLagMs * 10) / 10,
                 "scShadowProperties",
                 "scShadowTick",
                 "scShadowPost",
-                "scLayerPath",
+                "scConsoleSendDecks",
             )
         )
         harness = r"""
@@ -386,8 +386,8 @@ const Planck = { getProperty: path => ({ translator: scTr(path) }) };
 const pm = { enabled: true, active: true, isAligned: false, phaseOffset: 0.20 };
 const PlanckGUI = { views: { getPhaseMeter: d => (d === 1 ? pm : null) } };
 
-var scFourDeckRole = "24", scConsoleLine = false, scConsoleAsked = false, scShareLive = false, scShareAsked = false;
-var scShadowDisplayOnly = false, scPlayer = true, scShadowDebug = false, scShadowLead = 0, scShadowActiveDeck = 0;
+var scLineMask = 0, scConsoleLine = false, scConsoleAsked = false, scShareLive = false, scShareAsked = false;
+var scShadowDisplayOnly = false, scShadowDebug = false, scShadowLead = 0, scShadowActiveDeck = 0;
 var scShadowMineRole = "", scShadowMine = [], scShadowOwn = [], scShadowSent = [], scShadowPrev = {}, scShadowSampleSpare = {};
 var scShadowDeckProperties = {}, scShadowCueCache = {}, scShadowTextAt = {}, scShadowAt = {}, scShadowPhaseMeters = {};
 var scShadowPostRequest = null, scShadowPostAt = 0, scShadowFullAt = 0, scShadowPollAt = now, scShadowLinkAt = now, scShadowLinkId = "L1";

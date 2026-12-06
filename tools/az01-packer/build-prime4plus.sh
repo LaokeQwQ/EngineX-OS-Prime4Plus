@@ -239,6 +239,7 @@ PY
     debugfs -R "rdump / \"$WORK/tree\"" "$WORK/rootfs.ext2" >/dev/null 2>&1
     rm -f "$WORK/rootfs.ext2"
     arm-linux-gnueabihf-gcc -O2 -shared -fPIC -o "$WORK/qrc_dump.so" tools/ui-mod/qrc_dump.c -ldl
+    chmod 0755 "$WORK" "$WORK/tree"
     python3 -I tools/ui-mod/extract_qrc.py --tree "$WORK/tree" --preload "$WORK/qrc_dump.so" --out "$WORK/qrc" >/dev/null
     rm -rf "$WORK/tree" "$WORK/qrc_dump.so"
     QRC_DIR="$WORK/qrc"

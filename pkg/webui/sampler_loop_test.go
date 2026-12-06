@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"github.com/Cd1s/EngineX-OS/internal/testaudio"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -371,4 +373,60 @@ func TestSamplerRejectsIncompleteToolOutput(t *testing.T) {
 	if err := s.sliceLoop(context.Background(), source, out, 0, 100, 44100); err == nil {
 		t.Fatal("incomplete tool output reported as success")
 	}
+}
+
+func TestSamplerSliceLoopToleratesFATChmodErrors(t *testing.T) {
+	origChmod := samplerChmod
+	t.Cleanup(func() { samplerChmod = origChmod })
+
+	source := filepath.Join(t.TempDir(), "track.wav")
+	createSyntheticWav(t, source, 44100, 1000)
+	s := New(Config{StateDir: t.TempDir(), UIDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"EPERM", syscall.EPERM},
+		{"EOPNOTSUPP", syscall.EOPNOTSUPP},
+		{"ENOTSUP", syscall.ENOTSUP},
+		{"ENOSYS", syscall.ENOSYS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			samplerChmod = func(path string, _ os.FileMode) error {
+				return &os.PathError{Op: "chmod", Path: path, Err: tc.err}
+			}
+			outDir := t.TempDir()
+			outPath := filepath.Join(outDir, "Loop_Deck1_Pad1.wav")
+			if err := s.sliceLoop(context.Background(), source, outPath, 100, 300, 44100); err != nil {
+				t.Fatalf("sliceLoop failed on FAT chmod %s: %v", tc.name, err)
+			}
+			b, err := os.ReadFile(outPath)
+			if err != nil || len(b) != 44+200*4 || string(b[:4]) != "RIFF" {
+				t.Fatalf("output WAV invalid: err=%v len=%d", err, len(b))
+			}
+			if left, _ := filepath.Glob(filepath.Join(outDir, ".loop-*.wav")); len(left) != 0 {
+				t.Fatalf("temp loop files left behind: %v", left)
+			}
+		})
+	}
+
+	t.Run("unexpected_chmod_error_fails_closed", func(t *testing.T) {
+		samplerChmod = func(path string, _ os.FileMode) error {
+			return &os.PathError{Op: "chmod", Path: path, Err: syscall.EIO}
+		}
+		outDir := t.TempDir()
+		outPath := filepath.Join(outDir, "Loop_Deck1_Pad2.wav")
+		err := s.sliceLoop(context.Background(), source, outPath, 100, 300, 44100)
+		if !errors.Is(err, syscall.EIO) {
+			t.Fatalf("expected EIO error, got %v", err)
+		}
+		if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+			t.Fatalf("destination WAV should not exist on chmod EIO: %v", statErr)
+		}
+		if left, _ := filepath.Glob(filepath.Join(outDir, ".loop-*.wav")); len(left) != 0 {
+			t.Fatalf("temp loop files left behind on error: %v", left)
+		}
+	})
 }

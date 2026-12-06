@@ -2244,15 +2244,17 @@ func runTrackPathSweep(
 				if isContextStop(outerCtx, bmErr) {
 					safe, cerr := flushOnSubBudget()
 					if outerTx != nil {
-						return trackPathSweepResult{remaining: -1, lastSafeID: safe, missingSeen: missingSeen}, bmErr
+						return trackPathSweepResult{remaining: -1, lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, bmErr
 					}
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-						lastSafeID:  safe,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+						lastSafeID:     safe,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, cerr
 				}
-				return trackPathSweepResult{unreadableBridge: true}, nil
+				return trackPathSweepResult{unreadableBridge: true, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 			}
 			if bm[sr.id] {
 				if len(batch) == 0 {
@@ -2268,24 +2270,28 @@ func runTrackPathSweep(
 				if outerTx == nil && isContextStop(probeCtx, ferr) {
 					safe, cerr := flushOnSubBudget()
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-						lastSafeID:  safe,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+						lastSafeID:     safe,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, cerr
 				}
-				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
 			resolvedRel, candStat, ok, ferr := resolveRowCandidate(probeCtx, mount, cache, row)
 			if ferr != nil {
 				if outerTx == nil && isContextStop(probeCtx, ferr) {
 					safe, cerr := flushOnSubBudget()
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-						lastSafeID:  safe,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+						lastSafeID:     safe,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, cerr
 				}
-				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
 			if !ok {
 				if len(batch) == 0 {
@@ -2299,15 +2305,17 @@ func runTrackPathSweep(
 				if isContextStop(outerCtx, oerr) {
 					safe, cerr := flushOnSubBudget()
 					if outerTx != nil {
-						return trackPathSweepResult{remaining: -1, lastSafeID: safe, missingSeen: missingSeen}, oerr
+						return trackPathSweepResult{remaining: -1, lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, oerr
 					}
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-						lastSafeID:  safe,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+						lastSafeID:     safe,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, cerr
 				}
-				return trackPathSweepResult{unreadableBridge: true}, nil
+				return trackPathSweepResult{unreadableBridge: true, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 			}
 			var candResume *ownerScanProgress
 			if resumeOwner != nil && resumeOwner.trackID == row.id {
@@ -2327,13 +2335,15 @@ func runTrackPathSweep(
 						prog = candResume
 					}
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-						lastSafeID:  safe,
-						ownerProg:   prog,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+						lastSafeID:     safe,
+						ownerProg:      prog,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, cerr
 				}
-				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
 			if !allowed {
 				if len(batch) == 0 {
@@ -2357,17 +2367,19 @@ func runTrackPathSweep(
 				}
 				if ferr != nil {
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
-						lastSafeID:  lastSafeID,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
+						lastSafeID:     lastSafeID,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, ferr
 				}
 				if uncommID > 0 {
 					lastSafeID = uncommID - 1
 					if outerTx != nil {
-						return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen}, outerCtx.Err()
+						return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, outerCtx.Err()
 					}
-					return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen}, nil
+					return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 				}
 				lastSafeID = sr.id
 				if probeCtx.Err() != nil {

@@ -457,3 +457,93 @@ func TestCorruptHTTP200ProxyFallsBackAcrossUpdateFlow(t *testing.T) {
 		t.Fatalf("downloadBundle wrote wrong bytes: err=%v got=%q", err, gotBytes)
 	}
 }
+
+func TestCheckReleaseEmptyJSONMirrorFallbackAndShortRetryBackoff(t *testing.T) {
+	const apiURL = "https://api.github.com/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest"
+	const mirrorAPI = "https://gh-proxy.org/" + apiURL
+	const validJSON = `{"tag_name":"v9.9.9","html_url":"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v9.9.9","assets":[]}`
+
+	makeResp := func(status int, body string) *http.Response {
+		return &http.Response{
+			StatusCode:    status,
+			Status:        http.StatusText(status),
+			ContentLength: int64(len(body)),
+			Header:        make(http.Header),
+			Body:          io.NopCloser(strings.NewReader(body)),
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		proxyBody string
+	}{
+		{"empty_object", `{}`},
+		{"proxy_error_json", `{"code":403,"msg":"blocked"}`},
+		{"blank_tag", `{"tag_name":"   "}`},
+	} {
+		t.Run("fallback_"+tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var visited []string
+			hc := &http.Client{Transport: mirrorRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				u := r.URL.String()
+				mu.Lock()
+				visited = append(visited, u)
+				mu.Unlock()
+				if u == mirrorAPI {
+					return makeResp(http.StatusOK, tc.proxyBody), nil
+				}
+				if u == apiURL {
+					return makeResp(http.StatusOK, validJSON), nil
+				}
+				return makeResp(http.StatusNotFound, ""), nil
+			})}
+			uiDir := t.TempDir()
+			_ = os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("github_mirror=gh-proxy\n"), 0o644)
+			verFile := filepath.Join(t.TempDir(), "version.txt")
+			_ = os.WriteFile(verFile, []byte("5.4.0\n"), 0o644)
+
+			s := New(Config{UIDir: uiDir, StateDir: t.TempDir(), HTTP: hc, VersionFile: verFile}, nil)
+			defer s.Close()
+
+			st := s.checkRelease(context.Background(), "LaokeQwQ/EngineX-OS-Prime4Plus")
+			if st.Error != "" || st.Latest != "v9.9.9" || !st.UpdateAvailable {
+				t.Fatalf("checkRelease did not fall back on %s: %+v (visited=%v)", tc.name, st, visited)
+			}
+			if !slices.Equal(visited, []string{mirrorAPI, apiURL}) {
+				t.Fatalf("visited = %v, want [%s %s]", visited, mirrorAPI, apiURL)
+			}
+		})
+	}
+
+	t.Run("all_candidates_empty_json_fails_with_1min_retry_backoff", func(t *testing.T) {
+		var mu sync.Mutex
+		var visited []string
+		hc := &http.Client{Transport: mirrorRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			visited = append(visited, r.URL.String())
+			mu.Unlock()
+			return makeResp(http.StatusOK, `{"code":403,"msg":"blocked"}`), nil
+		})}
+		uiDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("github_mirror=gh-proxy\n"), 0o644)
+		verFile := filepath.Join(t.TempDir(), "version.txt")
+		_ = os.WriteFile(verFile, []byte("5.4.0\n"), 0o644)
+
+		s := New(Config{UIDir: uiDir, StateDir: t.TempDir(), HTTP: hc, VersionFile: verFile}, nil)
+		defer s.Close()
+
+		before := time.Now()
+		st := s.checkRelease(context.Background(), "LaokeQwQ/EngineX-OS-Prime4Plus")
+		if st.Error != "GitHub unreachable" || st.Latest != "" || st.UpdateAvailable {
+			t.Fatalf("expected GitHub unreachable error on empty release JSON, got %+v", st)
+		}
+		if !slices.Equal(visited, []string{mirrorAPI, apiURL}) {
+			t.Fatalf("visited = %v, want [%s %s]", visited, mirrorAPI, apiURL)
+		}
+		// Must use 1-minute retry backoff, not cache an empty "up to date" for 1 hour.
+		retryIn := updateCacheFor - before.Sub(st.checked)
+		if retryIn > 2*time.Minute || retryIn < 0 {
+			t.Fatalf("unexpected retry backoff %v (checked=%v)", retryIn, st.checked)
+		}
+	})
+}

@@ -2,12 +2,14 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -483,5 +485,94 @@ func TestSettingsCopyFailedUSBReadCleanupWaitsForNativeLoad(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("finished failed load retained a stale read marker")
+	}
+}
+
+func TestSettingsCopyUSBAppliesFanModeAndPerfProfile(t *testing.T) {
+	s, root := copyTestServer(t)
+	oldScale := uiScaleEnvPath
+	uiScaleEnvPath = filepath.Join(root, "ui-scale.env")
+	t.Cleanup(func() { uiScaleEnvPath = oldScale })
+
+	var perfSawExpected atomic.Bool
+	perfDone := make(chan struct{}, 2)
+	oldRunner := perfTuneRunner
+	perfTuneRunner = func(ctx context.Context) error {
+		b, err := os.ReadFile(filepath.Join(s.uiDir(), "settings.conf"))
+		if err == nil && strings.Contains(string(b), "perf_profile=performance") {
+			perfSawExpected.Store(true)
+		}
+		select {
+		case perfDone <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { perfTuneRunner = oldRunner })
+
+	drive := filepath.Join(root, "media", "My USB")
+	if err := os.MkdirAll(filepath.Join(drive, "Engine Library"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profile := []byte(`{"data":{"User":{"childorder":["Name","DisplayFileName"],"children":{"Name":{"type":4,"string":"source"},"DisplayFileName":{"type":1,"state":true}}}}}`)
+	if err := os.WriteFile(filepath.Join(drive, "Engine Library", "user.profile"), profile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("fan_mode=max\nperf_profile=performance\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.exportCopyUSB(drive); err != nil {
+		t.Fatal(err)
+	}
+	// Receiving deck starts on auto/balanced before USB import.
+	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("fan_mode=auto\nperf_profile=balanced\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Drain any prior wake signal so we strictly observe finishCopy's notification.
+	select {
+	case <-s.fan.wake:
+	default:
+	}
+
+	in := copyControl{
+		Drive:   drive,
+		Entries: map[string][]string{"DisplayFileName": {}},
+		Native:  map[string]json.RawMessage{"DisplayFileName": json.RawMessage(`{"type":1,"state":false}`)},
+	}
+	preview, err := s.copyUSBPreview(in)
+	if err != nil || preview["includeEngineXAvailable"] != true {
+		t.Fatalf("preview: %v %v", preview, err)
+	}
+	in.ProfileHash = preview["profileHash"].(string)
+	in.Confirmed, in.IncludeUI = true, true
+	if err := s.prepareCopyUSB(in); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.finishCopy(copyControl{
+		ID:     copyTestOpID(t, s),
+		Native: map[string]json.RawMessage{"DisplayFileName": json.RawMessage(`{"type":1,"state":true}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s.uiMu.Lock()
+	gotUI := s.loadUI()
+	s.uiMu.Unlock()
+	if gotUI.FanMode != "max" || gotUI.PerfProfile != "performance" {
+		t.Fatalf("USB import UI settings = (fan=%q, perf=%q), want (max, performance)", gotUI.FanMode, gotUI.PerfProfile)
+	}
+
+	select {
+	case <-s.fan.wake:
+	default:
+		t.Fatal("finishCopy did not notify fanController after USB settings import")
+	}
+	select {
+	case <-perfDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("finishCopy did not trigger perfTuneRunner after USB settings import")
+	}
+	if !perfSawExpected.Load() {
+		t.Fatal("perfTuneRunner ran before perf_profile=performance was saved to settings.conf")
 	}
 }

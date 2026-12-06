@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 const (
@@ -29,7 +30,16 @@ const (
 var (
 	samplerFreeSpace = freeSpace
 	samplerReserve   = int64(samplerFreeReserve)
+	samplerChmod     = os.Chmod
 )
+
+func chmodSamplerFile(path string, mode os.FileMode) error {
+	err := samplerChmod(path, mode)
+	if err == nil || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) {
+		return nil
+	}
+	return err
+}
 
 // SamplerRunner executes external audio tools (such as ffmpeg) or test mocks.
 type SamplerRunner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -239,7 +249,7 @@ func (s *Server) sliceLoopAtomic(ctx context.Context, trackPath, outPath string,
 			_ = f.Sync()
 			_ = f.Close()
 		}
-		if err := os.Chmod(tmpPath, 0o644); err != nil {
+		if err := chmodSamplerFile(tmpPath, 0o644); err != nil {
 			return err
 		}
 		return os.Rename(tmpPath, outPath)

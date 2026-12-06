@@ -78,6 +78,23 @@ def safe_rel(path):
     return p
 
 
+def check_nobody_traverse(tree, uid, gid):
+    """Verify nobody/nogroup can traverse tree and every ancestor directory."""
+    cur = Path(tree).resolve()
+    for p in (cur, *cur.parents):
+        st = os.stat(p)
+        ok = (
+            (st.st_mode & 0o001)
+            or (st.st_uid == uid and (st.st_mode & 0o100))
+            or (st.st_gid == gid and (st.st_mode & 0o010))
+        )
+        if not ok:
+            raise SystemExit(
+                f'{p} (mode {oct(st.st_mode & 0o7777)}) is not traversable by nobody; '
+                f'chmod 0755 {p} before running extract_qrc.py --tree as root'
+            )
+
+
 def run_engine(tree, preload, dump):
     engine = tree / 'usr/Engine/Engine'
     if not engine.is_file():
@@ -92,6 +109,7 @@ def run_engine(tree, preload, dump):
             gid = grp.getgrnam('nogroup').gr_gid
         except KeyError:
             gid = 65534
+        check_nobody_traverse(tree, uid, gid)
         os.chown(dump, uid, gid)
     env = {'PATH': '/usr/bin:/bin', 'HOME': str(dump), 'QT_QPA_PLATFORM': 'offscreen'}
     with open(engine, 'rb') as f:

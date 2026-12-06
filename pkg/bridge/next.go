@@ -833,8 +833,36 @@ func carryOverChecked(ctx context.Context, dir string, h *rbstate.Header, st *st
 	var m enginedb.Mirror
 	if readGob(filepath.Join(sdir, "mirror"), &m) != nil || m.Tracks == nil {
 		// Made from the exports alone, or on another deck: nothing of m.db may be lost with it.
+		if pace != nil {
+			if err := pace(0); err != nil {
+				return false, ctx.Err() != nil, err
+			}
+		}
+		curState := enginedb.LibraryState(live)
 		_, content, err := liveLibrary(ctx, live)
-		return err == nil && !content, false, err
+		if err != nil {
+			return false, ctx.Err() != nil, err
+		}
+		if content || enginedb.LibraryState(live) != curState {
+			return false, false, nil
+		}
+		if pace != nil {
+			s, err := rbstate.LoadFile(swap)
+			if err != nil {
+				return false, false, err
+			}
+			s.Base = curState
+			if ctx.Err() != nil {
+				return false, true, ctx.Err()
+			}
+			if err = s.SaveAsCtx(ctx, swap); err != nil {
+				return false, false, err
+			}
+			*h = s.Header
+		} else {
+			h.Base = curState
+		}
+		return true, false, nil
 	}
 	// Every row of every table is read again to find the few Engine wrote (KDATA scattered:
 	// >= 0.33 ms/row; 20,000+ tracks exceed a window). Reserve post-mirror load/save/swap cost
@@ -860,6 +888,7 @@ func carryOverChecked(ctx context.Context, dir string, h *rbstate.Header, st *st
 	if pace == nil {
 		st.done("carry", "%d rows the deck wrote taken into the next library (%d read, lists %v)", len(ch.Tracks), ch.Rows, ch.Lists)
 		if len(ch.Tracks) == 0 && !ch.Lists {
+			h.Base = m.State
 			return true, false, nil
 		}
 	}

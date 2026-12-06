@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"hash/fnv"
@@ -22,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 
@@ -915,6 +917,12 @@ func ppthSection(trackPath string) []byte {
 	return section("PPTH", 16, b)
 }
 
+var engineExportChmod = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
+
+func isIgnorableFATChmodErr(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS)
+}
+
 // Write through a fresh file, never through an existing output symlink.
 func writeEngineExportFile(path string, data []byte, mode os.FileMode) (err error) {
 	file, err := os.CreateTemp(filepath.Dir(path), ".enginex-*")
@@ -923,7 +931,10 @@ func writeEngineExportFile(path string, data []byte, mode os.FileMode) (err erro
 	}
 	temp := file.Name()
 	defer os.Remove(temp)
-	if err = file.Chmod(mode); err == nil {
+	if err = engineExportChmod(file, mode); isIgnorableFATChmodErr(err) {
+		err = nil
+	}
+	if err == nil {
 		_, err = file.Write(data)
 	}
 	closeErr := file.Close()

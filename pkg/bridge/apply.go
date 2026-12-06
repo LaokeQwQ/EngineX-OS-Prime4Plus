@@ -1507,8 +1507,7 @@ func isEngineCopyingForArtwork() bool {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		comm, err := os.ReadFile(filepath.Join(artworkProcDir, e.Name(), "comm"))
-		if err != nil || strings.TrimSpace(string(comm)) != "Engine" {
+		if !isEngineProcDir(filepath.Join(artworkProcDir, e.Name())) {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(artworkProcDir, e.Name(), "fd"))

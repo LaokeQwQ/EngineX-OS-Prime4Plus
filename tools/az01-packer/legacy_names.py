@@ -33,20 +33,33 @@ def path_exists(path):
         return False
 
 
+def _resolve_540_qrc(lab_root=None):
+    """Resolve 5.4.0 QRC root from ENGINEX_QRC_DIR/ENGINEX_TEST_QRC or direct QRC path in ENGINEX_LAB."""
+    env_qrc = os.environ.get('ENGINEX_QRC_DIR') or os.environ.get('ENGINEX_TEST_QRC')
+    if env_qrc:
+        return LabPath(env_qrc)
+    if lab_root:
+        root = LabPath(lab_root)
+        if not (root / '5.4.0/qrc').is_dir():
+            if (root / 'Skins/Embedded').is_dir():
+                return root
+            if (root / 'qrc/Skins/Embedded').is_dir():
+                return root / 'qrc'
+    return None
+
+
 def qrc_dir(version='5.4.0', lab=None):
     """Return the QRC directory for *version*, honoring ENGINEX_QRC_DIR (and ENGINEX_TEST_QRC) for 5.4.0."""
     if version == '5.4.0':
-        env_qrc = os.environ.get('ENGINEX_QRC_DIR') or os.environ.get('ENGINEX_TEST_QRC')
-        if env_qrc:
-            p = LabPath(env_qrc)
-            if p.is_dir():
-                return p
+        p = _resolve_540_qrc(LAB if lab is None else lab)
+        if p is not None and p.is_dir():
+            return p
     return lab_path(lab) / version / 'qrc'
 
 
 class LabPath(type(Path())):
     """Path subclass that treats PermissionError as absent (non-root probing /root/...)
-    and redirects <lab>/5.4.0/qrc[...] to ENGINEX_QRC_DIR when set."""
+    and redirects <lab>/5.4.0/qrc[...] to ENGINEX_QRC_DIR (or direct QRC ENGINEX_LAB) when set."""
     _lab_root = None
 
     @classmethod
@@ -56,14 +69,14 @@ class LabPath(type(Path())):
         return obj
 
     def _remap(self, result):
-        env_qrc = os.environ.get('ENGINEX_QRC_DIR') or os.environ.get('ENGINEX_TEST_QRC')
-        if env_qrc and self._lab_root:
+        if self._lab_root:
             prefix = self._lab_root.rstrip('/') + '/5.4.0/qrc'
             s = str(result)
-            if s == prefix:
-                return LabPath(env_qrc)
-            if s.startswith(prefix + '/'):
-                return LabPath(env_qrc) / s[len(prefix) + 1:]
+            if s == prefix or s.startswith(prefix + '/'):
+                target = _resolve_540_qrc(self._lab_root)
+                if target is not None:
+                    rel = s[len(prefix) + 1:] if len(s) > len(prefix) else ''
+                    return target / rel if rel else target
         if isinstance(result, LabPath):
             result._lab_root = self._lab_root
         return result
