@@ -28,6 +28,14 @@
   // 内容是自家 content.js，可信：只展开 **粗体** 与 `代码`，其余（含 <a>）原样输出。
   const md = (x) => x.replace(/`([^`]+)`/g, (_, c) => "<code>" + c.replace(/</g, "&lt;").replace(/>/g, "&gt;") + "</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\*([^*]+)\*/g, "<i>$1</i>");
   const T = (o) => md(typeof o === "string" ? o : o[lang]);
+  const stripTags = (s) => {
+    let cur = String(s || ""), prev;
+    do {
+      prev = cur;
+      cur = cur.replace(/<[^>]*>/g, "");
+    } while (cur !== prev);
+    return cur.replace(/[<>]/g, "");
+  };
   const hid = (sec, b) => sec.id + "-" + b.id;
   const heads = (sec) => sec.blocks.filter((b) => b.k === "h");
 
@@ -40,7 +48,7 @@
       case "note": return `<div class="note blk ${b.tone || ""}"><span class="note-t">${NOTE_T[b.tone] || "NOTE"}</span>${T(b.x)}</div>`;
       case "shot": {
         const src = b.src ? (typeof b.src === "string" ? b.src : b.src[lang]) : `assets/screenshots/${SHOT_DIR[lang]}/${b.name.replace(/^zh:/, "")}`;
-        return `<figure class="shot blk"><img loading="lazy" src="${esc(src)}" alt="${esc(T(b.cap).replace(/<[^>]+>/g, ""))}"><figcaption>${T(b.cap)}</figcaption></figure>`;
+        return `<figure class="shot blk"><img loading="lazy" src="${esc(src)}" alt="${esc(stripTags(T(b.cap)))}"><figcaption>${T(b.cap)}</figcaption></figure>`;
       }
       case "table": return `<div class="tbl blk"><table><thead><tr>${b.head.map((h) => `<th>${T(h)}</th>`).join("")}</tr></thead><tbody>${b.rows.map((r) => `<tr>${r.map((c) => `<td>${T(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
       case "models": {
@@ -111,7 +119,7 @@
     const tabLinks = `<a href="#" data-tab="home">${u.tHome}</a><a href="#start" data-tab="docs">${u.tDocs}</a><a href="#start-downloads" data-tab="dl">${u.tDl}</a><a href="#mods" data-tab="mods">${u.tMods}</a>`;
     $("#nav").innerHTML = `<div class="nav-tabs">${tabLinks}</div>` +
       D.sections.map((s) => `<div class="grp" data-s="${s.id}"><a href="#${s.id}">${T(s.nav || s.title)}</a><div class="sub">${heads(s).map((b) => `<a href="#${hid(s, b)}" data-h="${hid(s, b)}">${T(b.nav || b.x)}</a>`).join("")}</div></div>`).join("");
-    $("#mob-bar").innerHTML = `<div class="mob-tabs">${tabLinks}</div><div class="mob-doc-nav"><button type="button" class="mob-menu-btn" id="mob-open-nav"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>${u.mMenu}</span></button><select id="mob-sec" aria-label="${u.mJump}">${D.sections.map((s) => `<optgroup label="${esc(T(s.nav || s.title).replace(/<[^>]+>/g, ""))}"><option value="${s.id}">${esc(T(s.nav || s.title).replace(/<[^>]+>/g, ""))}</option>${heads(s).map((b) => `<option value="${hid(s, b)}">  · ${T(b.nav || b.x).replace(/<[^>]+>/g, "")}</option>`).join("")}</optgroup>`).join("")}</select></div>`;
+    $("#mob-bar").innerHTML = `<div class="mob-tabs">${tabLinks}</div><div class="mob-doc-nav"><button type="button" class="mob-menu-btn" id="mob-open-nav"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>${u.mMenu}</span></button><select id="mob-sec" aria-label="${u.mJump}">${D.sections.map((s) => `<optgroup label="${esc(stripTags(T(s.nav || s.title)))}"><option value="${s.id}">${esc(stripTags(T(s.nav || s.title)))}</option>${heads(s).map((b) => `<option value="${hid(s, b)}">  · ${esc(stripTags(T(b.nav || b.x)))}</option>`).join("")}</optgroup>`).join("")}</select></div>`;
     $("#main").innerHTML = `<div class="hero"><h1>${u.heroT}</h1><p>${u.heroP}</p></div>` +
       D.sections.map((s) => `<section class="sec" id="${s.id}"><h2>${T(s.title)}</h2>${s.blocks.map((b) => block(s, b)).join("")}</section>`).join("") +
       `<div class="empty hide" id="empty">${u.none}</div>`;

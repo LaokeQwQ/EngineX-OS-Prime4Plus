@@ -92,11 +92,11 @@ Import	导入	匯入	Importar
 Increase BPM	提高 BPM	提高 BPM	Aumentar BPM
 Info	信息	資訊	Info
 Join	加入	加入	Conectar
-Key	调性	調性	Tonalidad
-Key Adjust	调性调整	調性調整	Ajuste de tonalidad
-Key Filter	调性筛选	調性篩選	Filtro de tonalidad
-Key Notation	调性记法	調性記法	Notación de tonalidad
-Key Sync Mode	调性同步模式	調性同步模式	Modo Key Sync
+Key	Key	Key	Tonalidad
+Key Adjust	Key 调整	Key 調整	Ajuste de tonalidad
+Key Filter	Key 筛选	Key 篩選	Filtro de tonalidad
+Key Notation	Key 记法	Key 記法	Notación de tonalidad
+Key Sync Mode	Key Sync 模式	Key Sync 模式	Modo Key Sync
 LOG IN	登录	登入	INICIAR SESIÓN
 LOG OUT	退出登录	登出	CERRAR SESIÓN
 Label	厂牌	廠牌	Sello
@@ -135,7 +135,7 @@ Ok	确定	確定	Aceptar
 On Air Mode	On Air 模式	On Air 模式	Modo On Air
 Open	打开	開啟	Abrir
 Other	其他	其他	Otros
-Output Equalizer	输出均衡器	輸出等化器	Ecualizador de salida
+Output Equalizer	Output EQ	Output EQ	Ecualizador de salida
 Pad Lock	打击垫锁定	打擊墊鎖定	Bloqueo de pads
 Pairing Failed	配对失败	配對失敗	Error de emparejamiento
 Password	密码	密碼	Contraseña
@@ -267,10 +267,10 @@ Official	官方直下	官方直下	Oficial
 Deemix First	Deemix 优先	Deemix 優先	Deemix primero
 Spotify Audio Source	Spotify 音源	Spotify 音源	Fuente de audio de Spotify
 NetEase	网易云	網易雲	NetEase
-Stems Processing	Stems 分轨方式	Stems 分軌方式	Procesamiento de Stems
+Stems Processing	Stems 处理方式	Stems 處理方式	Procesamiento de Stems
 LAN Computer	局域网电脑	區域網路電腦	Ordenador LAN
 Server	服务器	伺服器	Servidor
-On Deck	本机分轨	本機分軌	En reproductor
+On Deck	本机 Stems	本機 Stems	En reproductor
 Scan with your phone camera.	用手机相机扫码	用手機相機掃碼	Escanea con la cámara de tu teléfono.
 Low	低	低	Baja
 High	高	高	Alta
@@ -281,7 +281,7 @@ Auto-Gain	自动增益	自動增益	Ganancia automática
 Pro DJ Link	Pro DJ Link	Pro DJ Link	Pro DJ Link
 Remote Load (LAN API)	远程加载（局域网 API）	遠端載入（區域網路 API）	Carga remota (API LAN)
 Lossless	无损	無損	Sin pérdidas
-Stems	分轨 Stems	分軌 Stems	Stems
+Stems	Stems	Stems	Stems
 Checking GitHub…	正在检查 GitHub…	正在檢查 GitHub…	Comprobando GitHub…
 Updating…	正在更新…	正在更新…	Actualizando…
 GitHub unreachable	无法连接 GitHub	無法連線 GitHub	No se puede conectar con GitHub
@@ -337,13 +337,13 @@ Dual-Column Browser	双栏浏览	雙欄瀏覽	Navegador de dos columnas
 Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it	曲目列表在任何排序下都显示流派；按年份、添加日期或备注排序时显示该项	曲目列表在任何排序下都顯示曲風；依年份、新增日期或備註排序時顯示該項	Las listas de pistas muestran el género con cualquier orden, o el año, la fecha de adición o el comentario al ordenar por ellos
 Beat Jump Pad Bank	节拍跳跃打击垫	節拍跳躍打擊墊	Banco de pads Beat Jump
 Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward	Shift + LOOP：打击垫 1 向后跳拍，打击垫 2 向前跳拍	Shift + LOOP：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍	Shift + LOOP: el pad 1 salta hacia atrás, el pad 2 hacia delante
-Swap Loop / Beat Jump	互换循环 / 节拍跳跃	互換循環 / 節拍跳躍	Intercambiar Loop / Beat Jump
+Swap Loop / Beat Jump	互换 Loop / Beat Jump	互換 Loop / Beat Jump	Intercambiar Loop / Beat Jump
 Reverse Left Jog Wheel	反转左侧转盘方向	反轉左側轉盤方向	Invertir rueda jog izquierda
 Reverse Right Jog Wheel	反转右侧转盘方向	反轉右側轉盤方向	Invertir rueda jog derecha
 Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Guard
 Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BPM	Restaurar BPM al apagar Sync
-Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
-Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
+Stems EQ	Stems EQ	Stems EQ	Stems EQ
+Stems EQ Mode	Stems EQ 模式	Stems EQ 模式	Modo Stems EQ
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
 Spiral	Spiral	Spiral	Spiral
 Pitch Echo	Pitch Echo	Pitch Echo	Pitch Echo
@@ -351,17 +351,17 @@ Slip Roll	Slip Roll	Slip Roll	Slip Roll
 Dub Echo	Dub Echo	Dub Echo	Dub Echo
 Space	Space	Space	Space
 ENGINEX VIEW PRESET	ENGINEX 视图预设	ENGINEX 視圖預設	PREAJUSTE DE VISTA ENGINEX
-Stems LAN renderer online:	局域网分轨主机在线：	區域網路分軌主機在線：	Renderizador LAN de Stems en línea:
-Stems LAN renderer offline:	局域网分轨主机离线：	區域網路分軌主機離線：	Renderizador LAN de Stems desconectado:
-On-deck stems (basic quality). For high-quality stems, run the EngineX Stems service on a computer on the same network.	本机分轨（基础音质）。如需高音质分轨，请在同一局域网的电脑上运行 EngineX Stems 服务。	本機分軌（基礎音質）。如需高音質分軌，請在同一區域網路的電腦上執行 EngineX Stems 服務。	Stems en el deck (calidad básica). Para mayor calidad, ejecuta EngineX Stems en un ordenador de la misma red.
-High-quality stems:	高音质分轨：	高音質分軌：	Stems de alta calidad:
-On-deck stems (basic quality): %1 only offers hpss, which is not used.	本机分轨（基础音质）：%1 只提供 hpss，不会使用。	本機分軌（基礎音質）：%1 只提供 hpss，不會使用。	Stems en el deck (calidad básica): %1 solo ofrece hpss, que no se utiliza.
-For high-quality stems, that computer needs the htdemucs model.	如需高音质分轨，该电脑需要安装 htdemucs 模型。	如需高音質分軌，該電腦需要安裝 htdemucs 模型。	Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.
+Stems LAN renderer online:	局域网 Stems 主机在线：	區域網路 Stems 主機在線：	Renderizador LAN de Stems en línea:
+Stems LAN renderer offline:	局域网 Stems 主机离线：	區域網路 Stems 主機離線：	Renderizador LAN de Stems desconectado:
+On-deck stems (basic quality). For high-quality stems, run the EngineX Stems service on a computer on the same network.	本机 Stems（基础音质）。如需高音质 Stems，请在同一局域网电脑运行 EngineX Stems 服务。	本機 Stems（基礎音質）。如需高音質 Stems，請在同一區域網路電腦執行 EngineX Stems 服務。	Stems en el deck (calidad básica). Para mayor calidad, ejecuta EngineX Stems en un ordenador de la misma red.
+High-quality stems:	高音质 Stems：	高音質 Stems：	Stems de alta calidad:
+On-deck stems (basic quality): %1 only offers hpss, which is not used.	本机 Stems（基础音质）：%1 仅提供 hpss，不会使用。	本機 Stems（基礎音質）：%1 僅提供 hpss，不會使用。	Stems en el deck (calidad básica): %1 solo ofrece hpss, que no se utiliza.
+For high-quality stems, that computer needs the htdemucs model.	如需高音质 Stems，该电脑需要安装 htdemucs 模型。	如需高音質 Stems，該電腦需要安裝 htdemucs 模型。	Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.
 ~%1 min	约 %1 分钟	約 %1 分鐘	~%1 min
 <1 min	不到 1 分钟	不到 1 分鐘	<1 min
 Download failed	下载失败	下載失敗	Descarga fallida
-Stem	分轨 Stems	分軌 Stems	Separar
-Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue
+Stem	Stem	Stem	Separar
+Cue Countdown	Cue 拍数倒数	Cue 拍數倒數	Cuenta atrás de Cue
 Mixer Menu	混音台菜单	混音器選單	Menú del mezclador
 Mixer Settings	混音台设置	混音器設定	Ajustes del mezclador
 Channels	通道	通道	Canales
@@ -388,7 +388,7 @@ DECK BEHAVIOR	碟机行为	碟機行為	COMPORTAMIENTO DEL DECK
 Deck Type	碟机视图	碟機視圖	Tipo de deck
 Deck Layout	碟机排列	碟機排列	Disposición de decks
 Performance Library	同屏曲库	同屏曲庫	Biblioteca de actuación
-Main FX	主效果栏	主效果欄	FX principales
+Main FX	Main FX	Main FX	FX principales
 Enable for Dual Deck	启用双层播放	啟用雙層播放	Activar para doble deck
 Deck Swap	左右层互换	左右層互換	Intercambio de decks
 X Fader	交叉推子	交叉推桿	X-Fader
@@ -405,19 +405,19 @@ Cue/Loop Quantization	Cue/Loop 量化精度	Cue/Loop 量化精度	Cuantización 
 Link Beat Jump / Loop Size Controls	联动节拍跳跃与 Loop 长度	連動節拍跳躍與 Loop 長度	Vincular controles de Beat Jump / tamaño de loop
 Smart Loops	智能 Loop	智慧 Loop	Loops inteligentes
 Move Cue to Loop In	Cue 移至 Loop 起点	Cue 移至 Loop 起點	Mover Cue al Loop In
-Hot Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Hot Cue
+Hot Cue Countdown	Hot Cue 拍数倒数	Hot Cue 拍數倒數	Cuenta atrás de Hot Cue
 Collection Browse Behavior	曲库浏览方式	曲庫瀏覽方式	Comportamiento al explorar la colección
 Track Overview Style	曲目概览样式	曲目概覽樣式	Estilo del resumen de pista
-Stems List	Stems 分轨列表	Stems 分軌列表	Lista de Stems
+Stems List	Stems 列表	Stems 列表	Lista de Stems
 Contour	交叉推子曲线	交叉推桿曲線	Curva
 X-Fader Cut In Length Left	交叉推子左侧切入行程	交叉推桿左側切入行程	Corte del crossfader izquierdo
 X-Fader Cut In Length Right	交叉推子右侧切入行程	交叉推桿右側切入行程	Corte del crossfader derecho
-EQ Type	均衡器类型	等化器類型	Tipo de EQ
+EQ Type	EQ 类型	EQ 類型	Tipo de EQ
 ISO EQ Low Xover	ISO 低频分频点	ISO 低頻分頻點	Corte bajo del EQ ISO
 ISO EQ High Xover	ISO 高频分频点	ISO 高頻分頻點	Corte alto del EQ ISO
 Filter Resonance	滤波器谐振	濾波器諧振	Resonancia del filtro
 Filter Extreme Type	滤波极值行为	濾波極值行為	Tipo de extremo del filtro
-Aux EQ	Aux 均衡器	Aux 等化器	EQ de Aux
+Aux EQ	Aux EQ	Aux EQ	EQ de Aux
 Smart Headphone Cue	智能耳机监听	智慧耳機監聽	Cue de auriculares inteligente
 Split Cue Output	分离监听输出	分離監聽輸出	Salida de Cue dividido
 Sum Main Out to Mono	主输出合并单声道	主輸出合併單聲道	Salida master en mono
@@ -425,7 +425,7 @@ BPM Effects	节拍效果 (BPM FX)	節拍效果 (BPM FX)	Efectos BPM
 Effect Select Behavior	效果切换行为	效果切換行為	Comportamiento al elegir efecto
 Mirror Favorite FX Banks	镜像常用效果组	鏡像常用效果組	Reflejar bancos de FX favoritos
 Sweep Effects	滤波效果 (Sweep FX)	濾波效果 (Sweep FX)	Efectos de barrido
-FX Noise Volume	Noise 效果音量	Noise 效果音量	Volumen del ruido de FX
+FX Noise Volume	Noise FX 音量	Noise FX 音量	Volumen del ruido de FX
 Fader Effects	推子效果 (Fader FX)	推桿效果 (Fader FX)	Efectos de fader
 Disarm After Trigger	触发后自动解除	觸發後自動解除	Desarmar tras disparar
 Reset Effects to Default Settings	恢复效果默认设置	恢復效果預設設定	Restablecer efectos a valores predeterminados
@@ -461,7 +461,7 @@ Microphone	麦克风	麥克風	Micrófono
 Output	输出	輸出	Salida
 Computer	电脑	電腦	Ordenador
 Crossfader Assign	交叉推子分配	交叉推桿分配	Asignación al crossfader
-FX Assign	效果器分配	效果器分配	Asignación de FX
+FX Assign	FX 分配	FX 分配	Asignación de FX
 X-Fader Contour	交叉推子曲线	交叉推桿曲線	Curva del crossfader
 Fader Start Left	左侧推子启动	左側推桿啟動	Fader Start izquierdo
 Fader Start Right	右侧推子启动	右側推桿啟動	Fader Start derecho
@@ -469,17 +469,17 @@ General	常规	一般	General
 Routing	输出路由	輸出路由	Enrutamiento
 Main VU Meter	主输出电平表	主輸出電平表	Vúmetro master
 Main Output Boost	主输出增益	主輸出增益	Refuerzo de la salida master
-Send to Zone Out	发送至副区输出	傳送至副區輸出	Enviar a salida de zona
+Send to Zone Out	发送至 Zone Out	傳送至 Zone Out	Enviar a salida de zona
 Anti-Feedback	啸叫抑制	回授抑制	Antirrealimentación
 Feedback Suppressor	啸叫抑制	回授抑制	Supresor de realimentación
 Talkover Level	Talkover 衰减量	Talkover 衰減量	Nivel de Talkover
 Talkover Resume	Talkover 恢复速度	Talkover 恢復速度	Recuperación de Talkover
 Send to	发送至	傳送至	Enviar a
 Send to Speakers	发送至主音箱	傳送至主喇叭	Enviar a altavoces
-Send to Booth	发送至监听音箱	傳送至監聽喇叭	Enviar a cabina
+Send to Booth	发送至 Booth	傳送至 Booth	Enviar a cabina
 Send to Booth & Speakers	发送至监听与主音箱	傳送至監聽與主喇叭	Enviar a cabina y altavoces
 Send to Headphones	发送至耳机	傳送至耳機	Enviar a auriculares
-Send to Zone	发送至副区	傳送至副區	Enviar a zona
+Send to Zone	发送至 Zone	傳送至 Zone	Enviar a zona
 View %1	视图 %1	視圖 %1	Vista %1
 Dismiss	关闭	關閉	Descartar
 Authorize	授权	授權	Autorizar
@@ -541,7 +541,7 @@ Strict	严格	嚴格	Estricto
 Fuzzy	宽松	寬鬆	Aproximado
 Momentary	按住播放	按住播放	Momentáneo
 Trigger	触发	觸發	Disparo
-Reloop	重新循环	重新循環	Reloop
+Reloop	Reloop	Reloop	Reloop
 Disable	停用	停用	Desactivar
 Enable	仅激活	僅啟用	Activar
 Filename	文件名	檔案名稱	Nombre de archivo
@@ -566,7 +566,7 @@ Remove Stems Support	移除 Stems 分轨组件	移除 Stems 分軌組件	Quitar 
 Download Stems Support	下载 Stems 分轨组件	下載 Stems 分軌組件	Descargar soporte de Stems
 Remove	移除	移除	Quitar
 Download	下载	下載	Descargar
-Main	主输出	主輸出	Master
+Main	Main	Main	Master
 Channel	通道	通道	Canal
 Playlist Deck Crossfade Time	歌单混音过渡时间	歌單混音過渡時間	Tiempo de crossfade del Playlist Deck
 Isolate	隔离 (ISO)	隔離 (ISO)	Aislar
@@ -587,9 +587,9 @@ Mic 2 Gate Threshold	麦克风 2 噪声门阈值	麥克風 2 噪音門閾值	Umb
 Talkover Threshold	Talkover 触发阈值	Talkover 觸發閾值	Umbral de Talkover
 Mic 1 Talkover Threshold	麦克风 1 Talkover 阈值	麥克風 1 Talkover 閾值	Umbral de Talkover del mic 1
 Mic 2 Talkover Threshold	麦克风 2 Talkover 阈值	麥克風 2 Talkover 閾值	Umbral de Talkover del mic 2
-Mic 1 EQ	麦克风 1 均衡器	麥克風 1 等化器	EQ del mic 1
-Mic 2 EQ	麦克风 2 均衡器	麥克風 2 等化器	EQ del mic 2
-EQ	均衡器 (EQ)	等化器 (EQ)	EQ
+Mic 1 EQ	Mic 1 EQ	Mic 1 EQ	EQ del mic 1
+Mic 2 EQ	Mic 2 EQ	Mic 2 EQ	EQ del mic 2
+EQ	EQ	EQ	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
@@ -597,9 +597,9 @@ Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de mi
 Echo Feedback	Echo 反馈	Echo 回授	Realimentación del eco
 Echo Speed	Echo 速度	Echo 速度	Velocidad del eco
 Speakers	主音箱	主喇叭	Altavoces
-Booth	监听音箱	監聽喇叭	Cabina
+Booth	Booth	Booth	Cabina
 Headphones	耳机	耳機	Auriculares
-Zone	副区	副區	Zona
+Zone	Zone	Zone	Zona
 Thru	直通	直通	Thru
 Left	左	左	Izquierda
 Right	右	右	Derecha
@@ -820,9 +820,9 @@ Copied	已复制	已複製	Copiados
 Skipped	已跳过	已略過	Omitidos
 Nothing copied	未复制任何内容	未複製任何內容	No se copió nada
 Drive Removal Protection	设备拔出保护	儲存裝置拔除保護	Protección al extraer unidad
-FX Select Popup	效果选择弹窗停留	效果選擇彈窗停留	Ventana de selección FX
+FX Select Popup	FX 选择弹窗停留	FX 選擇彈窗停留	Ventana de selección FX
 Manual	手动	手動	Manual
-FX Knob Sensitivity	效果旋钮灵敏度	效果旋鈕靈敏度	Sensibilidad perilla FX
+FX Knob Sensitivity	FX 旋钮灵敏度	FX 旋鈕靈敏度	Sensibilidad perilla FX
 Slowest	极慢	極慢	Muy lento
 Slow	慢	慢	Lento
 Fastest	最快	最快	Muy rápido
@@ -844,14 +844,14 @@ Pad Mode Button 1	打击垫模式按键 1	打擊墊模式按鍵 1	Botón de modo
 Pad Mode Button 2	打击垫模式按键 2	打擊墊模式按鍵 2	Botón de modo de pad 2
 Pad Mode Button 3	打击垫模式按键 3	打擊墊模式按鍵 3	Botón de modo de pad 3
 Pad Mode Button 4	打击垫模式按键 4	打擊墊模式按鍵 4	Botón de modo de pad 4
-Hot Cue	Hot Cue 热标	Hot Cue 熱標	Hot Cue
-Saved Loop	Saved Loop 循环	Saved Loop 循環	Loop guardado
-Auto Loop	Auto Loop 自动循环	Auto Loop 自動循環	Auto Loop
-Roll	Roll 滚奏	Roll 滾奏	Roll
-Slicer	Slicer 切片	Slicer 切片	Slicer
-Slicer Loop	Slicer Loop 切片循环	Slicer Loop 切片循環	Slicer Loop
-Sampler	采样器 Sampler	取樣器 Sampler	Sampler
-Beat Jump	节拍跳跃 Beat Jump	節拍跳躍 Beat Jump	Beat Jump
+Hot Cue	Hot Cue	Hot Cue	Hot Cue
+Saved Loop	Saved Loop	Saved Loop	Loop guardado
+Auto Loop	Auto Loop	Auto Loop	Auto Loop
+Roll	Roll	Roll	Roll
+Slicer	Slicer	Slicer	Slicer
+Slicer Loop	Slicer Loop	Slicer Loop	Slicer Loop
+Sampler	Sampler	Sampler	Sampler
+Beat Jump	Beat Jump	Beat Jump	Beat Jump
 Fan Mode	风扇模式	風扇模式	Modo de ventilador
 Cool	低温	低溫	Frío
 Quiet	静音	靜音	Silencioso

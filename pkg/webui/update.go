@@ -947,7 +947,14 @@ func unpackBundleReader(r io.Reader, dir string) (string, error) {
 		} else if parts[0] != top {
 			return "", bad
 		}
-		dest := filepath.Join(dir, filepath.FromSlash(name))
+		if strings.Contains(name, "..") || strings.Contains(name, "\\") {
+			return "", bad
+		}
+		dirClean := filepath.Clean(dir) + string(filepath.Separator)
+		dest := filepath.Clean(filepath.Join(dir, filepath.FromSlash(name)))
+		if !strings.HasPrefix(dest, dirClean) {
+			return "", bad
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(dest, 0o755); err != nil {

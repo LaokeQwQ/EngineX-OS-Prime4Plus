@@ -122,7 +122,22 @@ func (s *Server) resolveSamplerTrackPath(raw string) (string, error) {
 	if raw == "" {
 		return "", errors.New("trackPath cannot be empty")
 	}
-	realPath, err := filepath.EvalSymlinks(raw)
+	cleanRaw := filepath.Clean(raw)
+	mediaBase := filepath.Clean(s.mediaRoot())
+	streamBase := filepath.Clean(s.offlineStreamDir())
+	if !strings.HasPrefix(cleanRaw, mediaBase+string(filepath.Separator)) && !strings.HasPrefix(cleanRaw, streamBase+string(filepath.Separator)) {
+		// Still allow symlinked roots (e.g. /var -> /private/var) after resolving roots below.
+		if rm, err := filepath.EvalSymlinks(mediaBase); err == nil {
+			mediaBase = filepath.Clean(rm)
+		}
+		if rs, err := filepath.EvalSymlinks(streamBase); err == nil {
+			streamBase = filepath.Clean(rs)
+		}
+		if !strings.HasPrefix(cleanRaw, mediaBase+string(filepath.Separator)) && !strings.HasPrefix(cleanRaw, streamBase+string(filepath.Separator)) {
+			return "", errors.New("track file must be inside media or stream directory")
+		}
+	}
+	realPath, err := filepath.EvalSymlinks(cleanRaw)
 	if err != nil {
 		return "", errors.New("track file not found")
 	}
@@ -130,7 +145,14 @@ func (s *Server) resolveSamplerTrackPath(raw string) (string, error) {
 	if err != nil {
 		return "", errors.New("track file not found")
 	}
-	allowed := pathWithinRoot(realPath, s.mediaRoot()) || pathWithinRoot(realPath, s.offlineStreamDir())
+	realPath = filepath.Clean(realPath)
+	if rm, err := filepath.EvalSymlinks(mediaBase); err == nil {
+		mediaBase = filepath.Clean(rm)
+	}
+	if rs, err := filepath.EvalSymlinks(streamBase); err == nil {
+		streamBase = filepath.Clean(rs)
+	}
+	allowed := strings.HasPrefix(realPath, mediaBase+string(filepath.Separator)) || strings.HasPrefix(realPath, streamBase+string(filepath.Separator))
 	if !allowed {
 		return "", errors.New("track file must be inside media or stream directory")
 	}

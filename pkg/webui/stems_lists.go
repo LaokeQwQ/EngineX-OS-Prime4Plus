@@ -258,16 +258,23 @@ func stemsImportFile(cache string, t providers.Track, reserve int64) string {
 	}
 	ext := filepath.Ext(cache)
 	name := stemsFileName(artist, t.Title, ext)
-	if name == "" {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 		return cache
 	}
-	base := filepath.Join(filepath.Dir(cache), "Stems", strings.TrimSuffix(filepath.Base(cache), ext))
+	stemsRoot := filepath.Clean(filepath.Join(filepath.Dir(cache), "Stems"))
+	base := filepath.Clean(filepath.Join(stemsRoot, strings.TrimSuffix(filepath.Base(cache), ext)))
+	if !strings.HasPrefix(base, stemsRoot+string(filepath.Separator)) {
+		return cache
+	}
 	dir, named := base, ""
 	for n := 1; ; n++ {
 		if n > 1 {
 			dir = base + "." + strconv.Itoa(n)
 		}
-		named = filepath.Join(dir, name+ext)
+		named = filepath.Clean(filepath.Join(dir, name+ext))
+		if !strings.HasPrefix(named, dir+string(filepath.Separator)) {
+			return cache
+		}
 		st, err := os.Stat(named)
 		if err != nil {
 			break // a free name

@@ -302,14 +302,34 @@ func (j *Jobs) saveSource(key, path string, allow func() bool) {
 	if j.p.Deemix == nil {
 		return
 	}
-	dir := j.p.Deemix.DownloadDir
-	base := filepath.Base(path)
+	dir := filepath.Clean(j.p.Deemix.DownloadDir)
+	cleanPath := filepath.Clean(path)
+	if !strings.HasPrefix(cleanPath, dir+string(filepath.Separator)) {
+		// Allow symlinked DownloadDir roots after evaluating base.
+		if rd, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = filepath.Clean(rd)
+		}
+		if rp, err := filepath.EvalSymlinks(cleanPath); err == nil {
+			cleanPath = filepath.Clean(rp)
+		}
+		if !strings.HasPrefix(cleanPath, dir+string(filepath.Separator)) {
+			return
+		}
+	}
+	base := filepath.Base(cleanPath)
+	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
+		return
+	}
+	direct := filepath.Clean(filepath.Join(dir, base))
+	if !strings.HasPrefix(direct, dir+string(filepath.Separator)) {
+		return
+	}
 	// Only files directly in the download directory (paths may be symlink-resolved).
-	a, err := os.Stat(path)
+	a, err := os.Stat(cleanPath)
 	if err != nil {
 		return
 	}
-	if b, err := os.Stat(filepath.Join(dir, base)); err != nil || !os.SameFile(a, b) {
+	if b, err := os.Stat(direct); err != nil || !os.SameFile(a, b) {
 		return
 	}
 
@@ -332,7 +352,16 @@ func (j *Jobs) saveSource(key, path string, allow func() bool) {
 
 	var missing []string
 	for k, name := range snapshot {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+			missing = append(missing, k)
+			continue
+		}
+		cand := filepath.Clean(filepath.Join(dir, name))
+		if !strings.HasPrefix(cand, dir+string(filepath.Separator)) {
+			missing = append(missing, k)
+			continue
+		}
+		if _, err := os.Stat(cand); err != nil {
 			missing = append(missing, k)
 		}
 	}

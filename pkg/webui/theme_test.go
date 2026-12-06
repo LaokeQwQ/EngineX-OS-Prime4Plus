@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -776,6 +779,12 @@ func TestWebSkinEditorRouteAndBootSplashConfigQML(t *testing.T) {
 		`waveformRGBLowColor`,
 		`/api/theme`,
 		`/api/theme/skins`,
+		`/api/theme/slot/`,
+		`id="dockTabs"`,
+		`id="sceneSlotGrid"`,
+		`id="scrimStyleSeg"`,
+		`id="boothTagInp"`,
+		`id="deckRecipeStrip"`,
 	} {
 		if !strings.Contains(editorHTML, needle) {
 			t.Errorf("skin_editor.html missing %q", needle)
@@ -964,5 +973,342 @@ func TestDreamSkinLibraryPresetArtAndZipPackSecurity(t *testing.T) {
 		if w.Code != http.StatusBadRequest {
 			t.Errorf("security case %s: expected 400, got %d (%s)", tc.name, w.Code, w.Body.String())
 		}
+	}
+}
+
+func encodeTestPNG(t *testing.T, w, h int, fn func(x, y int) color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, fn(x, y))
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAutoDualColorPaletteAndWCAGGuard(t *testing.T) {
+	s, _ := newThemeTestServer(t)
+
+	// 1. Bright-sky dual-color sunset artwork (bright golden-white sky top 35%, vibrant sakura pink + sunset gold + electric cyan below).
+	brightSunsetPNG := encodeTestPNG(t, 160, 100, func(x, y int) color.RGBA {
+		if y < 35 {
+			return color.RGBA{252, 248, 232, 255} // Very bright sunset sky (L > 0.92)
+		}
+		if x < 65 {
+			return color.RGBA{242, 102, 166, 255} // Sakura pink
+		}
+		if x < 120 {
+			return color.RGBA{252, 206, 54, 255} // Sunset gold
+		}
+		return color.RGBA{46, 178, 248, 255} // Electric cyan-blue
+	})
+
+	mpBody, mpCT := makeMultipartUpload(t, "file", "sunset-bocchi.png", brightSunsetPNG)
+	w := doAuthAPIReq(s, http.MethodPost, "/api/theme/wallpaper?apply=1", mpBody, mpCT)
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload bright sunset wallpaper: %d %s", w.Code, w.Body.String())
+	}
+	var st themeStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.UiTheme != "custom" {
+		t.Fatalf("expected uiTheme=custom with ?apply=1, got %q", st.UiTheme)
+	}
+	if st.ExtractedPalette == nil {
+		t.Fatal("expected ExtractedPalette in wallpaper upload response")
+	}
+	p := st.ExtractedPalette
+	if p.TopLuminance < 0.80 {
+		t.Fatalf("expected bright topLum >= 0.80, got %.2f", p.TopLuminance)
+	}
+	if !p.AutoAdjustedGlass || st.CustomTheme.GlassOpacity < 58 {
+		t.Fatalf("expected adaptive glass boost for bright sky, got auto=%v glass=%d", p.AutoAdjustedGlass, st.CustomTheme.GlassOpacity)
+	}
+	if p.ContrastText < 7.0 || p.ContrastMuted < 4.8 || p.ContrastAccent1 < 4.5 || p.ContrastAccent2 < 4.5 {
+		t.Fatalf("WCAG contrast below floor: %+v", p)
+	}
+	if p.InverseContrast1 < 6.0 {
+		t.Fatalf("inverse ink contrast too low: %.2f (accent1=%s ink=%s)", p.InverseContrast1, p.Accent1, p.Accent1InverseInk)
+	}
+	if st.CustomTheme.Colors["fontInverted02Color"] != p.Accent1InverseInk || st.CustomTheme.Colors["activePadFontColor"] != p.Accent1InverseInk {
+		t.Fatalf("inverse ink mismatch between palette and custom colors: palette=%s fontInv=%s pad=%s",
+			p.Accent1InverseInk, st.CustomTheme.Colors["fontInverted02Color"], st.CustomTheme.Colors["activePadFontColor"])
+	}
+	a1RGB, _, ok1 := parseHexRGB(p.Accent1)
+	a2RGB, _, ok2 := parseHexRGB(p.Accent2)
+	if !ok1 || !ok2 {
+		t.Fatalf("invalid extracted hexes: %q %q", p.Accent1, p.Accent2)
+	}
+	h1, _, _ := rgbToHSV(a1RGB)
+	h2, _, _ := rgbToHSV(a2RGB)
+	if hueDistDeg(h1, h2) < 28.0 {
+		t.Fatalf("expected dual-color hue separation >= 28 deg, got %.1f deg (%s vs %s)", hueDistDeg(h1, h2), p.Accent1, p.Accent2)
+	}
+	if st.CustomTheme.Colors["active01Color"] != p.Accent1 || st.CustomTheme.Colors["stemsEnabledColor"] != p.Accent2 {
+		t.Fatalf("expected active01=%s stemsEnabled=%s, got active01=%s stems=%s",
+			p.Accent1, p.Accent2, st.CustomTheme.Colors["active01Color"], st.CustomTheme.Colors["stemsEnabledColor"])
+	}
+	f2RGB, _, okF2 := parseHexRGB(st.CustomTheme.Colors["focus02Color"])
+	fTextRGB, _, okFT := parseHexRGB(st.CustomTheme.Colors["font02Color"])
+	if !okF2 || !okFT {
+		t.Fatalf("invalid focus02/font02 hex: %q %q", st.CustomTheme.Colors["focus02Color"], st.CustomTheme.Colors["font02Color"])
+	}
+	fh2, _, _ := rgbToHSV(f2RGB)
+	if fh2 >= 42.0 && fh2 <= 98.0 {
+		t.Fatalf("focus02Color %s fell into muddy olive-yellow band (hue=%.1f°)", st.CustomTheme.Colors["focus02Color"], fh2)
+	}
+	if crF2 := wcagContrast(fTextRGB, f2RGB); crF2 < 7.0 {
+		t.Fatalf("focus02Color %s vs font02Color %s contrast %.2f < 7.0", st.CustomTheme.Colors["focus02Color"], st.CustomTheme.Colors["font02Color"], crF2)
+	}
+
+	// 2. Re-extract via POST /api/theme/auto-palette with tinted glass mode -> succeeds and persists!
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/auto-palette", strings.NewReader(`{"glassTint":"tinted","apply":true}`), "application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/theme/auto-palette tinted: %d %s", w.Code, w.Body.String())
+	}
+	var stTinted themeStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &stTinted); err != nil {
+		t.Fatal(err)
+	}
+	if stTinted.CustomTheme.GlassTint != "tinted" || stTinted.ExtractedPalette == nil || stTinted.ExtractedPalette.ContrastText < 7.0 {
+		t.Fatalf("unexpected tinted auto-palette result: tint=%q pal=%+v", stTinted.CustomTheme.GlassTint, stTinted.ExtractedPalette)
+	}
+
+	// Invalid glassTint rejected with 400.
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/auto-palette", strings.NewReader(`{"glassTint":"rainbow"}`), "application/json")
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid glassTint, got %d", w.Code)
+	}
+
+	// 3. Dark deep-indigo monochrome wallpaper -> lifts accent brightness & synthesizes split secondary accent.
+	darkIndigoPNG := encodeTestPNG(t, 120, 80, func(x, y int) color.RGBA {
+		return color.RGBA{26, 20, 88, 255}
+	})
+	an, ok := extractWallpaperDualPalette(darkIndigoPNG)
+	if !ok {
+		t.Fatal("expected dark indigo PNG decode to succeed")
+	}
+	cols, _, _, palDark := synthesizeDualToneDreamSkin(an, "obsidian", 50, 76, true)
+	if palDark.ContrastAccent1 < 4.5 || palDark.ContrastAccent2 < 4.5 || palDark.ContrastText < 7.0 {
+		t.Fatalf("dark indigo WCAG guard failed: %+v", palDark)
+	}
+	if palDark.Accent1InverseInk != "#090b12" && palDark.Accent1InverseInk != "#ffffff" {
+		t.Fatalf("unexpected inverse ink %q", palDark.Accent1InverseInk)
+	}
+	if cols["base01Color"] != "#00000000" {
+		t.Fatalf("expected transparent DreamSkin base01Color, got %q", cols["base01Color"])
+	}
+
+	// 4. autoPalette=0 preserves previously set custom colors on wallpaper upload.
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme", strings.NewReader(`{"colors":{"active01Color":"#12ff88"}}`), "application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("set custom active01Color: %d", w.Code)
+	}
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/wallpaper?autoPalette=0", bytes.NewReader(darkIndigoPNG), "image/png")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload wallpaper autoPalette=0: %d %s", w.Code, w.Body.String())
+	}
+	var stKeep themeStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &stKeep); err != nil {
+		t.Fatal(err)
+	}
+	if stKeep.CustomTheme.Colors["active01Color"] != "#12ff88" {
+		t.Fatalf("autoPalette=0 overwrote active01Color: got %q, want #12ff88", stKeep.CustomTheme.Colors["active01Color"])
+	}
+}
+
+func TestDreamSkinDIYMultiSceneSlotsAndZipV2(t *testing.T) {
+	s, _ := newThemeTestServer(t)
+
+	mainJPG := sampleJPEG()
+	browserJPG := sampleJPEG()
+	controlPNG := encodeTestPNG(t, 24, 16, func(x, y int) color.RGBA {
+		return color.RGBA{24, 48, 120, 255}
+	})
+	badgePNG := encodeTestPNG(t, 32, 32, func(x, y int) color.RGBA {
+		if x > 6 && x < 26 && y > 6 && y < 26 {
+			return color.RGBA{252, 168, 135, 220}
+		}
+		return color.RGBA{0, 0, 0, 0}
+	})
+
+	// 1. Invalid slot name and invalid badge format (JPEG) must return 400.
+	if w := doAuthAPIReq(s, http.MethodPost, "/api/theme/slot/unknown", bytes.NewReader(browserJPG), "image/jpeg"); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid slot, got %d", w.Code)
+	}
+	if w := doAuthAPIReq(s, http.MethodPost, "/api/theme/slot/badge", bytes.NewReader(browserJPG), "image/jpeg"); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for JPEG badge upload, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	// 2. Upload main wallpaper + all 3 DIY slots (browser, control, badge).
+	if w := doAuthAPIReq(s, http.MethodPost, "/api/theme/wallpaper?autoPalette=0", bytes.NewReader(mainJPG), "image/jpeg"); w.Code != http.StatusOK {
+		t.Fatalf("upload main wallpaper: %d %s", w.Code, w.Body.String())
+	}
+	if w := doAuthAPIReq(s, http.MethodPost, "/api/theme/slot/browser", bytes.NewReader(browserJPG), "image/jpeg"); w.Code != http.StatusOK {
+		t.Fatalf("upload browser slot: %d %s", w.Code, w.Body.String())
+	}
+	if w := doAuthAPIReq(s, http.MethodPost, "/api/theme/slot/control", bytes.NewReader(controlPNG), "image/png"); w.Code != http.StatusOK {
+		t.Fatalf("upload control slot: %d %s", w.Code, w.Body.String())
+	}
+	w := doAuthAPIReq(s, http.MethodPost, "/api/theme/slot/badge?apply=1", bytes.NewReader(badgePNG), "image/png")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload badge slot: %d %s", w.Code, w.Body.String())
+	}
+	var st themeStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Slots["browser"].Present || !st.Slots["control"].Present || !st.Slots["badge"].Present {
+		t.Fatalf("expected all 3 DIY slots present, got %+v", st.Slots)
+	}
+	// Verify local QML route serves the badge PNG bytes directly.
+	w = doLocalReq(s, http.MethodGet, "/v1/enginex/theme/slot/badge", nil, "")
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), badgePNG) {
+		t.Fatalf("GET /v1/enginex/theme/slot/badge failed: code=%d len=%d", w.Code, w.Body.Len())
+	}
+
+	// 3. Reject out-of-range DIY parameters with HTTP 400.
+	for _, bad := range []string{
+		`{"scrimStyle":"matrix"}`,
+		`{"vignetteStrength":105}`,
+		`{"ambientGlow":-5}`,
+		`{"glassBorderGlow":120}`,
+		`{"badgeX":101}`,
+		`{"badgeY":-1}`,
+		`{"badgeScale":15}`,
+		`{"badgeOpacity":5}`,
+		`{"boothTagPos":"middle"}`,
+	} {
+		if w := doLocalReq(s, http.MethodPost, "/v1/enginex/theme", strings.NewReader(bad), "application/json"); w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", bad, w.Code)
+		}
+	}
+
+	// 4. Persist all DIY 2.0 parameters via POST /api/theme.
+	diyBody := `{"uiTheme":"custom","name":"Kessoku Stage DIY","author":"Laoke","scrimStyle":"duotone","vignetteStrength":28,"ambientGlow":35,"glassBorderGlow":85,"badgeX":14,"badgeY":76,"badgeScale":130,"badgeOpacity":92,"boothTag":"结束乐队 · PRIME 4+","boothTagPos":"bottom-left"}`
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme", strings.NewReader(diyBody), "application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST DIY fields failed: %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	ct := st.CustomTheme
+	if ct.ScrimStyle != "duotone" || ct.VignetteStrength != 28 || ct.AmbientGlow != 35 || ct.GlassBorderGlow != 85 ||
+		ct.BadgeX != 14 || ct.BadgeY != 76 || ct.BadgeScale != 130 || ct.BadgeOpacity != 92 ||
+		ct.BoothTag != "结束乐队 · PRIME 4+" || ct.BoothTagPos != "bottom-left" {
+		t.Fatalf("DIY fields not persisted accurately: %+v", ct)
+	}
+
+	// 5. Save to library -> verify saved skin slot URLs + export enginex-dreamskin-v2 ZIP.
+	saveReq := `{"name":"Kessoku Stage DIY","author":"Laoke","colors":{"base01Color":"#00000000","surface01Color":"#99090b12","active01Color":"#fca887","stemsEnabledColor":"#eedc13"},"wallpaperOpacity":70,"glassOpacity":60,"glassTint":"obsidian","scrimStyle":"duotone","vignetteStrength":28,"ambientGlow":35,"glassBorderGlow":85,"badgeX":14,"badgeY":76,"badgeScale":130,"badgeOpacity":92,"boothTag":"结束乐队 · PRIME 4+","boothTagPos":"bottom-left","useCurrentArt":true,"apply":true}`
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/skins", strings.NewReader(saveReq), "application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("save DIY skin failed: %d %s", w.Code, w.Body.String())
+	}
+	var saveResp struct {
+		OK     bool                `json:"ok"`
+		SkinID string              `json:"skinId"`
+		Theme  themeStatusResponse `json:"theme"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &saveResp); err != nil {
+		t.Fatal(err)
+	}
+	if saveResp.SkinID != "kessoku-stage-diy" || len(saveResp.Theme.SavedSkins) != 1 {
+		t.Fatalf("unexpected saved DIY skin: %+v", saveResp)
+	}
+	savedEntry := saveResp.Theme.SavedSkins[0]
+	for _, slot := range []string{"browser", "control", "badge"} {
+		if savedEntry.SlotURLs[slot] == "" {
+			t.Fatalf("saved skin missing slotUrl for %s: %+v", slot, savedEntry.SlotURLs)
+		}
+		gw := doAuthAPIReq(s, http.MethodGet, savedEntry.SlotURLs[slot], nil, "")
+		if gw.Code != http.StatusOK || gw.Body.Len() == 0 {
+			t.Fatalf("GET saved skin slot %s failed: code=%d", slot, gw.Code)
+		}
+	}
+
+	w = doAuthAPIReq(s, http.MethodGet, "/api/theme/skins/kessoku-stage-diy/export", nil, "")
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("export v2 zip failed: %d ct=%q", w.Code, w.Header().Get("Content-Type"))
+	}
+	zipBytes := slices.Clone(w.Body.Bytes())
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("open exported v2 zip: %v", err)
+	}
+	zipNames := map[string]bool{}
+	var manifest savedSkinManifest
+	for _, f := range zr.File {
+		zipNames[f.Name] = true
+		if f.Name == "manifest.json" {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = json.NewDecoder(rc).Decode(&manifest)
+			_ = rc.Close()
+		}
+	}
+	if manifest.Format != dreamSkinFormatV2 {
+		t.Fatalf("expected v2 manifest format %q, got %q", dreamSkinFormatV2, manifest.Format)
+	}
+	for _, wantFile := range []string{"manifest.json", "theme.json", "background.jpg", "browser-bg.jpg", "control-bg.png", "badge.png"} {
+		if !zipNames[wantFile] {
+			t.Fatalf("exported v2 zip missing %q (have: %v)", wantFile, zipNames)
+		}
+	}
+	if len(manifest.SlotSHA256) != 3 {
+		t.Fatalf("expected 3 slot SHA-256 digests in v2 manifest, got %+v", manifest.SlotSHA256)
+	}
+
+	// 6. Import v2 ZIP into a brand-new server with ?apply=1 -> verify all 3 slots & DIY fields round-trip cleanly!
+	s2, _ := newThemeTestServer(t)
+	mpBody, mpCT := makeMultipartUpload(t, "file", "kessoku-stage-diy.dreamskin.zip", zipBytes)
+	w = doAuthAPIReq(s2, http.MethodPost, "/api/theme/skins/import?apply=1", mpBody, mpCT)
+	if w.Code != http.StatusOK {
+		t.Fatalf("import v2 zip into fresh server failed: %d %s", w.Code, w.Body.String())
+	}
+	var impResp struct {
+		OK     bool                `json:"ok"`
+		SkinID string              `json:"skinId"`
+		Theme  themeStatusResponse `json:"theme"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.Theme.CustomTheme.ScrimStyle != "duotone" ||
+		impResp.Theme.CustomTheme.BoothTag != "结束乐队 · PRIME 4+" ||
+		impResp.Theme.CustomTheme.BadgeScale != 130 ||
+		!impResp.Theme.Slots["browser"].Present ||
+		!impResp.Theme.Slots["control"].Present ||
+		!impResp.Theme.Slots["badge"].Present {
+		t.Fatalf("v2 zip import did not restore DIY slots/fields: ct=%+v slots=%+v", impResp.Theme.CustomTheme, impResp.Theme.Slots)
+	}
+
+	// 7. Tampered slot SHA-256 must be rejected with HTTP 400.
+	badSlotZip := makeTestZip(t, map[string][]byte{
+		"manifest.json": []byte(`{"format":"enginex-dreamskin-v2","id":"tamper-slot","slotFiles":{"badge":"badge.png"},"slotSha256":{"badge":"0000000000000000000000000000000000000000000000000000000000000000"}}`),
+		"theme.json":    []byte(`{"name":"Tamper Slot"}`),
+		"badge.png":     badgePNG,
+	})
+	if w := doAuthAPIReq(s2, http.MethodPost, "/api/theme/skins/import", bytes.NewReader(badSlotZip), "application/zip"); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for tampered slot SHA-256, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	// 8. Delete slot clears file & status cleanly.
+	w = doAuthAPIReq(s2, http.MethodDelete, "/api/theme/slot/badge", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("DELETE badge slot failed: %d", w.Code)
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &st)
+	if st.Slots["badge"].Present {
+		t.Fatalf("expected badge slot cleared after DELETE")
 	}
 }

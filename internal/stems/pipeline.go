@@ -543,7 +543,7 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 			if p.eng.Channels <= 0 {
 				return 0, fmt.Errorf("stems pipeline: missing input channels")
 			}
-			n, err := count(f, "numSamples", int64(p.maxBlock))
+			n, err := count(f, "numSamples", p.maxBlock)
 			if err != nil {
 				return 0, err
 			}
@@ -552,7 +552,7 @@ func (p *pipeline) fromEngine(b []byte) ([]byte, error) {
 			if p.input == nil {
 				p.input = make([][]byte, p.eng.Channels)
 			}
-			p.in, p.inGot, p.inWant = p.in[:0], 0, int(n)*p.eng.Channels*4
+			p.in, p.inGot, p.inWant = p.in[:0], 0, n*p.eng.Channels*4
 			if p.inWant == 0 {
 				p.finishBlock()
 			}
@@ -605,11 +605,10 @@ func (p *pipeline) Write(b []byte) (int, error) {
 			p.write(p.down.raw)
 			return 0, nil
 		}
-		n64, err := count(f, "returnFrames", 1<<20)
+		n, err := count(f, "returnFrames", 1<<20)
 		if err != nil || p.nplanes == 0 || !(p.started || p.done) {
 			return 0, fmt.Errorf("stems pipeline: unexpected returnFrames %q", v)
 		}
-		n := int(n64)
 		if p.ended && n > 0 {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned after every frame was back", n)
 		}

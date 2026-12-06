@@ -16,7 +16,7 @@
 
 **[简体中文](./README.md)** · **[English](./README.en.md)**
 
-**[Highlights](#features)** · **[Bug Fixes](#fixes)** · **[Install & OTA](#install)** · **[Safe Mode & Restore](#recovery)** · **[Build from Source](#build)** · **[Credits](#credits)**
+**[Showcase](#showcase)** · **[Highlights](#features)** · **[Bug Fixes](#fixes)** · **[Install & OTA](#install)** · **[Safe Mode & Restore](#recovery)** · **[Build from Source](#build)** · **[Credits](#credits)**
 
 </div>
 
@@ -30,13 +30,29 @@
 
 ---
 
+<a id="showcase"></a>
+
+## Real-Firmware Visual Showcase (PRIME 4+ · Engine OS 5.4.0)
+
+> Captured at native 1280×800 directly from real PRIME 4+ (`JC11S`) Engine OS 5.4.0 firmware: dropping a custom wallpaper automatically runs **Dual-Color Extraction (`#fca887` primary + `#eedc13` secondary) + Airy Bright-Sky Adaptive Smoked Glass (`60%` glass / `70%` artwork) + WCAG 2.1 Anti-Collision & Automatic Inverse Ink (`AAA 8.85:1`, `#090b12` inverse ink at `10.38:1`)**, layered with DreamSkin DIY 2.0 duotone ambient glow, edge vignette, transparent PNG DJ logo sticker, and custom DJ booth signature pill; localized UI preserves pro DJ proper nouns (`Stems`, `Output EQ`, `Main`/`Booth`/`Zone`, `Key`, `Loop`, `Hot Cue`).
+
+| DreamSkin 2.0 Browser, Sticker & Booth Tag | Native-Keyboard Chinese Pinyin Initial Search (`yng → 越南鼓`) |
+| :---: | :---: |
+| ![DreamSkin Chinese Track Browser](./docs/assets/prime4plus-dreamskin-library.jpg) | ![Native Pinyin Initial Search](./docs/assets/prime4plus-pinyin-search.jpg) |
+| **26-Key Chinese Pinyin IME + Live Chinese Search (`电音`)** | **Unlocked Flagship 10-Band Main / Booth / Zone Output EQ** |
+| ![26-Key Chinese IME & Search](./docs/assets/prime4plus-chinese-ime-search.jpg) | ![10-Band Main Output EQ](./docs/assets/prime4plus-output-eq.jpg) |
+| **Control Center Top-Bar Icons & PRIME 4+ About Card** | **Online DreamSkin Studio 2.0 (1:1 5-View Hardware Mirror)** |
+| ![Control Center & About Card](./docs/assets/prime4plus-dreamskin-about.jpg) | ![Online DreamSkin Studio](./docs/assets/prime4plus-dreamskin-studio.jpg) |
+
+---
+
 <a id="features"></a>
 
 ## PRIME 4+ Exclusive Enhancements
 
 ### 1. JC11S Hardware Specialization & Real-Time Audio Safety
 - **Single-model slimming & Cortex-A17 tuning**: Prunes standalone-player, 2-deck, Mixstream, 64-bit AZ04, and battery-model-only paths. Native C audio hooks and DSP paths are built specifically for RK3288 quad-core Cortex-A17 (`NEON + VFPv4`, 2 GB RAM, 10.1" 1280×800 4-deck console).
-- **Native Flagship Main / Booth / Zone Output Equalizer Unlocked**: Unlocks Engine OS 5.4.0's built-in 10-band **Main Out EQ**, **Booth Out EQ**, and **Zone Out EQ** C++ audio DSP filters and full touchscreen equalizer UI (`Settings → Mixer → Output Equalizer`, independently toggleable via the `output-eq` hook feature switch).
+- **Native Flagship Main / Booth / Zone Output EQ Unlocked**: Unlocks Engine OS 5.4.0's built-in 10-band **Main Out EQ**, **Booth Out EQ**, and **Zone Out EQ** C++ audio DSP filters and full touchscreen equalizer UI (`Settings → Mixer → Output EQ`, independently toggleable via the `output-eq` hook feature switch).
 - **CPU 2 isolation, cgroup memory guardrails & OOM shielding**: Background EngineX daemons run isolated on **CPU 2** inside `enginex-background.slice` (`MemoryHigh=160M`, `MemoryMax=240M`) with `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`, while `engine.service` gets `OOMScoreAdjust=-900`. Combined with 32-bit ARM `ZONE_NORMAL` lowmem headroom (`min_free_kbytes=32768`, `watermark_scale_factor=100`) and `LowFree`-aware memory reclamation, live playback stays shielded from OOM panics; stock kernel/audio IRQs remain untouched (`#298`, never interfering with CPU 3 Audio I2S DMA).
 - **Internal 2.5" SATA SSD, USB/SD queue & low-latency network tuning**: Strictly verifies PRIME 4+'s internal bay (`ff500000.usb` port `1-1.4` + JMS578 `152d:0578` + `removable=0`) before enabling SQLite `mmap_size` (external drives never use `mmap`); applies `add_random=0`, `rq_affinity=2`, and non-rotational flash BFQ `low_latency=1` / `slice_idle=0` (`rotational=0` only, spinning HDDs untouched), plus low-latency Pro DJ Link / streaming sysctls (`fq_codel`, `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, `tcp_mtu_probing=1`, `netdev_max_backlog=4096`).
 
@@ -47,10 +63,11 @@
   - **Typo Correction & Toggleable Fuzzy Pinyin**: Handles adjacent transposition, QWERTY neighbor typos, and extra/missing letters (with live `nihoa → nihao` hint), plus all 12 Mandarin fuzzy pairs (`zh↔z`, `ch↔c`, `sh↔s`, `n↔l`, `f↔h`, `r↔l`, `in↔ing`, `en↔eng`, `an↔ang`, `ian↔iang`, `uan↔uang`, `v↔u`), toggleable directly on the keyboard bar, Deck Settings, and Web Console.
 - **Native-Keyboard Chinese Track Pinyin Initial Search**: Registers a zero-allocation, zero-RT-overhead Unihan + polyphone Pinyin matcher inside Engine OS's SQLite `LIKE` function (switchable via `pinyin-search`) and OmniSource search — typing initials, full pinyin, mixed queries, or fuzzy pinyin (`yng`, `yxg`, `zjl qhc`, `yyj`/`ylj`) on the **stock native keyboard** instantly finds Chinese tracks across internal SATA, USB, SD, Rekordbox, OneLibrary, and Offline Library.
 
-### 3. DreamSkin Engine, Online Studio & Custom Boot Animations
-- **DreamSkin Continuous Full-Bleed Artwork + Smoked-Glass Native UI (via Native Engine 5.4.0 `EngineOS.UI.Style`)**: Replaces flat color swaps with one continuous **1280×800 full-bleed artwork** flowing behind translucent smoked-glass native Engine OS panels (Performance Decks, Track Browser, Control Center Settings, and 26-Key Chinese IME). Ships with **4 curated original artwork DreamSkins** (`Gothic Void`, `Cyber Booth`, `Aurora Nebula`, `Sakura Midnight`) + **1-Click `Denon Stock` restore** + **`DreamSkin Studio` (`Custom`)**:
-  - Switch live from on-deck `Settings → Device` or the `:8080` Web Console with zero reboot, zero heavy per-frame blur shaders, and zero RT audio overhead; the 26-key Chinese Pinyin IME automatically harmonizes with the active DreamSkin.
-  - **Online DreamSkin Studio (`http://<deck-ip>:8080/skin-editor`)**: Drop any JPG/PNG/WebP directly onto the **1280×800 PRIME 4+ live screen bezel** to auto-extract its dominant mood palette and synthesize harmonious smoked-glass surfaces; drag directly on the screen for 1:1 QML-matched **Focal Pan (`focalX`/`focalY`)**, **Zoom (`100%–160%`)**, **Artwork Brightness**, **Glass Panel Opacity (`25%–88%`)**, and **Glass Tint** (`Smoked Obsidian` / `Art Tinted` / `Deep Midnight`); preview **4-Deck Performance**, **Track Browser**, **Control Center Settings**, and **26-Key Chinese IME** in real time with **WCAG contrast guard + 1-click Auto-Fix**, **Hold-to-Compare Stock**, **Undo/Redo**, a collapsible **50-token Engine 5.4.0 fine-tuning drawer**, a persistent on-deck **Saved DreamSkins Library (`/data/enginex/ui/skins/`)**, and SHA-256-verified **`.dreamskin.zip` pack import/export**.
+### 3. DreamSkin 2.0 DIY Engine, Auto Dual-Color WCAG Guard & Custom Boot Animations
+- **DreamSkin 2.0 Multi-Scene DIY + Smoked-Glass Native UI (via Native Engine 5.4.0 `EngineOS.UI.Style`)**: Goes far beyond single wallpapers — supports **independent artwork per scene (`Main / 4-Deck`, `Track Browser`, `Control Center`)**, **5 atmospheric scrim modes** (`balanced`, `cinema`, `neon-top`, `duotone`, `clear`), **edge vignette**, **dual-tone ambient aurora wash**, **SearchBox & glass rim border glow**, **draggable transparent PNG/WebP DJ Logo sticker** (`X/Y/Scale/Opacity`), **custom DJ Booth Signature Tag pill**, and **4-Deck + 3-band RGB waveform color recipes**. Ships with **4 curated original artwork DreamSkins** (`Gothic Void`, `Cyber Booth`, `Aurora Nebula`, `Sakura Midnight`) + **1-Click `Denon Stock` restore** + **`DreamSkin Studio 2.0` (`Custom`)**:
+  - **Automatic Wallpaper Dual-Color Extraction + WCAG 2.1 Anti-Collision & Inverse-Color Engine (Go Backend + Online Studio)**: Uploading or dropping any JPG/PNG/WebP runs 36-sector HSV chromatic clustering to extract **Primary Accent (`Accent 1`) + Hue-Separated Secondary Accent (`Accent 2`, ΔHue ≥ 32°)** (with harmonious split-complementary synthesis for monochrome images). Simultaneously measures global, top-bar zone (top 18%), and 90th-percentile peak luminance to balance smoked glass over bright skies and protect focus tints against muddy olive-yellow shifts or dark double-alpha filter bricks, enforcing **WCAG 2.1 contrast** (primary text ≥ 7.0:1 AAA, muted text ≥ 4.8:1, both accents ≥ 4.5:1) and **automatic inverse ink** (`fontInverted02Color`, `activePadFontColor`, and 26-key Chinese IME Enter key automatically flip between `#090b12` obsidian ink and `#ffffff` crisp white for ≥ 6.2:1 legibility).
+  - Switch live from on-deck `Settings → Device` or the `:8080` Web Console with zero reboot, zero heavy per-frame blur shaders, and zero RT audio overhead; the 26-key Chinese Pinyin IME automatically harmonizes with the active DreamSkin and inverse-ink token, and localized UI keeps pro DJ proper nouns (`Stems`, `Output EQ`, `Main`/`Booth`/`Zone`, `Key`, `Loop`, `Hot Cue`).
+  - **DreamSkin Studio 2.0 (`http://<deck-ip>:8080/skin-editor`)**: Features a **pixel-faithful 1:1 PRIME 4+ Engine OS 5.4.0 1280×800 5-view live bezel mirror** (`Browser / Search`, `4-Deck Waves`, `Control Center`, `Output EQ`, `26-Key IME`) paired with a **4-tab segmented DIY inspector** (`Scenes`, `FX & Sticker`, `Colors & Decks`, `50 Tokens`). Drag directly on the screen to pan artwork focal point or move your DJ Logo sticker, run 1-click Dual-Tone + WCAG Guard, inspect live WCAG telemetry, hold to compare Stock, undo/redo, manage persistent on-deck skins (`/data/enginex/ui/skins/`), and share SHA-256-verified **`.dreamskin.zip` (`enginex-dreamskin-v2` multi-scene format, backwards-compatible with v1)** packs.
 - **Custom 60fps Boot Animations**: Enhances `SplashScreen.qml` while keeping stock safety confirmations and safe-mode fallback intact (zero-warning 0ms cold boot via `boot-splash-config.qml` + loopback API):
   - **4 built-in 60fps presets** (`Stock`, `Cyber Pulse`, `Vinyl Spin`, `Minimal Dark`) plus **custom animated GIF / animated WebP / PNG / JPG upload** (≤ 12 MiB, hardware-decoded via stock Qt `libqgif.so`/`libqwebp.so`, automatic stock fallback on missing/corrupt files).
   - One-tap **Live On-Deck Boot Preview** right from the Web Console or DreamSkin Studio without rebooting.

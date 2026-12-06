@@ -60,9 +60,13 @@ func chmodPerm(path string, mode os.FileMode) error {
 
 // removeOtherFormats keeps only keep among name's audio extensions so Cached always finds the latest download.
 func (c *Client) removeOtherFormats(name, keep string) {
+	if badName(name) || strings.Contains(name, "..") {
+		return
+	}
+	baseDir := filepath.Clean(c.DownloadDir)
 	for _, ext := range []string{".flac", ".mp3", ".mp4", ".ogg"} {
-		other := filepath.Join(c.DownloadDir, name+ext)
-		if other == keep {
+		other := filepath.Clean(filepath.Join(baseDir, name+ext))
+		if !strings.HasPrefix(other, baseDir+string(filepath.Separator)) || other == filepath.Clean(keep) {
 			continue
 		}
 		if os.Remove(other) == nil {
@@ -102,16 +106,21 @@ func (c *Client) Cached(name string) *Download {
 }
 
 func (c *Client) cachedLookup(name string) *Download {
-	if badName(name) {
+	if badName(name) || strings.Contains(name, "..") {
 		return nil
 	}
+	baseDir := filepath.Clean(c.DownloadDir)
 	for _, ext := range []string{".flac", ".mp3"} {
-		if dl, err := c.accept(filepath.Join(c.DownloadDir, name+ext)); err == nil {
+		cand := filepath.Clean(filepath.Join(baseDir, name+ext))
+		if !strings.HasPrefix(cand, baseDir+string(filepath.Separator)) {
+			continue
+		}
+		if dl, err := c.accept(cand); err == nil {
 			return dl
 		}
 	}
-	path := filepath.Join(c.DownloadDir, name+".mp4")
-	if isMP4(path) {
+	path := filepath.Clean(filepath.Join(baseDir, name+".mp4"))
+	if strings.HasPrefix(path, baseDir+string(filepath.Separator)) && isMP4(path) {
 		return &Download{Path: path, Quality: Quality{Label: "[AAC]", Format: "mp4"}}
 	}
 
@@ -119,7 +128,14 @@ func (c *Client) cachedLookup(name string) *Download {
 }
 
 func (c *Client) cachedOgg(name string) *Download {
-	oggPath := filepath.Join(c.DownloadDir, name+".ogg")
+	if badName(name) || strings.Contains(name, "..") {
+		return nil
+	}
+	baseDir := filepath.Clean(c.DownloadDir)
+	oggPath := filepath.Clean(filepath.Join(baseDir, name+".ogg"))
+	if !strings.HasPrefix(oggPath, baseDir+string(filepath.Separator)) {
+		return nil
+	}
 	if st, err := os.Stat(oggPath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 		if q, err := Inspect(oggPath); err == nil {
 			return &Download{Path: oggPath, Quality: q}

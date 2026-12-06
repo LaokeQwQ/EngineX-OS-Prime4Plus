@@ -815,8 +815,15 @@ int main(int argc, char **argv) {
     snprintf(lib, sizeof lib, "%s/media/LONG/Engine Library/Database2", dir);
     sqlite3 *longhead = stick("LONG", "lib-a", NULL);
     int at = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":%d,\"uuid\":\"lib-a\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[", SC_RBS_RULES);
-    for (int i = 0; i < 100; i++) at += snprintf(head + at, sizeof head - (size_t)at, "%s{\"r\":\"PIONEER/rekordbox/export%03d.pdb\",\"s\":1,\"m\":2}", i ? "," : "", i);
-    at += snprintf(head + at, sizeof head - (size_t)at, "]}\nE 0 0\n");
+    assert(at > 0 && (size_t)at < sizeof head);
+    for (int i = 0; i < 100; i++) {
+        int n = snprintf(head + at, sizeof head - (size_t)at, "%s{\"r\":\"PIONEER/rekordbox/export%03d.pdb\",\"s\":1,\"m\":2}", i ? "," : "", i);
+        assert(n > 0 && (size_t)n < sizeof head - (size_t)at);
+        at += n;
+    }
+    int tail_n = snprintf(head + at, sizeof head - (size_t)at, "]}\nE 0 0\n");
+    assert(tail_n > 0 && (size_t)tail_n < sizeof head - (size_t)at);
+    at += tail_n;
     assert(at > 4096 && (size_t)at < sizeof head);
     snprintf(path, sizeof path, "%s/%s", lib, SC_RBS_SNAPSHOT);
     put_file(path, head, (size_t)at, "wb");

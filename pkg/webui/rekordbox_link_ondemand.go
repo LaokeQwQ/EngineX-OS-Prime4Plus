@@ -1483,8 +1483,18 @@ func (s *Server) appendRemoteFilledJournal(ctx context.Context, uuid string, eng
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	dir := filepath.Join(root, uuid)
-	jpath := filepath.Join(dir, "filled.jsonl")
+	if uuid == "" || strings.Contains(uuid, "..") || strings.ContainsAny(uuid, `/\`) {
+		return false, errors.New("invalid stick uuid")
+	}
+	cleanRoot := filepath.Clean(root)
+	dir := filepath.Clean(filepath.Join(cleanRoot, uuid))
+	if !strings.HasPrefix(dir, cleanRoot+string(filepath.Separator)) {
+		return false, errors.New("journal dir escapes root")
+	}
+	jpath := filepath.Clean(filepath.Join(dir, "filled.jsonl"))
+	if !strings.HasPrefix(jpath, dir+string(filepath.Separator)) {
+		return false, errors.New("journal path escapes dir")
+	}
 	st, statErr := os.Stat(jpath)
 	if statErr == nil {
 		if !j.loaded || st.Size() != j.size || st.ModTime().UnixNano() != j.mtimeNS {

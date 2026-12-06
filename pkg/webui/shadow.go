@@ -664,15 +664,26 @@ func netPathFile(np, dataRoot, mediaRoot string) string {
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
 		return ""
 	}
-	base := filepath.Join(mediaRoot, parts[1])
-	if parts[1] == "(Unknown)" {
-		base = dataRoot
-	}
-	rel, ok := prolink.SafeRel(parts[2])
-	if !ok || strings.Contains(parts[1], "..") {
+	cleanMedia := filepath.Clean(mediaRoot)
+	cleanData := filepath.Clean(dataRoot)
+	if strings.Contains(parts[1], "..") || strings.ContainsAny(parts[1], `/\`) {
 		return ""
 	}
-	return filepath.Join(base, rel)
+	base := filepath.Clean(filepath.Join(cleanMedia, parts[1]))
+	if parts[1] == "(Unknown)" {
+		base = cleanData
+	} else if !strings.HasPrefix(base, cleanMedia+string(filepath.Separator)) {
+		return ""
+	}
+	rel, ok := prolink.SafeRel(parts[2])
+	if !ok {
+		return ""
+	}
+	out := filepath.Clean(filepath.Join(base, rel))
+	if !strings.HasPrefix(out, base+string(filepath.Separator)) {
+		return ""
+	}
+	return out
 }
 
 var shadowAudioExt = []string{".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".mp4", ".aac", ".ogg", ".alac"}
@@ -705,9 +716,13 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 		return ""
 	}
 	if i := strings.LastIndex(parts[1], " ("); i > 0 && strings.HasSuffix(parts[1], ")") {
-		candidate := filepath.Join(mediaRoot, parts[1][:i], rel)
-		if regularAudioFile(candidate) {
-			return candidate
+		cleanMedia := filepath.Clean(mediaRoot)
+		vol := parts[1][:i]
+		if !strings.Contains(vol, "..") && !strings.ContainsAny(vol, `/\`) {
+			candidate := filepath.Clean(filepath.Join(cleanMedia, vol, rel))
+			if strings.HasPrefix(candidate, cleanMedia+string(filepath.Separator)) && regularAudioFile(candidate) {
+				return candidate
+			}
 		}
 	}
 	entries, _ := os.ReadDir(mediaRoot)

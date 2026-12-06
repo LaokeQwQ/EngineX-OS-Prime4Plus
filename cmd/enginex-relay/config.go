@@ -209,8 +209,11 @@ func (cs *configStore) issueCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func clearCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+func clearCookie(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name: authCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
+		Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode,
+	})
 }
 
 func (cs *configStore) validCookie(v string) bool {

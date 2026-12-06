@@ -376,6 +376,9 @@ type frameWriter struct {
 }
 
 func (f *frameWriter) frame(kind byte, p []byte) error {
+	if len(p) > maxFrame {
+		return errors.New("stems: frame payload too large")
+	}
 	need := 5 + len(p)
 	if cap(f.buf) < need {
 		f.buf = make([]byte, need)
@@ -644,6 +647,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd.Stderr = b.Log
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Stems-Protocol", Protocol)
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Trailer", "X-Stems-Status")

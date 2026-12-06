@@ -740,8 +740,12 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 	if err := validateMountFields(ctx, *m); err != nil {
 		return err
 	}
+	mountPoint := filepath.Clean(m.MountPoint)
+	if !filepath.IsAbs(mountPoint) || strings.Contains(mountPoint, "..") {
+		return errors.New("invalid mount point")
+	}
 	runner := getSystemRunner()
-	if err := os.MkdirAll(m.MountPoint, 0o755); err != nil {
+	if err := os.MkdirAll(mountPoint, 0o755); err != nil {
 		return err
 	}
 

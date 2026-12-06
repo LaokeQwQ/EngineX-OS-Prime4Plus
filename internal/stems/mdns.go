@@ -86,7 +86,11 @@ func mdnsAnswer(id uint16, legacy bool, b Beacon, ip net.IP) []byte {
 		m = append(m, rdata...)
 	}
 	rr(appendName(nil, serviceLabels...), typePTR, 1, appendName(nil, inst...))
-	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(b.Port))
+	port := b.Port
+	if port < 0 || port > 65535 {
+		port = 0
+	}
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
 	rr(appendName(nil, inst...), typeSRV, 0x8001, appendName(srv, host, "local"))
 	var txt []byte
 	for _, s := range []string{"service=" + beaconService, "version=" + strconv.Itoa(b.Version), "backend=" + b.Backend, "host=" + b.Hostname} {

@@ -500,17 +500,17 @@ tPadModeSlot4:['Pad mode slot 4','打击垫模式槽位 4','打擊墊模式槽�
 sPadModeSlot:['Choose which pad mode this slot of the pad-mode cycle selects; Default keeps the stock mode of the slot','选择打击垫模式循环里这个槽位切换到哪种模式；默认保留该槽位的原厂模式','選擇打擊墊模式循環裡這個槽位切換到哪種模式；預設保留該槽位的原廠模式','Elige qué modo de pad selecciona esta ranura del ciclo de modos de pad; Predeterminado conserva el modo original de la ranura'],
 padDefault:['Default','默认','預設','Predeterminado'],
 padCues:['Hot Cue','Hot Cue','Hot Cue','Hot Cue'],
-padLoops:['Saved Loop','已存循环','已存循環','Loop guardado'],
-padAuto:['Auto Loop','自动循环','自動循環','Auto Loop'],
+padLoops:['Saved Loop','Saved Loop','Saved Loop','Loop guardado'],
+padAuto:['Auto Loop','Auto Loop','Auto Loop','Auto Loop'],
 padRoll:['Roll','Roll','Roll','Roll'],
 padSlicer:['Slicer','Slicer','Slicer','Slicer'],
 padFixed:['Slicer Loop','Slicer Loop','Slicer Loop','Slicer Loop'],
-padSampler:['Sampler','采样器','取樣器','Sampler'],
-padStems:['Stems','分轨','分軌','Stems'],
+padSampler:['Sampler','Sampler','Sampler','Sampler'],
+padStems:['Stems','Stems','Stems','Stems'],
 padBeatJump:['Beat Jump','Beat Jump','Beat Jump','Beat Jump'],
 tBtOut:['Bluetooth speaker output','蓝牙音箱输出','藍牙喇叭輸出','Salida para altavoz Bluetooth'],
 sBtOut:['What PRIME 4+ sends to a speaker connected in its Bluetooth list (Master / Booth / Headphones / Zone). Adds about 150–250 ms: for monitoring or a second room, not for beatmatching','本机发给已连接蓝牙音箱的输出总线（Master / Booth / 耳机 / Zone）。会多出约 150–250 ms 延迟：用于监听或另一个房间，不能用来对拍','本機傳給已連線藍牙喇叭的輸出匯流排（Master / Booth / 耳機 / Zone）。會多出約 150–250 ms 延遲：用於監聽或另一個房間，不能用來對拍','Lo que PRIME 4+ envía a un altavoz conectado en su lista Bluetooth (Master / Booth / Auriculares / Zona). Añade unos 150–250 ms: para monitorización o una segunda sala, no para beatmatching'],
-btMaster:['Master','Master 主输出','Master 主輸出','Salida principal (Master)'],
+btMaster:['Master','Master','Master','Master'],
 btBooth:['Booth','Booth','Booth','Booth'],
 btHeadphones:['Headphones (Cue)','耳机 (Cue)','耳機 (Cue)','Auriculares (Cue)'],
 btZone:['Zone','Zone','Zone','Zona'],
@@ -909,17 +909,19 @@ async function action(fn){try{notice('');await fn()}catch(e){notice(e.message)}}
 let lastTracklists=[],lastTracklistUnavailable=[];
 function renderTracklists(){const sel=$('tracklistSet'),keep=sel.value;sel.replaceChildren();for(const set of lastTracklists){const o=document.createElement('option');o.value=new URLSearchParams({drive:set.drive,id:set.id}).toString();o.textContent=set.drive+' · '+(set.title||set.id)+(set.startTime?' · '+set.startTime:'');sel.append(o)}if(!lastTracklists.length){const o=document.createElement('option');o.value='';o.dataset.i18n='tlEmpty';o.textContent=t('tlEmpty');sel.append(o)}else if([...sel.options].some(o=>o.value===keep))sel.value=keep;sel.disabled=$('tracklistTxt').disabled=$('tracklistCsv').disabled=!lastTracklists.length;$('tracklistState').textContent=lastTracklistUnavailable.length?t('tlReadError',lastTracklistUnavailable.join(', ')):''}
 async function showTracklists(){const v=await api('tracklists');lastTracklists=v.sets;lastTracklistUnavailable=v.unavailable;renderTracklists()}
-function downloadTracklist(format){if(lastTracklists.length)location.href='/api/tracklists/export?'+$('tracklistSet').value+'&format='+format}
+function downloadTracklist(format){const idx=$('tracklistSet').selectedIndex;const set=lastTracklists[idx];if(!set)return;const fmt=format==='csv'?'csv':'txt';location.assign('/api/tracklists/export?'+new URLSearchParams({drive:set.drive,id:set.id,format:fmt}).toString())}
 function renderSessions(){const selected=current;$('sessions').replaceChildren();for(const s of sessions){const o=document.createElement('option');o.value=s.id;o.textContent=s.provider+' · '+(s.guest?t('guestShort'):t('owner'))+(s.ready?' ✓':' · '+t('needLogin'));$('sessions').append(o)}if(!sessions.length){const o=document.createElement('option');o.value='';o.textContent=t('noAccount');o.disabled=true;o.selected=true;$('sessions').append(o)}current=sessions.some(s=>s.id===selected)?selected:(sessions[0]?.id||'');if(current)$('sessions').value=current;for(const b of document.querySelectorAll('[data-provider]'))b.classList.toggle('ok',sessions.some(s=>s.provider===b.dataset.provider&&s.ready))}
 async function refreshSessions(){sessions=await api('sessions');renderSessions()}
 $('sessions').onchange=()=>{current=$('sessions').value;$('rows').replaceChildren();redrawList=null};
 async function beginLogin(id){
- const q=await post('sessions/'+id+'/login');loginSession=id;clearInterval(qrTimer);
  const session=sessions.find(s=>s.id===id);
- if(session?.provider==='netease')qrTimer=setInterval(()=>action(checkLogin),2500);
+ if(!session)return;
+ const sid=encodeURIComponent(session.id);
+ const q=await post('sessions/'+sid+'/login');loginSession=session.id;clearInterval(qrTimer);
+ if(session.provider==='netease')qrTimer=setInterval(()=>action(checkLogin),2500);
  const authUrl=safeHref(q.url);
- $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').hidden=!authUrl;if(authUrl)$('auth').href=authUrl;else $('auth').removeAttribute('href');
- $('check').hidden=session?.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
+ $('login').style.display='block';$('qr').src='/api/sessions/'+sid+'/qr';$('auth').hidden=!authUrl;if(authUrl)$('auth').href=authUrl;else $('auth').removeAttribute('href');
+ $('check').hidden=session.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
 }
 const consoleLogin=['netease','spotify'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
 for(const b of document.querySelectorAll('[data-provider]'))b.onclick=()=>action(async()=>{

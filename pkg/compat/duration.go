@@ -329,7 +329,10 @@ func oggPage0Info(r io.ReaderAt, size int64) (sampleRate uint32, preSkip uint64,
 	if size < 35 {
 		return 0, 0, 0, false
 	}
-	headLen := int(min(size, 4096))
+	headLen := 4096
+	if size < 4096 {
+		headLen = int(size)
+	}
 	head := make([]byte, headLen)
 	if n, err := r.ReadAt(head, 0); err != nil && n < 35 {
 		return 0, 0, 0, false

@@ -1836,7 +1836,13 @@ func (e *Engine) Query(raw string, opts QueryOptions) QueryResult {
 
 		// Base lexicon lookup for this exact syllable sequence.
 		if span, ok := idx.byPinyin[sp.pinyin]; ok && span.n > 0 {
-			maxTake := uint32(limit)
+			clampedLimit := limit
+			if clampedLimit < 1 {
+				clampedLimit = 1
+			} else if clampedLimit > 1000 {
+				clampedLimit = 1000
+			}
+			maxTake := uint32(clampedLimit)
 			if !isFull {
 				if sylLen >= 2 {
 					maxTake = 6
@@ -1930,7 +1936,13 @@ func (e *Engine) Query(raw string, opts QueryOptions) QueryResult {
 		// Lexicon initial shorthand matches.
 		if span, ok := idx.byInitials[p.letters]; ok && span.n > 0 {
 			hasExactAbbrMatch = true
-			maxTake := uint32(limit)
+			clampedLimit := limit
+			if clampedLimit < 1 {
+				clampedLimit = 1
+			} else if clampedLimit > 1000 {
+				clampedLimit = 1000
+			}
+			maxTake := uint32(clampedLimit)
 			if span.n < maxTake {
 				maxTake = span.n
 			}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -15,7 +16,8 @@ import (
 // page carries the track list. They are fetched once and kept in LinksPath.
 
 var (
-	spLinkRe     = regexp.MustCompile(`(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[/:]([0-9A-Za-z]{22})`)
+	spURLPathRe  = regexp.MustCompile(`^/(?:intl-[a-z-]+/)?(?:embed/)?(playlist|album)/([0-9A-Za-z]{22})(?:/|$)`)
+	spURIRe      = regexp.MustCompile(`^spotify:(playlist|album):([0-9A-Za-z]{22})$`)
 	spNextDataRe = regexp.MustCompile(`(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
 )
 
@@ -29,10 +31,32 @@ type spLinked struct {
 func ParseSpotifyLinks(text string) [][2]string {
 	var out [][2]string
 	seen := map[string]bool{}
-	for _, m := range spLinkRe.FindAllStringSubmatch(text, -1) {
-		if !seen[m[2]] {
-			seen[m[2]] = true
-			out = append(out, [2]string{m[1], m[2]})
+	tokens := strings.FieldsFunc(text, func(r rune) bool {
+		return r <= ' ' || r == '"' || r == '\'' || r == '<' || r == '>' || r == '(' || r == ')' || r == '[' || r == ']' || r == ',' || r == ';'
+	})
+	for _, tok := range tokens {
+		tok = strings.TrimRight(tok, ".,!?)")
+		var kind, id string
+		if m := spURIRe.FindStringSubmatch(tok); m != nil {
+			kind, id = m[1], m[2]
+		} else {
+			cand := tok
+			if strings.HasPrefix(strings.ToLower(cand), "open.spotify.com/") {
+				cand = "https://" + cand
+			}
+			u, err := url.Parse(cand)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), "open.spotify.com") {
+				continue
+			}
+			m := spURLPathRe.FindStringSubmatch(u.Path)
+			if m == nil {
+				continue
+			}
+			kind, id = m[1], m[2]
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, [2]string{kind, id})
 		}
 	}
 	return out

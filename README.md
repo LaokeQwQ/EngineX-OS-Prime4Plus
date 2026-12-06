@@ -16,7 +16,7 @@
 
 **[简体中文](./README.md)** · **[English](./README.en.md)**
 
-**[专属特性](#features)** · **[问题修复](#fixes)** · **[安装与更新](#install)** · **[安全模式与恢复](#recovery)** · **[从源码构建](#build)** · **[致谢上游](#credits)**
+**[实机预览](#showcase)** · **[专属特性](#features)** · **[问题修复](#fixes)** · **[安装与更新](#install)** · **[安全模式与恢复](#recovery)** · **[从源码构建](#build)** · **[致谢上游](#credits)**
 
 </div>
 
@@ -30,13 +30,29 @@
 
 ---
 
+<a id="showcase"></a>
+
+## 实机界面预览（PRIME 4+ · Engine OS 5.4.0）
+
+> 以下 1280×800 截图均在真实 PRIME 4+（JC11S）Engine OS 5.4.0 固件环境中实测抓取：上传自定义壁纸后，**DreamSkin 2.0 自动走背景壁纸双色提取（主高亮 `#fca887` + 次高亮 `#eedc13`）+ 通透亮天空自适应烟熏玻璃（`60%` 玻璃 / `70%` 画作）+ WCAG 2.1 防冲突反色（`AAA 8.85:1`，按钮反色 `#090b12` `10.38:1`）**，并叠加双色极光、边缘暗角、透明 DJ 徽章贴纸与自定义 DJ 台签名；中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等 DJ 专有名词。
+
+| DreamSkin 2.0 全屏曲库、贴纸 & DJ 台签名 | 原生键盘中文拼音首字母实搜（`yng → 越南鼓`） |
+| :---: | :---: |
+| ![DreamSkin 全屏中文曲库](./docs/assets/prime4plus-dreamskin-library.jpg) | ![原生键盘拼音首字母检索](./docs/assets/prime4plus-pinyin-search.jpg) |
+| **26 键中文拼音输入法 + 实时中文检索（`电音`）** | **解锁高端机型原生 10 段 Main / Booth / Zone Output EQ** |
+| ![26 键中文输入法与中文搜歌](./docs/assets/prime4plus-chinese-ime-search.jpg) | ![原生 10 段 Output EQ](./docs/assets/prime4plus-output-eq.jpg) |
+| **控制中心顶栏图标 & 关于页 PRIME 4+ 专版名片** | **Web 在线 DreamSkin Studio 2.0（1:1 实机 5 视图预览）** |
+| ![控制中心与关于页](./docs/assets/prime4plus-dreamskin-about.jpg) | ![Web 在线 DreamSkin 皮肤工坊](./docs/assets/prime4plus-dreamskin-studio.jpg) |
+
+---
+
 <a id="features"></a>
 
 ## PRIME 4+ 专属增强特性
 
 ### 1. JC11S 硬件深度专精与实时音频保护
 - **单机型精简与 Cortex-A17 调优**：移除非 PRIME 4+（独立播放器、双盘机、Mixstream、64 位 AZ04、电池机型）专用逻辑；原生 C 音频 Hook 与 DSP 代码针对 RK3288 四核 Cortex-A17（`NEON + VFPv4`、2 GB RAM、10.1" 1280×800 四盘一体机）定向编译与优化。
-- **解锁高端机型原生 Main / Booth / Zone 输出均衡器（Output EQ）**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **主输出（Main Out EQ）**、**监听输出（Booth Out EQ）** 与 **副区（Zone Out EQ）** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音器 → 输出均衡器`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
+- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → Output EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
 - **后台隔离、内存 cgroup 护栏与 OOM 优先级保护**：EngineX 后台服务严格绑定 **CPU 2**，并在 `enginex-background.slice` 施加 `MemoryHigh=160M` / `MemoryMax=240M` 与 `rb-bridge` / `stream-sync` `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`，同时赋予 `engine.service` `OOMScoreAdjust=-900`，配合 32 位 ARM `ZONE_NORMAL` 低内存预留（`min_free_kbytes=32768`、`watermark_scale_factor=100`）与 `LowFree` 压力感知回收，彻底杜绝演出中 OOM 恐慌与内存抢占；完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）。
 - **内置 2.5" SATA SSD / USB / SD 深度 I/O 与网络栈调优**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）安全启用 SQLite `mmap_size`（外接盘禁用 `mmap` 防热拔 `SIGBUS`）；块队列开启 `add_random=0`、`rq_affinity=2`，对非旋转盘（SSD/U 盘/SD 卡，`rotational=0`）自动启用 BFQ `low_latency=1` / `slice_idle=0`（机械硬盘保持原状）；同步优化 Pro DJ Link 与流媒体低延迟网络栈（`fq_codel`、`tcp_fastopen=3`、`tcp_slow_start_after_idle=0`、`tcp_mtu_probing=1`、`netdev_max_backlog=4096`）。
 
@@ -47,10 +63,11 @@
   - **智能纠错与可开关模糊音**：支持邻键错按、换位与漏/多键纠错（如 `nihoa → nihao` 提示），以及全套 12 组模糊音（`zh↔z`、`ch↔c`、`sh↔s`、`n↔l`、`f↔h`、`r↔l`、`in↔ing`、`en↔eng`、`an↔ang`、`ian↔iang`、`uan↔uang`、`v↔u`），可在输入法顶部栏、设备设置及 Web 控制台随时切换。
 - **原生键盘中文歌名拼音首字母检索**：在 Engine OS 内部 SQLite `LIKE` 层（零堆分配、零 RT 阻塞，支持 `pinyin-search` 开关）及 OmniSource 曲库搜索全面接入 Unihan 多音字拼音匹配——直接使用**原生英文键盘**输入拼音首字母、全拼、混拼、多词或模糊音（如 `yng`、`yxg`、`zjl qhc`、`yyj`/`ylj`）即可秒搜内置 SATA、U 盘、SD 卡、Rekordbox、OneLibrary 与离线曲库中的中文歌曲。
 
-### 3. DreamSkin 梦幻皮肤引擎 / 在线工坊与自定义开机动画
-- **DreamSkin 全屏画作 + 暗色磨砂玻璃原生界面（基于 Engine 5.4.0 原生 `EngineOS.UI.Style`）**：告别生硬纯色换皮，一张 **1280×800 全屏连续画作** 贯通整个屏幕，曲库、四碟波形、控制中心设置与 26 键中文输入法全部以通透暗色磨砂玻璃悬浮其上；内置 **4 套原创画作 DreamSkin 预设**（`虚空圣殿 Gothic Void`、`赛博夜城 Cyber Booth`、`极光星海 Aurora Nebula`、`夜樱微光 Sakura Midnight`）+ **一键还原原厂 (`Denon Stock`)** + **`梦幻皮肤工坊 (Custom)`**：
-  - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销，完全不影响实时音频；26 键中文输入法配色自动联动。
-  - **独立在线 DreamSkin 皮肤工坊（`http://<打碟机IP>:8080/skin-editor`）**：将任意 JPG/PNG/WebP 图片拖入 **1280×800 PRIME 4+ 交互画布** 即可自动提取主色调并生成暗色磨砂玻璃皮肤；支持在画布上直接拖动 1:1 精准调节 **构图焦点 (`focalX`/`focalY`)**、**画幅缩放 (`100%–160%`)**、**画作亮度**、**玻璃面板浓度 (`25%–88%`)** 与 **玻璃底色风格**（`暗黑曜石` / `画作染色` / `深邃午夜`）；内置 **四碟性能 / 曲库浏览 / 控制中心设置 / 26 键中文输入法** 四大透明玻璃预览视图、**WCAG 实时对比度守护 + 一键修复**、**按住对比原厂**、**撤销/重做**、可折叠的 **50 项经 QEMU 实机验证的 `Style` 令牌微调抽屉**、多套 **已保存皮肤库（`/data/enginex/ui/skins/`）**，以及含 SHA-256 校验与安全检查的 **`.dreamskin.zip` 便携皮肤包导入/导出**。
+### 3. DreamSkin 2.0 梦幻 DIY 皮肤引擎 / 双色自动提取与 WCAG 防冲突反色 / 自定义开机动画
+- **DreamSkin 2.0 多场景 DIY + 通透烟熏玻璃原生界面（基于 Engine 5.4.0 原生 `EngineOS.UI.Style`）**：告别生硬纯色换皮，且不再局限于单图壁纸——支持 **主舞台（四碟波形） / 曲库浏览（Browser） / 控制中心（Control Center）三场景独立背景画作**、**5 种氛围遮罩**（`balanced` 均衡 / `cinema` 影院暗幕 / `neon-top` 霓虹顶光 / `duotone` 双色流光 / `clear` 极清通透）、**水平影院暗角 (`Vignette`)**、**双色极光泛光 (`Ambient Glow`)**、**搜索框与玻璃高光描边 (`Border Glow`)**、**透明 PNG/WebP DJ Logo 贴纸自由拖拽定位与缩放**、**自定义 DJ 台签名徽章 (`Booth Tag`)**，以及 **4 碟指示色与三频 RGB 波形一键配方与逐项 DIY**；内置 **4 套原创画作 DreamSkin 预设**（`虚空圣殿 Gothic Void`、`赛博夜城 Cyber Booth`、`极光星海 Aurora Nebula`、`夜樱微光 Sakura Midnight`）+ **一键还原原厂 (`Denon Stock`)** + **`梦幻皮肤工坊 (Custom)`**：
+  - **自动壁纸双色提取 + WCAG 2.1 防冲突反色引擎（Go 后端 + 在线工坊双端一致）**：上传或拖入任意 JPG/PNG/WebP 壁纸时自动执行 36 扇区 HSV 色相聚类，提取 **主高亮色 (`Accent 1`) + 差异色相 ≥ 32° 的次高亮色 (`Accent 2`)**（单色壁纸自动补全分裂互补次色）；同时测量全局、顶部状态栏区域（上 18%）与 90 分位高光亮度，遇到亮天空/高光壁纸自动平衡烟熏玻璃浓度与焦晕去浊保护（避免搜索框/筛选项变脏黄或叠出黑块），在半透明 Alpha 合成背景上强制执行 **WCAG 2.1 防冲突守护**（主文字 ≥ 7.0:1 AAA、辅助文字 ≥ 4.8:1、双高亮色 ≥ 4.5:1）与 **自动反色（`fontInverted02Color` / `activePadFontColor` / 26 键确认键自动切换 `#090b12` 深墨或 `#ffffff` 亮白，保障 ≥ 6.2:1）**。
+  - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销，完全不影响实时音频；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
+  - **DreamSkin Studio 2.0 在线工作台（`http://<打碟机IP>:8080/skin-editor`）**：配备 **1:1 还原 PRIME 4+ Engine OS 5.4.0 实机界面的 1280×800 五视图交互画布**（`曲库搜索` / `四碟波形` / `控制中心` / `Output EQ` / `26键输入法`）与 **4 标签分段专业检查器**（`场景画作` / `氛围贴纸` / `色彩四碟` / `50 令牌`）；支持直接在屏幕上拖拽调整背景构图焦点或贴纸坐标、1-Click `双色提取 + 反色护眼`、WCAG 实时对比度遥测、按住对比原厂、撤销/重做、多套已保存皮肤库（`/data/enginex/ui/skins/`），以及含全素材 SHA-256 校验的 **`.dreamskin.zip`（v2 多场景格式，向下兼容 v1）** 便携皮肤包导入/导出。
 - **自定义开机动画（60fps GPU 加速）**：劫持原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 0ms 冷启动读取）：
   - 内置 **4 套 60fps 预设**（`原厂`、`赛博脉冲`、`黑胶唱盘`、`极简暗夜`），并支持在 Web 控制台或皮肤工坊上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，利用原厂 Qt `libqgif.so`/`libqwebp.so` 硬件加速播放，文件缺失或异常自动无缝回退原厂图）。
   - 支持 Web 控制台及皮肤工坊一键 **实机即时预览开机动画**（无需重启，点击屏幕任意处关闭）。

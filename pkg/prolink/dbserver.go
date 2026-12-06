@@ -61,9 +61,17 @@ func (f dbField) appendTo(b []byte) []byte {
 	b = append(b, f.tag)
 	switch f.tag {
 	case 0x0f:
-		return append(b, byte(f.n))
+		v := f.n
+		if v > math.MaxUint8 {
+			v = math.MaxUint8
+		}
+		return append(b, byte(v))
 	case 0x10:
-		return binary.BigEndian.AppendUint16(b, uint16(f.n))
+		v := f.n
+		if v > math.MaxUint16 {
+			v = math.MaxUint16
+		}
+		return binary.BigEndian.AppendUint16(b, uint16(v))
 	case 0x11:
 		return binary.BigEndian.AppendUint32(b, f.n)
 	default:

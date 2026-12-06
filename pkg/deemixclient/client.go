@@ -135,8 +135,10 @@ func (c *Client) SafePath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(root, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	rootClean := filepath.Clean(root)
+	p = filepath.Clean(p)
+	rel, err := filepath.Rel(rootClean, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(p, rootClean+string(filepath.Separator)) {
 		return "", errors.New("deemix: result outside download directory")
 	}
 	st, err := os.Stat(p)
@@ -252,10 +254,14 @@ func (c *Client) DownloadAs(ctx context.Context, t providers.Track, name string,
 // LinkAs gives the file of src a second name, name.flac/.mp3 (a hard link, or a
 // copy where links are not possible).
 func (c *Client) LinkAs(src *Download, name string) (*Download, error) {
-	if badName(name) {
+	if badName(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		return nil, errors.New("deemix: invalid file name")
 	}
-	dst := filepath.Join(c.DownloadDir, name+filepath.Ext(src.Path))
+	baseDir := filepath.Clean(c.DownloadDir)
+	dst := filepath.Clean(filepath.Join(baseDir, name+filepath.Ext(src.Path)))
+	if !strings.HasPrefix(dst, baseDir+string(filepath.Separator)) {
+		return nil, errors.New("deemix: invalid file name")
+	}
 	if dst == src.Path {
 		return src, nil
 	}
@@ -270,7 +276,10 @@ func (c *Client) LinkAs(src *Download, name string) (*Download, error) {
 			return &Download{Path: dst, Quality: src.Quality}, nil
 		}
 	}
-	tmp := filepath.Join(c.DownloadDir, ".part-as-"+name)
+	tmp := filepath.Clean(filepath.Join(baseDir, ".part-as-"+name))
+	if !strings.HasPrefix(tmp, baseDir+string(filepath.Separator)) {
+		return nil, errors.New("deemix: invalid file name")
+	}
 	os.Remove(tmp)
 	defer os.Remove(tmp)
 	if err := os.Link(src.Path, tmp); err != nil {

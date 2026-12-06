@@ -19,11 +19,32 @@ func (s *Server) handleRekordboxWriteback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	drive := strings.TrimSpace(r.URL.Query().Get("drive"))
-	if drive == "" || drive == "." || drive == ".." || strings.ContainsAny(drive, `/\`) {
+	if drive == "" || drive == "." || drive == ".." || strings.Contains(drive, "..") || strings.ContainsAny(drive, `/\`) {
 		fail(w, http.StatusBadRequest, errors.New("invalid drive name"))
 		return
 	}
-	target := filepath.Join(s.mediaRoot(), drive)
+	mediaBase := filepath.Clean(s.mediaRoot())
+	entries, err := os.ReadDir(mediaBase)
+	if err != nil {
+		fail(w, http.StatusNotFound, errors.New("drive not found"))
+		return
+	}
+	matchedName := ""
+	for _, ent := range entries {
+		if ent.Name() == drive {
+			matchedName = ent.Name()
+			break
+		}
+	}
+	if matchedName == "" {
+		fail(w, http.StatusNotFound, errors.New("drive not found"))
+		return
+	}
+	target := filepath.Clean(filepath.Join(mediaBase, matchedName))
+	if !strings.HasPrefix(target, mediaBase+string(filepath.Separator)) {
+		fail(w, http.StatusBadRequest, errors.New("invalid drive name"))
+		return
+	}
 	st, err := os.Lstat(target)
 	if err != nil || !st.IsDir() {
 		fail(w, http.StatusNotFound, errors.New("drive not found"))

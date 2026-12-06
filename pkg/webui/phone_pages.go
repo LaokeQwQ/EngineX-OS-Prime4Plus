@@ -5,7 +5,6 @@ package webui
 // code carries the deck's language or the switch at the top picks another.
 
 import (
-	"encoding/json"
 	"html"
 	"net/http"
 	"net/url"
@@ -265,11 +264,10 @@ func appleMusicPhonePage(lang int, action, devToken string, helper ...string) st
 	}
 	signIn := ""
 	if devToken != "" {
-		js, _ := json.Marshal(devToken) // escapes <, > and &, so it cannot end the script
-		signIn = `<button type="button" id="amk">` + tr(lang, "amSignIn") + `</button>` +
+		signIn = `<button type="button" id="amk" data-token="` + html.EscapeString(devToken) + `">` + tr(lang, "amSignIn") + `</button>` +
 			`<div id="amb" hidden><p>` + tr(lang, "amFallback") + `</p><input readonly value="` + html.EscapeString(amBookmarklet) + `" onfocus="this.select()"></div>` +
 			`<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script><script>` +
-			`document.getElementById("amk").onclick=async()=>{try{const m=await MusicKit.configure({developerToken:` + string(js) + `,app:{name:"EngineX OS · PRIME 4+",build:"5.4.0"}});` +
+			`document.getElementById("amk").onclick=async function(){try{const m=await MusicKit.configure({developerToken:this.dataset.token,app:{name:"EngineX OS · PRIME 4+",build:"5.4.0"}});` +
 			`document.getElementById("amt").value=await m.authorize();document.getElementById("amf").submit()}catch(e){document.getElementById("amb").hidden=false}}</script>`
 	}
 	return phoneHeading(lang, "applemusic") + strings.Join(helper, "") + `<p>` + tr(lang, "amIntro") + `</p>` +

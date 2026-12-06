@@ -14213,9 +14213,23 @@ class ServiceIconTextureTest(unittest.TestCase):
     @staticmethod
     def image_with(text, size):
         """The Image { } block of the service icon (found by its size), as its property lines."""
-        found = [m.group(1) for m in re.finditer(r"\n[ \t]*Image \{\n((?:[ \t]+[^\n]*\n)*?)[ \t]*\}", text) if size in m.group(1)]
+        found = []
+        lines = text.splitlines()
+        i = 0
+        while i < len(lines):
+            if lines[i].lstrip(" \t") == "Image {":
+                body = []
+                i += 1
+                while i < len(lines) and lines[i].lstrip(" \t") != "}":
+                    body.append(lines[i])
+                    i += 1
+                if i < len(lines):
+                    block = "\n".join(body)
+                    if size in block:
+                        found.append(body)
+            i += 1
         assert len(found) == 1, (size, len(found))
-        return [line.split("//")[0].strip() for line in found[0].splitlines()]
+        return [line.split("//")[0].strip() for line in found[0]]
 
     def test_the_icons_keep_their_mipmaps_and_get_their_own_texture(self):
         for name, constant, size in self.ICONS:

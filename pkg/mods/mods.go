@@ -686,10 +686,14 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
 		}
-		if !isSafeRelPath(name) || strings.Contains(name, "\\") {
+		if !isSafeRelPath(name) || strings.Contains(name, "\\") || strings.Contains(name, "..") {
 			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
 		}
-		path := filepath.Join(stage, name)
+		stageClean := filepath.Clean(stage) + string(filepath.Separator)
+		path := filepath.Clean(filepath.Join(stage, filepath.FromSlash(name)))
+		if !strings.HasPrefix(path, stageClean) {
+			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(path, 0755); err != nil {

@@ -874,11 +874,24 @@ SERVICES_MAIN = """
 	property int scBootPreviewSeq: -1
 	property bool scBootPreviewSynced: false
 	property string scWallpaperUrl: ""
+	property string scBrowserBgUrl: ""
+	property string scControlBgUrl: ""
+	property string scBadgeUrl: ""
 	property string scWallpaperPresetArt: ""
 	property int scWallpaperOpacity: 72
 	property int scWallpaperFocalX: 50
 	property int scWallpaperFocalY: 50
 	property int scWallpaperScale: 100
+	property string scScrimStyle: "balanced"
+	property int scVignetteStrength: 0
+	property int scAmbientGlow: 0
+	property int scGlassBorderGlow: 70
+	property int scBadgeX: 88
+	property int scBadgeY: 82
+	property int scBadgeScale: 100
+	property int scBadgeOpacity: 88
+	property string scBoothTag: ""
+	property string scBoothTagPos: "off"
 	property var scCustomThemeColors: ({})
 	property var scThemeXhr: null
 	property int scThemeReqSeq: 0
@@ -896,9 +909,19 @@ SERVICES_MAIN = """
 		"aurora-nebula": 74,
 		"sakura-night": 76
 	})
+	readonly property bool scControlCenterOpen: typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter ? (!!PlanckGUI.views.controlCenter.isOpen || (PlanckGUI.views.controlCenter.dragPosition || 0) > 0.2) : false
+	readonly property bool scBrowseViewOpen: typeof Planck !== "undefined" && Planck.getProperty("/GUI/ShowBrowseView") && Planck.getProperty("/GUI/ShowBrowseView").translator ? !!Planck.getProperty("/GUI/ShowBrowseView").translator.state : false
+	readonly property string scActiveDreamSkinSlot: {
+		if (scUiTheme !== "custom") return "main"
+		if (scControlCenterOpen && scControlBgUrl !== "") return "control"
+		if (scBrowseViewOpen && scBrowserBgUrl !== "") return "browser"
+		return "main"
+	}
 	readonly property string scActiveDreamSkinArt: {
 		if (scUiTheme === "stock") return ""
 		if (scUiTheme === "custom") {
+			if (scActiveDreamSkinSlot === "control" && scControlBgUrl !== "") return scControlBgUrl
+			if (scActiveDreamSkinSlot === "browser" && scBrowserBgUrl !== "") return scBrowserBgUrl
 			if (scWallpaperUrl !== "") return scWallpaperUrl
 			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
 				return "file:///data/enginex/ui/icons/dreamskins/" + scDreamSkinArtFiles[scWallpaperPresetArt]
@@ -910,6 +933,8 @@ SERVICES_MAIN = """
 	readonly property string scActiveDreamSkinFallbackArt: {
 		if (scUiTheme === "stock") return ""
 		if (scUiTheme === "custom") {
+			if (scActiveDreamSkinSlot === "control" && scControlBgUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/slot/control?rev=" + scThemeRev
+			if (scActiveDreamSkinSlot === "browser" && scBrowserBgUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/slot/browser?rev=" + scThemeRev
 			if (scWallpaperUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/wallpaper?rev=" + scThemeRev
 			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
 				return "http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scWallpaperPresetArt
@@ -917,6 +942,8 @@ SERVICES_MAIN = """
 		}
 		return scDreamSkinArtFiles[scUiTheme] ? ("http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scUiTheme) : ""
 	}
+	readonly property string scActiveBadgeArt: (scUiTheme === "custom" && scBadgeUrl !== "") ? scBadgeUrl : ""
+	readonly property string scActiveBadgeFallbackArt: (scUiTheme === "custom" && scBadgeUrl !== "") ? ("http://127.0.0.1:8080/v1/enginex/theme/slot/badge?rev=" + scThemeRev) : ""
 	readonly property int scEffectiveWallpaperOpacity: {
 		if (scUiTheme === "custom") return Math.max(0, Math.min(90, scWallpaperOpacity))
 		return scDreamSkinPresetOpacity[scUiTheme] || 76
@@ -924,6 +951,10 @@ SERVICES_MAIN = """
 	readonly property int scEffectiveFocalX: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalX)) : 50
 	readonly property int scEffectiveFocalY: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalY)) : 50
 	readonly property int scEffectiveWallpaperScale: scUiTheme === "custom" ? Math.max(100, Math.min(160, scWallpaperScale)) : 100
+	readonly property string scEffectiveScrimStyle: scUiTheme === "custom" ? scScrimStyle : "balanced"
+	readonly property int scEffectiveVignette: scUiTheme === "custom" ? Math.max(0, Math.min(100, scVignetteStrength)) : 0
+	readonly property int scEffectiveAmbientGlow: scUiTheme === "custom" ? Math.max(0, Math.min(100, scAmbientGlow)) : 0
+	readonly property int scEffectiveBorderGlow: scUiTheme === "custom" ? Math.max(0, Math.min(100, scGlassBorderGlow)) : 70
 	function scNormalizeUiTheme(v) {
 		if (typeof v !== "string") return ""
 		const s = v.trim()
@@ -1105,6 +1136,38 @@ SERVICES_MAIN = """
 		const nextUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
 		if (nextUrl && nextUrl === scWallpaperUrl) scWallpaperUrl = ""
 		scWallpaperUrl = nextUrl
+		const ctObj = (data.customTheme && typeof data.customTheme === "object") ? data.customTheme : data
+		const cleanSlotFile = function(slotKey, fallbackField) {
+			let sf = ""
+			if (data.slots && data.slots[slotKey] && data.slots[slotKey].present && data.slots[slotKey].file) {
+				sf = String(data.slots[slotKey].file).trim()
+			} else if (ctObj && typeof ctObj[fallbackField] === "string") {
+				sf = ctObj[fallbackField].trim()
+			}
+			if (sf && (sf.indexOf("/") >= 0 || sf.indexOf("\\\\") >= 0 || sf.indexOf("..") >= 0)) sf = ""
+			return sf ? ("file:///data/enginex/ui/" + sf) : ""
+		}
+		const nextBrowser = cleanSlotFile("browser", "browserBgFile")
+		if (nextBrowser && nextBrowser === scBrowserBgUrl) scBrowserBgUrl = ""
+		scBrowserBgUrl = nextBrowser
+		const nextControl = cleanSlotFile("control", "controlBgFile")
+		if (nextControl && nextControl === scControlBgUrl) scControlBgUrl = ""
+		scControlBgUrl = nextControl
+		const nextBadge = cleanSlotFile("badge", "badgeFile")
+		if (nextBadge && nextBadge === scBadgeUrl) scBadgeUrl = ""
+		scBadgeUrl = nextBadge
+		if (ctObj) {
+			if (typeof ctObj.scrimStyle === "string" && ["balanced", "cinema", "neon-top", "duotone", "clear"].indexOf(ctObj.scrimStyle) >= 0) scScrimStyle = ctObj.scrimStyle
+			if (typeof ctObj.vignetteStrength === "number") scVignetteStrength = Math.max(0, Math.min(100, Math.round(ctObj.vignetteStrength)))
+			if (typeof ctObj.ambientGlow === "number") scAmbientGlow = Math.max(0, Math.min(100, Math.round(ctObj.ambientGlow)))
+			if (typeof ctObj.glassBorderGlow === "number") scGlassBorderGlow = Math.max(0, Math.min(100, Math.round(ctObj.glassBorderGlow)))
+			if (typeof ctObj.badgeX === "number") scBadgeX = Math.max(0, Math.min(100, Math.round(ctObj.badgeX)))
+			if (typeof ctObj.badgeY === "number") scBadgeY = Math.max(0, Math.min(100, Math.round(ctObj.badgeY)))
+			if (typeof ctObj.badgeScale === "number") scBadgeScale = Math.max(30, Math.min(200, Math.round(ctObj.badgeScale)))
+			if (typeof ctObj.badgeOpacity === "number") scBadgeOpacity = Math.max(10, Math.min(100, Math.round(ctObj.badgeOpacity)))
+			if (typeof ctObj.boothTag === "string") scBoothTag = ctObj.boothTag.trim().slice(0, 36)
+			if (typeof ctObj.boothTagPos === "string" && ["off", "bottom-left", "bottom-right", "top-center"].indexOf(ctObj.boothTagPos) >= 0) scBoothTagPos = ctObj.boothTagPos
+		}
 		if (data.bootSplash && typeof data.bootSplash === "object") {
 			const bf = (data.bootSplash.present && data.bootSplash.file) ? String(data.bootSplash.file).trim() : ""
 			scBootPreviewCustomUrl = (bf && bf.indexOf("/") < 0 && bf.indexOf("\\\\") < 0 && bf.indexOf("..") < 0)
@@ -7902,18 +7965,130 @@ CUSTOM_WALLPAPER_LAYER = """	Item {
 				}
 			}
 		}
+
+		// Dual-tone ambient accent aurora wash (zero blur shader cost)
+		Rectangle {
+			id: scAmbientGlowLayer
+			objectName: "EngineX_AmbientGlowLayer"
+			anchors.fill: parent
+			enabled: false
+			readonly property real glowAmt: (root.scEffectiveAmbientGlow || 0) / 100.0
+			visible: scCustomWallpaperLayer.visible && scCustomWallpaper.status === Image.Ready && (glowAmt > 0.01 || root.scEffectiveScrimStyle === "duotone" || root.scEffectiveScrimStyle === "neon-top")
+			readonly property real topA: root.scEffectiveScrimStyle === "neon-top" ? Math.min(0.42, 0.22 + glowAmt * 0.24) : (root.scEffectiveScrimStyle === "duotone" ? Math.min(0.36, 0.18 + glowAmt * 0.20) : glowAmt * 0.28)
+			readonly property real botA: root.scEffectiveScrimStyle === "duotone" ? Math.min(0.34, 0.16 + glowAmt * 0.20) : glowAmt * 0.22
+			readonly property color c1: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#fca887"
+			readonly property color c2: typeof Style !== "undefined" && Style && Style.stemsEnabledColor ? Style.stemsEnabledColor : "#eedc13"
+			gradient: Gradient {
+				GradientStop { position: 0.0; color: Qt.rgba(scAmbientGlowLayer.c1.r, scAmbientGlowLayer.c1.g, scAmbientGlowLayer.c1.b, scAmbientGlowLayer.topA) }
+				GradientStop { position: 0.48; color: Qt.rgba(0, 0, 0, 0) }
+				GradientStop { position: 1.0; color: Qt.rgba(scAmbientGlowLayer.c2.r, scAmbientGlowLayer.c2.g, scAmbientGlowLayer.c2.b, scAmbientGlowLayer.botA) }
+			}
+		}
+
+		// Atmospheric scrim protecting readability across all 5 DIY scrim styles
 		Rectangle {
 			id: scCustomWallpaperScrim
 			objectName: "EngineX_CustomWallpaperScrim"
 			anchors.fill: parent
 			enabled: false
-			readonly property real baseDim: Math.max(0.08, Math.min(0.86, 1.0 - (root.scEffectiveWallpaperOpacity || 72) / 100.0))
+			readonly property real baseDim: Math.max(0.06, Math.min(0.86, 1.0 - (root.scEffectiveWallpaperOpacity || 72) / 100.0))
+			readonly property string mode: root.scEffectiveScrimStyle || "balanced"
+			readonly property real topBoost: mode === "clear" ? 0.06 : (mode === "cinema" ? 0.34 : (mode === "neon-top" ? 0.12 : 0.22))
+			readonly property real midDim: mode === "clear" ? Math.max(0.04, baseDim * 0.65) : (mode === "cinema" ? Math.min(0.82, baseDim + 0.08) : baseDim)
+			readonly property real botBoost: mode === "clear" ? 0.06 : (mode === "cinema" ? 0.34 : 0.16)
 			visible: scCustomWallpaperLayer.visible && scCustomWallpaper.status === Image.Ready
 			gradient: Gradient {
-				GradientStop { position: 0.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.90, scCustomWallpaperScrim.baseDim + 0.22)) }
-				GradientStop { position: 0.14; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.baseDim) }
-				GradientStop { position: 0.86; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.baseDim) }
-				GradientStop { position: 1.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.92, scCustomWallpaperScrim.baseDim + 0.16)) }
+				GradientStop { position: 0.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.92, scCustomWallpaperScrim.midDim + scCustomWallpaperScrim.topBoost)) }
+				GradientStop { position: 0.16; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.midDim) }
+				GradientStop { position: 0.84; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.midDim) }
+				GradientStop { position: 1.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.94, scCustomWallpaperScrim.midDim + scCustomWallpaperScrim.botBoost)) }
+			}
+		}
+
+		// Optional cinematic side/edge vignette framing (0..100%)
+		Rectangle {
+			id: scVignetteLayer
+			objectName: "EngineX_VignetteLayer"
+			anchors.fill: parent
+			enabled: false
+			readonly property real vAmt: (root.scEffectiveVignette || 0) / 100.0
+			visible: scCustomWallpaperLayer.visible && scCustomWallpaper.status === Image.Ready && vAmt > 0.01
+			gradient: Gradient {
+				orientation: Gradient.Horizontal
+				GradientStop { position: 0.0;  color: Qt.rgba(0.01, 0.01, 0.03, scVignetteLayer.vAmt * 0.72) }
+				GradientStop { position: 0.18; color: Qt.rgba(0.01, 0.01, 0.03, 0.0) }
+				GradientStop { position: 0.82; color: Qt.rgba(0.01, 0.01, 0.03, 0.0) }
+				GradientStop { position: 1.0;  color: Qt.rgba(0.01, 0.01, 0.03, scVignetteLayer.vAmt * 0.72) }
+			}
+		}
+
+		// Custom DJ Logo / Transparent PNG/WebP Sticker overlay
+		Image {
+			id: scCustomBadge
+			objectName: "EngineX_CustomBadge"
+			enabled: false
+			visible: scCustomWallpaperLayer.visible && root.scActiveBadgeArt !== "" && status === Image.Ready
+			readonly property real basePx: Math.round(180 * Math.max(0.3, Math.min(2.0, (root.scBadgeScale || 100) / 100.0)))
+			width: basePx
+			height: basePx
+			x: Math.round((parent.width - width) * Math.max(0.0, Math.min(1.0, (root.scBadgeX === undefined ? 88 : root.scBadgeX) / 100.0)))
+			y: Math.round((parent.height - height) * Math.max(0.0, Math.min(1.0, (root.scBadgeY === undefined ? 82 : root.scBadgeY) / 100.0)))
+			opacity: Math.max(0.1, Math.min(1.0, (root.scBadgeOpacity || 88) / 100.0))
+			fillMode: Image.PreserveAspectFit
+			smooth: true
+			asynchronous: true
+			cache: false
+			property bool triedFallback: false
+			source: root.scActiveBadgeArt
+			onSourceChanged: {
+				if (source === root.scActiveBadgeArt) triedFallback = false
+			}
+			onStatusChanged: {
+				if (status === Image.Error && !triedFallback && root.scActiveBadgeFallbackArt !== "") {
+					triedFallback = true
+					source = root.scActiveBadgeFallbackArt
+				}
+			}
+		}
+
+	}
+
+	// Optional Custom DJ Booth Signature Tag pill (non-blocking decorative watermark, z:15 below Keyboard/Modals)
+	Rectangle {
+		id: scBoothTagPill
+		objectName: "EngineX_BoothTag"
+		z: 15
+		enabled: false
+		visible: scCustomWallpaperLayer.visible && root.scUiTheme === "custom" && root.scBoothTag !== "" && root.scBoothTagPos !== "off" && !root.scControlCenterOpen
+		height: root.scBoothTagPos === "top-center" ? 24 : 28
+		width: Math.min(420, scBoothTagText.implicitWidth + 34)
+		radius: height / 2
+		color: typeof Style !== "undefined" && Style && Style.surface03Color ? Style.surface03Color : "#cc111520"
+		border.width: 1
+		border.color: typeof Style !== "undefined" && Style && Style.active01Color ? Qt.rgba(Style.active01Color.r, Style.active01Color.g, Style.active01Color.b, 0.65) : "#a6fca887"
+		readonly property int bottomPad: root.scBrowseViewOpen && !root.scControlCenterOpen ? 96 : 14
+		readonly property int leftPad: root.scBrowseViewOpen && !root.scControlCenterOpen ? 96 : 18
+		x: root.scBoothTagPos === "bottom-left" ? leftPad : (root.scBoothTagPos === "top-center" ? Math.round((parent.width - width) / 2) : (parent.width - width - 22))
+		y: root.scBoothTagPos === "top-center" ? 6 : (parent.height - height - bottomPad)
+		Row {
+			anchors.centerIn: parent
+			spacing: 7
+			Rectangle {
+				width: 7
+				height: 7
+				radius: 3.5
+				anchors.verticalCenter: parent.verticalCenter
+				color: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#fca887"
+			}
+			Text {
+				id: scBoothTagText
+				text: root.scBoothTag
+				color: typeof Style !== "undefined" && Style && Style.font02Color ? Style.font02Color : "#f8fafd"
+				font.pixelSize: root.scBoothTagPos === "top-center" ? 12 : 13
+				font.bold: true
+				font.letterSpacing: 0.6
+				elide: Text.ElideRight
+				maximumLineCount: 1
 			}
 		}
 	}
@@ -9401,6 +9576,7 @@ KEYBOARD_QML_BODY = r"""Item {
     readonly property color skinAccent: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00b0ff"
     readonly property color skinAccentBright: typeof Style !== "undefined" && Style && Style.active02Color ? Style.active02Color : "#4fc3f7"
     readonly property color skinAccentDeep: typeof Style !== "undefined" && Style && Style.active03Color ? Style.active03Color : "#133447"
+    readonly property color skinAccentInk: typeof Style !== "undefined" && Style && Style.fontInverted02Color ? Style.fontInverted02Color : "#0d1117"
     readonly property color skinPanelBg: typeof Style !== "undefined" && Style && Style.surface01Color ? Style.surface01Color : "#121519"
     readonly property color skinKeyBg: typeof Style !== "undefined" && Style && Style.keyboardAlphanumericColor ? Style.keyboardAlphanumericColor : "#262b33"
     readonly property color skinSpecialBg: typeof Style !== "undefined" && Style && Style.keyboardNonAlphanumericColor ? Style.keyboardNonAlphanumericColor : "#1d2229"
@@ -10606,7 +10782,7 @@ KEYBOARD_QML_BODY = r"""Item {
                                         readonly property bool isActive: kbRoot.keyActive(modelData)
                                         color: keyMouse.pressed
                                             ? (isPrimary ? kbRoot.skinAccentBright : kbRoot.skinAccent)
-                                            : (isPrimary ? Qt.darker(kbRoot.skinAccent, 1.35) : (isActive ? kbRoot.skinAccentDeep : (isSpecial ? kbRoot.skinSpecialBg : kbRoot.skinKeyBg)))
+                                            : (isPrimary ? kbRoot.skinAccent : (isActive ? kbRoot.skinAccentDeep : (isSpecial ? kbRoot.skinSpecialBg : kbRoot.skinKeyBg)))
                                         border.width: isActive || isImeSwitch ? 1.5 : 1
                                         border.color: keyMouse.pressed
                                             ? kbRoot.skinAccentBright
@@ -10620,7 +10796,7 @@ KEYBOARD_QML_BODY = r"""Item {
                                             text: kbRoot.keyLabel(modelData)
                                             font.pixelSize: modelData.kind === "letter" || modelData.kind === "sym" ? 24 : (modelData.act === "space" ? 20 : 19)
                                             font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive || keyRect.isImeSwitch
-                                            color: keyMouse.pressed ? "#0d1117" : (keyRect.isActive || keyRect.isImeSwitch ? kbRoot.skinAccentBright : kbRoot.skinText)
+                                            color: (keyMouse.pressed || keyRect.isPrimary) ? kbRoot.skinAccentInk : (keyRect.isActive || keyRect.isImeSwitch ? kbRoot.skinAccentBright : kbRoot.skinText)
                                         }
 
                                         MouseArea {
@@ -14254,6 +14430,66 @@ def edits(dev: bool):
                 "		providerName: root.scBrand(Planck.librarianController.streamingInterfaceController.selectedProviderDisplayName)\n",
             ),
         ],
+        # DreamSkin seamless smoked glass: BreadcrumbViewContentContainer already fills the
+        # entire Filters / Collection column with Style.surface01Color. Under translucent
+        # DreamSkins (Style.base01Color.a < 0.99), painting surface01Color again on both the
+        # outer delegate and inner backgroundRect triple-stacked alpha (~97.6% solid black
+        # brick stopping abruptly below the last item). Leave unselected rows transparent over
+        # the column glass while keeping Denon Stock 100% unchanged.
+        v + "BrowseView/Components/BreadcrumbView/BreadcrumbViewListEntryDelegate.qml": [
+            (
+                "    color: Style.surface01Color\n",
+                '    color: Style.base01Color.a < 0.99 ? "transparent" : Style.surface01Color\n',
+            ),
+            (
+                "                } else {\n"
+                "                    Style.surface01Color\n"
+                "                }\n",
+                "                } else {\n"
+                '                    Style.base01Color.a < 0.99 ? "transparent" : Style.surface01Color\n'
+                "                }\n",
+            ),
+        ],
+        # DreamSkin SearchBox pill polish: add a tunable 1.5px accent focus hairline around
+        # the rounded search bar when a translucent DreamSkin is active (no-op on Denon Stock).
+        v + "StatusBar/LegacyStatusBar.qml": [
+            (
+                "                color: responsiveBrowseView.trackListObject.searchHasActiveFocus\n"
+                "                    ? Style.focus02Color\n"
+                "                    : Style.focus01Color\n"
+                "                anchors.verticalCenter: parent.verticalCenter\n"
+                "                anchors.rightMargin: 3\n",
+                "                color: responsiveBrowseView.trackListObject.searchHasActiveFocus\n"
+                "                    ? Style.focus02Color\n"
+                "                    : Style.focus01Color\n"
+                "                border.width: (Style.base01Color.a < 0.99 && (typeof root === \"undefined\" || root.scEffectiveBorderGlow > 0)) ? 1.5 : 0\n"
+                "                border.color: {\n"
+                "                    const a = typeof root !== \"undefined\" ? Math.max(0.0, Math.min(1.0, root.scEffectiveBorderGlow / 100.0)) : 0.7\n"
+                "                    const c = responsiveBrowseView.trackListObject.searchHasActiveFocus ? Style.active01Color : Style.gridlinesColor\n"
+                "                    return Qt.rgba(c.r, c.g, c.b, a)\n"
+                "                }\n"
+                "                anchors.verticalCenter: parent.verticalCenter\n"
+                "                anchors.rightMargin: 3\n",
+            ),
+            (
+                "                color: responsiveBrowseView.trackListObject.searchHasActiveFocus\n"
+                "                    ? Style.focus02Color\n"
+                "                    : Style.focus01Color\n"
+                "                anchors.verticalCenter: parent.verticalCenter\n"
+                "                anchors.rightMargin: searchBarRightMargin\n",
+                "                color: responsiveBrowseView.trackListObject.searchHasActiveFocus\n"
+                "                    ? Style.focus02Color\n"
+                "                    : Style.focus01Color\n"
+                "                border.width: (Style.base01Color.a < 0.99 && (typeof root === \"undefined\" || root.scEffectiveBorderGlow > 0)) ? 1.5 : 0\n"
+                "                border.color: {\n"
+                "                    const a = typeof root !== \"undefined\" ? Math.max(0.0, Math.min(1.0, root.scEffectiveBorderGlow / 100.0)) : 0.7\n"
+                "                    const c = responsiveBrowseView.trackListObject.searchHasActiveFocus ? Style.active01Color : Style.gridlinesColor\n"
+                "                    return Qt.rgba(c.r, c.g, c.b, a)\n"
+                "                }\n"
+                "                anchors.verticalCenter: parent.verticalCenter\n"
+                "                anchors.rightMargin: searchBarRightMargin\n",
+            ),
+        ],
         # Engine asks TIDAL's image server for a row's artwork; the other services' come
         # from the gateway. The row's provider label marks a streaming row. Like the deck
         # (scDeckArtUrl), a row Engine has art for keeps it: Remote Library rows carry a
@@ -17691,8 +17927,8 @@ _BUILTIN_I18N = {
         "es": "IME Pinyin chino de 26 teclas y búsqueda: selector inferior en teclado, iniciales, pinyin aproximado y memoria de frecuencia",
     },
     "Native Main / Booth / Zone Output EQ & Pro Audio: unlocked 10-band Output Equalizer DSP, 3-band Stems EQ & soft-clip master limiter": {
-        "zh-Hans": "高端机型输出均衡 & 专业音频解锁：原生 10 段 Main / Booth / Zone 输出均衡器 DSP、3 段 Stems EQ 与软削波限幅器",
-        "zh-Hant": "高階機型輸出等化 & 專業音訊解鎖：原生 10 段 Main / Booth / Zone 輸出等化器 DSP、3 段 Stems EQ 與軟削波限幅器",
+        "zh-Hans": "高端机型 Output EQ & 专业音频解锁：原生 10 段 Main / Booth / Zone Output EQ DSP、3 段 Stems EQ 与软削波 Limiter",
+        "zh-Hant": "高階機型 Output EQ & 專業音訊解鎖：原生 10 段 Main / Booth / Zone Output EQ DSP、3 段 Stems EQ 與軟削波 Limiter",
         "es": "EQ de salida Main / Booth / Zone nativo y audio Pro: ecualizador DSP de 10 bandas, Stems EQ de 3 bandas y limitador suave",
     },
     "PRIME 4+ Hardware & Network Tuning: RK3288 audio-core isolation, fan & memory controls, StageLinQ bridge & BBR low-latency networking": {

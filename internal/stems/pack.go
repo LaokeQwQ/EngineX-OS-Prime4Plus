@@ -87,7 +87,7 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 			if err != nil || c == 0 {
 				return 0, errors.New("stems pack: bad init header")
 			}
-			u.channels = int(c)
+			u.channels = c
 			return 0, nil
 		}
 		if f["action"] != "block" {
@@ -97,7 +97,7 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		u.want, u.cur = int(n)*u.channels*2, u.cur[:0]
+		u.want, u.cur = n*u.channels*2, u.cur[:0]
 		return int64(u.want), nil
 	})
 	return len(b), cmpErr(e, u.err)
@@ -174,7 +174,7 @@ func (p *packWriter) Write(b []byte) (int, error) {
 			p.want, p.cur = 0, p.cur[:0]
 			return 0, nil
 		}
-		p.want, p.cur = int(n)*p.planes*4, p.cur[:0]
+		p.want, p.cur = n*p.planes*4, p.cur[:0]
 		return int64(p.want), nil
 	})
 	return len(b), cmpErr(e, p.err)

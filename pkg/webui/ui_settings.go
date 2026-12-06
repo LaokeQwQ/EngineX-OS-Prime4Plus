@@ -775,7 +775,12 @@ func (s *Server) loadUI() uiSettings {
 		case "fx_time_ms":
 			v.FxTimeMs = 500
 			if n, err := uiFxTimeInteger(val); err == nil {
-				v.FxTimeMs = int(max(10, min(4000, n)))
+				if n < 10 {
+					n = 10
+				} else if n > 4000 {
+					n = 4000
+				}
+				v.FxTimeMs = int(n)
 			}
 		case "fx_select_timeout_ms":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxSelectTimeouts, n) {
