@@ -199,8 +199,15 @@ var (
 	uiPerfProfiles     = []string{"balanced", "performance", "cool"}
 	uiGitHubMirrors    = []string{"auto", "gh-proxy", "off"}
 	uiImeModes         = []string{"native", "zh"}
-	uiThemes           = []string{"stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"}
-	uiBootAnims        = []string{"stock", "cyber", "vinyl", "minimal", "custom"}
+	uiThemes           = []string{"stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"}
+	uiThemeAliases     = map[string]string{
+		"club-oled":     "gothic-void",
+		"cyber-neon":    "cyber-booth",
+		"pioneer-pro":   "aurora-nebula",
+		"emerald-pulse": "aurora-nebula",
+		"crimson-booth": "sakura-night",
+	}
+	uiBootAnims = []string{"stock", "cyber", "vinyl", "minimal", "custom"}
 	// Per-button Color FX matrix for PRIME 4+'s 4 physical Sweep FX buttons (Filter, Echo, Wash, Noise).
 	uiColorFxSlotStyleDefaults = []string{"stock", "stock", "stock", "stock"}
 	uiColorFxSlotStyles        = []string{"stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
@@ -795,8 +802,8 @@ func (s *Server) loadUI() uiSettings {
 		case "ime_fuzzy":
 			v.ImeFuzzy = val != "0" && !strings.EqualFold(val, "false")
 		case "ui_theme":
-			if slices.Contains(uiThemes, val) {
-				v.UiTheme = val
+			if norm, ok := normalizeUiTheme(val); ok {
+				v.UiTheme = norm
 			}
 		case "boot_anim":
 			if slices.Contains(uiBootAnims, val) {
@@ -1914,12 +1921,13 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		if !q.Has("uiTheme") {
 			val = q.Get("ui_theme")
 		}
-		if !slices.Contains(uiThemes, val) {
+		norm, ok := normalizeUiTheme(val)
+		if !ok {
 			s.uiMu.Unlock()
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
-		v.UiTheme = val
+		v.UiTheme = norm
 	}
 	if q.Has("bootAnim") || q.Has("boot_anim") {
 		val := q.Get("bootAnim")

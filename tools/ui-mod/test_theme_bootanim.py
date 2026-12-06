@@ -110,21 +110,24 @@ Loader {
 """
 
 VERIFIED_STYLE_KEYS = {
-    "base01Color", "opaqueBase01Color",
+    "base01Color", "opaqueBase01Color", "surfaceCast01Color",
     "surface01Color", "surface02Color", "surface03Color", "surface04Color",
-    "font01Color", "font02Color", "fontStaticBrightColor",
-    "icon01Color", "icon02Color", "icon03Color",
-    "active01Color", "active02Color", "active03Color",
+    "font01Color", "font02Color", "fontStaticBrightColor", "fontInverted02Color",
+    "icon01Color", "icon02Color", "icon03Color", "iconStaticBrightColor",
+    "active01Color", "active02Color", "active03Color", "activeFauxOpacityColor", "activePadFontColor",
     "focus01Color", "focus02Color",
-    "loopActiveColor", "loopInactiveColor",
-    "stemsEnabledColor", "gridlinesColor",
+    "disabled01Color", "disabled02Color", "error01Color",
+    "loopActiveColor", "loopInactiveColor", "loopLabelBackgroundColor",
+    "stemsEnabledColor", "slicer01Color", "slicer02Color", "gridlinesColor",
+    "waveformRGBLowColor", "waveformRGBMidColor", "waveformRGBHighColor",
+    "waveformLowColor", "waveformMidColor", "waveformHighColor",
     "keyboardAlphanumericColor", "keyboardNonAlphanumericColor",
-    "screenSaverBackgroundColor",
+    "screenSaverBackgroundColor", "splashScreenBackgroundColor",
     "deckBlueColor", "deckCyanColor", "deckGreenColor", "deckLimeColor",
     "deckOrangeColor", "deckPurpleColor", "deckRedColor", "deckYellowColor",
 }
 
-PRESET_IDS = ("club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth")
+PRESET_IDS = ("gothic-void", "cyber-booth", "aurora-nebula", "sakura-night")
 BOOT_ANIM_IDS = ("stock", "cyber", "vinyl", "minimal", "custom")
 
 
@@ -270,10 +273,10 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
         self.assertIn("readonly property bool ackActive: splashscreen.hasConfirmation && splashscreen.isReady", splash)
         self.assertIn("visible: !splashscreen.ackActive && splashscreen.bootAnim !== \"stock\"", splash)
 
-        # Cold-start local reader and all 4 custom boot modes
+        # Cold-start local QML config + loopback HTTP reader (no Qt6-blocked file:// XHR) and all 4 custom boot modes
         self.assertIn("function readBootSplashConfig()", splash)
-        self.assertIn("file:///data/enginex/ui/settings.conf", splash)
-        self.assertIn("file:///data/enginex/ui/boot-splash.json", splash)
+        self.assertIn("file:///data/enginex/ui/boot-splash-config.qml", splash)
+        self.assertIn("http://127.0.0.1:8080/v1/enginex/theme", splash)
         self.assertIn('EngineX_BootMode_cyber', splash)
         self.assertIn('EngineX_BootMode_vinyl', splash)
         self.assertIn('EngineX_BootMode_minimal', splash)
@@ -298,24 +301,28 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
             "property int scThemeRev: 0",
             "property int scBootPreviewSeq: -1",
             'property string scWallpaperUrl: ""',
-            "property int scWallpaperOpacity: 45",
+            "property int scWallpaperOpacity: 72",
+            "property int scWallpaperFocalX: 50",
+            "property int scWallpaperFocalY: 50",
+            "property int scWallpaperScale: 100",
             'typeof Style === "undefined" || !Style',
             'typeof Style.resetTheme === "function"',
             "(k in Style)",
             "http://127.0.0.1:8080/v1/enginex/theme",
-            "file:///data/enginex/ui/custom-theme.json",
-            "file:///data/enginex/ui/boot-splash.json",
+            "activeFauxOpacityColor: true",
+            "waveformRGBLowColor: true",
         ):
             self.assertIn(tok, bp.SERVICES_MAIN)
 
         for preset in PRESET_IDS:
             self.assertIn(f'"{preset}":', bp.SERVICES_MAIN)
 
-        # Wallpaper overlay behind UI (z: -999, never captures touch) + scrim
+        # DreamSkin continuous artwork layer behind UI (z: -999, never captures touch) + safe-area vignette scrim
+        self.assertIn("id: scCustomWallpaperLayer", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("id: scCustomWallpaper", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("z: -999", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("enabled: false", bp.CUSTOM_WALLPAPER_LAYER)
-        self.assertIn('visible: root.scWallpaperUrl !== "" && root.scUiTheme === "custom"', bp.CUSTOM_WALLPAPER_LAYER)
+        self.assertIn('visible: root.scActiveDreamSkinArt !== ""', bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("id: scCustomWallpaperScrim", bp.CUSTOM_WALLPAPER_LAYER)
 
         # Live boot animation preview overlay (3.5s timer + tap-to-dismiss)
@@ -367,8 +374,8 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
         # Verify all 4 languages in load_dict() and encoded_dicts() with zero collisions
         rows = bp.load_dict()
         required_keys = (
-            "UI Skin", "Stock", "Club OLED", "Cyber Neon", "Club Pro Blue",
-            "Emerald Pulse", "Crimson Club", "Custom",
+            "UI Skin", "Stock", "Gothic Void", "Cyber Booth", "Aurora Nebula",
+            "Sakura Midnight", "Custom",
             "Boot Animation", "Cyber Pulse", "Vinyl Spin", "Minimal Dark",
             "StageLinQ Bridge", "Boot Animation Preview", "Tap to dismiss",
         )
@@ -393,7 +400,7 @@ class ThemeBootAnimRuntimeTest(unittest.TestCase):
         fns = [
             extract_service_function(n)
             for n in (
-                "scSameItems", "scFxMsApply", "scFxMsInteger",
+                "scSameItems", "scFxMsApply", "scFxMsInteger", "scNormalizeUiTheme",
                 "scReadLocalText", "scApplyUiTheme", "scApplyThemePayload",
                 "scLoadLocalCustomTheme", "scFetchCustomTheme", "scBootstrapUiTheme",
                 "scTriggerBootPreview", "scDismissBootPreview",
@@ -402,6 +409,7 @@ class ThemeBootAnimRuntimeTest(unittest.TestCase):
         ]
         style_keys_js = extract_service_obj("scStyleColorKeys")
         palettes_js = extract_service_obj("scUiThemePalettes")
+        art_files_js = extract_service_obj("scDreamSkinArtFiles")
 
         script = f"""
 const assert = require('node:assert/strict');
@@ -468,7 +476,8 @@ const state = {{
     Style, XMLHttpRequest,
     scUiTheme: "stock", scBootAnim: "stock", scStageLinqRelay: false,
     scThemeRev: 0, scBootPreviewSeq: -1, scBootPreviewSynced: false,
-    scWallpaperUrl: "", scWallpaperOpacity: 45,
+    scWallpaperUrl: "", scWallpaperPresetArt: "", scWallpaperOpacity: 72,
+    scWallpaperFocalX: 50, scWallpaperFocalY: 50, scWallpaperScale: 100,
     scCustomThemeColors: {{}}, scThemeXhr: null, scThemeReqSeq: 0,
     scBootPreviewVisible: false, scBootPreviewCustomUrl: "",
     scBootPreviewTimer: {{
@@ -498,17 +507,20 @@ const ctx = new Proxy(state, {{
 vm.createContext(ctx);
 state.scStyleColorKeys = vm.runInContext("(" + {json.dumps(style_keys_js)} + ")", ctx);
 state.scUiThemePalettes = vm.runInContext("(" + {json.dumps(palettes_js)} + ")", ctx);
+state.scDreamSkinArtFiles = vm.runInContext("(" + {json.dumps(art_files_js)} + ")", ctx);
 for (const src of {json.dumps(fns)}) vm.runInContext(src, ctx);
 
-// 1. All 5 built-in presets call Style.resetTheme() first and apply valid verified hex tokens
+// 1. All 4 built-in DreamSkin presets reset first, use transparent base01Color + smoked-glass surface01Color
 const hexRe = /^#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{8}})$/;
 for (const preset of PRESETS) {{
     const before = resetCalls;
     state.scUiTheme = preset;
     state.scApplyUiTheme();
     assert.equal(resetCalls, before + 1, "resetTheme must run before " + preset);
+    assert.equal(styleWrites.base01Color, "#00000000", preset + " must use transparent base01Color for continuous artwork");
+    assert.equal(styleWrites.surface01Color.length, 9, preset + " must use #AARRGGBB smoked-glass surface01Color");
     const written = Object.keys(styleWrites);
-    assert.ok(written.length >= 18, preset + " should set full palette");
+    assert.ok(written.length >= 25, preset + " should set full smoked-glass palette");
     for (const k of written) {{
         assert.ok(VERIFIED_KEYS.includes(k), preset + " wrote unverified key " + k);
         assert.match(styleWrites[k], hexRe, preset + " invalid hex for " + k);
@@ -525,7 +537,7 @@ assert.deepEqual(styleWrites, {{}});
 // 3. Custom theme filters unverified keys, rejects bad hex, survives throwing setter
 state.scUiTheme = "custom";
 state.scCustomThemeColors = {{
-    base01Color: "#010203",
+    base01Color: "#00000000",
     active01Color: "#ff00aa",
     font02Color: "#ffffffcc",
     resetTheme: "#111111",
@@ -536,22 +548,22 @@ state.scCustomThemeColors = {{
 throwOnKey = "surface02Color";
 state.scApplyUiTheme();
 throwOnKey = "";
-assert.equal(styleWrites.base01Color, "#010203");
+assert.equal(styleWrites.base01Color, "#00000000");
 assert.equal(styleWrites.active01Color, "#ff00aa");
 assert.equal(styleWrites.font02Color, "#ffffffcc");
 assert.equal(styleWrites.surface01Color, undefined);
 assert.equal(styleWrites.evilProp, undefined);
 assert.equal(typeof Style.resetTheme, "function");
 
-// 4. Optimistic scApplyQuery
+// 4. Optimistic scApplyQuery (including legacy alias cyber-neon -> cyber-booth)
 state.scApplyQuery("uiTheme=cyber-neon&bootAnim=vinyl&stageLinqRelay=1");
-assert.equal(state.scUiTheme, "cyber-neon");
+assert.equal(state.scUiTheme, "cyber-booth");
 assert.equal(state.scBootAnim, "vinyl");
 assert.equal(state.scStageLinqRelay, true);
 assert.equal(styleWrites.active01Color, "#00e5ff");
 // Bogus values rejected
 state.scApplyQuery("uiTheme=bogus&bootAnim=nope&stageLinqRelay=0");
-assert.equal(state.scUiTheme, "cyber-neon");
+assert.equal(state.scUiTheme, "cyber-booth");
 assert.equal(state.scBootAnim, "vinyl");
 assert.equal(state.scStageLinqRelay, false);
 
@@ -569,7 +581,7 @@ assert.equal(state.scBootPreviewSeq, 5);
 assert.equal(state.scBootPreviewVisible, false, "must NOT preview on initial sync");
 assert.equal(previewTimerRestarts, 0);
 
-// themeRev bump triggered GET /v1/enginex/theme -> respond with custom colors + wallpaper
+// themeRev bump triggered GET /v1/enginex/theme -> respond with custom colors + wallpaper + focal framing
 assert.ok(httpRequests.length >= 1);
 const themeReq = httpRequests[httpRequests.length - 1];
 assert.equal(themeReq.method, "GET");
@@ -578,27 +590,35 @@ themeReq.readyState = 4;
 themeReq.status = 200;
 themeReq.responseText = JSON.stringify({{
     uiTheme: "custom",
-    customTheme: {{ colors: {{ base01Color: "#0a0b0c", active01Color: "#00ff88" }}, wallpaperOpacity: 60 }},
-    wallpaper: {{ present: true, file: "wallpaper.jpg", opacity: 60 }},
+    customTheme: {{ colors: {{ base01Color: "#00000000", active01Color: "#00ff88" }}, wallpaperOpacity: 60, focalX: 30, focalY: 70, wallpaperScale: 120 }},
+    wallpaper: {{ present: true, file: "wallpaper.jpg", opacity: 60, focalX: 30, focalY: 70, scale: 120 }},
     bootSplash: {{ present: true, file: "boot-splash.webp" }},
 }});
 themeReq.onreadystatechange();
-assert.equal(styleWrites.base01Color, "#0a0b0c");
+assert.equal(styleWrites.base01Color, "#00000000");
 assert.equal(styleWrites.active01Color, "#00ff88");
 assert.equal(state.scWallpaperUrl, "file:///data/enginex/ui/wallpaper.jpg");
 assert.equal(state.scWallpaperOpacity, 60);
+assert.equal(state.scWallpaperFocalX, 30);
+assert.equal(state.scWallpaperFocalY, 70);
+assert.equal(state.scWallpaperScale, 120);
 
 // Unchanged bootPreviewSeq does NOT trigger preview
 state.scApply({{ bootPreviewSeq: 5 }});
 assert.equal(state.scBootPreviewVisible, false);
 assert.equal(previewTimerRestarts, 0);
 
-// Subsequent increment DOES trigger preview and reads boot-splash.json for custom mode
-localFiles["file:///data/enginex/ui/boot-splash.json"] = JSON.stringify({{ file: "boot-splash.gif", mime: "image/gif", rev: 2 }});
+// Subsequent increment DOES trigger preview and refreshes bootSplash via loopback HTTP /v1/enginex/theme
 state.scApply({{ bootPreviewSeq: 6 }});
 assert.equal(state.scBootPreviewVisible, true);
-assert.equal(state.scBootPreviewCustomUrl, "file:///data/enginex/ui/boot-splash.gif");
 assert.equal(previewTimerRestarts, 1);
+const prevReq = httpRequests[httpRequests.length - 1];
+assert.equal(prevReq.url, "http://127.0.0.1:8080/v1/enginex/theme");
+prevReq.readyState = 4;
+prevReq.status = 200;
+prevReq.responseText = JSON.stringify({{ bootAnim: "custom", bootSplash: {{ present: true, file: "boot-splash.gif" }} }});
+prevReq.onreadystatechange();
+assert.equal(state.scBootPreviewCustomUrl, "file:///data/enginex/ui/boot-splash.gif");
 
 // Tap-to-dismiss stops timer and hides overlay
 state.scDismissBootPreview();
@@ -617,12 +637,12 @@ state.scApplyThemePayload({{ colors: {{}}, wallpaperFile: "../etc/passwd", wallp
 assert.equal(state.scWallpaperUrl, "");
 assert.equal(state.scWallpaperOpacity, 90);
 
-// 6. scParseSettingsConf parses ui_theme, boot_anim, stagelinq_relay & resets defaults
+// 6. scParseSettingsConf parses ui_theme (and normalizes legacy aliases), boot_anim, stagelinq_relay & resets defaults
 state.scParseSettingsConf("ui_theme=emerald-pulse\\nboot_anim=cyber\\nstagelinq_relay=1\\n");
-assert.equal(state.scUiTheme, "emerald-pulse");
+assert.equal(state.scUiTheme, "aurora-nebula");
 assert.equal(state.scBootAnim, "cyber");
 assert.equal(state.scStageLinqRelay, true);
-assert.equal(styleWrites.active01Color, "#00e676");
+assert.equal(styleWrites.active01Color, "#38e8d5");
 
 state.scParseSettingsConf("ui_theme=invalid\\nboot_anim=invalid\\nstagelinq_relay=0\\n");
 assert.equal(state.scUiTheme, "stock");
@@ -630,20 +650,31 @@ assert.equal(state.scBootAnim, "stock");
 assert.equal(state.scStageLinqRelay, false);
 assert.deepEqual(styleWrites, {{}});
 
-// 7. Cold-start bootstrap from local files before stream-sync HTTP responds
-localFiles["file:///data/enginex/ui/settings.conf"] = "ui_theme=custom\\nboot_anim=minimal\\nstagelinq_relay=1\\n";
-localFiles["file:///data/enginex/ui/custom-theme.json"] = JSON.stringify({{
-    colors: {{ base01Color: "#040506", active01Color: "#ffaa00" }},
-    wallpaperFile: "wallpaper.png",
-    wallpaperOpacity: 35,
-}});
+// 7. Cold-start bootstrap fetches live loopback HTTP /v1/enginex/theme (no Qt6-blocked file:// XHR)
 state.scBootstrapUiTheme();
+const bootReq = httpRequests[httpRequests.length - 1];
+assert.equal(bootReq.method, "GET");
+assert.equal(bootReq.url, "http://127.0.0.1:8080/v1/enginex/theme");
+bootReq.readyState = 4;
+bootReq.status = 200;
+bootReq.responseText = JSON.stringify({{
+    uiTheme: "custom",
+    bootAnim: "minimal",
+    stageLinqRelay: true,
+    customTheme: {{
+        colors: {{ base01Color: "#00000000", active01Color: "#ffaa00", focus01Color: "#b338280e" }},
+        wallpaperFile: "wallpaper.png",
+        wallpaperOpacity: 75,
+    }},
+}});
+bootReq.onreadystatechange();
 assert.equal(state.scUiTheme, "custom");
 assert.equal(state.scBootAnim, "minimal");
 assert.equal(state.scStageLinqRelay, true);
 assert.equal(state.scWallpaperUrl, "file:///data/enginex/ui/wallpaper.png");
-assert.equal(state.scWallpaperOpacity, 35);
+assert.equal(state.scWallpaperOpacity, 75);
 assert.equal(styleWrites.active01Color, "#ffaa00");
+assert.equal(styleWrites.focus01Color, "#b338280e");
 
 console.log("THEME_BOOTANIM_JS_PASS");
 """
@@ -655,24 +686,35 @@ console.log("THEME_BOOTANIM_JS_PASS");
         # Never block the Qt GUI thread with synchronous XMLHttpRequest anywhere in build_packs.py
         self.assertNotRegex(BUILD_PACKS.read_text(encoding="utf-8"), r"\.open\([^\n]*, false\)")
         splash = apply_splash_edits()
-        m_read = re.search(r"        function readLocalText\(url, cb\) \{[\s\S]*?\n        \}", splash)
+        # Never issue Qt6-blocked file:// XMLHttpRequest in SplashScreen.qml
+        self.assertNotIn('open("GET", "file://', splash)
+        m_apply = re.search(r"        function applyBootConfig\(mode, splashFile\) \{[\s\S]*?\n        \}", splash)
         m_cfg = re.search(r"        function readBootSplashConfig\(\) \{[\s\S]*?\n        \}", splash)
-        self.assertIsNotNone(m_read)
+        self.assertIsNotNone(m_apply)
         self.assertIsNotNone(m_cfg)
 
         script = f"""
 const assert = require('node:assert/strict');
 const vm = require('vm');
-let files = {{}};
+let localObj = null;
+let httpResp = null;
 let shouldThrow = false;
+const Component = {{ Ready: 1, Error: 3 }};
+const Qt = {{
+    createComponent(url) {{
+        assert.equal(url, "file:///data/enginex/ui/boot-splash-config.qml");
+        if (!localObj) return {{ status: Component.Error }};
+        return {{ status: Component.Ready, createObject() {{ return localObj; }} }};
+    }}
+}};
 class XMLHttpRequest {{
     open(m, u) {{ this.url = u; this.readyState = 1; }}
     send() {{
         if (shouldThrow) throw new Error("io fail");
         this.readyState = 4;
-        if (this.url in files) {{
+        if (httpResp !== null) {{
             this.status = 200;
-            this.responseText = files[this.url];
+            this.responseText = httpResp;
         }} else {{
             this.status = 404;
             this.responseText = "";
@@ -680,46 +722,50 @@ class XMLHttpRequest {{
         if (typeof this.onreadystatechange === "function") this.onreadystatechange();
     }}
 }}
-const ctx = {{ bootAnim: "stock", customSplashUrl: "", XMLHttpRequest, JSON, String }};
+const ctx = {{ bootAnim: "stock", customSplashUrl: "", Qt, Component, XMLHttpRequest, JSON, String }};
 vm.createContext(ctx);
-vm.runInContext({json.dumps(m_read.group(0))}, ctx);
+vm.runInContext({json.dumps(m_apply.group(0))}, ctx);
 vm.runInContext({json.dumps(m_cfg.group(0))}, ctx);
 
-// Missing files -> stock
+// Missing config & offline HTTP -> stock
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "stock");
 assert.equal(ctx.customSplashUrl, "");
 
-// Built-in preset
-files["file:///data/enginex/ui/settings.conf"] = "lang=zh-Hans\\nboot_anim=cyber\\n";
+// 0ms local boot-splash-config.qml works even before stream-sync HTTP responds
+localObj = {{ bootAnim: "cyber", customSplashFile: "", destroy() {{}} }};
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "cyber");
 assert.equal(ctx.customSplashUrl, "");
 
-// Custom GIF splash via boot-splash.json
-files["file:///data/enginex/ui/settings.conf"] = "boot_anim=custom\\n";
-files["file:///data/enginex/ui/boot-splash.json"] = JSON.stringify({{ file: "boot-splash.gif", mime: "image/gif", rev: 1 }});
+// Custom GIF splash via boot-splash-config.qml
+localObj = {{ bootAnim: "custom", customSplashFile: "boot-splash.gif", destroy() {{}} }};
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "custom");
 assert.equal(ctx.customSplashUrl, "file:///data/enginex/ui/boot-splash.gif");
 
-// Path traversal blocked
-files["file:///data/enginex/ui/boot-splash.json"] = JSON.stringify({{ file: "../../etc/shadow" }});
-ctx.readBootSplashConfig();
-assert.equal(ctx.bootAnim, "custom");
-assert.equal(ctx.customSplashUrl, "");
-
-// Malformed JSON falls back safely to stock
-files["file:///data/enginex/ui/boot-splash.json"] = "{{bad json";
+// Path traversal blocked -> safe fallback to stock
+localObj = {{ bootAnim: "custom", customSplashFile: "../../etc/shadow", destroy() {{}} }};
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "stock");
 assert.equal(ctx.customSplashUrl, "");
 
-// XHR exception falls back safely to stock
+// Loopback HTTP response updates bootAnim & customSplashUrl cleanly
+localObj = null;
+httpResp = JSON.stringify({{ bootAnim: "custom", bootSplash: {{ present: true, file: "boot-splash.webp" }} }});
+ctx.readBootSplashConfig();
+assert.equal(ctx.bootAnim, "custom");
+assert.equal(ctx.customSplashUrl, "file:///data/enginex/ui/boot-splash.webp");
+
+// Malformed JSON / XHR error leaves safe state
+ctx.bootAnim = "stock";
+ctx.customSplashUrl = "";
+httpResp = "{{bad json";
+ctx.readBootSplashConfig();
+assert.equal(ctx.bootAnim, "stock");
 shouldThrow = true;
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "stock");
-assert.equal(ctx.customSplashUrl, "");
 
 console.log("SPLASH_CONFIG_JS_PASS");
 """
@@ -797,6 +843,9 @@ class ThemeBootAnimReal540BuildTest(unittest.TestCase):
                     self.assertIn('objectName: "EngineX_StageLinqRelay"', dev_text)
                     for lbl in expected_labels[lang]:
                         self.assertIn(lbl, dev_text, (lang, lbl))
+
+            for preset in PRESET_IDS:
+                self.assertTrue((out / "icons/dreamskins" / f"{preset}.jpg").is_file(), f"missing bundled dreamskin art for {preset}")
 
 
 if __name__ == "__main__":

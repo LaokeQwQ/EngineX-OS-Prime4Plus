@@ -874,86 +874,144 @@ SERVICES_MAIN = """
 	property int scBootPreviewSeq: -1
 	property bool scBootPreviewSynced: false
 	property string scWallpaperUrl: ""
-	property int scWallpaperOpacity: 45
+	property string scWallpaperPresetArt: ""
+	property int scWallpaperOpacity: 72
+	property int scWallpaperFocalX: 50
+	property int scWallpaperFocalY: 50
+	property int scWallpaperScale: 100
 	property var scCustomThemeColors: ({})
 	property var scThemeXhr: null
 	property int scThemeReqSeq: 0
 	property bool scBootPreviewVisible: false
 	property string scBootPreviewCustomUrl: ""
+	readonly property var scDreamSkinArtFiles: ({
+		"gothic-void": "gothic-void.jpg",
+		"cyber-booth": "cyber-booth.jpg",
+		"aurora-nebula": "aurora-nebula.jpg",
+		"sakura-night": "sakura-night.jpg"
+	})
+	readonly property var scDreamSkinPresetOpacity: ({
+		"gothic-void": 76,
+		"cyber-booth": 78,
+		"aurora-nebula": 74,
+		"sakura-night": 76
+	})
+	readonly property string scActiveDreamSkinArt: {
+		if (scUiTheme === "stock") return ""
+		if (scUiTheme === "custom") {
+			if (scWallpaperUrl !== "") return scWallpaperUrl
+			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
+				return "file:///data/enginex/ui/icons/dreamskins/" + scDreamSkinArtFiles[scWallpaperPresetArt]
+			return ""
+		}
+		const f = scDreamSkinArtFiles[scUiTheme]
+		return f ? ("file:///data/enginex/ui/icons/dreamskins/" + f) : ""
+	}
+	readonly property string scActiveDreamSkinFallbackArt: {
+		if (scUiTheme === "stock") return ""
+		if (scUiTheme === "custom") {
+			if (scWallpaperUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/wallpaper?rev=" + scThemeRev
+			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
+				return "http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scWallpaperPresetArt
+			return ""
+		}
+		return scDreamSkinArtFiles[scUiTheme] ? ("http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scUiTheme) : ""
+	}
+	readonly property int scEffectiveWallpaperOpacity: {
+		if (scUiTheme === "custom") return Math.max(0, Math.min(90, scWallpaperOpacity))
+		return scDreamSkinPresetOpacity[scUiTheme] || 76
+	}
+	readonly property int scEffectiveFocalX: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalX)) : 50
+	readonly property int scEffectiveFocalY: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalY)) : 50
+	readonly property int scEffectiveWallpaperScale: scUiTheme === "custom" ? Math.max(100, Math.min(160, scWallpaperScale)) : 100
+	function scNormalizeUiTheme(v) {
+		if (typeof v !== "string") return ""
+		const s = v.trim()
+		const valid = ["stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"]
+		if (valid.indexOf(s) >= 0) return s
+		const aliases = {
+			"club-oled": "gothic-void",
+			"cyber-neon": "cyber-booth",
+			"pioneer-pro": "aurora-nebula",
+			"emerald-pulse": "aurora-nebula",
+			"crimson-booth": "sakura-night"
+		}
+		return aliases[s] || ""
+	}
 	readonly property var scStyleColorKeys: ({
-		base01Color: true, opaqueBase01Color: true,
+		base01Color: true, opaqueBase01Color: true, surfaceCast01Color: true,
 		surface01Color: true, surface02Color: true, surface03Color: true, surface04Color: true,
-		font01Color: true, font02Color: true, fontStaticBrightColor: true,
-		icon01Color: true, icon02Color: true, icon03Color: true,
+		font01Color: true, font02Color: true, fontStaticBrightColor: true, fontInverted02Color: true,
+		icon01Color: true, icon02Color: true, icon03Color: true, iconStaticBrightColor: true,
 		active01Color: true, active02Color: true, active03Color: true,
+		activeFauxOpacityColor: true, activePadFontColor: true,
 		focus01Color: true, focus02Color: true,
-		loopActiveColor: true, loopInactiveColor: true,
-		stemsEnabledColor: true, gridlinesColor: true,
+		disabled01Color: true, disabled02Color: true, error01Color: true,
+		loopActiveColor: true, loopInactiveColor: true, loopLabelBackgroundColor: true,
+		stemsEnabledColor: true, slicer01Color: true, slicer02Color: true, gridlinesColor: true,
+		waveformRGBLowColor: true, waveformRGBMidColor: true, waveformRGBHighColor: true,
+		waveformLowColor: true, waveformMidColor: true, waveformHighColor: true,
 		keyboardAlphanumericColor: true, keyboardNonAlphanumericColor: true,
-		screenSaverBackgroundColor: true,
+		screenSaverBackgroundColor: true, splashScreenBackgroundColor: true,
 		deckBlueColor: true, deckCyanColor: true, deckGreenColor: true, deckLimeColor: true,
 		deckOrangeColor: true, deckPurpleColor: true, deckRedColor: true, deckYellowColor: true
 	})
 	readonly property var scUiThemePalettes: ({
-		"club-oled": {
-			base01Color: "#050608", opaqueBase01Color: "#050608",
-			surface01Color: "#0d1015", surface02Color: "#12161d", surface03Color: "#171c24", surface04Color: "#1d222b",
-			font01Color: "#a6b0c0", font02Color: "#f5f7fa", fontStaticBrightColor: "#ffffff",
-			icon01Color: "#9ca6b6", icon02Color: "#f5f7fa", icon03Color: "#636c7a",
-			active01Color: "#ffb300", active02Color: "#ff8f00", active03Color: "#5c3e00",
-			focus01Color: "#ffb300", focus02Color: "#8a5a00",
-			loopActiveColor: "#ffb300", loopInactiveColor: "#3b424f",
-			stemsEnabledColor: "#ffd54f", gridlinesColor: "#232934",
-			keyboardAlphanumericColor: "#181d25", keyboardNonAlphanumericColor: "#101319",
-			screenSaverBackgroundColor: "#000000"
+		"gothic-void": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc08090e", surfaceCast01Color: "#b008090e",
+			surface01Color: "#7c08090e", surface02Color: "#9c10121a", surface03Color: "#b81a1c24", surface04Color: "#cc2c2a26",
+			font01Color: "#c9c5bd", font02Color: "#fffaf0", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#090806",
+			icon01Color: "#c4bfb4", icon02Color: "#fff8e7", icon03Color: "#807b70", iconStaticBrightColor: "#ffffff",
+			active01Color: "#f5b841", active02Color: "#d49622", active03Color: "#4a340b",
+			activeFauxOpacityColor: "#332408", activePadFontColor: "#090806",
+			focus01Color: "#b338280e", focus02Color: "#cc573e14",
+			disabled01Color: "#6d6b66", disabled02Color: "#80101116", error01Color: "#ff5c5c",
+			loopActiveColor: "#9ef5b841", loopInactiveColor: "#52f5b841", loopLabelBackgroundColor: "#cc08090e",
+			stemsEnabledColor: "#ffb74d", slicer01Color: "#f5b841", slicer02Color: "#ffe082", gridlinesColor: "#66807458",
+			keyboardAlphanumericColor: "#ba242220", keyboardNonAlphanumericColor: "#a8111116",
+			screenSaverBackgroundColor: "#050508", splashScreenBackgroundColor: "#050508"
 		},
-		"cyber-neon": {
-			base01Color: "#080a14", opaqueBase01Color: "#080a14",
-			surface01Color: "#11162a", surface02Color: "#161c34", surface03Color: "#1b223f", surface04Color: "#20294a",
-			font01Color: "#98a9cf", font02Color: "#eef6ff", fontStaticBrightColor: "#ffffff",
-			icon01Color: "#8fa5d1", icon02Color: "#e8f7ff", icon03Color: "#5a6a91",
-			active01Color: "#00e5ff", active02Color: "#18ffff", active03Color: "#004d66",
-			focus01Color: "#ff2a85", focus02Color: "#7a1848",
-			loopActiveColor: "#00e5ff", loopInactiveColor: "#2a355c",
-			stemsEnabledColor: "#ff2a85", gridlinesColor: "#263159",
-			keyboardAlphanumericColor: "#1a213d", keyboardNonAlphanumericColor: "#12172b",
-			screenSaverBackgroundColor: "#05070e"
+		"cyber-booth": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc060a16", surfaceCast01Color: "#b0060a16",
+			surface01Color: "#7c060b18", surface02Color: "#9c0c1428", surface03Color: "#b8141f3b", surface04Color: "#cc223259",
+			font01Color: "#b5c9e8", font02Color: "#f2f8ff", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#060a16",
+			icon01Color: "#a9c2e6", icon02Color: "#eef8ff", icon03Color: "#687da3", iconStaticBrightColor: "#ffffff",
+			active01Color: "#00e5ff", active02Color: "#00b4d8", active03Color: "#00445c",
+			activeFauxOpacityColor: "#002e40", activePadFontColor: "#050912",
+			focus01Color: "#b30e2f4a", focus02Color: "#cc1a4a70",
+			disabled01Color: "#5e7094", disabled02Color: "#800a1021", error01Color: "#ff3d7f",
+			loopActiveColor: "#9e00e5ff", loopInactiveColor: "#5200e5ff", loopLabelBackgroundColor: "#cc060a16",
+			stemsEnabledColor: "#ff2a85", slicer01Color: "#00e5ff", slicer02Color: "#ff2a85", gridlinesColor: "#663c598a",
+			keyboardAlphanumericColor: "#ba1b2645", keyboardNonAlphanumericColor: "#a80d1426",
+			screenSaverBackgroundColor: "#04060d", splashScreenBackgroundColor: "#04060d"
 		},
-		"pioneer-pro": {
-			base01Color: "#121417", opaqueBase01Color: "#121417",
-			surface01Color: "#1b1f26", surface02Color: "#21262f", surface03Color: "#262c36", surface04Color: "#2c333d",
-			font01Color: "#a2acb8", font02Color: "#f2f5f9", fontStaticBrightColor: "#ffffff",
-			icon01Color: "#99a4b2", icon02Color: "#eef2f7", icon03Color: "#646e7c",
-			active01Color: "#1e90ff", active02Color: "#4da6ff", active03Color: "#103d6e",
-			focus01Color: "#ff6b00", focus02Color: "#8c3d00",
-			loopActiveColor: "#ff6b00", loopInactiveColor: "#38414e",
-			stemsEnabledColor: "#1e90ff", gridlinesColor: "#323a46",
-			keyboardAlphanumericColor: "#242a33", keyboardNonAlphanumericColor: "#191d24",
-			screenSaverBackgroundColor: "#0a0c0e"
+		"aurora-nebula": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc060c17", surfaceCast01Color: "#b0060c17",
+			surface01Color: "#7c060e1a", surface02Color: "#9c0c1829", surface03Color: "#b813243b", surface04Color: "#cc1e3654",
+			font01Color: "#b8d4e0", font02Color: "#f0fcff", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#050b12",
+			icon01Color: "#adcdd9", icon02Color: "#ebfcff", icon03Color: "#658594", iconStaticBrightColor: "#ffffff",
+			active01Color: "#38e8d5", active02Color: "#0ea5e9", active03Color: "#0b4a4e",
+			activeFauxOpacityColor: "#073136", activePadFontColor: "#050b12",
+			focus01Color: "#b30e3242", focus02Color: "#cc184f66",
+			disabled01Color: "#5c7887", disabled02Color: "#800a1421", error01Color: "#ff5e73",
+			loopActiveColor: "#9e38e8d5", loopInactiveColor: "#5238e8d5", loopLabelBackgroundColor: "#cc060c17",
+			stemsEnabledColor: "#38bdf8", slicer01Color: "#38e8d5", slicer02Color: "#38bdf8", gridlinesColor: "#663b6478",
+			keyboardAlphanumericColor: "#ba182b42", keyboardNonAlphanumericColor: "#a80c1726",
+			screenSaverBackgroundColor: "#04080f", splashScreenBackgroundColor: "#04080f"
 		},
-		"emerald-pulse": {
-			base01Color: "#07110d", opaqueBase01Color: "#07110d",
-			surface01Color: "#0f1f19", surface02Color: "#132720", surface03Color: "#173026", surface04Color: "#1c382d",
-			font01Color: "#93b8a8", font02Color: "#ecfff6", fontStaticBrightColor: "#ffffff",
-			icon01Color: "#8ab3a1", icon02Color: "#e3fff1", icon03Color: "#537365",
-			active01Color: "#00e676", active02Color: "#69f0ae", active03Color: "#00522b",
-			focus01Color: "#00c853", focus02Color: "#0e5c35",
-			loopActiveColor: "#00e676", loopInactiveColor: "#27473a",
-			stemsEnabledColor: "#1de9b6", gridlinesColor: "#224235",
-			keyboardAlphanumericColor: "#162d24", keyboardNonAlphanumericColor: "#0e1e18",
-			screenSaverBackgroundColor: "#040a07"
-		},
-		"crimson-booth": {
-			base01Color: "#11090c", opaqueBase01Color: "#11090c",
-			surface01Color: "#1d1015", surface02Color: "#231319", surface03Color: "#29171e", surface04Color: "#301b23",
-			font01Color: "#c29ea9", font02Color: "#fff0f4", fontStaticBrightColor: "#ffffff",
-			icon01Color: "#b8919e", icon02Color: "#ffe8ee", icon03Color: "#785360",
-			active01Color: "#ff3b5c", active02Color: "#ff9100", active03Color: "#691426",
-			focus01Color: "#ff9100", focus02Color: "#802235",
-			loopActiveColor: "#ff9100", loopInactiveColor: "#422731",
-			stemsEnabledColor: "#ff3b5c", gridlinesColor: "#3d232d",
-			keyboardAlphanumericColor: "#28161d", keyboardNonAlphanumericColor: "#1a0e13",
-			screenSaverBackgroundColor: "#090406"
+		"sakura-night": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc0c0812", surfaceCast01Color: "#b00c0812",
+			surface01Color: "#7c0d0914", surface02Color: "#9c171022", surface03Color: "#b8241833", surface04Color: "#cc382447",
+			font01Color: "#d4bcc9", font02Color: "#fff5f9", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#10070d",
+			icon01Color: "#ccb2c0", icon02Color: "#fff0f6", icon03Color: "#856878", iconStaticBrightColor: "#ffffff",
+			active01Color: "#ff5e8e", active02Color: "#e03e70", active03Color: "#57172d",
+			activeFauxOpacityColor: "#3b0f1e", activePadFontColor: "#ffffff",
+			focus01Color: "#b33d152b", focus02Color: "#cc5e2042",
+			disabled01Color: "#7c6270", disabled02Color: "#80120c1a", error01Color: "#ff4d6a",
+			loopActiveColor: "#9effb74d", loopInactiveColor: "#52ffb74d", loopLabelBackgroundColor: "#cc0c0812",
+			stemsEnabledColor: "#ffb74d", slicer01Color: "#ff5e8e", slicer02Color: "#ffb74d", gridlinesColor: "#666e465c",
+			keyboardAlphanumericColor: "#ba291b33", keyboardNonAlphanumericColor: "#a8140e1f",
+			screenSaverBackgroundColor: "#07050a", splashScreenBackgroundColor: "#07050a"
 		}
 	})
 	Timer {
@@ -980,7 +1038,7 @@ SERVICES_MAIN = """
 		try {
 			if (typeof Style === "undefined" || !Style) return
 			if (typeof Style.resetTheme === "function") Style.resetTheme()
-			const mode = typeof scUiTheme === "string" ? scUiTheme : "stock"
+			const mode = scNormalizeUiTheme(scUiTheme) || "stock"
 			if (mode === "stock") return
 			let palette = null
 			if (mode === "custom") {
@@ -1003,6 +1061,13 @@ SERVICES_MAIN = """
 	}
 	function scApplyThemePayload(data) {
 		if (!data || typeof data !== "object") return
+		const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+		if (typeof data.uiTheme === "string") {
+			const nt = scNormalizeUiTheme(data.uiTheme)
+			if (nt) scUiTheme = nt
+		}
+		if (typeof data.bootAnim === "string" && validAnims.indexOf(data.bootAnim) >= 0) scBootAnim = data.bootAnim
+		if (typeof data.stageLinqRelay === "boolean") scStageLinqRelay = data.stageLinqRelay
 		const colors = (data.customTheme && typeof data.customTheme.colors === "object" && data.customTheme.colors)
 			? data.customTheme.colors
 			: (typeof data.colors === "object" && data.colors ? data.colors : {})
@@ -1016,11 +1081,27 @@ SERVICES_MAIN = """
 			wf = data.wallpaperFile.trim()
 		}
 		if (wf && (wf.indexOf("/") >= 0 || wf.indexOf("\\\\") >= 0 || wf.indexOf("..") >= 0)) wf = ""
-		let op = typeof scWallpaperOpacity === "number" ? scWallpaperOpacity : 45
+		let pa = ""
+		if (data.wallpaper && typeof data.wallpaper.presetArt === "string") pa = data.wallpaper.presetArt.trim()
+		else if (data.customTheme && typeof data.customTheme.presetArt === "string") pa = data.customTheme.presetArt.trim()
+		scWallpaperPresetArt = (pa && scDreamSkinArtFiles[pa]) ? pa : ""
+		let op = typeof scWallpaperOpacity === "number" ? scWallpaperOpacity : 72
 		if (data.wallpaper && typeof data.wallpaper.opacity === "number") op = data.wallpaper.opacity
 		else if (data.customTheme && typeof data.customTheme.wallpaperOpacity === "number") op = data.customTheme.wallpaperOpacity
 		else if (typeof data.wallpaperOpacity === "number") op = data.wallpaperOpacity
 		scWallpaperOpacity = Math.max(0, Math.min(90, Math.round(op)))
+		let fx = typeof scWallpaperFocalX === "number" ? scWallpaperFocalX : 50
+		if (data.wallpaper && typeof data.wallpaper.focalX === "number") fx = data.wallpaper.focalX
+		else if (data.customTheme && typeof data.customTheme.focalX === "number") fx = data.customTheme.focalX
+		scWallpaperFocalX = Math.max(0, Math.min(100, Math.round(fx)))
+		let fy = typeof scWallpaperFocalY === "number" ? scWallpaperFocalY : 50
+		if (data.wallpaper && typeof data.wallpaper.focalY === "number") fy = data.wallpaper.focalY
+		else if (data.customTheme && typeof data.customTheme.focalY === "number") fy = data.customTheme.focalY
+		scWallpaperFocalY = Math.max(0, Math.min(100, Math.round(fy)))
+		let sc = typeof scWallpaperScale === "number" ? scWallpaperScale : 100
+		if (data.wallpaper && typeof data.wallpaper.scale === "number") sc = data.wallpaper.scale
+		else if (data.customTheme && typeof data.customTheme.wallpaperScale === "number") sc = data.customTheme.wallpaperScale
+		scWallpaperScale = Math.max(100, Math.min(160, Math.round(sc)))
 		const nextUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
 		if (nextUrl && nextUrl === scWallpaperUrl) scWallpaperUrl = ""
 		scWallpaperUrl = nextUrl
@@ -1032,17 +1113,7 @@ SERVICES_MAIN = """
 		scApplyUiTheme()
 	}
 	function scLoadLocalCustomTheme() {
-		scReadLocalText("file:///data/enginex/ui/custom-theme.json", function(raw) {
-			if (!raw) { scApplyUiTheme(); return }
-			try {
-				const data = JSON.parse(raw)
-				if (data && typeof data === "object") {
-					scApplyThemePayload(data)
-					return
-				}
-			} catch (e) {}
-			scApplyUiTheme()
-		})
+		scFetchCustomTheme()
 	}
 	function scFetchCustomTheme() {
 		try {
@@ -1063,40 +1134,12 @@ SERVICES_MAIN = """
 		} catch (e) {}
 	}
 	function scBootstrapUiTheme() {
-		scReadLocalText("file:///data/enginex/ui/settings.conf", function(conf) {
-			if (conf) {
-				const validThemes = ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
-				const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
-				const lines = conf.split(/\\r?\\n/)
-				for (let i = 0; i < lines.length; i++) {
-					const eq = lines[i].indexOf("=")
-					if (eq < 0) continue
-					const k = lines[i].slice(0, eq).trim()
-					const v = lines[i].slice(eq + 1).trim()
-					if (k === "ui_theme" && validThemes.indexOf(v) >= 0) scUiTheme = v
-					else if (k === "boot_anim" && validAnims.indexOf(v) >= 0) scBootAnim = v
-					else if (k === "stagelinq_relay") scStageLinqRelay = (v === "1" || v === "true")
-				}
-			}
-			if (scUiTheme === "custom") scLoadLocalCustomTheme()
-			else if (scUiTheme !== "stock") scApplyUiTheme()
-		})
+		// Load via loopback HTTP (Qt6 disables file:// XHR unless QML_XHR_ALLOW_FILE_READ=1).
+		scFetchCustomTheme()
 	}
 	function scTriggerBootPreview() {
 		if (scBootAnim === "custom") {
-			scReadLocalText("file:///data/enginex/ui/boot-splash.json", function(raw) {
-				let nextUrl = ""
-				if (raw) {
-					try {
-						const meta = JSON.parse(raw)
-						const f = meta && typeof meta.file === "string" ? meta.file.trim() : ""
-						if (f && f.indexOf("/") < 0 && f.indexOf("\\\\") < 0 && f.indexOf("..") < 0)
-							nextUrl = "file:///data/enginex/ui/" + f
-					} catch (e) {}
-				}
-				if (nextUrl && nextUrl === scBootPreviewCustomUrl) scBootPreviewCustomUrl = ""
-				scBootPreviewCustomUrl = nextUrl
-			})
+			scFetchCustomTheme()
 		}
 		scBootPreviewVisible = true
 		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.restart === "function")
@@ -5540,13 +5583,16 @@ SERVICES_MAIN = """
 			if (key === "lang" && val) scLang = val
 			else if (key === "imeMode" && (val === "native" || val === "zh")) scImeMode = val
 			else if (key === "imeFuzzy") scImeFuzzy = on
-			else if (key === "uiTheme" && ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"].indexOf(val) >= 0) {
-				scUiTheme = val
-				if (val === "custom") {
-					if (typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
-					if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+			else if (key === "uiTheme") {
+				const nt = typeof scNormalizeUiTheme === "function" ? scNormalizeUiTheme(val) : ""
+				if (nt) {
+					scUiTheme = nt
+					if (nt === "custom") {
+						if (typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
+						if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+					}
+					if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 				}
-				if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 			}
 			else if (key === "bootAnim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) scBootAnim = val
 			else if (key === "stageLinqRelay") scStageLinqRelay = on
@@ -6192,15 +6238,15 @@ SERVICES_MAIN = """
 			else if (v.ime_mode !== undefined && (v.ime_mode === "native" || v.ime_mode === "zh")) scImeMode = v.ime_mode
 			if (v.imeFuzzy !== undefined) scImeFuzzy = !!v.imeFuzzy
 			else if (v.ime_fuzzy !== undefined) scImeFuzzy = v.ime_fuzzy !== "0" && v.ime_fuzzy !== 0 && v.ime_fuzzy !== false
-			const scValidThemes = ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
 			const scValidAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
 			let scThemeChanged = false
-			if (v.uiTheme !== undefined && scValidThemes.indexOf(v.uiTheme) >= 0) {
-				if (scUiTheme !== v.uiTheme) scThemeChanged = true
-				scUiTheme = v.uiTheme
-			} else if (v.ui_theme !== undefined && scValidThemes.indexOf(v.ui_theme) >= 0) {
-				if (scUiTheme !== v.ui_theme) scThemeChanged = true
-				scUiTheme = v.ui_theme
+			const rawTheme = v.uiTheme !== undefined ? v.uiTheme : v.ui_theme
+			if (rawTheme !== undefined) {
+				const nt = typeof scNormalizeUiTheme === "function" ? scNormalizeUiTheme(rawTheme) : ""
+				if (nt) {
+					if (scUiTheme !== nt) scThemeChanged = true
+					scUiTheme = nt
+				}
 			}
 			if (v.bootAnim !== undefined && scValidAnims.indexOf(v.bootAnim) >= 0) scBootAnim = v.bootAnim
 			else if (v.boot_anim !== undefined && scValidAnims.indexOf(v.boot_anim) >= 0) scBootAnim = v.boot_anim
@@ -6364,7 +6410,7 @@ SERVICES_MAIN = """
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "ime_mode" && (val === "native" || val === "zh")) root.scImeMode = val
 			else if (key === "ime_fuzzy") root.scImeFuzzy = val !== "0" && val !== "false"
-			else if (key === "ui_theme" && ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"].indexOf(val) >= 0) root.scUiTheme = val
+			else if (key === "ui_theme") { const nt = typeof scNormalizeUiTheme === "function" ? scNormalizeUiTheme(val) : ""; if (nt) root.scUiTheme = nt }
 			else if (key === "boot_anim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) root.scBootAnim = val
 			else if (key === "stagelinq_relay") root.scStageLinqRelay = val === "1" || val === "true"
 			else if (key === "search_fields") {
@@ -7812,29 +7858,64 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 			}}"""
 
 
-CUSTOM_WALLPAPER_LAYER = """	Image {
-		id: scCustomWallpaper
-		objectName: "EngineX_CustomWallpaper"
+CUSTOM_WALLPAPER_LAYER = """	Item {
+		id: scCustomWallpaperLayer
+		objectName: "EngineX_CustomWallpaperLayer"
 		anchors.fill: parent
 		z: -999
+		clip: true
 		enabled: false
-		fillMode: Image.PreserveAspectCrop
-		smooth: true
-		asynchronous: true
-		cache: false
-		source: root.scUiTheme === "custom" ? root.scWallpaperUrl : ""
-		opacity: Math.max(0.0, Math.min(0.90, (root.scWallpaperOpacity || 0) / 100.0))
-		visible: root.scWallpaperUrl !== "" && root.scUiTheme === "custom"
-	}
-	Rectangle {
-		id: scCustomWallpaperScrim
-		objectName: "EngineX_CustomWallpaperScrim"
-		anchors.fill: parent
-		z: -998
-		enabled: false
-		color: "#000000"
-		opacity: Math.max(0.20, Math.min(0.75, 0.72 - (root.scWallpaperOpacity || 0) / 180.0))
-		visible: scCustomWallpaper.visible && scCustomWallpaper.status === Image.Ready
+		visible: root.scActiveDreamSkinArt !== ""
+
+		Image {
+			id: scCustomWallpaper
+			objectName: "EngineX_CustomWallpaper"
+			readonly property real zoomScale: Math.max(1.0, Math.min(1.6, (root.scEffectiveWallpaperScale || 100) / 100.0))
+			readonly property real fx: Math.max(0.0, Math.min(1.0, (root.scEffectiveFocalX === undefined ? 50 : root.scEffectiveFocalX) / 100.0))
+			readonly property real fy: Math.max(0.0, Math.min(1.0, (root.scEffectiveFocalY === undefined ? 50 : root.scEffectiveFocalY) / 100.0))
+			readonly property real coverScale: (implicitWidth > 0 && implicitHeight > 0 && parent.width > 0 && parent.height > 0)
+				? Math.max(parent.width / implicitWidth, parent.height / implicitHeight)
+				: 1.0
+			readonly property real drawW: (implicitWidth > 0 && implicitHeight > 0)
+				? implicitWidth * coverScale * zoomScale
+				: parent.width * zoomScale
+			readonly property real drawH: (implicitWidth > 0 && implicitHeight > 0)
+				? implicitHeight * coverScale * zoomScale
+				: parent.height * zoomScale
+			width: drawW
+			height: drawH
+			x: (parent.width - drawW) * fx
+			y: (parent.height - drawH) * fy
+			fillMode: Image.Stretch
+			smooth: true
+			asynchronous: true
+			cache: false
+			property bool triedFallback: false
+			source: root.scActiveDreamSkinArt
+			onSourceChanged: {
+				if (source === root.scActiveDreamSkinArt) triedFallback = false
+			}
+			onStatusChanged: {
+				if (status === Image.Error && !triedFallback && root.scActiveDreamSkinFallbackArt !== "") {
+					triedFallback = true
+					source = root.scActiveDreamSkinFallbackArt
+				}
+			}
+		}
+		Rectangle {
+			id: scCustomWallpaperScrim
+			objectName: "EngineX_CustomWallpaperScrim"
+			anchors.fill: parent
+			enabled: false
+			readonly property real baseDim: Math.max(0.08, Math.min(0.86, 1.0 - (root.scEffectiveWallpaperOpacity || 72) / 100.0))
+			visible: scCustomWallpaperLayer.visible && scCustomWallpaper.status === Image.Ready
+			gradient: Gradient {
+				GradientStop { position: 0.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.90, scCustomWallpaperScrim.baseDim + 0.22)) }
+				GradientStop { position: 0.14; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.baseDim) }
+				GradientStop { position: 0.86; color: Qt.rgba(0.02, 0.03, 0.05, scCustomWallpaperScrim.baseDim) }
+				GradientStop { position: 1.0;  color: Qt.rgba(0.02, 0.03, 0.05, Math.min(0.92, scCustomWallpaperScrim.baseDim + 0.16)) }
+			}
+		}
 	}
 """
 
@@ -7903,64 +7984,48 @@ SPLASH_SCREEN_CUSTOM_PROPS = """
         readonly property bool showStockSplash: ackActive || bootAnim === "stock" || (bootAnim === "custom" && !customSplashReady)
         readonly property bool animRunning: splashscreenLoader.active && !ackActive
 
-        function readLocalText(url, cb) {
-            try {
-                var x = new XMLHttpRequest()
-                x.open("GET", url)
-                x.onreadystatechange = function() {
-                    if (x.readyState !== 4) return
-                    var ok = (x.status === 0 || x.status === 200) && x.responseText
-                    if (typeof cb === "function") cb(ok ? String(x.responseText) : "")
-                }
-                x.send()
-            } catch (e) {
-                if (typeof cb === "function") cb("")
+        function applyBootConfig(mode, splashFile) {
+            var m = (mode === "stock" || mode === "cyber" || mode === "vinyl" || mode === "minimal" || mode === "custom") ? mode : "stock"
+            var f = typeof splashFile === "string" ? splashFile.trim() : ""
+            if (f && (f.indexOf("/") >= 0 || f.indexOf("\\\\") >= 0 || f.indexOf("..") >= 0)) f = ""
+            if (m === "custom" && !f) {
+                bootAnim = "stock"
+                customSplashUrl = ""
+                return
             }
+            bootAnim = m
+            customSplashUrl = (m === "custom" && f) ? ("file:///data/enginex/ui/" + f) : ""
         }
 
         function readBootSplashConfig() {
-            readLocalText("file:///data/enginex/ui/settings.conf", function(conf) {
-                var mode = "stock"
-                try {
-                    if (conf) {
-                        var lines = conf.split(/\\r?\\n/)
-                        for (var i = 0; i < lines.length; i++) {
-                            var eq = lines[i].indexOf("=")
-                            if (eq < 0) continue
-                            var k = lines[i].slice(0, eq).trim()
-                            var v = lines[i].slice(eq + 1).trim()
-                            if (k === "boot_anim" && (v === "stock" || v === "cyber" || v === "vinyl" || v === "minimal" || v === "custom")) {
-                                mode = v
-                            }
+            // 1. Instant 0ms local QML config (written atomically by stream-sync; requires no file:// XHR)
+            try {
+                if (typeof Qt !== "undefined" && Qt && typeof Qt.createComponent === "function") {
+                    var comp = Qt.createComponent("file:///data/enginex/ui/boot-splash-config.qml")
+                    if (comp && comp.status === Component.Ready) {
+                        var obj = comp.createObject(null)
+                        if (obj) {
+                            applyBootConfig(obj.bootAnim, obj.customSplashFile)
+                            if (typeof obj.destroy === "function") obj.destroy()
                         }
                     }
-                } catch (e) {
-                    mode = "stock"
                 }
-                if (mode !== "custom") {
-                    bootAnim = mode
-                    customSplashUrl = ""
-                    return
-                }
-                readLocalText("file:///data/enginex/ui/boot-splash.json", function(raw) {
-                    var customUrl = ""
-                    var resolvedMode = "custom"
+            } catch (e) {}
+            // 2. Live loopback HTTP fetch (always allowed in Qt6 without QML_XHR_ALLOW_FILE_READ)
+            try {
+                var x = new XMLHttpRequest()
+                x.open("GET", "http://127.0.0.1:8080/v1/enginex/theme")
+                x.onreadystatechange = function() {
+                    if (x.readyState !== 4 || x.status !== 200 || !x.responseText) return
                     try {
-                        if (raw) {
-                            var meta = JSON.parse(raw)
-                            var f = meta && typeof meta.file === "string" ? meta.file.trim() : ""
-                            if (f && f.indexOf("/") < 0 && f.indexOf("\\\\") < 0 && f.indexOf("..") < 0) {
-                                customUrl = "file:///data/enginex/ui/" + f
-                            }
-                        }
-                    } catch (e) {
-                        resolvedMode = "stock"
-                        customUrl = ""
-                    }
-                    bootAnim = resolvedMode
-                    customSplashUrl = customUrl
-                })
-            })
+                        var data = JSON.parse(x.responseText)
+                        if (!data || typeof data !== "object") return
+                        var bf = (data.bootSplash && data.bootSplash.present && typeof data.bootSplash.file === "string") ? data.bootSplash.file : ""
+                        applyBootConfig(data.bootAnim, bf)
+                    } catch (e) {}
+                }
+                x.send()
+            } catch (e) {}
         }
 
         Component.onCompleted: readBootSplashConfig()
@@ -9193,8 +9258,8 @@ THEME_BOOT_ENTRIES = ("""
 		EntryBase.ListEntry {
 			objectName: "EngineX_UiTheme"
 			text: "UI Skin"
-			readonly property var ids: ["stock", "club-oled", "cyber-neon", "pioneer-pro", "emerald-pulse", "crimson-booth", "custom"]
-			values: ["Stock", "Club OLED", "Cyber Neon", "Club Pro Blue", "Emerald Pulse", "Crimson Club", "Custom"]
+			readonly property var ids: ["stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"]
+			values: ["Stock", "Gothic Void", "Cyber Booth", "Aurora Nebula", "Sakura Midnight", "Custom"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scUiTheme))]
 			onSelected: function(index) {
 				if (ids[index] !== root.scUiTheme) root.scCall("uiTheme=" + ids[index])
@@ -13650,7 +13715,7 @@ def edits(dev: bool):
              "		Overlay.overlay.anchors.fill = uiContainer\n		Overlay.overlay.scale = Qt.binding(function() { return uiContainer.scale })\n"),
             ("		id: uiContainer\n", "		id: uiContainer\n" + (LOGIN_POPUP_OPEN_530 + LOGIN_DIALOG.replace("@LOGIN_LAYER@", LOGIN_LAYER_530) + LOGIN_POPUP_CLOSE_530) + USB_PREPARING_BANNER + BOOT_PREVIEW_OVERLAY),
             ("                Rectangle {\n                    anchors.fill: parent\n                    color: Style.base01Color\n",
-             "                Rectangle {\n                    anchors.fill: parent\n                    color: (root.scUiTheme === \"custom\" && root.scWallpaperUrl !== \"\" && scCustomWallpaper.status === Image.Ready) ? \"transparent\" : Style.base01Color\n"),
+             "                Rectangle {\n                    anchors.fill: parent\n                    color: (root.scActiveDreamSkinArt !== \"\" && scCustomWallpaper.status === Image.Ready) ? \"transparent\" : Style.base01Color\n"),
             # UI Scale: QT_SCALE_FACTOR leaves a black band under EGLFS (nativeScreenSize and
             # defaultScreenSize drift apart), so scale uiContainer itself: it is centred in its
             # parent and scales about its centre, so width*scale stays the screen size and
@@ -17472,11 +17537,10 @@ _BUILTIN_I18N = {
     "Chinese Pinyin": {"zh-Hans": "中文拼音", "zh-Hant": "中文拼音", "es": "Pinyin chino"},
     "Fuzzy Pinyin": {"zh-Hans": "模糊音", "zh-Hant": "模糊音", "es": "Pinyin aproximado"},
     "UI Skin": {"zh-Hans": "界面皮肤", "zh-Hant": "介面皮膚", "es": "Tema de interfaz"},
-    "Club OLED": {"zh-Hans": "暗夜 OLED", "zh-Hant": "暗夜 OLED", "es": "OLED Club"},
-    "Cyber Neon": {"zh-Hans": "赛博霓虹", "zh-Hant": "賽博霓虹", "es": "Neón Ciber"},
-    "Club Pro Blue": {"zh-Hans": "先锋钴蓝", "zh-Hant": "先鋒鈷藍", "es": "Azul Club Pro"},
-    "Emerald Pulse": {"zh-Hans": "翡翠脉冲", "zh-Hant": "翡翠脈衝", "es": "Pulso Esmeralda"},
-    "Crimson Club": {"zh-Hans": "绯红打碟", "zh-Hant": "緋紅打碟", "es": "Carmesí Club"},
+    "Gothic Void": {"zh-Hans": "虚空圣殿", "zh-Hant": "虛空聖殿", "es": "Vacío Gótico"},
+    "Cyber Booth": {"zh-Hans": "赛博夜城", "zh-Hant": "賽博夜城", "es": "Cabina Ciber"},
+    "Aurora Nebula": {"zh-Hans": "极光星海", "zh-Hant": "極光星海", "es": "Nebulosa Aurora"},
+    "Sakura Midnight": {"zh-Hans": "夜樱微光", "zh-Hant": "夜櫻微光", "es": "Sakura Nocturno"},
     "Custom": {"zh-Hans": "自定义", "zh-Hant": "自訂", "es": "Personalizado"},
     "Boot Animation": {"zh-Hans": "开机动画", "zh-Hant": "開機動畫", "es": "Animación de inicio"},
     "Cyber Pulse": {"zh-Hans": "赛博脉冲", "zh-Hant": "賽博脈衝", "es": "Pulso Ciber"},
@@ -17617,6 +17681,12 @@ def translate(text, table, skip, live=False):
 
 def copy_icons(out: Path):
     shutil.copytree(HERE / "icons", out)
+    dreamskins_src = HERE.parent.parent / "pkg/webui/dreamskins"
+    if dreamskins_src.is_dir():
+        dst = out / "dreamskins"
+        dst.mkdir(parents=True, exist_ok=True)
+        for img in sorted(dreamskins_src.glob("*.jpg")):
+            shutil.copyfile(img, dst / img.name)
 
 
 def main():

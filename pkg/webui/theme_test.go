@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,7 +146,7 @@ func TestThemeDefaultsPresetsAndAuth(t *testing.T) {
 	}
 
 	// 3. Relayed (tunnel) /v1/enginex/theme is rejected with 403.
-	req = httptest.NewRequest(http.MethodPost, "/v1/enginex/theme", strings.NewReader(`{"uiTheme":"cyber-neon"}`))
+	req = httptest.NewRequest(http.MethodPost, "/v1/enginex/theme", strings.NewReader(`{"uiTheme":"cyber-booth"}`))
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("Cf-Connecting-Ip", "198.51.100.7")
 	rec = httptest.NewRecorder()
@@ -206,9 +208,9 @@ func TestThemeSettingsPersistenceAndStageLinqRelaySync(t *testing.T) {
 		}
 	}
 
-	// Set via /v1/enginex/theme JSON and verify settings.conf + atomic stageLinqRelayOn.
+	// Set via /v1/enginex/theme JSON (including legacy alias normalization) and verify settings.conf + atomic stageLinqRelayOn.
 	w := doLocalReq(s, http.MethodPost, "/v1/enginex/theme",
-		strings.NewReader(`{"uiTheme":"cyber-neon","bootAnim":"vinyl","stageLinqRelay":true}`),
+		strings.NewReader(`{"uiTheme":"cyber-booth","bootAnim":"vinyl","stageLinqRelay":true}`),
 		"application/json")
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST /v1/enginex/theme: %d %s", w.Code, w.Body.String())
@@ -221,7 +223,7 @@ func TestThemeSettingsPersistenceAndStageLinqRelaySync(t *testing.T) {
 		t.Fatal(err)
 	}
 	conf := string(confBytes)
-	for _, want := range []string{"ui_theme=cyber-neon\n", "boot_anim=vinyl\n", "stagelinq_relay=1\n"} {
+	for _, want := range []string{"ui_theme=cyber-booth\n", "boot_anim=vinyl\n", "stagelinq_relay=1\n"} {
 		if !strings.Contains(conf, want) {
 			t.Fatalf("settings.conf missing %q:\n%s", want, conf)
 		}
@@ -250,7 +252,7 @@ func TestThemeSettingsPersistenceAndStageLinqRelaySync(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &reloaded); err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.UiTheme != "cyber-neon" || reloaded.BootAnim != "vinyl" || !reloaded.StageLinqRelay {
+	if reloaded.UiTheme != "cyber-booth" || reloaded.BootAnim != "vinyl" || !reloaded.StageLinqRelay {
 		t.Fatalf("reloaded mismatch: %+v", reloaded)
 	}
 
@@ -672,7 +674,7 @@ func TestThemeBootPreviewSeqAndConcurrency(t *testing.T) {
 func TestThemeQueryParamsDeletePreserveAndConsoleCards(t *testing.T) {
 	s, _ := newThemeTestServer(t)
 
-	// POST /v1/enginex/theme supports query params as well as JSON.
+	// POST /v1/enginex/theme supports query params as well as JSON (and normalizes legacy aliases).
 	w := doLocalReq(s, http.MethodPost, "/v1/enginex/theme?uiTheme=emerald-pulse&bootAnim=cyber&stageLinqRelay=1", nil, "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST query params: %d %s", w.Code, w.Body.String())
@@ -681,7 +683,7 @@ func TestThemeQueryParamsDeletePreserveAndConsoleCards(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.UiTheme != "emerald-pulse" || st.BootAnim != "cyber" || !st.StageLinqRelay {
+	if st.UiTheme != "aurora-nebula" || st.BootAnim != "cyber" || !st.StageLinqRelay {
 		t.Fatalf("unexpected query-param state: %+v", st)
 	}
 
@@ -723,6 +725,8 @@ func TestThemeQueryParamsDeletePreserveAndConsoleCards(t *testing.T) {
 		`id="bootAnim"`,
 		`id="bsFile"`,
 		`id="bsPreviewDeckBtn"`,
+		`id="openSkinEditorBtn"`,
+		`href="/skin-editor"`,
 		`id="netDiagCard"`,
 		`id="netTcpPill"`,
 		`id="netIfaces"`,
@@ -734,6 +738,231 @@ func TestThemeQueryParamsDeletePreserveAndConsoleCards(t *testing.T) {
 	} {
 		if !strings.Contains(page, needle) {
 			t.Errorf("index.html missing expected control %s", needle)
+		}
+	}
+}
+
+func TestWebSkinEditorRouteAndBootSplashConfigQML(t *testing.T) {
+	s, uiDir := newThemeTestServer(t)
+
+	// Unauthenticated GET /skin-editor returns login page, never the editor body.
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/skin-editor", nil))
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "EngineX DreamSkin Studio") {
+		t.Fatalf("unauthenticated /skin-editor leaked editor: code=%d", w.Code)
+	}
+
+	// Authenticated GET /skin-editor serves the DreamSkin Studio HTML.
+	w = doAuthAPIReq(s, http.MethodGet, "/skin-editor", nil, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("authenticated /skin-editor failed: code=%d ct=%q", w.Code, w.Header().Get("Content-Type"))
+	}
+	editorHTML := w.Body.String()
+	for _, needle := range []string{
+		`EngineX DreamSkin Studio`,
+		`id="curatedGrid"`,
+		`id="savedGrid"`,
+		`id="screenWrap"`,
+		`id="artDropZone"`,
+		`id="rngGlassOpacity"`,
+		`id="rngFocalX"`,
+		`id="rngArtZoom"`,
+		`id="btnApplyLive"`,
+		`id="btnSaveLibrary"`,
+		`id="btnExportZip"`,
+		`base01Color`,
+		`focus01Color`,
+		`activeFauxOpacityColor`,
+		`waveformRGBLowColor`,
+		`/api/theme`,
+		`/api/theme/skins`,
+	} {
+		if !strings.Contains(editorHTML, needle) {
+			t.Errorf("skin_editor.html missing %q", needle)
+		}
+	}
+
+	// Verify 50 verified EngineOS.UI.Style tokens are accepted (including new waveform/faux-opacity tokens).
+	if len(allowedThemeColorKeys) != 50 {
+		t.Fatalf("expected 50 verified EngineOS.UI.Style tokens, got %d", len(allowedThemeColorKeys))
+	}
+	w = doLocalReq(s, http.MethodPost, "/v1/enginex/theme",
+		strings.NewReader(`{"uiTheme":"custom","bootAnim":"vinyl","colors":{"activeFauxOpacityColor":"#002e40","waveformRGBLowColor":"#ff0055","focus01Color":"#b338280e","loopActiveColor":"#9ef5b841"},"focalX":35,"focalY":65,"wallpaperScale":125,"glassOpacity":48,"glassTint":"tinted"}`),
+		"application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST new tokens + framing failed: %d %s", w.Code, w.Body.String())
+	}
+	var st themeStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.CustomTheme.FocalX != 35 || st.CustomTheme.FocalY != 65 || st.CustomTheme.WallpaperScale != 125 || st.CustomTheme.GlassOpacity != 48 || st.CustomTheme.GlassTint != "tinted" {
+		t.Fatalf("framing/glass fields not persisted: %+v", st.CustomTheme)
+	}
+	if st.Wallpaper.FocalX != 35 || st.Wallpaper.FocalY != 65 || st.Wallpaper.Scale != 125 {
+		t.Fatalf("wallpaper status missing framing fields: %+v", st.Wallpaper)
+	}
+
+	// Verify boot-splash-config.qml was atomically written for zero-warning 0ms cold boot in SplashScreen.qml.
+	cfgBytes, err := os.ReadFile(filepath.Join(uiDir, "boot-splash-config.qml"))
+	if err != nil {
+		t.Fatalf("boot-splash-config.qml missing: %v", err)
+	}
+	cfgText := string(cfgBytes)
+	if !strings.Contains(cfgText, `bootAnim: "vinyl"`) || !strings.Contains(cfgText, `customSplashFile: ""`) {
+		t.Fatalf("unexpected boot-splash-config.qml: %s", cfgText)
+	}
+
+	// Upload custom boot splash GIF -> boot-splash-config.qml updates atomically to custom + boot-splash.gif.
+	w = doLocalReq(s, http.MethodPost, "/v1/enginex/theme/boot-splash", bytes.NewReader(sampleGIF89a()), "image/gif")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload GIF failed: %d %s", w.Code, w.Body.String())
+	}
+	cfgBytes, err = os.ReadFile(filepath.Join(uiDir, "boot-splash-config.qml"))
+	if err != nil {
+		t.Fatalf("boot-splash-config.qml missing after upload: %v", err)
+	}
+	cfgText = string(cfgBytes)
+	if !strings.Contains(cfgText, `bootAnim: "custom"`) || !strings.Contains(cfgText, `customSplashFile: "boot-splash.gif"`) {
+		t.Fatalf("unexpected boot-splash-config.qml after GIF upload: %s", cfgText)
+	}
+}
+
+func makeTestZip(t *testing.T, entries map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range entries {
+		fw, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDreamSkinLibraryPresetArtAndZipPackSecurity(t *testing.T) {
+	s, _ := newThemeTestServer(t)
+
+	// 1. All 4 built-in DreamSkin preset artworks are embedded and served cleanly as JPEG.
+	for _, id := range builtinPresetArtIDs {
+		w := doAuthAPIReq(s, http.MethodGet, "/api/theme/preset-art/"+id, nil, "")
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("preset art %s: code=%d ct=%q", id, w.Code, w.Header().Get("Content-Type"))
+		}
+		if ext, _, ok := detectImageFormat(w.Body.Bytes(), false); !ok || ext != "jpg" {
+			t.Fatalf("preset art %s is not valid JPEG", id)
+		}
+	}
+	if w := doAuthAPIReq(s, http.MethodGet, "/api/theme/preset-art/nonexistent", nil, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("invalid preset art expected 404, got %d", w.Code)
+	}
+
+	// 2. Reject out-of-range framing / glass parameters.
+	for _, bad := range []string{
+		`{"focalX":101}`,
+		`{"focalY":-1}`,
+		`{"wallpaperScale":90}`,
+		`{"wallpaperScale":200}`,
+		`{"glassOpacity":10}`,
+		`{"glassTint":"neon-invalid"}`,
+		`{"presetArt":"../etc/passwd"}`,
+	} {
+		w := doLocalReq(s, http.MethodPost, "/v1/enginex/theme", strings.NewReader(bad), "application/json")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", bad, w.Code)
+		}
+	}
+
+	// 3. Upload custom artwork -> save to DreamSkins library -> list -> fetch art -> export .zip -> delete -> re-import .zip with ?apply=1!
+	jpg := sampleJPEG()
+	w := doAuthAPIReq(s, http.MethodPost, "/api/theme/wallpaper", bytes.NewReader(jpg), "image/jpeg")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upload wallpaper: %d %s", w.Code, w.Body.String())
+	}
+	saveBody := `{"name":"Midnight Cathedral","author":"Laoke","colors":{"base01Color":"#00000000","surface01Color":"#7c08090e","active01Color":"#f5b841"},"wallpaperOpacity":80,"focalX":40,"focalY":60,"wallpaperScale":115,"glassOpacity":48,"glassTint":"obsidian","apply":true}`
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/skins", strings.NewReader(saveBody), "application/json")
+	if w.Code != http.StatusOK {
+		t.Fatalf("save skin: %d %s", w.Code, w.Body.String())
+	}
+	var saveResp struct {
+		OK     bool                `json:"ok"`
+		SkinID string              `json:"skinId"`
+		Theme  themeStatusResponse `json:"theme"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &saveResp); err != nil {
+		t.Fatal(err)
+	}
+	if !saveResp.OK || saveResp.SkinID != "midnight-cathedral" || len(saveResp.Theme.SavedSkins) != 1 || !saveResp.Theme.SavedSkins[0].Active {
+		t.Fatalf("unexpected save response: %+v", saveResp)
+	}
+
+	// Serve saved skin artwork
+	w = doAuthAPIReq(s, http.MethodGet, "/api/theme/skins/midnight-cathedral/art", nil, "")
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), jpg) {
+		t.Fatalf("GET saved skin art failed: code=%d len=%d", w.Code, w.Body.Len())
+	}
+
+	// Export saved skin as .dreamskin.zip
+	w = doAuthAPIReq(s, http.MethodGet, "/api/theme/skins/midnight-cathedral/export", nil, "")
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("export zip failed: code=%d ct=%q", w.Code, w.Header().Get("Content-Type"))
+	}
+	exportedZip := slices.Clone(w.Body.Bytes())
+
+	// Delete saved skin -> library empty
+	w = doAuthAPIReq(s, http.MethodDelete, "/api/theme/skins/midnight-cathedral", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete skin: %d %s", w.Code, w.Body.String())
+	}
+	var afterDel themeStatusResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &afterDel)
+	if len(afterDel.SavedSkins) != 0 {
+		t.Fatalf("expected 0 saved skins after delete, got %d", len(afterDel.SavedSkins))
+	}
+
+	// Re-import exported .dreamskin.zip with ?apply=1 -> restores skin + wallpaper + SHA-256 passes!
+	mpBody, mpCT := makeMultipartUpload(t, "file", "midnight-cathedral.dreamskin.zip", exportedZip)
+	w = doAuthAPIReq(s, http.MethodPost, "/api/theme/skins/import?apply=1", mpBody, mpCT)
+	if w.Code != http.StatusOK {
+		t.Fatalf("import exported zip failed: %d %s", w.Code, w.Body.String())
+	}
+	var impResp struct {
+		OK     bool                `json:"ok"`
+		SkinID string              `json:"skinId"`
+		Theme  themeStatusResponse `json:"theme"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &impResp); err != nil {
+		t.Fatal(err)
+	}
+	if impResp.SkinID != "midnight-cathedral" || impResp.Theme.UiTheme != "custom" || !impResp.Theme.Wallpaper.Present || impResp.Theme.CustomTheme.FocalX != 40 {
+		t.Fatalf("unexpected imported theme state: %+v", impResp)
+	}
+
+	// 4. DreamSkin .zip security rejections: zip-slip, SHA-256 tamper, bad image magic, bad token, missing theme.json
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{"zip-slip", makeTestZip(t, map[string][]byte{"../evil.json": []byte(`{}`), "theme.json": []byte(`{"name":"x"}`)})},
+		{"missing-theme", makeTestZip(t, map[string][]byte{"manifest.json": []byte(`{"format":"enginex-dreamskin-v1"}`)})},
+		{"bad-image", makeTestZip(t, map[string][]byte{"theme.json": []byte(`{"name":"x"}`), "background.jpg": []byte("not-a-jpeg")})},
+		{"bad-token", makeTestZip(t, map[string][]byte{"theme.json": []byte(`{"name":"x","colors":{"evilToken":"#ffffff"}}`)})},
+		{"bad-sha256", makeTestZip(t, map[string][]byte{
+			"manifest.json": []byte(`{"format":"enginex-dreamskin-v1","id":"tampered","themeSha256":"0000000000000000000000000000000000000000000000000000000000000000"}`),
+			"theme.json":    []byte(`{"name":"Tampered"}`),
+		})},
+	}
+	for _, tc := range cases {
+		w := doAuthAPIReq(s, http.MethodPost, "/api/theme/skins/import", bytes.NewReader(tc.data), "application/zip")
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("security case %s: expected 400, got %d (%s)", tc.name, w.Code, w.Body.String())
 		}
 	}
 }

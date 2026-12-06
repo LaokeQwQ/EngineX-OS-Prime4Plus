@@ -58,7 +58,7 @@ func statSigOf(st os.FileInfo) fileStatSig {
 	return sig
 }
 
-//go:embed index.html
+//go:embed index.html skin_editor.html dreamskins/*.jpg
 var assets embed.FS
 
 type Session struct {

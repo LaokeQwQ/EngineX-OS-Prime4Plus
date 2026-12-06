@@ -1,0 +1,1940 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>EngineX OS · DreamSkin Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23f5b841'/%3E%3C/svg%3E">
+<style>
+[hidden]{display:none!important}
+:root{
+  --bg:#06080e;--panel:#0d111b;--panel2:#131927;--line:rgba(255,255,255,.09);--line2:rgba(255,255,255,.16);
+  --ink:#f2f5fb;--muted:#9aa6bc;--accent:#f5b841;--accent2:#38e8d5;--danger:#ff5568;--ok:#2ee59d;
+  --radius:14px;--font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;min-height:100%;background:radial-gradient(1200px 700px at 15% -10%,rgba(245,184,65,.09),transparent 60%),radial-gradient(1000px 600px at 90% 0%,rgba(56,232,213,.08),transparent 55%),var(--bg);color:var(--ink);font:14px/1.45 var(--font);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.app{display:flex;flex-direction:column;min-height:100vh}
+
+/* Top bar */
+.topbar{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:11px 18px;background:rgba(8,11,18,.86);backdrop-filter:blur(16px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.02em;white-space:nowrap}
+.brand-dot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));box-shadow:0 0 12px rgba(245,184,65,.65)}
+.brand small{font-weight:500;color:var(--muted);font-size:12px;padding:2px 8px;border:1px solid var(--line);border-radius:999px}
+.nav-tabs{display:flex;gap:4px;background:rgba(255,255,255,.04);padding:4px;border-radius:11px;border:1px solid var(--line)}
+.nav-tab{border:0;background:transparent;color:var(--muted);padding:6px 14px;border-radius:8px;font-weight:600;font-size:13px;transition:.16s}
+.nav-tab:hover{color:var(--ink)}
+.nav-tab.on{background:linear-gradient(135deg,rgba(245,184,65,.22),rgba(56,232,213,.16));color:var(--ink);box-shadow:inset 0 0 0 1px rgba(245,184,65,.38)}
+.spacer{flex:1}
+.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 13px;border-radius:10px;border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--ink);font-weight:600;font-size:13px;transition:.15s;white-space:nowrap}
+.btn:hover:not(:disabled){background:rgba(255,255,255,.11);border-color:rgba(255,255,255,.26)}
+.btn:disabled{opacity:.42;cursor:not-allowed}
+.btn.primary{background:linear-gradient(135deg,#f5b841,#ff9824);border-color:transparent;color:#0b0905;box-shadow:0 4px 18px rgba(245,184,65,.28)}
+.btn.primary:hover:not(:disabled){filter:brightness(1.07)}
+.btn.teal{background:linear-gradient(135deg,#38e8d5,#0ea5e9);border-color:transparent;color:#041118}
+.btn.danger{border-color:rgba(255,85,104,.4);color:#ff8a98;background:rgba(255,85,104,.09)}
+.btn.danger:hover:not(:disabled){background:rgba(255,85,104,.2)}
+.btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+select.lang-sel{padding:6px 10px;border-radius:9px;border:1px solid var(--line2);background:#121725;color:var(--ink);font-size:12px;font-weight:600}
+.deck-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;background:rgba(46,229,157,.1);border:1px solid rgba(46,229,157,.3);color:#9bf5cf;font-size:12px;font-weight:600}
+.deck-pill i{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block}
+.deck-pill.warn{background:rgba(245,184,65,.12);border-color:rgba(245,184,65,.36);color:#ffe09c}
+.deck-pill.warn i{background:var(--accent)}
+
+/* Main containers */
+.view-pane{display:none;flex:1}
+.view-pane.on{display:block}
+.gallery-wrap{max-width:1380px;margin:0 auto;padding:24px 22px 48px}
+.hero-banner{display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:20px 24px;border-radius:18px;background:linear-gradient(125deg,rgba(245,184,65,.12),rgba(13,17,27,.92) 48%,rgba(56,232,213,.1));border:1px solid var(--line2);margin-bottom:24px}
+.hero-banner h1{margin:0 0 6px;font-size:21px;letter-spacing:-.01em}
+.hero-banner p{margin:0;color:var(--muted);max-width:720px;font-size:13.5px}
+.hero-btns{display:flex;gap:10px;flex-wrap:wrap}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0 14px}
+.sec-head h2{margin:0;font-size:15px;letter-spacing:.02em;color:var(--ink);display:flex;align-items:center;gap:8px}
+.sec-head span{font-size:12px;color:var(--muted)}
+.card-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(295px,1fr));gap:18px}
+.skin-card{position:relative;border-radius:16px;overflow:hidden;background:var(--panel);border:1px solid var(--line);transition:transform .18s,border-color .18s,box-shadow .18s;display:flex;flex-direction:column}
+.skin-card:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.24);box-shadow:0 14px 36px rgba(0,0,0,.45)}
+.skin-card.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 14px 36px rgba(245,184,65,.18)}
+.skin-thumb{position:relative;aspect-ratio:16/10;background:#0a0b10;overflow:hidden}
+.skin-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.skin-thumb .scrim{position:absolute;inset:0;background:linear-gradient(180deg,rgba(5,7,12,.52) 0%,rgba(5,7,12,.18) 28%,rgba(5,7,12,.22) 72%,rgba(5,7,12,.72) 100%)}
+.skin-thumb .mini-ui{position:absolute;inset:0;padding:8px;display:flex;flex-direction:column;justify-content:space-between;pointer-events:none}
+.mini-top{display:flex;justify-content:space-between;align-items:center;font-size:9.5px;color:rgba(255,255,255,.88);padding:2px 6px;border-radius:5px}
+.mini-mid{display:grid;grid-template-columns:34% 1fr;gap:6px;flex:1;margin:6px 0}
+.mini-glass{border-radius:6px;border:1px solid rgba(255,255,255,.12);padding:5px;display:flex;flex-direction:column;gap:4px}
+.mini-bar{height:5px;border-radius:3px;opacity:.9}
+.mini-wave{height:14px;border-radius:5px;border:1px solid rgba(255,255,255,.1);display:flex;align-items:center;gap:2px;padding:0 5px;overflow:hidden}
+.mini-wave i{display:block;flex:1;border-radius:2px}
+.active-badge{position:absolute;top:9px;right:9px;z-index:3;padding:3px 9px;border-radius:999px;background:rgba(245,184,65,.95);color:#0b0905;font-size:11px;font-weight:800;letter-spacing:.03em;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.skin-body{padding:13px 14px 14px;display:flex;flex-direction:column;gap:8px;flex:1}
+.skin-title-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.skin-title{font-weight:700;font-size:15px}
+.swatches{display:flex;gap:4px}
+.swatches i{width:12px;height:12px;border-radius:50%;border:1px solid rgba(255,255,255,.28);display:block}
+.skin-desc{font-size:12px;color:var(--muted);min-height:17px}
+.skin-actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
+.empty-lib{padding:28px;border-radius:16px;border:1px dashed var(--line2);background:rgba(255,255,255,.02);text-align:center;color:var(--muted)}
+
+/* Studio Workspace */
+.studio-grid{display:grid;grid-template-columns:minmax(0,1fr) 410px;gap:18px;max-width:1540px;margin:0 auto;padding:18px 20px 36px;align-items:start}
+@media(max-width:1120px){.studio-grid{grid-template-columns:1fr}}
+.stage-col{display:flex;flex-direction:column;gap:12px;position:sticky;top:68px}
+@media(max-width:1120px){.stage-col{position:static}}
+.stage-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;background:var(--panel);border:1px solid var(--line);border-radius:13px}
+.view-pills{display:flex;gap:4px;flex-wrap:wrap}
+.vpill{border:1px solid transparent;background:transparent;color:var(--muted);padding:5px 11px;border-radius:8px;font-size:12.5px;font-weight:600}
+.vpill:hover{color:var(--ink);background:rgba(255,255,255,.05)}
+.vpill.on{background:rgba(245,184,65,.16);color:#ffd98a;border-color:rgba(245,184,65,.36)}
+.stage-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.contrast-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(46,229,157,.12);border:1px solid rgba(46,229,157,.32);color:#9bf5cf}
+.contrast-pill.warn{background:rgba(255,85,104,.14);border-color:rgba(255,85,104,.38);color:#ff9ba6}
+
+/* PRIME 4+ Hardware Bezel & 1280x800 Screen */
+.bezel{position:relative;padding:15px 16px 18px;border-radius:20px;background:linear-gradient(160deg,#1c202c,#0d1018 55%,#141824);border:1px solid rgba(255,255,255,.12);box-shadow:0 24px 64px rgba(0,0,0,.62),inset 0 1px 0 rgba(255,255,255,.08)}
+.bezel-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;padding:0 4px;font-size:11px;color:#7f8aa1;letter-spacing:.12em;text-transform:uppercase;font-weight:700}
+.bezel-top span:last-child{letter-spacing:.04em;text-transform:none;color:#93a0b8}
+.screen-wrap{position:relative;width:100%;aspect-ratio:16/10;border-radius:9px;overflow:hidden;background:#000;border:1px solid rgba(255,255,255,.14);user-select:none}
+.screen-wrap.drag-over::after{content:attr(data-drop-hint);position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(10,14,24,.78);backdrop-filter:blur(6px);border:2px dashed var(--accent);border-radius:9px;font-size:18px;font-weight:700;color:#ffe29b;pointer-events:none}
+.art-layer{position:absolute;inset:0;overflow:hidden;z-index:1;cursor:grab}
+.art-layer:active{cursor:grabbing}
+.art-layer img{position:absolute;max-width:none;max-height:none;pointer-events:none;will-change:transform,left,top,width,height}
+.art-scrim{position:absolute;inset:0;z-index:2;pointer-events:none}
+.focal-reticle{position:absolute;z-index:45;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid var(--accent);box-shadow:0 0 0 2px rgba(0,0,0,.7),0 0 16px rgba(245,184,65,.8);pointer-events:none;opacity:0;transition:opacity .18s}
+.focal-reticle::before,.focal-reticle::after{content:"";position:absolute;background:var(--accent)}
+.focal-reticle::before{left:11px;top:4px;width:2px;height:16px}
+.focal-reticle::after{top:11px;left:4px;height:2px;width:16px}
+.screen-wrap.panning .focal-reticle{opacity:1}
+.ui-layer{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;pointer-events:none;font-family:var(--font)}
+
+/* Simulated Native PRIME 4+ Engine OS 5.4.0 Views (all bound to Style tokens!) */
+.eos-status{height:7.5%;display:flex;align-items:center;justify-content:space-between;padding:0 14px;font-size:clamp(9px,1vw,12.5px);font-weight:600;border-bottom:1px solid rgba(255,255,255,.06)}
+.eos-status-left,.eos-status-right{display:flex;align-items:center;gap:12px}
+.eos-pill{padding:2px 7px;border-radius:4px;font-size:clamp(8px,.85vw,11px);font-weight:700}
+.eos-main{flex:1;display:flex;min-height:0;overflow:hidden}
+/* Performance View */
+.perf-grid{flex:1;display:flex;flex-direction:column;gap:5px;padding:6px 8px;min-height:0}
+.deck-row{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px;min-height:0}
+.deck-card{border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;justify-content:space-between;border:1px solid rgba(255,255,255,.09);min-height:0;overflow:hidden}
+.deck-head{display:flex;align-items:center;gap:7px;min-width:0}
+.deck-num{width:20px;height:20px;border-radius:4px;display:grid;place-items:center;font-weight:800;font-size:11px;flex:none}
+.deck-meta{min-width:0;flex:1}
+.deck-title{font-weight:700;font-size:clamp(10px,1.05vw,13px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.deck-artist{font-size:clamp(8.5px,.85vw,11px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.deck-bpm{text-align:right;font-family:var(--mono);font-weight:800;font-size:clamp(11px,1.25vw,15px);line-height:1.05}
+.deck-key{font-size:clamp(8px,.82vw,10.5px);font-weight:700;opacity:.92}
+.wave-box{position:relative;height:38%;border-radius:5px;overflow:hidden;display:flex;align-items:center;gap:1.5px;padding:3px 4px;border:1px solid rgba(255,255,255,.06)}
+.wave-box .playhead{position:absolute;top:0;bottom:0;left:36%;width:2px;background:#fff;box-shadow:0 0 6px #fff;z-index:2}
+.wave-box .loop-band{position:absolute;top:0;bottom:0;left:42%;width:22%;border-left:1.5px solid;border-right:1.5px solid;z-index:1}
+.wave-bar{flex:1;border-radius:1.5px;min-width:2px}
+.pad-row{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.pad-btn{padding:3px 4px;border-radius:4px;font-size:clamp(8px,.8vw,10px);font-weight:700;text-align:center;border:1px solid rgba(255,255,255,.08)}
+
+/* Library View */
+.lib-layout{flex:1;display:grid;grid-template-columns:56px 26% 1fr;gap:2px;min-height:0}
+.lib-sidebar{display:flex;flex-direction:column;align-items:center;gap:10px;padding:10px 4px;border-right:1px solid rgba(255,255,255,.07)}
+.lib-ico{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;font-size:13px;font-weight:700}
+.lib-tree,.lib-tracks{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.lib-hdr{padding:7px 10px;font-weight:700;font-size:clamp(9.5px,.95vw,12px);border-bottom:1px solid rgba(255,255,255,.08);display:flex;justify-content:space-between;align-items:center}
+.lib-item{padding:7px 10px;font-size:clamp(9px,.92vw,11.5px);display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid rgba(255,255,255,.05)}
+.lib-item b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lib-item small{font-family:var(--mono);font-size:clamp(8px,.82vw,10.5px);flex:none}
+
+/* Control Center Settings View */
+.cc-wrap{flex:1;display:flex;flex-direction:column;padding:10px 14px;gap:8px;min-height:0}
+.cc-tabs{display:flex;gap:8px;border-bottom:1px solid rgba(255,255,255,.1);padding-bottom:7px;font-size:clamp(9.5px,1vw,12.5px);font-weight:700}
+.cc-tab{padding:4px 10px;border-radius:6px}
+.cc-body{flex:1;display:grid;grid-template-columns:24% 1fr;gap:10px;min-height:0}
+.cc-side{border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:4px}
+.cc-side-item{padding:6px 9px;border-radius:6px;font-size:clamp(9px,.92vw,11.5px);font-weight:600}
+.cc-list{border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+.cc-row{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;border-radius:7px;font-size:clamp(9.5px,.95vw,12px);font-weight:600}
+.cc-toggle{width:34px;height:18px;border-radius:999px;position:relative}
+.cc-toggle i{position:absolute;top:2px;right:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+
+/* 26-Key Chinese IME View */
+.ime-wrap{flex:1;display:flex;flex-direction:column;justify-content:space-between;padding:10px 12px;gap:8px}
+.ime-search{border-radius:8px;padding:8px 12px;display:flex;align-items:center;justify-content:space-between;font-size:clamp(11px,1.15vw,14px);font-weight:600;border:1px solid rgba(255,255,255,.14)}
+.ime-panel{border-radius:10px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;border:1px solid rgba(255,255,255,.1)}
+.ime-cands{display:flex;align-items:center;gap:6px;padding:3px 4px;font-size:clamp(9.5px,1vw,12.5px);font-weight:600}
+.ime-cand{padding:3px 9px;border-radius:6px}
+.ime-row{display:flex;gap:4px;justify-content:center}
+.ime-key{flex:1;max-width:9.2%;height:clamp(22px,2.7vw,34px);border-radius:6px;display:grid;place-items:center;font-weight:700;font-size:clamp(9px,.95vw,12px);border:1px solid rgba(255,255,255,.08)}
+.ime-key.wide{max-width:16%;flex:1.6}
+.ime-key.space{max-width:44%;flex:4.5}
+
+.pan-hint{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;color:var(--muted);padding:0 4px}
+.pan-hint code{font-family:var(--mono);color:#d7e0f0;background:rgba(255,255,255,.06);padding:2px 6px;border-radius:5px}
+
+/* Right Studio Dock */
+.dock{display:flex;flex-direction:column;gap:13px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 15px}
+.card h3{margin:0 0 11px;font-size:13.5px;letter-spacing:.02em;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h3 small{color:var(--muted);font-weight:500;font-size:11.5px}
+.field-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:9px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-size:11.5px;color:var(--muted);font-weight:600}
+.txt{width:100%;padding:7px 10px;border-radius:9px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--ink);font-size:13px}
+.txt:focus{outline:none;border-color:var(--accent)}
+.dropzone{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;padding:15px 12px;border-radius:12px;border:1.5px dashed rgba(245,184,65,.42);background:linear-gradient(135deg,rgba(245,184,65,.07),rgba(56,232,213,.04));text-align:center;cursor:pointer;transition:.16s;margin-bottom:10px}
+.dropzone:hover,.dropzone.over{border-color:var(--accent);background:rgba(245,184,65,.14)}
+.dropzone b{font-size:13px;color:#ffe29b}
+.dropzone small{font-size:11.5px;color:var(--muted)}
+.preset-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:7px;margin-bottom:11px}
+.art-chip{position:relative;aspect-ratio:16/10;border-radius:8px;overflow:hidden;border:1.5px solid var(--line);background:#090b10;padding:0}
+.art-chip img{width:100%;height:100%;object-fit:cover;display:block}
+.art-chip span{position:absolute;left:0;right:0;bottom:0;padding:2px 4px;font-size:10px;font-weight:700;background:linear-gradient(transparent,rgba(0,0,0,.85));color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.art-chip.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+
+.slider-row{display:flex;flex-direction:column;gap:4px;margin-bottom:9px}
+.slider-head{display:flex;justify-content:space-between;align-items:center;font-size:12px}
+.slider-head span{color:var(--muted);font-weight:600}
+.slider-head b{font-family:var(--mono);font-size:12px;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-bottom:11px}
+.seg button{padding:6px 6px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--muted);font-size:12px;font-weight:600}
+.seg button.on{background:rgba(245,184,65,.18);border-color:rgba(245,184,65,.5);color:#ffe4a0}
+.extracted-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:11px}
+.extracted-bar span{font-size:11.5px;color:var(--muted);font-weight:600}
+.swatch-btn{width:24px;height:24px;border-radius:50%;border:2px solid rgba(255,255,255,.32);padding:0;transition:.14s}
+.swatch-btn:hover{transform:scale(1.14);border-color:#fff}
+.quick-colors{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.qcol{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:9px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.qcol input[type=color]{width:26px;height:26px;border:0;background:transparent;padding:0;cursor:pointer}
+.qcol div{min-width:0}
+.qcol b{display:block;font-size:11.5px;line-height:1.2}
+.qcol small{font-family:var(--mono);font-size:10.5px;color:var(--muted)}
+
+/* Collapsible Advanced 50-Token Inspector */
+details.adv-box{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);overflow:hidden}
+details.adv-box summary{list-style:none;padding:12px 15px;cursor:pointer;font-weight:700;font-size:13px;display:flex;align-items:center;justify-content:space-between;color:var(--muted)}
+details.adv-box[open] summary{color:var(--ink);border-bottom:1px solid var(--line)}
+.adv-inner{padding:11px 13px;display:flex;flex-direction:column;gap:8px;max-height:360px;overflow-y:auto}
+.tok-row{display:grid;grid-template-columns:26px minmax(0,1fr) 86px 54px;gap:7px;align-items:center;font-size:11.5px}
+.tok-row input[type=color]{width:24px;height:24px;border:0;background:none;padding:0}
+.tok-row .tok-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cbd5e7;font-family:var(--mono);font-size:11px}
+.tok-row input.hex{width:100%;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:#090c14;font-family:var(--mono);font-size:11px}
+.tok-row input.alpha{width:100%}
+
+/* Boot Anim Pane */
+.boot-wrap{max-width:1160px;margin:0 auto;padding:24px 20px 48px;display:grid;grid-template-columns:minmax(0,1.25fr) 360px;gap:20px;align-items:start}
+@media(max-width:960px){.boot-wrap{grid-template-columns:1fr}}
+.boot-stage{position:relative;aspect-ratio:16/10;border-radius:14px;overflow:hidden;background:#020408;border:1px solid var(--line2);display:grid;place-items:center}
+.boot-stage canvas,.boot-stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.boot-modes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
+.boot-btn{padding:10px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.03);text-align:left;font-weight:600;font-size:13px}
+.boot-btn.on{border-color:var(--accent);background:rgba(245,184,65,.15);color:#ffe4a0}
+
+/* Toast */
+.toast{position:fixed;right:18px;bottom:18px;z-index:90;padding:10px 15px;border-radius:11px;background:rgba(12,17,28,.95);border:1px solid var(--line2);color:var(--ink);font-size:13px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.55);opacity:0;transform:translateY(10px);pointer-events:none;transition:.2s}
+.toast.show{opacity:1;transform:translateY(0)}
+.toast.err{border-color:rgba(255,85,104,.55);color:#ffb0ba}
+.toast.ok{border-color:rgba(46,229,157,.5);color:#a7f8d6}
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>EngineX DreamSkin Studio</span>
+      <small>PRIME 4+ · 1280×800</small>
+    </div>
+    <nav class="nav-tabs" role="tablist">
+      <button class="nav-tab on" data-mode="gallery" id="tabGallery"></button>
+      <button class="nav-tab" data-mode="studio" id="tabStudio"></button>
+      <button class="nav-tab" data-mode="boot" id="tabBoot"></button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="top-actions">
+      <span class="deck-pill" id="deckPill"><i></i><span id="deckStatusTxt">PRIME 4+</span></span>
+      <button class="btn sm" id="btnRestoreStock"></button>
+      <button class="btn sm" id="btnImportZipTop"></button>
+      <select class="lang-sel" id="langSel" aria-label="Language">
+        <option value="zh-Hans">简体中文</option>
+        <option value="zh-Hant">繁體中文</option>
+        <option value="en">English</option>
+        <option value="es">Español</option>
+      </select>
+      <a class="btn sm" href="/" id="btnBackConsole"></a>
+    </div>
+  </header>
+
+  <!-- Hidden file inputs -->
+  <input type="file" id="artFileInput" accept="image/png,image/jpeg,image/webp" hidden>
+  <input type="file" id="zipFileInput" accept=".zip,application/zip" hidden>
+  <input type="file" id="bootFileInput" accept="image/gif,image/webp,image/png,image/jpeg" hidden>
+
+  <!-- 1. GALLERY & SAVED DREAMSKINS LIBRARY -->
+  <section class="view-pane on" id="paneGallery">
+    <div class="gallery-wrap">
+      <div class="hero-banner">
+        <div>
+          <h1 id="heroTitle"></h1>
+          <p id="heroSub"></p>
+        </div>
+        <div class="hero-btns">
+          <button class="btn primary" id="heroNewBtn"></button>
+          <button class="btn" id="heroImportBtn"></button>
+          <button class="btn" id="heroStockBtn"></button>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <h2 id="secCurated"></h2>
+        <span id="secCuratedHint"></span>
+      </div>
+      <div class="card-grid" id="curatedGrid"></div>
+
+      <div class="sec-head">
+        <h2 id="secSaved"></h2>
+        <span id="secSavedCount"></span>
+      </div>
+      <div class="card-grid" id="savedGrid"></div>
+    </div>
+  </section>
+
+  <!-- 2. VISUAL DREAMSKIN STUDIO -->
+  <section class="view-pane" id="paneStudio">
+    <div class="studio-grid">
+      <div class="stage-col">
+        <div class="stage-toolbar">
+          <div class="view-pills" id="viewPills">
+            <button class="vpill on" data-view="perf" id="vpPerf"></button>
+            <button class="vpill" data-view="library" id="vpLib"></button>
+            <button class="vpill" data-view="settings" id="vpSettings"></button>
+            <button class="vpill" data-view="ime" id="vpIme"></button>
+          </div>
+          <div class="stage-meta">
+            <span class="contrast-pill" id="contrastPill">AA 12.4:1</span>
+            <button class="btn sm" id="btnAutoContrast" hidden></button>
+            <button class="btn sm" id="btnUndo" disabled>↶</button>
+            <button class="btn sm" id="btnRedo" disabled>↷</button>
+            <button class="btn sm" id="btnCompareStock"></button>
+          </div>
+        </div>
+
+        <div class="bezel">
+          <div class="bezel-top">
+            <span>DENON DJ · PRIME 4+</span>
+            <span id="bezelHint"></span>
+          </div>
+          <div class="screen-wrap" id="screenWrap" data-drop-hint="Drop image to generate DreamSkin">
+            <div class="art-layer" id="artLayer">
+              <img id="stageArtImg" alt="" hidden>
+            </div>
+            <div class="art-scrim" id="stageScrim"></div>
+            <div class="focal-reticle" id="focalReticle"></div>
+            <div class="ui-layer" id="stageUiLayer"></div>
+          </div>
+        </div>
+
+        <div class="pan-hint">
+          <span id="panHintTxt"></span>
+          <code id="framingReadout">X 50% · Y 50% · 100%</code>
+        </div>
+      </div>
+
+      <aside class="dock">
+        <!-- Publish / Save Card -->
+        <div class="card">
+          <h3><span id="lblIdentity"></span><small id="lblSyncNote"></small></h3>
+          <div class="field-row">
+            <div class="field">
+              <label for="skinNameInp" id="lblSkinName"></label>
+              <input class="txt" id="skinNameInp" maxlength="64" placeholder="My DreamSkin">
+            </div>
+            <div class="field">
+              <label for="skinAuthorInp" id="lblSkinAuthor"></label>
+              <input class="txt" id="skinAuthorInp" maxlength="48" placeholder="DJ">
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn primary" style="flex:1" id="btnApplyLive"></button>
+            <button class="btn teal" id="btnSaveLibrary"></button>
+            <button class="btn" id="btnExportZip"></button>
+          </div>
+        </div>
+
+        <!-- Step 1: Artwork & Framing -->
+        <div class="card">
+          <h3><span id="lblArtStep"></span><button class="btn sm" id="btnResetFraming"></button></h3>
+          <div class="dropzone" id="artDropZone">
+            <b id="dropTitle"></b>
+            <small id="dropSub"></small>
+          </div>
+          <div class="preset-strip" id="presetArtStrip"></div>
+          <div style="display:flex;gap:7px;margin-bottom:11px">
+            <button class="btn sm" style="flex:1" id="btnUploadArt"></button>
+            <button class="btn sm danger" id="btnClearArt"></button>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head"><span id="lblArtBright"></span><b id="valArtBright">76%</b></div>
+            <input type="range" id="rngArtBright" min="10" max="90" value="76">
+          </div>
+          <div class="slider-row">
+            <div class="slider-head"><span id="lblArtZoom"></span><b id="valArtZoom">100%</b></div>
+            <input type="range" id="rngArtZoom" min="100" max="160" value="100">
+          </div>
+          <div class="field-row" style="margin-bottom:0">
+            <div class="slider-row" style="margin-bottom:0">
+              <div class="slider-head"><span id="lblFocalX"></span><b id="valFocalX">50%</b></div>
+              <input type="range" id="rngFocalX" min="0" max="100" value="50">
+            </div>
+            <div class="slider-row" style="margin-bottom:0">
+              <div class="slider-head"><span id="lblFocalY"></span><b id="valFocalY">50%</b></div>
+              <input type="range" id="rngFocalY" min="0" max="100" value="50">
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Smoked Glass & Auto Palette -->
+        <div class="card">
+          <h3><span id="lblGlassStep"></span><small id="lblGlassSub"></small></h3>
+          <div class="slider-row">
+            <div class="slider-head"><span id="lblGlassOpacity"></span><b id="valGlassOpacity">50%</b></div>
+            <input type="range" id="rngGlassOpacity" min="25" max="88" value="50">
+          </div>
+          <div class="seg" id="glassTintSeg">
+            <button type="button" data-tint="obsidian" class="on" id="tintObsidian"></button>
+            <button type="button" data-tint="tinted" id="tintTinted"></button>
+            <button type="button" data-tint="midnight" id="tintMidnight"></button>
+          </div>
+          <div class="extracted-bar" id="extractedBar" hidden>
+            <span id="lblAutoSwatches"></span>
+            <div id="extractedSwatches" style="display:flex;gap:6px"></div>
+          </div>
+          <div class="quick-colors">
+            <label class="qcol"><input type="color" id="qcAccent"><div><b id="lblQcAccent"></b><small id="hexQcAccent">#f5b841</small></div></label>
+            <label class="qcol"><input type="color" id="qcSecondary"><div><b id="lblQcSecondary"></b><small id="hexQcSecondary">#ffb74d</small></div></label>
+            <label class="qcol"><input type="color" id="qcFocus"><div><b id="lblQcFocus"></b><small id="hexQcFocus">#38280e</small></div></label>
+            <label class="qcol"><input type="color" id="qcText"><div><b id="lblQcText"></b><small id="hexQcText">#fffaf0</small></div></label>
+          </div>
+        </div>
+
+        <!-- Step 3: Collapsible Advanced 50-Token Inspector -->
+        <details class="adv-box" id="advDetails">
+          <summary><span id="lblAdvTokens"></span><small>50 Style Tokens ▾</small></summary>
+          <div class="adv-inner">
+            <input class="txt" id="tokSearch" placeholder="Filter token...">
+            <div id="advTokenList" style="display:flex;flex-direction:column;gap:7px"></div>
+          </div>
+        </details>
+      </aside>
+    </div>
+  </section>
+
+  <!-- 3. BOOT ANIMATION STUDIO -->
+  <section class="view-pane" id="paneBoot">
+    <div class="boot-wrap">
+      <div class="bezel">
+        <div class="bezel-top">
+          <span>ENGINEX OS · 60FPS BOOT SPLASH</span>
+          <span id="bootModeReadout">stock</span>
+        </div>
+        <div class="boot-stage" id="bootStage">
+          <canvas id="bootCanvas" width="1280" height="800"></canvas>
+          <img id="bootCustomImg" alt="" hidden>
+        </div>
+      </div>
+      <div class="card">
+        <h3><span id="lblBootTitle"></span></h3>
+        <div class="boot-modes" id="bootModeGrid"></div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button class="btn" id="btnUploadBoot"></button>
+          <button class="btn danger" id="btnRemoveBoot" disabled></button>
+          <button class="btn primary" id="btnPreviewBootDeck"></button>
+        </div>
+        <p id="bootAssetInfo" style="margin:12px 0 0;font-size:12px;color:var(--muted)"></p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+'use strict';
+
+const I18N = {
+  'zh-Hans': {
+    tabGallery:'皮肤库', tabStudio:'创作工坊', tabBoot:'开机动画',
+    restoreStock:'一键还原原厂', importZip:'导入 .zip 皮肤包', backConsole:'返回控制台',
+    heroTitle:'PRIME 4+ DreamSkin 梦幻皮肤引擎',
+    heroSub:'告别生硬的纯色换皮：一张 1280×800 全屏连续画作贯通全屏，所有原生曲库、波形、设置与中文输入法以通透暗色磨砂玻璃悬浮其上。拖入任意图片即可自动提取主题色并打包分享。',
+    heroNew:'拖图创作新皮肤', curated:'精选内置 DreamSkin 皮肤', curatedHint:'内置 1280×800 原创画作 · 点击即刻生效',
+    saved:'我的已保存皮肤库', savedCount:'已保存 {0} 套', emptySaved:'还没有保存自定义皮肤。切换到「创作工坊」拖入任意图片，或点击「导入 .zip 皮肤包」。',
+    active:'当前生效', applyDeck:'应用到碟机', editStudio:'在工坊中调整', exportZip:'导出 .zip', del:'删除',
+    vpPerf:'四碟性能', vpLib:'曲库浏览', vpSettings:'控制中心设置', vpIme:'26键中文输入法',
+    compareStock:'按住对比原厂', autoContrast:'一键修复可读性',
+    bezelHint:'支持直接拖拽图片到此屏幕 · 拖动画面调整构图焦点',
+    panHint:'提示：在画布上按住拖动可直接平移背景焦点，与 PRIME 4+ 实机 1:1 对齐',
+    identity:'皮肤信息与发布', syncNote:'实时同步至 EngineOS.UI.Style', skinName:'皮肤名称', skinAuthor:'作者',
+    applyLive:'应用到 PRIME 4+', saveLib:'保存到皮肤库',
+    artStep:'1. 背景画作与构图', resetFraming:'重置构图', dropTitle:'拖入任意 JPG / PNG / WebP 图片',
+    dropSub:'松手即自动提取主色调 + 生成暗色磨砂玻璃皮肤', uploadArt:'选择本地图片', clearArt:'清除自定义图',
+    artBright:'背景画作亮度', artZoom:'画幅缩放', focalX:'水平焦点 X', focalY:'垂直焦点 Y',
+    glassStep:'2. 磨砂玻璃与氛围配色', glassSub:'实时调节所有原生面板透明度', glassOpacity:'玻璃面板浓度',
+    tintObsidian:'暗黑曜石', tintTinted:'画作染色', tintMidnight:'深邃午夜',
+    autoSwatches:'自动提取主色：', qcAccent:'主高亮色', qcSecondary:'次高亮 / Stems', qcFocus:'选中焦晕', qcText:'主文字色',
+    advTokens:'高级微调（全部 50 个 EngineOS.UI.Style 令牌）',
+    bootTitle:'60fps 开机动画', uploadBoot:'上传自定义 GIF / WebP / PNG / JPEG', removeBoot:'移除自定义开机图',
+    previewBoot:'在 PRIME 4+ 屏幕上立即预览', bootNone:'未上传自定义开机文件',
+    appliedMsg:'已实时应用到 PRIME 4+：{0}', savedMsg:'已保存到皮肤库：{0}', importedMsg:'已导入 DreamSkin 皮肤包：{0}',
+    stockRestored:'已一键还原为 Denon 原厂界面', artExtracted:'已上传画作并自动提取配色！',
+    dropHint:'松手将此图片生成 DreamSkin 皮肤', deleteConfirm:'确认从皮肤库删除「{0}」？',
+    presetDesc:{'stock':'纯净原厂 Engine OS 界面，一键无损还原','gothic-void':'暗金虚空圣殿 · 曜石磨砂玻璃 + 熔金高亮','cyber-booth':'雨夜赛博都会 · 深靛玻璃 + 电光青粉','aurora-nebula':'极光星空湖影 · 钴蓝玻璃 + 极光青绿','sakura-night':'月夜樱庭灯影 · 绯紫玻璃 + 樱粉暖琥珀'},
+    presetName:{'stock':'Denon 原厂','gothic-void':'虚空圣殿','cyber-booth':'赛博夜城','aurora-nebula':'极光星海','sakura-night':'夜樱微光'},
+    bootNames:{'stock':'Denon 原厂','cyber':'赛博脉冲','vinyl':'黑胶旋转','minimal':'极简暗黑','custom':'自定义上传'}
+  },
+  'zh-Hant': {
+    tabGallery:'皮膚庫', tabStudio:'創作工坊', tabBoot:'開機動畫',
+    restoreStock:'一鍵還原原廠', importZip:'匯入 .zip 皮膚包', backConsole:'返回控制台',
+    heroTitle:'PRIME 4+ DreamSkin 夢幻皮膚引擎',
+    heroSub:'告別生硬的純色換皮：一張 1280×800 全螢幕連續畫作貫通介面，所有原生曲庫、波形、設定與中文輸入法以通透暗色磨砂玻璃懸浮其上。拖入任意圖片即可自動提取主題色並打包分享。',
+    heroNew:'拖圖創作新皮膚', curated:'精選內建 DreamSkin 皮膚', curatedHint:'內建 1280×800 原創畫作 · 點擊即刻生效',
+    saved:'我的已儲存皮膚庫', savedCount:'已儲存 {0} 套', emptySaved:'還沒有儲存自訂皮膚。切換到「創作工坊」拖入任意圖片，或點擊「匯入 .zip 皮膚包」。',
+    active:'目前生效', applyDeck:'套用到碟機', editStudio:'在工坊調整', exportZip:'匯出 .zip', del:'刪除',
+    vpPerf:'四碟性能', vpLib:'曲庫瀏覽', vpSettings:'控制中心設定', vpIme:'26鍵中文輸入法',
+    compareStock:'按住對比原廠', autoContrast:'一鍵修復可讀性',
+    bezelHint:'支援直接拖曳圖片至此螢幕 · 拖動畫面調整構圖焦點',
+    panHint:'提示：在畫布上按住拖動可直接平移背景焦點，與 PRIME 4+ 實機 1:1 對齊',
+    identity:'皮膚資訊與發佈', syncNote:'即時同步至 EngineOS.UI.Style', skinName:'皮膚名稱', skinAuthor:'作者',
+    applyLive:'套用到 PRIME 4+', saveLib:'儲存到皮膚庫',
+    artStep:'1. 背景畫作與構圖', resetFraming:'重設構圖', dropTitle:'拖入任意 JPG / PNG / WebP 圖片',
+    dropSub:'放手即自動提取主色調 + 生成暗色磨砂玻璃皮膚', uploadArt:'選擇本地圖片', clearArt:'清除自訂圖',
+    artBright:'背景畫作亮度', artZoom:'畫幅縮放', focalX:'水平焦點 X', focalY:'垂直焦點 Y',
+    glassStep:'2. 磨砂玻璃與氛圍配色', glassSub:'即時調節所有原生面板透明度', glassOpacity:'玻璃面板濃度',
+    tintObsidian:'暗黑曜石', tintTinted:'畫作染色', tintMidnight:'深邃午夜',
+    autoSwatches:'自動提取主色：', qcAccent:'主高亮色', qcSecondary:'次高亮 / Stems', qcFocus:'選中焦暈', qcText:'主文字色',
+    advTokens:'進階微調（全部 50 個 EngineOS.UI.Style 令牌）',
+    bootTitle:'60fps 開機動畫', uploadBoot:'上傳自訂 GIF / WebP / PNG / JPEG', removeBoot:'移除自訂開機圖',
+    previewBoot:'在 PRIME 4+ 螢幕立即預覽', bootNone:'尚未上傳自訂開機檔',
+    appliedMsg:'已即時套用到 PRIME 4+：{0}', savedMsg:'已儲存到皮膚庫：{0}', importedMsg:'已匯入 DreamSkin 皮膚包：{0}',
+    stockRestored:'已一鍵還原為 Denon 原廠介面', artExtracted:'已上傳畫作並自動提取配色！',
+    dropHint:'放手將此圖片生成 DreamSkin 皮膚', deleteConfirm:'確認從皮膚庫刪除「{0}」？',
+    presetDesc:{'stock':'純淨原廠 Engine OS 介面，一鍵無損還原','gothic-void':'暗金虛空聖殿 · 曜石磨砂玻璃 + 熔金高亮','cyber-booth':'雨夜賽博都會 · 深靛玻璃 + 電光青粉','aurora-nebula':'極光星空湖影 · 鈷藍玻璃 + 極光青綠','sakura-night':'月夜櫻庭燈影 · 緋紫玻璃 + 櫻粉暖琥珀'},
+    presetName:{'stock':'Denon 原廠','gothic-void':'虛空聖殿','cyber-booth':'賽博夜城','aurora-nebula':'極光星海','sakura-night':'夜櫻微光'},
+    bootNames:{'stock':'Denon 原廠','cyber':'賽博脈衝','vinyl':'黑膠旋轉','minimal':'極簡暗黑','custom':'自訂上傳'}
+  },
+  'en': {
+    tabGallery:'Skin Library', tabStudio:'Studio', tabBoot:'Boot Animation',
+    restoreStock:'Restore Stock', importZip:'Import .zip Pack', backConsole:'Console',
+    heroTitle:'PRIME 4+ DreamSkin Engine',
+    heroSub:'No flat recolor boxes — one continuous 1280×800 full-bleed artwork flows behind native Engine OS decks, library, settings, and 26-key Chinese IME rendered as crisp translucent smoked glass. Drop any image to auto-theme and share as a .zip pack.',
+    heroNew:'Drop Artwork to Create', curated:'Curated DreamSkins', curatedHint:'Built-in 1280×800 original art · 1-click live apply',
+    saved:'My Saved DreamSkins', savedCount:'{0} saved', emptySaved:'No saved DreamSkins yet. Open Studio to drop any artwork, or import a .dreamskin.zip pack.',
+    active:'Active', applyDeck:'Apply to Deck', editStudio:'Customize', exportZip:'Export .zip', del:'Delete',
+    vpPerf:'4-Deck Performance', vpLib:'Track Browser', vpSettings:'Control Center', vpIme:'26-Key Chinese IME',
+    compareStock:'Hold: Stock', autoContrast:'Auto-Fix Contrast',
+    bezelHint:'Drop any image onto the screen · Drag canvas to pan focal point',
+    panHint:'Tip: Drag directly on the screen to frame focal X/Y — pixel-identical to PRIME 4+ QML',
+    identity:'Skin Identity & Publish', syncNote:'Live sync via EngineOS.UI.Style', skinName:'Skin Name', skinAuthor:'Author',
+    applyLive:'Apply to PRIME 4+', saveLib:'Save to Library',
+    artStep:'1. Background Artwork & Framing', resetFraming:'Reset Frame', dropTitle:'Drop any JPG / PNG / WebP artwork',
+    dropSub:'Auto-extracts palette & synthesizes smoked-glass UI instantly', uploadArt:'Choose Image', clearArt:'Clear Art',
+    artBright:'Artwork Brightness', artZoom:'Zoom Scale', focalX:'Focal X', focalY:'Focal Y',
+    glassStep:'2. Smoked Glass & Mood', glassSub:'Live opacity across all native panels', glassOpacity:'Glass Panel Opacity',
+    tintObsidian:'Smoked Obsidian', tintTinted:'Art Tinted', tintMidnight:'Deep Midnight',
+    autoSwatches:'Extracted Palette:', qcAccent:'Primary Accent', qcSecondary:'Secondary / Stems', qcFocus:'Focus Glow', qcText:'Primary Text',
+    advTokens:'Advanced Fine-Tuning (All 50 EngineOS.UI.Style Tokens)',
+    bootTitle:'60fps Boot Animation', uploadBoot:'Upload Custom GIF / WebP / PNG / JPEG', removeBoot:'Remove Custom Splash',
+    previewBoot:'Preview on PRIME 4+ Screen', bootNone:'No custom boot splash uploaded',
+    appliedMsg:'Applied live to PRIME 4+: {0}', savedMsg:'Saved to library: {0}', importedMsg:'Imported DreamSkin pack: {0}',
+    stockRestored:'Restored pure Denon Stock UI', artExtracted:'Artwork uploaded & palette auto-extracted!',
+    dropHint:'Drop image to generate DreamSkin', deleteConfirm:'Delete "{0}" from your skin library?',
+    presetDesc:{'stock':'Original Denon Engine OS look · 1-click reset','gothic-void':'Obsidian gothic cathedral & molten gold smoked glass','cyber-booth':'Rain-slick neo-Tokyo neon cyan & magenta glass','aurora-nebula':'Milky Way & boreal lake luminous teal glass','sakura-night':'Moonlit Kyoto sakura garden & rose-plum glass'},
+    presetName:{'stock':'Denon Stock','gothic-void':'Gothic Void','cyber-booth':'Cyber Booth','aurora-nebula':'Aurora Nebula','sakura-night':'Sakura Midnight'},
+    bootNames:{'stock':'Denon Stock','cyber':'Cyber Pulse','vinyl':'Vinyl Spin','minimal':'Minimal Dark','custom':'Custom Upload'}
+  },
+  'es': {
+    tabGallery:'Biblioteca', tabStudio:'Estudio', tabBoot:'Inicio 60fps',
+    restoreStock:'Restaurar original', importZip:'Importar .zip', backConsole:'Consola',
+    heroTitle:'Motor DreamSkin para PRIME 4+',
+    heroSub:'Arte continuo 1280×800 a pantalla completa con paneles nativos de Engine OS en cristal ahumado translúcido. Suelta cualquier imagen para generar un tema y compártelo como paquete .zip.',
+    heroNew:'Crear desde imagen', curated:'DreamSkins incluidos', curatedHint:'Arte original 1280×800 · Aplicación en vivo',
+    saved:'Mis DreamSkins guardados', savedCount:'{0} guardados', emptySaved:'Aún no hay temas guardados. Abre el Estudio o importa un paquete .dreamskin.zip.',
+    active:'Activo', applyDeck:'Aplicar al deck', editStudio:'Personalizar', exportZip:'Exportar .zip', del:'Eliminar',
+    vpPerf:'4 Decks', vpLib:'Biblioteca', vpSettings:'Centro de control', vpIme:'Teclado IME chino',
+    compareStock:'Mantener: Original', autoContrast:'Corregir contraste',
+    bezelHint:'Suelta una imagen en la pantalla · Arrastra para encuadrar',
+    panHint:'Consejo: arrastra en la pantalla para ajustar el punto focal X/Y 1:1 con PRIME 4+',
+    identity:'Identidad y publicación', syncNote:'En vivo por EngineOS.UI.Style', skinName:'Nombre', skinAuthor:'Autor',
+    applyLive:'Aplicar a PRIME 4+', saveLib:'Guardar en biblioteca',
+    artStep:'1. Imagen de fondo y encuadre', resetFraming:'Restablecer', dropTitle:'Suelta cualquier JPG / PNG / WebP',
+    dropSub:'Extrae la paleta y genera cristal ahumado al instante', uploadArt:'Elegir imagen', clearArt:'Quitar imagen',
+    artBright:'Brillo del arte', artZoom:'Zoom', focalX:'Foco X', focalY:'Foco Y',
+    glassStep:'2. Cristal ahumado y acento', glassSub:'Opacidad en vivo en todos los paneles', glassOpacity:'Opacidad del cristal',
+    tintObsidian:'Obsidiana', tintTinted:'Teñido', tintMidnight:'Medianoche',
+    autoSwatches:'Paleta extraída:', qcAccent:'Acento principal', qcSecondary:'Secundario / Stems', qcFocus:'Foco activo', qcText:'Texto principal',
+    advTokens:'Ajuste avanzado (50 tokens de EngineOS.UI.Style)',
+    bootTitle:'Animación de inicio 60fps', uploadBoot:'Subir GIF / WebP / PNG / JPEG', removeBoot:'Quitar inicio propio',
+    previewBoot:'Previsualizar en PRIME 4+', bootNone:'Sin archivo personalizado',
+    appliedMsg:'Aplicado en vivo a PRIME 4+: {0}', savedMsg:'Guardado en biblioteca: {0}', importedMsg:'Paquete DreamSkin importado: {0}',
+    stockRestored:'Interfaz original Denon restaurada', artExtracted:'Imagen cargada y paleta extraída.',
+    dropHint:'Suelta la imagen para crear DreamSkin', deleteConfirm:'¿Eliminar "{0}" de la biblioteca?',
+    presetDesc:{'stock':'Aspecto original de Engine OS','gothic-void':'Catedral obsidiana y cristal dorado','cyber-booth':'Neón ciber lluvioso en cian y magenta','aurora-nebula':'Aurora boreal y lago estrellado','sakura-night':'Jardín nocturno de sakura y cristal ciruela'},
+    presetName:{'stock':'Denon Original','gothic-void':'Vacío Gótico','cyber-booth':'Cabina Ciber','aurora-nebula':'Nebulosa Aurora','sakura-night':'Sakura Nocturno'},
+    bootNames:{'stock':'Denon Original','cyber':'Pulso Ciber','vinyl':'Vinilo','minimal':'Oscuro minimalista','custom':'Personalizado'}
+  }
+};
+
+const STOCK_COLORS = {
+  base01Color:'#0a0a0a', opaqueBase01Color:'#aa0a0a0a', surfaceCast01Color:'#aa0a0a0a',
+  surface01Color:'#141414', surface02Color:'#191919', surface03Color:'#292929', surface04Color:'#444444',
+  font01Color:'#b7b7b7', font02Color:'#f5f5f5', fontStaticBrightColor:'#f5f5f5', fontInverted02Color:'#0a0a0a',
+  icon01Color:'#b7b7b7', icon02Color:'#f5f5f5', icon03Color:'#7a7a7a', iconStaticBrightColor:'#f5f5f5',
+  active01Color:'#00e871', active02Color:'#00ba5a', active03Color:'#0e5430', activeFauxOpacityColor:'#004622', activePadFontColor:'#0a0a0a',
+  focus01Color:'#282f47', focus02Color:'#3c4a79', disabled01Color:'#666666', disabled02Color:'#111111', error01Color:'#ff4d4d',
+  loopActiveColor:'#8df5f5f5', loopInactiveColor:'#51f5f5f5', loopLabelBackgroundColor:'#bf0a0a0a',
+  stemsEnabledColor:'#1571e2', slicer01Color:'#4b88e2', slicer02Color:'#00e871', gridlinesColor:'#63636363',
+  waveformRGBLowColor:'#fd3d34', waveformRGBMidColor:'#6bfd3a', waveformRGBHighColor:'#4e49fe',
+  waveformLowColor:'#f2126bfd', waveformMidColor:'#e601e771', waveformHighColor:'#f2ffffff',
+  keyboardAlphanumericColor:'#444444', keyboardNonAlphanumericColor:'#191919',
+  screenSaverBackgroundColor:'#000000', splashScreenBackgroundColor:'#000000',
+  deckBlueColor:'#2b84ef', deckCyanColor:'#1cd2e5', deckGreenColor:'#02c63e', deckLimeColor:'#86e012',
+  deckOrangeColor:'#ea8f32', deckPurpleColor:'#bc3cc3', deckRedColor:'#ea2828', deckYellowColor:'#f9ce19'
+};
+
+const ALL_TOKEN_KEYS = Object.keys(STOCK_COLORS);
+
+const $ = id => document.getElementById(id);
+let lang = localStorage.getItem('enginex_ds_lang') || 'zh-Hans';
+if (!I18N[lang]) lang = 'zh-Hans';
+
+let serverState = null;
+let mode = 'gallery';
+let stageView = 'perf';
+let comparingStock = false;
+let extractedSwatches = [];
+let undoStack = [], redoStack = [];
+
+let draft = {
+  id: '',
+  name: 'Gothic Void Custom',
+  author: 'DJ',
+  colors: Object.assign({}, STOCK_COLORS),
+  wallpaperOpacity: 76,
+  focalX: 50,
+  focalY: 50,
+  wallpaperScale: 100,
+  glassOpacity: 50,
+  glassTint: 'obsidian',
+  presetArt: 'gothic-void',
+  artPreviewUrl: '/api/theme/preset-art/gothic-void',
+  hasCustomWallpaper: false,
+  baseHueRgb: [8, 9, 14]
+};
+
+function t(key, ...args) {
+  const dict = I18N[lang] || I18N.en;
+  let v = dict[key];
+  if (v === undefined) v = I18N.en[key] || key;
+  if (typeof v === 'string') {
+    args.forEach((a, i) => { v = v.replace('{' + i + '}', String(a)); });
+  }
+  return v;
+}
+
+function showToast(msg, kind = 'ok') {
+  const el = $('toast');
+  el.textContent = msg;
+  el.className = 'toast show ' + kind;
+  clearTimeout(showToast._tm);
+  showToast._tm = setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+// --- Color & Alpha Math (Qt #AARRGGBB <-> CSS rgba) ---
+function parseHex(hex) {
+  if (!hex || typeof hex !== 'string') return { a: 255, r: 16, g: 18, b: 24 };
+  const s = hex.trim().replace(/^#/, '');
+  if (s.length === 8) {
+    return {
+      a: parseInt(s.slice(0, 2), 16),
+      r: parseInt(s.slice(2, 4), 16),
+      g: parseInt(s.slice(4, 6), 16),
+      b: parseInt(s.slice(6, 8), 16)
+    };
+  }
+  if (s.length === 6) {
+    return {
+      a: 255,
+      r: parseInt(s.slice(0, 2), 16),
+      g: parseInt(s.slice(2, 4), 16),
+      b: parseInt(s.slice(4, 6), 16)
+    };
+  }
+  return { a: 255, r: 16, g: 18, b: 24 };
+}
+function toCss(hex) {
+  const c = parseHex(hex);
+  return `rgba(${c.r},${c.g},${c.b},${(c.a / 255).toFixed(3)})`;
+}
+function hex2(n) { return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0'); }
+function toRgbHex(r, g, b) { return '#' + hex2(r) + hex2(g) + hex2(b); }
+function toArgbHex(a, r, g, b) { return '#' + hex2(a) + hex2(r) + hex2(g) + hex2(b); }
+function stripAlphaHex(hex) { const c = parseHex(hex); return toRgbHex(c.r, c.g, c.b); }
+function withAlphaPct(hex, pct) {
+  const c = parseHex(hex);
+  return toArgbHex(Math.round(Math.max(0, Math.min(100, pct)) * 2.55), c.r, c.g, c.b);
+}
+function mixRgb(c1, c2, ratio) {
+  return [
+    Math.round(c1[0] + (c2[0] - c1[0]) * ratio),
+    Math.round(c1[1] + (c2[1] - c1[1]) * ratio),
+    Math.round(c1[2] + (c2[2] - c1[2]) * ratio)
+  ];
+}
+function relLum(r, g, b) {
+  const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+function contrastRatio(hexA, hexB) {
+  const a = parseHex(hexA), b = parseHex(hexB);
+  const L1 = relLum(a.r, a.g, a.b), L2 = relLum(b.r, b.g, b.b);
+  return (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
+}
+
+// --- Synthesize Harmonious Smoked-Glass Palette from Mood + Glass Opacity ---
+function synthesizeGlassFromMood(accentHex, secondaryHex, tintMode, glassPct, ambientRgb) {
+  const acc = parseHex(accentHex);
+  const sec = parseHex(secondaryHex || accentHex);
+  let baseRgb = [8, 9, 14];
+  if (tintMode === 'tinted') {
+    const src = ambientRgb || [acc.r, acc.g, acc.b];
+    baseRgb = mixRgb([7, 8, 13], src, 0.22);
+  } else if (tintMode === 'midnight') {
+    baseRgb = [6, 11, 24];
+  }
+  const s1 = baseRgb;
+  const s2 = mixRgb(baseRgb, [26, 30, 42], 0.32);
+  const s3 = mixRgb(baseRgb, [42, 48, 66], 0.45);
+  const s4 = mixRgb(baseRgb, [70, 78, 102], 0.52);
+
+  const a1 = Math.max(20, Math.min(90, glassPct));
+  const a2 = Math.min(94, a1 + 12);
+  const a3 = Math.min(96, a1 + 22);
+  const a4 = Math.min(98, a1 + 30);
+
+  const f1 = mixRgb([14, 16, 24], [acc.r, acc.g, acc.b], 0.28);
+  const f2 = mixRgb([18, 20, 30], [acc.r, acc.g, acc.b], 0.44);
+  const acc2 = mixRgb([acc.r, acc.g, acc.b], [0, 0, 0], 0.18);
+  const acc3 = mixRgb([acc.r, acc.g, acc.b], [0, 0, 0], 0.68);
+  const accFaux = mixRgb([acc.r, acc.g, acc.b], [0, 0, 0], 0.78);
+  const padFont = relLum(acc.r, acc.g, acc.b) > 0.36 ? '#08090c' : '#ffffff';
+
+  return Object.assign({}, draft.colors, {
+    base01Color: '#00000000',
+    opaqueBase01Color: toArgbHex(Math.round(Math.min(92, a1 + 32) * 2.55), s1[0], s1[1], s1[2]),
+    surfaceCast01Color: toArgbHex(Math.round(Math.min(86, a1 + 20) * 2.55), s1[0], s1[1], s1[2]),
+    surface01Color: toArgbHex(Math.round(a1 * 2.55), s1[0], s1[1], s1[2]),
+    surface02Color: toArgbHex(Math.round(a2 * 2.55), s2[0], s2[1], s2[2]),
+    surface03Color: toArgbHex(Math.round(a3 * 2.55), s3[0], s3[1], s3[2]),
+    surface04Color: toArgbHex(Math.round(a4 * 2.55), s4[0], s4[1], s4[2]),
+    font01Color: '#c4cddc',
+    font02Color: '#f7f9fd',
+    fontStaticBrightColor: '#ffffff',
+    fontInverted02Color: '#080a0e',
+    icon01Color: '#bcc7d9',
+    icon02Color: '#f5f8fd',
+    icon03Color: '#788499',
+    iconStaticBrightColor: '#ffffff',
+    active01Color: toRgbHex(acc.r, acc.g, acc.b),
+    active02Color: toRgbHex(acc2[0], acc2[1], acc2[2]),
+    active03Color: toRgbHex(acc3[0], acc3[1], acc3[2]),
+    activeFauxOpacityColor: toRgbHex(accFaux[0], accFaux[1], accFaux[2]),
+    activePadFontColor: padFont,
+    focus01Color: toArgbHex(Math.round(Math.min(88, a1 + 20) * 2.55), f1[0], f1[1], f1[2]),
+    focus02Color: toArgbHex(Math.round(Math.min(92, a1 + 30) * 2.55), f2[0], f2[1], f2[2]),
+    disabled01Color: '#677185',
+    disabled02Color: toArgbHex(Math.round(a1 * 2.55), s1[0], s1[1], s1[2]),
+    error01Color: '#ff5268',
+    loopActiveColor: toArgbHex(158, acc.r, acc.g, acc.b),
+    loopInactiveColor: toArgbHex(84, acc.r, acc.g, acc.b),
+    loopLabelBackgroundColor: toArgbHex(204, s1[0], s1[1], s1[2]),
+    stemsEnabledColor: toRgbHex(sec.r, sec.g, sec.b),
+    slicer01Color: toRgbHex(acc.r, acc.g, acc.b),
+    slicer02Color: toRgbHex(sec.r, sec.g, sec.b),
+    gridlinesColor: toArgbHex(102, Math.min(255, s4[0] + 35), Math.min(255, s4[1] + 35), Math.min(255, s4[2] + 35)),
+    keyboardAlphanumericColor: toArgbHex(Math.round(Math.min(92, a1 + 24) * 2.55), s3[0], s3[1], s3[2]),
+    keyboardNonAlphanumericColor: toArgbHex(Math.round(Math.min(86, a1 + 16) * 2.55), s2[0], s2[1], s2[2])
+  });
+}
+
+// --- Client-side Dominant Palette Extraction from Dropped Artwork ---
+function extractPaletteFromImage(imgEl) {
+  try {
+    const c = document.createElement('canvas');
+    c.width = 72; c.height = 45;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(imgEl, 0, 0, 72, 45);
+    const data = ctx.getImageData(0, 0, 72, 45).data;
+    const buckets = new Map();
+    let rSum = 0, gSum = 0, bSum = 0, cnt = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      rSum += r; gSum += g; bSum += b; cnt++;
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const sat = mx === 0 ? 0 : (mx - mn) / mx;
+      const lum = (mx + mn) / 510;
+      if (sat < 0.22 || lum < 0.16 || lum > 0.90) continue;
+      const key = `${r >> 4},${g >> 4},${b >> 4}`;
+      let cur = buckets.get(key);
+      if (!cur) cur = { w: 0, r: 0, g: 0, b: 0 };
+      const weight = (0.4 + sat * 1.8) * (1 - Math.abs(lum - 0.55));
+      cur.w += weight; cur.r += r * weight; cur.g += g * weight; cur.b += b * weight;
+      buckets.set(key, cur);
+    }
+    const sorted = Array.from(buckets.values()).sort((a, b) => b.w - a.w);
+    const picks = [];
+    for (const b of sorted) {
+      const rgb = [Math.round(b.r / b.w), Math.round(b.g / b.w), Math.round(b.b / b.w)];
+      const far = picks.every(p => Math.hypot(p[0] - rgb[0], p[1] - rgb[1], p[2] - rgb[2]) > 55);
+      if (far) picks.push(rgb);
+      if (picks.length >= 5) break;
+    }
+    if (!picks.length) picks.push([245, 184, 65], [56, 232, 213]);
+    // Boost dark accents slightly so active buttons pop cleanly
+    const boosted = picks.map(([r, g, b]) => {
+      const mx = Math.max(r, g, b, 1);
+      const scale = mx < 185 ? (215 / mx) : 1;
+      return toRgbHex(Math.min(255, r * scale), Math.min(255, g * scale), Math.min(255, b * scale));
+    });
+    const avg = cnt ? [Math.round(rSum / cnt), Math.round(gSum / cnt), Math.round(bSum / cnt)] : [12, 16, 24];
+    return { swatches: boosted, avg };
+  } catch (e) {
+    return { swatches: ['#f5b841', '#38e8d5'], avg: [12, 16, 24] };
+  }
+}
+
+function pushUndo() {
+  undoStack.push(JSON.stringify({
+    colors: draft.colors, wallpaperOpacity: draft.wallpaperOpacity,
+    focalX: draft.focalX, focalY: draft.focalY, wallpaperScale: draft.wallpaperScale,
+    glassOpacity: draft.glassOpacity, glassTint: draft.glassTint, presetArt: draft.presetArt,
+    artPreviewUrl: draft.artPreviewUrl
+  }));
+  if (undoStack.length > 35) undoStack.shift();
+  redoStack = [];
+  syncUndoBtns();
+}
+function syncUndoBtns() {
+  $('btnUndo').disabled = undoStack.length === 0;
+  $('btnRedo').disabled = redoStack.length === 0;
+}
+
+// --- API Helpers ---
+async function apiJson(path, opts) {
+  const r = await fetch(path, opts);
+  const txt = await r.text();
+  let data = null;
+  try { data = txt ? JSON.parse(txt) : null; } catch (e) {}
+  if (!r.ok) throw new Error((data && (data.error || data.message)) || ('HTTP ' + r.status));
+  return data;
+}
+
+async function refreshAll(loadDraft) {
+  serverState = await apiJson('/api/theme');
+  updateDeckPill();
+  renderGallery();
+  renderPresetArtStrip();
+  renderBootPane();
+  if (loadDraft) loadDraftFromServer();
+}
+
+function updateDeckPill() {
+  if (!serverState) return;
+  const active = serverState.uiTheme || 'stock';
+  const nameMap = I18N[lang].presetName || {};
+  let label = nameMap[active] || active;
+  if (active === 'custom' && serverState.customTheme && serverState.customTheme.name) {
+    label = serverState.customTheme.name;
+  }
+  $('deckStatusTxt').textContent = 'PRIME 4+ · ' + label;
+  $('deckPill').classList.toggle('warn', active === 'stock');
+}
+
+function loadDraftFromPreset(preset) {
+  pushUndo();
+  const base = Object.assign({}, STOCK_COLORS, preset.colors || {});
+  draft.id = '';
+  draft.name = (preset.name || 'DreamSkin') + ' Remix';
+  draft.author = 'DJ';
+  draft.colors = base;
+  draft.wallpaperOpacity = preset.wallpaperOpacity || 76;
+  draft.focalX = preset.focalX || 50;
+  draft.focalY = preset.focalY || 50;
+  draft.wallpaperScale = preset.wallpaperScale || 100;
+  draft.glassOpacity = preset.glassOpacity || 50;
+  draft.glassTint = 'obsidian';
+  draft.presetArt = preset.artUrl ? preset.id : '';
+  draft.artPreviewUrl = preset.artUrl || '';
+  draft.hasCustomWallpaper = false;
+  syncStudioControls();
+  renderStage();
+}
+
+function loadDraftFromSaved(sk) {
+  pushUndo();
+  draft.id = sk.id;
+  draft.name = sk.name || sk.id;
+  draft.author = sk.author || 'DJ';
+  draft.colors = Object.assign({}, STOCK_COLORS, sk.colors || {});
+  draft.wallpaperOpacity = typeof sk.wallpaperOpacity === 'number' ? sk.wallpaperOpacity : 74;
+  draft.focalX = typeof sk.focalX === 'number' ? sk.focalX : 50;
+  draft.focalY = typeof sk.focalY === 'number' ? sk.focalY : 50;
+  draft.wallpaperScale = typeof sk.wallpaperScale === 'number' ? sk.wallpaperScale : 100;
+  draft.glassOpacity = typeof sk.glassOpacity === 'number' ? sk.glassOpacity : 50;
+  draft.glassTint = sk.glassTint || 'obsidian';
+  draft.presetArt = sk.presetArt || '';
+  draft.artPreviewUrl = sk.artUrl ? (sk.artUrl + '?t=' + Date.now()) : '';
+  draft.hasCustomWallpaper = !!sk.hasArt && !sk.presetArt;
+  syncStudioControls();
+  renderStage();
+}
+
+function loadDraftFromServer() {
+  if (!serverState) return;
+  const presets = serverState.presets || [];
+  const activeId = serverState.uiTheme || 'gothic-void';
+  if (activeId === 'custom' && serverState.customTheme) {
+    const ct = serverState.customTheme;
+    const gothic = presets.find(p => p.id === 'gothic-void');
+    draft.id = ct.activeSkinId || '';
+    draft.name = ct.name || 'My DreamSkin';
+    draft.author = ct.author || 'DJ';
+    draft.colors = Object.assign({}, STOCK_COLORS, (ct.colors && Object.keys(ct.colors).length) ? ct.colors : (gothic ? gothic.colors : {}));
+    draft.wallpaperOpacity = typeof ct.wallpaperOpacity === 'number' ? ct.wallpaperOpacity : 74;
+    draft.focalX = typeof ct.focalX === 'number' ? ct.focalX : 50;
+    draft.focalY = typeof ct.focalY === 'number' ? ct.focalY : 50;
+    draft.wallpaperScale = typeof ct.wallpaperScale === 'number' ? ct.wallpaperScale : 100;
+    draft.glassOpacity = typeof ct.glassOpacity === 'number' ? ct.glassOpacity : 50;
+    draft.glassTint = ct.glassTint || 'obsidian';
+    draft.presetArt = ct.presetArt || '';
+    if (serverState.wallpaper && serverState.wallpaper.present) {
+      draft.artPreviewUrl = '/api/theme/wallpaper?rev=' + (serverState.themeRev || 0);
+      draft.hasCustomWallpaper = true;
+    } else if (ct.presetArt) {
+      draft.artPreviewUrl = '/api/theme/preset-art/' + ct.presetArt;
+      draft.hasCustomWallpaper = false;
+    } else {
+      draft.artPreviewUrl = '/api/theme/preset-art/gothic-void';
+      draft.presetArt = 'gothic-void';
+      draft.hasCustomWallpaper = false;
+    }
+  } else {
+    const pick = presets.find(p => p.id === activeId && p.id !== 'stock' && p.id !== 'custom') || presets.find(p => p.id === 'gothic-void');
+    if (pick) {
+      draft.id = '';
+      draft.name = pick.name;
+      draft.author = 'EngineX';
+      draft.colors = Object.assign({}, STOCK_COLORS, pick.colors || {});
+      draft.wallpaperOpacity = pick.wallpaperOpacity || 76;
+      draft.focalX = 50; draft.focalY = 50; draft.wallpaperScale = 100;
+      draft.glassOpacity = pick.glassOpacity || 50;
+      draft.glassTint = 'obsidian';
+      draft.presetArt = pick.id;
+      draft.artPreviewUrl = pick.artUrl || '';
+      draft.hasCustomWallpaper = false;
+    }
+  }
+  undoStack = []; redoStack = [];
+  syncUndoBtns();
+  syncStudioControls();
+  renderStage();
+}
+
+// --- Render Gallery & Saved Library ---
+function buildMiniOverlay(colors) {
+  const s1 = toCss(colors.surface01Color || '#7c08090e');
+  const s2 = toCss(colors.surface02Color || '#9c12151f');
+  const acc = toCss(colors.active01Color || '#f5b841');
+  const sec = toCss(colors.stemsEnabledColor || '#38e8d5');
+  const foc = toCss(colors.focus01Color || '#b338280e');
+  const bars = [35,65,88,52,95,70,40,82,60,92,48,76,84,38,68,90,54,78].map((h, i) =>
+    `<i style="height:${h}%;background:${i % 3 === 0 ? acc : (i % 3 === 1 ? sec : '#eef4ff')}"></i>`
+  ).join('');
+  return `
+    <div class="mini-ui">
+      <div class="mini-top" style="background:${s1}"><span>PRIME 4+</span><span style="color:${acc}">128.0 BPM</span></div>
+      <div class="mini-mid">
+        <div class="mini-glass" style="background:${s1}">
+          <div class="mini-bar" style="width:78%;background:${foc}"></div>
+          <div class="mini-bar" style="width:62%;background:${s2}"></div>
+          <div class="mini-bar" style="width:86%;background:${s2}"></div>
+        </div>
+        <div class="mini-glass" style="background:${s1}">
+          <div class="mini-bar" style="width:72%;background:${acc}"></div>
+          <div class="mini-bar" style="width:54%;background:${s2}"></div>
+          <div class="mini-bar" style="width:88%;background:${foc}"></div>
+          <div class="mini-bar" style="width:66%;background:${s2}"></div>
+        </div>
+      </div>
+      <div class="mini-wave" style="background:${s2}">${bars}</div>
+    </div>`;
+}
+
+function renderGallery() {
+  if (!serverState) return;
+  const presets = (serverState.presets || []).filter(p => p.id !== 'custom');
+  const cGrid = $('curatedGrid');
+  cGrid.replaceChildren();
+  const pNames = I18N[lang].presetName || {};
+  const pDescs = I18N[lang].presetDesc || {};
+
+  for (const p of presets) {
+    const isAct = serverState.uiTheme === p.id;
+    const card = document.createElement('div');
+    card.className = 'skin-card' + (isAct ? ' active' : '');
+    const artHtml = p.artUrl
+      ? `<img src="${p.artUrl}" alt="${p.name}"><div class="scrim"></div>`
+      : `<div style="position:absolute;inset:0;background:radial-gradient(circle at 30% 20%,#1b2230,#090a0d)"></div>`;
+    const swHtml = (p.swatches || []).slice(0, 4).map(c => `<i style="background:${stripAlphaHex(c)}"></i>`).join('');
+    card.innerHTML = `
+      <div class="skin-thumb">
+        ${artHtml}
+        ${buildMiniOverlay(p.colors || STOCK_COLORS)}
+        ${isAct ? `<span class="active-badge">${t('active')}</span>` : ''}
+      </div>
+      <div class="skin-body">
+        <div class="skin-title-row">
+          <div class="skin-title">${pNames[p.id] || p.name}</div>
+          <div class="swatches">${swHtml}</div>
+        </div>
+        <div class="skin-desc">${pDescs[p.id] || p.description || ''}</div>
+        <div class="skin-actions">
+          <button class="btn sm ${isAct ? '' : 'primary'}" data-act="apply">${t('applyDeck')}</button>
+          ${p.id !== 'stock' ? `<button class="btn sm" data-act="edit">${t('editStudio')}</button>` : ''}
+        </div>
+      </div>`;
+    card.querySelector('[data-act="apply"]').onclick = async () => {
+      try {
+        serverState = await apiJson('/api/theme', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ uiTheme: p.id })
+        });
+        updateDeckPill(); renderGallery();
+        showToast(t('appliedMsg', pNames[p.id] || p.name), 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    };
+    const editBtn = card.querySelector('[data-act="edit"]');
+    if (editBtn) {
+      editBtn.onclick = () => {
+        loadDraftFromPreset(p);
+        setMode('studio');
+      };
+    }
+    cGrid.append(card);
+  }
+
+  // Saved skins library
+  const saved = serverState.savedSkins || [];
+  $('secSavedCount').textContent = t('savedCount', saved.length);
+  const sGrid = $('savedGrid');
+  sGrid.replaceChildren();
+  if (!saved.length) {
+    sGrid.innerHTML = `<div class="empty-lib" style="grid-column:1/-1">${t('emptySaved')}</div>`;
+    return;
+  }
+  for (const sk of saved) {
+    const card = document.createElement('div');
+    card.className = 'skin-card' + (sk.active ? ' active' : '');
+    const artSrc = sk.artUrl ? (sk.artUrl + '?rev=' + (serverState.themeRev || 0)) : '';
+    const artHtml = artSrc
+      ? `<img src="${artSrc}" alt="${sk.name}"><div class="scrim"></div>`
+      : `<div style="position:absolute;inset:0;background:#0a0c12"></div>`;
+    const swHtml = (sk.swatches || []).slice(0, 4).map(c => `<i style="background:${stripAlphaHex(c)}"></i>`).join('');
+    card.innerHTML = `
+      <div class="skin-thumb">
+        ${artHtml}
+        ${buildMiniOverlay(sk.colors || STOCK_COLORS)}
+        ${sk.active ? `<span class="active-badge">${t('active')}</span>` : ''}
+      </div>
+      <div class="skin-body">
+        <div class="skin-title-row">
+          <div class="skin-title"></div>
+          <div class="swatches">${swHtml}</div>
+        </div>
+        <div class="skin-desc"></div>
+        <div class="skin-actions">
+          <button class="btn sm ${sk.active ? '' : 'primary'}" data-act="apply">${t('applyDeck')}</button>
+          <button class="btn sm" data-act="edit">${t('editStudio')}</button>
+          <a class="btn sm" href="/api/theme/skins/${encodeURIComponent(sk.id)}/export" download>${t('exportZip')}</a>
+          <button class="btn sm danger" data-act="del">${t('del')}</button>
+        </div>
+      </div>`;
+    card.querySelector('.skin-title').textContent = sk.name;
+    card.querySelector('.skin-desc').textContent = (sk.author ? ('by ' + sk.author + ' · ') : '') + `Glass ${sk.glassOpacity || 50}% · Art ${sk.wallpaperOpacity || 74}%`;
+    card.querySelector('[data-act="apply"]').onclick = async () => {
+      try {
+        serverState = await apiJson('/api/theme/skins/' + encodeURIComponent(sk.id) + '/apply', { method: 'POST' });
+        updateDeckPill(); renderGallery();
+        showToast(t('appliedMsg', sk.name), 'ok');
+      } catch (e) { showToast(e.message, 'err'); }
+    };
+    card.querySelector('[data-act="edit"]').onclick = () => {
+      loadDraftFromSaved(sk);
+      setMode('studio');
+    };
+    card.querySelector('[data-act="del"]').onclick = async () => {
+      if (!confirm(t('deleteConfirm', sk.name))) return;
+      try {
+        serverState = await apiJson('/api/theme/skins/' + encodeURIComponent(sk.id), { method: 'DELETE' });
+        updateDeckPill(); renderGallery();
+      } catch (e) { showToast(e.message, 'err'); }
+    };
+    sGrid.append(card);
+  }
+}
+
+function renderPresetArtStrip() {
+  const strip = $('presetArtStrip');
+  strip.replaceChildren();
+  const pNames = I18N[lang].presetName || {};
+  const list = (serverState && serverState.presets || []).filter(p => p.artUrl);
+  for (const p of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'art-chip' + (draft.presetArt === p.id && !draft.hasCustomWallpaper ? ' on' : '');
+    b.innerHTML = `<img src="${p.artUrl}" alt="${p.name}"><span>${pNames[p.id] || p.name}</span>`;
+    b.onclick = () => {
+      pushUndo();
+      draft.presetArt = p.id;
+      draft.name = pNames[p.id] || p.name;
+      draft.artPreviewUrl = p.artUrl;
+      draft.hasCustomWallpaper = false;
+      draft.colors = Object.assign({}, STOCK_COLORS, p.colors || {});
+      draft.wallpaperOpacity = p.wallpaperOpacity || 76;
+      draft.glassOpacity = p.glassOpacity || 50;
+      draft.focalX = 50; draft.focalY = 50; draft.wallpaperScale = 100;
+      syncStudioControls();
+      renderStage();
+    };
+    strip.append(b);
+  }
+}
+
+// --- Studio Stage Rendering (Pixel-Accurate QML Framing + 4 Native Views) ---
+function layoutStageArtwork() {
+  const wrap = $('screenWrap');
+  const img = $('stageArtImg');
+  if (!wrap || !img || img.hidden || !img.naturalWidth) return;
+  const cw = wrap.clientWidth || 800;
+  const ch = wrap.clientHeight || 500;
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const zoom = Math.max(1.0, Math.min(1.6, draft.wallpaperScale / 100));
+  const fx = Math.max(0, Math.min(1, draft.focalX / 100));
+  const fy = Math.max(0, Math.min(1, draft.focalY / 100));
+  const cover = Math.max(cw / nw, ch / nh);
+  const drawW = nw * cover * zoom;
+  const drawH = nh * cover * zoom;
+  img.style.width = drawW + 'px';
+  img.style.height = drawH + 'px';
+  img.style.left = ((cw - drawW) * fx) + 'px';
+  img.style.top = ((ch - drawH) * fy) + 'px';
+  $('focalReticle').style.left = (fx * 100) + '%';
+  $('focalReticle').style.top = (fy * 100) + '%';
+}
+
+function renderStage() {
+  const c = comparingStock ? STOCK_COLORS : draft.colors;
+  const img = $('stageArtImg');
+  const scrim = $('stageScrim');
+  const showArt = !comparingStock && !!draft.artPreviewUrl;
+
+  if (showArt) {
+    if (img.getAttribute('src') !== draft.artPreviewUrl) {
+      img.onload = () => layoutStageArtwork();
+      img.src = draft.artPreviewUrl;
+    }
+    img.hidden = false;
+    layoutStageArtwork();
+    const baseDim = Math.max(0.08, Math.min(0.86, 1.0 - draft.wallpaperOpacity / 100));
+    scrim.style.background = `linear-gradient(180deg, rgba(5,8,13,${Math.min(0.90, baseDim + 0.22).toFixed(2)}) 0%, rgba(5,8,13,${baseDim.toFixed(2)}) 14%, rgba(5,8,13,${baseDim.toFixed(2)}) 86%, rgba(5,8,13,${Math.min(0.92, baseDim + 0.16).toFixed(2)}) 100%)`;
+    scrim.hidden = false;
+  } else {
+    img.hidden = true;
+    scrim.hidden = true;
+  }
+
+  const baseBg = showArt ? toCss(c.base01Color || '#00000000') : toCss(c.base01Color || '#0a0a0a');
+  const s1 = toCss(c.surface01Color), s2 = toCss(c.surface02Color), s3 = toCss(c.surface03Color), s4 = toCss(c.surface04Color);
+  const f1 = toCss(c.font01Color), f2 = toCss(c.font02Color), finv = toCss(c.fontInverted02Color);
+  const a1 = toCss(c.active01Color), a2 = toCss(c.active02Color), a3 = toCss(c.active03Color), afaux = toCss(c.activeFauxOpacityColor);
+  const foc1 = toCss(c.focus01Color), foc2 = toCss(c.focus02Color);
+  const lpAct = toCss(c.loopActiveColor), stems = toCss(c.stemsEnabledColor);
+  const wL = toCss(c.waveformRGBLowColor), wM = toCss(c.waveformRGBMidColor), wH = toCss(c.waveformRGBHighColor);
+  const kAlpha = toCss(c.keyboardAlphanumericColor), kNon = toCss(c.keyboardNonAlphanumericColor);
+  const dCol = [toCss(c.deckBlueColor), toCss(c.deckCyanColor), toCss(c.deckGreenColor), toCss(c.deckOrangeColor)];
+
+  const statusHtml = `
+    <div class="eos-status" style="background:${baseBg};color:${f2}">
+      <div class="eos-status-left">
+        <span style="color:${a1}">● Wi-Fi</span>
+        <span style="color:${f1}">StageLinQ</span>
+        <span class="eos-pill" style="background:${a3};color:${a1}">BBR</span>
+      </div>
+      <div style="color:${f1}">23:48 · PRIME 4+</div>
+      <div class="eos-status-right">
+        <span class="eos-pill" style="background:${s3};color:${f2}">4 DECK</span>
+        <span style="color:${a1}">SYNC</span>
+      </div>
+    </div>`;
+
+  let bodyHtml = '';
+  if (stageView === 'perf') {
+    const decks = [
+      { n:1, col:dCol[0], title:'电音热搜 · Midnight Anthem (Club Mix)', art:'DJ Laoke · 独家', bpm:'128.0', key:'8A', pads:['HOT CUE','LOOP 4','STEMS','ROLL'], act:0 },
+      { n:2, col:dCol[1], title:'夜店舞曲 · Neon Horizon (VIP)', art:'Cyber Pulse · 车载热歌', bpm:'128.0', key:'8A', pads:['VOCAL','DRUMS','BASS','OTHER'], act:2 },
+      { n:3, col:dCol[2], title:'越南鼓 · Sakura Drift (Bootleg)', art:'Tokyo Booth · 原乡鼓', bpm:'132.0', key:'9A', pads:['CUE 1','CUE 2','AUTOLOOP','SLICER'], act:1 },
+      { n:4, col:dCol[3], title:'司凤 · Starlight Echoes (Extended)', art:'Aurora Live · 抖音热歌', bpm:'126.0', key:'7A', pads:['INTRO','DROP','BREAK','OUTRO'], act:0 }
+    ];
+    const makeWave = seed => {
+      let s = '';
+      for (let i = 0; i < 42; i++) {
+        const h = 24 + Math.abs(Math.sin((i + seed * 3) * 0.42) * 68);
+        const col = (i + seed) % 5 === 0 ? wL : ((i + seed) % 3 === 0 ? wM : wH);
+        s += `<div class="wave-bar" style="height:${h.toFixed(0)}%;background:${col}"></div>`;
+      }
+      return s;
+    };
+    const deckHtml = d => `
+      <div class="deck-card" style="background:${s1};color:${f2}">
+        <div class="deck-head">
+          <div class="deck-num" style="background:${d.col};color:#08090c">${d.n}</div>
+          <div class="deck-meta">
+            <div class="deck-title" style="color:${f2}">${d.title}</div>
+            <div class="deck-artist" style="color:${f1}">${d.art}</div>
+          </div>
+          <div class="deck-bpm" style="color:${f2}">${d.bpm}<div class="deck-key" style="color:${a1}">${d.key}</div></div>
+        </div>
+        <div class="wave-box" style="background:${s2}">
+          <div class="loop-band" style="background:${lpAct};opacity:.24;border-color:${a1}"></div>
+          <div class="playhead"></div>
+          ${makeWave(d.n)}
+        </div>
+        <div class="pad-row">
+          ${d.pads.map((p, i) => `<div class="pad-btn" style="background:${i===d.act?(d.n===2?stems:a1):s3};color:${i===d.act?toCss(c.activePadFontColor):f1}">${p}</div>`).join('')}
+        </div>
+      </div>`;
+    bodyHtml = `<div class="perf-grid" style="background:${baseBg}"><div class="deck-row">${deckHtml(decks[0])}${deckHtml(decks[1])}</div><div class="deck-row">${deckHtml(decks[2])}${deckHtml(decks[3])}</div></div>`;
+  } else if (stageView === 'library') {
+    const lists = ['全部曲库 (2,480)', '电音热搜 2026', '车载精选舞曲', '越南鼓 / 原乡鼓', '抖音独家 DJ', '网易云音乐'];
+    const tracks = [
+      ['电音风暴 - Midnight Club Mix', '128.0', '8A', '04:12', true],
+      ['抖音热搜 - Neon Mirage (VIP)', '126.0', '7A', '03:48', false],
+      ['独家车载 - Velocity Rush', '130.0', '9A', '04:36', false],
+      ['越南鼓 - Sakura Bassline', '136.0', '6A', '03:54', false],
+      ['原乡鼓 - Thunder Percussion', '132.0', '10A', '05:01', false],
+      ['司凤 - Velvet Horizon (Edit)', '124.0', '8A', '04:19', false],
+      ['热歌舞曲 - Cyber Aurora', '128.0', '11A', '04:05', false]
+    ];
+    bodyHtml = `
+      <div class="lib-layout" style="background:${baseBg}">
+        <div class="lib-sidebar" style="background:${s1};color:${f1}">
+          <div class="lib-ico" style="background:${foc1};color:${a1}">♫</div>
+          <div class="lib-ico" style="background:${s2}">▤</div>
+          <div class="lib-ico" style="background:${s2}">★</div>
+          <div class="lib-ico" style="background:${s2}">☁</div>
+          <div class="lib-ico" style="background:${s2}">⌕</div>
+        </div>
+        <div class="lib-tree" style="background:${s1};color:${f2}">
+          <div class="lib-hdr" style="background:${s2}"><span>播放列表</span><span style="color:${a1}">USB-SSD</span></div>
+          ${lists.map((l, i) => `<div class="lib-item" style="background:${i===1?foc1:'transparent'};color:${i===1?f2:f1}"><b>${l}</b></div>`).join('')}
+        </div>
+        <div class="lib-tracks" style="background:${s1};color:${f2}">
+          <div class="lib-hdr" style="background:${s2}"><span>电音热搜 2026 · 搜索支持拼音首字母</span><span style="color:${f1}">BPM · KEY</span></div>
+          ${tracks.map(tr => `<div class="lib-item" style="background:${tr[4]?foc1:'transparent'};color:${tr[4]?f2:f1}"><b style="color:${f2}">${tr[0]}</b><small style="color:${tr[4]?a1:f1}">${tr[1]} · ${tr[2]} · ${tr[3]}</small></div>`).join('')}
+        </div>
+      </div>`;
+  } else if (stageView === 'settings') {
+    const cats = ['配置', '播放', '混音台', '灯光', '设备', '网络'];
+    const rows = [
+      ['界面皮肤 (DreamSkin)', draft.name || 'Gothic Void', 'val'],
+      ['开机动画 (60fps)', (serverState && serverState.bootAnim) || 'cyber', 'val'],
+      ['键盘输入法', '中文拼音 (26键)', 'val'],
+      ['模糊音纠错', '', 'on'],
+      ['StageLinQ 跨网口桥接', '', 'on'],
+      ['TCP BBR 拥塞控制', '已自动开启', 'val']
+    ];
+    bodyHtml = `
+      <div class="cc-wrap" style="background:${s1};color:${f2}">
+        <div class="cc-tabs">
+          <span class="cc-tab" style="color:${f1}">快捷控制</span>
+          <span class="cc-tab" style="background:${foc1};color:${a1}">系统设置</span>
+          <span class="cc-tab" style="color:${f1}">存储源</span>
+          <span class="cc-tab" style="color:${f1}">个人档案</span>
+        </div>
+        <div class="cc-body">
+          <div class="cc-side" style="background:${s2}">
+            ${cats.map((ct, i) => `<div class="cc-side-item" style="background:${i===4?foc2:'transparent'};color:${i===4?f2:f1}">${ct}</div>`).join('')}
+          </div>
+          <div class="cc-list" style="background:${s2}">
+            ${rows.map(r => `<div class="cc-row" style="background:${s3}"><span>${r[0]}</span>${r[2]==='on'?`<div class="cc-toggle" style="background:${a1}"><i></i></div>`:`<span style="color:${a1}">${r[1]}</span>`}</div>`).join('')}
+          </div>
+        </div>
+      </div>`;
+  } else {
+    const r1 = ['Q','W','E','R','T','Y','U','I','O','P'];
+    const r2 = ['A','S','D','F','G','H','J','K','L'];
+    const r3 = ['⇧','Z','X','C','V','B','N','M','⌫'];
+    const cands = ['1 电音', '2 抖音', '3 热搜', '4 独家', '5 车载', '6 越南鼓'];
+    bodyHtml = `
+      <div class="ime-wrap" style="background:${baseBg}">
+        <div class="ime-search" style="background:${s2};color:${f2}">
+          <span>⌕ dianyin<span style="color:${a1}">|</span></span>
+          <span style="font-size:11px;color:${a1}">中文拼音 · 联想记忆</span>
+        </div>
+        <div class="ime-panel" style="background:${s1};color:${f2}">
+          <div class="ime-cands">
+            ${cands.map((cd, i) => `<span class="ime-cand" style="background:${i===0?foc2:s2};color:${i===0?a1:f2}">${cd}</span>`).join('')}
+          </div>
+          <div class="ime-row">${r1.map(k => `<div class="ime-key" style="background:${kAlpha};color:${f2}">${k}</div>`).join('')}</div>
+          <div class="ime-row">${r2.map(k => `<div class="ime-key" style="background:${kAlpha};color:${f2}">${k}</div>`).join('')}</div>
+          <div class="ime-row">${r3.map((k,i) => `<div class="ime-key ${(i===0||i===8)?'wide':''}" style="background:${(i===0||i===8)?kNon:kAlpha};color:${f2}">${k}</div>`).join('')}</div>
+          <div class="ime-row">
+            <div class="ime-key wide" style="background:${a3};color:${a1}">中 / EN</div>
+            <div class="ime-key wide" style="background:${kNon};color:${f1}">123</div>
+            <div class="ime-key space" style="background:${kAlpha};color:${f1}">空格 · Space</div>
+            <div class="ime-key wide" style="background:${a1};color:${finv}">搜索</div>
+          </div>
+        </div>
+      </div>`;
+  }
+  $('stageUiLayer').innerHTML = statusHtml + `<div class="eos-main">${bodyHtml}</div>`;
+
+  // Live readability check (primary text vs effective surface02 glass over dimmed dark backdrop)
+  const cr = contrastRatio(c.font02Color || '#f5f5f5', stripAlphaHex(c.surface02Color || '#14161f'));
+  const pill = $('contrastPill');
+  pill.textContent = (cr >= 7 ? 'AAA ' : cr >= 4.5 ? 'AA ' : 'LOW ') + cr.toFixed(1) + ':1';
+  pill.classList.toggle('warn', cr < 4.5);
+  $('btnAutoContrast').hidden = cr >= 4.5;
+  $('framingReadout').textContent = `X ${draft.focalX}% · Y ${draft.focalY}% · ${draft.wallpaperScale}% · Glass ${draft.glassOpacity}%`;
+}
+
+// --- Sync Right Studio Controls ---
+function syncStudioControls() {
+  $('skinNameInp').value = draft.name;
+  $('skinAuthorInp').value = draft.author;
+  $('rngArtBright').value = draft.wallpaperOpacity;
+  $('valArtBright').textContent = draft.wallpaperOpacity + '%';
+  $('rngArtZoom').value = draft.wallpaperScale;
+  $('valArtZoom').textContent = draft.wallpaperScale + '%';
+  $('rngFocalX').value = draft.focalX;
+  $('valFocalX').textContent = draft.focalX + '%';
+  $('rngFocalY').value = draft.focalY;
+  $('valFocalY').textContent = draft.focalY + '%';
+  $('rngGlassOpacity').value = draft.glassOpacity;
+  $('valGlassOpacity').textContent = draft.glassOpacity + '%';
+
+  for (const b of $('glassTintSeg').querySelectorAll('button')) {
+    b.classList.toggle('on', b.dataset.tint === draft.glassTint);
+  }
+
+  const acc = stripAlphaHex(draft.colors.active01Color || '#f5b841');
+  const sec = stripAlphaHex(draft.colors.stemsEnabledColor || '#38e8d5');
+  const foc = stripAlphaHex(draft.colors.focus01Color || '#38280e');
+  const txt = stripAlphaHex(draft.colors.font02Color || '#fffaf0');
+  $('qcAccent').value = acc; $('hexQcAccent').textContent = acc;
+  $('qcSecondary').value = sec; $('hexQcSecondary').textContent = sec;
+  $('qcFocus').value = foc; $('hexQcFocus').textContent = foc;
+  $('qcText').value = txt; $('hexQcText').textContent = txt;
+
+  renderPresetArtStrip();
+  renderAdvTokens();
+}
+
+function renderExtractedSwatches() {
+  const bar = $('extractedBar');
+  const box = $('extractedSwatches');
+  box.replaceChildren();
+  if (!extractedSwatches.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  for (const hex of extractedSwatches) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch-btn';
+    b.style.background = hex;
+    b.title = hex;
+    b.onclick = () => {
+      pushUndo();
+      draft.colors = synthesizeGlassFromMood(hex, draft.colors.stemsEnabledColor, draft.glassTint, draft.glassOpacity, draft.baseHueRgb);
+      syncStudioControls();
+      renderStage();
+    };
+    box.append(b);
+  }
+}
+
+function renderAdvTokens() {
+  const list = $('advTokenList');
+  const filter = ($('tokSearch').value || '').trim().toLowerCase();
+  list.replaceChildren();
+  for (const k of ALL_TOKEN_KEYS) {
+    if (filter && k.toLowerCase().indexOf(filter) < 0) continue;
+    const raw = draft.colors[k] || STOCK_COLORS[k];
+    const parsed = parseHex(raw);
+    const row = document.createElement('div');
+    row.className = 'tok-row';
+    const cp = document.createElement('input');
+    cp.type = 'color'; cp.value = toRgbHex(parsed.r, parsed.g, parsed.b);
+    const nm = document.createElement('span');
+    nm.className = 'tok-name'; nm.textContent = k; nm.title = k;
+    const hx = document.createElement('input');
+    hx.className = 'hex'; hx.value = raw;
+    const al = document.createElement('input');
+    al.type = 'range'; al.className = 'alpha'; al.min = 0; al.max = 255; al.value = parsed.a;
+
+    const commit = (nextHex) => {
+      draft.colors[k] = nextHex.toLowerCase();
+      hx.value = draft.colors[k];
+      renderStage();
+    };
+    cp.oninput = () => {
+      const rgb = parseHex(cp.value);
+      const a = Number(al.value);
+      commit(a < 255 || raw.length === 9 ? toArgbHex(a, rgb.r, rgb.g, rgb.b) : toRgbHex(rgb.r, rgb.g, rgb.b));
+    };
+    al.oninput = () => {
+      const rgb = parseHex(cp.value);
+      commit(toArgbHex(Number(al.value), rgb.r, rgb.g, rgb.b));
+    };
+    hx.onchange = () => {
+      if (/^#([0-9a-f]{6}|[0-9a-f]{8})$/i.test(hx.value.trim())) {
+        pushUndo();
+        const p = parseHex(hx.value.trim());
+        cp.value = toRgbHex(p.r, p.g, p.b);
+        al.value = p.a;
+        commit(hx.value.trim());
+      } else {
+        hx.value = draft.colors[k] || STOCK_COLORS[k];
+      }
+    };
+    row.append(cp, nm, hx, al);
+    list.append(row);
+  }
+}
+
+// --- Upload / Drop Image -> Auto-Extract Palette + Instant Smoked Glass ---
+async function handleArtworkFile(file) {
+  if (!file) return;
+  if (file.size > 8 * 1024 * 1024) { showToast('Image must be <= 8 MB', 'err'); return; }
+  const objUrl = URL.createObjectURL(file);
+  const tmpImg = new Image();
+  tmpImg.onload = () => {
+    const pal = extractPaletteFromImage(tmpImg);
+    URL.revokeObjectURL(objUrl);
+    extractedSwatches = pal.swatches;
+    draft.baseHueRgb = pal.avg;
+    renderExtractedSwatches();
+    pushUndo();
+    draft.colors = synthesizeGlassFromMood(pal.swatches[0], pal.swatches[1] || pal.swatches[0], draft.glassTint, draft.glassOpacity, pal.avg);
+    if (!draft.name || draft.name === 'Gothic Void' || draft.name.endsWith('Remix')) {
+      draft.name = (file.name || 'DreamSkin').replace(/\.[^.]+$/, '').slice(0, 32);
+    }
+    syncStudioControls();
+    renderStage();
+  };
+  tmpImg.src = objUrl;
+
+  try {
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    serverState = await apiJson('/api/theme/wallpaper', { method: 'POST', body: fd });
+    draft.hasCustomWallpaper = true;
+    draft.presetArt = '';
+    draft.artPreviewUrl = '/api/theme/wallpaper?rev=' + (serverState.themeRev || Date.now());
+    syncStudioControls();
+    renderStage();
+    showToast(t('artExtracted'), 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+async function handleImportZipFile(file) {
+  if (!file) return;
+  try {
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    const res = await apiJson('/api/theme/skins/import?apply=1', { method: 'POST', body: fd });
+    serverState = res.theme || await apiJson('/api/theme');
+    updateDeckPill(); renderGallery(); loadDraftFromServer();
+    showToast(t('importedMsg', res.skinId || file.name), 'ok');
+  } catch (e) {
+    showToast(e.message, 'err');
+  }
+}
+
+// --- Interactive Canvas Focal-Point Pan ---
+(function wirePanning() {
+  const layer = $('artLayer');
+  const wrap = $('screenWrap');
+  let dragging = false, startX = 0, startY = 0, startFx = 50, startFy = 50;
+  layer.addEventListener('pointerdown', e => {
+    if (!draft.artPreviewUrl || comparingStock) return;
+    dragging = true;
+    startX = e.clientX; startY = e.clientY;
+    startFx = draft.focalX; startFy = draft.focalY;
+    wrap.classList.add('panning');
+    layer.setPointerCapture(e.pointerId);
+  });
+  layer.addEventListener('pointermove', e => {
+    if (!dragging) return;
+    const dx = ((e.clientX - startX) / (wrap.clientWidth || 800)) * 100;
+    const dy = ((e.clientY - startY) / (wrap.clientHeight || 500)) * 100;
+    draft.focalX = Math.max(0, Math.min(100, Math.round(startFx - dx)));
+    draft.focalY = Math.max(0, Math.min(100, Math.round(startFy - dy)));
+    $('rngFocalX').value = draft.focalX; $('valFocalX').textContent = draft.focalX + '%';
+    $('rngFocalY').value = draft.focalY; $('valFocalY').textContent = draft.focalY + '%';
+    layoutStageArtwork();
+    $('framingReadout').textContent = `X ${draft.focalX}% · Y ${draft.focalY}% · ${draft.wallpaperScale}% · Glass ${draft.glassOpacity}%`;
+  });
+  const endPan = () => {
+    if (!dragging) return;
+    dragging = false;
+    wrap.classList.remove('panning');
+  };
+  layer.addEventListener('pointerup', endPan);
+  layer.addEventListener('pointercancel', endPan);
+})();
+
+// --- Boot Animation 60fps Live Canvas ---
+let bootAnimFrame = 0, bootRaf = 0;
+function renderBootPane() {
+  if (!serverState) return;
+  const cur = serverState.bootAnim || 'stock';
+  $('bootModeReadout').textContent = cur;
+  const grid = $('bootModeGrid');
+  grid.replaceChildren();
+  const names = I18N[lang].bootNames || {};
+  for (const bp of (serverState.bootPresets || [])) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'boot-btn' + (cur === bp.id ? ' on' : '');
+    b.textContent = names[bp.id] || bp.name;
+    b.onclick = async () => {
+      try {
+        serverState = await apiJson('/api/theme', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ bootAnim: bp.id })
+        });
+        renderBootPane();
+      } catch (e) { showToast(e.message, 'err'); }
+    };
+    grid.append(b);
+  }
+  const bs = serverState.bootSplash || {};
+  $('btnRemoveBoot').disabled = !bs.present;
+  $('bootAssetInfo').textContent = bs.present ? `${bs.file} · ${(bs.size / 1024).toFixed(1)} KB` : t('bootNone');
+  const img = $('bootCustomImg');
+  if (cur === 'custom' && bs.present) {
+    img.src = '/api/theme/boot-splash?rev=' + (serverState.themeRev || 0);
+    img.hidden = false;
+  } else {
+    img.hidden = true;
+  }
+}
+
+function tickBootCanvas() {
+  bootRaf = requestAnimationFrame(tickBootCanvas);
+  if (mode !== 'boot') return;
+  const cv = $('bootCanvas');
+  const ctx = cv.getContext('2d');
+  const w = cv.width, h = cv.height;
+  const anim = (serverState && serverState.bootAnim) || 'stock';
+  bootAnimFrame += 0.025;
+  ctx.fillStyle = '#03050a';
+  ctx.fillRect(0, 0, w, h);
+
+  if (anim === 'cyber') {
+    const grd = ctx.createRadialGradient(w/2, h/2, 30, w/2, h/2, 420);
+    grd.addColorStop(0, 'rgba(0,229,255,.22)');
+    grd.addColorStop(0.5, 'rgba(255,42,133,.08)');
+    grd.addColorStop(1, 'transparent');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, w, h);
+    for (let i = 0; i < 3; i++) {
+      const r = 110 + i * 68 + Math.sin(bootAnimFrame * 2 + i) * 14;
+      ctx.strokeStyle = i === 1 ? 'rgba(255,42,133,.55)' : 'rgba(0,229,255,.65)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(w/2, h/2, r, bootAnimFrame * (i % 2 ? -1 : 1), bootAnimFrame * (i % 2 ? -1 : 1) + 4.3);
+      ctx.stroke();
+    }
+  } else if (anim === 'vinyl') {
+    ctx.save(); ctx.translate(w/2, h/2); ctx.rotate(bootAnimFrame * 1.4);
+    ctx.fillStyle = '#11141c'; ctx.beginPath(); ctx.arc(0, 0, 220, 0, Math.PI * 2); ctx.fill();
+    for (let r = 70; r < 210; r += 12) {
+      ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.fillStyle = '#f5b841'; ctx.beginPath(); ctx.arc(0, 0, 58, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#07080d'; ctx.beginPath(); ctx.arc(0, 0, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  } else if (anim === 'minimal') {
+    const a = 0.55 + 0.45 * Math.sin(bootAnimFrame * 2);
+    ctx.strokeStyle = `rgba(245,184,65,${a.toFixed(2)})`;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(w/2 - 220, h/2 - 64, 440, 128);
+  }
+  ctx.fillStyle = '#f6f8fd';
+  ctx.font = '700 46px -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('ENGINEX OS', w/2, h/2 + 12);
+  ctx.fillStyle = '#9aa6bc';
+  ctx.font = '600 18px monospace';
+  ctx.fillText('PRIME 4+ · DREAMSKIN ENGINE', w/2, h/2 + 52);
+}
+
+// --- Navigation & Language ---
+function setMode(next) {
+  mode = next;
+  for (const tab of document.querySelectorAll('.nav-tab')) {
+    tab.classList.toggle('on', tab.dataset.mode === mode);
+  }
+  $('paneGallery').classList.toggle('on', mode === 'gallery');
+  $('paneStudio').classList.toggle('on', mode === 'studio');
+  $('paneBoot').classList.toggle('on', mode === 'boot');
+  if (mode === 'studio') {
+    requestAnimationFrame(() => layoutStageArtwork());
+  }
+}
+
+function applyI18n() {
+  $('langSel').value = lang;
+  $('tabGallery').textContent = t('tabGallery');
+  $('tabStudio').textContent = t('tabStudio');
+  $('tabBoot').textContent = t('tabBoot');
+  $('btnRestoreStock').textContent = t('restoreStock');
+  $('btnImportZipTop').textContent = t('importZip');
+  $('btnBackConsole').textContent = t('backConsole');
+  $('heroTitle').textContent = t('heroTitle');
+  $('heroSub').textContent = t('heroSub');
+  $('heroNewBtn').textContent = t('heroNew');
+  $('heroImportBtn').textContent = t('importZip');
+  $('heroStockBtn').textContent = t('restoreStock');
+  $('secCurated').textContent = t('curated');
+  $('secCuratedHint').textContent = t('curatedHint');
+  $('secSaved').textContent = t('saved');
+  $('vpPerf').textContent = t('vpPerf');
+  $('vpLib').textContent = t('vpLib');
+  $('vpSettings').textContent = t('vpSettings');
+  $('vpIme').textContent = t('vpIme');
+  $('btnCompareStock').textContent = t('compareStock');
+  $('btnAutoContrast').textContent = t('autoContrast');
+  $('bezelHint').textContent = t('bezelHint');
+  $('panHintTxt').textContent = t('panHint');
+  $('screenWrap').dataset.dropHint = t('dropHint');
+  $('lblIdentity').textContent = t('identity');
+  $('lblSyncNote').textContent = t('syncNote');
+  $('lblSkinName').textContent = t('skinName');
+  $('lblSkinAuthor').textContent = t('skinAuthor');
+  $('btnApplyLive').textContent = t('applyLive');
+  $('btnSaveLibrary').textContent = t('saveLib');
+  $('btnExportZip').textContent = t('exportZip');
+  $('lblArtStep').textContent = t('artStep');
+  $('btnResetFraming').textContent = t('resetFraming');
+  $('dropTitle').textContent = t('dropTitle');
+  $('dropSub').textContent = t('dropSub');
+  $('btnUploadArt').textContent = t('uploadArt');
+  $('btnClearArt').textContent = t('clearArt');
+  $('lblArtBright').textContent = t('artBright');
+  $('lblArtZoom').textContent = t('artZoom');
+  $('lblFocalX').textContent = t('focalX');
+  $('lblFocalY').textContent = t('focalY');
+  $('lblGlassStep').textContent = t('glassStep');
+  $('lblGlassSub').textContent = t('glassSub');
+  $('lblGlassOpacity').textContent = t('glassOpacity');
+  $('tintObsidian').textContent = t('tintObsidian');
+  $('tintTinted').textContent = t('tintTinted');
+  $('tintMidnight').textContent = t('tintMidnight');
+  $('lblAutoSwatches').textContent = t('autoSwatches');
+  $('lblQcAccent').textContent = t('qcAccent');
+  $('lblQcSecondary').textContent = t('qcSecondary');
+  $('lblQcFocus').textContent = t('qcFocus');
+  $('lblQcText').textContent = t('qcText');
+  $('lblAdvTokens').textContent = t('advTokens');
+  $('lblBootTitle').textContent = t('bootTitle');
+  $('btnUploadBoot').textContent = t('uploadBoot');
+  $('btnRemoveBoot').textContent = t('removeBoot');
+  $('btnPreviewBootDeck').textContent = t('previewBoot');
+  updateDeckPill();
+  renderGallery();
+  renderPresetArtStrip();
+  renderBootPane();
+}
+
+// --- Wire Events ---
+for (const tab of document.querySelectorAll('.nav-tab')) {
+  tab.onclick = () => setMode(tab.dataset.mode);
+}
+for (const vp of $('viewPills').querySelectorAll('.vpill')) {
+  vp.onclick = () => {
+    stageView = vp.dataset.view;
+    for (const x of $('viewPills').querySelectorAll('.vpill')) x.classList.toggle('on', x === vp);
+    renderStage();
+  };
+}
+$('langSel').onchange = () => {
+  lang = $('langSel').value;
+  localStorage.setItem('enginex_ds_lang', lang);
+  applyI18n();
+};
+
+const restoreStock = async () => {
+  try {
+    serverState = await apiJson('/api/theme', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ uiTheme: 'stock' })
+    });
+    updateDeckPill(); renderGallery();
+    showToast(t('stockRestored'), 'ok');
+  } catch (e) { showToast(e.message, 'err'); }
+};
+$('btnRestoreStock').onclick = restoreStock;
+$('heroStockBtn').onclick = restoreStock;
+$('heroNewBtn').onclick = () => setMode('studio');
+$('btnImportZipTop').onclick = () => $('zipFileInput').click();
+$('heroImportBtn').onclick = () => $('zipFileInput').click();
+$('zipFileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleImportZipFile(f); };
+
+$('artDropZone').onclick = () => $('artFileInput').click();
+$('btnUploadArt').onclick = () => $('artFileInput').click();
+$('artFileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleArtworkFile(f); };
+
+// Drag & Drop onto both dropzone and PRIME 4+ screen
+for (const target of [$('artDropZone'), $('screenWrap')]) {
+  target.addEventListener('dragover', e => { e.preventDefault(); target.classList.add(target === $('screenWrap') ? 'drag-over' : 'over'); });
+  target.addEventListener('dragleave', () => target.classList.remove('drag-over', 'over'));
+  target.addEventListener('drop', e => {
+    e.preventDefault();
+    target.classList.remove('drag-over', 'over');
+    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (f) {
+      if (f.name.toLowerCase().endsWith('.zip')) handleImportZipFile(f);
+      else handleArtworkFile(f);
+    }
+  });
+}
+
+$('btnClearArt').onclick = async () => {
+  try {
+    pushUndo();
+    serverState = await apiJson('/api/theme/wallpaper', { method: 'DELETE' });
+    draft.hasCustomWallpaper = false;
+    draft.presetArt = '';
+    draft.artPreviewUrl = '';
+    syncStudioControls(); renderStage();
+  } catch (e) { showToast(e.message, 'err'); }
+};
+
+$('btnResetFraming').onclick = () => {
+  pushUndo();
+  draft.focalX = 50; draft.focalY = 50; draft.wallpaperScale = 100; draft.wallpaperOpacity = 76;
+  syncStudioControls(); renderStage();
+};
+
+$('skinNameInp').oninput = () => { draft.name = $('skinNameInp').value; };
+$('skinAuthorInp').oninput = () => { draft.author = $('skinAuthorInp').value; };
+
+$('rngArtBright').oninput = () => { draft.wallpaperOpacity = Number($('rngArtBright').value); $('valArtBright').textContent = draft.wallpaperOpacity + '%'; renderStage(); };
+$('rngArtZoom').oninput = () => { draft.wallpaperScale = Number($('rngArtZoom').value); $('valArtZoom').textContent = draft.wallpaperScale + '%'; renderStage(); };
+$('rngFocalX').oninput = () => { draft.focalX = Number($('rngFocalX').value); $('valFocalX').textContent = draft.focalX + '%'; renderStage(); };
+$('rngFocalY').oninput = () => { draft.focalY = Number($('rngFocalY').value); $('valFocalY').textContent = draft.focalY + '%'; renderStage(); };
+
+$('rngGlassOpacity').oninput = () => {
+  draft.glassOpacity = Number($('rngGlassOpacity').value);
+  $('valGlassOpacity').textContent = draft.glassOpacity + '%';
+  draft.colors = synthesizeGlassFromMood(draft.colors.active01Color, draft.colors.stemsEnabledColor, draft.glassTint, draft.glassOpacity, draft.baseHueRgb);
+  syncStudioControls(); renderStage();
+};
+
+for (const b of $('glassTintSeg').querySelectorAll('button')) {
+  b.onclick = () => {
+    pushUndo();
+    draft.glassTint = b.dataset.tint;
+    draft.colors = synthesizeGlassFromMood(draft.colors.active01Color, draft.colors.stemsEnabledColor, draft.glassTint, draft.glassOpacity, draft.baseHueRgb);
+    syncStudioControls(); renderStage();
+  };
+}
+
+$('qcAccent').oninput = () => {
+  draft.colors = synthesizeGlassFromMood($('qcAccent').value, $('qcSecondary').value, draft.glassTint, draft.glassOpacity, draft.baseHueRgb);
+  $('hexQcAccent').textContent = $('qcAccent').value;
+  renderStage();
+};
+$('qcSecondary').oninput = () => {
+  draft.colors.stemsEnabledColor = $('qcSecondary').value;
+  draft.colors.slicer02Color = $('qcSecondary').value;
+  $('hexQcSecondary').textContent = $('qcSecondary').value;
+  renderStage();
+};
+$('qcFocus').oninput = () => {
+  draft.colors.focus01Color = withAlphaPct($('qcFocus').value, Math.min(88, draft.glassOpacity + 20));
+  draft.colors.focus02Color = withAlphaPct($('qcFocus').value, Math.min(92, draft.glassOpacity + 30));
+  $('hexQcFocus').textContent = $('qcFocus').value;
+  renderStage();
+};
+$('qcText').oninput = () => {
+  draft.colors.font02Color = $('qcText').value;
+  draft.colors.icon02Color = $('qcText').value;
+  $('hexQcText').textContent = $('qcText').value;
+  renderStage();
+};
+$('tokSearch').oninput = () => renderAdvTokens();
+
+$('btnAutoContrast').onclick = () => {
+  pushUndo();
+  draft.colors.font02Color = '#f8fafc';
+  draft.colors.font01Color = '#cbd5e6';
+  draft.colors.icon02Color = '#f8fafc';
+  syncStudioControls(); renderStage();
+};
+
+const cmpBtn = $('btnCompareStock');
+cmpBtn.addEventListener('pointerdown', () => { comparingStock = true; renderStage(); });
+const stopCmp = () => { if (comparingStock) { comparingStock = false; renderStage(); } };
+cmpBtn.addEventListener('pointerup', stopCmp);
+cmpBtn.addEventListener('pointerleave', stopCmp);
+
+$('btnUndo').onclick = () => {
+  if (!undoStack.length) return;
+  redoStack.push(JSON.stringify({
+    colors: draft.colors, wallpaperOpacity: draft.wallpaperOpacity, focalX: draft.focalX,
+    focalY: draft.focalY, wallpaperScale: draft.wallpaperScale, glassOpacity: draft.glassOpacity,
+    glassTint: draft.glassTint, presetArt: draft.presetArt, artPreviewUrl: draft.artPreviewUrl
+  }));
+  Object.assign(draft, JSON.parse(undoStack.pop()));
+  syncUndoBtns(); syncStudioControls(); renderStage();
+};
+$('btnRedo').onclick = () => {
+  if (!redoStack.length) return;
+  undoStack.push(JSON.stringify({
+    colors: draft.colors, wallpaperOpacity: draft.wallpaperOpacity, focalX: draft.focalX,
+    focalY: draft.focalY, wallpaperScale: draft.wallpaperScale, glassOpacity: draft.glassOpacity,
+    glassTint: draft.glassTint, presetArt: draft.presetArt, artPreviewUrl: draft.artPreviewUrl
+  }));
+  Object.assign(draft, JSON.parse(redoStack.pop()));
+  syncUndoBtns(); syncStudioControls(); renderStage();
+};
+
+$('btnApplyLive').onclick = async () => {
+  try {
+    const payload = {
+      uiTheme: 'custom',
+      name: draft.name || 'DreamSkin',
+      author: draft.author || 'DJ',
+      colors: draft.colors,
+      replaceColors: true,
+      wallpaperOpacity: draft.wallpaperOpacity,
+      focalX: draft.focalX,
+      focalY: draft.focalY,
+      wallpaperScale: draft.wallpaperScale,
+      glassOpacity: draft.glassOpacity,
+      glassTint: draft.glassTint,
+      presetArt: draft.hasCustomWallpaper ? '' : (draft.presetArt || '')
+    };
+    serverState = await apiJson('/api/theme', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    updateDeckPill(); renderGallery();
+    showToast(t('appliedMsg', draft.name || 'DreamSkin'), 'ok');
+  } catch (e) { showToast(e.message, 'err'); }
+};
+
+$('btnSaveLibrary').onclick = async () => {
+  try {
+    const payload = {
+      id: draft.id || '',
+      name: draft.name || 'DreamSkin',
+      author: draft.author || 'DJ',
+      colors: draft.colors,
+      wallpaperOpacity: draft.wallpaperOpacity,
+      focalX: draft.focalX,
+      focalY: draft.focalY,
+      wallpaperScale: draft.wallpaperScale,
+      glassOpacity: draft.glassOpacity,
+      glassTint: draft.glassTint,
+      presetArt: draft.hasCustomWallpaper ? '' : (draft.presetArt || ''),
+      useCurrentArt: draft.hasCustomWallpaper,
+      apply: true
+    };
+    const res = await apiJson('/api/theme/skins', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    draft.id = res.skinId || draft.id;
+    serverState = res.theme || await apiJson('/api/theme');
+    updateDeckPill(); renderGallery();
+    showToast(t('savedMsg', draft.name || draft.id), 'ok');
+  } catch (e) { showToast(e.message, 'err'); }
+};
+
+$('btnExportZip').onclick = async () => {
+  try {
+    const r = await fetch('/api/theme/export-zip', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        name: draft.name || 'DreamSkin',
+        author: draft.author || 'DJ',
+        colors: draft.colors,
+        wallpaperOpacity: draft.wallpaperOpacity,
+        focalX: draft.focalX,
+        focalY: draft.focalY,
+        wallpaperScale: draft.wallpaperScale,
+        glassOpacity: draft.glassOpacity,
+        glassTint: draft.glassTint,
+        presetArt: draft.hasCustomWallpaper ? '' : (draft.presetArt || '')
+      })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const blob = await r.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (draft.name || 'dreamskin').toLowerCase().replace(/[^a-z0-9_-]+/g, '-') + '.dreamskin.zip';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { showToast(e.message, 'err'); }
+};
+
+$('btnUploadBoot').onclick = () => $('bootFileInput').click();
+$('bootFileInput').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const fd = new FormData(); fd.append('file', f, f.name);
+    serverState = await apiJson('/api/theme/boot-splash', { method: 'POST', body: fd });
+    renderBootPane();
+    showToast(f.name, 'ok');
+  } catch (err) { showToast(err.message, 'err'); }
+};
+$('btnRemoveBoot').onclick = async () => {
+  try {
+    serverState = await apiJson('/api/theme/boot-splash', { method: 'DELETE' });
+    renderBootPane();
+  } catch (err) { showToast(err.message, 'err'); }
+};
+$('btnPreviewBootDeck').onclick = async () => {
+  try {
+    await apiJson('/api/theme/preview-boot', { method: 'POST' });
+    showToast(t('previewBoot'), 'ok');
+  } catch (err) { showToast(err.message, 'err'); }
+};
+
+window.addEventListener('resize', () => layoutStageArtwork());
+
+// Boot
+applyI18n();
+tickBootCanvas();
+refreshAll(true).catch(err => showToast(err.message, 'err'));
+})();
+</script>
+</body>
+</html>

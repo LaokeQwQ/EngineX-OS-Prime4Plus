@@ -1,7 +1,10 @@
 package webui
 
 import (
+	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,29 +13,49 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	customThemeFilename          = "custom-theme.json"
 	bootSplashMetaFilename       = "boot-splash.json"
+	dreamSkinsDirName            = "skins"
+	dreamSkinFormatV1            = "enginex-dreamskin-v1"
 	bootSplashMaxBytes           = 12 << 20 // 12 MiB
 	wallpaperMaxBytes            = 8 << 20  // 8 MiB
+	skinPackZipMaxBytes          = 12 << 20 // 12 MiB
+	skinPackMaxEntries           = 16
+	skinPackMaxExpandedBytes     = 20 << 20 // 20 MiB
+	skinLibraryMaxCount          = 32
 	themeUploadMultipartOverhead = 256 << 10
 	themeJSONMaxBytes            = 64 << 10
-	defaultWallpaperOpacity      = 45
+	defaultWallpaperOpacity      = 72
 	maxWallpaperOpacity          = 90
+	defaultFocalPos              = 50
+	defaultWallpaperScale        = 100
+	minWallpaperScale            = 100
+	maxWallpaperScale            = 160
+	defaultGlassOpacity          = 52
+	minGlassOpacity              = 20
+	maxGlassOpacity              = 90
 )
 
 var (
 	themeColorHexRE = regexp.MustCompile(`^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	skinSlugRE      = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 	bootSplashExts = []string{"gif", "webp", "png", "jpg"}
 	wallpaperExts  = []string{"png", "jpg", "webp"}
+
+	builtinPresetArtIDs = []string{"gothic-void", "cyber-booth", "aurora-nebula", "sakura-night"}
+	validGlassTints     = []string{"obsidian", "tinted", "midnight"}
 
 	extToMIME = map[string]string{
 		"gif":  "image/gif",
@@ -41,10 +64,12 @@ var (
 		"jpg":  "image/jpeg",
 	}
 
-	// allowedThemeColorKeys is the verified allowlist of writable EngineOS.UI.Style 1.0 tokens.
+	// allowedThemeColorKeys is the verified allowlist of 50 writable EngineOS.UI.Style 1.0 tokens
+	// (confirmed live against real PRIME 4+ Engine 5.4.0 in QEMU).
 	allowedThemeColorKeys = map[string]bool{
 		"base01Color":                  true,
 		"opaqueBase01Color":            true,
+		"surfaceCast01Color":           true,
 		"surface01Color":               true,
 		"surface02Color":               true,
 		"surface03Color":               true,
@@ -52,21 +77,38 @@ var (
 		"font01Color":                  true,
 		"font02Color":                  true,
 		"fontStaticBrightColor":        true,
+		"fontInverted02Color":          true,
 		"icon01Color":                  true,
 		"icon02Color":                  true,
 		"icon03Color":                  true,
+		"iconStaticBrightColor":        true,
 		"active01Color":                true,
 		"active02Color":                true,
 		"active03Color":                true,
+		"activeFauxOpacityColor":       true,
+		"activePadFontColor":           true,
 		"focus01Color":                 true,
 		"focus02Color":                 true,
+		"disabled01Color":              true,
+		"disabled02Color":              true,
+		"error01Color":                 true,
 		"loopActiveColor":              true,
 		"loopInactiveColor":            true,
+		"loopLabelBackgroundColor":     true,
 		"stemsEnabledColor":            true,
+		"slicer01Color":                true,
+		"slicer02Color":                true,
 		"gridlinesColor":               true,
+		"waveformRGBLowColor":          true,
+		"waveformRGBMidColor":          true,
+		"waveformRGBHighColor":         true,
+		"waveformLowColor":             true,
+		"waveformMidColor":             true,
+		"waveformHighColor":            true,
 		"keyboardAlphanumericColor":    true,
 		"keyboardNonAlphanumericColor": true,
 		"screenSaverBackgroundColor":   true,
+		"splashScreenBackgroundColor":  true,
 		"deckBlueColor":                true,
 		"deckCyanColor":                true,
 		"deckGreenColor":               true,
@@ -78,11 +120,62 @@ var (
 	}
 )
 
+// normalizeUiTheme maps canonical DreamSkin IDs and legacy color-preset aliases
+// (from pre-DreamSkin settings.conf files) to a valid uiThemes value.
+func normalizeUiTheme(val string) (string, bool) {
+	v := strings.TrimSpace(val)
+	if slices.Contains(uiThemes, v) {
+		return v, true
+	}
+	if mapped, ok := uiThemeAliases[v]; ok {
+		return mapped, true
+	}
+	return "", false
+}
+
+func isBuiltinPresetArt(id string) bool {
+	return slices.Contains(builtinPresetArtIDs, id)
+}
+
+func sanitizeSkinSlug(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case r == '_' || r == '-' || r == ' ':
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+		if b.Len() >= 40 {
+			break
+		}
+	}
+	out := strings.Trim(b.String(), "-_")
+	if out == "" || !skinSlugRE.MatchString(out) {
+		return fmt.Sprintf("skin-%d", time.Now().Unix()%1000000)
+	}
+	return out
+}
+
 type themePreset struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	Swatches []string          `json:"swatches"`
-	Colors   map[string]string `json:"colors,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Description      string            `json:"description,omitempty"`
+	Swatches         []string          `json:"swatches"`
+	ArtURL           string            `json:"artUrl,omitempty"`
+	ArtFile          string            `json:"artFile,omitempty"`
+	WallpaperOpacity int               `json:"wallpaperOpacity,omitempty"`
+	GlassOpacity     int               `json:"glassOpacity,omitempty"`
+	FocalX           int               `json:"focalX,omitempty"`
+	FocalY           int               `json:"focalY,omitempty"`
+	WallpaperScale   int               `json:"wallpaperScale,omitempty"`
+	Colors           map[string]string `json:"colors,omitempty"`
 }
 
 type bootAnimPreset struct {
@@ -92,9 +185,50 @@ type bootAnimPreset struct {
 
 type customThemeFile struct {
 	Name             string            `json:"name"`
+	Author           string            `json:"author,omitempty"`
 	Colors           map[string]string `json:"colors"`
 	WallpaperFile    string            `json:"wallpaperFile"`
+	PresetArt        string            `json:"presetArt,omitempty"`
 	WallpaperOpacity int               `json:"wallpaperOpacity"`
+	FocalX           int               `json:"focalX"`
+	FocalY           int               `json:"focalY"`
+	WallpaperScale   int               `json:"wallpaperScale"`
+	GlassOpacity     int               `json:"glassOpacity"`
+	GlassTint        string            `json:"glassTint,omitempty"`
+	ActiveSkinID     string            `json:"activeSkinId,omitempty"`
+}
+
+type savedSkinManifest struct {
+	Format           string `json:"format"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Author           string `json:"author,omitempty"`
+	CreatedAt        string `json:"createdAt"`
+	UpdatedAt        string `json:"updatedAt"`
+	BackgroundFile   string `json:"backgroundFile,omitempty"`
+	BackgroundSHA256 string `json:"backgroundSha256,omitempty"`
+	PresetArt        string `json:"presetArt,omitempty"`
+	ThemeSHA256      string `json:"themeSha256,omitempty"`
+}
+
+type savedSkinEntry struct {
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Author           string            `json:"author,omitempty"`
+	CreatedAt        string            `json:"createdAt,omitempty"`
+	UpdatedAt        string            `json:"updatedAt,omitempty"`
+	Active           bool              `json:"active"`
+	HasArt           bool              `json:"hasArt"`
+	ArtURL           string            `json:"artUrl,omitempty"`
+	PresetArt        string            `json:"presetArt,omitempty"`
+	WallpaperOpacity int               `json:"wallpaperOpacity"`
+	FocalX           int               `json:"focalX"`
+	FocalY           int               `json:"focalY"`
+	WallpaperScale   int               `json:"wallpaperScale"`
+	GlassOpacity     int               `json:"glassOpacity"`
+	GlassTint        string            `json:"glassTint,omitempty"`
+	Swatches         []string          `json:"swatches"`
+	Colors           map[string]string `json:"colors"`
 }
 
 type bootSplashManifest struct {
@@ -112,12 +246,16 @@ type themeAssetStatus struct {
 }
 
 type wallpaperStatus struct {
-	Present bool   `json:"present"`
-	File    string `json:"file"`
-	MIME    string `json:"mime"`
-	Size    int64  `json:"size"`
-	Opacity int    `json:"opacity"`
-	URL     string `json:"url"`
+	Present   bool   `json:"present"`
+	File      string `json:"file"`
+	PresetArt string `json:"presetArt,omitempty"`
+	MIME      string `json:"mime"`
+	Size      int64  `json:"size"`
+	Opacity   int    `json:"opacity"`
+	FocalX    int    `json:"focalX"`
+	FocalY    int    `json:"focalY"`
+	Scale     int    `json:"scale"`
+	URL       string `json:"url"`
 }
 
 type themeStatusResponse struct {
@@ -131,174 +269,288 @@ type themeStatusResponse struct {
 	CustomTheme    customThemeFile  `json:"customTheme"`
 	BootSplash     themeAssetStatus `json:"bootSplash"`
 	Wallpaper      wallpaperStatus  `json:"wallpaper"`
+	SavedSkins     []savedSkinEntry `json:"savedSkins"`
 }
 
+// stockStyleColors returns the exact Engine OS 5.4.0 EngineOS.UI.Style 1.0 stock defaults
+// captured live from PRIME 4+ Engine 5.4.0 so the Web Skin Studio starts from true stock values.
+func stockStyleColors() map[string]string {
+	return map[string]string{
+		"base01Color":                  "#0a0a0a",
+		"opaqueBase01Color":            "#aa0a0a0a",
+		"surfaceCast01Color":           "#aa0a0a0a",
+		"surface01Color":               "#141414",
+		"surface02Color":               "#191919",
+		"surface03Color":               "#292929",
+		"surface04Color":               "#444444",
+		"font01Color":                  "#b7b7b7",
+		"font02Color":                  "#f5f5f5",
+		"fontStaticBrightColor":        "#f5f5f5",
+		"fontInverted02Color":          "#0a0a0a",
+		"icon01Color":                  "#b7b7b7",
+		"icon02Color":                  "#f5f5f5",
+		"icon03Color":                  "#7a7a7a",
+		"iconStaticBrightColor":        "#f5f5f5",
+		"active01Color":                "#00e871",
+		"active02Color":                "#00ba5a",
+		"active03Color":                "#0e5430",
+		"activeFauxOpacityColor":       "#004622",
+		"activePadFontColor":           "#0a0a0a",
+		"focus01Color":                 "#282f47",
+		"focus02Color":                 "#3c4a79",
+		"disabled01Color":              "#666666",
+		"disabled02Color":              "#111111",
+		"error01Color":                 "#ff4d4d",
+		"loopActiveColor":              "#8df5f5f5",
+		"loopInactiveColor":            "#51f5f5f5",
+		"loopLabelBackgroundColor":     "#bf0a0a0a",
+		"stemsEnabledColor":            "#1571e2",
+		"slicer01Color":                "#4b88e2",
+		"slicer02Color":                "#00e871",
+		"gridlinesColor":               "#63636363",
+		"waveformRGBLowColor":          "#fd3d34",
+		"waveformRGBMidColor":          "#6bfd3a",
+		"waveformRGBHighColor":         "#4e49fe",
+		"waveformLowColor":             "#f2126bfd",
+		"waveformMidColor":             "#e601e771",
+		"waveformHighColor":            "#f2ffffff",
+		"keyboardAlphanumericColor":    "#444444",
+		"keyboardNonAlphanumericColor": "#191919",
+		"screenSaverBackgroundColor":   "#000000",
+		"splashScreenBackgroundColor":  "#000000",
+		"deckBlueColor":                "#2b84ef",
+		"deckCyanColor":                "#1cd2e5",
+		"deckGreenColor":               "#02c63e",
+		"deckLimeColor":                "#86e012",
+		"deckOrangeColor":              "#ea8f32",
+		"deckPurpleColor":              "#bc3cc3",
+		"deckRedColor":                 "#ea2828",
+		"deckYellowColor":              "#f9ce19",
+	}
+}
+
+// builtinThemePresets returns Denon Stock + 4 curated DreamSkin continuous-artwork
+// smoked-glass themes + Custom Studio. Every DreamSkin uses transparent base01Color
+// ("#00000000") and #AARRGGBB smoked-glass surfaces so full-screen 1280x800 artwork
+// flows continuously behind real native Engine OS 5.4.0 widgets.
 func builtinThemePresets() []themePreset {
 	return []themePreset{
 		{
-			ID:       "stock",
-			Name:     "Denon Stock",
-			Swatches: []string{"#141414", "#1f1f1f", "#00c853", "#29b6f6"},
+			ID:          "stock",
+			Name:        "Denon Stock",
+			Description: "Original Engine OS factory look",
+			Swatches:    []string{"#0a0a0a", "#191919", "#00e871", "#2b84ef"},
+			Colors:      stockStyleColors(),
 		},
 		{
-			ID:       "club-oled",
-			Name:     "Club OLED",
-			Swatches: []string{"#050608", "#0d1015", "#ffb300", "#ff8f00"},
+			ID:               "gothic-void",
+			Name:             "Gothic Void",
+			Description:      "Obsidian cathedral & celestial gold smoked glass",
+			Swatches:         []string{"#0b0c12", "#2b2112", "#f5b841", "#ffd97d"},
+			ArtURL:           "/api/theme/preset-art/gothic-void",
+			ArtFile:          "gothic-void.jpg",
+			WallpaperOpacity: 76,
+			GlassOpacity:     50,
+			FocalX:           50,
+			FocalY:           50,
+			WallpaperScale:   100,
 			Colors: map[string]string{
-				"base01Color":                  "#050608",
-				"opaqueBase01Color":            "#050608",
-				"surface01Color":               "#0d1015",
-				"surface02Color":               "#12161d",
-				"surface03Color":               "#171c24",
-				"surface04Color":               "#1d222b",
-				"font01Color":                  "#f5f7fa",
-				"font02Color":                  "#a8b0bd",
+				"base01Color":                  "#00000000",
+				"opaqueBase01Color":            "#cc08090e",
+				"surfaceCast01Color":           "#b008090e",
+				"surface01Color":               "#7c08090e",
+				"surface02Color":               "#9c10121a",
+				"surface03Color":               "#b81a1c24",
+				"surface04Color":               "#cc2c2a26",
+				"font01Color":                  "#c9c5bd",
+				"font02Color":                  "#fffaf0",
 				"fontStaticBrightColor":        "#ffffff",
-				"icon01Color":                  "#f5f7fa",
-				"icon02Color":                  "#9aa3b2",
-				"icon03Color":                  "#6c7585",
-				"active01Color":                "#ffb300",
-				"active02Color":                "#ff8f00",
-				"active03Color":                "#ffd54f",
-				"focus01Color":                 "#ffb300",
-				"focus02Color":                 "#ff8f00",
-				"loopActiveColor":              "#ffb300",
-				"loopInactiveColor":            "#5c4714",
-				"stemsEnabledColor":            "#ff8f00",
-				"gridlinesColor":               "#282f3b",
-				"keyboardAlphanumericColor":    "#171c24",
-				"keyboardNonAlphanumericColor": "#0d1015",
-				"screenSaverBackgroundColor":   "#000000",
+				"fontInverted02Color":          "#090806",
+				"icon01Color":                  "#c4bfb4",
+				"icon02Color":                  "#fff8e7",
+				"icon03Color":                  "#807b70",
+				"iconStaticBrightColor":        "#ffffff",
+				"active01Color":                "#f5b841",
+				"active02Color":                "#d49622",
+				"active03Color":                "#4a340b",
+				"activeFauxOpacityColor":       "#332408",
+				"activePadFontColor":           "#090806",
+				"focus01Color":                 "#b338280e",
+				"focus02Color":                 "#cc573e14",
+				"disabled01Color":              "#6d6b66",
+				"disabled02Color":              "#80101116",
+				"error01Color":                 "#ff5c5c",
+				"loopActiveColor":              "#9ef5b841",
+				"loopInactiveColor":            "#52f5b841",
+				"loopLabelBackgroundColor":     "#cc08090e",
+				"stemsEnabledColor":            "#ffb74d",
+				"slicer01Color":                "#f5b841",
+				"slicer02Color":                "#ffe082",
+				"gridlinesColor":               "#66807458",
+				"keyboardAlphanumericColor":    "#ba242220",
+				"keyboardNonAlphanumericColor": "#a8111116",
+				"screenSaverBackgroundColor":   "#050508",
+				"splashScreenBackgroundColor":  "#050508",
 			},
 		},
 		{
-			ID:       "cyber-neon",
-			Name:     "Cyber Neon",
-			Swatches: []string{"#080a14", "#11162a", "#00e5ff", "#ff2a85"},
+			ID:               "cyber-booth",
+			Name:             "Cyber Booth",
+			Description:      "Rain-slick neo-Tokyo neon cyan & magenta glass",
+			Swatches:         []string{"#060a16", "#0f2c42", "#00e5ff", "#ff2a85"},
+			ArtURL:           "/api/theme/preset-art/cyber-booth",
+			ArtFile:          "cyber-booth.jpg",
+			WallpaperOpacity: 78,
+			GlassOpacity:     50,
+			FocalX:           50,
+			FocalY:           50,
+			WallpaperScale:   100,
 			Colors: map[string]string{
-				"base01Color":                  "#080a14",
-				"opaqueBase01Color":            "#080a14",
-				"surface01Color":               "#11162a",
-				"surface02Color":               "#161c36",
-				"surface03Color":               "#1b2340",
-				"surface04Color":               "#20294a",
-				"font01Color":                  "#eef6ff",
-				"font02Color":                  "#8fa8d6",
+				"base01Color":                  "#00000000",
+				"opaqueBase01Color":            "#cc060a16",
+				"surfaceCast01Color":           "#b0060a16",
+				"surface01Color":               "#7c060b18",
+				"surface02Color":               "#9c0c1428",
+				"surface03Color":               "#b8141f3b",
+				"surface04Color":               "#cc223259",
+				"font01Color":                  "#b5c9e8",
+				"font02Color":                  "#f2f8ff",
 				"fontStaticBrightColor":        "#ffffff",
-				"icon01Color":                  "#00e5ff",
-				"icon02Color":                  "#8fa8d6",
-				"icon03Color":                  "#5c6f9c",
+				"fontInverted02Color":          "#060a16",
+				"icon01Color":                  "#a9c2e6",
+				"icon02Color":                  "#eef8ff",
+				"icon03Color":                  "#687da3",
+				"iconStaticBrightColor":        "#ffffff",
 				"active01Color":                "#00e5ff",
-				"active02Color":                "#00b8d4",
-				"active03Color":                "#84ffff",
-				"focus01Color":                 "#ff2a85",
-				"focus02Color":                 "#d81b60",
-				"loopActiveColor":              "#00e5ff",
-				"loopInactiveColor":            "#1a4654",
+				"active02Color":                "#00b4d8",
+				"active03Color":                "#00445c",
+				"activeFauxOpacityColor":       "#002e40",
+				"activePadFontColor":           "#050912",
+				"focus01Color":                 "#b30e2f4a",
+				"focus02Color":                 "#cc1a4a70",
+				"disabled01Color":              "#5e7094",
+				"disabled02Color":              "#800a1021",
+				"error01Color":                 "#ff3d7f",
+				"loopActiveColor":              "#9e00e5ff",
+				"loopInactiveColor":            "#5200e5ff",
+				"loopLabelBackgroundColor":     "#cc060a16",
 				"stemsEnabledColor":            "#ff2a85",
-				"gridlinesColor":               "#253059",
-				"keyboardAlphanumericColor":    "#161c36",
-				"keyboardNonAlphanumericColor": "#0f1326",
-				"screenSaverBackgroundColor":   "#05070d",
+				"slicer01Color":                "#00e5ff",
+				"slicer02Color":                "#ff2a85",
+				"gridlinesColor":               "#663c598a",
+				"keyboardAlphanumericColor":    "#ba1b2645",
+				"keyboardNonAlphanumericColor": "#a80d1426",
+				"screenSaverBackgroundColor":   "#04060d",
+				"splashScreenBackgroundColor":  "#04060d",
 			},
 		},
 		{
-			ID:       "pioneer-pro",
-			Name:     "Club Pro Blue",
-			Swatches: []string{"#121417", "#1b1f26", "#1e90ff", "#ff6b00"},
+			ID:               "aurora-nebula",
+			Name:             "Aurora Nebula",
+			Description:      "Milky Way & boreal lake luminous teal glass",
+			Swatches:         []string{"#060d18", "#0e2f3d", "#38e8d5", "#38bdf8"},
+			ArtURL:           "/api/theme/preset-art/aurora-nebula",
+			ArtFile:          "aurora-nebula.jpg",
+			WallpaperOpacity: 74,
+			GlassOpacity:     50,
+			FocalX:           50,
+			FocalY:           50,
+			WallpaperScale:   100,
 			Colors: map[string]string{
-				"base01Color":                  "#121417",
-				"opaqueBase01Color":            "#121417",
-				"surface01Color":               "#1b1f26",
-				"surface02Color":               "#21262e",
-				"surface03Color":               "#262c36",
-				"surface04Color":               "#2c333d",
-				"font01Color":                  "#f2f5f9",
-				"font02Color":                  "#9ea8b8",
+				"base01Color":                  "#00000000",
+				"opaqueBase01Color":            "#cc060c17",
+				"surfaceCast01Color":           "#b0060c17",
+				"surface01Color":               "#7c060e1a",
+				"surface02Color":               "#9c0c1829",
+				"surface03Color":               "#b813243b",
+				"surface04Color":               "#cc1e3654",
+				"font01Color":                  "#b8d4e0",
+				"font02Color":                  "#f0fcff",
 				"fontStaticBrightColor":        "#ffffff",
-				"icon01Color":                  "#f2f5f9",
-				"icon02Color":                  "#9ea8b8",
-				"icon03Color":                  "#687385",
-				"active01Color":                "#1e90ff",
-				"active02Color":                "#1565c0",
-				"active03Color":                "#64b5f6",
-				"focus01Color":                 "#ff6b00",
-				"focus02Color":                 "#e65100",
-				"loopActiveColor":              "#ff6b00",
-				"loopInactiveColor":            "#613414",
-				"stemsEnabledColor":            "#1e90ff",
-				"gridlinesColor":               "#313947",
-				"keyboardAlphanumericColor":    "#21262e",
-				"keyboardNonAlphanumericColor": "#181c22",
-				"screenSaverBackgroundColor":   "#0c0e11",
+				"fontInverted02Color":          "#050b12",
+				"icon01Color":                  "#adcdd9",
+				"icon02Color":                  "#ebfcff",
+				"icon03Color":                  "#658594",
+				"iconStaticBrightColor":        "#ffffff",
+				"active01Color":                "#38e8d5",
+				"active02Color":                "#0ea5e9",
+				"active03Color":                "#0b4a4e",
+				"activeFauxOpacityColor":       "#073136",
+				"activePadFontColor":           "#050b12",
+				"focus01Color":                 "#b30e3242",
+				"focus02Color":                 "#cc184f66",
+				"disabled01Color":              "#5c7887",
+				"disabled02Color":              "#800a1421",
+				"error01Color":                 "#ff5e73",
+				"loopActiveColor":              "#9e38e8d5",
+				"loopInactiveColor":            "#5238e8d5",
+				"loopLabelBackgroundColor":     "#cc060c17",
+				"stemsEnabledColor":            "#38bdf8",
+				"slicer01Color":                "#38e8d5",
+				"slicer02Color":                "#38bdf8",
+				"gridlinesColor":               "#663b6478",
+				"keyboardAlphanumericColor":    "#ba182b42",
+				"keyboardNonAlphanumericColor": "#a80c1726",
+				"screenSaverBackgroundColor":   "#04080f",
+				"splashScreenBackgroundColor":  "#04080f",
 			},
 		},
 		{
-			ID:       "emerald-pulse",
-			Name:     "Emerald Pulse",
-			Swatches: []string{"#07110d", "#0f1f19", "#00e676", "#1de9b6"},
+			ID:               "sakura-night",
+			Name:             "Sakura Midnight",
+			Description:      "Moonlit Kyoto sakura garden & rose-plum glass",
+			Swatches:         []string{"#0e0914", "#381529", "#ff5e8e", "#ffb74d"},
+			ArtURL:           "/api/theme/preset-art/sakura-night",
+			ArtFile:          "sakura-night.jpg",
+			WallpaperOpacity: 76,
+			GlassOpacity:     50,
+			FocalX:           50,
+			FocalY:           50,
+			WallpaperScale:   100,
 			Colors: map[string]string{
-				"base01Color":                  "#07110d",
-				"opaqueBase01Color":            "#07110d",
-				"surface01Color":               "#0f1f19",
-				"surface02Color":               "#142820",
-				"surface03Color":               "#183027",
-				"surface04Color":               "#1c382d",
-				"font01Color":                  "#effaf4",
-				"font02Color":                  "#8eb8a4",
+				"base01Color":                  "#00000000",
+				"opaqueBase01Color":            "#cc0c0812",
+				"surfaceCast01Color":           "#b00c0812",
+				"surface01Color":               "#7c0d0914",
+				"surface02Color":               "#9c171022",
+				"surface03Color":               "#b8241833",
+				"surface04Color":               "#cc382447",
+				"font01Color":                  "#d4bcc9",
+				"font02Color":                  "#fff5f9",
 				"fontStaticBrightColor":        "#ffffff",
-				"icon01Color":                  "#00e676",
-				"icon02Color":                  "#8eb8a4",
-				"icon03Color":                  "#527d69",
-				"active01Color":                "#00e676",
-				"active02Color":                "#00c853",
-				"active03Color":                "#69f0ae",
-				"focus01Color":                 "#00e676",
-				"focus02Color":                 "#1de9b6",
-				"loopActiveColor":              "#00e676",
-				"loopInactiveColor":            "#154a30",
-				"stemsEnabledColor":            "#1de9b6",
-				"gridlinesColor":               "#1f4033",
-				"keyboardAlphanumericColor":    "#142820",
-				"keyboardNonAlphanumericColor": "#0d1c16",
-				"screenSaverBackgroundColor":   "#040a08",
+				"fontInverted02Color":          "#10070d",
+				"icon01Color":                  "#ccb2c0",
+				"icon02Color":                  "#fff0f6",
+				"icon03Color":                  "#856878",
+				"iconStaticBrightColor":        "#ffffff",
+				"active01Color":                "#ff5e8e",
+				"active02Color":                "#e03e70",
+				"active03Color":                "#57172d",
+				"activeFauxOpacityColor":       "#3b0f1e",
+				"activePadFontColor":           "#ffffff",
+				"focus01Color":                 "#b33d152b",
+				"focus02Color":                 "#cc5e2042",
+				"disabled01Color":              "#7c6270",
+				"disabled02Color":              "#80120c1a",
+				"error01Color":                 "#ff4d6a",
+				"loopActiveColor":              "#9effb74d",
+				"loopInactiveColor":            "#52ffb74d",
+				"loopLabelBackgroundColor":     "#cc0c0812",
+				"stemsEnabledColor":            "#ffb74d",
+				"slicer01Color":                "#ff5e8e",
+				"slicer02Color":                "#ffb74d",
+				"gridlinesColor":               "#666e465c",
+				"keyboardAlphanumericColor":    "#ba291b33",
+				"keyboardNonAlphanumericColor": "#a8140e1f",
+				"screenSaverBackgroundColor":   "#07050a",
+				"splashScreenBackgroundColor":  "#07050a",
 			},
 		},
 		{
-			ID:       "crimson-booth",
-			Name:     "Crimson Booth",
-			Swatches: []string{"#11090c", "#1d1015", "#ff3b5c", "#ff9100"},
-			Colors: map[string]string{
-				"base01Color":                  "#11090c",
-				"opaqueBase01Color":            "#11090c",
-				"surface01Color":               "#1d1015",
-				"surface02Color":               "#24141a",
-				"surface03Color":               "#2a181f",
-				"surface04Color":               "#301b23",
-				"font01Color":                  "#fcf2f4",
-				"font02Color":                  "#bfa0a9",
-				"fontStaticBrightColor":        "#ffffff",
-				"icon01Color":                  "#ff3b5c",
-				"icon02Color":                  "#bfa0a9",
-				"icon03Color":                  "#825e69",
-				"active01Color":                "#ff3b5c",
-				"active02Color":                "#d81b60",
-				"active03Color":                "#ff80ab",
-				"focus01Color":                 "#ff9100",
-				"focus02Color":                 "#ff6d00",
-				"loopActiveColor":              "#ff9100",
-				"loopInactiveColor":            "#5e3410",
-				"stemsEnabledColor":            "#ff3b5c",
-				"gridlinesColor":               "#3d222c",
-				"keyboardAlphanumericColor":    "#24141a",
-				"keyboardNonAlphanumericColor": "#190d11",
-				"screenSaverBackgroundColor":   "#0a0507",
-			},
-		},
-		{
-			ID:       "custom",
-			Name:     "Custom Studio",
-			Swatches: []string{"#0b0f17", "#161d2b", "#2ee59d", "#ff6b35"},
+			ID:          "custom",
+			Name:        "DreamSkin Studio",
+			Description: "Drop any artwork for instant smoked-glass theme",
+			Swatches:    []string{"#0b0f17", "#1e293b", "#f5b841", "#38e8d5"},
 		},
 	}
 }
@@ -313,7 +565,7 @@ func builtinBootAnimPresets() []bootAnimPreset {
 	}
 }
 
-// RegisterThemeRoutes registers the UI Skin / Boot Animation / Wallpaper API
+// RegisterThemeRoutes registers the DreamSkin / UI Skin / Boot Animation / Wallpaper API
 // under /api/theme* (authenticated console) and /v1/enginex/theme* (both s.mux and s.tidal.mux).
 func (s *Server) RegisterThemeRoutes() {
 	if s == nil {
@@ -325,6 +577,7 @@ func (s *Server) RegisterThemeRoutes() {
 	}{
 		{http.MethodGet, "", s.handleThemeGet},
 		{http.MethodPost, "", s.handleThemePost},
+		{http.MethodGet, "/preset-art/{id}", s.handlePresetArtGet},
 		{http.MethodGet, "/boot-splash", s.handleBootSplashGet},
 		{http.MethodPost, "/boot-splash", s.handleBootSplashPost},
 		{http.MethodDelete, "/boot-splash", s.handleBootSplashDelete},
@@ -332,6 +585,14 @@ func (s *Server) RegisterThemeRoutes() {
 		{http.MethodPost, "/wallpaper", s.handleWallpaperPost},
 		{http.MethodDelete, "/wallpaper", s.handleWallpaperDelete},
 		{http.MethodPost, "/preview-boot", s.handleBootPreviewPost},
+		{http.MethodGet, "/skins", s.handleSkinsList},
+		{http.MethodPost, "/skins", s.handleSkinSave},
+		{http.MethodPost, "/skins/import", s.handleSkinImport},
+		{http.MethodPost, "/export-zip", s.handleActiveSkinExport},
+		{http.MethodGet, "/skins/{id}/art", s.handleSkinArtGet},
+		{http.MethodPost, "/skins/{id}/apply", s.handleSkinApply},
+		{http.MethodGet, "/skins/{id}/export", s.handleSkinExport},
+		{http.MethodDelete, "/skins/{id}", s.handleSkinDelete},
 	}
 	for _, rt := range routes {
 		safeRegisterRoute(s.mux, rt.method+" /api/theme"+rt.suffix, rt.handler)
@@ -340,6 +601,42 @@ func (s *Server) RegisterThemeRoutes() {
 			safeRegisterRoute(s.tidal.mux, rt.method+" /v1/enginex/theme"+rt.suffix, rt.handler)
 		}
 	}
+	safeRegisterRoute(s.mux, "GET /skin-editor", s.handleSkinEditor)
+}
+
+func (s *Server) handleSkinEditor(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if ok, _ := s.authorized(w, r); !ok {
+		io.WriteString(w, consoleLoginPage)
+		return
+	}
+	b, err := assets.ReadFile("skin_editor.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write(b)
+}
+
+func (s *Server) handlePresetArtGet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !isBuiltinPresetArt(id) {
+		http.NotFound(w, r)
+		return
+	}
+	data, err := assets.ReadFile("dreamskins/" + id + ".jpg")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
 }
 
 func (s *Server) requireThemeLocalGuard(w http.ResponseWriter, r *http.Request) bool {
@@ -381,7 +678,7 @@ func detectImageFormat(data []byte, allowGIF bool) (ext, mimeType string, ok boo
 	return "", "", false
 }
 
-func readUploadedImage(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, int, error) {
+func readUploadedBytes(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, int, error) {
 	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
 	mediaType := ""
 	if ct != "" {
@@ -441,6 +738,10 @@ func readUploadedImage(w http.ResponseWriter, r *http.Request, maxBytes int64) (
 	return data, 0, nil
 }
 
+func readUploadedImage(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, int, error) {
+	return readUploadedBytes(w, r, maxBytes)
+}
+
 func regularFileSize(path string) (int64, bool) {
 	st, err := os.Lstat(path)
 	if err != nil || !st.Mode().IsRegular() {
@@ -458,59 +759,140 @@ func isAllowedAssetFilename(prefix, name string, exts []string) (string, bool) {
 	return "", false
 }
 
-// loadCustomThemeLocked must be called with s.themeMu held.
-func (s *Server) loadCustomThemeLocked() customThemeFile {
-	ct := customThemeFile{
+func defaultCustomThemeFile() customThemeFile {
+	return customThemeFile{
 		Name:             "Custom",
 		Colors:           map[string]string{},
 		WallpaperOpacity: defaultWallpaperOpacity,
+		FocalX:           defaultFocalPos,
+		FocalY:           defaultFocalPos,
+		WallpaperScale:   defaultWallpaperScale,
+		GlassOpacity:     defaultGlassOpacity,
+		GlassTint:        "obsidian",
 	}
-	dir := s.uiDir()
-	b, err := os.ReadFile(filepath.Join(dir, customThemeFilename))
-	if err == nil {
-		var raw struct {
-			Name             string            `json:"name"`
-			Colors           map[string]string `json:"colors"`
-			WallpaperFile    string            `json:"wallpaperFile"`
-			WallpaperOpacity *int              `json:"wallpaperOpacity"`
-		}
-		if json.Unmarshal(b, &raw) == nil {
-			if name := strings.TrimSpace(raw.Name); name != "" {
-				ct.Name = name
-			}
-			for k, v := range raw.Colors {
-				trimmed := strings.TrimSpace(v)
-				if allowedThemeColorKeys[k] && themeColorHexRE.MatchString(trimmed) {
-					ct.Colors[k] = strings.ToLower(trimmed)
-				}
-			}
-			if raw.WallpaperOpacity != nil {
-				ct.WallpaperOpacity = min(max(*raw.WallpaperOpacity, 0), maxWallpaperOpacity)
-			}
-			if _, ok := isAllowedAssetFilename("wallpaper", raw.WallpaperFile, wallpaperExts); ok {
-				if _, ok := regularFileSize(filepath.Join(dir, raw.WallpaperFile)); ok {
-					ct.WallpaperFile = raw.WallpaperFile
-				}
-			}
-		}
-	}
-	if ct.WallpaperFile == "" {
-		if file, _, _, ok := s.findAssetLocked("wallpaper", wallpaperExts, ""); ok {
-			ct.WallpaperFile = file
-		}
-	}
-	return ct
 }
 
-// saveCustomThemeLocked must be called with s.themeMu held.
-func (s *Server) saveCustomThemeLocked(ct customThemeFile) error {
+func normalizeCustomTheme(ct customThemeFile) customThemeFile {
 	if strings.TrimSpace(ct.Name) == "" {
 		ct.Name = "Custom"
+	} else if runes := []rune(strings.TrimSpace(ct.Name)); len(runes) > 64 {
+		ct.Name = string(runes[:64])
+	} else {
+		ct.Name = strings.TrimSpace(ct.Name)
+	}
+	if runes := []rune(strings.TrimSpace(ct.Author)); len(runes) > 48 {
+		ct.Author = string(runes[:48])
+	} else {
+		ct.Author = strings.TrimSpace(ct.Author)
 	}
 	if ct.Colors == nil {
 		ct.Colors = map[string]string{}
 	}
 	ct.WallpaperOpacity = min(max(ct.WallpaperOpacity, 0), maxWallpaperOpacity)
+	ct.FocalX = min(max(ct.FocalX, 0), 100)
+	ct.FocalY = min(max(ct.FocalY, 0), 100)
+	if ct.WallpaperScale < minWallpaperScale || ct.WallpaperScale > maxWallpaperScale {
+		ct.WallpaperScale = defaultWallpaperScale
+	}
+	if ct.GlassOpacity < minGlassOpacity || ct.GlassOpacity > maxGlassOpacity {
+		ct.GlassOpacity = defaultGlassOpacity
+	}
+	if !slices.Contains(validGlassTints, ct.GlassTint) {
+		ct.GlassTint = "obsidian"
+	}
+	if ct.PresetArt != "" && !isBuiltinPresetArt(ct.PresetArt) {
+		ct.PresetArt = ""
+	}
+	if ct.ActiveSkinID != "" && !skinSlugRE.MatchString(ct.ActiveSkinID) {
+		ct.ActiveSkinID = ""
+	}
+	return ct
+}
+
+func parseCustomThemeJSON(b []byte) (customThemeFile, bool) {
+	ct := defaultCustomThemeFile()
+	var raw struct {
+		Name             string            `json:"name"`
+		Author           string            `json:"author"`
+		Colors           map[string]string `json:"colors"`
+		WallpaperFile    string            `json:"wallpaperFile"`
+		PresetArt        string            `json:"presetArt"`
+		WallpaperOpacity *int              `json:"wallpaperOpacity"`
+		FocalX           *int              `json:"focalX"`
+		FocalY           *int              `json:"focalY"`
+		WallpaperScale   *int              `json:"wallpaperScale"`
+		GlassOpacity     *int              `json:"glassOpacity"`
+		GlassTint        string            `json:"glassTint"`
+		ActiveSkinID     string            `json:"activeSkinId"`
+	}
+	if json.Unmarshal(b, &raw) != nil {
+		return ct, false
+	}
+	if name := strings.TrimSpace(raw.Name); name != "" {
+		ct.Name = name
+	}
+	ct.Author = strings.TrimSpace(raw.Author)
+	for k, v := range raw.Colors {
+		trimmed := strings.TrimSpace(v)
+		if allowedThemeColorKeys[k] && themeColorHexRE.MatchString(trimmed) {
+			ct.Colors[k] = strings.ToLower(trimmed)
+		}
+	}
+	if raw.WallpaperOpacity != nil {
+		ct.WallpaperOpacity = min(max(*raw.WallpaperOpacity, 0), maxWallpaperOpacity)
+	}
+	if raw.FocalX != nil {
+		ct.FocalX = min(max(*raw.FocalX, 0), 100)
+	}
+	if raw.FocalY != nil {
+		ct.FocalY = min(max(*raw.FocalY, 0), 100)
+	}
+	if raw.WallpaperScale != nil {
+		ct.WallpaperScale = min(max(*raw.WallpaperScale, minWallpaperScale), maxWallpaperScale)
+	}
+	if raw.GlassOpacity != nil {
+		ct.GlassOpacity = min(max(*raw.GlassOpacity, minGlassOpacity), maxGlassOpacity)
+	}
+	if slices.Contains(validGlassTints, strings.TrimSpace(raw.GlassTint)) {
+		ct.GlassTint = strings.TrimSpace(raw.GlassTint)
+	}
+	if isBuiltinPresetArt(strings.TrimSpace(raw.PresetArt)) {
+		ct.PresetArt = strings.TrimSpace(raw.PresetArt)
+	}
+	if skinSlugRE.MatchString(strings.TrimSpace(raw.ActiveSkinID)) {
+		ct.ActiveSkinID = strings.TrimSpace(raw.ActiveSkinID)
+	}
+	ct.WallpaperFile = strings.TrimSpace(raw.WallpaperFile)
+	return normalizeCustomTheme(ct), true
+}
+
+// loadCustomThemeLocked must be called with s.themeMu held.
+func (s *Server) loadCustomThemeLocked() customThemeFile {
+	ct := defaultCustomThemeFile()
+	dir := s.uiDir()
+	if b, err := os.ReadFile(filepath.Join(dir, customThemeFilename)); err == nil {
+		if parsed, ok := parseCustomThemeJSON(b); ok {
+			ct = parsed
+		}
+	}
+	validWp := ""
+	if _, ok := isAllowedAssetFilename("wallpaper", ct.WallpaperFile, wallpaperExts); ok {
+		if _, ok := regularFileSize(filepath.Join(dir, ct.WallpaperFile)); ok {
+			validWp = ct.WallpaperFile
+		}
+	}
+	if validWp == "" {
+		if file, _, _, ok := s.findAssetLocked("wallpaper", wallpaperExts, ""); ok {
+			validWp = file
+		}
+	}
+	ct.WallpaperFile = validWp
+	return ct
+}
+
+// saveCustomThemeLocked must be called with s.themeMu held.
+func (s *Server) saveCustomThemeLocked(ct customThemeFile) error {
+	ct = normalizeCustomTheme(ct)
 	dir := s.uiDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -526,7 +908,10 @@ func (s *Server) saveCustomThemeLocked(ct customThemeFile) error {
 // findAssetLocked resolves an allowlisted asset file in s.uiDir() without following symlinks.
 // Caller must hold s.themeMu.
 func (s *Server) findAssetLocked(prefix string, exts []string, preferredFile string) (file, mimeType string, size int64, ok bool) {
-	dir := s.uiDir()
+	return findAssetInDir(s.uiDir(), prefix, exts, preferredFile)
+}
+
+func findAssetInDir(dir, prefix string, exts []string, preferredFile string) (file, mimeType string, size int64, ok bool) {
 	if preferredFile != "" {
 		if ext, valid := isAllowedAssetFilename(prefix, preferredFile, exts); valid {
 			if sz, exists := regularFileSize(filepath.Join(dir, preferredFile)); exists {
@@ -556,6 +941,106 @@ func (s *Server) findBootSplashLocked() (file, mimeType string, size int64, ok b
 	return s.findAssetLocked("boot-splash", bootSplashExts, preferred)
 }
 
+func swatchesFromColors(colors map[string]string) []string {
+	pick := func(k, fb string) string {
+		if v, ok := colors[k]; ok && themeColorHexRE.MatchString(v) {
+			return v
+		}
+		return fb
+	}
+	return []string{
+		pick("surface01Color", "#7c0a0d14"),
+		pick("focus01Color", "#b3282f47"),
+		pick("active01Color", "#f5b841"),
+		pick("stemsEnabledColor", "#38e8d5"),
+	}
+}
+
+func (s *Server) skinsDir() string {
+	return filepath.Join(s.uiDir(), dreamSkinsDirName)
+}
+
+// listSavedSkinsLocked returns all valid saved DreamSkins sorted by UpdatedAt desc, then ID.
+// Caller must hold s.themeMu.
+func (s *Server) listSavedSkinsLocked(activeTheme, activeSkinID string) []savedSkinEntry {
+	entries := []savedSkinEntry{}
+	dir := s.skinsDir()
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return entries
+	}
+	for _, item := range items {
+		if !item.IsDir() {
+			continue
+		}
+		id := item.Name()
+		if !skinSlugRE.MatchString(id) {
+			continue
+		}
+		skinDir := filepath.Join(dir, id)
+		themeBytes, err := os.ReadFile(filepath.Join(skinDir, "theme.json"))
+		if err != nil {
+			continue
+		}
+		ct, ok := parseCustomThemeJSON(themeBytes)
+		if !ok {
+			continue
+		}
+		var mf savedSkinManifest
+		if mb, err := os.ReadFile(filepath.Join(skinDir, "manifest.json")); err == nil {
+			_ = json.Unmarshal(mb, &mf)
+		}
+		name := strings.TrimSpace(mf.Name)
+		if name == "" {
+			name = ct.Name
+		}
+		author := strings.TrimSpace(mf.Author)
+		if author == "" {
+			author = ct.Author
+		}
+		bgFile, _, _, hasBg := findAssetInDir(skinDir, "background", wallpaperExts, mf.BackgroundFile)
+		presetArt := ct.PresetArt
+		if presetArt == "" && isBuiltinPresetArt(mf.PresetArt) {
+			presetArt = mf.PresetArt
+		}
+		artURL := ""
+		hasArt := false
+		if hasBg && bgFile != "" {
+			hasArt = true
+			artURL = "/api/theme/skins/" + id + "/art"
+		} else if isBuiltinPresetArt(presetArt) {
+			hasArt = true
+			artURL = "/api/theme/preset-art/" + presetArt
+		}
+		entries = append(entries, savedSkinEntry{
+			ID:               id,
+			Name:             name,
+			Author:           author,
+			CreatedAt:        mf.CreatedAt,
+			UpdatedAt:        mf.UpdatedAt,
+			Active:           activeTheme == "custom" && activeSkinID == id,
+			HasArt:           hasArt,
+			ArtURL:           artURL,
+			PresetArt:        presetArt,
+			WallpaperOpacity: ct.WallpaperOpacity,
+			FocalX:           ct.FocalX,
+			FocalY:           ct.FocalY,
+			WallpaperScale:   ct.WallpaperScale,
+			GlassOpacity:     ct.GlassOpacity,
+			GlassTint:        ct.GlassTint,
+			Swatches:         swatchesFromColors(ct.Colors),
+			Colors:           ct.Colors,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].UpdatedAt != entries[j].UpdatedAt {
+			return entries[i].UpdatedAt > entries[j].UpdatedAt
+		}
+		return entries[i].ID < entries[j].ID
+	})
+	return entries
+}
+
 // buildThemeStatusLocked collects the full GET /v1/enginex/theme payload.
 // Caller must hold s.themeMu (and must NOT hold s.uiMu).
 func (s *Server) buildThemeStatusLocked() themeStatusResponse {
@@ -574,8 +1059,12 @@ func (s *Server) buildThemeStatusLocked() themeStatusResponse {
 	}
 
 	wp := wallpaperStatus{
-		Opacity: ct.WallpaperOpacity,
-		URL:     "/v1/enginex/theme/wallpaper",
+		Opacity:   ct.WallpaperOpacity,
+		FocalX:    ct.FocalX,
+		FocalY:    ct.FocalY,
+		Scale:     ct.WallpaperScale,
+		PresetArt: ct.PresetArt,
+		URL:       "/v1/enginex/theme/wallpaper",
 	}
 	if file, mimeType, size, ok := s.findAssetLocked("wallpaper", wallpaperExts, ct.WallpaperFile); ok {
 		wp.Present = true
@@ -598,6 +1087,7 @@ func (s *Server) buildThemeStatusLocked() themeStatusResponse {
 		CustomTheme:    ct,
 		BootSplash:     bs,
 		Wallpaper:      wp,
+		SavedSkins:     s.listSavedSkinsLocked(ui.UiTheme, ct.ActiveSkinID),
 	}
 }
 
@@ -617,6 +1107,7 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Name             *string           `json:"name"`
+		Author           *string           `json:"author"`
 		UiTheme          *string           `json:"uiTheme"`
 		BootAnim         *string           `json:"bootAnim"`
 		StageLinqRelay   *bool             `json:"stageLinqRelay"`
@@ -624,6 +1115,13 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 		ReplaceColors    bool              `json:"replaceColors"`
 		ResetColors      bool              `json:"resetColors"`
 		WallpaperOpacity *int              `json:"wallpaperOpacity"`
+		FocalX           *int              `json:"focalX"`
+		FocalY           *int              `json:"focalY"`
+		WallpaperScale   *int              `json:"wallpaperScale"`
+		GlassOpacity     *int              `json:"glassOpacity"`
+		GlassTint        *string           `json:"glassTint"`
+		PresetArt        *string           `json:"presetArt"`
+		ActiveSkinID     *string           `json:"activeSkinId"`
 	}
 	if r.Body != nil {
 		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, themeJSONMaxBytes))
@@ -680,9 +1178,13 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 		req.StageLinqRelay = &b
 	}
 
-	if req.UiTheme != nil && !slices.Contains(uiThemes, *req.UiTheme) {
-		fail(w, http.StatusBadRequest, fmt.Errorf("invalid uiTheme: %q", *req.UiTheme))
-		return
+	if req.UiTheme != nil {
+		norm, ok := normalizeUiTheme(*req.UiTheme)
+		if !ok {
+			fail(w, http.StatusBadRequest, fmt.Errorf("invalid uiTheme: %q", *req.UiTheme))
+			return
+		}
+		req.UiTheme = &norm
 	}
 	if req.BootAnim != nil && !slices.Contains(uiBootAnims, *req.BootAnim) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("invalid bootAnim: %q", *req.BootAnim))
@@ -690,6 +1192,34 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.WallpaperOpacity != nil && (*req.WallpaperOpacity < 0 || *req.WallpaperOpacity > maxWallpaperOpacity) {
 		fail(w, http.StatusBadRequest, fmt.Errorf("wallpaperOpacity must be between 0 and %d", maxWallpaperOpacity))
+		return
+	}
+	if req.FocalX != nil && (*req.FocalX < 0 || *req.FocalX > 100) {
+		fail(w, http.StatusBadRequest, errors.New("focalX must be between 0 and 100"))
+		return
+	}
+	if req.FocalY != nil && (*req.FocalY < 0 || *req.FocalY > 100) {
+		fail(w, http.StatusBadRequest, errors.New("focalY must be between 0 and 100"))
+		return
+	}
+	if req.WallpaperScale != nil && (*req.WallpaperScale < minWallpaperScale || *req.WallpaperScale > maxWallpaperScale) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("wallpaperScale must be between %d and %d", minWallpaperScale, maxWallpaperScale))
+		return
+	}
+	if req.GlassOpacity != nil && (*req.GlassOpacity < minGlassOpacity || *req.GlassOpacity > maxGlassOpacity) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("glassOpacity must be between %d and %d", minGlassOpacity, maxGlassOpacity))
+		return
+	}
+	if req.GlassTint != nil && !slices.Contains(validGlassTints, strings.TrimSpace(*req.GlassTint)) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("invalid glassTint: %q", *req.GlassTint))
+		return
+	}
+	if req.PresetArt != nil && strings.TrimSpace(*req.PresetArt) != "" && !isBuiltinPresetArt(strings.TrimSpace(*req.PresetArt)) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("invalid presetArt: %q", *req.PresetArt))
+		return
+	}
+	if req.ActiveSkinID != nil && strings.TrimSpace(*req.ActiveSkinID) != "" && !skinSlugRE.MatchString(strings.TrimSpace(*req.ActiveSkinID)) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("invalid activeSkinId: %q", *req.ActiveSkinID))
 		return
 	}
 	var validColors map[string]string
@@ -705,7 +1235,9 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 	s.themeMu.Lock()
 	defer s.themeMu.Unlock()
 
-	needCustomSave := req.Name != nil || req.Colors != nil || req.ResetColors || req.WallpaperOpacity != nil
+	needCustomSave := req.Name != nil || req.Author != nil || req.Colors != nil || req.ResetColors ||
+		req.WallpaperOpacity != nil || req.FocalX != nil || req.FocalY != nil || req.WallpaperScale != nil ||
+		req.GlassOpacity != nil || req.GlassTint != nil || req.PresetArt != nil || req.ActiveSkinID != nil
 	if needCustomSave {
 		ct := s.loadCustomThemeLocked()
 		if req.Name != nil {
@@ -717,6 +1249,9 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 				name = "Custom"
 			}
 			ct.Name = name
+		}
+		if req.Author != nil {
+			ct.Author = strings.TrimSpace(*req.Author)
 		}
 		if req.ResetColors {
 			ct.Colors = map[string]string{}
@@ -733,6 +1268,27 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.WallpaperOpacity != nil {
 			ct.WallpaperOpacity = *req.WallpaperOpacity
+		}
+		if req.FocalX != nil {
+			ct.FocalX = *req.FocalX
+		}
+		if req.FocalY != nil {
+			ct.FocalY = *req.FocalY
+		}
+		if req.WallpaperScale != nil {
+			ct.WallpaperScale = *req.WallpaperScale
+		}
+		if req.GlassOpacity != nil {
+			ct.GlassOpacity = *req.GlassOpacity
+		}
+		if req.GlassTint != nil {
+			ct.GlassTint = strings.TrimSpace(*req.GlassTint)
+		}
+		if req.PresetArt != nil {
+			ct.PresetArt = strings.TrimSpace(*req.PresetArt)
+		}
+		if req.ActiveSkinID != nil {
+			ct.ActiveSkinID = strings.TrimSpace(*req.ActiveSkinID)
 		}
 		if err := s.saveCustomThemeLocked(ct); err != nil {
 			fail(w, http.StatusInternalServerError, err)
@@ -765,9 +1321,34 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.themeRev.Add(1)
+	s.writeBootSplashConfigQMLLocked()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
+}
+
+// writeBootSplashConfigQMLLocked writes a tiny strictly-allowlisted QML QtObject
+// to <uiDir>/boot-splash-config.qml so SplashScreen.qml can read bootAnim and
+// customSplashFile at 0ms cold boot via Qt.createComponent without QML_XHR_ALLOW_FILE_READ.
+// Caller must hold s.themeMu (and must NOT hold s.uiMu).
+func (s *Server) writeBootSplashConfigQMLLocked() {
+	s.uiMu.Lock()
+	ui := s.loadUI()
+	s.uiMu.Unlock()
+	mode := ui.BootAnim
+	if !slices.Contains(uiBootAnims, mode) {
+		mode = "stock"
+	}
+	splashFile := ""
+	if file, _, _, ok := s.findBootSplashLocked(); ok {
+		splashFile = file
+	}
+	dir := s.uiDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	qml := fmt.Sprintf("import QtQml\nQtObject {\n    readonly property string bootAnim: %q\n    readonly property string customSplashFile: %q\n}\n", mode, splashFile)
+	_ = writeAtomicTemp(dir, ".boot-splash-cfg-*", filepath.Join(dir, "boot-splash-config.qml"), []byte(qml), 0o644)
 }
 
 func (s *Server) handleBootSplashGet(w http.ResponseWriter, r *http.Request) {
@@ -857,6 +1438,7 @@ func (s *Server) handleBootSplashPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, saveErr)
 		return
 	}
+	s.writeBootSplashConfigQMLLocked()
 	endMut(false)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -892,6 +1474,7 @@ func (s *Server) handleBootSplashDelete(w http.ResponseWriter, r *http.Request) 
 	s.uiMu.Unlock()
 
 	s.themeRev.Add(1)
+	s.writeBootSplashConfigQMLLocked()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -958,6 +1541,7 @@ func (s *Server) handleWallpaperPost(w http.ResponseWriter, r *http.Request) {
 
 	ct := s.loadCustomThemeLocked()
 	ct.WallpaperFile = filename
+	ct.PresetArt = ""
 	if err := s.saveCustomThemeLocked(ct); err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
@@ -983,6 +1567,7 @@ func (s *Server) handleWallpaperDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	ct := s.loadCustomThemeLocked()
 	ct.WallpaperFile = ""
+	ct.PresetArt = ""
 	if err := s.saveCustomThemeLocked(ct); err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
@@ -1005,5 +1590,816 @@ func (s *Server) handleBootPreviewPost(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{
 		"ok":             true,
 		"bootPreviewSeq": seq,
+	})
+}
+
+// --- Saved DreamSkins Library & Portable .zip Pack Handlers ---
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) handleSkinsList(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	s.themeMu.Lock()
+	s.uiMu.Lock()
+	ui := s.loadUI()
+	s.uiMu.Unlock()
+	ct := s.loadCustomThemeLocked()
+	list := s.listSavedSkinsLocked(ui.UiTheme, ct.ActiveSkinID)
+	s.themeMu.Unlock()
+	respond(w, map[string]any{"skins": list})
+}
+
+func (s *Server) writeSkinPackDirLocked(id string, ct customThemeFile, bgData []byte, bgExt string) error {
+	skinsRoot := s.skinsDir()
+	if err := os.MkdirAll(skinsRoot, 0o755); err != nil {
+		return err
+	}
+	skinDir := filepath.Join(skinsRoot, id)
+	// Enforce library cap when creating a brand-new skin.
+	if _, err := os.Stat(skinDir); os.IsNotExist(err) {
+		if items, err := os.ReadDir(skinsRoot); err == nil {
+			count := 0
+			for _, it := range items {
+				if it.IsDir() && skinSlugRE.MatchString(it.Name()) {
+					count++
+				}
+			}
+			if count >= skinLibraryMaxCount {
+				return fmt.Errorf("skin library limit reached (%d saved skins)", skinLibraryMaxCount)
+			}
+		}
+	}
+	if err := os.MkdirAll(skinDir, 0o755); err != nil {
+		return err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	createdAt := now
+	if prevBytes, err := os.ReadFile(filepath.Join(skinDir, "manifest.json")); err == nil {
+		var prev savedSkinManifest
+		if json.Unmarshal(prevBytes, &prev) == nil && prev.CreatedAt != "" {
+			createdAt = prev.CreatedAt
+		}
+	}
+
+	bgFile := ""
+	bgHash := ""
+	if len(bgData) > 0 && bgExt != "" {
+		bgFile = "background." + bgExt
+		bgHash = sha256Hex(bgData)
+		if err := writeAtomicTemp(skinDir, ".bg-*", filepath.Join(skinDir, bgFile), bgData, 0o644); err != nil {
+			return err
+		}
+		for _, other := range wallpaperExts {
+			if other != bgExt {
+				_ = os.Remove(filepath.Join(skinDir, "background."+other))
+			}
+		}
+		ct.WallpaperFile = bgFile
+		ct.PresetArt = ""
+	} else {
+		for _, other := range wallpaperExts {
+			_ = os.Remove(filepath.Join(skinDir, "background."+other))
+		}
+		ct.WallpaperFile = ""
+	}
+
+	ct = normalizeCustomTheme(ct)
+	ct.ActiveSkinID = id
+	themeBytes, err := json.MarshalIndent(ct, "", "  ")
+	if err != nil {
+		return err
+	}
+	themeBytes = append(themeBytes, '\n')
+	if err := writeAtomicTemp(skinDir, ".theme-*", filepath.Join(skinDir, "theme.json"), themeBytes, 0o644); err != nil {
+		return err
+	}
+
+	mf := savedSkinManifest{
+		Format:           dreamSkinFormatV1,
+		ID:               id,
+		Name:             ct.Name,
+		Author:           ct.Author,
+		CreatedAt:        createdAt,
+		UpdatedAt:        now,
+		BackgroundFile:   bgFile,
+		BackgroundSHA256: bgHash,
+		PresetArt:        ct.PresetArt,
+		ThemeSHA256:      sha256Hex(themeBytes),
+	}
+	mfBytes, err := json.MarshalIndent(mf, "", "  ")
+	if err != nil {
+		return err
+	}
+	mfBytes = append(mfBytes, '\n')
+	return writeAtomicTemp(skinDir, ".manifest-*", filepath.Join(skinDir, "manifest.json"), mfBytes, 0o644)
+}
+
+func (s *Server) applySavedSkinLocked(id string) error {
+	skinDir := filepath.Join(s.skinsDir(), id)
+	themeBytes, err := os.ReadFile(filepath.Join(skinDir, "theme.json"))
+	if err != nil {
+		return os.ErrNotExist
+	}
+	ct, ok := parseCustomThemeJSON(themeBytes)
+	if !ok {
+		return errors.New("corrupt skin theme.json")
+	}
+	var mf savedSkinManifest
+	if mb, err := os.ReadFile(filepath.Join(skinDir, "manifest.json")); err == nil {
+		_ = json.Unmarshal(mb, &mf)
+	}
+
+	dir := s.uiDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+
+	bgFile, _, _, hasBg := findAssetInDir(skinDir, "background", wallpaperExts, mf.BackgroundFile)
+	if hasBg && bgFile != "" {
+		bgBytes, err := os.ReadFile(filepath.Join(skinDir, bgFile))
+		if err != nil {
+			return err
+		}
+		ext, _, valid := detectImageFormat(bgBytes, false)
+		if !valid {
+			return errors.New("saved skin background is not a valid image")
+		}
+		targetName := "wallpaper." + ext
+		if err := writeAtomicTemp(dir, ".wallpaper-*", filepath.Join(dir, targetName), bgBytes, 0o644); err != nil {
+			return err
+		}
+		for _, other := range wallpaperExts {
+			if other != ext {
+				_ = os.Remove(filepath.Join(dir, "wallpaper."+other))
+			}
+		}
+		ct.WallpaperFile = targetName
+		ct.PresetArt = ""
+	} else {
+		for _, other := range wallpaperExts {
+			_ = os.Remove(filepath.Join(dir, "wallpaper."+other))
+		}
+		ct.WallpaperFile = ""
+		if ct.PresetArt == "" && isBuiltinPresetArt(mf.PresetArt) {
+			ct.PresetArt = mf.PresetArt
+		}
+	}
+	ct.ActiveSkinID = id
+	if err := s.saveCustomThemeLocked(ct); err != nil {
+		return err
+	}
+
+	endMut := s.beginUIMutation()
+	s.uiMu.Lock()
+	v := s.loadUI()
+	v.UiTheme = "custom"
+	saveErr := s.saveUI(v)
+	s.uiMu.Unlock()
+	if saveErr != nil {
+		endMut(false)
+		return saveErr
+	}
+	s.themeRev.Add(1)
+	endMut(false)
+	return nil
+}
+
+func (s *Server) handleSkinSave(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, themeJSONMaxBytes))
+	if err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid request body"))
+		return
+	}
+	var req struct {
+		ID               string            `json:"id"`
+		Name             string            `json:"name"`
+		Author           string            `json:"author"`
+		Colors           map[string]string `json:"colors"`
+		WallpaperOpacity *int              `json:"wallpaperOpacity"`
+		FocalX           *int              `json:"focalX"`
+		FocalY           *int              `json:"focalY"`
+		WallpaperScale   *int              `json:"wallpaperScale"`
+		GlassOpacity     *int              `json:"glassOpacity"`
+		GlassTint        string            `json:"glassTint"`
+		PresetArt        string            `json:"presetArt"`
+		UseCurrentArt    *bool             `json:"useCurrentArt"`
+		Apply            bool              `json:"apply"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(body)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid skin payload"))
+		return
+	}
+
+	var validColors map[string]string
+	if req.Colors != nil {
+		validColors, err = validateThemeColors(req.Colors)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	presetArt := strings.TrimSpace(req.PresetArt)
+	if presetArt != "" && !isBuiltinPresetArt(presetArt) {
+		fail(w, http.StatusBadRequest, fmt.Errorf("invalid presetArt: %q", presetArt))
+		return
+	}
+
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+
+	cur := s.loadCustomThemeLocked()
+	ct := cur
+	if name := strings.TrimSpace(req.Name); name != "" {
+		ct.Name = name
+	}
+	if req.Author != "" {
+		ct.Author = strings.TrimSpace(req.Author)
+	}
+	if validColors != nil {
+		ct.Colors = validColors
+	}
+	if req.WallpaperOpacity != nil {
+		ct.WallpaperOpacity = min(max(*req.WallpaperOpacity, 0), maxWallpaperOpacity)
+	}
+	if req.FocalX != nil {
+		ct.FocalX = min(max(*req.FocalX, 0), 100)
+	}
+	if req.FocalY != nil {
+		ct.FocalY = min(max(*req.FocalY, 0), 100)
+	}
+	if req.WallpaperScale != nil {
+		ct.WallpaperScale = min(max(*req.WallpaperScale, minWallpaperScale), maxWallpaperScale)
+	}
+	if req.GlassOpacity != nil {
+		ct.GlassOpacity = min(max(*req.GlassOpacity, minGlassOpacity), maxGlassOpacity)
+	}
+	if slices.Contains(validGlassTints, strings.TrimSpace(req.GlassTint)) {
+		ct.GlassTint = strings.TrimSpace(req.GlassTint)
+	}
+
+	id := strings.TrimSpace(req.ID)
+	if id != "" {
+		if !skinSlugRE.MatchString(id) {
+			fail(w, http.StatusBadRequest, errors.New("invalid skin id"))
+			return
+		}
+	} else {
+		id = sanitizeSkinSlug(ct.Name)
+	}
+
+	var bgData []byte
+	bgExt := ""
+	useCurrent := req.UseCurrentArt == nil || *req.UseCurrentArt
+	if presetArt != "" {
+		ct.PresetArt = presetArt
+	} else if useCurrent {
+		if file, _, _, ok := s.findAssetLocked("wallpaper", wallpaperExts, cur.WallpaperFile); ok {
+			if b, err := os.ReadFile(filepath.Join(s.uiDir(), file)); err == nil {
+				if ext, _, valid := detectImageFormat(b, false); valid {
+					bgData = b
+					bgExt = ext
+				}
+			}
+		} else if existingBg, _, _, ok := findAssetInDir(filepath.Join(s.skinsDir(), id), "background", wallpaperExts, ""); ok {
+			if b, err := os.ReadFile(filepath.Join(s.skinsDir(), id, existingBg)); err == nil {
+				if ext, _, valid := detectImageFormat(b, false); valid {
+					bgData = b
+					bgExt = ext
+				}
+			}
+		}
+	}
+
+	if err := s.writeSkinPackDirLocked(id, ct, bgData, bgExt); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.Apply {
+		if err := s.applySavedSkinLocked(id); err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	status := s.buildThemeStatusLocked()
+	respond(w, map[string]any{
+		"ok":     true,
+		"skinId": id,
+		"theme":  status,
+	})
+}
+
+func (s *Server) handleSkinArtGet(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !skinSlugRE.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	s.themeMu.Lock()
+	skinDir := filepath.Join(s.skinsDir(), id)
+	file, mimeType, _, ok := findAssetInDir(skinDir, "background", wallpaperExts, "")
+	var data []byte
+	var err error
+	if ok {
+		data, err = os.ReadFile(filepath.Join(skinDir, file))
+	}
+	s.themeMu.Unlock()
+	if !ok || err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleSkinApply(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !skinSlugRE.MatchString(id) {
+		fail(w, http.StatusBadRequest, errors.New("invalid skin id"))
+		return
+	}
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+	if err := s.applySavedSkinLocked(id); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			http.NotFound(w, r)
+			return
+		}
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	respond(w, s.buildThemeStatusLocked())
+}
+
+func (s *Server) handleSkinDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !skinSlugRE.MatchString(id) {
+		fail(w, http.StatusBadRequest, errors.New("invalid skin id"))
+		return
+	}
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+	skinDir := filepath.Join(s.skinsDir(), id)
+	if _, err := os.Stat(skinDir); os.IsNotExist(err) {
+		http.NotFound(w, r)
+		return
+	}
+	if err := os.RemoveAll(skinDir); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	ct := s.loadCustomThemeLocked()
+	if ct.ActiveSkinID == id {
+		ct.ActiveSkinID = ""
+		_ = s.saveCustomThemeLocked(ct)
+	}
+	respond(w, s.buildThemeStatusLocked())
+}
+
+func buildDreamSkinZip(id string, ct customThemeFile, bgData []byte, bgExt string) ([]byte, error) {
+	ct = normalizeCustomTheme(ct)
+	bgFile := ""
+	bgHash := ""
+	if len(bgData) > 0 && bgExt != "" {
+		bgFile = "background." + bgExt
+		bgHash = sha256Hex(bgData)
+		ct.WallpaperFile = bgFile
+		ct.PresetArt = ""
+	} else {
+		ct.WallpaperFile = ""
+	}
+
+	themeBytes, err := json.MarshalIndent(ct, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	themeBytes = append(themeBytes, '\n')
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	mf := savedSkinManifest{
+		Format:           dreamSkinFormatV1,
+		ID:               id,
+		Name:             ct.Name,
+		Author:           ct.Author,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+		BackgroundFile:   bgFile,
+		BackgroundSHA256: bgHash,
+		PresetArt:        ct.PresetArt,
+		ThemeSHA256:      sha256Hex(themeBytes),
+	}
+	mfBytes, err := json.MarshalIndent(mf, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	mfBytes = append(mfBytes, '\n')
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	addEntry := func(name string, payload []byte) error {
+		fh := &zip.FileHeader{
+			Name:     name,
+			Method:   zip.Deflate,
+			Modified: time.Now().UTC(),
+		}
+		if strings.HasPrefix(name, "background.") {
+			fh.Method = zip.Store // images are already compressed
+		}
+		fw, err := zw.CreateHeader(fh)
+		if err != nil {
+			return err
+		}
+		_, err = fw.Write(payload)
+		return err
+	}
+	if err := addEntry("manifest.json", mfBytes); err != nil {
+		return nil, err
+	}
+	if err := addEntry("theme.json", themeBytes); err != nil {
+		return nil, err
+	}
+	if bgFile != "" {
+		if err := addEntry(bgFile, bgData); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeZipResponse(w http.ResponseWriter, filename string, data []byte) {
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.dreamskin.zip"`, filename))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleSkinExport(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if !skinSlugRE.MatchString(id) {
+		http.NotFound(w, r)
+		return
+	}
+	s.themeMu.Lock()
+	skinDir := filepath.Join(s.skinsDir(), id)
+	themeBytes, err := os.ReadFile(filepath.Join(skinDir, "theme.json"))
+	if err != nil {
+		s.themeMu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	ct, ok := parseCustomThemeJSON(themeBytes)
+	if !ok {
+		s.themeMu.Unlock()
+		fail(w, http.StatusInternalServerError, errors.New("corrupt skin"))
+		return
+	}
+	var bgData []byte
+	bgExt := ""
+	if bgFile, _, _, hasBg := findAssetInDir(skinDir, "background", wallpaperExts, ""); hasBg {
+		if b, err := os.ReadFile(filepath.Join(skinDir, bgFile)); err == nil {
+			if ext, _, valid := detectImageFormat(b, false); valid {
+				bgData = b
+				bgExt = ext
+			}
+		}
+	} else if isBuiltinPresetArt(ct.PresetArt) {
+		if b, err := assets.ReadFile("dreamskins/" + ct.PresetArt + ".jpg"); err == nil {
+			bgData = b
+			bgExt = "jpg"
+		}
+	}
+	s.themeMu.Unlock()
+
+	zipBytes, err := buildDreamSkinZip(id, ct, bgData, bgExt)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeZipResponse(w, id, zipBytes)
+}
+
+func (s *Server) handleActiveSkinExport(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	var req struct {
+		Name             string            `json:"name"`
+		Author           string            `json:"author"`
+		Colors           map[string]string `json:"colors"`
+		WallpaperOpacity *int              `json:"wallpaperOpacity"`
+		FocalX           *int              `json:"focalX"`
+		FocalY           *int              `json:"focalY"`
+		WallpaperScale   *int              `json:"wallpaperScale"`
+		GlassOpacity     *int              `json:"glassOpacity"`
+		GlassTint        string            `json:"glassTint"`
+		PresetArt        string            `json:"presetArt"`
+	}
+	if r.Body != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, themeJSONMaxBytes))
+		if err != nil {
+			fail(w, http.StatusBadRequest, errors.New("invalid export payload"))
+			return
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			if err := json.Unmarshal(body, &req); err != nil {
+				fail(w, http.StatusBadRequest, errors.New("invalid export JSON"))
+				return
+			}
+		}
+	}
+
+	s.themeMu.Lock()
+	ct := s.loadCustomThemeLocked()
+	if strings.TrimSpace(req.Name) != "" {
+		ct.Name = strings.TrimSpace(req.Name)
+	}
+	if strings.TrimSpace(req.Author) != "" {
+		ct.Author = strings.TrimSpace(req.Author)
+	}
+	if len(req.Colors) > 0 {
+		valid, err := validateThemeColors(req.Colors)
+		if err != nil {
+			s.themeMu.Unlock()
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		ct.Colors = valid
+	}
+	if req.WallpaperOpacity != nil {
+		ct.WallpaperOpacity = *req.WallpaperOpacity
+	}
+	if req.FocalX != nil {
+		ct.FocalX = *req.FocalX
+	}
+	if req.FocalY != nil {
+		ct.FocalY = *req.FocalY
+	}
+	if req.WallpaperScale != nil {
+		ct.WallpaperScale = *req.WallpaperScale
+	}
+	if req.GlassOpacity != nil {
+		ct.GlassOpacity = *req.GlassOpacity
+	}
+	if slices.Contains(validGlassTints, strings.TrimSpace(req.GlassTint)) {
+		ct.GlassTint = strings.TrimSpace(req.GlassTint)
+	}
+
+	var bgData []byte
+	bgExt := ""
+	presetArt := strings.TrimSpace(req.PresetArt)
+	if isBuiltinPresetArt(presetArt) {
+		if b, err := assets.ReadFile("dreamskins/" + presetArt + ".jpg"); err == nil {
+			bgData = b
+			bgExt = "jpg"
+		}
+	} else if file, _, _, ok := s.findAssetLocked("wallpaper", wallpaperExts, ct.WallpaperFile); ok {
+		if b, err := os.ReadFile(filepath.Join(s.uiDir(), file)); err == nil {
+			if ext, _, valid := detectImageFormat(b, false); valid {
+				bgData = b
+				bgExt = ext
+			}
+		}
+	} else if isBuiltinPresetArt(ct.PresetArt) {
+		if b, err := assets.ReadFile("dreamskins/" + ct.PresetArt + ".jpg"); err == nil {
+			bgData = b
+			bgExt = "jpg"
+		}
+	}
+	s.themeMu.Unlock()
+
+	slug := sanitizeSkinSlug(ct.Name)
+	zipBytes, err := buildDreamSkinZip(slug, ct, bgData, bgExt)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeZipResponse(w, slug, zipBytes)
+}
+
+func (s *Server) handleSkinImport(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	zipBytes, status, err := readUploadedBytes(w, r, skinPackZipMaxBytes)
+	if err != nil {
+		fail(w, status, err)
+		return
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid .zip DreamSkin pack"))
+		return
+	}
+	if len(zr.File) == 0 || len(zr.File) > skinPackMaxEntries {
+		fail(w, http.StatusBadRequest, fmt.Errorf("DreamSkin pack must contain 1..%d entries", skinPackMaxEntries))
+		return
+	}
+
+	var (
+		totalExpanded int64
+		manifestRaw   []byte
+		themeRaw      []byte
+		bgRaw         []byte
+		bgExt         string
+		bgName        string
+	)
+	for _, f := range zr.File {
+		name := strings.ReplaceAll(f.Name, "\\", "/")
+		if strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+			fail(w, http.StatusBadRequest, fmt.Errorf("unsafe zip path: %q", f.Name))
+			return
+		}
+		if f.FileInfo().IsDir() {
+			continue
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			fail(w, http.StatusBadRequest, errors.New("symlinks are not permitted in DreamSkin packs"))
+			return
+		}
+		clean := path.Clean(name)
+		// Allow flat files or single-level root folder wrapper (e.g. my-skin/theme.json).
+		parts := strings.Split(clean, "/")
+		if len(parts) > 2 || parts[0] == "" || parts[0] == "." || parts[0] == ".." {
+			fail(w, http.StatusBadRequest, fmt.Errorf("unsupported nested path in DreamSkin pack: %q", f.Name))
+			return
+		}
+		base := parts[len(parts)-1]
+		if strings.HasPrefix(base, ".") || strings.HasPrefix(clean, "__MACOSX") {
+			continue
+		}
+
+		rc, err := f.Open()
+		if err != nil {
+			fail(w, http.StatusBadRequest, errors.New("could not read zip entry"))
+			return
+		}
+		remaining := skinPackMaxExpandedBytes - totalExpanded
+		if remaining <= 0 {
+			rc.Close()
+			fail(w, http.StatusRequestEntityTooLarge, errors.New("DreamSkin pack exceeds expanded size limit"))
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
+		rc.Close()
+		if readErr != nil {
+			fail(w, http.StatusBadRequest, errors.New("could not read zip entry"))
+			return
+		}
+		totalExpanded += int64(len(data))
+		if totalExpanded > skinPackMaxExpandedBytes {
+			fail(w, http.StatusRequestEntityTooLarge, errors.New("DreamSkin pack exceeds expanded size limit"))
+			return
+		}
+
+		switch base {
+		case "manifest.json":
+			if len(data) > themeJSONMaxBytes {
+				fail(w, http.StatusBadRequest, errors.New("manifest.json too large"))
+				return
+			}
+			manifestRaw = data
+		case "theme.json":
+			if len(data) > themeJSONMaxBytes {
+				fail(w, http.StatusBadRequest, errors.New("theme.json too large"))
+				return
+			}
+			themeRaw = data
+		default:
+			if _, ok := isAllowedAssetFilename("background", base, wallpaperExts); ok {
+				if int64(len(data)) > wallpaperMaxBytes {
+					fail(w, http.StatusRequestEntityTooLarge, errors.New("background artwork exceeds 8 MiB limit"))
+					return
+				}
+				ext, _, valid := detectImageFormat(data, false)
+				if !valid {
+					fail(w, http.StatusBadRequest, errors.New("background image has invalid format"))
+					return
+				}
+				bgRaw = data
+				bgExt = ext
+				bgName = base
+			}
+		}
+	}
+
+	if len(themeRaw) == 0 {
+		fail(w, http.StatusBadRequest, errors.New("DreamSkin pack is missing theme.json"))
+		return
+	}
+
+	// Strictly validate all color tokens inside theme.json (reject unknown/invalid hex tokens).
+	var strictCheck struct {
+		Colors map[string]string `json:"colors"`
+	}
+	if err := json.Unmarshal(themeRaw, &strictCheck); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid theme.json in DreamSkin pack"))
+		return
+	}
+	if strictCheck.Colors != nil {
+		if _, err := validateThemeColors(strictCheck.Colors); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+	ct, ok := parseCustomThemeJSON(themeRaw)
+	if !ok {
+		fail(w, http.StatusBadRequest, errors.New("invalid theme.json in DreamSkin pack"))
+		return
+	}
+
+	var mf savedSkinManifest
+	if len(manifestRaw) > 0 {
+		if err := json.Unmarshal(manifestRaw, &mf); err != nil {
+			fail(w, http.StatusBadRequest, errors.New("invalid manifest.json in DreamSkin pack"))
+			return
+		}
+		if mf.Format != "" && mf.Format != dreamSkinFormatV1 {
+			fail(w, http.StatusBadRequest, fmt.Errorf("unsupported DreamSkin format: %q", mf.Format))
+			return
+		}
+		if mf.ThemeSHA256 != "" && !strings.EqualFold(mf.ThemeSHA256, sha256Hex(themeRaw)) {
+			fail(w, http.StatusBadRequest, errors.New("theme.json SHA-256 checksum mismatch"))
+			return
+		}
+		if mf.BackgroundSHA256 != "" {
+			if len(bgRaw) == 0 || !strings.EqualFold(mf.BackgroundSHA256, sha256Hex(bgRaw)) {
+				fail(w, http.StatusBadRequest, errors.New("background artwork SHA-256 checksum mismatch"))
+				return
+			}
+		}
+		if mf.BackgroundFile != "" && bgName != "" && mf.BackgroundFile != bgName {
+			fail(w, http.StatusBadRequest, errors.New("manifest backgroundFile does not match archive image"))
+			return
+		}
+		if strings.TrimSpace(mf.Name) != "" {
+			ct.Name = strings.TrimSpace(mf.Name)
+		}
+		if strings.TrimSpace(mf.Author) != "" {
+			ct.Author = strings.TrimSpace(mf.Author)
+		}
+		if len(bgRaw) == 0 && isBuiltinPresetArt(mf.PresetArt) {
+			ct.PresetArt = mf.PresetArt
+		}
+	}
+
+	id := sanitizeSkinSlug(mf.ID)
+	if !skinSlugRE.MatchString(strings.TrimSpace(mf.ID)) {
+		id = sanitizeSkinSlug(ct.Name)
+	}
+
+	applyNow := false
+	if rawApply := r.URL.Query().Get("apply"); rawApply != "" {
+		if b, ok := parseBoolParam(rawApply); ok {
+			applyNow = b
+		}
+	}
+
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+
+	if err := s.writeSkinPackDirLocked(id, ct, bgRaw, bgExt); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if applyNow {
+		if err := s.applySavedSkinLocked(id); err != nil {
+			fail(w, http.StatusInternalServerError, err)
+			return
+		}
+	}
+	respond(w, map[string]any{
+		"ok":     true,
+		"skinId": id,
+		"theme":  s.buildThemeStatusLocked(),
 	})
 }

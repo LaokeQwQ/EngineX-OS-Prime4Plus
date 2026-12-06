@@ -225,17 +225,20 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting cfx-wrap">
    <div class="txt"><b data-i18n="themeSkin"></b><span class="sub" data-i18n="themeSkinSub"></span></div>
    <div class="skin-grid" id="skinGrid"></div>
+   <div class="bar" style="margin-top:8px">
+    <a class="btn primary" id="openSkinEditorBtn" href="/skin-editor" target="_blank" rel="noopener" data-i18n="themeOpenEditor"></a>
+   </div>
    <details id="themeStudioBox" style="margin-top:6px">
     <summary style="cursor:pointer;color:var(--accent);font-size:13.5px;font-weight:600" data-i18n="themeStudioToggle"></summary>
     <div class="color-grid">
      <div class="color-cell"><label for="colBase" data-i18n="themeColBase"></label><input type="color" id="colBase" data-color-key="base01Color" value="#050608"></div>
-     <div class="color-cell"><label for="colSurface" data-i18n="themeColSurface"></label><input type="color" id="colSurface" data-color-key="surface01Color" value="#0d1015"></div>
+     <div class="color-cell"><label for="colSurface" data-i18n="themeColSurface"></label><input type="color" id="colSurface" data-color-key="surface01Color" value="#0c0e13"></div>
      <div class="color-cell"><label for="colAccent" data-i18n="themeColAccent"></label><input type="color" id="colAccent" data-color-key="active01Color" value="#2ee6d6"></div>
-     <div class="color-cell"><label for="colFocus" data-i18n="themeColFocus"></label><input type="color" id="colFocus" data-color-key="focus01Color" value="#ffb300"></div>
-     <div class="color-cell"><label for="colText" data-i18n="themeColText"></label><input type="color" id="colText" data-color-key="font01Color" value="#f5f7fa"></div>
+     <div class="color-cell"><label for="colFocus" data-i18n="themeColFocus"></label><input type="color" id="colFocus" data-color-key="focus01Color" value="#282f47"></div>
+     <div class="color-cell"><label for="colText" data-i18n="themeColText"></label><input type="color" id="colText" data-color-key="font02Color" value="#f5f5f5"></div>
      <div class="color-cell"><label for="colLoop" data-i18n="themeColLoop"></label><input type="color" id="colLoop" data-color-key="loopActiveColor" value="#00e676"></div>
      <div class="color-cell"><label for="colStems" data-i18n="themeColStems"></label><input type="color" id="colStems" data-color-key="stemsEnabledColor" value="#ff2a85"></div>
-     <div class="color-cell"><label for="colGrid" data-i18n="themeColGrid"></label><input type="color" id="colGrid" data-color-key="gridlinesColor" value="#282f3b"></div>
+     <div class="color-cell"><label for="colGrid" data-i18n="themeColGrid"></label><input type="color" id="colGrid" data-color-key="gridlinesColor" value="#394252"></div>
     </div>
     <div class="bar">
      <button class="btn primary" id="themeSaveColors" type="button" data-i18n="themeSaveColors"></button>
@@ -772,17 +775,17 @@ bcScAuth:['the Shoutcast server refused the password (or stream ID)','Shoutcast 
 bcUrl:['Server, e.g. http://stream.example.com:8000','推流地址，如 http://stream.example.com:8000','推流位址，如 http://stream.example.com:8000','Servidor, p. ej. http://stream.example.com:8000'],
 rbWbNone:['All cues on this stick are already up to date ({0} checked).','该 U 盘上的 Cue 均已最新（已检查 {0} 首）。','該隨身碟上的 Cue 皆已是最新（已檢查 {0} 首）。','Todos los cues del USB ya están al día ({0} revisadas).'],
 rbWbDjaySkipped:['Skipped: djay Pro OneLibrary cue write-back is disabled to protect existing djay cues (read-only playback is supported).','已跳过：为保护 djay 原有 Cue，已暂停对 djay Pro OneLibrary U 盘写回 Cue（仍可正常读取与播放）。','已略過：為保護 djay 原有 Cue，已暫停對 djay Pro OneLibrary 隨身碟寫回 Cue（仍可正常讀取與播放）。','Omitido: la escritura de cues en USB OneLibrary de djay Pro está desactivada para proteger los cues existentes de djay (la lectura y reproducción siguen funcionando).'],
-themeTitle:['Theme & Boot Animation Studio','主题皮肤与开机动画工作台','主題皮膚與開機動畫工作台','Estudio de temas y animación de arranque'],
-themeSkin:['UI Skin','界面皮肤','介面皮膚','Tema de interfaz'],
-themeSkinSub:['Applies live to the deck via EngineOS.UI.Style.','通过 EngineOS.UI.Style 实时应用到碟机界面。','透過 EngineOS.UI.Style 即時套用到碟機介面。','Se aplica en vivo al deck mediante EngineOS.UI.Style.'],
+themeTitle:['DreamSkin & Boot Animation Studio','梦幻皮肤与开机动画工作台','夢幻皮膚與開機動畫工作台','Estudio DreamSkin y animación de arranque'],
+themeSkin:['DreamSkin UI Theme','梦幻皮肤（全屏画布 + 半透明磨砂）','夢幻皮膚（全螢幕畫布 + 半透明磨砂）','Tema DreamSkin'],
+themeSkinSub:['Continuous full-bleed artwork with translucent smoked-glass native UI.','全屏连续插画背景搭配半透明暗色磨砂原生界面，实时生效。','全螢幕連續插畫背景搭配半透明暗色磨砂原生介面，即時生效。','Arte de pantalla completa continuo con interfaz nativa de cristal ahumado.'],
 skinStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
-skinClubOled:['Club OLED','夜店 OLED','夜店 OLED','Club OLED'],
-skinCyberNeon:['Cyber Neon','赛博霓虹','賽博霓虹','Neón Ciber'],
-skinPioneerPro:['Club Pro Blue','专业蓝黑','專業藍黑','Azul Club Pro'],
-skinEmeraldPulse:['Emerald Pulse','翡翠脉冲','翡翠脈衝','Pulso Esmeralda'],
-skinCrimsonBooth:['Crimson Booth','绯红打碟台','緋紅打碟台','Cabina Carmesí'],
-skinCustom:['Custom Studio','自定义配色','自訂配色','Personalizado'],
-themeStudioToggle:['Custom Color Studio','自定义配色编辑器','自訂配色編輯器','Editor de colores personalizados'],
+skinGothicVoid:['Gothic Void','虚空圣殿','虛空聖殿','Vacío Gótico'],
+skinCyberBooth:['Cyber Booth','赛博夜城','賽博夜城','Cabina Ciber'],
+skinAuroraNebula:['Aurora Nebula','极光星海','極光星海','Nebulosa Aurora'],
+skinSakuraNight:['Sakura Midnight','夜樱微光','夜櫻微光','Sakura Nocturno'],
+skinCustom:['DreamSkin Studio','梦幻皮肤工坊','夢幻皮膚工坊','Estudio DreamSkin'],
+themeOpenEditor:['Open DreamSkin Studio','打开 DreamSkin 皮肤编辑器','開啟 DreamSkin 皮膚編輯器','Abrir estudio DreamSkin'],
+themeStudioToggle:['Quick Color Studio','快捷配色调整','快捷配色調整','Ajuste rápido de colores'],
 themeColBase:['Base','主背景','主背景','Base'],
 themeColSurface:['Surface','面板表面','面板表面','Superficie'],
 themeColAccent:['Accent','主强调色','主強調色','Acento'],
@@ -1126,19 +1129,21 @@ $('perfProfile').onchange=()=>action(async()=>{showUI(await post('ui?perfProfile
 $('reclaimBtn').onclick=()=>action(async()=>{const b=$('reclaimBtn');b.disabled=true;try{const r=await post('system/reclaim');notice(r.playingDecks>0?t('reclaimDonePlaying',r.memAvailMB||0,r.playingDecks):t('reclaimDone',r.reclaimedMB||0,r.memAvailMB||0));await showThermal().catch(()=>{})}finally{b.disabled=false}});
 $('refreshXruns').onclick=()=>action(showXruns);
 let lastTheme=null,lastNet=null;
-const SKIN_KEYS={stock:'skinStock','club-oled':'skinClubOled','cyber-neon':'skinCyberNeon','pioneer-pro':'skinPioneerPro','emerald-pulse':'skinEmeraldPulse','crimson-booth':'skinCrimsonBooth',custom:'skinCustom'};
-const SKIN_DEFAULT_COLORS={base01Color:'#050608',surface01Color:'#0d1015',active01Color:'#2ee6d6',focus01Color:'#ffb300',font01Color:'#f5f7fa',loopActiveColor:'#00e676',stemsEnabledColor:'#ff2a85',gridlinesColor:'#282f3b'};
+const SKIN_KEYS={stock:'skinStock','gothic-void':'skinGothicVoid','cyber-booth':'skinCyberBooth','aurora-nebula':'skinAuroraNebula','sakura-night':'skinSakuraNight',custom:'skinCustom'};
+const SKIN_DEFAULT_COLORS={base01Color:'#00000000',surface01Color:'#7c08090e',active01Color:'#f5b841',focus01Color:'#b338280e',font02Color:'#fffaf0',loopActiveColor:'#9ef5b841',stemsEnabledColor:'#ffb74d',gridlinesColor:'#66807458'};
 function fmtBytes(n){if(!n||n<=0)return'0 B';if(n>=1048576)return(n/1048576).toFixed(2)+' MB';if(n>=1024)return Math.round(n/1024)+' KB';return n+' B'}
-function syncThemeColorPickers(ct){const cols=(ct&&ct.colors)||{};for(const inp of document.querySelectorAll('[data-color-key]')){const k=inp.dataset.colorKey;const v=cols[k]||SKIN_DEFAULT_COLORS[k]||'#111111';if(/^#[0-9a-f]{6}$/i.test(v)&&document.activeElement!==inp)inp.value=v.toLowerCase()}}
+function syncThemeColorPickers(ct){const cols=(ct&&ct.colors)||{};for(const inp of document.querySelectorAll('[data-color-key]')){const k=inp.dataset.colorKey;let v=cols[k]||SKIN_DEFAULT_COLORS[k]||'#111111';if(/^#[0-9a-f]{8}$/i.test(v))v='#'+v.slice(3);if(/^#[0-9a-f]{6}$/i.test(v)&&document.activeElement!==inp)inp.value=v.toLowerCase()}}
 function renderTheme(v){lastTheme=v;if(!v)return;
  const grid=$('skinGrid');grid.replaceChildren();
- const presets=Array.isArray(v.presets)&&v.presets.length?v.presets:[{id:'stock',swatches:['#141414','#1f1f1f','#00c853','#29b6f6']}];
+ const presets=Array.isArray(v.presets)&&v.presets.length?v.presets:[{id:'stock',swatches:['#0a0a0a','#282f47','#00e871','#2b84ef']}];
  for(const p of presets){
   const b=document.createElement('button');b.type='button';b.className='skin-btn'+(v.uiTheme===p.id?' on':'');b.dataset.skin=p.id;
+  if(p.artUrl){b.style.backgroundImage='linear-gradient(180deg,rgba(8,10,16,.28),rgba(8,10,16,.84)),url('+p.artUrl+')';b.style.backgroundSize='cover';b.style.backgroundPosition='center';b.style.minHeight='74px'}
+  else if(p.id==='custom'&&v.wallpaper&&v.wallpaper.present){b.style.backgroundImage='linear-gradient(180deg,rgba(8,10,16,.28),rgba(8,10,16,.84)),url(/api/theme/wallpaper?rev='+(v.themeRev||0)+')';b.style.backgroundSize='cover';b.style.backgroundPosition='center';b.style.minHeight='74px'}
   const nm=document.createElement('b');nm.textContent=SKIN_KEYS[p.id]?t(SKIN_KEYS[p.id]):(p.name||p.id);
   const sw=document.createElement('div');sw.className='swatches';
-  const swList=p.id==='custom'&&v.customTheme&&v.customTheme.colors&&Object.keys(v.customTheme.colors).length?[v.customTheme.colors.base01Color||'#050608',v.customTheme.colors.surface01Color||'#0d1015',v.customTheme.colors.active01Color||'#2ee6d6',v.customTheme.colors.focus01Color||'#ffb300']:(p.swatches||[]);
-  for(const c of swList.slice(0,4)){const dot=document.createElement('i');dot.style.background=c;sw.append(dot)}
+  const swList=p.id==='custom'&&v.customTheme&&v.customTheme.colors&&Object.keys(v.customTheme.colors).length?[v.customTheme.colors.surface01Color||'#08090e',v.customTheme.colors.focus01Color||'#38280e',v.customTheme.colors.active01Color||'#f5b841',v.customTheme.colors.stemsEnabledColor||'#ffb74d']:(p.swatches||[]);
+  for(const c of swList.slice(0,4)){const dot=document.createElement('i');dot.style.background=/^#[0-9a-f]{8}$/i.test(c)?('#'+c.slice(3)):c;sw.append(dot)}
   b.append(nm,sw);
   b.onclick=()=>action(async()=>{const res=await post('theme',{uiTheme:p.id});renderTheme(res);if(p.id==='custom')$('themeStudioBox').open=true});
   grid.append(b);
@@ -1146,7 +1151,7 @@ function renderTheme(v){lastTheme=v;if(!v)return;
  if(v.uiTheme==='custom')$('themeStudioBox').open=true;
  syncThemeColorPickers(v.customTheme);
  setVal('bootAnim',v.bootAnim||'stock');
- const wp=v.wallpaper||{};const op=typeof wp.opacity==='number'?wp.opacity:45;
+ const wp=v.wallpaper||{};const op=typeof wp.opacity==='number'?wp.opacity:72;
  if(document.activeElement!==$('wpOpacity'))$('wpOpacity').value=String(op);
  $('wpOpacityVal').textContent=op+'%';
  $('wpRemoveBtn').disabled=!wp.present;
@@ -1170,7 +1175,9 @@ async function uploadThemeAsset(endpoint,file,maxBytes,tooBigKey,doneKey,stateEl
 }
 $('themeSaveColors').onclick=()=>action(async()=>{
  const colors={};for(const inp of document.querySelectorAll('[data-color-key]'))colors[inp.dataset.colorKey]=inp.value;
- if(colors.base01Color)colors.opaqueBase01Color=colors.base01Color;
+ if(colors.base01Color&&colors.base01Color.length===7){colors.opaqueBase01Color='#aa'+colors.base01Color.slice(1);colors.surfaceCast01Color='#aa'+colors.base01Color.slice(1)}
+ if(colors.loopActiveColor&&colors.loopActiveColor.length===7)colors.loopActiveColor='#8d'+colors.loopActiveColor.slice(1);
+ if(colors.gridlinesColor&&colors.gridlinesColor.length===7)colors.gridlinesColor='#66'+colors.gridlinesColor.slice(1);
  const res=await post('theme',{uiTheme:'custom',colors});renderTheme(res);notice(t('themeColorsSaved'));
 });
 $('themeResetColors').onclick=()=>action(async()=>{const res=await post('theme',{resetColors:true,wallpaperOpacity:45});renderTheme(res);notice(t('themeColorsReset'))});
