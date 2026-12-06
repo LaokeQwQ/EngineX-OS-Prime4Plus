@@ -322,8 +322,9 @@ type Server struct {
 	peerTrackSem         chan struct{}
 	scopeAtom            atomic.Value
 
-	imeOnce   sync.Once
-	imeEngine *pinyin.Engine
+	imeOnce          sync.Once
+	imeEngine        *pinyin.Engine
+	imeFuzzyDisabled atomic.Bool
 }
 
 func New(cfg Config, jobs *Jobs) *Server {

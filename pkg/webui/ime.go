@@ -53,9 +53,10 @@ func (s *Server) getIMEEngine() *pinyin.Engine {
 }
 
 func (s *Server) imeFuzzy() bool {
-	s.uiMu.Lock()
-	defer s.uiMu.Unlock()
-	return s.loadUI().ImeFuzzy
+	if s == nil {
+		return true
+	}
+	return !s.imeFuzzyDisabled.Load()
 }
 
 func (s *Server) handleIMECandidates(w http.ResponseWriter, r *http.Request) {

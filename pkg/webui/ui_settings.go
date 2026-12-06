@@ -814,6 +814,7 @@ func (s *Server) loadUI() uiSettings {
 	}
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 	return v
 }
 
@@ -843,6 +844,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	defer func() {
 		if err == nil {
 			s.prolinkShareOn.Store(v.ProlinkShare)
+			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 			s.applyShadowFlags(v)
 			s.syncSpotifyMDNS(v)
 			s.wakeProlinkExport()
@@ -860,6 +862,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 			}
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
+			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)
 		}
 		endMut(err == nil)
 	}()
