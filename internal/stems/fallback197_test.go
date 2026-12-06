@@ -132,7 +132,7 @@ func fallbackRun(t *testing.T, worker []string, blocks, fromRenderer int) {
 }
 
 func TestProxyFinishesTheRenderOnTheDeckWhenTheRendererDies(t *testing.T) {
-	fallbackRun(t, fallbackWorker(true, "exit 1\n"), 40, fallbackBlock)
+	fallbackRun(t, fallbackWorker(true, "sleep 0.15\nexit 1\n"), 40, fallbackBlock)
 }
 
 func TestProxyFinishesTheRenderOnTheDeckWhenTheRendererStalls(t *testing.T) {
