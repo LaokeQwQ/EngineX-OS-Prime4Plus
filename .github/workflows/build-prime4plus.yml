@@ -44,8 +44,9 @@ jobs:
       - name: Install verification toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get install -y \
             gcc g++ gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross \
             qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
 
       - name: Static checks, ARMv7 build & shellcheck
@@ -220,12 +221,21 @@ jobs:
           EOF
           sudo dpkg --add-architecture armhf
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get install -y \
             ca-certificates curl git xz-utils zstd patch file make cmake meson ninja-build pkg-config \
             python3 bc flex bison libssl-dev libelf-dev \
             gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross \
             libc6:armhf libc6-dev:armhf zlib1g-dev:armhf libbz2-dev:armhf \
             e2fsprogs qemu-user
+          # Make Ubuntu multiarch armhf zlib/bzip2 archives and headers visible to CMake CMAKE_FIND_ROOT_PATH (/usr/arm-linux-gnueabihf).
+          sudo mkdir -p /usr/arm-linux-gnueabihf/lib /usr/arm-linux-gnueabihf/include
+          for f in /usr/lib/arm-linux-gnueabihf/libz.* /usr/lib/arm-linux-gnueabihf/libbz2.*; do
+            [ -e "$f" ] && sudo ln -sf "$f" "/usr/arm-linux-gnueabihf/lib/$(basename "$f")"
+          done
+          for h in zlib.h zconf.h bzlib.h; do
+            [ -e "/usr/include/$h" ] && sudo ln -sf "/usr/include/$h" "/usr/arm-linux-gnueabihf/include/$h"
+          done
 
       - name: Cache official PRIME 4+ 5.4.0 firmware & extracted QRC
         uses: actions/cache@v4
