@@ -159,6 +159,67 @@ chmod 755 "$2"
         self.assertIn("check-release-manifest.sh", sign)
         self.assertIn('--verify --tag "$TAG"', sign)
 
+    def test_prime4plus_release_manifest_mode_and_sign_forwarding(self):
+        ver = "5.4.0.1"
+        tag = "v5.4.0.1"
+        names = [
+            f"PRIME4PLUS-{ver}-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img",
+            f"PRIME4PLUS-{ver}-EngineX-OS-Data-Bundle.tar.gz",
+        ] + [f"EngineX-Installer-{ver}-{p}" for p in PLATFORMS]
+        (self.dir / "RELEASE-TAG.txt").write_text(tag + "\n")
+        for n in names:
+            (self.dir / n).write_bytes(n.encode())
+        self.write_sums(names + ["RELEASE-TAG.txt"])
+
+        # Default (full-release) mode refuses a PRIME4PLUS-only directory; --prime4plus & env mode accept it.
+        self.assertRefused("expected 16 *-Update.img")
+        r = subprocess.run(["sh", str(CHECK), "--prime4plus", str(self.dir)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("7 entries", r.stdout)
+        r_env = self.check(ENGINEX_RELEASE_MODE="prime4plus")
+        self.assertEqual(r_env.returncode, 0, r_env.stderr)
+
+        # Non-PRIME4PLUS image is rejected in --prime4plus mode.
+        bad_dir = self.dir / "bad-model"
+        bad_dir.mkdir()
+        bad_names = [
+            f"SC5000-{ver}-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img",
+            f"PRIME4PLUS-{ver}-EngineX-OS-Data-Bundle.tar.gz",
+        ] + [f"EngineX-Installer-{ver}-{p}" for p in PLATFORMS]
+        (bad_dir / "RELEASE-TAG.txt").write_text(tag + "\n")
+        lines = []
+        for n in bad_names + ["RELEASE-TAG.txt"]:
+            p = bad_dir / n
+            if not p.exists():
+                p.write_bytes(n.encode())
+            lines.append(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {n}\n")
+        (bad_dir / "SHA256SUMS.txt").write_text("".join(lines))
+        r_bad = subprocess.run(["sh", str(CHECK), "--prime4plus", str(bad_dir)], capture_output=True, text=True)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertIn("not a PRIME4PLUS release artifact", r_bad.stderr)
+
+        # sign-release.sh forwards --prime4plus cleanly.
+        bin_dir = self.dir / "bin-p4p"
+        bin_dir.mkdir()
+        fake_go = bin_dir / "go"
+        fake_go.write_text("""#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cat > "$2" <<'EOF'
+#!/bin/sh
+[ "$1" = --verify ] && exit 0
+: > "$1.sig"
+EOF
+chmod 755 "$2"
+""")
+        fake_go.chmod(0o755)
+        env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        r_sign = subprocess.run(
+            ["sh", str(REPO / "tools/az01-packer/sign-release.sh"), "--prime4plus", str(self.dir)],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(r_sign.returncode, 0, r_sign.stdout + r_sign.stderr)
+        self.assertTrue((self.dir / "SHA256SUMS.txt.sig").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2337,6 +2337,10 @@ func TestNormalizeReserveCancelDuringFinalHeaderVerifyPreservesErrorIdentity(t *
 		t.Skip("procfs dd wrapper test is Linux specific")
 	}
 	if os.Getenv("ENGINEX_RESERVE_FINAL_VERIFY_CANCEL") == "1" {
+		_, err := sqlite.OFDLocking(false)
+		if err != nil || sqlite.OFDLockingEnabled() {
+			t.Fatalf("failed to disable OFD locking: enabled=%v err=%v", sqlite.OFDLockingEnabled(), err)
+		}
 		mPath := reserve12Library(t)
 		marker := filepath.Join(t.TempDir(), "verify.started")
 		setupFilteredSlowDD(t, ".reserve-rebuild", "0.85", marker)

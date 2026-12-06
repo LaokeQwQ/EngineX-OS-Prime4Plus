@@ -91,6 +91,12 @@ type job struct {
 
 type downloadFunc func(context.Context, string, string, string, deezer.DownloadOptions) (string, error)
 
+type sessionLoginCall struct {
+	done chan struct{}
+	s    *deezer.Session
+	err  error
+}
+
 type daemon struct {
 	stateDir, downloadDir string
 	hc                    *http.Client
@@ -106,6 +112,7 @@ type daemon struct {
 	sessionMu             sync.Mutex
 	sessionARL            string
 	session               *deezer.Session
+	sessionWait           map[string]*sessionLoginCall
 }
 
 func newDaemon(ctx context.Context, stateDir, downloadDir string) *daemon {
@@ -150,6 +157,7 @@ func (d *daemon) reset() {
 		d.session = nil
 	}
 	d.sessionARL = ""
+	d.sessionWait = nil
 	d.sessionMu.Unlock()
 }
 
@@ -727,29 +735,58 @@ func (d *daemon) fetch(ctx context.Context, trackID string, opts deezer.Download
 }
 
 func (d *daemon) cachedSession(ctx context.Context, arl string) (*deezer.Session, bool, error) {
-	d.sessionMu.Lock()
-	if d.session != nil && d.sessionARL == arl {
-		s := d.session
+	for {
+		d.sessionMu.Lock()
+		if d.session != nil && d.sessionARL == arl {
+			s := d.session
+			d.sessionMu.Unlock()
+			return s, true, nil
+		}
+		if call := d.sessionWait[arl]; call != nil {
+			d.sessionMu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil && ctx.Err() == nil && errors.Is(call.err, context.Canceled) {
+					continue
+				}
+				return call.s, call.err == nil, call.err
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			}
+		}
+		call := &sessionLoginCall{done: make(chan struct{})}
+		if d.sessionWait == nil {
+			d.sessionWait = make(map[string]*sessionLoginCall)
+		}
+		d.sessionWait[arl] = call
+		login := d.login
 		d.sessionMu.Unlock()
-		return s, true, nil
+
+		if login == nil {
+			login = deezer.Login
+		}
+		s, err := login(ctx, arl)
+
+		d.sessionMu.Lock()
+		if err == nil {
+			if d.session != nil && d.session != s {
+				d.session.CloseIdleConnections()
+			}
+			d.session = s
+			d.sessionARL = arl
+		}
+		if d.sessionWait[arl] == call {
+			delete(d.sessionWait, arl)
+		}
+		call.s = s
+		call.err = err
+		close(call.done)
+		d.sessionMu.Unlock()
+		if err != nil {
+			return nil, false, err
+		}
+		return s, false, nil
 	}
-	d.sessionMu.Unlock()
-	login := d.login
-	if login == nil {
-		login = deezer.Login
-	}
-	s, err := login(ctx, arl)
-	if err != nil {
-		return nil, false, err
-	}
-	d.sessionMu.Lock()
-	if d.session != nil && d.sessionARL != arl {
-		d.session.CloseIdleConnections()
-	}
-	d.session = s
-	d.sessionARL = arl
-	d.sessionMu.Unlock()
-	return s, false, nil
 }
 
 func (d *daemon) invalidateSession(s *deezer.Session) {

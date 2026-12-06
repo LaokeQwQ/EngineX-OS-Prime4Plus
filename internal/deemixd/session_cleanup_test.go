@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,6 +79,41 @@ func TestDaemonCachedSessionReusesPerARLAndResetsOnShutdown(t *testing.T) {
 	d.reset()
 	if d.activeAllocations() {
 		t.Fatal("reset did not clear cached session")
+	}
+}
+
+func TestDaemonCachedSessionCoalescesConcurrentColdLogins(t *testing.T) {
+	d := newDaemon(context.Background(), t.TempDir(), t.TempDir())
+	var logins atomic.Int32
+	gate := make(chan struct{})
+	d.login = func(ctx context.Context, arl string) (*deezer.Session, error) {
+		logins.Add(1)
+		<-gate
+		return &deezer.Session{UserID: arl}, nil
+	}
+
+	const n = 4
+	sessions := make([]*deezer.Session, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sessions[idx], _, errs[idx] = d.cachedSession(context.Background(), "cold-arl")
+		}(i)
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+
+	if logins.Load() != 1 {
+		t.Fatalf("concurrent cold logins = %d, want 1", logins.Load())
+	}
+	for i := range n {
+		if errs[i] != nil || sessions[i] == nil || sessions[i] != sessions[0] {
+			t.Fatalf("worker %d: s=%v err=%v (want shared %v)", i, sessions[i], errs[i], sessions[0])
+		}
 	}
 }
 

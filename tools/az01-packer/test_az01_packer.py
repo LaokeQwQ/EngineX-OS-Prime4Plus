@@ -1784,9 +1784,9 @@ class Gen1RootfsRoomTests(unittest.TestCase):
                                 cwd=tmp, capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stderr)
 
-        # Gen-1 enginex-sshd.service must stay isolated on CPU3 in enginex-background.slice.
+        # Gen-1 enginex-sshd.service must stay isolated on CPU2 in enginex-background.slice.
         sshd_unit = az.UNITS['enginex-sshd.service']
         self.assertIn('Slice=enginex-background.slice', sshd_unit)
-        self.assertIn('CPUAffinity=3', sshd_unit)
+        self.assertIn('CPUAffinity=2', sshd_unit)
         self.assertIn('Nice=19', sshd_unit)
         self.assertIn('IOSchedulingClass=idle', sshd_unit)

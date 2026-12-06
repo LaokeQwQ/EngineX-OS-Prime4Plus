@@ -1418,7 +1418,11 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 			return pendingNext, nil
 		},
 	}
-	srv := httptest.NewServer(New(cfg, nil))
+	s := New(cfg, nil)
+	defer s.Close()
+	audioFile := filepath.Join(runDir, "audio-activity")
+	s.reclaim.audioActivityPath = audioFile
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
 	// 1. Default Off, pending false
@@ -1426,7 +1430,15 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 		t.Fatalf("unexpected defaults: code=%d %+v", code, v)
 	}
 
-	// 2. Toggle On persists sd_high_speed=1 and invokes apply hook
+	// 1b. Without fresh QML or audio-activity telemetry, anyDeckPlaying() MUST fail closed (playing=true).
+	if !s.anyDeckPlaying() {
+		t.Fatal("anyDeckPlaying must fail closed when playback state is unknown")
+	}
+
+	// 2. Toggle On while confirmed idle via audio-activity persists sd_high_speed=1 and invokes apply hook with playing=false
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, v := uiPost(t, srv.URL, "sdHighSpeed=1"); code != 200 || !v.SdHighSpeed || v.SdHighSpeedPending {
 		t.Fatalf("enable failed: code=%d %+v", code, v)
 	}
@@ -1439,7 +1451,9 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 	}
 
 	// 3. Reload keeps sd_high_speed=1
-	srv2 := httptest.NewServer(New(cfg, nil))
+	s2 := New(cfg, nil)
+	defer s2.Close()
+	srv2 := httptest.NewServer(s2)
 	defer srv2.Close()
 	if code, v := uiPost(t, srv2.URL, ""); code != 200 || !v.SdHighSpeed {
 		t.Fatalf("reload failed: code=%d %+v", code, v)
@@ -2246,5 +2260,57 @@ func TestUIIndexPRIME4PlusControlsAndPolish(t *testing.T) {
 				}
 			}
 		}
+		if strings.HasPrefix(line, "thermalSensorErr:[") {
+			if n := strings.Count(line, "','") + 1; n != 4 {
+				t.Errorf("thermalSensorErr has %d of 4 languages", n)
+			}
+		}
+	}
+	for _, want := range []string{
+		"function safeHref(",
+		"v.tempValid===false",
+		"t('thermalSensorErr'",
+		"b.disabled=true;try{const r=await post('system/reclaim')",
+		"finally{b.disabled=false}",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("index.html missing Round 2 hardening %q", want)
+		}
+	}
+}
+
+func TestRound2ColorFxClearsPioneerFxAndApiUIIncludesFeaturesOff(t *testing.T) {
+	dir := t.TempDir()
+	s := New(Config{AccessToken: "secret", UIDir: dir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	// 1. Set legacy pioneerFx=spiral, then edit a single colorFxSlotFilter ->
+	// pioneerFx MUST be cleared to "off" so reverting that slot to stock does not resurrect spiral!
+	if code, v := uiPost(t, srv.URL, "pioneerFx=spiral"); code != 200 || v.PioneerFx != "spiral" {
+		t.Fatalf("set pioneerFx=spiral: code=%d got=%q", code, v.PioneerFx)
+	}
+	if code, v := uiPost(t, srv.URL, "colorFxSlotFilter=dub_echo"); code != 200 || v.PioneerFx != "off" || v.ColorFxSlots[0] != "dub_echo" {
+		t.Fatalf("edit colorFxSlotFilter did not clear pioneerFx: code=%d pioneerFx=%q slots=%v", code, v.PioneerFx, v.ColorFxSlots)
+	}
+	if code, v := uiPost(t, srv.URL, "colorFxSlotFilter=stock"); code != 200 || v.PioneerFx != "off" || !slices.Equal(v.ColorFxSlots, []string{"stock", "stock", "stock", "stock"}) {
+		t.Fatalf("reset colorFxSlotFilter resurrected pioneerFx: code=%d pioneerFx=%q slots=%v", code, v.PioneerFx, v.ColorFxSlots)
+	}
+
+	// 2. GET /api/ui MUST include "featuresOff" array (matching /v1/enginex/ui).
+	req, _ := http.NewRequest("GET", srv.URL+"/api/ui", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var raw map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["featuresOff"]; !ok {
+		t.Fatalf("GET /api/ui response missing featuresOff key: %v", raw)
 	}
 }

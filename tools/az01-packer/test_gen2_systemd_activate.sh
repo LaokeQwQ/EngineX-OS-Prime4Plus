@@ -42,7 +42,14 @@ repo, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 spec = importlib.util.spec_from_file_location("bdb", repo / "tools/az01-packer/build-data-bundle.py")
 bdb = importlib.util.module_from_spec(spec); spec.loader.exec_module(bdb)
 ntp = (repo / "rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf").read_text()
-text = bdb.BOOT_ACTIVATE.replace("@SWAP_UNDO@", bdb.SWAP_UNDO).replace("@MIGRATE_IF_DEFAULT@", "").replace("@TIMESYNCD_DROPIN@", ntp)
+block_udev = (repo / "rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules").read_text()
+sd_udev = (repo / "rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules").read_text()
+text = (bdb.BOOT_ACTIVATE
+        .replace("@SWAP_UNDO@", bdb.SWAP_UNDO)
+        .replace("@MIGRATE_IF_DEFAULT@", "")
+        .replace("@TIMESYNCD_DROPIN@", ntp)
+        .replace("@BLOCK_TUNE_UDEV@", block_udev)
+        .replace("@SD_HIGHSPEED_UDEV@", sd_udev))
 out.write_text(text)
 PY
 chmod 0755 "$DEST/bundle/boot-activate.sh"

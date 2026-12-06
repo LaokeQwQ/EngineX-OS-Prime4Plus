@@ -164,6 +164,8 @@ func TestSystemReclaimEndpointAndPerfProfileAsyncTrigger(t *testing.T) {
 	s.reclaim.memInfoPath = memFile
 	s.reclaim.trimReqPath = trimFile
 	s.reclaim.dropCachesPath = dropFile
+	audioFile := filepath.Join(tmp, "audio-activity")
+	s.reclaim.audioActivityPath = audioFile
 	s.reclaim.runGC = func() {} // deterministic fast test
 
 	srv := httptest.NewServer(s)
@@ -186,7 +188,32 @@ func TestSystemReclaimEndpointAndPerfProfileAsyncTrigger(t *testing.T) {
 		t.Fatalf("perfTuneRunner calls = %d, want 1", perfCalled.Load())
 	}
 
-	// 2. Manual POST /api/system/reclaim while idle -> trims Engine AND drops clean pagecache ("1\n").
+	// 2a. Manual POST /api/system/reclaim with UNKNOWN telemetry (no QML, no audio-activity):
+	// FAILS CLOSED — runs Go GC & trims Engine, NEVER writes drop_caches!
+	ureq, _ := http.NewRequest("POST", srv.URL+"/api/system/reclaim", nil)
+	ureq.Header.Set("Authorization", "Bearer "+token)
+	uresp, err := srv.Client().Do(ureq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resUnknown ReclaimResult
+	if err := json.NewDecoder(uresp.Body).Decode(&resUnknown); err != nil {
+		uresp.Body.Close()
+		t.Fatal(err)
+	}
+	uresp.Body.Close()
+	if uresp.StatusCode != 200 || !resUnknown.TrimmedEngine || resUnknown.DroppedPageCache {
+		t.Fatalf("unknown telemetry reclaim must fail closed on drop_caches: %+v", resUnknown)
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("manual reclaim wrote drop_caches when playback state was unknown")
+	}
+
+	// 2b. Fresh /run/enginex/audio-activity reporting busy=0 confirms standalone idle ->
+	// manual reclaim trims Engine AND drops clean pagecache ("1\n").
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	rreq, _ := http.NewRequest("POST", srv.URL+"/api/system/reclaim", nil)
 	rreq.Header.Set("Authorization", "Bearer "+token)
 	rresp, err := srv.Client().Do(rreq)
@@ -231,7 +258,7 @@ func TestSystemReclaimEndpointAndPerfProfileAsyncTrigger(t *testing.T) {
 		t.Fatal("manual reclaim wrote drop_caches while deck was playing")
 	}
 
-	// 4. GET /api/thermal reflects live memory stats + reclaimCount == 2.
+	// 4. GET /api/thermal reflects live memory stats + reclaimCount == 3.
 	treq, _ := http.NewRequest("GET", srv.URL+"/api/thermal", nil)
 	treq.Header.Set("Authorization", "Bearer "+token)
 	tresp, err := srv.Client().Do(treq)
@@ -242,10 +269,192 @@ func TestSystemReclaimEndpointAndPerfProfileAsyncTrigger(t *testing.T) {
 	_ = json.NewDecoder(tresp.Body).Decode(&health)
 	tresp.Body.Close()
 	if health.MemTotalMB != 2000 || health.MemAvailMB != 640 || health.MemUsedPct != 68 ||
-		health.PerfProfile != "performance" || health.ReclaimCount != 2 || health.LastReclaimAt == 0 {
+		health.PerfProfile != "performance" || health.ReclaimCount != 3 || health.LastReclaimAt == 0 {
 		t.Fatalf("health snapshot mismatch: %+v", health)
 	}
 
 	// Verify resolvePerfTuneScript never panics and ignores non-executable files.
 	_ = strings.TrimSpace(resolvePerfTuneScript())
+}
+
+func TestMemReclaimerFailClosedAndAudioActivityTelemetry(t *testing.T) {
+	tmp := t.TempDir()
+	memFile := filepath.Join(tmp, "meminfo")
+	trimFile := filepath.Join(tmp, "trim-request")
+	dropFile := filepath.Join(tmp, "drop_caches")
+	audioFile := filepath.Join(tmp, "audio-activity")
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	clk := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	var gcCalls atomic.Int32
+	r := s.reclaim
+	r.memInfoPath = memFile
+	r.trimReqPath = trimFile
+	r.dropCachesPath = dropFile
+	r.audioActivityPath = audioFile
+	r.now = func() time.Time { return clk }
+	r.readMemStats = func(ms *runtime.MemStats) {
+		ms.HeapInuse = 12 << 20
+		ms.HeapIdle = 32 << 20
+	}
+	r.runGC = func() { gcCalls.Add(1) }
+
+	// 1. Neither QML nor audio-activity fresh (default standalone PRIME 4+ with hook absent):
+	// MUST fail closed: anyDeckPlaying()==true, gentle tier skipped, drop_caches NEVER written even <160 MiB.
+	writeMockMemInfo(t, memFile, 2000, 800)
+	if !s.anyDeckPlaying() {
+		t.Fatal("anyDeckPlaying must fail closed when neither QML nor audio-activity is fresh")
+	}
+	if ran := r.step(); ran || gcCalls.Load() != 0 {
+		t.Fatalf("gentle tier ran with unknown playback telemetry: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	writeMockMemInfo(t, memFile, 2000, 120)
+	if ran := r.step(); !ran || gcCalls.Load() != 1 {
+		t.Fatalf("pressure tier should still run GC under <256 MiB: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("drop_caches written despite unknown playback state!")
+	}
+
+	// 2. Stale audio-activity (20 s old) with busy=0 MUST still fail closed!
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-20 * time.Second)
+	if err := os.Chtimes(audioFile, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	if !s.anyDeckPlaying() {
+		t.Fatal("stale audio-activity (20s old) must fail closed")
+	}
+	clk = clk.Add(2 * time.Minute)
+	r.step()
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("drop_caches written with stale audio-activity")
+	}
+
+	// 3. Fresh audio-activity reporting busy=1 overrides even fresh QML idle telemetry!
+	s.shadow.mu.Lock()
+	s.shadow.own = []deckState{{Deck: 1, Playing: false}}
+	s.shadow.ownAt = time.Now()
+	s.shadow.mu.Unlock()
+	if err := os.WriteFile(audioFile, []byte("busy=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !s.anyDeckPlaying() || s.playingDeckCount() < 1 {
+		t.Fatalf("busy=1 must override QML idle: any=%v count=%d", s.anyDeckPlaying(), s.playingDeckCount())
+	}
+	clk = clk.Add(2 * time.Minute)
+	r.step()
+	if _, err := os.Stat(dropFile); !os.IsNotExist(err) {
+		t.Fatal("drop_caches written while audio-activity reported busy=1")
+	}
+
+	// 4. Fresh audio-activity reporting busy=0 with NO QML telemetry confirms idle -> drop_caches allowed!
+	s.shadow.mu.Lock()
+	s.shadow.ownAt = time.Time{}
+	s.shadow.mu.Unlock()
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s.anyDeckPlaying() {
+		t.Fatal("fresh busy=0 should confirm idle")
+	}
+	clk = clk.Add(2 * time.Minute)
+	r.step()
+	if b, err := os.ReadFile(dropFile); err != nil || string(b) != "1\n" {
+		t.Fatalf("expected drop_caches=1\\n when fresh busy=0, got %q (%v)", b, err)
+	}
+}
+
+func TestTriggerPerfTuneAsyncSerializesCoalescesAndCancelsOnClose(t *testing.T) {
+	var inFlight atomic.Int32
+	var maxConcurrent atomic.Int32
+	var calls atomic.Int32
+	started := make(chan int32, 8)
+	release := make(chan struct{})
+
+	oldRunner := perfTuneRunner
+	perfTuneRunner = func(ctx context.Context) error {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		n := calls.Add(1)
+		started <- n
+		if n == 1 {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	}
+	t.Cleanup(func() { perfTuneRunner = oldRunner })
+
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	// Fire 6 rapid triggers while run #1 is blocked: must serialize (maxConcurrent==1)
+	// and coalesce triggers 2..6 into exactly ONE follow-up run (total == 2).
+	for range 6 {
+		s.triggerPerfTuneAsync()
+	}
+	select {
+	case n := <-started:
+		if n != 1 {
+			t.Fatalf("first run id = %d, want 1", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first perf-tune run did not start")
+	}
+	close(release)
+	select {
+	case n := <-started:
+		if n != 2 {
+			t.Fatalf("second run id = %d, want 2", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("coalesced perf-tune run did not start")
+	}
+	s.Close()
+	if maxConcurrent.Load() != 1 {
+		t.Fatalf("concurrent perf-tune executions detected: max=%d, want 1", maxConcurrent.Load())
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("total coalesced calls = %d, want 2", calls.Load())
+	}
+
+	// Verify Server.Close() immediately cancels an in-flight perf-tune context.
+	blockStarted := make(chan struct{})
+	canceled := make(chan struct{})
+	perfTuneRunner = func(ctx context.Context) error {
+		close(blockStarted)
+		<-ctx.Done()
+		close(canceled)
+		return ctx.Err()
+	}
+	s2 := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	s2.triggerPerfTuneAsync()
+	<-blockStarted
+	closeDone := make(chan struct{})
+	go func() {
+		s2.Close()
+		close(closeDone)
+	}()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Close() did not cancel in-flight perf-tune ctx")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Server.Close() hung waiting for perf-tune")
+	}
 }

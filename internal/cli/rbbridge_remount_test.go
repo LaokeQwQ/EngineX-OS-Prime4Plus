@@ -463,7 +463,7 @@ func TestStartRemountRunsAnIdleSystemdUnit(t *testing.T) {
 	args := strings.Split(strings.TrimSpace(string(b)), "\n")
 	for _, want := range []string{
 		"--unit=enginex-rb-remount-2531a9d305fa8897.service", "--collect", "--no-block", "--quiet",
-		"--slice=enginex-background.slice", "--property=CPUAffinity=3", "--nice=19",
+		"--slice=enginex-background.slice", "--property=CPUAffinity=2", "--nice=19",
 		"--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle",
 		"--property=TimeoutStopSec=5",
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB",

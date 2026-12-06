@@ -199,90 +199,126 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		if hc == nil {
 			hc = &http.Client{Timeout: 20 * time.Minute}
 		}
-		resp, err := s.githubDoGET(ctx, hc, downloadURL, nil)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			cancel()
-			s.setUpdateProgress(0, "update download failed", true)
-			return
-		}
 		// Second-generation images carry a bundle that is unpacked and staged next to the download.
 		var unpack int64
 		if dataBundleBoards[imagePrefix(deviceCompatible())] {
 			unpack = bundleInstallPeak
 		}
-		limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
-		if nospace != "" {
-			resp.Body.Close()
-			cancel()
-			s.setUpdateProgress(0, nospace, true)
-			return
-		}
-		out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-		if err != nil {
-			resp.Body.Close()
-			cancel()
-			s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
-			return
-		}
-		total := resp.ContentLength
-		var written int64
-		sum := sha256.New()
-		buf := make([]byte, 256*1024)
-		for {
-			n, rerr := resp.Body.Read(buf)
-			if n > 0 {
-				written += int64(n)
-				if written > limit {
-					out.Close()
+		candidates := s.githubCandidateURLs(ctx, downloadURL)
+		downloaded := false
+		lastMsg := "update download failed"
+		for i, cand := range candidates {
+			hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+			resp, err := githubDoCandidateGET(ctx, hc, downloadURL, cand.url, i, len(candidates), nil)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				if resp != nil {
 					resp.Body.Close()
-					cancel()
-					_ = os.Remove(part)
-					tooBig := "update download too large"
-					if limit < updateMaxDownload {
-						tooBig = msgUpdateNoSpace // more than the room left for it
-					}
-					s.setUpdateProgress(0, tooBig, true)
-					return
 				}
-				sum.Write(buf[:n])
-				if _, werr := out.Write(buf[:n]); werr != nil {
-					out.Close()
-					resp.Body.Close()
-					cancel()
-					_ = os.Remove(part)
-					s.setUpdateProgress(0, "disk write failed", true)
-					return
+				lastMsg = "update download failed"
+				if hasFallback {
+					continue
 				}
-				if total > 0 {
-					p := 0.05 + 0.88*(float64(written)/float64(total))
-					if p > 0.93 {
-						p = 0.93
-					}
-					s.setUpdateProgress(p, "", false)
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
-			if rerr != nil {
-				out.Close()
-				resp.Body.Close()
 				cancel()
-				_ = os.Remove(part)
-				s.setUpdateProgress(0, "download interrupted", true)
+				s.setUpdateProgress(0, lastMsg, true)
 				return
 			}
+			limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
+			if nospace != "" {
+				resp.Body.Close()
+				cancel()
+				s.setUpdateProgress(0, nospace, true)
+				return
+			}
+			out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				resp.Body.Close()
+				cancel()
+				s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
+				return
+			}
+			total := resp.ContentLength
+			var written int64
+			sum := sha256.New()
+			buf := make([]byte, 256*1024)
+			retry := false
+			for {
+				n, rerr := resp.Body.Read(buf)
+				if n > 0 {
+					written += int64(n)
+					if written > limit {
+						out.Close()
+						resp.Body.Close()
+						_ = os.Remove(part)
+						if limit < updateMaxDownload {
+							cancel()
+							s.setUpdateProgress(0, msgUpdateNoSpace, true) // more than the room left for it
+							return
+						}
+						lastMsg = "update download too large"
+						if hasFallback {
+							retry = true
+							break
+						}
+						cancel()
+						s.setUpdateProgress(0, lastMsg, true)
+						return
+					}
+					sum.Write(buf[:n])
+					if _, werr := out.Write(buf[:n]); werr != nil {
+						out.Close()
+						resp.Body.Close()
+						cancel()
+						_ = os.Remove(part)
+						s.setUpdateProgress(0, "disk write failed", true)
+						return
+					}
+					if total > 0 {
+						p := 0.05 + 0.88*(float64(written)/float64(total))
+						if p > 0.93 {
+							p = 0.93
+						}
+						s.setUpdateProgress(p, "", false)
+					}
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(part)
+					lastMsg = "download interrupted"
+					if hasFallback {
+						retry = true
+						break
+					}
+					cancel()
+					s.setUpdateProgress(0, lastMsg, true)
+					return
+				}
+			}
+			if retry {
+				continue
+			}
+			_ = out.Sync()
+			out.Close()
+			resp.Body.Close()
+			if hex.EncodeToString(sum.Sum(nil)) != want {
+				_ = os.Remove(part)
+				lastMsg = msgUpdateMismatch
+				if hasFallback {
+					continue
+				}
+				cancel()
+				s.setUpdateProgress(0, msgUpdateMismatch, true)
+				return
+			}
+			downloaded = true
+			break
 		}
-		_ = out.Sync()
-		out.Close()
-		resp.Body.Close()
 		cancel()
-		if hex.EncodeToString(sum.Sum(nil)) != want {
-			_ = os.Remove(part)
-			s.setUpdateProgress(0, msgUpdateMismatch, true)
+		if !downloaded {
+			s.setUpdateProgress(0, lastMsg, true)
 			return
 		}
 		if s.tryApplyGen2Image(part) {
@@ -410,7 +446,7 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	var rel struct {
+	type releaseResp struct {
 		Tag    string `json:"tag_name"`
 		URL    string `json:"html_url"`
 		Assets []struct {
@@ -418,29 +454,63 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 			URL  string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
+	rawURL := base + "/repos/" + repo + "/releases/latest"
 	h := http.Header{"Accept": {"application/vnd.github+json"}}
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Second}
 	}
-	resp, err := s.githubDoGET(ctx, hc, base+"/repos/"+repo+"/releases/latest", h)
-	if err != nil {
-		v.Error = "GitHub unreachable"
-		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
-		return v
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		// GitHub answers 404 both for no release yet and for a private repository.
-		v.Error = "no release found (no releases yet, or the repository is private)"
-		if resp.StatusCode != http.StatusNotFound {
+	candidates := s.githubCandidateURLs(ctx, rawURL)
+	var rel releaseResp
+	decoded := false
+	lastStatus := 0
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), h)
+		if err != nil {
+			lastStatus = 0
+			if hasFallback {
+				continue
+			}
 			v.Error = "GitHub unreachable"
+			v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
+			return v
 		}
-		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
-		return v
+		if resp.StatusCode != http.StatusOK {
+			lastStatus = resp.StatusCode
+			resp.Body.Close()
+			if hasFallback {
+				continue
+			}
+			// GitHub answers 404 both for no release yet and for a private repository.
+			v.Error = "no release found (no releases yet, or the repository is private)"
+			if lastStatus != http.StatusNotFound {
+				v.Error = "GitHub unreachable"
+			}
+			v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
+			return v
+		}
+		var candRel releaseResp
+		derr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&candRel)
+		resp.Body.Close()
+		if derr != nil {
+			lastStatus = 0
+			if hasFallback {
+				continue
+			}
+			v.Error = "GitHub unreachable"
+			v.checked = time.Now().Add(time.Minute - updateCacheFor)
+			return v
+		}
+		rel = candRel
+		decoded = true
+		break
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&rel); err != nil {
+	if !decoded {
 		v.Error = "GitHub unreachable"
+		if lastStatus == http.StatusNotFound {
+			v.Error = "no release found (no releases yet, or the repository is private)"
+		}
 		v.checked = time.Now().Add(time.Minute - updateCacheFor)
 		return v
 	}
@@ -729,62 +799,108 @@ var (
 
 // downloadBundle fetches url into dest, at most bundleMaxDown bytes, and checks that its
 // SHA-256 is want (from the signed SHA256SUMS.txt); it returns an error message or "".
-func (s *Server) downloadBundle(url, dest, want string) string {
+func (s *Server) downloadBundle(rawURL, dest, want string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Minute}
 	}
-	resp, err := s.githubDoGET(ctx, hc, url, nil)
-	if err != nil {
-		return "update download failed"
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "update download failed"
-	}
-	// The unpacked bundle and the install's staged copy need room next to the download.
-	limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
-	if nospace != "" {
-		return nospace
-	}
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "disk write failed"
-	}
-	defer out.Close()
-	var written int64
-	sum := sha256.New()
-	buf := make([]byte, 128*1024)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			written += int64(n)
-			if written > limit {
-				if limit < bundleMaxDown {
-					return msgUpdateNoSpace
+	candidates := s.githubCandidateURLs(ctx, rawURL)
+	lastMsg := "update download failed"
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), nil)
+		if err != nil {
+			lastMsg = "update download failed"
+			if hasFallback {
+				continue
+			}
+			return lastMsg
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastMsg = "update download failed"
+			if hasFallback {
+				continue
+			}
+			return lastMsg
+		}
+		// The unpacked bundle and the install's staged copy need room next to the download.
+		limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
+		if nospace != "" {
+			resp.Body.Close()
+			return nospace
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			resp.Body.Close()
+			return "disk write failed"
+		}
+		var written int64
+		sum := sha256.New()
+		buf := make([]byte, 128*1024)
+		retry := false
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				written += int64(n)
+				if written > limit {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(dest)
+					if limit < bundleMaxDown {
+						return msgUpdateNoSpace
+					}
+					lastMsg = "update download too large"
+					if hasFallback {
+						retry = true
+						break
+					}
+					return lastMsg
 				}
-				return "update download too large"
+				sum.Write(buf[:n])
+				if _, werr := out.Write(buf[:n]); werr != nil {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(dest)
+					return "disk write failed"
+				}
+				if total := resp.ContentLength; total > 0 {
+					s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
+				}
 			}
-			sum.Write(buf[:n])
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				return "disk write failed"
+			if rerr == io.EOF {
+				out.Close()
+				resp.Body.Close()
+				if hex.EncodeToString(sum.Sum(nil)) != want {
+					_ = os.Remove(dest)
+					lastMsg = msgUpdateMismatch
+					if hasFallback {
+						retry = true
+						break
+					}
+					return msgUpdateMismatch
+				}
+				return ""
 			}
-			if total := resp.ContentLength; total > 0 {
-				s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
+			if rerr != nil {
+				out.Close()
+				resp.Body.Close()
+				_ = os.Remove(dest)
+				lastMsg = "download interrupted"
+				if hasFallback {
+					retry = true
+					break
+				}
+				return lastMsg
 			}
 		}
-		if rerr == io.EOF {
-			if hex.EncodeToString(sum.Sum(nil)) != want {
-				return msgUpdateMismatch
-			}
-			return ""
-		}
-		if rerr != nil {
-			return "download interrupted"
+		if retry {
+			continue
 		}
 	}
+	return lastMsg
 }
 
 // unpackBundle extracts a bundle into dir, refusing anything but plain files

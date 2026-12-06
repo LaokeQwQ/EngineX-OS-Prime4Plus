@@ -528,6 +528,10 @@ func (b *Batch) startBulk(ctx context.Context) error {
 	return b.tx.QueryRowContext(ctx, `SELECT max(COALESCE((SELECT seq FROM sqlite_sequence WHERE name='Track'),0),COALESCE((SELECT max(id) FROM Track),0))`).Scan(&b.nextTrack)
 }
 
+func quoteSQLIdent(s string) string {
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+}
+
 // suspend drops the indexes and triggers that match for the rest of the batch; Commit makes
 // them again in the same transaction, so no other connection ever sees the library without them.
 func (b *Batch) suspend(ctx context.Context, which string) error {
@@ -542,8 +546,18 @@ func (b *Batch) suspend(ctx context.Context, which string) error {
 			rows.Close()
 			return err
 		}
+		var dropKind string
+		switch strings.ToLower(kind) {
+		case "index":
+			dropKind = "INDEX"
+		case "trigger":
+			dropKind = "TRIGGER"
+		default:
+			rows.Close()
+			return fmt.Errorf("enginedb: unexpected sqlite_master type %q", kind)
+		}
 		b.saved = append(b.saved, text)
-		drops = append(drops, fmt.Sprintf(`DROP %s "%s"`, kind, name))
+		drops = append(drops, fmt.Sprintf(`DROP %s %s`, dropKind, quoteSQLIdent(name)))
 	}
 	if err = rows.Close(); err != nil {
 		return err
@@ -1020,7 +1034,7 @@ func (b *Batch) MoveTracks(ctx context.Context, moves map[int64]string) error {
 		}
 	}
 	for id, rel := range moves {
-		if _, err := b.exec(ctx, `UPDATE Track SET path=?,filename=?,fileType=? WHERE id=?`, "../"+rel, path.Base(rel), strings.TrimPrefix(strings.ToLower(path.Ext(rel)), "."), id); err != nil {
+		if _, err := b.exec(ctx, `UPDATE Track SET path=?,filename=?,fileType=?,isAvailable=1 WHERE id=?`, "../"+rel, path.Base(rel), strings.TrimPrefix(strings.ToLower(path.Ext(rel)), "."), id); err != nil {
 			return fmt.Errorf("move track %d: %w", id, err)
 		}
 	}

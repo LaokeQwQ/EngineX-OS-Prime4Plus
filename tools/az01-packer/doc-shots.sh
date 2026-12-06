@@ -53,11 +53,11 @@ if [ "${1:-}" = "--render-one" ]; then
     cat > "$W/mock/release.json" <<JSON
 {
   "tag_name": "$MOCK_TAG",
-  "html_url": "https://github.com/Cd1s/EngineX-OS/releases/tag/$MOCK_TAG",
+  "html_url": "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/$MOCK_TAG",
   "assets": [
     {
       "name": "SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img",
-      "browser_download_url": "https://github.com/Cd1s/EngineX-OS/releases/download/$MOCK_TAG/SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img"
+      "browser_download_url": "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$MOCK_TAG/SC5000-5.4.0.1-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img"
     }
   ]
 }

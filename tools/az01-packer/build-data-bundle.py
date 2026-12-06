@@ -422,13 +422,55 @@ mp3_mount_fp() {
     printf '%s|%s:%s|%s\n' "${_mm_m##*/}" "$_mm_dbst" "$_mm_dbh" "$_mm_sst"
 }
 
+# Case-insensitive PIONEER / .PIONEER directory check (matches edisksd_hook.c).
+has_pioneer_dir() {
+    for _hp_p in "$1"/[Pp][Ii][Oo][Nn][Ee][Ee][Rr] "$1"/.[Pp][Ii][Oo][Nn][Ee][Ee][Rr]; do
+        [ -d "$_hp_p" ] && [ ! -L "$_hp_p" ] && return 0
+    done
+    return 1
+}
+
+# True when mount $1 contains an actual rekordbox/OneLibrary export DB, excluding EngineX's own
+# .enginex-generated CDJ-link export.pdb under non-hidden PIONEER (matches edisksd_hook.c BH2-A1-7).
+has_rekordbox_export() {
+    for _hr_p in "$1"/[Pp][Ii][Oo][Nn][Ee][Ee][Rr] "$1"/.[Pp][Ii][Oo][Nn][Ee][Ee][Rr]; do
+        [ -d "$_hr_p" ] && [ ! -L "$_hr_p" ] || continue
+        _hr_hidden=0
+        case ${_hr_p##*/} in .*) _hr_hidden=1 ;; esac
+        for _hr_rb in "$_hr_p"/[Rr][Ee][Kk][Oo][Rr][Dd][Bb][Oo][Xx]; do
+            [ -d "$_hr_rb" ] && [ ! -L "$_hr_rb" ] || continue
+            for _hr_db in \
+                "$_hr_rb"/[Ee][Xx][Pp][Oo][Rr][Tt][Ll][Ii][Bb][Rr][Aa][Rr][Yy].[Dd][Bb] \
+                "$_hr_rb"/[Ee][Xx][Pp][Oo][Rr][Tt][Oo][Nn][Ee][Ll][Ii][Bb][Rr][Aa][Rr][Yy].[Dd][Bb]; do
+                [ -f "$_hr_db" ] && [ ! -L "$_hr_db" ] && return 0
+            done
+            for _hr_pdb in "$_hr_rb"/[Ee][Xx][Pp][Oo][Rr][Tt].[Pp][Dd][Bb]; do
+                [ -f "$_hr_pdb" ] && [ ! -L "$_hr_pdb" ] || continue
+                if [ "$_hr_hidden" = 0 ] && [ -f "$_hr_rb/.enginex-generated" ] && [ ! -L "$_hr_rb/.enginex-generated" ]; then
+                    _hr_stamp=$(cat "$_hr_rb/.enginex-generated" 2>/dev/null || :)
+                    _hr_ns=${_hr_stamp#*:}
+                    case $_hr_stamp in
+                        [0-9]*:[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]*)
+                            if [ "${_hr_stamp%%:*}:${_hr_ns%?????????}" = "$(stat -c '%s:%Y' "$_hr_pdb" 2>/dev/null)" ]; then
+                                continue
+                            fi
+                            ;;
+                    esac
+                fi
+                return 0
+            done
+        done
+    done
+    return 1
+}
+
 # rekordbox sticks already mounted when the hook was not yet active (present at boot).
 convert_mounted() {
     [ ! -e "$dest/ui/safe-mode" ] || return 0
     ! hook_off mount-hook || return 0
     if [ -x "$bin_dir/rb-bridge" ]; then
         for m in "${ENGINEX_MEDIA_ROOT:-/media}"/*; do
-            if [ -d "$m/PIONEER" ] || [ -d "$m/.PIONEER" ]; then
+            if has_pioneer_dir "$m"; then
                 "$bin_dir/rb-bridge" --mount-path "$m" >/dev/null 2>&1 || :
             fi
         done
@@ -436,7 +478,7 @@ convert_mounted() {
     fp_file="$dest/state/mp3-grid-mounts.fp"
     if [ -x "$bin_dir/engine-guardian" ]; then
         for m in "${ENGINEX_MEDIA_ROOT:-/media}"/*; do
-            if [ ! -d "$m/PIONEER" ] && [ ! -d "$m/.PIONEER" ] && [ -f "$m/Engine Library/Database2/m.db" ]; then
+            if ! has_rekordbox_export "$m" && [ -f "$m/Engine Library/Database2/m.db" ]; then
                 skip_mp3=
                 if cur_fp=$(mp3_mount_fp "$m") && [ -f "$fp_file" ] && grep -Fqx -- "$cur_fp" "$fp_file" 2>/dev/null; then
                     skip_mp3=1
@@ -807,14 +849,21 @@ fi
 timesyncd_changed=0
 if [ -d /run/systemd ]; then
     ntp_dropin=/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf
-    mkdir -p /run/systemd/timesyncd.conf.d
-    cat <<'EOF' > "$ntp_dropin.new"
-@TIMESYNCD_DROPIN@EOF
-    if cmp -s "$ntp_dropin.new" "$ntp_dropin"; then
-        rm -f "$ntp_dropin.new"
+    if [ -e "$dest/ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]; then
+        if [ -e "$ntp_dropin" ]; then
+            rm -f "$ntp_dropin"
+            timesyncd_changed=1
+        fi
     else
-        mv -f "$ntp_dropin.new" "$ntp_dropin"
-        timesyncd_changed=1
+        mkdir -p /run/systemd/timesyncd.conf.d
+        cat <<'EOF' > "$ntp_dropin.new"
+@TIMESYNCD_DROPIN@EOF
+        if cmp -s "$ntp_dropin.new" "$ntp_dropin"; then
+            rm -f "$ntp_dropin.new"
+        else
+            mv -f "$ntp_dropin.new" "$ntp_dropin"
+            timesyncd_changed=1
+        fi
     fi
 fi
 
@@ -1169,9 +1218,7 @@ mkdir -p "$alsa_dest"
 cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-version repairs preserve fallback. A newly installed version gets one try.
-upgraded_version=0
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
-    upgraded_version=1
     rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
         "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
@@ -1190,7 +1237,7 @@ rm -rf "$dest/.install-done"
 # on every install/upgrade so Qt never loads stale .qmlc from the previous build.
 rm -rf "$dest/ui/qml-cache" "$dest/ui/mods-overlay/qml-cache" "$dest/cache/browse-v1" "$dest"/rb-stage/.rb-src-*
 rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/fx-selector.ack.tmp" "$dest/ui/fx-selector.ready"
-if [ "$upgraded_version" = 1 ] && [ -f "$dest/ui/settings.conf" ] && [ ! -L "$dest/ui/settings.conf" ]; then
+if [ -f "$dest/ui/settings.conf" ] && [ ! -L "$dest/ui/settings.conf" ]; then
     s_conf="$dest/ui/settings.conf"
     sanitize_settings() {
         tr -d '\000' < "$s_conf" | awk '

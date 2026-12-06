@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/binary"
@@ -2231,7 +2232,10 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 		fileName = stemsFileName("", title, ext+".analysis")
 	}
 	if fileName == "" {
-		fileName = strings.TrimLeft(strings.TrimSuffix(base, ext), ".")
+		fileName = trimDotSpace(strings.TrimSuffix(base, ext))
+		if limit := max(maxFATNameBytes-len(ext)-len(".analysis"), 0); len(fileName) > limit {
+			fileName = trimDotSpace(truncateUTF8Bytes(fileName, limit))
+		}
 	}
 	if fileName == "" || fileName == "." || fileName == ".." {
 		fileName = safeDir
@@ -2369,9 +2373,23 @@ func cleanOfflineDirRoot(dirRoot *os.Root, keepA, keepB string) {
 }
 
 func writeAtomicInRoot(dirRoot *os.Root, name string, data []byte) error {
-	tmp := "." + name + ".tmp"
-	_ = dirRoot.Remove(tmp)
-	f, err := dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	var (
+		tmp string
+		f   *os.File
+		err error
+	)
+	for range 8 {
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		tmp = ".tmp-" + hex.EncodeToString(rnd[:])
+		f, err = dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+	}
 	if err != nil {
 		return err
 	}

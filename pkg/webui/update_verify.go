@@ -58,14 +58,14 @@ func siblingURL(assetURL, name string) (string, error) {
 	return u.String(), nil
 }
 
-// getSmall downloads a small release file. A missing file (HTTP 404) is reported separately
-// from a network failure: the first one means the release is not signed.
-func (s *Server) getSmall(ctx context.Context, rawURL string, limit int64) (data []byte, missing bool, err error) {
+// getSmallCandidate downloads a small release file from a specific candidate URL.
+// A missing file (HTTP 404) is reported separately from a network failure.
+func (s *Server) getSmallCandidate(ctx context.Context, rawURL, targetURL string, idx, total int, limit int64) (data []byte, missing bool, err error) {
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: signedFetchTimeout}
 	}
-	resp, err := s.githubDoGET(ctx, hc, rawURL, nil)
+	resp, err := githubDoCandidateGET(ctx, hc, rawURL, targetURL, idx, total, nil)
 	if err != nil {
 		return nil, false, err
 	}
@@ -101,38 +101,83 @@ func (s *Server) signedAssetDigest(downloadURL, tag string) (digest, msg string)
 	if err != nil {
 		return "", msgUpdateDownload
 	}
-	sigURL, _ := siblingURL(downloadURL, releasesig.SigAssetName)
+	sigURL, err := siblingURL(downloadURL, releasesig.SigAssetName)
+	if err != nil {
+		return "", msgUpdateDownload
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), signedFetchTimeout)
 	defer cancel()
-	sums, missing, err := s.getSmall(ctx, sumsURL, releasesig.MaxSumsSize)
-	if missing {
-		return "", msgUpdateUnsigned
-	}
-	if err != nil {
+
+	sumsCands := s.githubCandidateURLs(ctx, sumsURL)
+	sigCands := s.githubCandidateURLs(ctx, sigURL)
+	n := min(len(sumsCands), len(sigCands))
+	if n == 0 {
 		return "", msgUpdateDownload
 	}
-	sig, missing, err := s.getSmall(ctx, sigURL, releasesig.MaxSigSize)
-	if missing {
-		return "", msgUpdateUnsigned
+
+	var verifiedSums []byte
+	lastMsg := msgUpdateDownload
+	for i := 0; i < n; i++ {
+		hasFallback := i < n-1 && ctx.Err() == nil
+		sums, missing, err := s.getSmallCandidate(ctx, sumsURL, sumsCands[i].url, i, n, releasesig.MaxSumsSize)
+		if missing {
+			lastMsg = msgUpdateUnsigned
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateUnsigned
+		}
+		if err != nil {
+			lastMsg = msgUpdateDownload
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateDownload
+		}
+		sig, missing, err := s.getSmallCandidate(ctx, sigURL, sigCands[i].url, i, n, releasesig.MaxSigSize)
+		if missing {
+			lastMsg = msgUpdateUnsigned
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateUnsigned
+		}
+		if err != nil {
+			lastMsg = msgUpdateDownload
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateDownload
+		}
+		keys, err := releaseTrustedKeys()
+		if err != nil || len(keys) == 0 {
+			return "", msgUpdateNoKey
+		}
+		if err := releasesig.VerifySignature(sums, sig, keys); err != nil {
+			lastMsg = msgUpdateBadSig
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateBadSig
+		}
+		if err := releasesig.VerifyTag(sums, tag); err != nil {
+			lastMsg = msgUpdateWrongTag
+			if hasFallback {
+				continue
+			}
+			return "", msgUpdateWrongTag
+		}
+		verifiedSums = sums
+		break
 	}
-	if err != nil {
-		return "", msgUpdateDownload
-	}
-	keys, err := releaseTrustedKeys()
-	if err != nil || len(keys) == 0 {
-		return "", msgUpdateNoKey
-	}
-	if err := releasesig.VerifySignature(sums, sig, keys); err != nil {
-		return "", msgUpdateBadSig
-	}
-	if err := releasesig.VerifyTag(sums, tag); err != nil {
-		return "", msgUpdateWrongTag
+	if verifiedSums == nil {
+		return "", lastMsg
 	}
 	u, err := url.Parse(downloadURL)
 	if err != nil {
 		return "", msgUpdateDownload
 	}
-	digest, err = releasesig.LookupSHA256(sums, path.Base(u.Path))
+	digest, err = releasesig.LookupSHA256(verifiedSums, path.Base(u.Path))
 	if err != nil {
 		return "", msgUpdateNotListed
 	}

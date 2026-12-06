@@ -674,17 +674,27 @@ func openFilesInDir(dir string) map[string]bool {
 	return out
 }
 
+// statfsFreeBytes returns the unprivileged free bytes on the filesystem of dir.
+// Overridable in tests for deterministic MinFree eviction verification.
+var statfsFreeBytes = func(dir string) (int64, bool) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(dir, &st); err != nil {
+		return 0, false
+	}
+	return int64(st.Bavail) * int64(st.Bsize), true
+}
+
 // Trim removes the least recently used downloads while they exceed MaxCache or
 // the volume has less than MinFree left, never evicting open or kept files.
 func (c *Client) Trim(keep ...string) {
-	if c.MaxCache <= 0 {
+	if c.MaxCache <= 0 && c.MinFree <= 0 {
 		return
 	}
 	short := func() bool { return false }
 	if c.MinFree > 0 {
 		short = func() bool {
-			var st syscall.Statfs_t
-			return syscall.Statfs(c.DownloadDir, &st) == nil && int64(st.Bavail)*int64(st.Bsize) < c.MinFree
+			free, ok := statfsFreeBytes(c.DownloadDir)
+			return ok && free < c.MinFree
 		}
 	}
 	entries, err := os.ReadDir(c.DownloadDir)
@@ -737,7 +747,7 @@ func (c *Client) Trim(keep ...string) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
 	for _, f := range files {
-		if total <= c.MaxCache && !short() {
+		if (c.MaxCache <= 0 || total <= c.MaxCache) && !short() {
 			return
 		}
 		if os.Remove(f.path) == nil {

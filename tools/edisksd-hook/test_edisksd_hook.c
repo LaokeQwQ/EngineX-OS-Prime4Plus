@@ -81,6 +81,8 @@ static int test_disable_helpers(struct libmnt_context *c,int disable);
 static int test_set_fstype_pattern(struct libmnt_context *c,const char *pat);
 static int test_set_fstype(struct libmnt_context *c,const char *ft);
 static int test_set_options(struct libmnt_context *c,const char *opts);
+static const char *test_get_options(struct libmnt_context *c);
+static int test_append_options(struct libmnt_context *c,const char *opts);
 static int test_enable_lazy(struct libmnt_context *c,int enable);
 static int test_get_mflags(struct libmnt_context *c,unsigned long *flags);
 static int test_set_mflags(struct libmnt_context *c,unsigned long flags);
@@ -95,6 +97,8 @@ static int test_sys_fsconfig(int fd,unsigned int cmd,const char *key,const void 
 #define REAL_MNT_CONTEXT_SET_FSTYPE_PATTERN() test_set_fstype_pattern
 #define REAL_MNT_CONTEXT_SET_FSTYPE() test_set_fstype
 #define REAL_MNT_CONTEXT_SET_OPTIONS() test_set_options
+#define REAL_MNT_CONTEXT_GET_OPTIONS() test_get_options
+#define REAL_MNT_CONTEXT_APPEND_OPTIONS() test_append_options
 #define REAL_MNT_CONTEXT_ENABLE_LAZY() test_enable_lazy
 #define REAL_MNT_CONTEXT_GET_MFLAGS() test_get_mflags
 #define REAL_MNT_CONTEXT_SET_MFLAGS() test_set_mflags
@@ -225,13 +229,13 @@ static int test_sys_fsconfig(int fd,unsigned int cmd,const char *key,const void 
 struct libmnt_context {
     const char *target,*source;
     char target_buf[PATH_MAX],source_buf[PATH_MAX];
-    int status,fail,fail_rw_once,lazy,disable_helpers,mount_failed,invoke_sys_mount,status_zero;
+    int status,fail,fail_rw_once,fail_utf8,lazy,disable_helpers,mount_failed,invoke_sys_mount,status_zero,mock_bind_ok;
     unsigned long mflags,last_mount_mflags;
     const char *disk;
     char fstype_pattern[64],fstype[64],options[512];
     char last_mount_fstype[64],last_mount_opts[512];
     int last_umount_lazy,last_mount_disable_helpers;
-    unsigned mount_calls;
+    unsigned mount_calls,reset_calls;
     int hang_private_ms;
 };
 const char *mnt_context_get_target(struct libmnt_context *c){return c->target;}
@@ -239,6 +243,7 @@ const char *mnt_context_get_source(struct libmnt_context *c){return c->source;}
 int mnt_context_get_status(struct libmnt_context *c){return c->status;}
 int mnt_context_set_syscall_status(struct libmnt_context *c,int status){c->status=status==0?1:status;return 0;}
 static int test_reset_context(struct libmnt_context *c){
+    c->reset_calls++;
     c->target=NULL;c->source=NULL;c->target_buf[0]=0;c->source_buf[0]=0;
     c->fstype_pattern[0]=0;c->fstype[0]=0;c->options[0]=0;
     c->status=0;c->lazy=0;c->disable_helpers=0;c->mflags=0;c->mount_failed=0;
@@ -250,6 +255,14 @@ static int test_disable_helpers(struct libmnt_context *c,int disable){c->disable
 static int test_set_fstype_pattern(struct libmnt_context *c,const char *pat){snprintf(c->fstype_pattern,sizeof c->fstype_pattern,"%s",pat?pat:"");return 0;}
 static int test_set_fstype(struct libmnt_context *c,const char *ft){snprintf(c->fstype,sizeof c->fstype,"%s",ft?ft:"");return 0;}
 static int test_set_options(struct libmnt_context *c,const char *opts){snprintf(c->options,sizeof c->options,"%s",opts?opts:"");return 0;}
+static const char *test_get_options(struct libmnt_context *c){return c->options[0]?c->options:NULL;}
+static int test_append_options(struct libmnt_context *c,const char *opts){
+    if(!opts||!*opts)return 0;
+    size_t len=strlen(c->options);
+    if(len){if(len+1+strlen(opts)>=sizeof c->options)return -ENOMEM;c->options[len]=',';snprintf(c->options+len+1,sizeof c->options-len-1,"%s",opts);}
+    else snprintf(c->options,sizeof c->options,"%s",opts);
+    return 0;
+}
 static int test_enable_lazy(struct libmnt_context *c,int enable){c->lazy=enable;return 0;}
 static int test_get_mflags(struct libmnt_context *c,unsigned long *flags){*flags=c->mflags;return 0;}
 static int test_set_mflags(struct libmnt_context *c,unsigned long flags){c->mflags=flags;return 0;}
@@ -273,6 +286,8 @@ static int test_real_mount(struct libmnt_context *c) {
     c->last_mount_disable_helpers=c->disable_helpers;
     c->last_mount_mflags=c->mflags;
     if(c->fail_rw_once&&has_opt_token(c->options,"rw")){c->fail_rw_once--;c->mount_failed=1;c->status=0;errno=EINVAL;return -EINVAL;}
+    if(c->fail_utf8&&(has_opt_token(c->options,"iocharset=utf8")||has_opt_token(c->options,"utf8=1"))){c->mount_failed=1;c->status=0;errno=EINVAL;return -EINVAL;}
+    if(c->mock_bind_ok){c->status=1;return 0;}
     if(c->invoke_sys_mount) {
         test_mock_hfs_syscalls=1;test_fsconfig_ro_seen=0;test_fsconfig_rw_seen=0;test_last_sys_flags=0;test_last_sys_fstype[0]=0;
         mount(c->source,c->target,c->last_mount_fstype,c->mflags,c->options);
@@ -4155,45 +4170,168 @@ static void test_onelibrary_with_firmware_img_and_utf8_opts(const char *root) {
     assert(!strcmp(m1,m2));
 
     // 2. UTF-8 mount option safeguard: exfat/ntfs3 gain iocharset=utf8; vfat gains utf8=1 (never iocharset=utf8);
-    //    existing utf8/iocharset options and non-FAT filesystems stay untouched.
+    //    vfat with iocharset=iso8859-1 still gets utf8=1; append_options & get_options are preserved;
+    //    existing utf8/iocharset=utf8 options and non-FAT filesystems stay untouched.
     struct libmnt_context c={0};
-    char saved[512];
+    struct utf8_ctx_backup bk={0};
     mnt_context_set_fstype(&c,"exfat");
-    mnt_context_set_options(&c,"nodev,noexec,nosuid");
-    assert(ensure_utf8_mount_opts(&c,saved)==1);
-    assert(!strcmp(saved,"nodev,noexec,nosuid"));
-    assert(!strcmp(c.options,"nodev,noexec,nosuid,iocharset=utf8"));
-    assert(ensure_utf8_mount_opts(&c,saved)==0); // idempotent
+    mnt_context_set_options(&c,"nodev,noexec");
+    assert(!mnt_context_append_options(&c,"nosuid,uhelper=edisksd"));
+    assert(ensure_utf8_mount_opts(&c,&bk)==1);
+    assert(bk.active==1&&!strcmp(bk.orig_opts,"nodev,noexec,nosuid,uhelper=edisksd"));
+    assert(!strcmp(c.options,"nodev,noexec,nosuid,uhelper=edisksd,iocharset=utf8"));
+    assert(ensure_utf8_mount_opts(&c,&bk)==0); // idempotent
+    mnt_free_context(&c);
+
+    // Live mnt_context_get_options(ctx) preserved even if options bypassed mnt_context_set_options.
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"exfat");
+    snprintf(c.options,sizeof c.options,"uid=1000,gid=1000");
+    assert(ensure_utf8_mount_opts(&c,&bk)==1);
+    assert(!strcmp(bk.orig_opts,"uid=1000,gid=1000"));
+    assert(!strcmp(c.options,"uid=1000,gid=1000,iocharset=utf8"));
     mnt_free_context(&c);
 
     memset(&c,0,sizeof c);
     mnt_context_set_fstype(&c,"vfat");
     mnt_context_set_options(&c,"dmask=0077,showexec");
-    assert(ensure_utf8_mount_opts(&c,saved)==1);
+    assert(ensure_utf8_mount_opts(&c,&bk)==1);
     assert(!strcmp(c.options,"dmask=0077,showexec,utf8=1"));
     assert(!strstr(c.options,"iocharset="));
+    mnt_free_context(&c);
+
+    // vfat with iocharset=iso8859-1 must STILL receive utf8=1 (orthogonal on Linux vfat).
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"vfat");
+    mnt_context_set_options(&c,"dmask=0077,iocharset=iso8859-1");
+    assert(ensure_utf8_mount_opts(&c,&bk)==1);
+    assert(!strcmp(c.options,"dmask=0077,iocharset=iso8859-1,utf8=1"));
+    mnt_free_context(&c);
+
+    // vfat with iocharset=utf8 or utf8=1 stays untouched.
+    memset(&c,0,sizeof c);
+    mnt_context_set_fstype(&c,"vfat");
+    mnt_context_set_options(&c,"dmask=0077,iocharset=utf8");
+    assert(ensure_utf8_mount_opts(&c,&bk)==0);
     mnt_free_context(&c);
 
     memset(&c,0,sizeof c);
     mnt_context_set_fstype(&c,"vfat");
     mnt_context_set_options(&c,"dmask=0077,utf8=1");
-    assert(ensure_utf8_mount_opts(&c,saved)==0);
+    assert(ensure_utf8_mount_opts(&c,&bk)==0);
     mnt_free_context(&c);
 
     memset(&c,0,sizeof c);
     mnt_context_set_fstype(&c,"ntfs3");
     mnt_context_set_options(&c,"force");
-    assert(ensure_utf8_mount_opts(&c,saved)==1);
+    assert(ensure_utf8_mount_opts(&c,&bk)==1);
     assert(!strcmp(c.options,"force,iocharset=utf8"));
     mnt_free_context(&c);
 
     memset(&c,0,sizeof c);
     mnt_context_set_fstype(&c,"ext4");
     mnt_context_set_options(&c,"noatime");
-    assert(ensure_utf8_mount_opts(&c,saved)==0);
+    assert(ensure_utf8_mount_opts(&c,&bk)==0);
     mnt_free_context(&c);
-    (void)root;
-    puts("OneLibrary with firmware .img + CJK/UTF-8 mount options safeguard: PASS");
+
+    // 3. UTF-8 fallback in hooked_mount must call mnt_reset_context and restore full context
+    //    (source/target/fstype/opts/mflags/disable_helpers/lazy) before retrying real(ctx).
+    //    c.mount_failed simulates real libmount 2.39 skipping mount(2) if reset is omitted!
+    char fb_vol[PATH_MAX];
+    join(fb_vol,MEDIA_ROOT,"UTF8-FALLBACK");
+    assert(!mkdir(fb_vol,0755));
+    memset(&c,0,sizeof c);
+    test_set_source(&c,"/dev/sda1");
+    test_set_target(&c,fb_vol);
+    mnt_context_set_fstype_pattern(&c,"exfat");
+    mnt_context_set_options(&c,"nodev,nosuid");
+    assert(!mnt_context_append_options(&c,"uhelper=edisksd"));
+    mnt_context_disable_helpers(&c,1);
+    mnt_context_enable_lazy(&c,1);
+    c.mflags=MS_NOATIME|MS_NODEV;
+    c.fail_utf8=1;
+    c.mock_bind_ok=1;
+    assert(hooked_mount(&c,test_real_mount)==0);
+    assert(c.status==1); // would be 0 without mnt_reset_context!
+    assert(c.reset_calls>=1);
+    assert(c.mount_calls>=1);
+    assert(!strcmp(c.source,"/dev/sda1"));
+    assert(!strcmp(c.target,fb_vol));
+    assert(!strcmp(c.last_mount_fstype,"exfat"));
+    assert(!strcmp(c.last_mount_opts,"nodev,nosuid,uhelper=edisksd"));
+    assert(c.last_mount_disable_helpers==1);
+    assert(c.last_mount_mflags==(MS_NOATIME|MS_NODEV));
+    assert(c.lazy==1);
+    mnt_free_context(&c);
+
+    // 4. ENGINEX_HOOK_REMAINING_MS must be set strictly in the forked child, NEVER in the
+    //    multi-threaded edisksd parent process.
+    char env_out[PATH_MAX],env_bridge[PATH_MAX],saved_bridge[PATH_MAX];
+    join(env_out,root,"child-remaining-env");
+    join(env_bridge,root,"env-bridge.sh");
+    snprintf(saved_bridge,sizeof saved_bridge,"%s",test_rb_bridge);
+    {
+        char script[PATH_MAX*2];
+        snprintf(script,sizeof script,"#!/bin/sh\nprintf '%%s' \"$ENGINEX_HOOK_REMAINING_MS\" > '%s'\nexit 0\n",env_out);
+        write_file(env_bridge,script);
+        assert(!chmod(env_bridge,0755));
+    }
+    snprintf(test_rb_bridge,sizeof test_rb_bridge,"%s",env_bridge);
+    assert(!setenv("ENGINEX_HOOK_REMAINING_MS","parent-sentinel",1));
+    assert(after_mount_at(vol,vol,"/dev/sda1",MOUNT_FULL,now_ms()+5000)!=0);
+    const char *after_env=getenv("ENGINEX_HOOK_REMAINING_MS");
+    assert(after_env&&!strcmp(after_env,"parent-sentinel")); // parent environ untouched!
+    assert(!unsetenv("ENGINEX_HOOK_REMAINING_MS"));
+    {
+        char buf[64]={0};
+        int fd=open(env_out,O_RDONLY|O_CLOEXEC);assert(fd>=0);
+        ssize_t n=read(fd,buf,sizeof buf-1);close(fd);
+        assert(n>0&&strtoll(buf,NULL,10)>0);
+    }
+    snprintf(test_rb_bridge,sizeof test_rb_bridge,"%s",saved_bridge);
+    unlink(env_out);unlink(env_bridge);
+    puts("OneLibrary with firmware .img + CJK/UTF-8 fallback + child-only env: PASS");
+}
+static void test_utf8_premount_fallback_heals(const char *root) {
+    // Under --mounts (real unshare): if premount fails due to injected UTF-8 option on a stick
+    // with an Engine database, hooked_mount must reset/restore original opts and retry premount
+    // once so engine-guardian healing (MOUNT_PRE) still executes before the visible mount!
+    char disk[PATH_MAX],dbdir[PATH_MAX],mdb[PATH_MAX],target[PATH_MAX],glog[PATH_MAX],gbin[PATH_MAX];
+    char saved_gsys[PATH_MAX],saved_gbun[PATH_MAX];
+    snprintf(saved_gsys,sizeof saved_gsys,"%s",test_guardian_system);
+    snprintf(saved_gbun,sizeof saved_gbun,"%s",test_guardian_bundle);
+    join(disk,root,"utf8-premount-disk");
+    join(dbdir,disk,"Engine Library/Database2");assert(!make_dirs(dbdir));
+    join(mdb,dbdir,"m.db");write_file(mdb,"SQLite format 3");
+    join(target,MEDIA_ROOT,"UTF8-PREMOUNT");assert(!mkdir(target,0755));
+    join(glog,root,"utf8-premount-guardian.log");
+    join(gbin,root,"utf8-premount-guardian.sh");
+    {
+        char script[PATH_MAX*2];
+        snprintf(script,sizeof script,"#!/bin/sh\nprintf '%%s\\n' \"$*\" > '%s'\nexit 0\n",glog);
+        write_file(gbin,script);assert(!chmod(gbin,0755));
+    }
+    snprintf(test_guardian_system,sizeof test_guardian_system,"%s",gbin);
+    test_guardian_bundle[0]=0;
+    struct libmnt_context c={0};
+    test_set_source(&c,"/dev/sda2");
+    test_set_target(&c,target);
+    c.disk=disk;
+    mnt_context_set_fstype(&c,"vfat");
+    mnt_context_set_options(&c,"dmask=0077,iocharset=iso8859-1");
+    c.fail_utf8=1; // rejects utf8=1 in premount -> forces premount UTF-8 restore & retry!
+    assert(hooked_mount(&c,test_real_mount)==0);
+    assert(c.status==1);
+    assert(c.reset_calls>=1);
+    assert(!strcmp(c.last_mount_opts,"dmask=0077,iocharset=iso8859-1"));
+    // Guardian MUST have run during retried premount (MOUNT_PRE)!
+    expect_guardian(glog,"--heal-mount ");
+    assert(!umount2(target,UMOUNT_NOFOLLOW));
+    mnt_free_context(&c);
+    snprintf(test_guardian_system,sizeof test_guardian_system,"%s",saved_gsys);
+    snprintf(test_guardian_bundle,sizeof test_guardian_bundle,"%s",saved_gbun);
+    unlink(glog);unlink(gbin);
+    puts("UTF-8 premount fallback restores opts and preserves engine-guardian healing: PASS");
 }
 int main(int argc,char **argv) {
     if(argc>1&&!strcmp(argv[1],"--mock-lklfuse"))return run_mock_lklfuse(argc,argv);
@@ -4206,7 +4344,8 @@ int main(int argc,char **argv) {
     assert(!make_dirs(test_media));test_guardian_window_floor();test_paths_and_copy(root);test_premount_shallow_walk_large_assets(root);test_eject_stops_the_background_import(root);test_eject_stops_the_remount_helper(root);test_eject_runs_cue_writeback(root);test_eject_writeback_overrun(root);test_eject_in_sync_runs_nothing(root);test_eject_pending_cues_through_the_gateway(root);test_only_an_eject_marks_the_stick(root);test_leftover_mount_folder(root);test_compat_symlink_root(root);test_time();test_slow_marker_follows_every_export_file(root);test_only_an_export_makes_a_rekordbox_stick(root);test_monitor_sees_plain_device_mount(root);test_monitor_hides_new_and_old_view_names(root);test_hfs_rw_unit(root);test_hfs_gen2_unit(root);test_review_r2_proofs(root);test_apfs_unit(root);test_issue_372_post_mount_no_root_scan(root);test_issue_373_bounded_reap_unit(root);test_r1_storage_fixes(root);test_onelibrary_with_firmware_img_and_utf8_opts(root);
     if(argc>1&&(!strcmp(argv[1],"--instant")||!strcmp(argv[1],"--mounts")))test_hfs_instant_check(root);
     if(argc>1&&(!strcmp(argv[1],"--pull-folder")||!strcmp(argv[1],"--mounts")))test_hotpull_removes_mount_folder(root);
-    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);}
+    if(argc>1&&!strcmp(argv[1],"--utf8-premount"))test_utf8_premount_fallback_heals(root);
+    if(argc>1&&!strcmp(argv[1],"--mounts")){test_prepare_state_lifecycle(root);test_hfs_rw_policy(root);test_overlapped_eject_beats_engines_reopen(root);test_single_stick_eject_is_immediate(root);test_pending_cues_written_then_ejected(root);test_hfs_gen2_lkl_policy(root,argv[0]);test_apfs_policy(root,argv[0]);test_mounts(root);test_foreign_owned_root(root);test_hfs_mount_runs_bridge(root);test_first_insert_converted_before_visible(root);test_timeout_starts_import_and_pending_swap_overrides_slow_marker(root);test_readonly_hfs_pending_remount(root);test_stock_engine_stick_unaffected(root);test_library_is_walked_once(root);test_two_sticks_at_once(root);test_hfs_visible_mount_reuses_the_converted_library(root);test_private_mount_leaves_nothing_behind(root);test_hfs_view_copies_only_metadata(root);test_heal_before_visible(root);test_eject_while_another_stick_converts(root);test_eject_of_a_pulled_stick(root);test_removal_detaches_a_view_in_use(root);test_heal_marker_survives_another_port(root);test_hfs_view_with_a_long_entry_name(root);test_hfs_view_artwork_is_writable(root);test_seed_keeps_its_own_previous_generation(root);test_view_binds_stay_out_of_a_shared_data(root);test_guardian_from_the_data_bundle(root);test_slow_marker_survives_another_port(root);test_hfs_view_scale_and_47879b10_253(root);test_issue_372_visible_mount_no_root_rescan(root);test_issue_373_dstate_premount_and_carry_release_view_lock(root);test_utf8_premount_fallback_heals(root);}
     // Mount tests have removed all namespace mounts before deleting fixtures.
     int tmp=open("/tmp",O_RDONLY|O_DIRECTORY);assert(tmp>=0);remove_tree(tmp,strrchr(root,'/')+1);close(tmp);
     puts("edisksd-hook: all requested tests passed");return 0;

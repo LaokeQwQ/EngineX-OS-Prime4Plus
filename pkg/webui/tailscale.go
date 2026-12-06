@@ -47,7 +47,9 @@ const (
 // for one-time cleanup after an upgrade; tests move it.
 var legacyTailscaleSocket = migration.TailscaleSocket
 
-// tailscaleReleaseURL hosts tailscaled-<arch> and SHA256SUMS; tests point it at httptest.
+// tailscaleReleaseURL intentionally points at the upstream Cd1s/EngineX-OS static
+// prebuilt tailscaled-<arch> + SHA256SUMS asset release (transparently accelerated
+// via gh-proxy.org through githubDoGET / githubCandidateURLs); tests override it.
 var tailscaleReleaseURL = "https://github.com/Cd1s/EngineX-OS/releases/download/tailscale-v" + tailscaleVersion
 
 // tailscaleGOARCH is runtime.GOARCH; tests change it.
@@ -170,7 +172,7 @@ func (s *Server) tailscaleStart(ctx context.Context) error {
 	_, _ = run(ctx, "systemctl", "reset-failed", tailscaleUnit)
 	// A transient unit works on both the image and the read-only-root /data bundle decks.
 	out, err := run(ctx, "systemd-run", "--unit="+tailscaleUnit, "--slice=enginex-background.slice",
-		"--property=CPUAffinity=3", "--property=Nice=19", "--property=IOSchedulingClass=idle",
+		"--property=CPUAffinity=2", "--property=Nice=19", "--property=IOSchedulingClass=idle",
 		"--property=MemoryMax=128M", "--property=Restart=on-failure",
 		"--setenv=GOMEMLIMIT=64MiB", s.tailscaleBin(),
 		"--tun=userspace-networking", "--statedir="+filepath.Join(s.tailscaleRoot(), "state"),
@@ -209,6 +211,18 @@ func (s *Server) tailscaleStatus(ctx context.Context) (tailscaleStatusJSON, bool
 	return st, true
 }
 
+func sanitizeHTTPURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return ""
+	}
+	return raw
+}
+
 func (s *Server) tailscaleView(ctx context.Context) TailscaleStatusView {
 	cfg := s.loadTailscaleConfig()
 	_, supported := tailscaleArch()
@@ -219,7 +233,7 @@ func (s *Server) tailscaleView(ctx context.Context) TailscaleStatusView {
 	if v.Installed {
 		v.Version = tailscaleVersion
 		if st, ok := s.tailscaleStatus(ctx); ok {
-			v.Running, v.State, v.AuthURL = true, st.BackendState, st.AuthURL
+			v.Running, v.State, v.AuthURL = true, st.BackendState, sanitizeHTTPURL(st.AuthURL)
 			v.DeviceName, v.IPs = st.Self.HostName, st.Self.TailscaleIPs
 		}
 	}
@@ -321,8 +335,8 @@ func (s *Server) tailscaleInstall(ctx context.Context) error {
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Minute}
 	}
-	get := func(name string, limit int64) ([]byte, error) {
-		resp, err := s.githubDoGET(ctx, client, tailscaleReleaseURL+"/"+name, nil)
+	getCand := func(rawURL, targetURL string, idx, total int, name string, limit int64) ([]byte, error) {
+		resp, err := githubDoCandidateGET(ctx, client, rawURL, targetURL, idx, total, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -336,25 +350,71 @@ func (s *Server) tailscaleInstall(ctx context.Context) error {
 		}
 		return b, nil
 	}
-	sums, err := get("SHA256SUMS", 64<<10)
-	if err != nil {
-		return err
-	}
-	want := ""
-	for _, line := range strings.Split(string(sums), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == "tailscaled-"+arch {
-			want = strings.ToLower(f[0])
+	sumsURL := tailscaleReleaseURL + "/SHA256SUMS"
+	sumsCands := s.githubCandidateURLs(ctx, sumsURL)
+	var want string
+	var sumsErr error
+	for i, cand := range sumsCands {
+		sums, err := getCand(sumsURL, cand.url, i, len(sumsCands), "SHA256SUMS", 64<<10)
+		if err != nil {
+			sumsErr = err
+			if i < len(sumsCands)-1 && ctx.Err() == nil {
+				continue
+			}
+			return err
 		}
+		parsed := ""
+		for _, line := range strings.Split(string(sums), "\n") {
+			if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == "tailscaled-"+arch {
+				parsed = strings.ToLower(f[0])
+			}
+		}
+		if len(parsed) != 64 {
+			sumsErr = errors.New("SHA256SUMS has no entry for this CPU")
+			if i < len(sumsCands)-1 && ctx.Err() == nil {
+				continue
+			}
+			return sumsErr
+		}
+		want = parsed
+		break
 	}
 	if len(want) != 64 {
+		if sumsErr != nil {
+			return sumsErr
+		}
 		return errors.New("SHA256SUMS has no entry for this CPU")
 	}
-	bin, err := get("tailscaled-"+arch, 32<<20)
-	if err != nil {
-		return err
+
+	binName := "tailscaled-" + arch
+	binURL := tailscaleReleaseURL + "/" + binName
+	binCands := s.githubCandidateURLs(ctx, binURL)
+	var bin []byte
+	var binErr error
+	for i, cand := range binCands {
+		got, err := getCand(binURL, cand.url, i, len(binCands), binName, 32<<20)
+		if err != nil {
+			binErr = err
+			if i < len(binCands)-1 && ctx.Err() == nil {
+				continue
+			}
+			return err
+		}
+		if sum := sha256.Sum256(got); hex.EncodeToString(sum[:]) != want {
+			binErr = errors.New("checksum mismatch, download discarded")
+			if i < len(binCands)-1 && ctx.Err() == nil {
+				continue
+			}
+			return binErr
+		}
+		bin = got
+		break
 	}
-	if sum := sha256.Sum256(bin); hex.EncodeToString(sum[:]) != want {
-		return errors.New("checksum mismatch, download discarded")
+	if bin == nil {
+		if binErr != nil {
+			return binErr
+		}
+		return errors.New("download failed")
 	}
 	dir := filepath.Join(s.tailscaleRoot(), "bin")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

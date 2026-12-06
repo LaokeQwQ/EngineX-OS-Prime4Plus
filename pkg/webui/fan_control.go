@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"os"
@@ -14,7 +15,10 @@ import (
 
 // thermalSysRoot is overridable in tests so fan control and thermal telemetry
 // run deterministically against a temp mock /sys hierarchy.
-var thermalSysRoot = "/sys"
+var (
+	thermalSysRoot = "/sys"
+	safeModeRunDir = "/run/enginex/ui"
+)
 
 // Verified PRIME 4+ (rk3288-az01-jc11s.dtb) pwm-fan cooling-levels for states 0..6.
 var jc11sFanPWMLevels = [7]int{0, 77, 95, 109, 125, 157, 255}
@@ -55,6 +59,7 @@ var (
 // GET /api/system/health, and GET /v1/enginex/system/health.
 type ThermalHealthSnapshot struct {
 	Available     bool    `json:"available"`
+	TempValid     bool    `json:"tempValid"`
 	FanMode       string  `json:"fanMode"`
 	CPUTempC      float64 `json:"cpuTempC"`
 	GPUTempC      float64 `json:"gpuTempC"`
@@ -72,29 +77,32 @@ type ThermalHealthSnapshot struct {
 }
 
 type thermalHardware struct {
-	cpuZone    string
-	gpuZone    string
-	extraZones []string
-	coolingDir string // /sys/class/thermal/cooling_device* with type == "pwm-fan"
-	hwmonPWM   string // optional fallback /sys/class/hwmon/hwmon*/pwm1
-	maxState   int
-	available  bool
+	cpuZone     string
+	gpuZone     string
+	extraZones  []string
+	coolingDir  string // /sys/class/thermal/cooling_device* with type == "pwm-fan"
+	hwmonPWM    string // optional fallback /sys/class/hwmon/hwmon*/pwm1
+	hwmonEnable string // optional sibling /sys/class/hwmon/hwmon*/pwm1_enable
+	maxState    int
+	available   bool
 }
 
 type fanController struct {
-	mu       sync.Mutex
-	sysRoot  string
-	hw       thermalHardware
-	getMode  func() string
-	curState int
-	hasState bool
-	userMode bool // true when we have switched thermal zones to user_space
-	interval time.Duration
-	wake     chan struct{}
-	stop     chan struct{}
-	stopOnce sync.Once
-	started  bool
-	wg       sync.WaitGroup
+	mu            sync.Mutex
+	sysRoot       string
+	hw            thermalHardware
+	getMode       func() string
+	curState      int
+	hasState      bool
+	userMode      bool // true when we have switched thermal zones to user_space
+	pwmManual     bool // true when we have switched hwmon pwm1_enable to 1 (manual)
+	origPWMEnable string
+	interval      time.Duration
+	wake          chan struct{}
+	stop          chan struct{}
+	stopOnce      sync.Once
+	started       bool
+	wg            sync.WaitGroup
 }
 
 func readTrimmedFile(path string) string {
@@ -149,6 +157,10 @@ func discoverThermalHardware(sysRoot string) thermalHardware {
 	for _, p := range pwms {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
 			hw.hwmonPWM = p
+			en := filepath.Join(filepath.Dir(p), "pwm1_enable")
+			if est, eerr := os.Stat(en); eerr == nil && !est.IsDir() {
+				hw.hwmonEnable = en
+			}
 			break
 		}
 	}
@@ -166,7 +178,7 @@ func readZoneTempC(zoneDir string) (float64, bool) {
 		return 0, false
 	}
 	n, err := strconv.ParseFloat(raw, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 		return 0, false
 	}
 	// Linux thermal sysfs reports millidegrees Celsius (e.g. 52300 == 52.3 C).
@@ -219,28 +231,47 @@ func scaleCurveState(state, maxState int) int {
 	return min(max(scaled, 1), maxState)
 }
 
-func evalCurveWithHysteresis(curve []fanCurvePoint, tempC float64, curState int, hasState bool, maxState int) int {
-	upState := 0
+// effectiveFanCurve scales curve steps proportionally to maxState and appends
+// the 85 C / 90 C thermal safety floors so both upward transitions and step-down
+// hysteresis evaluate them consistently without oscillating around 85 C / 90 C.
+func effectiveFanCurve(curve []fanCurvePoint, maxState int) []fanCurvePoint {
+	eff := make([]fanCurvePoint, 0, len(curve)+2)
 	for _, pt := range curve {
-		if tempC >= pt.tempC {
-			upState = scaleCurveState(pt.state, maxState)
+		eff = append(eff, fanCurvePoint{
+			tempC: pt.tempC,
+			state: scaleCurveState(pt.state, maxState),
+		})
+	}
+	eff = append(eff,
+		fanCurvePoint{tempC: fanSafetyWarnTempC, state: max(maxState-1, 1)},
+		fanCurvePoint{tempC: fanSafetyCritTempC, state: maxState},
+	)
+	return eff
+}
+
+func evalCurveWithHysteresis(curve []fanCurvePoint, tempC float64, curState int, hasState bool, maxState int) int {
+	eff := effectiveFanCurve(curve, maxState)
+	upState := 0
+	for _, pt := range eff {
+		if tempC >= pt.tempC && pt.state > upState {
+			upState = pt.state
 		}
 	}
 	if !hasState || upState >= curState {
-		return upState
+		return min(max(upState, 0), maxState)
 	}
-	// Step-down hysteresis: keep a higher state until temp drops at least 3 C below
-	// the threshold that entered that level.
+	// Step-down hysteresis: evaluate across every intermediate/current state
+	// target < s <= curState (including 85 C / 90 C safety floors) so multi-step
+	// drops and non-6 maxState coolers never oscillate.
 	holdState := upState
-	for _, pt := range curve {
-		st := scaleCurveState(pt.state, maxState)
-		if st <= curState && tempC > pt.tempC-fanHysteresisC {
-			if st > holdState {
-				holdState = st
+	for _, pt := range eff {
+		if pt.state > upState && pt.state <= curState && tempC > pt.tempC-fanHysteresisC {
+			if pt.state > holdState {
+				holdState = pt.state
 			}
 		}
 	}
-	return min(holdState, curState)
+	return min(max(holdState, 0), curState)
 }
 
 // computeFanTargetState computes the safe cooling state 0..maxState with 3 C
@@ -291,10 +322,11 @@ func (fc *fanController) controlZones() []string {
 	if fc.hw.gpuZone != "" {
 		zones = append(zones, fc.hw.gpuZone)
 	}
+	zones = append(zones, fc.hw.extraZones...)
 	return zones
 }
 
-// setZonesPolicy writes ONLY "step_wise" or "user_space" to cpu-thermal/gpu-thermal
+// setZonesPolicy writes ONLY "step_wise" or "user_space" to non-reserve thermal zone
 // policy files. It NEVER writes "disabled" to thermal_zone*/mode so kernel cpu_crit
 // (113 C) hardware shutdown protection always remains active.
 func (fc *fanController) setZonesPolicy(policy string) {
@@ -308,6 +340,36 @@ func (fc *fanController) setZonesPolicy(policy string) {
 		}
 		_ = os.WriteFile(p, []byte(policy+"\n"), 0o644)
 	}
+}
+
+// setHwmonManual switches hwmon pwm1_enable to manual ("1") when driving hwmonPWM
+// directly and restores the original setting (defaulting to "2" automatic) on auto/Close().
+func (fc *fanController) setHwmonManual(manual bool) {
+	if fc.hw.coolingDir != "" || fc.hw.hwmonEnable == "" {
+		return
+	}
+	if manual {
+		if !fc.pwmManual {
+			orig := readTrimmedFile(fc.hw.hwmonEnable)
+			if orig == "" || orig == "1" {
+				orig = "2"
+			}
+			fc.origPWMEnable = orig
+		}
+		if readTrimmedFile(fc.hw.hwmonEnable) != "1" {
+			_ = os.WriteFile(fc.hw.hwmonEnable, []byte("1\n"), 0o644)
+		}
+		fc.pwmManual = true
+		return
+	}
+	restore := fc.origPWMEnable
+	if restore == "" {
+		restore = "2"
+	}
+	if fc.pwmManual || readTrimmedFile(fc.hw.hwmonEnable) == "1" {
+		_ = os.WriteFile(fc.hw.hwmonEnable, []byte(restore+"\n"), 0o644)
+	}
+	fc.pwmManual = false
 }
 
 func (fc *fanController) writeFanState(state int) {
@@ -342,25 +404,31 @@ func (fc *fanController) readLiveFanState() (state int, pct int) {
 	return 0, 0
 }
 
-func (fc *fanController) readTemps() (cpuC, gpuC, maxC float64) {
+func (fc *fanController) readTemps() (cpuC, gpuC, maxC float64, valid bool) {
 	var okCPU, okGPU bool
 	cpuC, okCPU = readZoneTempC(fc.hw.cpuZone)
 	gpuC, okGPU = readZoneTempC(fc.hw.gpuZone)
 	switch {
 	case okCPU && okGPU:
 		maxC = max(cpuC, gpuC)
+		valid = true
 	case okCPU:
 		maxC = cpuC
+		valid = true
 	case okGPU:
 		maxC = gpuC
+		valid = true
 	default:
 		for _, z := range fc.hw.extraZones {
-			if t, ok := readZoneTempC(z); ok && t > maxC {
-				maxC = t
+			if t, ok := readZoneTempC(z); ok {
+				if !valid || t > maxC {
+					maxC = t
+					valid = true
+				}
 			}
 		}
 	}
-	return cpuC, gpuC, maxC
+	return cpuC, gpuC, maxC, valid
 }
 
 // step runs one control cycle (safe to call directly in unit tests).
@@ -377,19 +445,39 @@ func (fc *fanController) step() {
 		}
 	}
 	if mode == "auto" {
-		if fc.userMode {
-			fc.setZonesPolicy("step_wise")
-			fc.userMode = false
-		} else {
-			// Also ensure zones are on step_wise if left in user_space from a prior run.
-			fc.setZonesPolicy("step_wise")
-		}
+		// Ensure zones are on step_wise (even if left in user_space from a prior run)
+		// and restore hwmon pwm1_enable to its original automatic mode.
+		fc.setZonesPolicy("step_wise")
+		fc.setHwmonManual(false)
+		fc.userMode = false
 		fc.hasState = false
 		return
 	}
+	if mode == "max" {
+		fc.setZonesPolicy("user_space")
+		fc.setHwmonManual(true)
+		fc.userMode = true
+		fc.curState = fc.hw.maxState
+		fc.hasState = true
+		fc.writeFanState(fc.hw.maxState)
+		return
+	}
+	// cool / quiet require at least one valid thermal sensor reading. Whenever no
+	// sensor reads validly, fail safe immediately: restore step_wise on all zones
+	// and drive the fan to maxState (never 0!).
+	_, _, maxC, valid := fc.readTemps()
+	if !valid {
+		fc.setZonesPolicy("step_wise")
+		fc.userMode = false
+		fc.setHwmonManual(true)
+		fc.curState = fc.hw.maxState
+		fc.hasState = true
+		fc.writeFanState(fc.hw.maxState)
+		return
+	}
 	fc.setZonesPolicy("user_space")
+	fc.setHwmonManual(true)
 	fc.userMode = true
-	_, _, maxC := fc.readTemps()
 	target := computeFanTargetState(mode, maxC, fc.curState, fc.hasState, fc.hw.maxState)
 	fc.curState = target
 	fc.hasState = true
@@ -447,20 +535,37 @@ func (fc *fanController) Close() {
 	fc.mu.Lock()
 	if fc.hw.available {
 		fc.setZonesPolicy("step_wise")
+		fc.setHwmonManual(false)
 		fc.userMode = false
 	}
 	fc.mu.Unlock()
 }
 
-func (fc *fanController) snapshot(mode string) (available bool, cpuC, gpuC float64, state, maxState, pct int) {
+func (fc *fanController) snapshot(mode string) (available, tempValid bool, cpuC, gpuC float64, state, maxState, pct int) {
 	if fc == nil {
-		return false, 0, 0, 0, fanDefaultMaxState, 0
+		return false, false, 0, 0, 0, fanDefaultMaxState, 0
 	}
 	fc.mu.Lock()
 	defer fc.mu.Unlock()
-	cpuC, gpuC, _ = fc.readTemps()
+	cpuC, gpuC, _, tempValid = fc.readTemps()
 	state, pct = fc.readLiveFanState()
-	return fc.hw.available, cpuC, gpuC, state, fc.hw.maxState, pct
+	return fc.hw.available, tempValid, cpuC, gpuC, state, fc.hw.maxState, pct
+}
+
+func (s *Server) inSafeMode() bool {
+	if s == nil {
+		return false
+	}
+	if bootMarker(s.uiDir(), "safe-mode") {
+		return true
+	}
+	if safeModeRunDir != "" && safeModeRunDir != s.uiDir() {
+		_, err := os.Lstat(filepath.Join(safeModeRunDir, "safe-mode"))
+		if !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) notifyFanMode() {
@@ -474,11 +579,16 @@ func (s *Server) thermalHealthSnapshot() ThermalHealthSnapshot {
 	v := s.loadUI()
 	s.uiMu.Unlock()
 
-	avail, cpuC, gpuC, state, maxState, pct := s.fan.snapshot(v.FanMode)
+	fanMode := v.FanMode
+	if s.inSafeMode() {
+		fanMode = "auto"
+	}
+	avail, tempValid, cpuC, gpuC, state, maxState, pct := s.fan.snapshot(fanMode)
 	mem := s.reclaim.memorySnapshot()
 	return ThermalHealthSnapshot{
 		Available:     avail,
-		FanMode:       v.FanMode,
+		TempValid:     tempValid,
+		FanMode:       fanMode,
 		CPUTempC:      cpuC,
 		GPUTempC:      gpuC,
 		FanState:      state,

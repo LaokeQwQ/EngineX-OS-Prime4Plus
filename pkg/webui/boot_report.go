@@ -68,9 +68,7 @@ func WriteBootReport(uiDir, mediaRoot string) error {
 // The vendor /etc/version is a timestamp, not the Engine version. Read ELF
 // metadata without executing Engine or guessing from the EngineX version.
 var bootStockBuilds = map[string]string{
-	"cc223c8741b465a49a983619bae9fab0bc132958": "5.4.0",
 	"1e672e735deaef5f96f66a89bd0c22fc7942f47a": "5.4.0",
-	"aa7f6cc4b06396d69a498e5e0228649ad58f9729": "5.4.0",
 }
 
 func bootStockVersion(path string) string {

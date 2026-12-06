@@ -12,7 +12,7 @@ int main(void) {
     assert(sc_rekordbox_row_values("rekordbox [128 BPM]", &bpm, &wheel, &mode));
     assert(bpm == 128 && wheel == 0);
     const char *bad[] = {
-        "", "TIDAL [123 BPM 8A]", "Beatport [123 BPM 8A]", "rekordbox",
+        NULL, "", "TIDAL [123 BPM 8A]", "Beatport [123 BPM 8A]", "rekordbox",
         "rekordbox [NaN BPM 8A]", "rekordbox [inf BPM 8A]", "rekordbox [-1 BPM 8A]",
         "rekordbox [0 BPM 8A]", "rekordbox [1000 BPM 8A]", "rekordbox [123 BPM 0A]",
         "rekordbox [123 BPM 13A]", "rekordbox [123 BPM 8C]", "rekordbox [123 BPM 8A]junk",

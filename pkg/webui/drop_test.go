@@ -454,3 +454,62 @@ func TestCJKUnicodeFAT32FilenamesAndSQLiteLookup(t *testing.T) {
 		t.Fatalf("internalTrackID NFC->NFD lookup: id=%d err=%v, want 42", gotID, err)
 	}
 }
+
+func TestRound2DropStemsAndOfflineAtomicFilenameEdgeCases(t *testing.T) {
+	// 1. Post-truncation Windows reserved name ("CON" + 250 spaces + "a.mp3") -> neutralized and passes plainName.
+	postTruncRes := "CON" + strings.Repeat(" ", 250) + "a.mp3"
+	if got := dropFileName(postTruncRes); got != "_CON.mp3" || !plainName(got) {
+		t.Fatalf("post-truncation reserved dropFileName = %q (plainName=%v)", got, plainName(got))
+	}
+	// Reserved prefix with full-length stem ("CON." + 250 'a's + ".mp3") re-truncates after prepending "_".
+	fullRes := "CON." + strings.Repeat("a", 250) + ".mp3"
+	if got := dropFileName(fullRes); len(got) > maxFATNameBytes || !strings.HasPrefix(got, "_CON.") || !plainName(got) {
+		t.Fatalf("full-length reserved dropFileName len=%d got=%q plain=%v", len(got), got, plainName(got))
+	}
+
+	// 2. Leading alternating dots and spaces (". .song.mp3") and full-width CJK space (U+3000).
+	if got := dropFileName(". .song.mp3"); got != "song.mp3" || !plainName(got) {
+		t.Fatalf("dropFileName(. .song.mp3) = %q (plain=%v)", got, plainName(got))
+	}
+	if got := dropFileName("歌单\u3000.mp3"); got != "歌单.mp3" || !plainName(got) {
+		t.Fatalf("dropFileName(U+3000) = %q (plain=%v)", got, plainName(got))
+	}
+	longU3000 := strings.Repeat("歌", 82) + "\u3000" + "尾歌.mp3" // 246 + 3 + 6 + 4 = 259 bytes, truncates right after U+3000
+	if got := dropFileName(longU3000); len(got) > maxFATNameBytes || !plainName(got) {
+		t.Fatalf("dropFileName long U+3000 len=%d got=%q plain=%v", len(got), got, plainName(got))
+	}
+
+	// 3. dropPlaylist handles U+3000 and post-truncation reserved names cleanly.
+	if got := dropPlaylist("歌单\u3000."); got != "歌单" || !plainName(got) {
+		t.Fatalf("dropPlaylist(U+3000) = %q (plain=%v)", got, plainName(got))
+	}
+	if got := dropPlaylist("CON" + strings.Repeat(" ", 253) + "a"); got != "_CON" || !plainName(got) {
+		t.Fatalf("dropPlaylist post-truncation reserved = %q (plain=%v)", got, plainName(got))
+	}
+
+	// 4. stemsFileName re-truncates if prepending "_" exceeds 255-len(ext).
+	if got := stemsFileName("", "CON."+strings.Repeat("a", 250), ".flac"); len(got)+len(".flac") > maxFATNameBytes || !strings.HasPrefix(got, "_CON.") {
+		t.Fatalf("stemsFileName reserved+max len=%d got=%q", len(got)+len(".flac"), got)
+	}
+
+	// 5. writeAtomicInRoot succeeds for a 255-byte CJK sidecar filename (previously ENAMETOOLONG at 260 bytes).
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	stem := stemsFileName("", strings.Repeat("音", 100), ".flac.analysis")
+	sidecarName := stem + ".flac.analysis"
+	if len(sidecarName) < 252 || len(sidecarName) > maxFATNameBytes {
+		t.Fatalf("expected ~255-byte sidecar name, got len=%d (%q)", len(sidecarName), sidecarName)
+	}
+	wantData := []byte("RBXA1-test-analysis-payload")
+	if err := writeAtomicInRoot(root, sidecarName, wantData); err != nil {
+		t.Fatalf("writeAtomicInRoot(len=%d) failed: %v", len(sidecarName), err)
+	}
+	gotData, err := root.ReadFile(sidecarName)
+	if err != nil || string(gotData) != string(wantData) {
+		t.Fatalf("sidecar readback mismatch: err=%v got=%q", err, gotData)
+	}
+}

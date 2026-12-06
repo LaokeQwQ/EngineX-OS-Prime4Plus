@@ -642,12 +642,14 @@ static int sc_rbs_find(struct sc_rbs_stage *s, const char *key, int by_rel, off_
 
 // --- the library behind Engine's connection ---------------------------------------------------
 
+static long long sc_rbs_mono_ns(void);
+
 struct sc_rbs_conn {
     void *db;
     char main[PATH_MAX];
-    int is_net;     // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
-    int known;      // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
-    time_t checked; // a -1 is looked at again after sc_rbs_recheck seconds
+    int is_net;        // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
+    int known;         // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
+    long long checked; // monotonic seconds (sc_rbs_mono_ns() / 1000000000LL): a -1 is looked at again after sc_rbs_recheck seconds
     char uuid[SC_RBS_TEXT];
     unsigned long long touched;
 };
@@ -772,7 +774,7 @@ static struct sc_rbs_conn *sc_rbs_conn_of(void *db, const char *main) {
         snprintf(c->main, sizeof c->main, "%s", main);
     }
     c->touched = ++sc_rbs_clock;
-    const time_t now = time(NULL);
+    const long long now = sc_rbs_mono_ns() / 1000000000LL;
     if (is_net) {
         if (c->known < 0 && now - c->checked >= sc_rbs_recheck) c->known = 0;
     } else if (!c->known || (c->known < 0 && now - c->checked >= sc_rbs_recheck)) {
@@ -795,7 +797,7 @@ static void sc_rbs_conn_mark_bad(void *db, const char *main) {
     pthread_mutex_lock(&sc_rbs_mu);
     struct sc_rbs_conn *c = sc_rbs_conn_of(db, main);
     c->known = -1;
-    c->checked = time(NULL);
+    c->checked = sc_rbs_mono_ns() / 1000000000LL;
     pthread_mutex_unlock(&sc_rbs_mu);
 }
 

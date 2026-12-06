@@ -1048,15 +1048,29 @@ func TestRatingsStreamingWinsAndAreCached(t *testing.T) {
 	if got := rate(); got != 5 {
 		t.Fatalf("the streaming track's rating must win over the local file's 2, got %d", got)
 	}
+	// Unchanged DB within TTL hits the cached ratings map (no SQLite re-read).
+	ratingCache.Lock()
+	cachedAt := ratingCache.at
+	ratingCache.Unlock()
+	if got := rate(); got != 5 {
+		t.Fatalf("unchanged DB within TTL must reuse cached rating 5, got %d", got)
+	}
+	ratingCache.Lock()
+	if !ratingCache.at.Equal(cachedAt) {
+		ratingCache.Unlock()
+		t.Fatal("unchanged DB within TTL unexpectedly reloaded ratings")
+	}
+	ratingCache.Unlock()
+	// Modifying stm.db changes its file signature, invalidating the cache immediately.
 	if _, err := stm.Exec(`UPDATE Track SET rating = 1`); err != nil {
 		t.Fatal(err)
 	}
-	if got := rate(); got != 5 {
-		t.Fatalf("within the TTL the cached ratings are reused, got %d", got)
+	if got := rate(); got != 1 {
+		t.Fatalf("modified stm.db must invalidate cached ratings immediately, got %d", got)
 	}
 	ratingCacheTTL = 0
 	if got := rate(); got != 1 {
-		t.Fatalf("after the TTL the libraries are read again, got %d", got)
+		t.Fatalf("after TTL=0 the libraries are read again, got %d", got)
 	}
 }
 

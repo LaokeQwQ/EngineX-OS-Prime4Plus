@@ -254,9 +254,12 @@ type Server struct {
 	streamOv   *streamOverviewQueue
 	streamOvWG sync.WaitGroup
 
-	fan        *fanController
-	reclaim    *memReclaimer
-	perfTuneWG sync.WaitGroup
+	fan             *fanController
+	reclaim         *memReclaimer
+	perfTuneMu      sync.Mutex
+	perfTuneRunning bool
+	perfTunePending bool
+	perfTuneWG      sync.WaitGroup
 
 	updateMu    sync.Mutex
 	updateCache updateStatus
@@ -420,6 +423,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
 	s.fan = newFanController(thermalSysRoot, func() string {
+		if s.inSafeMode() {
+			return "auto"
+		}
 		s.uiMu.Lock()
 		defer s.uiMu.Unlock()
 		return s.loadUI().FanMode
@@ -2129,7 +2135,7 @@ showLoginError(r.status===401?'wrong':r.status===429?'locked':r.status>=500?'bus
 const bootLoginNoticeScript = `
 const bootNotices=[
 ['EngineX fell back to stock Engine. A boot report was saved to your USB drive.','EngineX 已回退至原厂 Engine，启动报告已保存到 U 盘。','EngineX 已退回原廠 Engine，啟動報告已儲存至隨身碟。','EngineX ha vuelto al Engine original. Se ha guardado un informe de arranque en tu unidad USB.'],
-['EngineX fell back to stock Engine. A boot report was saved locally; a writable USB/SD drive is unavailable. Insert one to export the report.','EngineX 已回退至原厂 Engine。启动报告已保存在本机；当前没有可写的 U 盘或 SD 卡，插入后将自动导出。','EngineX 已退回原廠 Engine。啟動報告已儲存在本機；目前沒有可寫入的隨身碟或 SD 卡，插入後將自動匯出。','EngineX ha vuelto al Engine original. El informe de arranque se ha guardado en el deck; no hay ninguna unidad USB/SD con escritura. Inserta una para exportarlo.'],
+['EngineX fell back to stock Engine. A boot report was saved locally; a writable USB/SD drive is unavailable. Insert one to export the report.','EngineX 已回退至原厂 Engine。启动报告已保存在本机；当前没有可写的 U 盘或 SD 卡，插入后将自动导出。','EngineX 已退回原廠 Engine。啟動報告已儲存在本機；目前沒有可寫入的隨身碟或 SD 卡，插入後將自動匯出。','EngineX ha vuelto al Engine original. El informe de arranque se ha guardado en el equipo; no hay ninguna unidad USB/SD con escritura. Inserta una para exportarlo.'],
 ['EngineX fell back to stock Engine. The boot report is currently unavailable.','EngineX 已回退至原厂 Engine，启动报告暂不可用。','EngineX 已退回原廠 Engine，啟動報告暫時無法使用。','EngineX ha vuelto al Engine original. El informe de arranque no está disponible ahora mismo.']];
 const bootNoCodeHints=['No access code is needed to collect the report from your USB/SD drive.','从 U 盘或 SD 卡拷取报告无需访问码。','從隨身碟或 SD 卡取得報告不需存取碼。','No hace falta código de acceso para recoger el informe de tu unidad USB/SD.'];
 const bootNormalHint=document.getElementById('hint').textContent;

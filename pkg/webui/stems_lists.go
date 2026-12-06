@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -449,22 +448,25 @@ func stemsFileName(artist, title, ext string) string {
 	if a := clean(artist); a != "" && name != "" {
 		name = a + " - " + name
 	}
-	name = strings.Trim(name, ". ")
+	name = trimDotSpace(name)
 	if name == "" {
 		return ""
 	}
-	if isWindowsReservedBase(name) {
-		name = "_" + name
+	limit := max(maxFATNameBytes-len(ext), 0)
+	if limit == 0 {
+		return ""
 	}
-	if limit := max(maxFATNameBytes-len(ext), 0); len(name) > limit {
-		for limit > 0 && !utf8.RuneStart(name[limit]) {
-			limit--
+	if len(name) > limit {
+		name = trimDotSpace(truncateUTF8Bytes(name, limit))
+		if name == "" {
+			return ""
 		}
-		name = name[:limit]
 	}
-	name = strings.Trim(name, ". ")
 	if isWindowsReservedBase(name) {
 		name = "_" + name
+		if len(name) > limit {
+			name = trimDotSpace(truncateUTF8Bytes(name, limit))
+		}
 	}
 	return name
 }

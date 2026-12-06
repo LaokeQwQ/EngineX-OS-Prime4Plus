@@ -78,7 +78,10 @@ type options struct {
 	hinted                        map[string]bool
 	mirrorMu                      sync.Mutex
 	chinaChecked                  bool
+	chinaCheckedAt                time.Time
+	chinaCacheTTL                 time.Duration
 	chinaDetected                 bool
+	chinaInflight                 chan struct{}
 	// release is the tag the signed list of the package fetched from GitHub (or kept from such a
 	// download) proves; empty for a file the user named. modeA checks it against the deck.
 	release string
@@ -693,15 +696,8 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 func getJSON(ctx context.Context, o *options, url string, v any) error {
 	candidates := githubCandidates(ctx, o, url)
 	var lastErr error
-	for _, target := range candidates {
-		req, err := http.NewRequestWithContext(ctx, "GET", target, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "enginex-installer")
-		resp, err := o.HTTP.Do(req)
+	for i, target := range candidates {
+		resp, err := doGitHubCandidateGET(ctx, o, url, target, i, len(candidates), "application/vnd.github+json")
 		if err != nil {
 			lastErr = err
 			if ctx.Err() != nil {
@@ -731,8 +727,8 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
 	candidates := githubCandidates(ctx, o, url)
 	var lastErr error
-	for _, target := range candidates {
-		err := downloadOne(ctx, o, target, wantSHA, dest, limit)
+	for i, target := range candidates {
+		err := downloadOne(ctx, o, url, target, i, len(candidates), wantSHA, dest, limit)
 		if err == nil {
 			return nil
 		}
@@ -744,13 +740,8 @@ func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, l
 	return lastErr
 }
 
-func downloadOne(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
+func downloadOne(ctx context.Context, o *options, rawURL, targetURL string, idx, total int, wantSHA, dest string, limit int64) error {
+	resp, err := doGitHubCandidateGET(ctx, o, rawURL, targetURL, idx, total, "")
 	if err != nil {
 		return err
 	}

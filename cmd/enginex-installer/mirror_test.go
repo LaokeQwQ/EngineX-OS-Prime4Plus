@@ -62,20 +62,24 @@ func TestCanMirrorGitHubURLStrictAllowlist(t *testing.T) {
 	allow := []string{
 		"https://api.github.com/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest",
 		"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.1/file.img",
+		"https://github.com:443/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.1/file.img",
 		"https://raw.githubusercontent.com/LaokeQwQ/EngineX-OS-Prime4Plus/main/README.md",
 		"https://objects.githubusercontent.com/github-production-release-asset/123",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/123",
 	}
 	for _, u := range allow {
-		if !canMirrorGitHubURL(u) {
+		if !canMirrorGitHubURL("  " + u + "  ") {
 			t.Errorf("canMirrorGitHubURL(%q) = false, want true", u)
 		}
-		if got := wrapGHProxyURL("", u); got != "https://gh-proxy.org/"+u {
+		if got := wrapGHProxyURL("", "  "+u+"  "); got != "https://gh-proxy.org/"+u {
 			t.Errorf("wrapGHProxyURL(%q) = %q", u, got)
 		}
 	}
 	deny := []string{
 		"http://github.com/LaokeQwQ/EngineX-OS-Prime4Plus",
+		"https://user:token@github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.1/file.img",
+		"https://github.com:8443/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.1/file.img",
+		"https://api.github.com:8080/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest",
 		"https://127.0.0.1:8443/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest",
 		"https://localhost:8080/api",
 		"https://github.com.evil.example/foo",
@@ -229,6 +233,94 @@ func TestGitHubMirrorModesAndFallback(t *testing.T) {
 		}
 		if len(seen) != 1 || seen[0] != apiURL {
 			t.Fatalf("seen = %v, want only direct URL", seen)
+		}
+	})
+
+	t.Run("redirect SSRF blocked and corrupt HTTP 200 signedSums falls back", func(t *testing.T) {
+		restoreKeys := stubTestReleaseKey(t)
+		defer restoreKeys()
+
+		// 1. Redirect to http:// or loopback/private IP is refused.
+		oBadRedir := &options{
+			Mirror: "off",
+			Out:    &bytes.Buffer{},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "api.github.com" {
+					resp := httpResp(302, "")
+					resp.Header.Set("Location", "https://127.0.0.1:8080/internal")
+					resp.Request = r
+					return resp, nil
+				}
+				t.Fatalf("unexpected SSRF follow to %s", r.URL.String())
+				return nil, nil
+			})},
+		}
+		var rel release
+		if err := getJSON(context.Background(), oBadRedir, apiURL, &rel); err == nil || !strings.Contains(err.Error(), "local or private") {
+			t.Fatalf("expected SSRF redirect refusal, got %v", err)
+		}
+
+		// 2. Corrupt HTTP 200 HTML for SHA256SUMS.txt on gh-proxy falls back to direct GitHub!
+		payload := []byte("signed-payload")
+		sumBytes := sha256.Sum256(payload)
+		wantSHA := hex.EncodeToString(sumBytes[:])
+		assetName := "PRIME4PLUS-5.4.0.1-Update.img"
+		sums := []byte(wantSHA + "  " + assetName + "\n" + releasesig.TagDigest("v5.4.0.1") + "  " + releasesig.TagEntryName + "\n")
+		sig, err := releasesig.Sign(testReleasePriv, sums)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const dlBase = "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.1/"
+		rObj := &release{
+			Tag: "v5.4.0.1",
+			Assets: []struct {
+				Name   string `json:"name"`
+				URL    string `json:"browser_download_url"`
+				Digest string `json:"digest"`
+			}{
+				{Name: sumsFile, URL: dlBase + sumsFile},
+				{Name: sigFile, URL: dlBase + sigFile},
+			},
+		}
+		oCorrupt := &options{
+			Mirror: "gh-proxy",
+			Out:    &bytes.Buffer{},
+			HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				u := r.URL.String()
+				if strings.HasPrefix(u, "https://gh-proxy.org/") {
+					return httpResp(200, "<html>challenge</html>"), nil
+				}
+				if u == dlBase+sumsFile {
+					return httpResp(200, string(sums)), nil
+				}
+				if u == dlBase+sigFile {
+					return httpResp(200, string(sig)), nil
+				}
+				return httpResp(404, ""), nil
+			})},
+		}
+		gotSums, _, err := signedSums(context.Background(), oCorrupt, rObj)
+		if err != nil || !bytes.Equal(gotSums, sums) {
+			t.Fatalf("signedSums did not fall back on corrupt HTTP 200 proxy body: err=%v", err)
+		}
+	})
+
+	t.Run("GeoIP fallback uses installerLocalTZFunc when probes fail", func(t *testing.T) {
+		oldTZ := installerLocalTZFunc
+		installerLocalTZFunc = func() string { return "Asia/Shanghai" }
+		t.Cleanup(func() { installerLocalTZFunc = oldTZ })
+
+		o := &options{
+			Mirror:    "auto",
+			GeoIPURLs: []string{"http://127.0.0.1:1/unreachable"},
+			Out:       &bytes.Buffer{},
+			HTTP:      &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) { return nil, errors.New("offline") })},
+		}
+		if !detectChinaIP(context.Background(), o) {
+			t.Fatal("expected Asia/Shanghai TZ fallback to return true")
+		}
+		if o.chinaCacheTTL != geoIPFailTTL {
+			t.Fatalf("offline GeoIP cache TTL = %v, want %v", o.chinaCacheTTL, geoIPFailTTL)
 		}
 	})
 }

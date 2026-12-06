@@ -2355,9 +2355,10 @@ func pidHoldsAnyFile(pid string, wants []fileDevIno, found *atomic.Bool) bool {
 }
 
 type trackPathCandidate struct {
-	id      int64
-	path    string
-	nfcPath string
+	id       int64
+	path     string
+	filename string
+	nfcPath  string
 }
 
 var normalizeTrackPathBatch func()
@@ -2603,7 +2604,7 @@ func prepareMountPageDetailStmt(ctx context.Context, q sqlStmtQuerier, runNFD, r
 	switch {
 	case runNFD && runDropbox:
 		return q.PrepareContext(ctx,
-			`SELECT id, COALESCE(path,''), COALESCE(streamingSource,''), COALESCE(uri,''), COALESCE(fileBytes,0)
+			`SELECT id, COALESCE(path,''), COALESCE(filename,''), COALESCE(streamingSource,''), COALESCE(uri,''), COALESCE(fileBytes,0)
 			 FROM Track
 			 WHERE id > ? AND id <= ?
 			   AND path <> ''
@@ -2612,7 +2613,7 @@ func prepareMountPageDetailStmt(ctx context.Context, q sqlStmtQuerier, runNFD, r
 		)
 	case runDropbox:
 		return q.PrepareContext(ctx,
-			`SELECT id, COALESCE(path,''), COALESCE(streamingSource,''), COALESCE(uri,''), COALESCE(fileBytes,0)
+			`SELECT id, COALESCE(path,''), COALESCE(filename,''), COALESCE(streamingSource,''), COALESCE(uri,''), COALESCE(fileBytes,0)
 			 FROM Track
 			 WHERE id > ? AND id <= ?
 			   AND path <> ''
@@ -2621,7 +2622,7 @@ func prepareMountPageDetailStmt(ctx context.Context, q sqlStmtQuerier, runNFD, r
 		)
 	default:
 		return q.PrepareContext(ctx,
-			`SELECT id, COALESCE(path,''), COALESCE(streamingSource,''), '', 0
+			`SELECT id, COALESCE(path,''), COALESCE(filename,''), COALESCE(streamingSource,''), '', 0
 			 FROM Track
 			 WHERE id > ? AND id <= ?
 			   AND path <> ''
@@ -2676,8 +2677,8 @@ func scanMountTrackPage(
 	}
 	for rows.Next() {
 		var id, fileBytes int64
-		var path, src, uri string
-		if err := rows.Scan(&id, &path, &src, &uri, &fileBytes); err != nil {
+		var path, filename, src, uri string
+		if err := rows.Scan(&id, &path, &filename, &src, &uri, &fileBytes); err != nil {
 			_ = rows.Close()
 			return page, err
 		}
@@ -2687,7 +2688,7 @@ func scanMountTrackPage(
 		if runDropbox && isDropboxLocalizableTag(src, uri) {
 			page.dropbox = append(page.dropbox, dropboxTrackCandidate{id: id, path: path, fileBytes: fileBytes})
 		} else if runNFD && src == "" && !isASCII(path) && !norm.NFC.IsNormalString(path) {
-			page.nfd = append(page.nfd, trackPathCandidate{id: id, path: path, nfcPath: norm.NFC.String(path)})
+			page.nfd = append(page.nfd, trackPathCandidate{id: id, path: path, filename: filename, nfcPath: norm.NFC.String(path)})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -3127,6 +3128,7 @@ func normalizeTrackPathsBatch(
 		return names
 	}
 	rewritten = map[int64]string{}
+	txFixed := 0
 	for start := 0; start < len(candidates); start += 64 {
 		if err := ctx.Err(); err != nil {
 			if outerTx != nil {
@@ -3142,6 +3144,7 @@ func normalizeTrackPathsBatch(
 				return len(candidates) - start, lastCompletedID, rewritten, false, err
 			}
 		}
+		hasAvail := trackHasIsAvailableCol(tx)
 		next := start
 		batchFixed := 0
 		batchLastID := lastCompletedID
@@ -3168,36 +3171,43 @@ func normalizeTrackPathsBatch(
 			if !listFiles(filepath.Dir(newFile))[filepath.Base(newFile)] {
 				continue
 			}
-			oldFilename := filepath.Base(candidate.path)
 			newFilename := filepath.Base(candidate.nfcPath)
-			hasAvail := trackHasIsAvailableCol(tx)
-			if oldFilename == newFilename {
+			var res sql.Result
+			if candidate.filename == newFilename {
 				if hasAvail {
-					_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+					res, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
 				} else {
-					_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+					res, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
 				}
 			} else {
 				var lastEditType string
 				var lastEditTime any
-				if err = tx.QueryRow(`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`, candidate.id, candidate.path).Scan(&lastEditType, &lastEditTime); err == nil {
+				err = tx.QueryRow(`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`, candidate.id, candidate.path).Scan(&lastEditType, &lastEditTime)
+				if errors.Is(err, sql.ErrNoRows) {
+					err = nil
+					continue
+				}
+				if err == nil {
 					if b, ok := lastEditTime.([]byte); ok && lastEditType == "text" {
 						lastEditTime = string(b)
 					} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 						lastEditTime = []byte{}
 					}
 					if hasAvail {
-						_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
+						res, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
 					} else {
-						_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
+						res, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path)
 					}
 					if err == nil {
-						_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, candidate.id)
+						if affected, aerr := res.RowsAffected(); aerr == nil && affected > 0 {
+							_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, candidate.id)
+						}
 					}
 				}
 			}
 			if err != nil {
 				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+					err = nil
 					continue
 				}
 				if outerTx == nil {
@@ -3205,8 +3215,12 @@ func normalizeTrackPathsBatch(
 				}
 				return len(candidates) - start, lastCompletedID, rewritten, false, err
 			}
-			batchFixed++
-			batchRewritten = append(batchRewritten, candidate)
+			if res != nil {
+				if affected, aerr := res.RowsAffected(); aerr == nil && affected > 0 {
+					batchFixed++
+					batchRewritten = append(batchRewritten, candidate)
+				}
+			}
 		}
 		if outerTx == nil {
 			if err := tx.Commit(); err != nil {
@@ -3224,7 +3238,11 @@ func normalizeTrackPathsBatch(
 		for _, candidate := range batchRewritten {
 			rewritten[candidate.id] = candidate.nfcPath
 		}
-		r.PathsNormalized += batchFixed
+		if outerTx == nil {
+			r.PathsNormalized += batchFixed
+		} else {
+			txFixed += batchFixed
+		}
 		if normalizeTrackPathBatch != nil {
 			normalizeTrackPathBatch()
 		}
@@ -3241,6 +3259,9 @@ func normalizeTrackPathsBatch(
 			}
 			return remaining, lastCompletedID, rewritten, true, nil
 		}
+	}
+	if outerTx != nil {
+		r.PathsNormalized += txFixed
 	}
 	return 0, lastCompletedID, rewritten, false, nil
 }

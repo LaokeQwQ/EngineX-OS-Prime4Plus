@@ -2,11 +2,15 @@ package webui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestSettingsCopyAllowlistAndModel(t *testing.T) {
@@ -181,5 +185,57 @@ func TestSettingsCopyRollAndPadModeSlots(t *testing.T) {
 		if _, _, err := copyUIMerge(s.loadUI(), map[string]json.RawMessage{tc.key: json.RawMessage(tc.value)}, "PRIME4PLUS"); err == nil {
 			t.Errorf("accepted %s=%s", tc.key, tc.value)
 		}
+	}
+}
+
+func TestSettingsCopyColorFxSlotsMixerGateAndPrestartTriggersPerfTune(t *testing.T) {
+	// 1. colorFxSlots MUST be skipped on player-only boards (SC5000: Mixer=false) and supported on PRIME4PLUS.
+	if copyUISupported("colorFxSlots", "SC5000") {
+		t.Fatal("colorFxSlots must not be supported on SC5000 (no mixer)")
+	}
+	if !copyUISupported("colorFxSlots", "PRIME4PLUS") {
+		t.Fatal("colorFxSlots must be supported on PRIME4PLUS")
+	}
+
+	// 2. settingsCopyPrestart must notify fanController and trigger perfTuneRunner after saveUI!
+	perfDone := make(chan struct{}, 2)
+	oldRunner := perfTuneRunner
+	perfTuneRunner = func(ctx context.Context) error {
+		select {
+		case perfDone <- struct{}{}:
+		default:
+		}
+		return nil
+	}
+	t.Cleanup(func() { perfTuneRunner = oldRunner })
+
+	s, _ := copyTestServer(t)
+	op := copyRecord{
+		ID:        "op-r2-test",
+		Operation: "apply",
+		Phase:     "restart",
+		Expires:   time.Now().Add(5 * time.Minute),
+		UI:        map[string]json.RawMessage{"fanMode": json.RawMessage(`"cool"`), "perfProfile": json.RawMessage(`"performance"`)},
+		After:     []byte("after"),
+	}
+	if err := s.writeCopyJSON("operation.json", op); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/enginex/settings-copy/prestart", nil)
+	w := httptest.NewRecorder()
+	s.settingsCopyPrestart(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("settingsCopyPrestart = %d: %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-perfDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("settingsCopyPrestart did not trigger perfTuneRunner")
+	}
+	// Fan wakeup channel should also be signaled.
+	select {
+	case <-s.fan.wake:
+	default:
+		t.Fatal("settingsCopyPrestart did not notify fanController")
 	}
 }

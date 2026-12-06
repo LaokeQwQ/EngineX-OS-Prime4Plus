@@ -579,6 +579,185 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             self.assertEqual(r3.returncode, 0, r3.stderr)
             self.assertTrue((qcache / 'fresh.qmlc').is_file(), 'matching .warm == .pack-id must be kept on clean boot')
 
+    def test_guard_safe_mode_reverts_ntp_and_read_state_var_handles_no_newline(self):
+        with tempfile.TemporaryDirectory(prefix='r2-guard-') as td:
+            root = Path(td)
+            ui = root / 'ui'
+            run_ui = root / 'run-ui'
+            sys_root = root / 'sys'
+            ui.mkdir()
+            run_ui.mkdir()
+            sys_root.mkdir()
+            ntp_dropin = root / '10-enginex-ntp.conf'
+            ntp_dropin.write_text('[Time]\nNTP=ntp.aliyun.com\n')
+            pid1 = root / 'pid1-comm'
+            pid1.write_text('systemd\n')
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            sc_log = root / 'systemctl.log'
+            sc = bin_dir / 'systemctl'
+            sc.write_text(f'#!/bin/sh\necho "$*" >> "{sc_log}"\n')
+            sc.chmod(0o755)
+            env = {
+                **os.environ,
+                'PATH': f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                'ENGINEX_MIGRATION': str(MIGRATION),
+                'ENGINEX_UI_DIR': str(ui),
+                'ENGINEX_PRIMARY_UI_DIR': str(ui),
+                'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
+                'ENGINEX_GUARD_RUN_DIR': str(run_ui),
+                'ENGINEX_SYS_ROOT': str(sys_root),
+                'ENGINEX_TIMESYNCD_DROPIN': str(ntp_dropin),
+                'ENGINEX_PID1_COMM': str(pid1),
+            }
+            r = subprocess.run(['sh', str(UI_GUARD), 'fallback', 'ui-ready-timeout'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(ntp_dropin.exists(), 'fallback/quarantine must remove 10-enginex-ntp.conf')
+            self.assertIn('restart --no-block systemd-timesyncd.service', sc_log.read_text())
+
+            # read_state_var must preserve value when state file has EOF without trailing newline.
+            (ui / 'no-nl').write_bytes(b'token-without-newline')
+            (sys_root / 'sys-no-nl').write_bytes(b'87000')
+            probe = (
+                f'. "{MIGRATION}"\n'
+                f'UI="{ui}"; run_ui="{run_ui}"\n'
+                + '\n'.join(
+                    line for line in UI_GUARD.read_text().splitlines()[37:108]
+                    if not line.startswith('read_thermal_state_var')
+                )
+            )
+            # Extract just read_sys_var and read_state_var cleanly and test both under /bin/sh.
+            guard_src = UI_GUARD.read_text()
+            fn_sys = guard_src[guard_src.index('read_sys_var() {'):guard_src.index('read_thermal_state_var() {')]
+            fn_state = guard_src[guard_src.index('read_state_var() {'):guard_src.index('has_marker() {')]
+            r2 = subprocess.run(
+                ['sh', '-c', f'UI="{ui}"; run_ui="{run_ui}"\n{fn_sys}\n{fn_state}\nread_state_var no-nl v1; read_sys_var "{sys_root}/sys-no-nl" v2; printf "%s|%s\\n" "$v1" "$v2"'],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout.strip(), 'token-without-newline|87000')
+
+    def test_debloat_preserves_stock_irq_affinity_and_worker_cleans_up_tunnel(self):
+        with tempfile.TemporaryDirectory(prefix='r2-debloat-worker-') as td:
+            root = Path(td)
+            # 1. enginex-debloat --root must not move ehci_hcd/ff540000/eth0 IRQs onto CPU 2.
+            fake_root = root / 'root'
+            scripts = fake_root / 'usr/Engine/Scripts'
+            scripts.mkdir(parents=True)
+            (fake_root / 'etc').mkdir()
+            prereq = scripts / 'setup-prerequisites.sh'
+            stock_prereq = (
+                '#!/bin/sh\n'
+                'set-irq-affinity.sh ffb20000 3\n'
+                'set-irq-affinity.sh ffa30000 1\n'
+                'set-irq-affinity.sh ehci_hcd 1\n'
+                'set-irq-affinity.sh ff540000 1\n'
+                'set-irq-affinity.sh eth0 1\n'
+            )
+            prereq.write_text(stock_prereq)
+            r = subprocess.run(
+                ['sh', str(REPO / 'rootfs-overlay/usr/local/bin/enginex-debloat'), '--root', str(fake_root)],
+                env={**os.environ, 'ENGINEX_MIGRATION': str(MIGRATION)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(prereq.read_text(), stock_prereq, 'enginex-debloat must leave stock setup-prerequisites.sh IRQs intact')
+
+            # 2. run-home-worker.sh --with-tunnel must kill the background tunnel process when stemsd exits.
+            stems_dir = root / 'stems'
+            stems_dir.mkdir()
+            shutil.copy2(REPO / 'tools/stems/run-home-worker.sh', stems_dir / 'run-home-worker.sh')
+            (stems_dir / 'worker.py').write_text('# stub\n')
+            venv_bin = root / 'stems-home/venv/bin'
+            venv_bin.mkdir(parents=True)
+            py = venv_bin / 'python3'
+            py.write_text(
+                '#!/bin/sh\n'
+                'case "$*" in *--print-backend*) echo hpss; exit 0 ;; *token_hex*) echo deadbeef0123456789abcdef01234567; exit 0 ;; esac\n'
+                'exit 0\n'
+            )
+            py.chmod(0o755)
+            tunnel_pid_file = root / 'tunnel.pid'
+            relay = stems_dir / 'enginex-relay'
+            relay.write_text(f'#!/bin/sh\necho $$ > "{tunnel_pid_file}"\nexec sleep 30\n')
+            relay.chmod(0o755)
+            stemsd = stems_dir / 'enginex-stemsd'
+            stemsd.write_text('#!/bin/sh\nsleep 0.2\nexit 0\n')
+            stemsd.chmod(0o755)
+            env = {
+                **os.environ,
+                'ENGINEX_STEMS_HOME': str(root / 'stems-home'),
+                'ENGINEX_STEMSD': str(stemsd),
+                'ENGINEX_RELAY': str(relay),
+            }
+            rw = subprocess.run(['sh', str(stems_dir / 'run-home-worker.sh'), '--with-tunnel', 'hpss'], env=env, capture_output=True, text=True)
+            self.assertEqual(rw.returncode, 0, rw.stderr)
+            self.assertTrue(tunnel_pid_file.is_file(), 'relay tunnel never started')
+            tpid = int(tunnel_pid_file.read_text().strip())
+            # Give the killed sleep process a brief moment to be reaped.
+            dead = False
+            for _ in range(30):
+                try:
+                    os.kill(tpid, 0)
+                except ProcessLookupError:
+                    dead = True
+                    break
+                time.sleep(0.05)
+            if not dead:
+                try:
+                    os.kill(tpid, 9)
+                except OSError:
+                    pass
+            self.assertTrue(dead, f'run-home-worker.sh orphaned background tunnel pid {tpid}')
+
+    def test_build_prime4plus_options_and_multistream_xz_extractor(self):
+        script_txt = (REPO / 'tools/az01-packer/build-prime4plus.sh').read_text()
+        self.assertIn('--build-fs-helpers)', script_txt)
+        self.assertIn('--require-aacenc)', script_txt)
+        self.assertIn('--lklfuse "$LKLFUSE" --require-lklfuse', script_txt)
+        self.assertIn('lzma.open(reader, \'rb\')', script_txt)
+        self.assertIn('--apfs-fuse "$APFS_FUSE_PATH"', (REPO / 'tools/az01-packer/build-release.sh').read_text())
+
+        # Verify the embedded BoundedHashReader + lzma.open extractor handles multi-stream XZ and rejects truncated XZ.
+        import hashlib, lzma, re
+        m = re.search(r"python3 -I - \"\$FW_IMG\" \"\$WORK/rootfs\.ext2\" <<'PY'\n([\s\S]*?)\nPY", script_txt)
+        self.assertIsNotNone(m)
+        ns = {'__name__': '__test__'}
+        class_code = m.group(1).split('img_path, out_path =')[0]
+        exec(class_code, ns)
+        BoundedHashReader = ns['BoundedHashReader']
+
+        # Concatenated two-stream XZ must decompress BOTH streams completely!
+        part1, part2 = b'A' * 4096, b'B' * 4096
+        multi_xz = lzma.compress(part1) + lzma.compress(part2)
+        with tempfile.TemporaryDirectory(prefix='r2-xz-') as td:
+            p = Path(td) / 'blob.bin'
+            p.write_bytes(b'HDR' + multi_xz + b'TAIL')
+            with p.open('rb') as f:
+                f.seek(3)
+                h = hashlib.sha256()
+                head = f.read(6)
+                h.update(head)
+                rdr = BoundedHashReader(f, len(multi_xz) - len(head), h, prefix=head)
+                with lzma.open(rdr, 'rb') as xf:
+                    got = xf.read()
+                rdr.drain()
+            self.assertEqual(got, part1 + part2)
+            self.assertEqual(h.hexdigest(), hashlib.sha256(multi_xz).hexdigest())
+
+            # Truncated XZ must raise LZMAError instead of silently writing truncated output.
+            trunc = multi_xz[:-10]
+            p2 = Path(td) / 'trunc.bin'
+            p2.write_bytes(trunc)
+            with p2.open('rb') as f:
+                h2 = hashlib.sha256()
+                head2 = f.read(6)
+                h2.update(head2)
+                rdr2 = BoundedHashReader(f, len(trunc) - len(head2), h2, prefix=head2)
+                with self.assertRaises((lzma.LZMAError, EOFError)):
+                    with lzma.open(rdr2, 'rb') as xf:
+                        xf.read()
+
 
 if __name__ == '__main__':
     unittest.main()

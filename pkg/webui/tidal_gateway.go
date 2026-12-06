@@ -2159,7 +2159,7 @@ func cachedRatings(ctx context.Context) (map[string]int, map[string]int) {
 	libDir := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
 	sig := statRatingDBs(libDir)
 	ratingCache.Lock()
-	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig {
+	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig && time.Since(ratingCache.at) < ratingCacheTTL {
 		ids, names := ratingCache.ids, ratingCache.byNames
 		ratingCache.Unlock()
 		return ids, names

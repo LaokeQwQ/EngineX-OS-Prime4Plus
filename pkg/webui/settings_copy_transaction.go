@@ -354,6 +354,10 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		var rollbackErr error
 		if snap.Profile.Present {
 			rollbackErr = s.restoreCopySnapshot(snap)
+			if rollbackErr == nil {
+				s.notifyFanMode()
+				s.triggerPerfTuneAsync()
+			}
 		}
 		op.Phase, op.Error = "failed", "could not apply settings"
 		if rollbackErr != nil {
@@ -366,6 +370,8 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, fmt.Errorf("%s: %w", op.Error, err))
 		return
 	}
+	s.notifyFanMode()
+	s.triggerPerfTuneAsync()
 	respond(w, map[string]bool{"active": true})
 }
 

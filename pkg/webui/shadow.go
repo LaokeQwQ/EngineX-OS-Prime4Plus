@@ -48,6 +48,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
+	"golang.org/x/text/unicode/norm"
 )
 
 const shadowBeaconPort = 50199 // EngineX players find each other here
@@ -3297,10 +3298,15 @@ func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, e
 	return fp, nil
 }
 
+const shadowSidecarMaxSuffix = ".perf.regrid.run"
+
 // displayFileName is "Artist - Title<ext>" without the characters a file name
-// cannot carry; "" when there is no title.
+// cannot carry; "" when there is no usable title. Normalizes to NFC, guards
+// empty stems / leading dots / Windows reserved names, and caps UTF-8 byte
+// length to 255 - len(ext) - len(".perf.regrid.run") on a rune boundary.
 func displayFileName(artist, title, ext string) string {
 	clean := func(v string) string {
+		v = norm.NFC.String(v)
 		v = strings.Map(func(r rune) rune {
 			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 				return -1
@@ -3316,14 +3322,79 @@ func displayFileName(artist, title, ext string) string {
 	if artist != "" {
 		title = artist + " - " + title
 	}
-	if r := []rune(title); len(r) > 120 {
-		title = string(r[:120])
+	outExt := ext
+	stem := title
+	if ext != "" && strings.EqualFold(filepath.Ext(title), ext) {
+		// a tagless file is titled by its name: no "x.mp3.mp3", preserve its ext case
+		outExt = filepath.Ext(title)
+		stem = strings.TrimSuffix(title, outExt)
 	}
-	title = strings.TrimRight(title, ". ")
-	if strings.EqualFold(filepath.Ext(title), ext) {
-		return title // a tagless file is titled by its name: no "x.mp3.mp3"
+	stem = trimDotSpace(stem)
+	if stem == "" {
+		return ""
 	}
-	return title + ext
+	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
+	if maxStem <= 0 {
+		return ""
+	}
+	if len(stem) > maxStem {
+		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+		if stem == "" {
+			return ""
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return ""
+			}
+		}
+	}
+	return stem + outExt
+}
+
+// sanitizeShadowPeerFileName enforces the same NFC, dot/space, reserved-name,
+// and 255-byte (including ".perf.regrid.run") safety cap on peer-provided names.
+func sanitizeShadowPeerFileName(rawName, ext string) string {
+	base := filepath.Base(strings.ReplaceAll(rawName, `\`, "/"))
+	base = norm.NFC.String(base)
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." || !strings.EqualFold(filepath.Ext(base), ext) {
+		return "track" + ext
+	}
+	outExt := filepath.Ext(base)
+	stem := trimDotSpace(strings.TrimSuffix(base, outExt))
+	if stem == "" {
+		return "track" + ext
+	}
+	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
+	if maxStem <= 0 {
+		return "track" + ext
+	}
+	if len(stem) > maxStem {
+		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+		if stem == "" {
+			return "track" + ext
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return "track" + ext
+			}
+		}
+	}
+	return stem + outExt
 }
 
 // engineLibrary is the "Engine Library" folder whose m.db lists f: the
@@ -4125,11 +4196,9 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 	if slices.Contains(shadowAudioExt, p.Ext) {
 		ext = p.Ext
 	}
-	// The copy keeps the peer's file name (Engine shows it for a file without tags).
-	name := filepath.Base(p.Name)
-	if name == "." || name == ".." || strings.ToLower(filepath.Ext(name)) != ext {
-		name = "track" + ext
-	}
+	// The copy keeps the peer's file name (Engine shows it for a file without tags),
+	// re-enforcing NFC normalization and the 255-byte cap (including ".perf.regrid.run").
+	name := sanitizeShadowPeerFileName(p.Name, ext)
 	dir := filepath.Join(s.shadowDir(), fmt.Sprintf("peer-%x", fnvSum(key)))
 	// The UI stretches a rekordbox export's low overview by its Contents/ path
 	// (scOverviewScale): a copy of such a track keeps it, so it draws as it does there.

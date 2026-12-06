@@ -237,7 +237,7 @@ func TestThermalEndpointAndServerCloseRestoresStepWise(t *testing.T) {
 			t.Fatalf("%s decode: %v", tc.path, err)
 		}
 		gresp.Body.Close()
-		if gresp.StatusCode != 200 || !snap.Available || snap.FanMode != "max" ||
+		if gresp.StatusCode != 200 || !snap.Available || !snap.TempValid || snap.FanMode != "max" ||
 			snap.CPUTempC != 52 || snap.GPUTempC != 48 || snap.FanState != 6 ||
 			snap.FanMaxState != 6 || snap.FanPercent != 100 || snap.PerfProfile != "balanced" || !snap.AutoGC {
 			t.Fatalf("%s unexpected snapshot: %+v", tc.path, snap)
@@ -250,5 +250,156 @@ func TestThermalEndpointAndServerCloseRestoresStepWise(t *testing.T) {
 		if got := strings.TrimSpace(readTrimmedFile(filepath.Join(z, "policy"))); got != "step_wise" {
 			t.Fatalf("Server.Close() did not restore step_wise on %s: got %q", z, got)
 		}
+	}
+}
+
+func TestFanControlSensorFailureFailsSafeToStepWiseAndMaxState(t *testing.T) {
+	m := newMockThermalSys(t, true)
+	// Simulate both cpu-thermal and gpu-thermal unreadable/empty (e.g. RK3288 TSADC fault).
+	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(m.gpuZone, "temp")); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-set zones to user_space and fan to 0 to prove fail-safe restores step_wise AND maxState (6).
+	_ = os.WriteFile(filepath.Join(m.cpuZone, "policy"), []byte("user_space\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(m.gpuZone, "policy"), []byte("user_space\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(m.coolingDir, "cur_state"), []byte("0\n"), 0o644)
+
+	for _, mode := range []string{"cool", "quiet"} {
+		fc := newFanController(m.root, func() string { return mode })
+		fc.step()
+		if got := readTrimmedFile(filepath.Join(m.coolingDir, "cur_state")); got != "6" {
+			t.Fatalf("%s sensor fault drove cur_state=%q, want 6 (never 0!)", mode, got)
+		}
+		for _, z := range []string{m.cpuZone, m.gpuZone} {
+			if got := readTrimmedFile(filepath.Join(z, "policy")); got != "step_wise" {
+				t.Fatalf("%s sensor fault left %s policy=%q, want step_wise", mode, z, got)
+			}
+		}
+		avail, tempValid, _, _, _, _, _ := fc.snapshot(mode)
+		if !avail || tempValid {
+			t.Fatalf("%s snapshot avail=%v tempValid=%v, want true/false", mode, avail, tempValid)
+		}
+	}
+}
+
+func TestFanControlHwmonPWMEnableAndNonSixMaxStateHysteresis(t *testing.T) {
+	m := newMockThermalSys(t, false)
+	pwmPath := filepath.Join(m.root, "class", "hwmon", "hwmon0", "pwm1")
+	enablePath := filepath.Join(m.root, "class", "hwmon", "hwmon0", "pwm1_enable")
+	if err := os.MkdirAll(filepath.Dir(pwmPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pwmPath, []byte("77\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Start with custom automatic mode "3" to verify original value restoration.
+	if err := os.WriteFile(enablePath, []byte("3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mode := "cool"
+	m.setTemps(t, 70000, 60000)
+	fc := newFanController(m.root, func() string { return mode })
+	fc.step()
+	if got := readTrimmedFile(enablePath); got != "1" {
+		t.Fatalf("hwmon manual mode did not set pwm1_enable=1, got %q", got)
+	}
+	mode = "auto"
+	fc.step()
+	if got := readTrimmedFile(enablePath); got != "3" {
+		t.Fatalf("auto mode did not restore original pwm1_enable=3, got %q", got)
+	}
+	// Back to manual, then Close() must restore original pwm1_enable too.
+	mode = "max"
+	fc.step()
+	if got := readTrimmedFile(enablePath); got != "1" {
+		t.Fatalf("max mode did not set pwm1_enable=1, got %q", got)
+	}
+	fc.Close()
+	if got := readTrimmedFile(enablePath); got != "3" {
+		t.Fatalf("Close() did not restore pwm1_enable=3, got %q", got)
+	}
+
+	// Non-6 maxState (10): quiet @ 86 C hits 85 C safety floor -> state 9.
+	// Dropping to 84.5 C (within 3 C of 85 C) MUST hold state 9 (no oscillation!),
+	// and dropping to 82.0 C steps down cleanly to state 5.
+	st86 := computeFanTargetState("quiet", 86.0, 0, false, 10)
+	if st86 != 9 {
+		t.Fatalf("quiet @ 86C maxState=10 = %d, want 9", st86)
+	}
+	st845 := computeFanTargetState("quiet", 84.5, st86, true, 10)
+	if st845 != 9 {
+		t.Fatalf("quiet hysteresis @ 84.5C maxState=10 = %d, want 9 (must not oscillate)", st845)
+	}
+	st82 := computeFanTargetState("quiet", 82.0, st845, true, 10)
+	if st82 != 5 {
+		t.Fatalf("quiet step-down @ 82.0C maxState=10 = %d, want 5", st82)
+	}
+
+	// Multi-step temp drop in cool (maxState=6): curState=4 (@ 73 C) drops to 64 C ->
+	// must hold intermediate state 3 (64 > 65-3=62), not drop straight to 2!
+	stMulti := computeFanTargetState("cool", 64.0, 4, true, 6)
+	if stMulti != 3 {
+		t.Fatalf("cool multi-step drop 4 -> @64C = %d, want 3", stMulti)
+	}
+}
+
+func TestFanControlSafeModeForcesAutoAndHoldsStepWise(t *testing.T) {
+	m := newMockThermalSys(t, true)
+	oldSys := thermalSysRoot
+	oldRunSafe := safeModeRunDir
+	thermalSysRoot = m.root
+	runSafe := t.TempDir()
+	safeModeRunDir = runSafe
+	t.Cleanup(func() {
+		thermalSysRoot = oldSys
+		safeModeRunDir = oldRunSafe
+	})
+
+	uiDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("fan_mode=cool\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	// Normal mode: cool drives user_space.
+	m.setTemps(t, 70000, 60000)
+	s.fan.step()
+	if got := readTrimmedFile(filepath.Join(m.cpuZone, "policy")); got != "user_space" {
+		t.Fatalf("normal cool policy = %q, want user_space", got)
+	}
+
+	// Safe-mode marker in UIDir -> forces auto and restores step_wise!
+	uiSafe := filepath.Join(uiDir, "safe-mode")
+	if err := os.WriteFile(uiSafe, []byte("crash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.fan.step()
+	if got := readTrimmedFile(filepath.Join(m.cpuZone, "policy")); got != "step_wise" {
+		t.Fatalf("UIDir safe-mode policy = %q, want step_wise", got)
+	}
+	if snap := s.thermalHealthSnapshot(); snap.FanMode != "auto" {
+		t.Fatalf("UIDir safe-mode snapshot FanMode = %q, want auto", snap.FanMode)
+	}
+	_ = os.Remove(uiSafe)
+
+	// Re-enter user_space, then test /run/enginex/ui/safe-mode marker.
+	s.fan.step()
+	if got := readTrimmedFile(filepath.Join(m.cpuZone, "policy")); got != "user_space" {
+		t.Fatalf("after removing UIDir safe-mode policy = %q, want user_space", got)
+	}
+	if err := os.WriteFile(filepath.Join(runSafe, "safe-mode"), []byte("guard\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.fan.step()
+	if got := readTrimmedFile(filepath.Join(m.cpuZone, "policy")); got != "step_wise" {
+		t.Fatalf("runDir safe-mode policy = %q, want step_wise", got)
+	}
+	if snap := s.thermalHealthSnapshot(); snap.FanMode != "auto" {
+		t.Fatalf("runDir safe-mode snapshot FanMode = %q, want auto", snap.FanMode)
 	}
 }

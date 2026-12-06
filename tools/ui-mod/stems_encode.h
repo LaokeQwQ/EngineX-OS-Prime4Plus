@@ -226,6 +226,7 @@ static void se_reply(const char *msg) {
 }
 
 static void se_drop_state(void) {
+    __atomic_store_n(&st.ctx, NULL, __ATOMIC_RELEASE);
     for (int i = 0; i < st.nfr; i++) se.av_frame_free(&st.fr[i].f);
     for (int i = st.headpk; i < st.npk; i++) free(st.pk[i].data);
     for (int i = 0; i < st.nout; i++) se.av_packet_free(&st.out[i]);
@@ -234,7 +235,7 @@ static void se_drop_state(void) {
     free(st.win);
     free(st.out);
     if (st.conn_fd >= 0) close(st.conn_fd);
-    memset(&st, 0, sizeof st);
+    memset((char *)&st + offsetof(struct se_state, mode), 0, sizeof st - offsetof(struct se_state, mode));
     st.conn_fd = -1;
 }
 
@@ -721,7 +722,6 @@ static void se_free_context(void **pctx, void *rf) {
             if (st.mode == SE_SUB)
                 se_log("Engine wrote %lld renderer packets for %lld frames", (long long)st.handed, (long long)st.sent);
             se_drop_state();
-            __atomic_store_n(&st.ctx, NULL, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&se_mu);
     }

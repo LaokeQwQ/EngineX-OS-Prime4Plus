@@ -209,8 +209,11 @@ func extractFastCues(tr *rbstate.Track, sr int, dur float64) []rekordbox.Cue {
 	if tr == nil || !tr.FastKnown || (len(tr.FastCues) == 0 && len(tr.FastLoops) == 0) {
 		return nil
 	}
+	if sr < 8000 || sr > 384000 {
+		sr = 44100
+	}
 	var a rekordbox.Analysis
-	mergeFastCues(&a, tr, sr, 0, dur)
+	mergeFastCues(&a, tr, sr, uint64(sr)*86400, dur)
 	return a.Cues
 }
 
@@ -281,7 +284,11 @@ func buildStockRepairTrack(ctx context.Context, mount string, r *compat.Resolver
 			return nil, rt, false, false, nil
 		}
 		if len(rt.Cues) == 0 && tr.FastKnown && (len(tr.FastCues) > 0 || len(tr.FastLoops) > 0) {
-			rt.Cues = extractFastCues(tr, rt.SampleRate, rt.Duration)
+			fastSR := tr.SampleRate
+			if fastSR <= 0 {
+				fastSR = 44100
+			}
+			rt.Cues = extractFastCues(tr, fastSR, tr.Duration)
 		}
 	}
 

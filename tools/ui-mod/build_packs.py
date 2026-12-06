@@ -4049,7 +4049,8 @@ SERVICES_MAIN = """
 		const next = [0, 1, 2, 3].map(i => scColorFxSlotStyle(i))
 		next[idx] = norm
 		scColorFxSlots = next
-		root.scCall("colorFxSlots=" + next.join(","))
+		scPioneerFx = "off"
+		root.scCall("pioneerFx=off&colorFxSlots=" + next.join(","))
 	}
 	function scColorFxResetSlots() {
 		scColorFxSlots = ["stock", "stock", "stock", "stock"]
@@ -4091,11 +4092,28 @@ SERVICES_MAIN = """
 	}
 	// Hardware quick-cycle bridge: SHIFT + Sweep FX button (SweepFxSelect.qml) writes (slot + 1) * 0.1 + 0.01
 	// to /GUI/Scripted/EngineXCfxCycle; main UI cycles that button's Pioneer FX and clears the property to 0.
-	readonly property var scCfxCyclePropRef: Planck.createProperty("EngineXCfxCycle", 0.0, 0)
-	readonly property var scCfxCycleProp: scCfxCyclePropRef && Planck.getProperty("/GUI/Scripted/EngineXCfxCycle")
+	property var scCfxCyclePropRef: Planck.createProperty("EngineXCfxCycle", 0.0, 0)
+	property var scCfxCycleProp: scCfxCyclePropRef ? Planck.getProperty("/GUI/Scripted/EngineXCfxCycle") : null
+	property bool scCfxCycleReady: !!(scCfxCycleProp && scCfxCycleProp.translator)
+	function scEnsureCfxCycleProp() {
+		if (!scCfxCyclePropRef) scCfxCyclePropRef = Planck.createProperty("EngineXCfxCycle", 0.0, 0)
+		const p = scCfxCycleProp && scCfxCycleProp.translator ? scCfxCycleProp : Planck.getProperty("/GUI/Scripted/EngineXCfxCycle")
+		if (p && p.translator) {
+			if (scCfxCycleProp !== p) scCfxCycleProp = p
+			scCfxCycleReady = true
+			scCfxHandleHardwareCycle()
+		} else {
+			scCfxCycleReady = false
+		}
+	}
+	Timer {
+		interval: 250; running: !root.scCfxCycleReady; repeat: true; triggeredOnStart: true
+		onTriggered: root.scEnsureCfxCycleProp()
+	}
 	function scCfxHandleHardwareCycle() {
 		const p = scCfxCycleProp && scCfxCycleProp.translator ? scCfxCycleProp : Planck.getProperty("/GUI/Scripted/EngineXCfxCycle")
 		if (!p || !p.translator) return
+		if (scCfxCycleProp !== p) scCfxCycleProp = p
 		const raw = Math.round(p.translator.value * 100)
 		if (raw <= 0) return
 		p.translator.value = 0.0
@@ -4104,6 +4122,7 @@ SERVICES_MAIN = """
 	}
 	Connections {
 		target: root.scCfxCycleProp && root.scCfxCycleProp.translator ? root.scCfxCycleProp.translator : null
+		ignoreUnknownSignals: true
 		function onValueChanged() { root.scCfxHandleHardwareCycle() }
 	}
 	property string scFxTimeMode: "beats"
@@ -7847,11 +7866,15 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
 			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
-			onSelected: function(index) { root.scCall("pioneerFx=" + ids[index]) }
+			onSelected: function(index) {
+				const clearMatrix = root.scColorFxMatrixActive
+				if (clearMatrix) root.scColorFxSlots = ["stock", "stock", "stock", "stock"]
+				root.scCall("pioneerFx=" + ids[index] + (clearMatrix ? "&colorFxSlots=stock,stock,stock,stock" : ""))
+			}
 		},
 		EntryBase.ListEntry {
 			text: "Color FX Button"
-			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scOff("dsp-guards")
+			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scColorFxMatrixActive && !root.scOff("dsp-guards")
 			readonly property var ids: ["all", "filter", "echo", "wash", "noise"]
 			values: ["All", "Filter", "Echo", "Wash", "Noise"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
@@ -8717,7 +8740,7 @@ COLOR_FX_TILE = """
 						width: parent.width - 8
 						horizontalAlignment: Text.AlignHCenter
 						elide: Text.ElideRight
-						text: scColorFxTile.matrixOn ? "4-BTN" : (scColorFxTile.activeOn ? root.scT("On") : root.scT("Off"))
+						text: scColorFxTile.matrixOn ? root.scT("4-BTN") : (scColorFxTile.activeOn ? root.scT("On") : root.scT("Off"))
 						font.pixelSize: 12
 						font.bold: true
 						color: "#ffffff"
@@ -10422,7 +10445,9 @@ OFFLINE_LIBRARY_OVERLAY = r"""
         if (!trackPath || !deck) return
         const prop = Planck.getProperty("/Client/Librarian/AddToDatabaseAndLoadToDeck%1".arg(deck))
         if (!prop || !prop.translator) return
-        prop.translator.url = "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/")
+        prop.translator.url = (typeof root !== "undefined" && root && root.scFileUrl)
+            ? root.scFileUrl(trackPath)
+            : (String(trackPath).indexOf("file://") === 0 ? String(trackPath) : "file://" + String(trackPath).split("/").map(encodeURIComponent).join("/"))
         const msg = (typeof root !== "undefined" && root && root.scT)
             ? root.scT("Loaded to Deck %1").arg(deck)
             : ("Loaded to Deck " + deck)
@@ -11495,8 +11520,10 @@ def edits(dev: bool):
              "    readonly property int scCount: entry.values ? entry.values.length : 0\n"
              "    readonly property var scNeed: {\n"
              "        const out = []\n"
-             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i)\n"
-             "            out.push(Math.max(54, Math.ceil(scMeasure.itemAt(i).implicitWidth) + 26))\n"
+             "        for (let i = 0; i < scCount && scMeasure.count === scCount; ++i) {\n"
+             "            const it = scMeasure.itemAt(i)\n"
+             "            out.push(Math.max(54, Math.ceil(it ? it.implicitWidth : 0) + 26))\n"
+             "        }\n"
              "        return out\n"
              "    }\n"
              "    readonly property real scMaxNeed: scNeed.length ? Math.max.apply(null, scNeed) : 0\n"
@@ -11508,7 +11535,7 @@ def edits(dev: bool):
              "    readonly property bool scUseSpinBox: scCount > 8 || (scFixedRowWidth > scAvailWidth && scCompactRowWidth > scAvailWidth)\n"
              "    readonly property bool scCompactRow: !scUseSpinBox && scFixedRowWidth > scAvailWidth\n"
              "    readonly property real scSpinWidth: Math.min(Math.floor(scAvailWidth), Math.max(220, scMaxNeed + 108))\n"
-             "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + 16 : 0\n"
+             "    scRightReserve: entry.width > 0 ? (scUseSpinBox ? scSpinWidth : (scCompactRow ? scCompactRowWidth : scFixedRowWidth)) + entry.rightMargin + 16 : 0\n"
              "    property int style: scUseSpinBox ? ListEntryStyles.Style.SpinBox : ListEntryStyles.Style.Row\n"),
             ("function isSelected(text) {", "function isSelected(value) {"),
             ("return entry.currentValue === text\n", "return entry.currentValue === value\n"),
@@ -11803,13 +11830,16 @@ def edits(dev: bool):
             '}\n',
         )],
         # rb-bridge converts rekordbox media at mount. Engine's own slow import of a
-        # large library corrupted m.db, so always take the prompt's "Ignore" branch.
+        # large library corrupted m.db, so take the prompt's "Ignore" branch unless
+        # mount-hook is disabled in hook-disable.conf.
         ROOT + "Items/MessageBoxes/RekordBoxImportDialog.qml": [(
             "		function onRequestChanged(devicePath) {\n",
             "		function onRequestChanged(devicePath) {\n"
-            "			Planck.librarianController.allowDeviceForNfs(devicePath)\n"
-            "			Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
-            "			return\n",
+            "			if (typeof root === \"undefined\" || !root || !root.scOff || !root.scOff(\"mount-hook\")) {\n"
+            "				Planck.librarianController.allowDeviceForNfs(devicePath)\n"
+            "				Planck.librarianController.devicesController.triggerDeviceAutoSelection()\n"
+            "				return\n"
+            "			}\n",
         )],
         v + "BrowseView/Components/RetryingHint.qml": [
             (
@@ -12456,7 +12486,7 @@ def edits(dev: bool):
         '                        const j = JSON.parse(x.responseText)\n'
         '                        if (dg) scGlobalConfig.scPollDigest = dg\n'
         '                        const n = parseInt(j.ledBrightness)\n'
-        '                        if (n >= 20 && n <= 100 && n !== scGlobalConfig.scPadBrightnessPollVal) {\n'
+        '                        if (!scGlobalConfig.scPadBrightnessLive && n >= 20 && n <= 100 && n !== scGlobalConfig.scPadBrightnessPollVal) {\n'
         '                            scGlobalConfig.scPadBrightnessPollVal = n\n'
         '                            scGlobalConfig.scPadBrightness = n / 100\n'
         '                        }\n'
@@ -12626,12 +12656,17 @@ def edits(dev: bool):
         "                        if (typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.shift) {\n"
         "                            let scSlot = -1\n"
         "                            if (typeof SweepEffect !== \"undefined\") {\n"
-        "                                if (model.fxIndex === SweepEffect.DualFilter) scSlot = 0\n"
-        "                                else if (model.fxIndex === SweepEffect.DubEcho) scSlot = 1\n"
-        "                                else if (model.fxIndex === SweepEffect.Wash) scSlot = 2\n"
-        "                                else if (model.fxIndex === SweepEffect.NoiseSweep) scSlot = 3\n"
+        "                                if (SweepEffect.DualFilter !== undefined && model.fxIndex === SweepEffect.DualFilter) scSlot = 0\n"
+        "                                else if (SweepEffect.DubEcho !== undefined && model.fxIndex === SweepEffect.DubEcho) scSlot = 1\n"
+        "                                else if (SweepEffect.Wash !== undefined && model.fxIndex === SweepEffect.Wash) scSlot = 2\n"
+        "                                else if (SweepEffect.NoiseSweep !== undefined && model.fxIndex === SweepEffect.NoiseSweep) scSlot = 3\n"
         "                            }\n"
-        "                            if (scSlot < 0 && typeof index === \"number\" && index >= 0 && index < 4) scSlot = index\n"
+        "                            if (scSlot < 0) {\n"
+        "                                if (model.fxIndex === 1) scSlot = 0\n"
+        "                                else if (model.fxIndex === 3) scSlot = 1\n"
+        "                                else if (model.fxIndex === 2) scSlot = 2\n"
+        "                                else if (model.fxIndex === 5) scSlot = 3\n"
+        "                            }\n"
         "                            if (scSlot >= 0) {\n"
         "                                const pCycle = Planck.getProperty(\"/GUI/Scripted/EngineXCfxCycle\")\n"
         "                                if (pCycle && pCycle.translator) {\n"
@@ -12665,10 +12700,23 @@ def edits(dev: bool):
         "        }\n"
         "        return \"#6f6f6f\"\n"
         "    }\n"
+        "    property string scLastDeckPath: typeof deckConfig !== \"undefined\" && deckConfig ? deckConfig.activeDeckPath : \"\"\n"
         "    Connections {\n"
         "        target: typeof deckConfig !== \"undefined\" ? deckConfig : null\n"
         "        ignoreUnknownSignals: true\n"
+        "        function onActiveDeckPathChanged() {\n"
+        "            if (typeof Qt !== \"undefined\" && Qt && typeof Qt.callLater === \"function\") {\n"
+        "                Qt.callLater(function() {\n"
+        "                    if (typeof deckConfig !== \"undefined\" && deckConfig)\n"
+        "                        module.scLastDeckPath = deckConfig.activeDeckPath\n"
+        "                })\n"
+        "            }\n"
+        "        }\n"
         "        function onPadsModeChanged() {\n"
+        "            if (deckConfig.activeDeckPath !== module.scLastDeckPath) {\n"
+        "                module.scLastDeckPath = deckConfig.activeDeckPath\n"
+        "                return\n"
+        "            }\n"
         "            if (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
         "        }\n"
@@ -12774,9 +12822,9 @@ def edits(dev: bool):
         "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
         "        const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
         "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
+        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
         "        const pLo = Planck.getProperty(base + \"LoopRegionOutPosition\" + slot)\n"
-        "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator) || !(pLo && pLo.translator)) return false\n"
-        "        if (!(pLo.translator.value > pLp.translator.value + 512)) return false\n"
+        "        if (pLo && pLo.translator && !(pLo.translator.value > pLp.translator.value + 512)) return false\n"
         "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
         "    }\n",
     ), (
@@ -13747,7 +13795,10 @@ def edits(dev: bool):
          "            if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
          "            const pQp = Planck.getProperty(base + \"QuickCue\" + slot + \"Position\")\n"
          "            const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + slot)\n"
-         "            return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
+         "            if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
+         "            const pLo = Planck.getProperty(base + \"LoopRegionOutPosition\" + slot)\n"
+         "            if (pLo && pLo.translator && !(pLo.translator.value > pLp.translator.value + 512)) return false\n"
+         "            return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
          "        })()) {\n"
          "            deckConfig.pTempoSyncedFlashState\n"),
     ]
@@ -13767,7 +13818,10 @@ def edits(dev: bool):
          "        if (!(pEx && pEx.translator && pEx.translator.state) || !(pFl && pFl.translator && pFl.translator.state)) return false\n"
          "        const pQp = Planck.getProperty(base + \"QuickCue\" + scHotCueSlot + \"Position\")\n"
          "        const pLp = Planck.getProperty(base + \"LoopRegionInPosition\" + scHotCueSlot)\n"
-         "        return !!(pQp && pQp.translator && pLp && pLp.translator && Math.abs(pQp.translator.value - pLp.translator.value) <= 512)\n"
+         "        if (!(pQp && pQp.translator) || !(pLp && pLp.translator)) return false\n"
+         "        const pLo = Planck.getProperty(base + \"LoopRegionOutPosition\" + scHotCueSlot)\n"
+         "        if (pLo && pLo.translator && !(pLo.translator.value > pLp.translator.value + 512)) return false\n"
+         "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
          "    }\n"),
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
          "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (deckConfig.padsEnabled) {\n"),
@@ -13945,7 +13999,10 @@ def edits(dev: bool):
          "        ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Track/QuickCue\" + scRealSlot + \"Position\") : null\n"
          "    readonly property var pScLrIn: pScQcPos\n"
          "        ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Track/LoopRegionInPosition\" + scRealSlot) : null\n"
+         "    readonly property var pScLrOut: pScQcPos\n"
+         "        ? Planck.getProperty(\"/Engine/Deck\" + scDeckIndex + \"/Track/LoopRegionOutPosition\" + scRealSlot) : null\n"
          "    readonly property bool scIsHotCueLoop: !!(pScQcPos && pScQcPos.translator && pScLrIn && pScLrIn.translator &&\n"
+         "        (!pScLrOut || !pScLrOut.translator || pScLrOut.translator.value > pScLrIn.translator.value + 512) &&\n"
          "        Math.abs(pScQcPos.translator.value - pScLrIn.translator.value) <= 512)\n"),
         ("                property bool shouldFlash: model.flash &&\n",
          "                readonly property bool scPadVisible: pad.visible\n"

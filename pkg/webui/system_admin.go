@@ -841,7 +841,47 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 		urlStr = fmt.Sprintf("%s/%s", strings.TrimSuffix(urlStr, "/"), strings.TrimPrefix(m.RemotePath, "/"))
 		args := []string{"-t", "davfs", urlStr, m.MountPoint}
 		if m.Username != "" && m.Password != "" {
-			args = append(args, "-o", fmt.Sprintf("username=%s,password=%s", m.Username, m.Password))
+			credDir := s.cfg.StateDir
+			if credDir == "" {
+				credDir = os.TempDir()
+			}
+			if err := os.MkdirAll(credDir, 0o700); err != nil {
+				return err
+			}
+			sf, err := os.CreateTemp(credDir, ".davfs-secrets-*")
+			if err != nil {
+				return err
+			}
+			secretsPath := sf.Name()
+			defer os.Remove(secretsPath)
+			if err := sf.Chmod(0o600); err != nil {
+				_ = sf.Close()
+				return err
+			}
+			secLine := fmt.Sprintf("%s %s %s\n", davfsQuote(urlStr), davfsQuote(m.Username), davfsQuote(m.Password))
+			_, swErr := sf.WriteString(secLine)
+			scErr := sf.Close()
+			if swErr != nil || scErr != nil {
+				return errors.New("could not prepare WebDAV credentials")
+			}
+
+			cf, err := os.CreateTemp(credDir, ".davfs-conf-*")
+			if err != nil {
+				return err
+			}
+			confPath := cf.Name()
+			defer os.Remove(confPath)
+			if err := cf.Chmod(0o600); err != nil {
+				_ = cf.Close()
+				return err
+			}
+			confBody := fmt.Sprintf("secrets %s\nask_auth 0\n", secretsPath)
+			_, cwErr := cf.WriteString(confBody)
+			ccErr := cf.Close()
+			if cwErr != nil || ccErr != nil {
+				return errors.New("could not prepare WebDAV mount configuration")
+			}
+			args = append(args, "-o", "conf="+confPath)
 		}
 		if _, err := runner(ctx, "mount", args...); err != nil {
 			return err
@@ -849,6 +889,26 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 	}
 	m.Mounted = true
 	return nil
+}
+
+// davfsQuote quotes a token for davfs2's secrets file, escaping backslashes and quotes.
+func davfsQuote(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\', '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case '\n', '\r':
+			// control newlines are already rejected by mount validation; omit defensively
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func (s *Server) unmountRemote(ctx context.Context, m *RemoteMount) error {

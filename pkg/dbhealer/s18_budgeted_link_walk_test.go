@@ -126,7 +126,7 @@ func TestS18LinkWalkDoesNotStarveBudgetedMountRepair(t *testing.T) {
 			if inserts == 1 {
 				mount1Fixed = r.PathsNormalized
 			}
-			if os.IsNotExist(curErr) && r.ReanalysisPending > 0 {
+			if os.IsNotExist(curErr) && !r.BaseHealDeferred {
 				break
 			}
 		}

@@ -73,7 +73,7 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxSlot", "fxTimeMode", "fxTimeMs":
+	case "upfaderEcho", "pioneerFx", "colorFxSlot", "colorFxSlots", "fxTimeMode", "fxTimeMs":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq

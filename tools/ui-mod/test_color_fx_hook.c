@@ -22,7 +22,7 @@ static void stock_process(void *node, int ins, float **in, int outs, float **out
     for (int ch = 0; ch < outs; ++ch)
         for (int i = 0; i < frames; ++i) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * 0.25f;
 }
-#if defined(__aarch64__)
+#if UINTPTR_MAX == UINT64_MAX
 struct control { char head0[0x40]; const char *type_ptr; size_t type_len; char head1[0x10]; void *node, *spare; };
 #else
 struct control { char head0[0x20]; const char *type_ptr; uint32_t type_len; char head1[0x10]; void *node, *spare; };

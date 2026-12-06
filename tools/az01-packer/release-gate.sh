@@ -161,7 +161,7 @@ old_verifies_signatures() {
 # A deck refuses an update that does not verify: say why, install nothing (#239).
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$(data_dir)/ui/settings.conf
-    echo "github_repo=Cd1s/EngineX-OS-$sfx" >> "$ui"
+    echo "github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-$sfx" >> "$ui"
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080$N_API/update > "$W/boot2-$sfx-offer.json" || :
     check "boot2: the $sfx release is offered, so the refusal is the signature's" json "$W/boot2-$sfx-offer.json" \
@@ -172,7 +172,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
     check "boot2: the $sfx release is refused: $msg" json "$W/boot2-$sfx-result.json" "j.get('error') == '$msg' and not j.get('updating')"
     check "boot2: the $sfx release: az01-update never ran, no image kept" \
         bash -c "! grep -q 'az01-update' '$R/tmp/gate-shim.log' && test ! -e '$W/data/az01-update.img' && test ! -e '$W/data/az01-update.img.part'"
-    sed -i "\#^github_repo=Cd1s/EngineX-OS-$sfx\$#d" "$ui"
+    sed -i "\#^github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-$sfx\$#d" "$ui"
 }
 
 # The deck's data directory after prepare ran: /data/enginex since 5.3.0.3 (#103), the real
@@ -518,9 +518,9 @@ SH
         # This image must not be offered the release it was built for (a same-version
         # re-release has the tag v<version>-rN, which is newer than <version> alone).
         # Another repository name is another cache entry; the mock answers it with that release.
-        echo 'github_repo=Cd1s/EngineX-OS-installed' >> "$W/data/enginex/ui/settings.conf"
+        echo 'github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-installed' >> "$W/data/enginex/ui/settings.conf"
         curl -sf http://127.0.0.1:8080$N_API/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=Cd1s\/EngineX-OS-installed$/d' "$W/data/enginex/ui/settings.conf"
+        sed -i '/^github_repo=LaokeQwQ\/EngineX-OS-Prime4Plus-installed$/d' "$W/data/enginex/ui/settings.conf"
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi
@@ -530,7 +530,7 @@ SH
     asset=$(cat "$W/mock/asset-$name")
     curl -sf http://127.0.0.1:8080$N_API/update > "$W/$name-update.json" || :
     check "$name: $N_API/update offers $tag over $cur" json "$W/$name-update.json" \
-        "j.get('currentVersion') == '$cur' and j.get('latestVersion') == '$tag' and j.get('updateAvailable') is True and j.get('downloadUrl') == 'https://github.com/Cd1s/EngineX-OS/releases/download/$tag/$asset'"
+        "j.get('currentVersion') == '$cur' and j.get('latestVersion') == '$tag' and j.get('updateAvailable') is True and j.get('downloadUrl') == 'https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/$asset'"
     check "$name: Engine still running before the update" bash -c "! grep -aqE 'Crash with|SOFT RESET' '$W/$name-engine.log'"
     if [ "$name" = boot2 ]; then
         # Releases the deck must refuse, each a mock release of its own (#239). The online update runs in
@@ -549,13 +549,13 @@ SH
     : > "$R/tmp/gate-az01.log"
     curl -sf "http://127.0.0.1:8080$N_API/update?apply=1" > "$W/$name-apply.json" || :
     if [ "$legacy_ota" = 1 ]; then
-        check "$name: Engine quit with UpdateFromUrl" wait_for 120 grep -aq "Starting update from url: https://github.com/Cd1s/EngineX-OS/releases/download/$tag/" "$W/$name-engine.log"
-        check "$name: the engine script handed the URL to the updater" wait_for 60 grep -qF "SHIM /usr/bin/planck-remote-screen --update https://github.com/Cd1s/EngineX-OS/releases/download/$tag/$asset" "$R/tmp/gate-shim.log"
+        check "$name: Engine quit with UpdateFromUrl" wait_for 120 grep -aq "Starting update from url: https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/" "$W/$name-engine.log"
+        check "$name: the engine script handed the URL to the updater" wait_for 60 grep -qF "SHIM /usr/bin/planck-remote-screen --update https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/$asset" "$R/tmp/gate-shim.log"
         # libaz01-prog only starts "Applying" after the image verified; flashing itself
         # needs the deck's eMMC (the sandbox has none) and is checked on a real deck.
         wait_for "$UPDATE_TIMEOUT" grep -q '^rc=' "$R/tmp/gate-az01.log" || :
         check "$name: az01-update downloaded and verified the image" \
-            grep -aq "Applying https://github.com/Cd1s/EngineX-OS/releases/download/$tag/$asset" "$R/tmp/gate-az01.log"
+            grep -aq "Applying https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/$asset" "$R/tmp/gate-az01.log"
     else
         # From 5.3.0.5 the deck verifies the signature, downloads the file itself, compares its
         # SHA-256 with the signed list and only then runs az01-update on the staged copy (#239).
@@ -579,7 +579,7 @@ SH
         cp "$R/tmp/gate-az01.log" "$W/old-az01.log"
         : > "$R/tmp/gate-az01.log"
         ln -sf "$W/mock/corrupt-Update.img" "$W/mock/assets/$tag/gate-corrupt-Update.img"
-        in_root /usr/sbin/az01-update --net "https://github.com/Cd1s/EngineX-OS/releases/download/$tag/gate-corrupt-Update.img" > /dev/null 2>&1 || :
+        in_root /usr/sbin/az01-update --net "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/gate-corrupt-Update.img" > /dev/null 2>&1 || :
         check "old: a one-byte corrupted image is rejected before Applying" bash -c "grep -aq Verifying '$R/tmp/gate-az01.log' && ! grep -aq Applying '$R/tmp/gate-az01.log'"
         note "old: corrupted image: $(tr '\r' '\n' < "$R/tmp/gate-az01.log" | grep -av '^Downloading' | tr '\n' ' ')"
         rm -f "$W/mock/assets/$tag/gate-corrupt-Update.img"
@@ -608,7 +608,7 @@ inner() {
     # shellcheck disable=SC2064
     trap "kill $! 2>/dev/null" EXIT  # the netns and loop mounts go when the last process does
     wait_for 30 curl -sf --cacert "$W/tls/ca.pem" --resolve api.github.com:443:127.0.0.1 \
-        https://api.github.com/repos/Cd1s/EngineX-OS/releases/latest -o /dev/null || { fail "TLS GitHub mock"; return; }
+        https://api.github.com/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest -o /dev/null || { fail "TLS GitHub mock"; return; }
 
     local R=$W/new interp f
     names "$R"
@@ -755,7 +755,7 @@ else
 fi
 IMG_SHA=$(sha256sum "$NEW_IMG" | cut -d' ' -f1)
 export SIGN_BODY IMG_SHA
-asset_json() { printf '{"name":"%s","browser_download_url":"https://github.com/Cd1s/EngineX-OS/releases/download/%s/%s"}' "$2" "$1" "$2"; }
+asset_json() { printf '{"name":"%s","browser_download_url":"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/%s/%s"}' "$2" "$1" "$2"; }
 release() { # <file> <tag> <asset name> <image file> [unsigned|<key file>] [edit] [<tag the list is for>]: GitHub's releases/latest answer
     local d=$W/mock/assets/$2 assets key=${5:-$W/signing/release.key} listtag=${7:-$2}
     mkdir -p "$d"
@@ -770,7 +770,7 @@ release() { # <file> <tag> <asset name> <image file> [unsigned|<key file>] [edit
         [ "${6:-}" != edit ] || printf '%s  %s\n' "$(printf x | sha256sum | cut -d' ' -f1)" extra-file.bin >> "$d/SHA256SUMS.txt"
         assets="$assets,$(asset_json "$2" SHA256SUMS.txt),$(asset_json "$2" SHA256SUMS.txt.sig),$(asset_json "$2" RELEASE-TAG.txt)"
     fi
-    printf '{"tag_name":"%s","html_url":"https://github.com/Cd1s/EngineX-OS/releases/tag/%s","assets":[%s]}\n' "$2" "$2" "$assets" > "$1"
+    printf '{"tag_name":"%s","html_url":"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/%s","assets":[%s]}\n' "$2" "$2" "$assets" > "$1"
 }
 release "$W/mock/release-old.json" "$RELTAG" "$NEW_NAME" "$NEW_IMG"
 echo "$NEW_NAME" > "$W/mock/asset-old"
@@ -795,8 +795,8 @@ root = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self, body):
         if self.path.endswith('/releases/latest'):
-            # EngineX-OS-installed is the release the new image is; EngineX-OS-<x> is the mock release of scenario x.
-            m = re.match(r'/repos/Cd1s/EngineX-OS(?:-([A-Za-z0-9]+))?/releases/latest', self.path)
+            # EngineX-OS-Prime4Plus-installed is the release the new image is; EngineX-OS-Prime4Plus-<x> is the mock release of scenario x.
+            m = re.match(r'/repos/(?:LaokeQwQ/EngineX-OS-Prime4Plus|Cd1s/EngineX-OS)(?:-([A-Za-z0-9]+))?/releases/latest', self.path)
             sfx = m.group(1) if m else None
             name = 'release.json' if sfx is None else 'release-old.json' if sfx == 'installed' else 'release-%s.json' % sfx
             if not os.path.isfile(os.path.join(root, name)):

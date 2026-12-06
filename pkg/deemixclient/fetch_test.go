@@ -246,3 +246,43 @@ func TestCachedPreservesDiskModTimeAndMinFreeRecoversSpace(t *testing.T) {
 		t.Fatal("Trim evicted explicitly kept file p2")
 	}
 }
+
+func TestTrimEnforcesMinFreeWithoutMaxCache(t *testing.T) {
+	dir := t.TempDir()
+	// Simulate SATA SSD / SD card: MaxCache == 0 (unlimited cache), MinFree == 1 GiB reserve.
+	const minFree int64 = 1 << 30
+	c := &Client{DownloadDir: dir, MaxCache: 0, MinFree: minFree}
+
+	oldest := filepath.Join(dir, "1001.flac")
+	newer := filepath.Join(dir, "1002.flac")
+	kept := filepath.Join(dir, "1003.flac")
+	now := time.Now()
+	for i, p := range []string{oldest, newer, kept} {
+		if err := os.WriteFile(p, []byte("flac-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(time.Duration(i-5) * time.Minute)
+		_ = os.Chtimes(p, ts, ts)
+	}
+
+	// Mock filesystem starts 512 MiB short of MinFree, recovering 600 MiB after first eviction.
+	oldStatfs := statfsFreeBytes
+	t.Cleanup(func() { statfsFreeBytes = oldStatfs })
+	statfsFreeBytes = func(string) (int64, bool) {
+		if _, err := os.Stat(oldest); os.IsNotExist(err) {
+			return minFree + 100<<20, true // above MinFree once oldest is evicted
+		}
+		return minFree - 512<<20, true
+	}
+
+	c.Trim(kept)
+	if _, err := os.Stat(oldest); !os.IsNotExist(err) {
+		t.Fatal("Trim(MaxCache=0, MinFree=1GiB) did not evict oldest file when below MinFree")
+	}
+	if _, err := os.Stat(newer); err != nil {
+		t.Fatal("Trim evicted newer file after free space recovered above MinFree")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatal("Trim evicted kept file")
+	}
+}

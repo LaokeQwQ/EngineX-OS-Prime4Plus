@@ -187,14 +187,41 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 	if !runRelocate {
 		remaining.Relocate = append(remaining.Relocate, p.Relocate...)
 	} else {
+		lib := filepath.Join(root, "Engine Library")
+		evalRoot, evalErr := filepath.EvalSymlinks(root)
+		if evalErr != nil {
+			evalRoot = filepath.Clean(root)
+		}
 		for _, m := range p.Relocate {
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
-			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+			if m.NewPath == "" || strings.ContainsRune(m.NewPath, 0) || filepath.IsAbs(m.NewPath) || strings.HasPrefix(m.NewPath, "/") {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			target := filepath.Clean(filepath.Join(lib, filepath.FromSlash(m.NewPath)))
+			rel, relErr := filepath.Rel(root, target)
+			if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			st, err := os.Stat(target)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			evalTarget, eerr := filepath.EvalSymlinks(target)
+			if eerr != nil {
+				continue
+			}
+			evalRel, rerr := filepath.Rel(evalRoot, evalTarget)
+			if rerr != nil || evalRel == "." || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			var r sql.Result
+			if m.NewPath == m.OldPath {
+				r, err = tx.ExecContext(ctx, `UPDATE Track SET isAvailable=1 WHERE id=? AND path=?`, m.ID, m.OldPath)
+			} else {
+				r, err = tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			}
 			if err != nil {
 				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 					continue

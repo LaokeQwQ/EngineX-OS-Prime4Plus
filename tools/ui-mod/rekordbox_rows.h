@@ -7,7 +7,7 @@
 // TIDAL ignores BPM/key; recover only our carrier into Streaming::Track.
 // dbserver BPM is an integer in hundredths; parse it without LC_NUMERIC.
 static int sc_rekordbox_row_values(const char *label, double *bpm, unsigned *wheel, char *mode) {
-    if (strncmp(label, "rekordbox [", 11)) return 0;
+    if (!label || strncmp(label, "rekordbox [", 11)) return 0;
     const char *p = label + 11;
     char *end;
     if (*p < '0' || *p > '9') return 0;

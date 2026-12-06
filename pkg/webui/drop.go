@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -220,8 +221,20 @@ func unicodePathVariants(s string) []string {
 	return out
 }
 
+func isDotOrSpace(r rune) bool {
+	return r == '.' || unicode.IsSpace(r)
+}
+
+func trimDotSpace(s string) string {
+	return strings.TrimFunc(s, isDotOrSpace)
+}
+
+func trimRightDotSpace(s string) string {
+	return strings.TrimRightFunc(s, isDotOrSpace)
+}
+
 func isWindowsReservedBase(name string) bool {
-	base := strings.TrimRight(name, ". ")
+	base := trimRightDotSpace(name)
 	if dot := strings.IndexByte(base, '.'); dot >= 0 {
 		base = base[:dot]
 	}
@@ -263,8 +276,9 @@ func plainName(n string) bool {
 
 // dropFileName keeps the base name a browser sent, normalizes to NFC (fixing macOS
 // NFD Japanese dakuten / Korean Jamo / Latin diacritics), replaces FAT32/exFAT
-// forbidden characters, neutralizes Windows reserved basenames, trims trailing
-// dots/spaces, and caps total UTF-8 length to <= 255 bytes on a valid rune boundary.
+// forbidden characters, neutralizes Windows reserved basenames (including post-truncation),
+// trims leading/trailing dots and Unicode whitespace (including U+3000), and caps
+// total UTF-8 length to <= 255 bytes on a valid rune boundary.
 func dropFileName(sent string) string {
 	name := filepath.Base(strings.ReplaceAll(sent, `\`, "/"))
 	name = norm.NFC.String(name)
@@ -277,24 +291,32 @@ func dropFileName(sent string) string {
 		}
 		return r
 	}, name)
-	name = strings.TrimLeft(strings.TrimSpace(name), ".")
-	ext := strings.TrimRight(filepath.Ext(name), " ")
-	stem := strings.TrimSuffix(name, filepath.Ext(name))
-	stem = strings.TrimRight(strings.TrimSpace(stem), ". ")
+	name = strings.TrimLeftFunc(name, isDotOrSpace)
+	name = strings.TrimRightFunc(name, unicode.IsSpace)
+	rawExt := filepath.Ext(name)
+	ext := strings.TrimRightFunc(rawExt, unicode.IsSpace)
+	stem := strings.TrimSuffix(name, rawExt)
+	stem = trimDotSpace(stem)
 	if stem == "" {
 		return ""
-	}
-	if isWindowsReservedBase(stem) {
-		stem = "_" + stem
 	}
 	maxStem := maxFATNameBytes - len(ext)
 	if maxStem <= 0 {
 		return ""
 	}
 	if len(stem) > maxStem {
-		stem = strings.TrimRight(truncateUTF8Bytes(stem, maxStem), ". ")
+		stem = trimRightDotSpace(truncateUTF8Bytes(stem, maxStem))
 		if stem == "" {
 			return ""
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimRightDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return ""
+			}
 		}
 	}
 	return stem + ext
@@ -319,15 +341,21 @@ func dropPlaylist(raw string) string {
 		}
 		return r
 	}, name)
-	name = strings.TrimRight(strings.TrimSpace(name), ". ")
+	name = trimRightDotSpace(strings.TrimSpace(name))
+	if name == "" || strings.HasPrefix(name, ".") {
+		return ""
+	}
+	if len(name) > maxFATNameBytes {
+		name = trimRightDotSpace(truncateUTF8Bytes(name, maxFATNameBytes))
+	}
 	if name == "" || strings.HasPrefix(name, ".") {
 		return ""
 	}
 	if isWindowsReservedBase(name) {
 		name = "_" + name
-	}
-	if len(name) > maxFATNameBytes {
-		name = strings.TrimRight(truncateUTF8Bytes(name, maxFATNameBytes), ". ")
+		if len(name) > maxFATNameBytes {
+			name = trimRightDotSpace(truncateUTF8Bytes(name, maxFATNameBytes))
+		}
 	}
 	return name
 }
@@ -416,9 +444,18 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 			}
 			s := stem
 			if len(s) > maxStem {
-				s = strings.TrimRight(truncateUTF8Bytes(s, maxStem), ". ")
+				s = trimRightDotSpace(truncateUTF8Bytes(s, maxStem))
 				if s == "" {
 					s = "_"
+				}
+			}
+			if isWindowsReservedBase(s) {
+				s = "_" + s
+				if len(s) > maxStem {
+					s = trimRightDotSpace(truncateUTF8Bytes(s, maxStem))
+					if s == "" {
+						s = "_"
+					}
 				}
 			}
 			final = s + suffix + ext

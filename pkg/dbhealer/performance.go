@@ -107,19 +107,39 @@ func parseBeats(blob []byte) (beatGrid, error) {
 		if count > uint64((len(raw)-offset)/24) {
 			return grid, fmt.Errorf("truncated grid")
 		}
+		stopped := false
+		var prevNumBeats uint32
 		for i := uint64(0); i < count; i++ {
 			m := marker{leFloat(raw[offset : offset+8]), float64(int64(binary.LittleEndian.Uint64(raw[offset+8 : offset+16])))}
+			nb := binary.LittleEndian.Uint32(raw[offset+16 : offset+20])
 			offset += 24
-			if !finite(m.sample) || math.Abs(m.sample) > 1e12 || math.Abs(m.beat) > 1e9 {
+			if stopped {
+				continue
+			}
+			// Engine 5.3.0 can append a trailing NaN sentinel marker after a numBeats==0
+			// terminator when a DJ shifts a grid on the deck; stop cleanly there.
+			if !finite(m.sample) {
+				if len(grids[g]) >= 2 && prevNumBeats == 0 {
+					stopped = true
+					continue
+				}
+				return grid, fmt.Errorf("invalid marker")
+			}
+			if math.Abs(m.sample) > 1e12 || math.Abs(m.beat) > 1e9 {
 				return grid, fmt.Errorf("invalid marker")
 			}
 			if len(grids[g]) > 0 {
 				p := grids[g][len(grids[g])-1]
 				if m.sample <= p.sample || m.beat <= p.beat {
+					if len(grids[g]) >= 2 && prevNumBeats == 0 {
+						stopped = true
+						continue
+					}
 					return grid, fmt.Errorf("unordered beatgrid")
 				}
 			}
 			grids[g] = append(grids[g], m)
+			prevNumBeats = nb
 		}
 	}
 	// The adjusted grid takes precedence. Unknown trailing extension bytes remain

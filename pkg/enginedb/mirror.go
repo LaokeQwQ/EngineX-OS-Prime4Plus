@@ -276,7 +276,7 @@ func (mr *mirroring) plain(do func() error) error {
 		if err == nil && len(names) > 0 {
 			err = mr.transaction(func() error {
 				for _, name := range names {
-					if err := mr.exec(`DROP TRIGGER main."` + name + `"`); err != nil {
+					if err := mr.exec(`DROP TRIGGER main.` + quoteSQLIdent(name)); err != nil {
 						return err
 					}
 				}
@@ -352,9 +352,9 @@ func (mr *mirroring) print(table string) (string, error) {
 			return "", err
 		}
 		if strings.Contains(kind, "BLOB") {
-			parts = append(parts, `ifnull(length("`+col+`"),-1)`)
+			parts = append(parts, `ifnull(length(`+quoteSQLIdent(col)+`),-1)`)
 		} else {
-			parts = append(parts, `quote("`+col+`")`)
+			parts = append(parts, `quote(`+quoteSQLIdent(col)+`)`)
 		}
 	}
 	return strings.Join(parts, `||'|'||`), rows.Err()
@@ -363,7 +363,7 @@ func (mr *mirroring) print(table string) (string, error) {
 // scan reads (id, print) of the rows after an ID, at most n.
 func (mr *mirroring) scan(table, print string, after int64, n int, each func(id int64, sum uint64)) (last int64, got int, err error) {
 	start := time.Now()
-	rows, err := mr.db.QueryContext(mr.ctx, `SELECT rowid,`+print+` FROM live."`+table+`" WHERE rowid>? ORDER BY rowid LIMIT ?`, after, n)
+	rows, err := mr.db.QueryContext(mr.ctx, `SELECT rowid,`+print+` FROM live.`+quoteSQLIdent(table)+` WHERE rowid>? ORDER BY rowid LIMIT ?`, after, n)
 	if err != nil {
 		return after, 0, err
 	}
@@ -591,10 +591,11 @@ func (mr *mirroring) tables() (again []string, err error) {
 				if !slices.Contains(names, name) {
 					continue
 				}
-				if e := mr.exec(`DELETE FROM main."` + name + `"`); e != nil {
+				qname := quoteSQLIdent(name)
+				if e := mr.exec(`DELETE FROM main.` + qname); e != nil {
 					return e
 				}
-				if e := mr.exec(`INSERT INTO main."` + name + `" SELECT * FROM live."` + name + `"`); e != nil {
+				if e := mr.exec(`INSERT INTO main.` + qname + ` SELECT * FROM live.` + qname); e != nil {
 					return e
 				}
 			}
@@ -638,11 +639,12 @@ func (mr *mirroring) tables() (again []string, err error) {
 			mr.m.Tables[name] = h.Sum64()
 			continue
 		}
+		qname := quoteSQLIdent(name)
 		if err = mr.plain(func() error {
-			if e := mr.exec(`DELETE FROM main."` + name + `"`); e != nil {
+			if e := mr.exec(`DELETE FROM main.` + qname); e != nil {
 				return e
 			}
-			return mr.exec(`INSERT INTO main."` + name + `" SELECT * FROM live."` + name + `"`)
+			return mr.exec(`INSERT INTO main.` + qname + ` SELECT * FROM live.` + qname)
 		}); err != nil {
 			return nil, err
 		}

@@ -19,13 +19,14 @@ import (
 
 // Overridable paths/hooks for deterministic off-deck unit testing.
 var (
-	reclaimMemInfoPath    = "/proc/meminfo"
-	reclaimTrimReqPath    = "/run/enginex/trim-request"
-	reclaimDropCachesPath = "/proc/sys/vm/drop_caches"
-	perfTuneExecutable    = os.Executable
-	perfTuneBundlePath    = "/data/enginex/bundle/bin/enginex-perf-tune"
-	perfTuneSystemPath    = "/usr/local/bin/enginex-perf-tune"
-	perfTuneRunner        func(ctx context.Context) error
+	reclaimMemInfoPath       = "/proc/meminfo"
+	reclaimTrimReqPath       = "/run/enginex/trim-request"
+	reclaimDropCachesPath    = "/proc/sys/vm/drop_caches"
+	reclaimAudioActivityPath = "/run/enginex/audio-activity"
+	perfTuneExecutable       = os.Executable
+	perfTuneBundlePath       = "/data/enginex/bundle/bin/enginex-perf-tune"
+	perfTuneSystemPath       = "/usr/local/bin/enginex-perf-tune"
+	perfTuneRunner           func(ctx context.Context) error
 )
 
 const (
@@ -37,6 +38,7 @@ const (
 	reclaimPressureAvailMB  = 256      // Pressure tier threshold
 	reclaimEmergencyAvailMB = 160      // Idle-only clean pagecache drop threshold
 	playingDeckFreshness    = 10 * time.Second
+	audioActivityFreshness  = 15 * time.Second
 )
 
 type procMemInfo struct {
@@ -104,33 +106,35 @@ type ReclaimResult struct {
 }
 
 type memReclaimer struct {
-	mu             sync.Mutex
-	s              *Server
-	memInfoPath    string
-	trimReqPath    string
-	dropCachesPath string
-	now            func() time.Time
-	readMemStats   func(*runtime.MemStats)
-	runGC          func()
-	interval       time.Duration
-	lastGentle     time.Time
-	lastPressure   time.Time
-	lastReclaimAt  int64
-	reclaimCount   int64
-	started        bool
-	stop           chan struct{}
-	stopOnce       sync.Once
-	wg             sync.WaitGroup
+	mu                sync.Mutex
+	s                 *Server
+	memInfoPath       string
+	trimReqPath       string
+	dropCachesPath    string
+	audioActivityPath string
+	now               func() time.Time
+	readMemStats      func(*runtime.MemStats)
+	runGC             func()
+	interval          time.Duration
+	lastGentle        time.Time
+	lastPressure      time.Time
+	lastReclaimAt     int64
+	reclaimCount      int64
+	started           bool
+	stop              chan struct{}
+	stopOnce          sync.Once
+	wg                sync.WaitGroup
 }
 
 func newMemReclaimer(s *Server) *memReclaimer {
 	return &memReclaimer{
-		s:              s,
-		memInfoPath:    reclaimMemInfoPath,
-		trimReqPath:    reclaimTrimReqPath,
-		dropCachesPath: reclaimDropCachesPath,
-		now:            time.Now,
-		readMemStats:   runtime.ReadMemStats,
+		s:                 s,
+		memInfoPath:       reclaimMemInfoPath,
+		trimReqPath:       reclaimTrimReqPath,
+		dropCachesPath:    reclaimDropCachesPath,
+		audioActivityPath: reclaimAudioActivityPath,
+		now:               time.Now,
+		readMemStats:      runtime.ReadMemStats,
 		runGC: func() {
 			runtime.GC()
 			debug.FreeOSMemory()
@@ -178,16 +182,72 @@ func (r *memReclaimer) memorySnapshot() memoryHealthStats {
 	}
 }
 
-// playingDeckCount counts currently playing decks across shadow and remote-load state.
-func (s *Server) playingDeckCount() int {
+// readAudioActivity parses /run/enginex/audio-activity ("busy=0\n" or "busy=1\n"),
+// published by engine_ui_hook.c. Fresh is true only when the file exists, parses
+// cleanly, and its mtime is within audioActivityFreshness (15 s) of now.
+func readAudioActivity(path string, now time.Time) (busy, fresh bool) {
+	if path == "" {
+		return false, false
+	}
+	st, err := os.Stat(path)
+	if err != nil || st.IsDir() {
+		return false, false
+	}
+	age := now.Sub(st.ModTime())
+	if age > audioActivityFreshness || age < -audioActivityFreshness {
+		return false, false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		switch strings.TrimSpace(line) {
+		case "busy=0":
+			return false, true
+		case "busy=1":
+			return true, true
+		}
+	}
+	return false, false
+}
+
+func (s *Server) audioActivityPath() string {
+	if s != nil && s.reclaim != nil {
+		s.reclaim.mu.Lock()
+		p := s.reclaim.audioActivityPath
+		s.reclaim.mu.Unlock()
+		if p != "" {
+			return p
+		}
+	}
+	return reclaimAudioActivityPath
+}
+
+// playbackTelemetry inspects both QML deck telemetry (shadow/remote/mergedDevices)
+// and engine_ui_hook.c's /run/enginex/audio-activity heartbeat.
+//
+// It FAILS CLOSED: confirmedIdle is true ONLY when
+//
+//	(a) fresh QML telemetry explicitly confirms 0 playing decks AND audio-activity
+//	    does not report busy=1, OR
+//	(b) audio-activity is fresh and explicitly reports busy=0 (and QML telemetry
+//	    does not report any playing deck).
+//
+// If neither source is fresh, confirmedIdle is false so drop_caches and live SD
+// rebinds never fire during unmonitored standalone playback.
+func (s *Server) playbackTelemetry() (playingDecks int, confirmedIdle bool) {
 	if s == nil {
-		return 0
+		return 0, false
 	}
 	now := time.Now()
 	playing := map[int]bool{}
+	qmlFresh := false
+	otherPlaying := false
 	if s.shadow != nil {
 		s.shadow.mu.Lock()
 		if !s.shadow.ownAt.IsZero() && now.Sub(s.shadow.ownAt) <= playingDeckFreshness {
+			qmlFresh = true
 			for _, d := range s.shadow.own {
 				if d.Playing || d.Cue {
 					playing[d.Deck] = true
@@ -195,10 +255,16 @@ func (s *Server) playingDeckCount() int {
 			}
 		}
 		if !s.shadow.clockAt.IsZero() && now.Sub(s.shadow.clockAt) <= playingDeckFreshness {
+			qmlFresh = true
 			for _, d := range s.shadow.clockDecks {
 				if d.Playing || d.Cue {
 					playing[d.Deck] = true
 				}
+			}
+		}
+		for _, p := range s.shadow.peerDecks {
+			if !p.Stale && now.Sub(p.at) <= playingDeckFreshness && p.Playing {
+				otherPlaying = true
 			}
 		}
 		s.shadow.mu.Unlock()
@@ -206,6 +272,7 @@ func (s *Server) playingDeckCount() int {
 	if s.remote != nil {
 		s.remote.mu.Lock()
 		if !s.remote.stateAt.IsZero() && now.Sub(s.remote.stateAt) <= playingDeckFreshness {
+			qmlFresh = true
 			for _, d := range s.remote.decks {
 				if d.Playing {
 					playing[d.Deck] = true
@@ -214,10 +281,32 @@ func (s *Server) playingDeckCount() int {
 		}
 		s.remote.mu.Unlock()
 	}
-	if len(playing) == 0 && s.anyDeckPlaying() {
-		return 1
+	for _, dev := range s.mergedDevices() {
+		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
+			continue
+		}
+		if dev.Playing || dev.PlayState1 == cdjCuePlay {
+			otherPlaying = true
+		}
 	}
-	return len(playing)
+
+	audioBusy, audioFresh := readAudioActivity(s.audioActivityPath(), now)
+	qmlPlaying := len(playing) > 0 || otherPlaying
+	audioReportsBusy := audioFresh && audioBusy
+	audioReportsIdle := audioFresh && !audioBusy
+
+	playingDecks = len(playing)
+	if playingDecks == 0 && (otherPlaying || audioReportsBusy) {
+		playingDecks = 1
+	}
+	confirmedIdle = !qmlPlaying && !audioReportsBusy && (qmlFresh || audioReportsIdle)
+	return playingDecks, confirmedIdle
+}
+
+// playingDeckCount counts currently playing decks across shadow, remote-load, and audio-activity telemetry.
+func (s *Server) playingDeckCount() int {
+	count, _ := s.playbackTelemetry()
+	return count
 }
 
 func touchTrimRequest(path string, now time.Time) bool {
@@ -233,7 +322,7 @@ func touchTrimRequest(path string, now time.Time) bool {
 }
 
 // dropCleanPageCache writes ONLY "1\n" (clean pagecache) to drop_caches.
-// It NEVER writes "3" and must ONLY be called when zero decks are playing.
+// It NEVER writes "3" and must ONLY be called when idle playback state is confirmed.
 func dropCleanPageCache(path string) bool {
 	if path == "" {
 		return false
@@ -292,7 +381,7 @@ func (r *memReclaimer) step() (ran bool) {
 	if ms.HeapIdle > ms.HeapReleased {
 		reclaimableIdle = ms.HeapIdle - ms.HeapReleased
 	}
-	playing := r.s.playingDeckCount() > 0
+	_, confirmedIdle := r.s.playbackTelemetry()
 
 	// Pressure tier: MemAvailable < 256 MiB (cooldown >= 45s).
 	if hasMemInfo && availMB < reclaimPressureAvailMB && (lastPressure.IsZero() || now.Sub(lastPressure) >= reclaimPressureCooldown) {
@@ -301,8 +390,9 @@ func (r *memReclaimer) step() (ran bool) {
 			runGC()
 		}
 		_ = touchTrimRequest(trimPath, now)
-		// Emergency idle tier: ONLY when ALL decks are stopped and MemAvailable < 160 MiB, drop clean pagecache ("1\n").
-		if !playing && availMB < reclaimEmergencyAvailMB {
+		// Emergency idle tier: ONLY when fresh telemetry explicitly confirms idle and
+		// MemAvailable < 160 MiB, drop clean pagecache ("1\n").
+		if confirmedIdle && availMB < reclaimEmergencyAvailMB {
 			_ = dropCleanPageCache(dropPath)
 		}
 		r.mu.Lock()
@@ -315,9 +405,9 @@ func (r *memReclaimer) step() (ran bool) {
 	}
 
 	// Gentle tier: HeapIdle-HeapReleased > 16 MiB OR MemAvailable < 384 MiB (cooldown >= 60s),
-	// only when NOT playing OR MemAvailable < 256 MiB.
+	// only when confirmed idle OR MemAvailable < 256 MiB.
 	gentleNeeded := reclaimableIdle > reclaimHeapIdleBytes || (hasMemInfo && availMB < reclaimGentleAvailMB)
-	gentleAllowed := !playing || (hasMemInfo && availMB < reclaimPressureAvailMB)
+	gentleAllowed := confirmedIdle || (hasMemInfo && availMB < reclaimPressureAvailMB)
 	if gentleNeeded && gentleAllowed && (lastGentle.IsZero() || now.Sub(lastGentle) >= reclaimGentleCooldown) {
 		r.evictCaches(false)
 		if runGC != nil {
@@ -350,14 +440,14 @@ func (r *memReclaimer) ReclaimNow() ReclaimResult {
 		readMS(&beforeMS)
 	}
 
-	playingDecks := r.s.playingDeckCount()
+	playingDecks, confirmedIdle := r.s.playbackTelemetry()
 	r.evictCaches(true)
 	if runGC != nil {
 		runGC()
 	}
 	trimmed := touchTrimRequest(trimPath, now)
 	dropped := false
-	if playingDecks == 0 {
+	if confirmedIdle {
 		dropped = dropCleanPageCache(dropPath)
 	}
 
@@ -448,7 +538,8 @@ func resolvePerfTuneScript() string {
 }
 
 // triggerPerfTuneAsync applies the updated perf_profile asynchronously via
-// enginex-perf-tune with a bounded timeout. No-op in unit tests unless
+// enginex-perf-tune with serialized/coalesced execution and a bounded timeout
+// canceled immediately when s.closed closes. No-op in unit tests unless
 // perfTuneRunner is explicitly injected.
 func (s *Server) triggerPerfTuneAsync() {
 	runner := perfTuneRunner
@@ -460,32 +551,61 @@ func (s *Server) triggerPerfTuneAsync() {
 		s.closeMu.Unlock()
 		return
 	}
+	s.perfTuneMu.Lock()
+	if s.perfTuneRunning {
+		s.perfTunePending = true
+		s.perfTuneMu.Unlock()
+		s.closeMu.Unlock()
+		return
+	}
+	s.perfTuneRunning = true
+	s.perfTunePending = false
 	s.perfTuneWG.Add(1)
+	s.perfTuneMu.Unlock()
 	s.closeMu.Unlock()
+
 	go func() {
 		defer s.perfTuneWG.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		go func() {
+		for {
 			select {
 			case <-s.closed:
-				cancel()
-			case <-ctx.Done():
+				s.perfTuneMu.Lock()
+				s.perfTuneRunning = false
+				s.perfTunePending = false
+				s.perfTuneMu.Unlock()
+				return
+			default:
 			}
-		}()
-		if runner != nil {
-			if err := runner(ctx); err != nil {
-				log.Printf("stream-sync: perf-tune failed: %v", err)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			stopCancel := make(chan struct{})
+			go func() {
+				select {
+				case <-s.closed:
+					cancel()
+				case <-stopCancel:
+				}
+			}()
+			if runner != nil {
+				if err := runner(ctx); err != nil && ctx.Err() == nil {
+					log.Printf("stream-sync: perf-tune failed: %v", err)
+				}
+			} else if script := resolvePerfTuneScript(); script != "" {
+				cmd := exec.CommandContext(ctx, script, "--if-changed")
+				if out, err := cmd.CombinedOutput(); err != nil && ctx.Err() == nil {
+					log.Printf("stream-sync: enginex-perf-tune failed: %v (%s)", err, strings.TrimSpace(string(out)))
+				}
 			}
-			return
-		}
-		script := resolvePerfTuneScript()
-		if script == "" {
-			return
-		}
-		cmd := exec.CommandContext(ctx, script, "--if-changed")
-		if out, err := cmd.CombinedOutput(); err != nil && ctx.Err() == nil {
-			log.Printf("stream-sync: enginex-perf-tune failed: %v (%s)", err, strings.TrimSpace(string(out)))
+			close(stopCancel)
+			cancel()
+
+			s.perfTuneMu.Lock()
+			if !s.perfTunePending {
+				s.perfTuneRunning = false
+				s.perfTuneMu.Unlock()
+				return
+			}
+			s.perfTunePending = false
+			s.perfTuneMu.Unlock()
 		}
 	}()
 }

@@ -289,29 +289,104 @@ static void test_led_brightness_fixes(void) {
     assert(fake_seq_calls >= before + 2 && fake_seq_last_rgb[0] == 3);
     for (uintptr_t i = 0; i < 40; i++) assert(snd_seq_close((void *)(uintptr_t)(0x2000 + i * 16)) == 0);
 
+    // 5. TOCTOU guard: led_read_initial_settings() must never clobber a newer led_replay() once led_init_done == 1.
+    led_replay(80);
+    led_read_initial_settings(); // settings still has led_brightness=40
+    assert(__atomic_load_n(&led_pct, __ATOMIC_ACQUIRE) == 80);
+
+    // 6. Unified 10..100 clamp in lim_poll_once(): out-of-range values clamp instead of reverting to 100.
+    write_file(settings, "led_brightness=5\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&led_pct, __ATOMIC_ACQUIRE) == 10);
+    write_file(settings, "led_brightness=150\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&led_pct, __ATOMIC_ACQUIRE) == 100);
+
     __atomic_store_n(&seq_direct_cache, saved_direct, __ATOMIC_RELEASE);
     __atomic_store_n(&seq_close_cache, saved_close, __ATOMIC_RELEASE);
     hook_test_engine = 0;
     unlink(settings);
     four_deck_settings = saved_settings;
-    puts("Pad LED Brightness fixes (startup sync, snd_seq_close, >32 handles, smooth curve): PASS");
+    puts("Pad LED Brightness fixes (startup sync, TOCTOU guard, 10..100 clamp, snd_seq_close, >32 handles, smooth curve): PASS");
 }
 
-// Addendum #2 (#38): Non-RT malloc_trim(0) reclamation via trim-request + auto_gc=1.
+static void read_text_file(const char *path, char *buf, size_t cap) {
+    FILE *f = fopen(path, "r");
+    assert(f);
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = 0;
+    fclose(f);
+}
+
+// Addendum #2 (#38) + R2 P1 #4: Non-RT malloc_trim(0) reclamation via trim-request + opt-in auto_gc=1
+// gated strictly on !audio_busy, plus lock-free audio-activity heartbeat file for mem_reclaim.go.
 static void test_non_rt_malloc_trim(void) {
     const char *saved_trim = trim_request_path;
-    char tpath[sizeof dir + 32];
+    const char *saved_act = audio_activity_path;
+    const char *saved_settings = four_deck_settings;
+    void *saved_orig = dsp_originals[DSP_MASTER];
+    char tpath[sizeof dir + 32], apath[sizeof dir + 32], spath[sizeof dir + 32];
     snprintf(tpath, sizeof tpath, "%s/trim-request", dir);
+    snprintf(apath, sizeof apath, "%s/audio-activity", dir);
+    snprintf(spath, sizeof spath, "%s/auto-gc.conf", dir);
     trim_request_path = tpath;
+    audio_activity_path = apath;
+    four_deck_settings = spath;
+    dsp_originals[DSP_MASTER] = (void *)noop_master_cb;
+
+    // Reset audio-activity & trim state (earlier tests may have called hook_master_output).
+    unlink(apath);
     trim_last_ms = 0;
     trim_baseline_ms = 0;
     trim_last_stat_ms = 0;
     trim_prev_valid = 0;
     trim_last_path[0] = 0;
+    __atomic_store_n(&sc_audio_activity_seq, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&sc_master_audio_observed, 0, __ATOMIC_RELEASE);
+    audio_activity_last_seq = 0;
+    last_audio_active_mono_ms = 0;
+    audio_activity_pub_valid = 0;
+    audio_activity_pub_busy = 0;
+    audio_activity_pub_mono_ms = 0;
+    audio_activity_last_path[0] = 0;
     __atomic_store_n(&trim_call_count, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&auto_gc_enabled, 1, __ATOMIC_RELEASE);
 
-    // No file yet at t=1000ms -> sets baseline, no trim.
+    // Default auto_gc_enabled is 0 (opt-in only), and missing auto_gc= in settings.conf keeps it 0.
+    assert(__atomic_load_n(&auto_gc_enabled, __ATOMIC_RELAXED) == 0);
+    write_file(spath, "led_brightness=100\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&auto_gc_enabled, __ATOMIC_RELAXED) == 0);
+    write_file(spath, "led_brightness=100\nauto_gc=1\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&auto_gc_enabled, __ATOMIC_RELAXED) == 1);
+    trim_baseline_ms = 0;
+    trim_last_ms = 0;
+    trim_last_stat_ms = 0;
+    trim_prev_valid = 0;
+    __atomic_store_n(&trim_call_count, 0u, __ATOMIC_RELEASE);
+
+    // Before hook_master_output has ever been observed, audio-activity is NOT published (fail-closed).
+    assert(audio_activity_publish_at(1000ULL, 0) == 0);
+    assert(access(apath, F_OK) != 0);
+
+    // Silent master callback sets sc_master_audio_observed without bumping sc_audio_activity_seq -> busy=0.
+    float sl[64] = {0}, sr[64] = {0};
+    sl[0] = 5e-4f;
+    sr[0] = -5e-4f;
+    float *souts[2] = {sl, sr};
+    hook_master_output(NULL, NULL, 0, NULL, 2, souts, 64);
+    assert(__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED) == 1);
+    assert(__atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED) == 0u);
+    assert(audio_activity_update(1000ULL) == 0);
+    assert(audio_activity_publish_at(1000ULL, 0) == 1);
+    char abuf[32];
+    read_text_file(apath, abuf, sizeof abuf);
+    assert(strcmp(abuf, "busy=0\n") == 0);
+    // Heartbeat throttled until +4000ms when state is unchanged.
+    assert(audio_activity_publish_at(4999ULL, 0) == 0);
+    assert(audio_activity_publish_at(5000ULL, 0) == 1);
+
+    // No trim-request file yet at t=1000ms -> sets baseline, no trim.
     assert(trim_check_at(1000ULL, 1) == 0);
     assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 0u);
 
@@ -330,9 +405,27 @@ static void test_non_rt_malloc_trim(void) {
     assert(trim_check_at(33000ULL, 1) == 1);
     assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 2u);
 
-    // Auto-GC periodic trim at +300s (t=333000ms) with auto_gc=1.
-    assert(trim_check_at(332999ULL, 0) == 0);
-    assert(trim_check_at(333000ULL, 0) == 1);
+    // Active audio (|x| > 1e-3f) marks audio_busy=1, publishes busy=1 immediately, and BLOCKS
+    // periodic auto_gc=1 malloc_trim(0) even past +300s!
+    sl[10] = 0.05f;
+    hook_master_output(NULL, NULL, 0, NULL, 2, souts, 64);
+    assert(__atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED) == 1u);
+    assert(audio_activity_update(332000ULL) == 1);
+    assert(audio_activity_publish_at(332000ULL, 1) == 1);
+    read_text_file(apath, abuf, sizeof abuf);
+    assert(strcmp(abuf, "busy=1\n") == 0);
+    // At t=333000ms (+300s since last trim, only 1s since audio active) -> BLOCKED!
+    assert(trim_check_at(333000ULL, 0) == 0);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 2u);
+    // At t=336999ms (4999ms since audio active) -> still busy, still BLOCKED!
+    assert(trim_check_at(336999ULL, 0) == 0);
+    assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 2u);
+    // At t=337000ms (5000ms since last audio active) -> idle! Publishes busy=0 and runs periodic auto_gc!
+    assert(audio_activity_update(337000ULL) == 0);
+    assert(audio_activity_publish_at(337000ULL, 0) == 1);
+    read_text_file(apath, abuf, sizeof abuf);
+    assert(strcmp(abuf, "busy=0\n") == 0);
+    assert(trim_check_at(337000ULL, 0) == 1);
     assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 3u);
 
     // auto_gc=0 disables periodic 300s trim while explicit trim-request still works.
@@ -344,9 +437,157 @@ static void test_non_rt_malloc_trim(void) {
     assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 4u);
 
     unlink(tpath);
-    __atomic_store_n(&auto_gc_enabled, 1, __ATOMIC_RELEASE);
+    unlink(apath);
+    unlink(spath);
+    __atomic_store_n(&auto_gc_enabled, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&sc_master_audio_observed, 0, __ATOMIC_RELEASE);
     trim_request_path = saved_trim;
-    puts("non-RT malloc_trim(0) via trim-request (30s rate limit) + auto_gc (300s): PASS");
+    audio_activity_path = saved_act;
+    four_deck_settings = saved_settings;
+    dsp_originals[DSP_MASTER] = saved_orig;
+    puts("non-RT malloc_trim(0) opt-in auto_gc + audio-activity !busy gate + atomic heartbeat: PASS");
+}
+
+static uint64_t ntp_test_mono;
+static int64_t ntp_test_wall;
+static uint64_t ntp_get_mono(void) { return ntp_test_mono; }
+static int64_t ntp_get_wall(void) { return ntp_test_wall; }
+
+// R2 P0 #2 + P2 #10: Sticky signed NTP jump window in fx_selector_poll_mode (uncapped forward +2h,
+// backward -1h, surviving idle check_req==0 ticks, expiring after 5000ms monotonic) and drift-based wall_stepped.
+static void test_fx_selector_ntp_jumps_and_wall_stepped(void) {
+    const char *saved_cfx_ready = cfx_ready_path;
+    const char *saved_px_ready = px_ready_path;
+    const char *saved_px_req = px_req_path;
+    const char *saved_px_ack = px_ack_path;
+    int saved_cfx_inst = cfx_installed;
+    int saved_px_supp = fx_selector_supported;
+
+    char cfx_r[sizeof dir + 32], px_r[sizeof dir + 32], px_q[sizeof dir + 32], px_a[sizeof dir + 32];
+    snprintf(cfx_r, sizeof cfx_r, "%s/cfx.ready", dir);
+    snprintf(px_r, sizeof px_r, "%s/px.ready", dir);
+    snprintf(px_q, sizeof px_q, "%s/fx-selector.request", dir);
+    snprintf(px_a, sizeof px_a, "%s/fx-selector.ack", dir);
+
+    assert(sc_pfx_routes_init());
+    cfx_ready_path = cfx_r;
+    px_ready_path = px_r;
+    px_req_path = px_q;
+    px_ack_path = px_a;
+    cfx_installed = 1;
+    fx_selector_supported = 1;
+    memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
+    memset(&px_ready_state, 0, sizeof px_ready_state);
+    px_last_request = 0;
+    px_prev_mono_ms = 0;
+    px_prev_wall_ms = 0;
+    wall_jump_until_mono = 0;
+    wall_jump_delta_ms = 0;
+    hook_test_mono_ms = ntp_get_mono;
+    hook_test_wall_ms = ntp_get_wall;
+
+    // 1. Prime baselines at mono=10000, wall=1000000000.
+    ntp_test_mono = 10000ULL;
+    ntp_test_wall = 1000000000LL;
+    cfx_poll();
+    fx_selector_poll_mode(0);
+    assert(cfx_ready_state.written == 1 && cfx_ready_state.hb_ms == 10000ULL);
+    assert(px_ready_state.written == 1 && px_ready_state.hb_ms == 10000ULL);
+
+    // 2. Normal 400ms advance (drift == 0) must NOT trigger wall_stepped.
+    ntp_test_mono = 10400ULL;
+    ntp_test_wall = 1000000400LL;
+    cfx_poll();
+    fx_selector_poll_mode(0);
+    assert(cfx_ready_state.hb_ms == 10000ULL);
+    assert(px_ready_state.hb_ms == 10000ULL);
+
+    // 3. Large forward NTP jump (+2h = +7,200,000 ms) with an idle check_req==0 tick BEFORE check_req==1.
+    //    Request was generated pre-jump with expires = pre_wall + 2000.
+    char req[128], ack[128];
+    unsigned long long pre_exp_fwd = (unsigned long long)(1000000400LL + 2000LL);
+    snprintf(req, sizeof req, "1 2 101 %u %u %llu\n", 0x35800000u, 0x36000000u, pre_exp_fwd);
+    write_file(px_q, req);
+    ntp_test_mono = 10500ULL;
+    ntp_test_wall = 1000000500LL + 7200000LL; // +2h jump!
+    cfx_poll();
+    assert(cfx_ready_state.hb_ms == 10500ULL); // wall_stepped triggered immediately (< 850ms mono)!
+    fx_selector_poll_mode(0); // idle tick observes jump & arms sticky 5000ms monotonic window
+    assert(px_ready_state.hb_ms == 10500ULL); // wall_stepped triggered immediately!
+    assert(access(px_a, F_OK) != 0);          // check_req==0 did not consume request yet
+
+    // Next tick: check_req==1 arrives 200ms later (dwall - dmono == 0 on THIS tick!).
+    ntp_test_mono = 10700ULL;
+    ntp_test_wall = 1000000700LL + 7200000LL;
+    fx_selector_poll_mode(1);
+    assert(px_last_request == 101ULL);
+    read_text_file(px_a, ack, sizeof ack);
+    assert(strncmp(ack, "1 2 101 ", 8) == 0);
+    unlink(px_a);
+
+    // Post-jump request (using new wall clock) also accepted while sticky window is armed!
+    unsigned long long post_exp_fwd = (unsigned long long)(ntp_test_wall + 2000LL);
+    snprintf(req, sizeof req, "1 3 102 %u %u %llu\n", 0x35800000u, 0x36000000u, post_exp_fwd);
+    write_file(px_q, req);
+    ntp_test_mono = 10800ULL;
+    ntp_test_wall += 100LL;
+    fx_selector_poll_mode(1);
+    assert(px_last_request == 102ULL);
+    unlink(px_a);
+
+    // Once the 5000ms monotonic window expires (mono=15500 >= 10500+5000), a stale pre-jump request is rejected.
+    snprintf(req, sizeof req, "1 4 103 %u %u %llu\n", 0x35800000u, 0x36000000u, pre_exp_fwd);
+    write_file(px_q, req);
+    ntp_test_mono = 15600ULL;
+    ntp_test_wall += 4800LL;
+    fx_selector_poll_mode(1);
+    assert(px_last_request == 102ULL);
+    assert(access(px_a, F_OK) != 0);
+
+    // 4. Large backward NTP jump (-1h = -3,600,000 ms) with an idle check_req==0 tick BEFORE check_req==1.
+    unsigned long long pre_exp_bwd = (unsigned long long)(ntp_test_wall + 2000LL);
+    snprintf(req, sizeof req, "1 1 104 %u %u %llu\n", 0x35800000u, 0x36000000u, pre_exp_bwd);
+    write_file(px_q, req);
+    ntp_test_mono = 15700ULL;
+    ntp_test_wall = ntp_test_wall + 100LL - 3600000LL; // -1h jump!
+    cfx_poll();
+    assert(cfx_ready_state.hb_ms == 15700ULL); // backward drift (-3.6M < -500) triggers wall_stepped!
+    fx_selector_poll_mode(0);                  // idle tick arms sticky backward jump window
+    assert(px_ready_state.hb_ms == 15700ULL);
+    assert(access(px_a, F_OK) != 0);
+
+    ntp_test_mono = 15900ULL;
+    ntp_test_wall += 200LL;
+    fx_selector_poll_mode(1);
+    assert(px_last_request == 104ULL);
+    read_text_file(px_a, ack, sizeof ack);
+    assert(strncmp(ack, "1 1 104 ", 8) == 0);
+
+    // 5. Small negative drift (-600ms < -500ms) after 100ms mono triggers wall_stepped (old code missed > -1000ms!).
+    ntp_test_mono = 16000ULL;
+    ntp_test_wall = ntp_test_wall + 100LL - 600LL;
+    cfx_poll();
+    assert(cfx_ready_state.hb_ms == 16000ULL);
+
+    hook_test_mono_ms = NULL;
+    hook_test_wall_ms = NULL;
+    unlink(cfx_r);
+    unlink(px_r);
+    unlink(px_q);
+    unlink(px_a);
+    cfx_ready_path = saved_cfx_ready;
+    px_ready_path = saved_px_ready;
+    px_req_path = saved_px_req;
+    px_ack_path = saved_px_ack;
+    cfx_installed = saved_cfx_inst;
+    fx_selector_supported = saved_px_supp;
+    memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
+    memset(&px_ready_state, 0, sizeof px_ready_state);
+    px_prev_mono_ms = 0;
+    px_prev_wall_ms = 0;
+    wall_jump_until_mono = 0;
+    wall_jump_delta_ms = 0;
+    puts("fx_selector_poll_mode sticky NTP jump (+2h/-1h + idle check_req==0) & wall_stepped drift: PASS");
 }
 
 // PRIME 4+ internal 2.5" SATA bay (ff500000.usb / port 1-1.4 / JMicron JMS578 152d:0578)
@@ -613,6 +854,7 @@ int main(void) {
     test_legacy_hifi_setting_ignored();
     test_led_brightness_fixes();
     test_non_rt_malloc_trim();
+    test_fx_selector_ntp_jumps_and_wall_stepped();
     test_p4p_sata_sqlite_mmap();
     test_runtime_hooks();
     test_publish();

@@ -36,10 +36,9 @@ fi
 case $idle_poll in .1|0.1|.5|0.5|1|2|5|10) ;; *) idle_poll=5 ;; esac
 watch_sys=${ENGINEX_SYS_ROOT:-/sys}
 read_sys_var() {
+    eval "$2="
     if [ -r "$1" ]; then
-        IFS= read -r "$2" < "$1" 2>/dev/null || eval "$2="
-    else
-        eval "$2="
+        { IFS= read -r "$2" < "$1"; } 2>/dev/null || :
     fi
 }
 read_thermal_state_var() {
@@ -76,6 +75,16 @@ restore_kernel_thermal() {
         fi
     done
 }
+# Safe-mode reverts the runtime EngineX NTP drop-in so systemd-timesyncd uses stock servers.
+restore_stock_timesync() {
+    _rst_conf=${ENGINEX_TIMESYNCD_DROPIN:-/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf}
+    if [ -e "$_rst_conf" ] || [ -L "$_rst_conf" ]; then
+        rm -f "$_rst_conf" 2>/dev/null || :
+        if command -v systemctl >/dev/null 2>&1 && [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ]; then
+            systemctl restart --no-block systemd-timesyncd.service >/dev/null 2>&1 || :
+        fi
+    fi
+}
 # When /data takes no more data, the failure counter (and its window) and the safe-mode marker are kept in the
 # run-time directory for the rest of this boot, with the same meaning. That copy is the newer one: it
 # exists only while /data refuses the write, and a write that works again drops it.
@@ -92,12 +101,11 @@ record() {
 }
 state() { if [ -f "$run_ui/$1" ]; then cat "$run_ui/$1" 2>/dev/null; elif [ -f "$UI/$1" ]; then cat "$UI/$1" 2>/dev/null; fi; }   # a builtin test, no extra fork
 read_state_var() {
+    eval "$2="
     if [ -f "$run_ui/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$run_ui/$1" || eval "$2="
+        { IFS= read -r "$2" < "$run_ui/$1"; } 2>/dev/null || :
     elif [ -f "$UI/$1" ]; then
-        IFS= read -r "$2" 2>/dev/null < "$UI/$1" || eval "$2="
-    else
-        eval "$2="
+        { IFS= read -r "$2" < "$UI/$1"; } 2>/dev/null || :
     fi
 }
 has_marker() { [ -e "$UI/$1" ] || [ -e "$run_ui/$1" ]; }
@@ -192,6 +200,7 @@ quarantine() {
         { printf '' > "$primary_ui/mods-quarantined"; } 2>/dev/null || :
     fi
     restore_kernel_thermal
+    restore_stock_timesync
 }
 fallback() {
     case $1 in ui-ready-timeout|crash-loop|previous-fallback) ;; *) return 2 ;; esac

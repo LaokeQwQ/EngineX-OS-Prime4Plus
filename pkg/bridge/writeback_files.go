@@ -615,15 +615,29 @@ func CleanWriteBackLeftoversCtxKeys(ctx context.Context, mount string, keys *rek
 		if ctx.Err() != nil {
 			return n
 		}
-		for _, pattern := range []string{".enginex-*.tmp", ".bak-*.tmp"} {
-			matches, _ := filepath.Glob(filepath.Join(mount, rel, pattern))
-			for _, path := range matches {
-				if ctx.Err() != nil {
-					return n
+		dirPath := filepath.Join(mount, rel)
+		entries, err := os.ReadDir(dirPath)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ctx.Err() != nil {
+				return n
+			}
+			name := ent.Name()
+			matched := false
+			for _, pattern := range []string{".enginex-*.tmp", ".bak-*.tmp"} {
+				if ok, _ := filepath.Match(pattern, name); ok {
+					matched = true
+					break
 				}
-				if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && rbstate.RemoveFile(path) == nil {
-					n++
-				}
+			}
+			if !matched {
+				continue
+			}
+			path := filepath.Join(dirPath, name)
+			if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && rbstate.RemoveFile(path) == nil {
+				n++
 			}
 		}
 	}

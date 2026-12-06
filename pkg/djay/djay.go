@@ -113,26 +113,65 @@ func Discover(mountRoot string) ([]Library, error) {
 	return libraries, nil
 }
 
-func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
-	abs, err := filepath.Abs(dbPath)
-	if err != nil {
-		return nil, err
+func hasSQLiteSidecar(dbPath string) bool {
+	for _, suffix := range []string{"-wal", "-journal"} {
+		if st, err := os.Stat(dbPath + suffix); err == nil && st.Size() > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidNonNegFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+func isValidPosFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
+}
+
+func openDjaySQLite(abs string, immutable bool) (*sql.DB, error) {
+	rawQuery := "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)"
+	if immutable {
+		rawQuery = "mode=ro&immutable=1&_pragma=query_only(1)&_pragma=busy_timeout(1000)"
 	}
 	u := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(abs),
-		RawQuery: "mode=ro&immutable=1&_pragma=query_only(1)&_pragma=busy_timeout(1000)",
+		RawQuery: rawQuery,
 	}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
+	return db, nil
+}
+
+func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	useImmutable := !hasSQLiteSidecar(abs)
+	db, err := openDjaySQLite(abs, useImmutable)
+	if err != nil {
+		return nil, err
+	}
 
 	ctx := context.Background()
 
 	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table'")
+	if err != nil && !useImmutable {
+		// On a read-only filesystem, opening a WAL DB without immutable=1 may fail to create -shm.
+		_ = db.Close()
+		db, err = openDjaySQLite(abs, true)
+		if err != nil {
+			return nil, err
+		}
+		rows, err = db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table'")
+	}
+	defer db.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -258,6 +297,7 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 	tracksByID := make(map[string]*Track)
 	var allTracks []Track
 	var posDurs []float64
+	resolver := newTrackPathResolver(mountRoot)
 
 	for tRows.Next() {
 		var idVal any
@@ -274,7 +314,7 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 			continue
 		}
 
-		absPath, relPath, ok := resolveTrackPath(mountRoot, rawPath)
+		absPath, relPath, ok := resolver.resolve(rawPath)
 		if !ok {
 			continue
 		}
@@ -284,8 +324,21 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 			title = strings.TrimSuffix(filepath.Base(absPath), filepath.Ext(absPath))
 		}
 
-		if durVal.Float64 > 0 {
-			posDurs = append(posDurs, durVal.Float64)
+		bpm := bpmVal.Float64
+		if !isValidPosFinite(bpm) {
+			bpm = 0
+		}
+		dur := durVal.Float64
+		if !isValidPosFinite(dur) {
+			dur = 0
+		}
+		offset := offsetVal.Float64
+		if math.IsNaN(offset) || math.IsInf(offset, 0) {
+			offset = 0
+		}
+
+		if dur > 0 {
+			posDurs = append(posDurs, dur)
 		}
 
 		t := &Track{
@@ -294,9 +347,9 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 			Artist:         artistVal.String,
 			Album:          albumVal.String,
 			Key:            keyVal.String,
-			BPM:            bpmVal.Float64,
-			DurationSec:    durVal.Float64,
-			BeatGridOffset: offsetVal.Float64,
+			BPM:            bpm,
+			DurationSec:    dur,
+			BeatGridOffset: offset,
 			RelativePath:   relPath,
 			AbsPath:        absPath,
 		}
@@ -435,6 +488,9 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 					var colorVal any
 
 					if err := cRows.Scan(&trIDVal, &slotVal, &posVal, &labelVal, &colorVal); err == nil {
+						if !posVal.Valid || !isValidNonNegFinite(posVal.Float64) {
+							continue
+						}
 						trID := fmt.Sprintf("%v", trIDVal)
 						slot, _ := strconv.Atoi(fmt.Sprintf("%v", slotVal))
 						rawCues = append(rawCues, rawCue{
@@ -498,6 +554,9 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 					var labelVal sql.NullString
 
 					if err := lRows.Scan(&trIDVal, &slotVal, &startVal, &lenVal, &labelVal); err == nil {
+						if !startVal.Valid || !lenVal.Valid || !isValidNonNegFinite(startVal.Float64) || !isValidPosFinite(lenVal.Float64) {
+							continue
+						}
 						trID := fmt.Sprintf("%v", trIDVal)
 						slot, _ := strconv.Atoi(fmt.Sprintf("%v", slotVal))
 						rawLoops = append(rawLoops, rawLoop{
@@ -510,7 +569,7 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 						loopTrackIDs = append(loopTrackIDs, trID)
 						startVals = append(startVals, startVal.Float64)
 						lenVals = append(lenVals, lenVal.Float64)
-						endVals = append(endVals, math.Max(0, startVal.Float64)+math.Max(0, lenVal.Float64))
+						endVals = append(endVals, startVal.Float64+lenVal.Float64)
 					}
 				}
 				lRows.Close()
@@ -560,9 +619,13 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 
 	posScale := scaleFromEvidence(cueEv, cuePosType)
 	for _, rc := range rawCues {
+		posMS := rc.pos * posScale
+		if !isValidNonNegFinite(posMS) {
+			continue
+		}
 		cuesByTrack[rc.trID] = append(cuesByTrack[rc.trID], CuePoint{
 			Index:      rc.slot,
-			PositionMS: rc.pos * posScale,
+			PositionMS: posMS,
 			Label:      rc.label,
 			ColorHex:   rc.color,
 		})
@@ -571,10 +634,15 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 	startScale := scaleFromEvidence(startEv, loopStartType)
 	lenScale := scaleFromEvidence(lenEv, loopLenType)
 	for _, rl := range rawLoops {
+		startMS := rl.start * startScale
+		lenMS := rl.length * lenScale
+		if !isValidNonNegFinite(startMS) || !isValidPosFinite(lenMS) {
+			continue
+		}
 		loopsByTrack[rl.trID] = append(loopsByTrack[rl.trID], SavedLoop{
 			Index:    rl.slot,
-			StartMS:  rl.start * startScale,
-			LengthMS: rl.length * lenScale,
+			StartMS:  startMS,
+			LengthMS: lenMS,
 			Label:    rl.label,
 		})
 	}
@@ -682,6 +750,7 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 
 	var playlists []Playlist
 	trackMap := make(map[string]Track)
+	resolver := newTrackPathResolver(mountRoot)
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -693,7 +762,7 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 		}
 
 		m3uPath := filepath.Join(djayDir, e.Name())
-		pl, err := parseM3UFile(mountRoot, m3uPath)
+		pl, err := parseM3UFileWithResolver(mountRoot, m3uPath, resolver)
 		if err != nil || pl == nil {
 			continue
 		}
@@ -722,11 +791,19 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 }
 
 func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
+	return parseM3UFileWithResolver(mountRoot, m3uPath, newTrackPathResolver(mountRoot))
+}
+
+func parseM3UFileWithResolver(mountRoot, m3uPath string, resolver *trackPathResolver) (*Playlist, error) {
 	f, err := os.Open(m3uPath)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+
+	if resolver == nil {
+		resolver = newTrackPathResolver(mountRoot)
+	}
 
 	scanner := bufio.NewScanner(f)
 	plName := strings.TrimSuffix(filepath.Base(m3uPath), filepath.Ext(m3uPath))
@@ -751,8 +828,14 @@ func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
 		curLoops = nil
 	}
 
+	firstLine := true
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		rawLine := scanner.Text()
+		if firstLine {
+			rawLine = strings.TrimPrefix(rawLine, "\ufeff")
+			firstLine = false
+		}
+		line := strings.TrimSpace(rawLine)
 		if line == "" || line == "#EXTM3U" {
 			continue
 		}
@@ -761,8 +844,9 @@ func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
 			rest := strings.TrimPrefix(line, "#EXTINF:")
 			durStr, titlePart, ok := strings.Cut(rest, ",")
 			if ok {
-				dur, _ := strconv.ParseFloat(strings.TrimSpace(durStr), 64)
-				curDur = dur
+				if dur, derr := strconv.ParseFloat(strings.TrimSpace(durStr), 64); derr == nil && isValidPosFinite(dur) {
+					curDur = dur
+				}
 				titlePart = strings.TrimSpace(titlePart)
 				if artist, title, hasDash := strings.Cut(titlePart, " - "); hasDash {
 					curArtist = strings.TrimSpace(artist)
@@ -801,13 +885,14 @@ func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
 
 		// Audio track path
 		rawAudioPath := line
-		candPath := rawAudioPath
-		if !filepath.IsAbs(rawAudioPath) {
-			candPath = filepath.Join(filepath.Dir(m3uPath), rawAudioPath)
+		normAudioPath := strings.ReplaceAll(rawAudioPath, "\\", "/")
+		candPath := normAudioPath
+		if !filepath.IsAbs(normAudioPath) && !hasWinDrivePrefix(normAudioPath) && !strings.HasPrefix(normAudioPath, "file://") {
+			candPath = filepath.Join(filepath.Dir(m3uPath), filepath.FromSlash(normAudioPath))
 		}
-		absPath, relPath, ok := resolveTrackPath(mountRoot, candPath)
+		absPath, relPath, ok := resolver.resolve(candPath)
 		if !ok {
-			absPath, relPath, ok = resolveTrackPath(mountRoot, rawAudioPath)
+			absPath, relPath, ok = resolver.resolve(rawAudioPath)
 		}
 
 		if ok {
@@ -856,11 +941,15 @@ func parseExtDjay(line string) (bpm float64, key string, offset float64, cues []
 		v = strings.TrimSpace(v)
 		switch k {
 		case "BPM":
-			bpm, _ = strconv.ParseFloat(v, 64)
+			if parsed, err := strconv.ParseFloat(v, 64); err == nil && isValidPosFinite(parsed) {
+				bpm = parsed
+			}
 		case "KEY":
 			key = v
 		case "BEATGRID_OFFSET", "OFFSET", "BEATGRID":
-			offset, _ = strconv.ParseFloat(v, 64)
+			if parsed, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) {
+				offset = parsed
+			}
 		case "CUES":
 			cues = parseM3UCues(v)
 		case "LOOPS":
@@ -882,14 +971,17 @@ func parseM3UCues(v string) []CuePoint {
 			continue
 		}
 		parts := strings.Split(item, ":")
+		if len(parts) < 2 {
+			continue
+		}
+		posMS, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		if err != nil || !isValidNonNegFinite(posMS) {
+			continue
+		}
 		var cp CuePoint
-		if len(parts) >= 1 {
-			cp.Index, _ = strconv.Atoi(parts[0])
-		}
-		if len(parts) >= 2 {
-			cp.PositionMS, _ = strconv.ParseFloat(parts[1], 64)
-		}
-		mid := parts[min(2, len(parts)):]
+		cp.Index, _ = strconv.Atoi(strings.TrimSpace(parts[0]))
+		cp.PositionMS = posMS
+		mid := parts[2:]
 		if len(parts) >= 4 && strings.HasPrefix(parts[len(parts)-1], "#") {
 			cp.ColorHex = parseColorHex(parts[len(parts)-1])
 			mid = mid[:len(mid)-1]
@@ -909,16 +1001,18 @@ func parseM3ULoops(v string) []SavedLoop {
 			continue
 		}
 		parts := strings.Split(item, ":")
+		if len(parts) < 3 {
+			continue
+		}
+		startMS, err1 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		lengthMS, err2 := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+		if err1 != nil || err2 != nil || !isValidNonNegFinite(startMS) || !isValidPosFinite(lengthMS) {
+			continue
+		}
 		var sl SavedLoop
-		if len(parts) >= 1 {
-			sl.Index, _ = strconv.Atoi(parts[0])
-		}
-		if len(parts) >= 2 {
-			sl.StartMS, _ = strconv.ParseFloat(parts[1], 64)
-		}
-		if len(parts) >= 3 {
-			sl.LengthMS, _ = strconv.ParseFloat(parts[2], 64)
-		}
+		sl.Index, _ = strconv.Atoi(strings.TrimSpace(parts[0]))
+		sl.StartMS = startMS
+		sl.LengthMS = lengthMS
 		if len(parts) >= 4 {
 			sl.Label = strings.Join(parts[3:], ":")
 		}
@@ -927,7 +1021,32 @@ func parseM3ULoops(v string) []SavedLoop {
 	return loops
 }
 
+func hasWinDrivePrefix(s string) bool {
+	return len(s) >= 3 && s[1] == ':' && s[2] == '/' &&
+		((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
+}
+
+type trackPathResolver struct {
+	mountClean string
+	evalMount  string
+	res        *compat.Resolver
+	resInit    bool
+}
+
+func newTrackPathResolver(mountRoot string) *trackPathResolver {
+	mountClean := filepath.Clean(mountRoot)
+	evalMount, err := filepath.EvalSymlinks(mountClean)
+	if err != nil {
+		evalMount = mountClean
+	}
+	return &trackPathResolver{mountClean: mountClean, evalMount: evalMount}
+}
+
 func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
+	return newTrackPathResolver(mountRoot).resolve(rawPath)
+}
+
+func (r *trackPathResolver) resolve(rawPath string) (string, string, bool) {
 	if rawPath == "" {
 		return "", "", false
 	}
@@ -948,45 +1067,42 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		rawVariants = []string{rawPath}
 	}
 
-	mountClean := filepath.Clean(mountRoot)
-
 	var candidates []string
 	for _, variant := range rawVariants {
-		cleaned := filepath.Clean(filepath.FromSlash(variant))
+		normVariant := strings.ReplaceAll(variant, "\\", "/")
+		if hasWinDrivePrefix(normVariant) {
+			candidates = append(candidates, filepath.Join(r.mountClean, filepath.FromSlash(normVariant[3:])))
+		}
+		cleaned := filepath.Clean(filepath.FromSlash(normVariant))
 		if filepath.IsAbs(cleaned) {
 			candidates = append(candidates, cleaned)
 			parts := strings.Split(filepath.ToSlash(cleaned), "/")
 			if len(parts) >= 3 && (parts[1] == "Volumes" || parts[1] == "media" || parts[1] == "mnt") {
 				relFromDrive := strings.Join(parts[3:], "/")
-				candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(relFromDrive)))
+				candidates = append(candidates, filepath.Join(r.mountClean, filepath.FromSlash(relFromDrive)))
 			}
 		} else {
-			candidates = append(candidates, filepath.Join(mountClean, cleaned))
+			candidates = append(candidates, filepath.Join(r.mountClean, cleaned))
 		}
 	}
 
-	evalMount, err := filepath.EvalSymlinks(mountClean)
-	if err != nil {
-		evalMount = mountClean
-	}
-
-	var res *compat.Resolver
 	for _, cand := range candidates {
 		candClean := filepath.Clean(cand)
 
-		rel, err := filepath.Rel(mountClean, candClean)
+		rel, err := filepath.Rel(r.mountClean, candClean)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 
 		st, err := os.Stat(candClean)
 		if err != nil {
-			if res == nil {
-				res, _ = compat.NewResolver(mountClean)
+			if !r.resInit {
+				r.res, _ = compat.NewResolver(r.mountClean)
+				r.resInit = true
 			}
-			if res != nil {
-				if resolvedRel, rerr := res.Resolve(filepath.ToSlash(rel)); rerr == nil {
-					resolvedAbs := filepath.Join(mountClean, filepath.FromSlash(resolvedRel))
+			if r.res != nil {
+				if resolvedRel, rerr := r.res.Resolve(filepath.ToSlash(rel)); rerr == nil {
+					resolvedAbs := filepath.Join(r.mountClean, filepath.FromSlash(resolvedRel))
 					if rst, serr := os.Stat(resolvedAbs); serr == nil && rst.Mode().IsRegular() {
 						candClean = resolvedAbs
 						rel = filepath.FromSlash(resolvedRel)
@@ -1004,7 +1120,7 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		if err != nil {
 			continue
 		}
-		relEval, err := filepath.Rel(evalMount, evalCand)
+		relEval, err := filepath.Rel(r.evalMount, evalCand)
 		if err != nil || relEval == ".." || strings.HasPrefix(relEval, ".."+string(filepath.Separator)) {
 			continue
 		}

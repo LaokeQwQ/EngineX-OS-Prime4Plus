@@ -65,8 +65,9 @@ func TestDebloatScriptCompleteOfflineAndIdempotent(t *testing.T) {
 	if strings.Contains(engine, "speed 100\n") || strings.Count(engine, "speed 1000") != 2 {
 		t.Fatal(engine)
 	}
+	// #298: stock IRQ placement in setup-prerequisites.sh must be preserved untouched.
 	prereq := read(t, root, "usr/Engine/Scripts/setup-prerequisites.sh")
-	for _, line := range []string{"ffa30000 1", "ffb20000 0", "eth0 2", "ehci_hcd 2", "ff540000 2"} {
+	for _, line := range []string{"ffa30000 1", "ffb20000 3", "eth0 1", "ehci_hcd 1", "ff540000 1"} {
 		if !strings.Contains(prereq, line) {
 			t.Fatal(prereq)
 		}

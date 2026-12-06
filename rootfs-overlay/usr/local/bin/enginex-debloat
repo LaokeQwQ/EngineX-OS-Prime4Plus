@@ -31,13 +31,8 @@ if [ -f "$scripts/engine" ]; then
     # first, in safe-mode too. A failed guard leaves the path as Engine wrote it.
     sed -i -E 's@^([[:space:]]*)UPDATE_FILE=\$\(cat /tmp/update-file-path\)[[:space:]]*$@\1UPDATE_FILE=$(/etc/enginex/engine-ui-guard update-file >/dev/null 2>\&1; cat /tmp/update-file-path)@' "$scripts/engine"
 fi
-if [ -f "$scripts/setup-prerequisites.sh" ]; then
-    sed -i -E \
-        -e 's@(set-irq-affinity.sh[[:space:]]+ffb20000[[:space:]]+)[0-9]+@\10@g' \
-        -e 's@(set-irq-affinity.sh[[:space:]]+ffa30000[[:space:]]+)[0-9]+@\11@g' \
-        -e 's@(set-irq-affinity.sh[[:space:]]+(ehci_hcd|ff540000|eth0)[[:space:]]+)[0-9]+@\12@g' \
-        "$scripts/setup-prerequisites.sh"
-fi
+# #298: stock setup-prerequisites.sh places IRQs (Audio CPU 3, GPU/USB/eth0 CPU 1),
+# leaving CPU 2 free for enginex-background.slice; do not move USB/eth0 IRQs onto CPU 2.
 if [ -f "$scripts/setup-usb-gadget.sh" ]; then
     sed -i -E 's@(^|[;[:space:]])shift1([;[:space:]]|$)@\1shift 1\2@g' "$scripts/setup-usb-gadget.sh"
 fi

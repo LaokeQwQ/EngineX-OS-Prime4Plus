@@ -274,7 +274,7 @@ func TestTailscaleLoginServeAndStop(t *testing.T) {
 	}
 	if !f.has("systemd-run --unit=enginex-tailscaled") ||
 		!f.has("--slice=enginex-background.slice") ||
-		!f.has("--property=CPUAffinity=3") ||
+		!f.has("--property=CPUAffinity=2") ||
 		!f.has("--property=IOSchedulingClass=idle") ||
 		!f.has("--tun=userspace-networking") ||
 		!f.has("--login-server=https://hs.example ") && !f.has("--login-server=https://hs.example") {
@@ -317,5 +317,32 @@ func TestTailscaleLoginServeAndStop(t *testing.T) {
 	}
 	if v.LoginServer != "https://hs.example" || !v.Forward.SSH {
 		t.Fatalf("settings lost: %+v", v)
+	}
+}
+
+func TestTailscaleRejectsNonHTTPAuthURL(t *testing.T) {
+	for _, bad := range []string{
+		"javascript:alert(1)",
+		"JAVASCRIPT:alert(document.cookie)",
+		"data:text/html,<script>alert(1)</script>",
+		"file:///etc/passwd",
+		"https:///no-host",
+	} {
+		f := &tsFake{active: true, state: "NeedsLogin", authURL: bad}
+		s := tsPollingServer(t, f)
+		view := s.tailscaleView(context.Background())
+		if view.AuthURL != "" {
+			t.Errorf("tailscaleView accepted unsafe AuthURL %q -> %q", bad, view.AuthURL)
+		}
+		s.Close()
+	}
+	for _, okURL := range []string{"https://login.tailscale.com/a/1234", "http://headscale.lan:8080/register/abc"} {
+		f := &tsFake{active: true, state: "NeedsLogin", authURL: okURL}
+		s := tsPollingServer(t, f)
+		view := s.tailscaleView(context.Background())
+		if view.AuthURL != okURL {
+			t.Errorf("tailscaleView rejected valid AuthURL %q -> %q", okURL, view.AuthURL)
+		}
+		s.Close()
 	}
 }

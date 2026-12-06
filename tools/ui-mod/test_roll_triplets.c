@@ -68,11 +68,19 @@ static void assert_straight_table(const struct engine_roll_entry table[8]) {
 }
 
 static void test_build_descriptors(void) {
+#if UINTPTR_MAX == UINT32_MAX
     assert(sizeof(struct engine_roll_entry) == 0x2c);
     assert(offsetof(struct engine_roll_entry, str_ptr) == 0x04);
     assert(offsetof(struct engine_roll_entry, str_len) == 0x08);
     assert(offsetof(struct engine_roll_entry, local_buf) == 0x0c);
     assert(offsetof(struct engine_roll_entry, qcolor) == 0x1c);
+#else
+    assert(sizeof(struct engine_roll_entry) == 0x38);
+    assert(offsetof(struct engine_roll_entry, str_ptr) == 0x08);
+    assert(offsetof(struct engine_roll_entry, str_len) == 0x10);
+    assert(offsetof(struct engine_roll_entry, local_buf) == 0x18);
+    assert(offsetof(struct engine_roll_entry, qcolor) == 0x28);
+#endif
     assert(sizeof engine_builds / sizeof *engine_builds == 1);
     assert(!strcmp(engine_builds[0].name, "5.4.0-sclive4"));
     assert(engine_builds[0].roll_table == 0x02e95a20u);
@@ -207,21 +215,6 @@ static void test_settings_and_atexit_gate(void) {
     assert(roll_hide_triplets_enabled() == 1);
     write_text(conf, "roll_hide_triplets=FALSE\n");
     assert(roll_hide_triplets_enabled() == 0);
-
-    /* 4c. mixstream_board() gates EDIT_MIXSTREAM_FX strictly to NH08 / NH08S / NH10. */
-    char prod_path[256];
-    snprintf(prod_path, sizeof prod_path, "%s/product-code", dir);
-    const char *saved_prod = product_code_path;
-    product_code_path = prod_path;
-    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 1);
-    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 1);
-    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 1);
-    write_text(prod_path, "JP07\n");  assert(mixstream_board() == 0);
-    write_text(prod_path, "JC11\n");  assert(mixstream_board() == 0);
-    write_text(prod_path, "JP21\n");  assert(mixstream_board() == 0);
-    write_text(prod_path, "JC11S\n"); assert(mixstream_board() == 0);
-    product_code_path = saved_prod;
-    unlink(prod_path);
 
     /* 4. roll_hide_triplets=1 without trailing newline enables it, but non-matching obj is ignored. */
     write_text(conf, "lang=zh-Hans\r\nroll_hide_triplets=1");

@@ -606,8 +606,10 @@ static void led_read_initial_settings(void) {
         fclose(f);
     }
     pthread_mutex_lock(&led_mu);
-    __atomic_store_n(&led_pct, led, __ATOMIC_RELEASE);
-    __atomic_store_n(&led_init_done, 1, __ATOMIC_RELEASE);
+    if (!__atomic_load_n(&led_init_done, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&led_pct, led, __ATOMIC_RELEASE);
+        __atomic_store_n(&led_init_done, 1, __ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&led_mu);
 }
 
@@ -800,7 +802,15 @@ static int ready_write(const char *path, const char *body) {
     return 0;
 }
 
+#ifdef ENGINE_UI_HOOK_TEST
+static uint64_t (*hook_test_mono_ms)(void);
+static int64_t (*hook_test_wall_ms)(void);
+#endif
+
 static uint64_t mono_ms_now(void) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (hook_test_mono_ms) return hook_test_mono_ms();
+#endif
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
@@ -1072,6 +1082,9 @@ static int cfx_ever_armed;
 static struct { int written; uint64_t hb_ms; int64_t hb_wall_ms; char path[PATH_MAX]; } cfx_ready_state;
 
 static int64_t wall_ms_now(void) {
+#ifdef ENGINE_UI_HOOK_TEST
+    if (hook_test_wall_ms) return hook_test_wall_ms();
+#endif
     struct timespec wall;
     if (clock_gettime(CLOCK_REALTIME, &wall) != 0) return 0;
     return (int64_t)wall.tv_sec * 1000LL + (int64_t)(wall.tv_nsec / 1000000L);
@@ -1094,8 +1107,8 @@ static void cfx_poll(void) {
     }
     uint64_t now_ms = mono_ms_now();
     int64_t wnow = wall_ms_now();
-    int64_t wdelta = wnow - cfx_ready_state.hb_wall_ms;
-    int wall_stepped = cfx_ready_state.written && (wdelta < -1000LL || wdelta > 1500LL);
+    int64_t drift = (wnow - cfx_ready_state.hb_wall_ms) - (int64_t)(now_ms - cfx_ready_state.hb_ms);
+    int wall_stepped = cfx_ready_state.written && (drift < -500LL || drift > 500LL);
     if (!cfx_ready_state.written || strcmp(cfx_ready_state.path, cfx_ready_path) != 0 ||
         wall_stepped || now_ms - cfx_ready_state.hb_ms >= 850ULL) {
         if (ready_touch(cfx_ready_path, "armhf-cfx-v1\n", &cfx_ready_state.written,
@@ -1108,6 +1121,20 @@ static void cfx_poll(void) {
 
 static unsigned char px_unit_ever_armed[SC_PFX_UNITS];
 static struct { int written; uint64_t hb_ms; int64_t hb_wall_ms; char path[PATH_MAX]; } px_ready_state;
+static const char *px_ready_path = "/run/enginex-fx-selector.ready";
+static const char *px_req_path = UI_ROOT "/fx-selector.request";
+static const char *px_ack_path = UI_ROOT "/fx-selector.ack";
+static unsigned long long px_last_request;
+static uint64_t px_prev_mono_ms;
+static int64_t px_prev_wall_ms;
+static uint64_t wall_jump_until_mono;
+static int64_t wall_jump_delta_ms;
+
+static int fx_time_in_window(int64_t t_ms, unsigned long long expires) {
+    if (t_ms <= 0) return 0;
+    unsigned long long ut = (unsigned long long)t_ms;
+    return ut < expires && expires - ut <= 5000ULL;
+}
 
 static int px_any_active(void) {
     struct sc_pfx_route *routes = fx_selector_supported ? sc_pfx_routes_ptr() : NULL;
@@ -1134,44 +1161,60 @@ static void fx_selector_poll_mode(int check_req) {
             sc_pfx_instance_prepare(&routes[i].dsp);
         }
     }
-    static unsigned long long last_request;
     static unsigned last_bound[SC_PFX_UNITS];
-    static uint64_t prev_mono_ms;
-    static int64_t prev_wall_ms;
     uint64_t now_ms = mono_ms_now();
     int64_t wnow = wall_ms_now();
-    /* Detect a sudden NTP wall-clock step since last poll so FX handshakes & heartbeats
-     * never wedge if systemd-timesyncd steps CLOCK_REALTIME while switching FX. */
-    unsigned long long fwd_grace_ms = 0;
-    if (prev_mono_ms != 0 && prev_wall_ms != 0) {
-        int64_t dmono = (int64_t)(now_ms - prev_mono_ms);
-        int64_t dwall = wnow - prev_wall_ms;
-        if (dwall - dmono > 500LL) {
-            int64_t jump = dwall - dmono;
-            fwd_grace_ms = jump > 30000LL ? 30000ULL : (unsigned long long)jump;
+    /* Detect sudden forward or backward NTP wall-clock steps (uncapped) and keep a sticky
+     * 5000 ms monotonic window so idle check_req==0 ticks never discard the grace before
+     * an in-flight fx-selector.request arrives. */
+    if (px_prev_mono_ms != 0 && px_prev_wall_ms != 0 && now_ms >= px_prev_mono_ms) {
+        int64_t dmono = (int64_t)(now_ms - px_prev_mono_ms);
+        int64_t dwall = wnow - px_prev_wall_ms;
+        int64_t jump = dwall - dmono;
+        if (jump < -500LL || jump > 500LL) {
+            if (wall_jump_until_mono != 0 && now_ms < wall_jump_until_mono) {
+                if ((jump > 0 && wall_jump_delta_ms <= INT64_MAX - jump) ||
+                    (jump < 0 && wall_jump_delta_ms >= INT64_MIN - jump))
+                    wall_jump_delta_ms += jump;
+                else
+                    wall_jump_delta_ms = jump;
+            } else {
+                wall_jump_delta_ms = jump;
+            }
+            wall_jump_until_mono = now_ms + 5000ULL;
         }
     }
-    prev_mono_ms = now_ms;
-    prev_wall_ms = wnow;
-    int64_t hb_wdelta = wnow - px_ready_state.hb_wall_ms;
-    int wall_stepped = px_ready_state.written && (hb_wdelta < -1000LL || hb_wdelta > 1500LL);
-    if (!px_ready_state.written || wall_stepped || now_ms - px_ready_state.hb_ms >= 850ULL) {
-        if (ready_touch("/run/enginex-fx-selector.ready", "armhf-px-v2 JC11\n",
+    px_prev_mono_ms = now_ms;
+    px_prev_wall_ms = wnow;
+    int64_t hb_drift = (wnow - px_ready_state.hb_wall_ms) - (int64_t)(now_ms - px_ready_state.hb_ms);
+    int wall_stepped = px_ready_state.written && (hb_drift < -500LL || hb_drift > 500LL);
+    if (!px_ready_state.written || strcmp(px_ready_state.path, px_ready_path) != 0 ||
+        wall_stepped || now_ms - px_ready_state.hb_ms >= 850ULL) {
+        if (ready_touch(px_ready_path, "armhf-px-v2 JC11\n",
                         &px_ready_state.written, px_ready_state.path, sizeof px_ready_state.path)) {
             px_ready_state.hb_ms = now_ms;
             px_ready_state.hb_wall_ms = wnow;
         }
     }
     if (check_req) {
-        FILE *f = fopen(UI_ROOT "/fx-selector.request", "r");
+        FILE *f = px_req_path ? fopen(px_req_path, "r") : NULL;
         unsigned unit, mode, a, b;
         unsigned long long request, expires;
         int n = f ? fscanf(f, "%u %u %llu %u %u %llu", &unit, &mode, &request, &a, &b, &expires) : 0;
         if (f) fclose(f);
-        unsigned long long millis = wnow > 0 ? (unsigned long long)wnow : 0ULL;
-        int time_ok = (millis < expires && expires - millis <= 5000ULL) ||
-                      (fwd_grace_ms > 0 && millis >= expires && millis - expires <= fwd_grace_ms);
-        if (n == 6 && time_ok && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != last_request &&
+        int jump_active = (wall_jump_until_mono != 0 && now_ms < wall_jump_until_mono);
+        int64_t adj_wnow = 0;
+        int adj_valid = 0;
+        if (jump_active) {
+            if (!((wall_jump_delta_ms < 0 && wnow > INT64_MAX + wall_jump_delta_ms) ||
+                  (wall_jump_delta_ms > 0 && wnow < INT64_MIN + wall_jump_delta_ms))) {
+                adj_wnow = wnow - wall_jump_delta_ms;
+                adj_valid = 1;
+            }
+        }
+        int time_ok = fx_time_in_window(wnow, expires) ||
+                      (adj_valid && fx_time_in_window(adj_wnow, expires));
+        if (n == 6 && time_ok && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != px_last_request &&
             (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
             (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
             if (mode != 0) {
@@ -1181,11 +1224,13 @@ static void fx_selector_poll_mode(int check_req) {
                     sc_ms_prepare(&routes[unit - 1].ms);
             }
             int reused = sc_pfx_arm(unit - 1, mode, a, b);
-            f = fopen(UI_ROOT "/fx-selector.ack.tmp", "w");
+            char ack_tmp[PATH_MAX];
+            int an = px_ack_path ? snprintf(ack_tmp, sizeof ack_tmp, "%s.tmp", px_ack_path) : -1;
+            f = (an > 0 && (size_t)an < sizeof ack_tmp) ? fopen(ack_tmp, "w") : NULL;
             if (f) {
                 fprintf(f, "%u %u %llu %u %u %llu %d\n", unit, mode, request, a, b, expires, reused);
                 int ok = !fclose(f);
-                if (ok && !rename(UI_ROOT "/fx-selector.ack.tmp", UI_ROOT "/fx-selector.ack")) last_request = request;
+                if (ok && !rename(ack_tmp, px_ack_path)) px_last_request = request;
             }
         }
     }
@@ -1287,9 +1332,19 @@ static int dp_active(void) {
 
 // Non-RT glibc heap reclamation (lim_poll thread ONLY; never touches any audio thread):
 // - Explicit trigger via /run/enginex/trim-request (rate-limited to at most once every 30s).
-// - Gentle automatic trim every 300s (5 min) when auto_gc=1 (default 1) in settings.conf.
+// - Opt-in automatic trim every 300s (5 min) when auto_gc=1 (default 0) AND audio has been
+//   silent for >= 5000 ms (never interrupts live RT audio playback with glibc arena locks).
 static const char *trim_request_path = "/run/enginex/trim-request";
-static int auto_gc_enabled = 1;
+static const char *audio_activity_path = "/run/enginex/audio-activity";
+static int auto_gc_enabled = 0;
+static uint32_t sc_audio_activity_seq;
+static int sc_master_audio_observed;
+static uint32_t audio_activity_last_seq;
+static uint64_t last_audio_active_mono_ms;
+static int audio_activity_pub_valid;
+static int audio_activity_pub_busy;
+static uint64_t audio_activity_pub_mono_ms;
+static char audio_activity_last_path[PATH_MAX];
 static uint64_t trim_last_ms;
 static uint64_t trim_baseline_ms;
 static uint64_t trim_last_stat_ms;
@@ -1298,12 +1353,85 @@ static int trim_prev_valid;
 static char trim_last_path[PATH_MAX];
 static unsigned trim_call_count;
 
+/* RT-safe lock-free audio activity probe: ZERO syscalls/locks/allocs/libm.
+ * Runs on already-sanitized finite master output buffers and exits on first active sample. */
+static inline void sc_audio_activity_probe(float *const *out, int out_channels, int frames) {
+    if (!__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED))
+        __atomic_store_n(&sc_master_audio_observed, 1, __ATOMIC_RELAXED);
+    if (!out || out_channels <= 0 || frames <= 0) return;
+    int ch_lim = out_channels < 16 ? out_channels : 16;
+    for (int ch = 0; ch < ch_lim; ++ch) {
+        const float *buf = out[ch];
+        if (!buf) continue;
+        for (int i = 0; i < frames; ++i) {
+            float x = buf[i];
+            if (x > 1e-3f || x < -1e-3f) {
+                uint32_t seq = __atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED);
+                __atomic_store_n(&sc_audio_activity_seq, seq + 1u, __ATOMIC_RELAXED);
+                return;
+            }
+        }
+    }
+}
+
+static int audio_activity_update(uint64_t now_ms) {
+    uint32_t seq = __atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED);
+    if (seq != audio_activity_last_seq) {
+        audio_activity_last_seq = seq;
+        last_audio_active_mono_ms = now_ms ? now_ms : 1ULL;
+    }
+    return last_audio_active_mono_ms != 0 &&
+           now_ms >= last_audio_active_mono_ms &&
+           now_ms - last_audio_active_mono_ms < 5000ULL;
+}
+
+static int audio_activity_publish_at(uint64_t now_ms, int busy) {
+    if (!__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED)) return 0;
+    const char *apath = audio_activity_path ? audio_activity_path : "";
+    if (!apath[0]) return 0;
+    int path_changed = strcmp(audio_activity_last_path, apath) != 0;
+    if (path_changed) {
+        snprintf(audio_activity_last_path, sizeof audio_activity_last_path, "%s", apath);
+        audio_activity_pub_valid = 0;
+    }
+    if (audio_activity_pub_valid && audio_activity_pub_busy == busy &&
+        now_ms >= audio_activity_pub_mono_ms &&
+        now_ms - audio_activity_pub_mono_ms < 4000ULL)
+        return 0;
+    const char *text = busy ? "busy=1\n" : "busy=0\n";
+    char dir[PATH_MAX], tmp[PATH_MAX];
+    if ((size_t)snprintf(dir, sizeof dir, "%s", apath) >= sizeof dir) return 0;
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir) {
+        *slash = 0;
+        mkdir(dir, 0755);
+    }
+    if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp", apath) >= sizeof tmp) return 0;
+    long fd;
+    do {
+        fd = syscall(SYS_openat, AT_FDCWD, tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return 0;
+    int ok = hf_write_all((int)fd, text, 7);
+    if (syscall(SYS_close, (int)fd) != 0) ok = 0;
+    if (!ok || rename(tmp, apath) != 0) {
+        unlink(tmp);
+        return 0;
+    }
+    audio_activity_pub_valid = 1;
+    audio_activity_pub_busy = busy;
+    audio_activity_pub_mono_ms = now_ms;
+    return 1;
+}
+
 static int auto_gc_setting_line(const char *line) {
     if (strncmp(line, "auto_gc=", 8)) return -1;
-    return line[8] != '0' && strncmp(line + 8, "false", 5);
+    const char *v = line + 8;
+    return v[0] == '1' || !strncmp(v, "true", 4) || !strncmp(v, "TRUE", 4) || !strncmp(v, "True", 4);
 }
 
 static int trim_check_at(uint64_t now_ms, int check_stat) {
+    int audio_busy = audio_activity_update(now_ms);
     const char *tpath = trim_request_path ? trim_request_path : "";
     int path_changed = strcmp(trim_last_path, tpath) != 0;
     if (path_changed) {
@@ -1337,7 +1465,7 @@ static int trim_check_at(uint64_t now_ms, int check_stat) {
     if (!do_trim && __atomic_load_n(&auto_gc_enabled, __ATOMIC_RELAXED)) {
         if (!trim_baseline_ms) trim_baseline_ms = now_ms ? now_ms : 1ULL;
         uint64_t ref = trim_last_ms ? trim_last_ms : trim_baseline_ms;
-        if (now_ms >= ref && now_ms - ref >= 300000ULL)
+        if (!audio_busy && now_ms >= ref && now_ms - ref >= 300000ULL)
             do_trim = 1;
     }
     if (do_trim) {
@@ -1358,6 +1486,8 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     cfx_poll();
     xrun_publish_once();
     uint64_t now_ms = mono_ms_now();
+    int audio_busy = audio_activity_update(now_ms);
+    (void)audio_activity_publish_at(now_ms, audio_busy);
     (void)trim_check_at(now_ms, fs_event || !inotify_active);
     static struct stat previous;
     static int had_settings;
@@ -1383,7 +1513,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         return;
     had_settings = have_settings;
     if (have_settings) previous = st;
-    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, auto_gc = 1, style = 0, slot = CFX_SLOT_ALL;
+    int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, auto_gc = 0, style = 0, slot = CFX_SLOT_ALL;
     int slots_active = 0, slots[4] = {0, 0, 0, 0};
     struct sc_ms_config timing = {500, 0};
     FILE *f = fopen(spath, "r");
@@ -1402,7 +1532,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             }
             else if (!strncmp(line, "led_brightness=", 15)) {
                 int n = atoi(line + 15);
-                if (n >= 10 && n <= 100) led = n;
+                led = n < 10 ? 10 : n > 100 ? 100 : n;
             }
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_pioneer_fx_parse(line + 11);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
@@ -2788,6 +2918,7 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     // #336 S13: always scrub NaN/Inf on the master bus before Auto-Gain,
     // soft limiter, native 5.4.0 FFmpegResampler, and S32_LE DAC conversion.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
+    sc_audio_activity_probe(out, out_channels, frames);
     int gain = __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED);
     int lim = __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
     unsigned rate = __atomic_load_n(&master_rate, __ATOMIC_ACQUIRE);
@@ -3687,7 +3818,7 @@ __attribute__((constructor)) static void edit_engine(void) {
         (void)next_symbol(&alsa_state_cache, "snd_pcm_state");
         (void)next_symbol(&alsa_prepare_cache, "snd_pcm_prepare");
         (void)next_symbol(&alsa_close_cache, "snd_pcm_close");
-        (void)next_symbol(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate");
+        (void)next_symbol_ver(&alsa_hw_rate_cache, "snd_pcm_hw_params_get_rate", "ALSA_0.9.0rc4");
         (void)next_symbol(&alsa_stream_cache, "snd_pcm_stream");
         (void)next_symbol(&alsa_name_cache, "snd_pcm_name");
         __atomic_store_n(&alsa_writei_guards_on, 1, __ATOMIC_RELEASE);
@@ -7851,7 +7982,7 @@ int az01_erase_data_partition(void) {
     int ef = openat(rootfd, "enginex", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (ef >= 0) {
         static const char *const gone[] = {
-            "state", "mods", "Stream", "shadow-v3", "rb-stage", "rekordbox-imports", "settings-copy",
+            "state", "mods", "Stream", "shadow-v3", "rb-stage", "rekordbox-imports", "settings-copy", "hfs-libraries",
             "ui-scale.env", "ssh-config.json", "mounts.json", "automix.json",
             "ui/settings.conf", "ui/views.json", "ui/mods-overlay", "ui/mods-quarantined", "ui/qml-cache",
             "ui/safe-mode", "ui/boot-count", "ui/boot-token", "ui/last-crash", "ui/running-sentinel"};

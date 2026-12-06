@@ -800,7 +800,11 @@ int main(int argc, char **argv) {
     p1 = track(plain, "../Contents/Artist/Track One.MP3", 1, 1);
     stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     for (unsigned i = 0; i < SC_RBS_CONNS; i++) // Engine's new connection may have the old one's address
-        if (sc_rbs_conns[i].known < 0) sc_rbs_conns[i].db = plain;
+        if (sc_rbs_conns[i].known < 0) {
+            long long mono_s = sc_rbs_mono_ns() / 1000000000LL;
+            assert(sc_rbs_conns[i].checked >= mono_s - 5 && sc_rbs_conns[i].checked <= mono_s + 5);
+            sc_rbs_conns[i].db = plain;
+        }
     assert(!strcmp(load(plain, p1), "skipped (no bridge snapshot)") && !statements);
     sc_rbs_recheck = 0;
     assert(starts(load(plain, p1), "filled (") && statements == 2 && !strcmp(text(plain, ROW, p1), FILLED));

@@ -1,14 +1,33 @@
 #!/bin/sh
 # Checks the output directory of a release build before SHA256SUMS.txt is signed (#239). Run by
-# sign-release.sh; usable on its own:  sh tools/az01-packer/check-release-manifest.sh <out-dir>
+# sign-release.sh; usable on its own:  sh tools/az01-packer/check-release-manifest.sh [--prime4plus] <out-dir>
 #
 # A signature makes the list authoritative, so a list that leaves an artifact out would be signed
 # as complete and the deck or installer would refuse that artifact. Names are compared whole
 # (an entry for X-Update.img.bak is not an entry for X-Update.img), every file of an artifact
 # class in the directory must be listed, every entry must be an artifact the directory has, and the
-# counts must be those of the release (16 images, 4 installers; legacy data bundles retired, #215).
+# counts must be those of the release (default: 16 images, 4 installers; --prime4plus: 1 PRIME4PLUS
+# image, 1 PRIME4PLUS data bundle, 4 installers).
 set -eu
-OUT=$(cd "${1:?release output directory}" && pwd)
+PRIME4PLUS=0
+case ${ENGINEX_RELEASE_MODE:-} in
+    prime4plus) PRIME4PLUS=1 ;;
+    '') ;;
+    *) echo "check-release-manifest: unknown ENGINEX_RELEASE_MODE: $ENGINEX_RELEASE_MODE" >&2; exit 2 ;;
+esac
+OUT_ARG=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --prime4plus) PRIME4PLUS=1; shift ;;
+        -*) echo "check-release-manifest: unknown option: $1" >&2; exit 2 ;;
+        *)
+            [ -z "$OUT_ARG" ] || { echo "check-release-manifest: unexpected extra argument: $1" >&2; exit 2; }
+            OUT_ARG=$1
+            shift
+            ;;
+    esac
+done
+OUT=$(cd "${OUT_ARG:?release output directory}" && pwd)
 fail() { echo "check-release-manifest: $*" >&2; exit 1; }
 SUMS=$OUT/SHA256SUMS.txt
 [ -f "$SUMS" ] || fail "SHA256SUMS.txt is missing"
@@ -42,8 +61,23 @@ for f in "$OUT"/*-Update.img "$OUT"/*-Data-Bundle.tar.gz "$OUT"/EngineX-Installe
     [ -e "$f" ] || continue
     printf '%s\n' "$NAMES" | grep -Fxq -- "$(basename "$f")" || fail "$(basename "$f") is in the directory but not in SHA256SUMS.txt"
 done
+if [ "$PRIME4PLUS" = 1 ]; then
+    expect_img=${ENGINEX_EXPECT_UPDATE_IMG:-1}
+    expect_bundles=${ENGINEX_EXPECT_BUNDLES:-1}
+    expect_installers=${ENGINEX_EXPECT_INSTALLERS:-4}
+    for n in $NAMES; do
+        case $n in
+            *-Update.img|*-Data-Bundle.tar.gz)
+                case $n in PRIME4PLUS-*) ;; *) fail "$n is not a PRIME4PLUS release artifact" ;; esac ;;
+        esac
+    done
+else
+    expect_img=${ENGINEX_EXPECT_UPDATE_IMG:-16}
+    expect_bundles=${ENGINEX_EXPECT_BUNDLES:-0}
+    expect_installers=${ENGINEX_EXPECT_INSTALLERS:-4}
+fi
 count() { printf '%s\n' "$NAMES" | grep -c -- "$1" || true; }
-[ "$(count '-Update\.img$')" = "${ENGINEX_EXPECT_UPDATE_IMG:-16}" ] || fail "expected ${ENGINEX_EXPECT_UPDATE_IMG:-16} *-Update.img in SHA256SUMS.txt, found $(count '-Update\.img$')"
-[ "$(count '-Data-Bundle\.tar\.gz$')" = "${ENGINEX_EXPECT_BUNDLES:-0}" ] || fail "expected ${ENGINEX_EXPECT_BUNDLES:-0} *-Data-Bundle.tar.gz in SHA256SUMS.txt, found $(count '-Data-Bundle\.tar\.gz$')"
-[ "$(count '^EngineX-Installer-')" = "${ENGINEX_EXPECT_INSTALLERS:-4}" ] || fail "expected ${ENGINEX_EXPECT_INSTALLERS:-4} EngineX-Installer-* in SHA256SUMS.txt, found $(count '^EngineX-Installer-')"
+[ "$(count '-Update\.img$')" = "$expect_img" ] || fail "expected $expect_img *-Update.img in SHA256SUMS.txt, found $(count '-Update\.img$')"
+[ "$(count '-Data-Bundle\.tar\.gz$')" = "$expect_bundles" ] || fail "expected $expect_bundles *-Data-Bundle.tar.gz in SHA256SUMS.txt, found $(count '-Data-Bundle\.tar\.gz$')"
+[ "$(count '^EngineX-Installer-')" = "$expect_installers" ] || fail "expected $expect_installers EngineX-Installer-* in SHA256SUMS.txt, found $(count '^EngineX-Installer-')"
 echo "check-release-manifest: $(printf '%s\n' "$NAMES" | grep -c .) entries for $TAG, complete"

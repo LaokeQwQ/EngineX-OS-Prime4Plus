@@ -420,6 +420,7 @@ func TestR1ModsUploadLimitsAndFreeSpace(t *testing.T) {
 func TestR1BroadcastHotCuesTrackMetadataAndProlinkExport(t *testing.T) {
 	// 1. SetBroadcastEnabled validates before persisting.
 	s, _ := newTestServer(t)
+	s.cfg.UIDir = t.TempDir()
 	defer s.Close()
 	badCfg := `{"enabled":false,"protocol":"invalid-proto"}`
 	if err := os.WriteFile(s.broadcastConfigPath(), []byte(badCfg), 0o600); err != nil {

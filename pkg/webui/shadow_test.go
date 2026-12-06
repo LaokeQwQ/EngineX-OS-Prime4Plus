@@ -765,11 +765,32 @@ func TestDisplayFileName(t *testing.T) {
 		{"A", "B", ".mp3", "A - B.mp3"},
 		{"A|B", "x\\y*z\n", ".flac", "AB - xyz.flac"},
 		{"A", "", ".flac", ""},
-		{"", "...", ".flac", ".flac"},
+		{"", "...", ".flac", ""},
+		{"", "..", ".mp3", ""},
+		{"", "..mp3", ".mp3", ""},
+		{"", "CON", ".mp3", "_CON.mp3"},
+		{"", "가\u1100\u1161", ".mp3", "가가.mp3"}, // NFD Korean Jamo normalized to NFC
 	} {
 		if got := displayFileName(c.artist, c.title, c.ext); got != c.want {
-			t.Errorf("displayFileName(%q, %q) = %q, want %q", c.artist, c.title, got, c.want)
+			t.Errorf("displayFileName(%q, %q, %q) = %q, want %q", c.artist, c.title, c.ext, got, c.want)
 		}
+	}
+	// Long CJK title (>85 chars = >255 bytes) MUST cap so name + ".perf.regrid.run" <= 255 bytes on a rune boundary.
+	longCJK := strings.Repeat("音", 100)
+	got := displayFileName("歌手", longCJK, ".mp3")
+	if got == "" || !strings.HasSuffix(got, ".mp3") || len(got)+len(shadowSidecarMaxSuffix) > maxFATNameBytes {
+		t.Fatalf("displayFileName long CJK len=%d (+16=%d): %q", len(got), len(got)+len(shadowSidecarMaxSuffix), got)
+	}
+	// Peer-provided long CJK name MUST also be capped and normalized in sanitizeShadowPeerFileName.
+	peerName := sanitizeShadowPeerFileName(strings.Repeat("曲", 110)+".flac", ".flac")
+	if peerName == "" || !strings.HasSuffix(peerName, ".flac") || len(peerName)+len(shadowSidecarMaxSuffix) > maxFATNameBytes {
+		t.Fatalf("sanitizeShadowPeerFileName long CJK len=%d: %q", len(peerName), peerName)
+	}
+	if gotDot := sanitizeShadowPeerFileName("..mp3", ".mp3"); gotDot != "track.mp3" {
+		t.Fatalf("sanitizeShadowPeerFileName(..mp3) = %q, want track.mp3", gotDot)
+	}
+	if gotRes := sanitizeShadowPeerFileName("CON.mp3", ".mp3"); gotRes != "_CON.mp3" {
+		t.Fatalf("sanitizeShadowPeerFileName(CON.mp3) = %q, want _CON.mp3", gotRes)
 	}
 }
 

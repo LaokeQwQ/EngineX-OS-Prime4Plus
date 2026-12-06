@@ -570,9 +570,6 @@ func (j *Jobs) FetchNoImport(wait context.Context, t providers.Track) (string, e
 }
 
 func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, guest bool, gen uint64, skipImport bool) (string, error) {
-	if j.p.Catalog == nil || j.p.Deemix == nil {
-		return "", errors.New("pipeline is not configured")
-	}
 	key := trackKey(t)
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
@@ -625,6 +622,9 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 		delete(j.fetches, key)
 		j.mu.Unlock()
 	}()
+	if j.p.Catalog == nil || j.p.Deemix == nil {
+		return "", errors.New("pipeline is not configured")
+	}
 	ctx, cancel := context.WithTimeout(j.ctx, j.timeout())
 	defer cancel()
 	matched, dl, err := j.acquire(ctx, session, t, guest, nil)

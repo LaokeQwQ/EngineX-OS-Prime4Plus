@@ -1345,6 +1345,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if public := s.publicConsoleURL(); public != "" {
 		consoleLink = public
 	}
+	featuresOff := runningFeaturesOff()
+	if featuresOff == nil {
+		featuresOff = []string{}
+	}
 	// The deck's own pack applies the answer to a setting it posts like a poll's: an answer
 	// without what the poll has (the hook's state among it) took that away until the next
 	// poll that applies, 3 to 30 s later, and a paused shadow copy played for that long.
@@ -1353,10 +1357,6 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.DebugTelemetry = dbg
 		if s.shadow != nil {
 			s.shadow.dbg.set(dbg)
-		}
-		featuresOff := runningFeaturesOff()
-		if featuresOff == nil {
-			featuresOff = []string{}
 		}
 		pausedFollow := runningFeatureOn("shadow-paused-follow")
 		if s.shadow != nil {
@@ -1389,7 +1389,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setUIRevHeaders(w, v.Rev, v.Epoch)
-	respond(w, v)
+	respond(w, struct {
+		uiSettings
+		FeaturesOff []string `json:"featuresOff"`
+	}{v, featuresOff})
 }
 
 func parseBoolParam(val string) (bool, bool) {
@@ -1775,6 +1778,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.ColorFxSlots = slices.Clone(v.ColorFxSlots)
 	}
+	cfxSlotChanged := false
 	if q.Has("colorFxSlots") {
 		slots, ok := parseColorFxSlots(q.Get("colorFxSlots"))
 		if !ok {
@@ -1783,6 +1787,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ColorFxSlots = slots
+		cfxSlotChanged = true
 	}
 	for i, keys := range [4][2]string{
 		{"colorFxSlotFilter", "cfxSlot1"},
@@ -1799,8 +1804,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				v.ColorFxSlots[i] = style
+				cfxSlotChanged = true
 			}
 		}
+	}
+	if cfxSlotChanged && !q.Has("pioneerFx") {
+		v.PioneerFx = "off"
 	}
 	if q.Has("githubMirror") {
 		v.GitHubMirror = q.Get("githubMirror")
@@ -2217,43 +2226,11 @@ func (s *Server) sdHighSpeedPending(want bool) bool {
 	return true
 }
 
+// anyDeckPlaying reports whether playback is active OR playback state is unknown
+// (fail-closed) so live SD rebinds never fire during unmonitored standalone sets.
 func (s *Server) anyDeckPlaying() bool {
-	now := time.Now()
-	if s.shadow != nil {
-		s.shadow.mu.Lock()
-		switch {
-		case len(s.shadow.own) > 0 && now.Sub(s.shadow.ownAt) < 2*time.Second:
-			for _, d := range s.shadow.own {
-				if d.Playing {
-					s.shadow.mu.Unlock()
-					return true
-				}
-			}
-		case len(s.shadow.clockDecks) > 0 && now.Sub(s.shadow.clockAt) < 2*time.Second:
-			for _, d := range s.shadow.clockDecks {
-				if d.Playing {
-					s.shadow.mu.Unlock()
-					return true
-				}
-			}
-		}
-		for _, p := range s.shadow.peerDecks {
-			if !p.Stale && now.Sub(p.at) < 2*time.Second && p.Playing {
-				s.shadow.mu.Unlock()
-				return true
-			}
-		}
-		s.shadow.mu.Unlock()
-	}
-	for _, dev := range s.mergedDevices() {
-		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
-			continue
-		}
-		if dev.Playing || dev.PlayState1 == cdjCuePlay {
-			return true
-		}
-	}
-	return false
+	_, confirmedIdle := s.playbackTelemetry()
+	return !confirmedIdle
 }
 
 func (s *Server) applySDHighSpeed(enabled bool) (bool, error) {

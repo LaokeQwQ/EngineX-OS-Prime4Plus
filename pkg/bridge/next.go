@@ -450,12 +450,13 @@ func nextRoomFor(dir, uuid string, onDemand bool) error {
 	need := int64(64 << 20)
 	if onDemand {
 		need = 8 << 20
-	}
-	root, _ := rbstate.StageRoot()
-	entries, _ := os.ReadDir(filepath.Join(root, uuid))
-	for _, e := range entries {
-		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
-			need += info.Size()
+	} else {
+		root, _ := rbstate.StageRoot()
+		entries, _ := os.ReadDir(filepath.Join(root, uuid))
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+				need += info.Size()
+			}
 		}
 	}
 	st, err := os.Stat(filepath.Join(dir, "m.db"))

@@ -14,8 +14,10 @@
 #   --skip-installers     Skip building the 4 EngineX-Installer-<V>-* host archives
 #   --apfs-fuse <path>    Static ARMv7 apfs-fuse binary to bundle into bundle/bin/apfs-fuse
 #   --lklfuse <path>      Static-libfuse ARMv7 lklfuse binary to bundle into bundle/bin/lklfuse
+#   --build-fs-helpers    Build missing armhf lklfuse and apfs-fuse helpers from pinned sources
 #   --fsck-hfsplus <path> Static ARMv7 fsck.hfsplus binary to bundle into bundle/bin/fsck.hfsplus
 #   --aacenc <path>       ARMv7 enginex-aacenc binary (else built via tools/aacenc/build.sh if headers available)
+#   --require-aacenc      Fail instead of warning if enginex-aacenc cannot be built
 #   -h, --help            Show this help
 set -eu
 
@@ -28,7 +30,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 
 usage() {
-    sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -48,8 +50,10 @@ OUT=""
 SKIP_INSTALLERS=0
 APFS_FUSE=""
 LKLFUSE=""
+BUILD_FS_HELPERS=0
 FSCK_HFSPLUS=""
 AACENC=""
+REQUIRE_AACENC=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -61,8 +65,10 @@ while [ "$#" -gt 0 ]; do
         --skip-installers) SKIP_INSTALLERS=1; shift ;;
         --apfs-fuse) [ "$#" -ge 2 ] || die "--apfs-fuse requires a path"; APFS_FUSE=$2; shift 2 ;;
         --lklfuse) [ "$#" -ge 2 ] || die "--lklfuse requires a path"; LKLFUSE=$2; shift 2 ;;
+        --build-fs-helpers) BUILD_FS_HELPERS=1; shift ;;
         --fsck-hfsplus) [ "$#" -ge 2 ] || die "--fsck-hfsplus requires a path"; FSCK_HFSPLUS=$2; shift 2 ;;
         --aacenc) [ "$#" -ge 2 ] || die "--aacenc requires a path"; AACENC=$2; shift 2 ;;
+        --require-aacenc) REQUIRE_AACENC=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1 (use --help)" ;;
     esac
@@ -158,10 +164,51 @@ if [ -z "$QRC_DIR" ]; then
     command -v qemu-arm >/dev/null 2>&1 || die "qemu-arm required for QRC extraction"
     command -v debugfs >/dev/null 2>&1 || die "debugfs required for QRC extraction"
     python3 -I - "$FW_IMG" "$WORK/rootfs.ext2" <<'PY'
-import hashlib, lzma, sys
+import hashlib, lzma, shutil, sys
 from pathlib import Path
 sys.path.insert(0, 'tools/az01-packer')
 import az0x_packer
+
+
+class BoundedHashReader:
+    def __init__(self, f, size, hasher, prefix=b''):
+        self._f = f
+        self._rem = size
+        self._h = hasher
+        self._buf = prefix
+
+    def read(self, n=-1):
+        out = bytearray()
+        if self._buf:
+            if n is None or n < 0 or n >= len(self._buf):
+                out.extend(self._buf)
+                self._buf = b''
+            else:
+                out.extend(self._buf[:n])
+                self._buf = self._buf[n:]
+                return bytes(out)
+        while self._rem > 0:
+            want = self._rem if n is None or n < 0 else (n - len(out))
+            if want <= 0:
+                break
+            chunk = self._f.read(min(want, 1048576, self._rem))
+            if not chunk:
+                raise SystemExit('unexpected EOF reading rootfs record')
+            self._rem -= len(chunk)
+            self._h.update(chunk)
+            out.extend(chunk)
+            if n is not None and n >= 0:
+                break
+        return bytes(out)
+
+    def drain(self):
+        while self._rem > 0:
+            chunk = self._f.read(min(1048576, self._rem))
+            if not chunk:
+                raise SystemExit('unexpected EOF reading rootfs record')
+            self._rem -= len(chunk)
+            self._h.update(chunk)
+
 
 img_path, out_path = Path(sys.argv[1]), Path(sys.argv[2])
 with img_path.open('rb') as f:
@@ -171,22 +218,20 @@ with img_path.open('rb') as f:
         raise SystemExit(f'expected 1 rootfs record in AZ0x image, got {len(recs)}')
     rec = recs[0]
     f.seek(rec['offset'])
-    remaining = rec['size']
     h = hashlib.sha256()
-    dec = lzma.LZMADecompressor()
-    first = True
-    is_xz = False
+    head = f.read(min(6, rec['size']))
+    if len(head) < min(6, rec['size']):
+        raise SystemExit('unexpected EOF reading rootfs record')
+    h.update(head)
+    reader = BoundedHashReader(f, rec['size'] - len(head), h, prefix=head)
+    is_xz = head.startswith(b'\xfd7zXZ\x00')
     with out_path.open('wb') as out:
-        while remaining > 0:
-            chunk = f.read(min(1048576, remaining))
-            if not chunk:
-                raise SystemExit('unexpected EOF reading rootfs record')
-            remaining -= len(chunk)
-            h.update(chunk)
-            if first:
-                is_xz = chunk.startswith(b'\xfd7zXZ\x00')
-                first = False
-            out.write(dec.decompress(chunk) if is_xz else chunk)
+        if is_xz:
+            with lzma.open(reader, 'rb') as xf:
+                shutil.copyfileobj(xf, out, 1048576)
+        else:
+            shutil.copyfileobj(reader, out, 1048576)
+    reader.drain()
     if h.hexdigest() != rec['sha256']:
         raise SystemExit('rootfs record SHA-256 mismatch inside AZ0x container')
 PY
@@ -227,7 +272,7 @@ PY
     SPLASH_PNG="$WORK/splash.png"
 fi
 
-# 4. Compile armhf Go suite and Cortex-A17 NEON C hooks (+ optional enginex-aacenc).
+# 4. Compile armhf Go suite and Cortex-A17 NEON C hooks (+ optional fs helpers & enginex-aacenc).
 log "Building armhf enginex-suite (GOARM=7)..."
 GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -trimpath \
     -ldflags="-s -w -X github.com/Cd1s/EngineX-OS/pkg/webui.ReleaseBuild=1" \
@@ -238,10 +283,31 @@ log "Building armhf Cortex-A17 NEON libengine-ui-hook.so and libedisksd-hook.so.
 OUT="$WORK/hooks32/libengine-ui-hook.so" sh tools/ui-mod/build.sh
 OUT="$WORK/hooks32/libedisksd-hook.so" sh tools/edisksd-hook/build.sh
 
+if [ "$BUILD_FS_HELPERS" -eq 1 ]; then
+    if [ -z "$LKLFUSE" ]; then
+        log "Building armhf lklfuse (LKL HFS+ FUSE helper)..."
+        mkdir -p "$WORK/lklfuse-build"
+        if [ -d prototypes/hfs-lkl/.build/src ]; then
+            cp -a prototypes/hfs-lkl/.build/src "$WORK/lklfuse-build/src"
+        fi
+        BUILD_ROOT="$WORK/lklfuse-build" OUTPUT_ROOT="$WORK/lklfuse-out" bash prototypes/hfs-lkl/build_lklfuse.sh >/dev/null
+        LKLFUSE="$WORK/lklfuse-out/bin/lklfuse"
+        [ -x "$LKLFUSE" ] || die "built lklfuse missing or not executable: $LKLFUSE"
+    fi
+    if [ -z "$APFS_FUSE" ]; then
+        log "Building static armhf apfs-fuse (APFS FUSE helper)..."
+        BUILD_ROOT="$WORK/apfs-fuse-build" OUTPUT_ROOT="$WORK/apfs-fuse-out" bash tools/apfs-fuse/build_apfs_fuse.sh >/dev/null
+        APFS_FUSE="$WORK/apfs-fuse-out/bin/apfs-fuse"
+        [ -x "$APFS_FUSE" ] || die "built apfs-fuse missing or not executable: $APFS_FUSE"
+    fi
+fi
+
 if [ -z "$AACENC" ]; then
     log "Building armhf enginex-aacenc (if FFmpeg 4.4.3 headers available/fetchable)..."
     if OUT="$WORK/hooks32/enginex-aacenc" sh tools/aacenc/build.sh; then
         AACENC="$WORK/hooks32/enginex-aacenc"
+    elif [ "$REQUIRE_AACENC" -eq 1 ]; then
+        die "enginex-aacenc build failed (--require-aacenc set); pass --aacenc <path> or FFMPEG_HEADERS=<dir>"
     else
         printf 'build-prime4plus: warning: enginex-aacenc build skipped (FFmpeg 4.4.3 headers unavailable); pass --aacenc <path> or FFMPEG_HEADERS=<dir> to include it\n' >&2
     fi
@@ -267,7 +333,7 @@ set -- "$VERSION" \
     --ui-packs "$WORK/packs.tar.gz" \
     --out "$WORK/bundle-$MODEL_PREFIX"
 [ -z "$APFS_FUSE" ] || set -- "$@" --apfs-fuse "$APFS_FUSE"
-[ -z "$LKLFUSE" ] || set -- "$@" --lklfuse "$LKLFUSE"
+[ -z "$LKLFUSE" ] || set -- "$@" --lklfuse "$LKLFUSE" --require-lklfuse
 [ -z "$FSCK_HFSPLUS" ] || set -- "$@" --fsck-hfsplus "$FSCK_HFSPLUS"
 [ -z "$AACENC" ] || set -- "$@" --aacenc "$AACENC"
 python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null

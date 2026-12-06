@@ -193,6 +193,7 @@ static void test_erase(void) {
         "AppDataUser/x.db", "Engine Library/m.db", "StreamingAccounts.json", "Wi-Fi Drop/a.wav", "az01-update.img",
         "enginex/state/tokens.json", "enginex/mods/m1/mod.json", "enginex/Stream/track.flac", "enginex/shadow-v3/a",
         "enginex/rb-stage/lib/index", "enginex/rekordbox-imports/1-2-beat", "enginex/settings-copy/snap.json",
+        "enginex/hfs-libraries/vol1/Database2/m.db",
         "enginex/ui-scale.env", "enginex/ui/settings.conf", "enginex/ui/views.json",
         "enginex/ui/mods-overlay/a.qml", "enginex/ui/mods-quarantined/b", "enginex/ui/qml-cache/Main.qmlc",
         "enginex/ui/safe-mode", "enginex/ui/boot-count",

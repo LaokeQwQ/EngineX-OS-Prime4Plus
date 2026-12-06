@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -41,6 +42,12 @@ var (
 
 	// relayCloudflaredLookPath defaults to exec.LookPath; tests may override it.
 	relayCloudflaredLookPath = exec.LookPath
+
+	// relayAllowUnsafeRedirects is a test-only escape hatch for httptest redirect tests.
+	relayAllowUnsafeRedirects bool
+
+	// relayCloudflaredHTTPClient allows tests to inject a custom HTTP client.
+	relayCloudflaredHTTPClient *http.Client
 )
 
 var relayGitHubMirrorHosts = map[string]bool{
@@ -54,8 +61,12 @@ var relayGitHubMirrorHosts = map[string]bool{
 }
 
 func relayWrapGitHubMirrorURL(rawURL string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return "", false
+	}
+	if port := u.Port(); port != "" && port != "443" {
 		return "", false
 	}
 	if !relayGitHubMirrorHosts[strings.ToLower(u.Hostname())] {
@@ -65,31 +76,154 @@ func relayWrapGitHubMirrorURL(rawURL string) (string, bool) {
 	if prefix == "" {
 		return "", false
 	}
-	return prefix + "/" + rawURL, true
+	return prefix + "/" + trimmed, true
+}
+
+func relayDetectLocalTZ() string {
+	if tz := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TZ")), ":"); tz != "" {
+		return tz
+	}
+	if b, err := os.ReadFile("/etc/timezone"); err == nil {
+		if tz := strings.TrimSpace(string(b)); tz != "" {
+			return tz
+		}
+	}
+	if target, err := os.Readlink("/etc/localtime"); err == nil {
+		if idx := strings.Index(target, "zoneinfo/"); idx >= 0 {
+			return strings.TrimSpace(target[idx+len("zoneinfo/"):])
+		}
+	}
+	return ""
 }
 
 func relayCloudflaredCandidateURLs(rawURL string) []string {
-	mirrored, canWrap := relayWrapGitHubMirrorURL(rawURL)
+	trimmed := strings.TrimSpace(rawURL)
+	mirrored, canWrap := relayWrapGitHubMirrorURL(trimmed)
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ENGINEX_GITHUB_MIRROR")))
 	if !canWrap || mode == "off" {
-		return []string{rawURL}
+		return []string{trimmed}
 	}
 	if mode == "gh-proxy" {
-		return []string{mirrored}
+		return []string{mirrored, trimmed}
 	}
 	// auto mode: prefer mirror when TZ hints China, otherwise direct first with mirror fallback.
-	tz := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TZ")), ":")
-	if tz == "" {
-		if b, err := os.ReadFile("/etc/timezone"); err == nil {
-			tz = strings.TrimSpace(string(b))
+	switch relayDetectLocalTZ() {
+	case "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "PRC":
+		return []string{mirrored, trimmed}
+	default:
+		return []string{trimmed, mirrored}
+	}
+}
+
+func isRelayLoopbackURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if h == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+func isRestrictedRelayRedirectHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return true
+		}
+		if addr.Is4() {
+			b := addr.As4()
+			if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+				return true
+			}
 		}
 	}
-	switch tz {
-	case "Asia/Shanghai", "Asia/Chongqing", "Asia/Harbin", "Asia/Urumqi", "PRC":
-		return []string{mirrored, rawURL}
-	default:
-		return []string{rawURL, mirrored}
+	return false
+}
+
+func validateRelayRedirectURL(u *url.URL) error {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("refusing HTTPS to non-HTTPS redirect")
 	}
+	if u.User != nil {
+		return errors.New("refusing redirect with userinfo")
+	}
+	if isRestrictedRelayRedirectHost(u.Hostname()) {
+		return errors.New("refusing redirect to local or private address")
+	}
+	return nil
+}
+
+func cloneRelayHTTPClient(hc *http.Client, rawURL string) *http.Client {
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Minute}
+	}
+	cloned := *hc
+	origCheck := hc.CheckRedirect
+	enforceStrict := !relayAllowUnsafeRedirects && !isRelayLoopbackURL(rawURL)
+	cloned.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if enforceStrict {
+			if err := validateRelayRedirectURL(r.URL); err != nil {
+				return err
+			}
+		}
+		if origCheck != nil {
+			return origCheck(r, via)
+		}
+		return nil
+	}
+	return &cloned
+}
+
+func relayAttemptContext(ctx context.Context, idx, total int, clientTimeout time.Duration) (context.Context, context.CancelFunc) {
+	remaining := total - idx
+	if remaining <= 1 {
+		return ctx, func() {}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return ctx, func() {}
+		}
+		budget := rem / time.Duration(remaining)
+		if budget < time.Millisecond {
+			budget = time.Millisecond
+		}
+		return context.WithTimeout(ctx, budget)
+	}
+	if clientTimeout > 0 {
+		budget := clientTimeout / time.Duration(remaining)
+		if budget < time.Millisecond {
+			budget = time.Millisecond
+		}
+		return context.WithTimeout(ctx, budget)
+	}
+	return ctx, func() {}
+}
+
+type relayCancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *relayCancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
 }
 
 func (s *server) setPublicURL(raw string) {
@@ -194,30 +328,22 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 	}
 
 	dlURL := strings.TrimRight(relayCloudflaredDownloadBaseURL, "/") + "/" + asset
-	hc := &http.Client{Timeout: 10 * time.Minute}
-	if strings.HasPrefix(strings.ToLower(dlURL), "https://") {
-		hc.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-			if !strings.EqualFold(r.URL.Scheme, "https") {
-				return errors.New("refusing HTTPS to non-HTTPS redirect")
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		}
-	}
+	hc := cloneRelayHTTPClient(relayCloudflaredHTTPClient, dlURL)
 	candidates := relayCloudflaredCandidateURLs(dlURL)
 	var resp *http.Response
 	var err error
 	for i, candURL := range candidates {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
+		attemptCtx, attemptCancel := relayAttemptContext(ctx, i, len(candidates), hc.Timeout)
+		req, rerr := http.NewRequestWithContext(attemptCtx, http.MethodGet, candURL, nil)
 		if rerr != nil {
+			attemptCancel()
 			err = rerr
 			continue
 		}
 		req.Header.Set("User-Agent", "EngineX-OS")
 		resp, err = hc.Do(req)
 		if err != nil {
+			attemptCancel()
 			if i < len(candidates)-1 && ctx.Err() == nil {
 				continue
 			}
@@ -226,12 +352,14 @@ func findOrInstallCloudflared(ctx context.Context, stateDir string) (string, err
 		if resp.StatusCode != http.StatusOK {
 			code := resp.StatusCode
 			resp.Body.Close()
+			attemptCancel()
 			if i < len(candidates)-1 && ctx.Err() == nil {
 				err = fmt.Errorf("download %s: HTTP %d", asset, code)
 				continue
 			}
 			return "", fmt.Errorf("download %s: HTTP %d", asset, code)
 		}
+		resp.Body = &relayCancelReadCloser{ReadCloser: resp.Body, cancel: attemptCancel}
 		break
 	}
 	if resp == nil {

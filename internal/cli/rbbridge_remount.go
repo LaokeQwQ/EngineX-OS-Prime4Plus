@@ -243,7 +243,7 @@ var startRemount = func(mount string) error {
 		return err
 	}
 	args := []string{"--unit=" + remountUnit(mount), "--collect", "--no-block", "--quiet",
-		"--slice=enginex-background.slice", "--property=CPUAffinity=3", "--nice=19",
+		"--slice=enginex-background.slice", "--property=CPUAffinity=2", "--nice=19",
 		"--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--property=TimeoutStopSec=5",
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB", exe}
 	if filepath.Base(exe) != "rb-bridge" {

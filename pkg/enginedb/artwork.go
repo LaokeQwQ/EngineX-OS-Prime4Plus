@@ -123,11 +123,12 @@ func putArtworkBounded(dir string, sum, data []byte, stop func() error) error {
 	if err := stop(); err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	f, e := os.CreateTemp(filepath.Dir(p), ".art-*.tmp")
 	if e != nil {
 		return e
 	}
+	tmp := f.Name()
+	_ = f.Chmod(0o644) // best-effort; FAT32/exFAT mounts may reject chmod
 	chunk := legacyArtworkWriteChunk
 	if chunk <= 0 {
 		chunk = 64 << 10
@@ -145,6 +146,11 @@ func putArtworkBounded(dir string, sum, data []byte, stop func() error) error {
 			return e
 		}
 		off = end
+	}
+	if e = f.Sync(); e != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return e
 	}
 	if e = f.Close(); e != nil {
 		_ = os.Remove(tmp)

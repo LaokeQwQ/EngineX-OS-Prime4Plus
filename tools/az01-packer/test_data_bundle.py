@@ -2662,13 +2662,113 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             self.assertNotIn(drop, cleaned)
         self.assertNotIn('\x00', cleaned)
 
-        # Same-version reinstall STILL wipes qml-cache / browse-v1 / fx-selector temp files.
+        # Same-version reinstall STILL wipes qml-cache / browse-v1 / fx-selector temp files AND sanitizes settings.conf.
         (dest / 'ui/qml-cache').mkdir(parents=True)
         (dest / 'ui/qml-cache/stale2.qmlc').write_bytes(b'y' * 256)
         (dest / 'ui/fx-selector.request').write_text('stale\n')
+        (dest / 'ui/settings.conf').write_bytes(
+            b'lang=en\ncolor_fx_slot=reverb\nphono_a=1\nled_brightness=70\x00\n'
+        )
         self.sh(src2 / 'install.sh', dest, alsa_dest=alsa)
         self.assertFalse((dest / 'ui/qml-cache').exists())
         self.assertFalse((dest / 'ui/fx-selector.request').exists())
+        cleaned2 = (dest / 'ui/settings.conf').read_text()
+        self.assertIn('lang=en', cleaned2)
+        self.assertIn('led_brightness=70', cleaned2)
+        self.assertNotIn('color_fx_slot=reverb', cleaned2)
+        self.assertNotIn('phono_a=1', cleaned2)
+        self.assertNotIn('\x00', cleaned2)
+
+    def test_safe_mode_boot_skips_and_removes_runtime_ntp_dropin(self):
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-safemode-ntp'
+        dest = root / 'enginex'
+        (dest / 'bundle/bin').mkdir(parents=True)
+        (dest / 'ui').mkdir(parents=True)
+        (dest / 'state').mkdir(parents=True)
+        (dest / 'ui/safe-mode').write_text('crash-loop\n')
+        guard = dest / 'bundle/bin/engine-ui-guard'
+        guard.write_text('#!/bin/sh\nexit 0\n')
+        guard.chmod(0o755)
+        run_dir = self.tmp / 'run-safemode-ntp'
+        (run_dir / 'systemd/timesyncd.conf.d').mkdir(parents=True)
+        stale_ntp = run_dir / 'systemd/timesyncd.conf.d/10-enginex-ntp.conf'
+        stale_ntp.write_text('[Time]\nNTP=ntp.aliyun.com\n')
+        ba = self.tmp / 'boot-activate-safemode-ntp.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+                   ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'))
+        self.host_commands.write_text('')
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(stale_ntp.exists(), 'safe-mode boot must remove stale 10-enginex-ntp.conf')
+        self.assertIn('restart --no-block systemd-timesyncd.service', self.host_commands.read_text())
+        self.host_commands.write_text('')
+
+    def test_convert_mounted_case_insensitive_pioneer_and_generated_export_heal(self):
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-case-pioneer'
+        dest = root / 'enginex'
+        (dest / 'bundle/bin').mkdir(parents=True)
+        (dest / 'state').mkdir()
+        calls = self.tmp / 'rb-case.calls'
+        bridge = dest / 'bundle/bin/rb-bridge'
+        bridge.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+        bridge.chmod(0o755)
+        gcalls = self.tmp / 'guard-case.calls'
+        guardian = dest / 'bundle/bin/engine-guardian'
+        guardian.write_text(f'#!/bin/sh\necho "$*" >> {gcalls}\n')
+        guardian.chmod(0o755)
+
+        media = self.tmp / 'media-case'
+        # 1. Lowercase pioneer/ with real exportLibrary.db -> rb-bridge runs, engine-guardian skipped.
+        (media / 'LOWER_RB/pioneer/RekordBox').mkdir(parents=True)
+        (media / 'LOWER_RB/pioneer/RekordBox/exportLibrary.db').write_bytes(b'db')
+        (media / 'LOWER_RB/Engine Library/Database2').mkdir(parents=True)
+        (media / 'LOWER_RB/Engine Library/Database2/m.db').write_bytes(b'')
+        # 2. Settings-only Pioneer/ dir + Engine Library -> engine-guardian MUST heal.
+        (media / 'SETTINGS_ONLY/Pioneer/Setting').mkdir(parents=True)
+        (media / 'SETTINGS_ONLY/Pioneer/Setting/DEVSETTING.DAT').write_bytes(b'cfg')
+        (media / 'SETTINGS_ONLY/Engine Library/Database2').mkdir(parents=True)
+        (media / 'SETTINGS_ONLY/Engine Library/Database2/m.db').write_bytes(b'')
+        # 3. EngineX .enginex-generated CDJ-link export.pdb + Engine Library -> engine-guardian MUST heal.
+        (media / 'GEN_EXPORT/PIONEER/rekordbox').mkdir(parents=True)
+        pdb = media / 'GEN_EXPORT/PIONEER/rekordbox/export.pdb'
+        pdb.write_bytes(b'generated-pdb-data')
+        st = pdb.stat()
+        (pdb.parent / '.enginex-generated').write_text(f'{st.st_size}:{st.st_mtime_ns}')
+        (media / 'GEN_EXPORT/Engine Library/Database2').mkdir(parents=True)
+        (media / 'GEN_EXPORT/Engine Library/Database2/m.db').write_bytes(b'')
+        # 4. Hidden .pioneer/rekordbox/export.pdb (even with .enginex-generated) -> treated as real RB, skip heal.
+        (media / 'HIDDEN_RB/.pioneer/rekordbox').mkdir(parents=True)
+        hpdb = media / 'HIDDEN_RB/.pioneer/rekordbox/export.pdb'
+        hpdb.write_bytes(b'real-hidden-pdb')
+        hst = hpdb.stat()
+        (hpdb.parent / '.enginex-generated').write_text(f'{hst.st_size}:{hst.st_mtime_ns}')
+        (media / 'HIDDEN_RB/Engine Library/Database2').mkdir(parents=True)
+        (media / 'HIDDEN_RB/Engine Library/Database2/m.db').write_bytes(b'')
+
+        run_dir = self.tmp / 'run-case'
+        run_dir.mkdir(parents=True)
+        ba = self.tmp / 'boot-activate-case.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_MEDIA_ROOT=str(media),
+                   ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'))
+        res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rb_mounts = set(calls.read_text().splitlines())
+        self.assertIn(f'--mount-path {media}/LOWER_RB', rb_mounts)
+        self.assertIn(f'--mount-path {media}/HIDDEN_RB', rb_mounts)
+        healed = set(gcalls.read_text().splitlines())
+        self.assertEqual(healed, {
+            f'--heal-mount {media}/SETTINGS_ONLY --fix-mp3-grids --timeout 5s',
+            f'--heal-mount {media}/GEN_EXPORT --fix-mp3-grids --timeout 5s',
+        })
 
 
 if __name__ == '__main__':

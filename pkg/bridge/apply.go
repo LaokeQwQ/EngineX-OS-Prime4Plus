@@ -845,8 +845,15 @@ func (w *window) apply(p *Plan) error {
 	}
 	listDirtyCommit := listCommitExtra(len(p.PutLists)+len(p.RemoveLists), rows.entries)
 	if !w.st.fits(rows) || (!w.next && !w.st.kill.IsZero() && time.Until(w.st.kill.Add(-spare)) < rows.cost()+listDirtyCommit) {
-		w.leaveExtra(rows, listDirtyCommit, "the rows and lists")
-		return nil
+		if room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand); room == nil {
+			w.leaveExtra(rows, listDirtyCommit, "the rows and lists")
+			return nil
+		} else {
+			// The background job cannot make a next library on this stick (e.g. a firmware .img
+			// leaves < m.db + headroom free), so deferring would loop forever: fall through to
+			// chunked in-place mount writes so rows and playlists make progress immediately.
+			log.Printf("rb-bridge: %v; writing rows and lists in this window", room)
+		}
 	}
 	if !p.structural() {
 		if err := w.updateRows(p.UpdateTracks); err != nil {
@@ -1182,9 +1189,13 @@ func (w *window) maybeBackfillDirectCovers() error {
 func (w *window) backfillDirectCovers(idx []int) error {
 	coverCost := work{updates: len(idx), commits: 1 + len(idx)/updateBatch, tracks: len(w.snap.Tracks)}
 	if !w.next && !w.st.fits(coverCost) {
-		w.missingCovers = len(idx)
-		w.leave(coverCost, "missing track covers")
-		return nil
+		if room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand); room == nil {
+			w.missingCovers = len(idx)
+			w.leave(coverCost, "missing track covers")
+			return nil
+		} else {
+			log.Printf("rb-bridge: %v; backfilling track covers in this window", room)
+		}
 	}
 	linked := 0
 	done, err := w.inBatches(len(idx), updateBatch, func(i int) bool {

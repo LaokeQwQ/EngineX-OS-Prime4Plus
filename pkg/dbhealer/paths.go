@@ -32,8 +32,9 @@ type trackPathRow struct {
 }
 
 type scanTrackRow struct {
-	id   int64
-	path string
+	id    int64
+	path  string
+	avail int
 }
 
 type pathDirEntry struct {
@@ -1404,9 +1405,10 @@ func (idx *pathOwnershipIndex) markConflicted(resolvedRel string, candID fileIde
 }
 
 type pendingTrackPathUpdate struct {
-	row     trackPathRow
-	newPath string
-	newName string
+	row       trackPathRow
+	newPath   string
+	newName   string
+	availOnly bool
 }
 
 func trackHasIsAvailableCol(q interface {
@@ -1429,6 +1431,100 @@ func trackHasIsAvailableCol(q interface {
 	return false
 }
 
+func trackHasIsAvailableColContext(ctx context.Context, q sqlQuerier) bool {
+	rows, err := q.QueryContext(ctx, `PRAGMA main.table_info("Track")`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt any
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && strings.EqualFold(name, "isAvailable") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnavailableLocalTracks(ctx context.Context, q sqlQuerier) (bool, error) {
+	if !trackHasIsAvailableColContext(ctx, q) {
+		return false, nil
+	}
+	var one int
+	err := q.QueryRowContext(
+		ctx,
+		`SELECT 1 FROM Track WHERE `+eligibleLocalTrackWhere+` AND COALESCE(isAvailable,1)=0 LIMIT 1`,
+	).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func execTrackPathUpdate(tx *sql.Tx, hasAvail bool, upd pendingTrackPathUpdate) (bool, error) {
+	var res sql.Result
+	var err error
+	if upd.availOnly {
+		if !hasAvail {
+			return false, nil
+		}
+		res, err = tx.Exec(`UPDATE Track SET isAvailable=1 WHERE id=? AND path=? AND COALESCE(isAvailable,1)=0`, upd.row.id, upd.row.path)
+	} else if upd.row.filename == upd.newName {
+		if hasAvail {
+			res, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+		} else {
+			res, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+		}
+	} else {
+		var lastEditType string
+		var lastEditTime any
+		err = tx.QueryRow(
+			`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`,
+			upd.row.id, upd.row.path,
+		).Scan(&lastEditType, &lastEditTime)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err == nil {
+			if b, ok := lastEditTime.([]byte); ok && lastEditType == "text" {
+				lastEditTime = string(b)
+			} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
+				lastEditTime = []byte{}
+			}
+			if hasAvail {
+				res, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+			} else {
+				res, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
+			}
+			if err == nil {
+				if affected, aerr := res.RowsAffected(); aerr == nil && affected > 0 {
+					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
+				}
+			}
+		}
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+			return false, nil
+		}
+		return false, err
+	}
+	if res == nil {
+		return false, nil
+	}
+	affected, aerr := res.RowsAffected()
+	if aerr != nil {
+		return false, aerr
+	}
+	return affected > 0, nil
+}
+
 func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrackPathUpdate, r *Report) (committed int, lastUncommittedID int64, err error) {
 	if len(batch) == 0 {
 		return 0, 0, nil
@@ -1437,54 +1533,31 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 		return 0, batch[0].row.id, nil
 	}
 	hasAvail := trackHasIsAvailableCol(tx)
-	batchFixed := 0
+	batchUpdated := 0
+	pathFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
 			lastUncommittedID = upd.row.id
 			break
 		}
-		if upd.row.filename == upd.newName {
-			if hasAvail {
-				_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
-			} else {
-				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
-			}
-		} else {
-			var lastEditType string
-			var lastEditTime any
-			if err = tx.QueryRow(
-				`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`,
-				upd.row.id, upd.row.path,
-			).Scan(&lastEditType, &lastEditTime); err == nil {
-				if b, ok := lastEditTime.([]byte); ok && lastEditType == "text" {
-					lastEditTime = string(b)
-				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
-					lastEditTime = []byte{}
-				}
-				if hasAvail {
-					_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
-				} else {
-					_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
-				}
-				if err == nil {
-					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
-				}
+		updated, uerr := execTrackPathUpdate(tx, hasAvail, upd)
+		if uerr != nil {
+			return 0, batch[i].row.id, uerr
+		}
+		if updated {
+			batchUpdated++
+			if !upd.availOnly {
+				pathFixed++
 			}
 		}
-		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-				err = nil
-				continue
-			}
-			return 0, batch[i].row.id, err
-		}
-		batchFixed++
 	}
-	r.PathsNormalized += batchFixed
-	if batchFixed > 0 && normalizeTrackPathBatch != nil {
+	if lastUncommittedID == 0 {
+		r.PathsNormalized += pathFixed
+	}
+	if pathFixed > 0 && normalizeTrackPathBatch != nil {
 		normalizeTrackPathBatch()
 	}
-	return batchFixed, lastUncommittedID, nil
+	return batchUpdated, lastUncommittedID, nil
 }
 
 func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batch []pendingTrackPathUpdate, r *Report) (committed int, lastUncommittedID int64, err error) {
@@ -1502,62 +1575,37 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 		return 0, batch[0].row.id, err
 	}
 	hasAvail := trackHasIsAvailableCol(tx)
-	batchFixed := 0
+	batchUpdated := 0
+	pathFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
 			lastUncommittedID = upd.row.id
 			break
 		}
-		if upd.row.filename == upd.newName {
-			if hasAvail {
-				_, err = tx.Exec(`UPDATE Track SET path=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
-			} else {
-				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
-			}
-		} else {
-			var lastEditType string
-			var lastEditTime any
-			if err = tx.QueryRow(
-				`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`,
-				upd.row.id, upd.row.path,
-			).Scan(&lastEditType, &lastEditTime); err == nil {
-				if b, ok := lastEditTime.([]byte); ok && lastEditType == "text" {
-					lastEditTime = string(b)
-				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
-					lastEditTime = []byte{}
-				}
-				if hasAvail {
-					_, err = tx.Exec(`UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
-				} else {
-					_, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path)
-				}
-				if err == nil {
-					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
-				}
-			}
-		}
-		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-				err = nil
-				continue
-			}
+		updated, uerr := execTrackPathUpdate(tx, hasAvail, upd)
+		if uerr != nil {
 			_ = tx.Rollback()
-			return 0, batch[i].row.id, err
+			return 0, batch[i].row.id, uerr
 		}
-		batchFixed++
+		if updated {
+			batchUpdated++
+			if !upd.availOnly {
+				pathFixed++
+			}
+		}
 	}
-	if batchFixed == 0 {
+	if batchUpdated == 0 {
 		_ = tx.Rollback()
 		return 0, lastUncommittedID, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, batch[0].row.id, err
 	}
-	r.PathsNormalized += batchFixed
-	if normalizeTrackPathBatch != nil {
+	r.PathsNormalized += pathFixed
+	if pathFixed > 0 && normalizeTrackPathBatch != nil {
 		normalizeTrackPathBatch()
 	}
-	return batchFixed, lastUncommittedID, nil
+	return batchUpdated, lastUncommittedID, nil
 }
 
 func normalizeTrackPaths(ctx context.Context, db *sql.DB, mount string, r *Report) (int, error) {
@@ -1571,7 +1619,13 @@ func normalizeTrackPathsMount(ctx context.Context, db *sql.DB, mount, libUUID st
 		libUUID = queryLibraryUUID(ctx, db)
 	}
 	if matchesCleanPathStamp(ctx, mount, libUUID) {
-		return 0, false, false, nil
+		hasUnavail, uerr := hasUnavailableLocalTracks(ctx, db)
+		if uerr == nil && !hasUnavail {
+			return 0, false, false, nil
+		}
+		if hasUnavail {
+			removeCleanPathStamp(mount)
+		}
 	}
 	return normalizeTrackPathsCore(ctx, db, nil, mount, libUUID, true, r)
 }
@@ -1591,6 +1645,8 @@ type trackPathSweepResult struct {
 	completed        bool
 	hitIdleCap       bool
 	missingSeen      int
+	availRecovered   int
+	unavailSeen      int
 	unreadableBridge bool
 }
 
@@ -1681,26 +1737,38 @@ func normalizeTrackPathsCore(
 		return ownerIdx, nil
 	}
 
-	fixedBefore := r.PathsNormalized
+	// Inside outerTx, accumulate PathsNormalized on a local txReport and apply it to r
+	// only when normalizeTrackPathsCore returns err == nil (preventing overcount on rollback).
+	targetReport := r
+	var txReport Report
+	if outerTx != nil {
+		targetReport = &txReport
+	}
+	fixedBefore := targetReport.PathsNormalized
 	sweep, err := runTrackPathSweep(
 		ctx, probeCtx, q, db, outerTx, mount, cache, ensureBridgeManaged, ensureOwnerIdx,
-		cursor.lastID, 0, cursor.owner, hasDeadline && outerTx == nil, start, r,
+		cursor.lastID, 0, cursor.owner, hasDeadline && outerTx == nil, start, targetReport,
 	)
 	if err != nil {
 		return sweep.remaining, true, false, err
 	}
 	if sweep.unreadableBridge {
 		// Unreadable bridge state: conservatively leave all tracks untouched.
+		if outerTx != nil {
+			r.PathsNormalized += txReport.PathsNormalized
+		}
 		return 0, false, false, nil
 	}
 	if sweep.completed {
 		totalMissing := sweep.missingSeen
+		totalAvailRecovered := sweep.availRecovered
+		totalUnavailSeen := sweep.unavailSeen
 		if outerTx == nil && !hasDeadline && cursor.lastID > 0 && ctx.Err() == nil {
 			// An unlimited pass verifies the earlier prefix once the resumed
 			// tail completes, ensuring full-library coverage.
 			prefix, perr := runTrackPathSweep(
 				ctx, probeCtx, q, db, nil, mount, cache, ensureBridgeManaged, ensureOwnerIdx,
-				0, cursor.lastID, nil, false, start, r,
+				0, cursor.lastID, nil, false, start, targetReport,
 			)
 			if perr != nil {
 				return prefix.remaining, true, false, perr
@@ -1712,11 +1780,13 @@ func normalizeTrackPathsCore(
 				return prefix.remaining, true, false, nil
 			}
 			totalMissing += prefix.missingSeen
+			totalAvailRecovered += prefix.availRecovered
+			totalUnavailSeen += prefix.unavailSeen
 		}
 		if outerTx == nil {
 			removeCleanProbeCursor(mount)
 			if useCleanStamp {
-				if cleanSoFar && totalMissing == 0 && r.PathsNormalized == fixedBefore && hasLiveID {
+				if cleanSoFar && totalUnavailSeen == 0 && totalAvailRecovered == 0 && totalMissing == 0 && targetReport.PathsNormalized == fixedBefore && hasLiveID {
 					if s2, c2, ok2 := pathSweepDBIdentity(ctx, mount); ok2 && s2 == liveSize && c2 == liveCounter {
 						writeCleanPathStamp(mount, libUUID, s2, c2)
 					}
@@ -1724,13 +1794,15 @@ func normalizeTrackPathsCore(
 					removeCleanPathStamp(mount)
 				}
 			}
+		} else {
+			r.PathsNormalized += txReport.PathsNormalized
 		}
-		slow := outerTx == nil && r.PathsNormalized != fixedBefore && time.Since(start) >= time.Second
+		slow := outerTx == nil && targetReport.PathsNormalized != fixedBefore && time.Since(start) >= time.Second
 		return 0, slow, false, nil
 	}
-	cleanNow := cleanSoFar && sweep.missingSeen == 0 && r.PathsNormalized == fixedBefore && sweep.ownerProg == nil && hasLiveID
+	cleanNow := cleanSoFar && sweep.unavailSeen == 0 && sweep.availRecovered == 0 && sweep.missingSeen == 0 && targetReport.PathsNormalized == fixedBefore && sweep.ownerProg == nil && hasLiveID
 	if outerTx == nil {
-		if useCleanStamp && (sweep.missingSeen > 0 || r.PathsNormalized != fixedBefore) {
+		if useCleanStamp && (sweep.availRecovered > 0 || sweep.unavailSeen > 0 || sweep.missingSeen > 0 || targetReport.PathsNormalized != fixedBefore) {
 			removeCleanPathStamp(mount)
 		}
 		saveCursor := sweep.lastSafeID > cursor.lastID || ownerProgressChanged(cursor.owner, sweep.ownerProg)
@@ -1753,8 +1825,10 @@ func normalizeTrackPathsCore(
 			}
 			writeCleanProbeCursor(mount, libUUID, nextCur)
 		}
+	} else {
+		r.PathsNormalized += txReport.PathsNormalized
 	}
-	idleOnly := outerTx == nil && sweep.hitIdleCap && sweep.missingSeen == 0 && r.PathsNormalized == fixedBefore && sweep.ownerProg == nil && ctx.Err() == nil
+	idleOnly := outerTx == nil && sweep.hitIdleCap && sweep.availRecovered == 0 && sweep.unavailSeen == 0 && sweep.missingSeen == 0 && targetReport.PathsNormalized == fixedBefore && sweep.ownerProg == nil && ctx.Err() == nil
 	return sweep.remaining, !idleOnly, idleOnly, nil
 }
 
@@ -1960,7 +2034,13 @@ func runTrackPathSweep(
 	} else {
 		sweepMinSQL = `SELECT COALESCE(MIN(id), 0) FROM Track WHERE id > ?`
 	}
-	const sweepDetailSQL = `SELECT id, path FROM Track WHERE id >= ? AND id <= ? AND ` + eligibleLocalTrackWhere + ` ORDER BY id`
+	sweepHasAvail := trackHasIsAvailableColContext(probeCtx, q)
+	sweepDetailSQL := `SELECT id, path FROM Track WHERE id >= ? AND id <= ? AND ` + eligibleLocalTrackWhere + ` ORDER BY id`
+	if sweepHasAvail {
+		sweepDetailSQL = `SELECT id, path, COALESCE(isAvailable, 1) FROM Track WHERE id >= ? AND id <= ? AND ` + eligibleLocalTrackWhere + ` ORDER BY id`
+	}
+	availRecovered := 0
+	unavailSeen := 0
 
 	var sweepMinStmt, sweepDetailStmt *sql.Stmt
 	if prep, ok := q.(sqlStmtQuerier); ok {
@@ -1968,17 +2048,17 @@ func runTrackPathSweep(
 		if sweepMinStmt, perr = prep.PrepareContext(probeCtx, sweepMinSQL); perr != nil {
 			if outerTx == nil && isContextStop(probeCtx, perr) {
 				safe, ferr := flushOnSubBudget()
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
-			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, perr
+			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, perr
 		}
 		defer sweepMinStmt.Close()
 		if sweepDetailStmt, perr = prep.PrepareContext(probeCtx, sweepDetailSQL); perr != nil {
 			if outerTx == nil && isContextStop(probeCtx, perr) {
 				safe, ferr := flushOnSubBudget()
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
-			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, perr
+			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, perr
 		}
 		defer sweepDetailStmt.Close()
 	}
@@ -2007,7 +2087,7 @@ func runTrackPathSweep(
 			if outerTx != nil && ferr == nil {
 				ferr = outerCtx.Err()
 			}
-			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, hitIdleCap: hitIdle, missingSeen: missingSeen}, ferr
+			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, hitIdleCap: hitIdle, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 		}
 
 		// Step by primary-key range bounds via O(log N) MIN(id) seeks (zero
@@ -2016,9 +2096,9 @@ func runTrackPathSweep(
 		if berr != nil {
 			if outerTx == nil && isContextStop(probeCtx, berr) {
 				safe, ferr := flushOnSubBudget()
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
-			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, berr
+			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, berr
 		}
 		if firstID == 0 {
 			break
@@ -2044,17 +2124,25 @@ func runTrackPathSweep(
 		if qerr != nil {
 			if outerTx == nil && isContextStop(probeCtx, qerr) {
 				safe, ferr := flushOnSubBudget()
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
-			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, qerr
+			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, qerr
 		}
 
 		var chunk []scanTrackRow
 		for rows.Next() {
 			var sr scanTrackRow
-			if err := rows.Scan(&sr.id, &sr.path); err != nil {
-				rows.Close()
-				return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, err
+			if sweepHasAvail {
+				if err := rows.Scan(&sr.id, &sr.path, &sr.avail); err != nil {
+					rows.Close()
+					return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, err
+				}
+			} else {
+				sr.avail = 1
+				if err := rows.Scan(&sr.id, &sr.path); err != nil {
+					rows.Close()
+					return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, err
+				}
 			}
 			chunk = append(chunk, sr)
 		}
@@ -2063,9 +2151,9 @@ func runTrackPathSweep(
 		if rerr != nil {
 			if outerTx == nil && isContextStop(probeCtx, rerr) {
 				safe, ferr := flushOnSubBudget()
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 			}
-			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen}, rerr
+			return trackPathSweepResult{remaining: -1, lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, rerr
 		}
 		if len(chunk) == 0 {
 			if len(batch) == 0 {
@@ -2086,17 +2174,65 @@ func runTrackPathSweep(
 					ferr = outerCtx.Err()
 				}
 				return trackPathSweepResult{
-					remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-					lastSafeID:  safe,
-					hitIdleCap:  hitIdle,
-					missingSeen: missingSeen,
+					remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
+					lastSafeID:     safe,
+					hitIdleCap:     hitIdle,
+					missingSeen:    missingSeen,
+					availRecovered: availRecovered,
+					unavailSeen:    unavailSeen,
 				}, ferr
 			}
 
 			// Fast path for every already-playable literal regular file (zero
-			// ReadDir calls, zero SQLite writes, zero .rb-bridge-snapshot decode,
-			// preserves literal backslashes and healthy suspect-punctuation names).
+			// ReadDir calls, zero SQLite writes unless Engine left isAvailable=0,
+			// zero .rb-bridge-snapshot decode, preserves literal backslashes and
+			// healthy suspect-punctuation names).
 			if _, isSym, exists := literalRegularOrSymlink(mount, sr.path); exists || isSym {
+				if sweepHasAvail && sr.avail == 0 {
+					canRestore := exists
+					if !canRestore && isSym {
+						if full, ok := literalMountFullPath(mount, sr.path); ok {
+							if st, serr := os.Stat(full); serr == nil && st.Mode().IsRegular() {
+								canRestore = true
+							}
+						}
+					}
+					if canRestore {
+						batch = append(batch, pendingTrackPathUpdate{
+							row:       trackPathRow{id: sr.id, path: sr.path},
+							availOnly: true,
+						})
+						availRecovered++
+						sweptRepairs++
+						lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
+						if len(batch) == 64 {
+							committed, uncommID, ferr := commitTrackPathBatch(outerCtx, db, outerTx, batch, r)
+							batch = batch[:0]
+							if committed > 0 {
+								lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
+							}
+							if ferr != nil {
+								return trackPathSweepResult{
+									remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
+									lastSafeID:     lastSafeID,
+									missingSeen:    missingSeen,
+									availRecovered: availRecovered,
+									unavailSeen:    unavailSeen,
+								}, ferr
+							}
+							if uncommID > 0 {
+								lastSafeID = uncommID - 1
+								if outerTx != nil {
+									return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, outerCtx.Err()
+								}
+								return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
+							}
+							lastSafeID = sr.id
+						}
+						continue
+					}
+					unavailSeen++
+				}
 				if len(batch) == 0 {
 					lastSafeID = sr.id
 				}
@@ -2237,15 +2373,19 @@ func runTrackPathSweep(
 				if probeCtx.Err() != nil {
 					if outerTx != nil {
 						return trackPathSweepResult{
-							remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
-							lastSafeID:  lastSafeID,
-							missingSeen: missingSeen,
+							remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
+							lastSafeID:     lastSafeID,
+							missingSeen:    missingSeen,
+							availRecovered: availRecovered,
+							unavailSeen:    unavailSeen,
 						}, outerCtx.Err()
 					}
 					return trackPathSweepResult{
-						remaining:   remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
-						lastSafeID:  lastSafeID,
-						missingSeen: missingSeen,
+						remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i+1, eof && lastSafeID >= prevPageMaxID, lastSafeID, maxID),
+						lastSafeID:     lastSafeID,
+						missingSeen:    missingSeen,
+						availRecovered: availRecovered,
+						unavailSeen:    unavailSeen,
 					}, nil
 				}
 			}
@@ -2262,23 +2402,23 @@ func runTrackPathSweep(
 	if len(batch) > 0 {
 		safe, ferr := flushOnSubBudget()
 		if ferr != nil {
-			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, ferr
+			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, ferr
 		}
 		if outerCtx.Err() != nil {
 			if outerTx != nil {
-				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, outerCtx.Err()
+				return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, outerCtx.Err()
 			}
-			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen}, nil
+			return trackPathSweepResult{remaining: countFallback(safe), lastSafeID: safe, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 		}
 		lastSafeID = safe
 	}
 	if probeCtx.Err() != nil {
 		if outerTx != nil {
-			return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen}, outerCtx.Err()
+			return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, outerCtx.Err()
 		}
-		return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen}, nil
+		return trackPathSweepResult{remaining: countFallback(lastSafeID), lastSafeID: lastSafeID, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 	}
-	return trackPathSweepResult{lastSafeID: lastSafeID, completed: true, missingSeen: missingSeen}, nil
+	return trackPathSweepResult{lastSafeID: lastSafeID, completed: true, missingSeen: missingSeen, availRecovered: availRecovered, unavailSeen: unavailSeen}, nil
 }
 
 func loadTrackPathMeta(ctx context.Context, q sqlQuerier, id int64, p string) (trackPathRow, error) {
@@ -2911,7 +3051,7 @@ func containsIllegalOrSmartChar(s string) bool {
 }
 
 func hasWindowsDrivePrefix(s string) bool {
-	return len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
+	return len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) && (len(s) == 2 || s[2] == '/')
 }
 
 func cleanLiteralMountRel(raw string) (string, bool) {

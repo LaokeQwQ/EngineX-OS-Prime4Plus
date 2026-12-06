@@ -334,21 +334,26 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 		}
 		timeMS = uint32(inMS)
 		if outUsec, hasOut := r.sint("outUsec", "out_usec"); hasOut && outUsec > 0 && !isUnsetCueTime(outUsec) && outUsec > inUsec && outUsec <= math.MaxInt64-500 {
-			outMS := (outUsec + 500) / 1000
-			if outMS <= math.MaxUint32 {
-				endMS = uint32(outMS)
-				if endMS <= timeMS {
-					// A sub-millisecond delta (outUsec - inUsec < 500 us) with no loop metadata
-					// (as emitted by some third-party OneLibrary exporters like djay Pro) is a
-					// regular cue, not a 1 ms loop that would hijack Hot Cue playback.
-					if hasLoopMeta && timeMS < math.MaxUint32 {
-						loop = true
-						endMS = timeMS + 1
+			if !hasLoopMeta && outUsec-inUsec < 1000 {
+				// A sub-millisecond delta (outUsec - inUsec < 1000 us) with no loop metadata
+				// (as emitted by some third-party OneLibrary exporters like djay Pro) is a
+				// regular cue, not a 1 ms loop that would hijack Hot Cue playback, even when
+				// inUsec and outUsec straddle a .500 ms rounding boundary.
+				endMS = 0
+			} else {
+				outMS := (outUsec + 500) / 1000
+				if outMS <= math.MaxUint32 {
+					endMS = uint32(outMS)
+					if endMS <= timeMS {
+						if hasLoopMeta && timeMS < math.MaxUint32 {
+							loop = true
+							endMS = timeMS + 1
+						} else {
+							endMS = 0
+						}
 					} else {
-						endMS = 0
+						loop = true
 					}
-				} else {
-					loop = true
 				}
 			}
 		}
@@ -689,6 +694,10 @@ func buildOneLibraryTrack(values []driver.Value, p contentProjection, lookups ma
 	} else if fsz := driverDecimalAt(values, p.fileSize); fsz > 0 && fsz < 0x1p63 {
 		fileSize = int64(fsz)
 	}
+	duration := driverDecimalAt(values, p.length)
+	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
+		duration = 0
+	}
 	t := Track{
 		ID:           driverNumAt(values, p.id),
 		Path:         path,
@@ -702,7 +711,7 @@ func buildOneLibraryTrack(values []driver.Value, p contentProjection, lookups ma
 		Label:        lookups["label"][driverNumAt(values, p.labelID)],
 		Key:          key,
 		BPM:          bpm,
-		Duration:     driverDecimalAt(values, p.length),
+		Duration:     duration,
 		SampleRate:   int(driverNumAt(values, p.sampleRate)),
 		BitDepth:     int(driverNumAt(values, p.bitDepth)),
 		Bitrate:      int(driverNumAt(values, p.bitRate)),
@@ -998,24 +1007,27 @@ func driverDecimalAt(values []driver.Value, index int) float64 {
 }
 
 func driverDecimal(v driver.Value) float64 {
+	var f float64
 	switch x := v.(type) {
 	case int64:
-		return float64(x)
+		f = float64(x)
 	case int:
-		return float64(x)
+		f = float64(x)
 	case uint64:
-		return float64(x)
+		f = float64(x)
 	case float64:
-		return x
+		f = x
 	case []byte:
-		f, _ := strconv.ParseFloat(string(x), 64)
-		return f
+		f, _ = strconv.ParseFloat(string(x), 64)
 	case string:
-		f, _ := strconv.ParseFloat(x, 64)
-		return f
+		f, _ = strconv.ParseFloat(x, 64)
 	default:
 		return 0
 	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return f
 }
 
 func parseContentBPM(values []driver.Value, p contentProjection) float64 {
@@ -1027,7 +1039,7 @@ func parseContentBPM(values []driver.Value, p contentProjection) float64 {
 			return float64(iv) / 100
 		}
 		fv := driverDecimalAt(values, p.bpmX100)
-		if fv <= 0 || fv == 0x7fffffff || fv == 0xffffffff {
+		if math.IsNaN(fv) || math.IsInf(fv, 0) || fv <= 0 || fv == 0x7fffffff || fv == 0xffffffff {
 			return 0
 		}
 		return fv / 100
@@ -1036,6 +1048,9 @@ func parseContentBPM(values []driver.Value, p contentProjection) float64 {
 		return 0
 	}
 	bpm := driverDecimalAt(values, p.bpm)
+	if math.IsNaN(bpm) || math.IsInf(bpm, 0) || bpm <= 0 {
+		return 0
+	}
 	if bpm > 1000 {
 		bpm /= 100
 	}

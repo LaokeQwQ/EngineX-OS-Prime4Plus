@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -39,13 +40,20 @@ var (
 	githubMirrorNow         = time.Now
 	githubMirrorTZFunc      = detectLocalTimeZone
 
-	githubMirrorGeoMu      sync.Mutex
-	githubMirrorGeoChecked time.Time
-	githubMirrorGeoIsCN    bool
+	// githubAllowUnsafeRedirects is a test-only escape hatch so httptest.Server
+	// redirect scenarios can opt out of the HTTPS/public-IP redirect guard when needed.
+	githubAllowUnsafeRedirects bool
+
+	githubMirrorGeoMu       sync.Mutex
+	githubMirrorGeoChecked  time.Time
+	githubMirrorGeoTTL      time.Duration
+	githubMirrorGeoIsCN     bool
+	githubMirrorGeoInflight chan struct{}
 )
 
 const (
 	githubMirrorGeoCacheTTL = time.Hour
+	githubMirrorGeoFailTTL  = 60 * time.Second
 	githubMirrorGeoTimeout  = 3 * time.Second
 )
 
@@ -60,6 +68,7 @@ var chinaTimeZones = map[string]bool{
 func resetGitHubMirrorGeoCache() {
 	githubMirrorGeoMu.Lock()
 	githubMirrorGeoChecked = time.Time{}
+	githubMirrorGeoTTL = 0
 	githubMirrorGeoIsCN = false
 	githubMirrorGeoMu.Unlock()
 }
@@ -85,12 +94,16 @@ func isChinaTimeZone(tz string) bool {
 	return chinaTimeZones[strings.TrimSpace(tz)]
 }
 
-// wrapGitHubMirrorURL rewrites only official HTTPS GitHub URLs to
-// https://gh-proxy.org/<original_https_url>. Localhost, private IPs, HTTP URLs,
-// and non-GitHub hosts are never rewritten.
+// wrapGitHubMirrorURL rewrites only official HTTPS GitHub URLs (default/443 port,
+// no userinfo) to https://gh-proxy.org/<original_https_url>. Localhost, private IPs,
+// HTTP URLs, custom ports, credentials, and non-GitHub hosts are never rewritten.
 func wrapGitHubMirrorURL(rawURL string) (string, bool) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return "", false
+	}
+	if port := u.Port(); port != "" && port != "443" {
 		return "", false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -101,7 +114,123 @@ func wrapGitHubMirrorURL(rawURL string) (string, bool) {
 	if prefix == "" {
 		return "", false
 	}
-	return prefix + "/" + rawURL, true
+	return prefix + "/" + trimmed, true
+}
+
+func isLoopbackTestURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if h == "localhost" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return addr.Unmap().IsLoopback()
+	}
+	return false
+}
+
+func isRestrictedRedirectHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "localhost" || strings.HasSuffix(h, ".localhost") || strings.HasSuffix(h, ".local") {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return true
+		}
+		if addr.Is4() {
+			b := addr.As4()
+			// Block RFC 6598 shared/CGNAT address space (100.64.0.0/10).
+			if b[0] == 100 && b[1] >= 64 && b[1] <= 127 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateGitHubRedirectURL(u *url.URL) error {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return errors.New("refusing non-HTTPS redirect")
+	}
+	if u.User != nil {
+		return errors.New("refusing redirect with userinfo")
+	}
+	if isRestrictedRedirectHost(u.Hostname()) {
+		return errors.New("refusing redirect to local or private address")
+	}
+	return nil
+}
+
+// cloneGitHubHTTPClient returns a shallow clone of hc with a strict CheckRedirect
+// policy enforcing HTTPS, no userinfo, and no loopback/link-local/private IP SSRF.
+func cloneGitHubHTTPClient(hc *http.Client, rawURL string) *http.Client {
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	cloned := *hc
+	origCheck := hc.CheckRedirect
+	enforceStrict := !githubAllowUnsafeRedirects && !isLoopbackTestURL(rawURL)
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if enforceStrict {
+			if err := validateGitHubRedirectURL(req.URL); err != nil {
+				return err
+			}
+		}
+		if origCheck != nil {
+			return origCheck(req, via)
+		}
+		return nil
+	}
+	return &cloned
+}
+
+// githubAttemptContext bounds an individual candidate attempt so that a hanging
+// first route leaves remaining timeout budget for the fallback route.
+func githubAttemptContext(ctx context.Context, idx, total int, clientTimeout time.Duration) (context.Context, context.CancelFunc) {
+	remaining := total - idx
+	if remaining <= 1 {
+		return ctx, func() {}
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return ctx, func() {}
+		}
+		budget := rem / time.Duration(remaining)
+		if budget < time.Millisecond {
+			budget = time.Millisecond
+		}
+		return context.WithTimeout(ctx, budget)
+	}
+	if clientTimeout > 0 {
+		budget := clientTimeout / time.Duration(remaining)
+		if budget < time.Millisecond {
+			budget = time.Millisecond
+		}
+		return context.WithTimeout(ctx, budget)
+	}
+	return ctx, func() {}
+}
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	return err
 }
 
 func parseGeoIPChina(body []byte) (isCN bool, ok bool) {
@@ -176,32 +305,67 @@ func probeChinaIP(ctx context.Context) (isCN bool, ok bool) {
 	return false, false
 }
 
-// isChinaIP returns whether the deck appears to be on a Mainland China IP, cached for 1h.
-// Falls back to the saved/local timezone hint if GeoIP probes are unreachable.
+func chinaTimeZoneFallback(tzHint string) bool {
+	tz := strings.TrimSpace(tzHint)
+	if tz == "" && githubMirrorTZFunc != nil {
+		tz = githubMirrorTZFunc()
+	}
+	return isChinaTimeZone(tz)
+}
+
+// isChinaIP returns whether the deck appears to be on a Mainland China IP.
+// Successful GeoIP results are cached for 1h; offline probe failures fall back to
+// the saved/local timezone hint and are cached for only 60s so recovery after boot
+// happens promptly. Concurrent callers are deduplicated via singleflight.
 func isChinaIP(ctx context.Context, tzHint string) bool {
-	now := githubMirrorNow()
-	githubMirrorGeoMu.Lock()
-	if !githubMirrorGeoChecked.IsZero() && now.Sub(githubMirrorGeoChecked) < githubMirrorGeoCacheTTL {
-		cn := githubMirrorGeoIsCN
+	for {
+		now := githubMirrorNow()
+		githubMirrorGeoMu.Lock()
+		ttl := githubMirrorGeoTTL
+		if ttl <= 0 {
+			ttl = githubMirrorGeoCacheTTL
+		}
+		if !githubMirrorGeoChecked.IsZero() && now.Sub(githubMirrorGeoChecked) < ttl {
+			cn := githubMirrorGeoIsCN
+			githubMirrorGeoMu.Unlock()
+			return cn
+		}
+		if ch := githubMirrorGeoInflight; ch != nil {
+			githubMirrorGeoMu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return chinaTimeZoneFallback(tzHint)
+			}
+		}
+		ch := make(chan struct{})
+		githubMirrorGeoInflight = ch
+		githubMirrorGeoMu.Unlock()
+
+		cn, ok := probeChinaIP(ctx)
+		if !ok && ctx.Err() != nil {
+			githubMirrorGeoMu.Lock()
+			githubMirrorGeoInflight = nil
+			close(ch)
+			githubMirrorGeoMu.Unlock()
+			return chinaTimeZoneFallback(tzHint)
+		}
+		usedTTL := githubMirrorGeoCacheTTL
+		if !ok {
+			usedTTL = githubMirrorGeoFailTTL
+			cn = chinaTimeZoneFallback(tzHint)
+		}
+
+		githubMirrorGeoMu.Lock()
+		githubMirrorGeoChecked = githubMirrorNow()
+		githubMirrorGeoTTL = usedTTL
+		githubMirrorGeoIsCN = cn
+		githubMirrorGeoInflight = nil
+		close(ch)
 		githubMirrorGeoMu.Unlock()
 		return cn
 	}
-	githubMirrorGeoMu.Unlock()
-
-	cn, ok := probeChinaIP(ctx)
-	if !ok {
-		tz := strings.TrimSpace(tzHint)
-		if tz == "" && githubMirrorTZFunc != nil {
-			tz = githubMirrorTZFunc()
-		}
-		cn = isChinaTimeZone(tz)
-	}
-
-	githubMirrorGeoMu.Lock()
-	githubMirrorGeoChecked = githubMirrorNow()
-	githubMirrorGeoIsCN = cn
-	githubMirrorGeoMu.Unlock()
-	return cn
 }
 
 type githubCandidate struct {
@@ -210,47 +374,63 @@ type githubCandidate struct {
 }
 
 func githubCandidateURLs(ctx context.Context, rawURL, mode, tzHint string) []githubCandidate {
-	mirrored, canWrap := wrapGitHubMirrorURL(rawURL)
+	trimmed := strings.TrimSpace(rawURL)
+	mirrored, canWrap := wrapGitHubMirrorURL(trimmed)
 	if !canWrap || mode == "off" {
-		return []githubCandidate{{url: rawURL, mirrored: false}}
+		return []githubCandidate{{url: trimmed, mirrored: false}}
 	}
 	if mode == "gh-proxy" {
-		return []githubCandidate{{url: mirrored, mirrored: true}}
+		return []githubCandidate{
+			{url: mirrored, mirrored: true},
+			{url: trimmed, mirrored: false},
+		}
 	}
 	// mode == "auto" (default): pick preferred route first and keep the other as transparent fallback.
 	if isChinaIP(ctx, tzHint) {
 		return []githubCandidate{
 			{url: mirrored, mirrored: true},
-			{url: rawURL, mirrored: false},
+			{url: trimmed, mirrored: false},
 		}
 	}
 	return []githubCandidate{
-		{url: rawURL, mirrored: false},
+		{url: trimmed, mirrored: false},
 		{url: mirrored, mirrored: true},
 	}
 }
 
-// githubDoGET executes an HTTP GET for rawURL with GitHub mirror routing & transparent fallback.
-func githubDoGET(ctx context.Context, hc *http.Client, rawURL, mode, tzHint string, headers http.Header) (*http.Response, error) {
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
+// githubDoCandidateGET issues a single candidate GET with a safe cloned client
+// (strict HTTPS/non-private CheckRedirect) and a bounded per-attempt timeout.
+func githubDoCandidateGET(ctx context.Context, hc *http.Client, rawURL, targetURL string, idx, total int, headers http.Header) (*http.Response, error) {
+	client := cloneGitHubHTTPClient(hc, rawURL)
+	attemptCtx, attemptCancel := githubAttemptContext(ctx, idx, total, client.Timeout)
+	req, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		attemptCancel()
+		return nil, err
 	}
+	req.Header.Set("User-Agent", "EngineX-OS")
+	for k, vals := range headers {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		attemptCancel()
+		return nil, err
+	}
+	resp.Body = &cancelReadCloser{ReadCloser: resp.Body, cancel: attemptCancel}
+	return resp, nil
+}
+
+// githubDoGET executes an HTTP GET for rawURL with GitHub mirror routing, bounded
+// per-attempt timeouts, strict redirect validation, and transparent fallback on
+// network errors or ANY non-200 status when another candidate remains.
+func githubDoGET(ctx context.Context, hc *http.Client, rawURL, mode, tzHint string, headers http.Header) (*http.Response, error) {
 	candidates := githubCandidateURLs(ctx, rawURL, mode, tzHint)
-	var lastResp *http.Response
 	var lastErr error
 	for i, c := range candidates {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		req.Header.Set("User-Agent", "EngineX-OS")
-		for k, vals := range headers {
-			for _, v := range vals {
-				req.Header.Add(k, v)
-			}
-		}
-		resp, err := hc.Do(req)
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, c.url, i, len(candidates), headers)
 		hasFallback := i < len(candidates)-1
 		if err != nil {
 			lastErr = err
@@ -259,19 +439,12 @@ func githubDoGET(ctx context.Context, hc *http.Client, rawURL, mode, tzHint stri
 			}
 			return nil, err
 		}
-		// Transparent fallback when the first route fails with 5xx/429 (or proxy 403/404).
-		retryableStatus := resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests ||
-			(c.mirrored && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound))
-		if hasFallback && retryableStatus && ctx.Err() == nil {
+		if hasFallback && resp.StatusCode != http.StatusOK && ctx.Err() == nil {
 			resp.Body.Close()
-			lastResp = nil
 			lastErr = errors.New("HTTP " + resp.Status)
 			continue
 		}
 		return resp, nil
-	}
-	if lastResp != nil {
-		return lastResp, nil
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -291,6 +464,11 @@ func (s *Server) githubMirrorSettings() (mode, tz string) {
 		mode = "auto"
 	}
 	return mode, tz
+}
+
+func (s *Server) githubCandidateURLs(ctx context.Context, rawURL string) []githubCandidate {
+	mode, tz := s.githubMirrorSettings()
+	return githubCandidateURLs(ctx, rawURL, mode, tz)
 }
 
 func (s *Server) githubDoGET(ctx context.Context, hc *http.Client, rawURL string, headers http.Header) (*http.Response, error) {

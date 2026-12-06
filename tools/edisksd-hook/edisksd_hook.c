@@ -1116,10 +1116,19 @@ static int kill_and_reap_bounded(pid_t pid,int pgrp,const char *what,const char 
     record_abandoned(pid,starttime);
     return 0;
 }
-static int run(char *const argv[],int64_t deadline) {
+static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remaining_ms) {
     if(budget(deadline))return -1;
+    char rem_buf[32]="";
+    if(remaining_ms>0)snprintf(rem_buf,sizeof rem_buf,"%lld",(long long)remaining_ms);
     pid_t pid=fork();if(pid<0)return -1;
-    if(!pid){setpgid(0,0);unsetenv("LD_PRELOAD");setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);execv(argv[0],argv);_exit(127);}
+    if(!pid){
+        setpgid(0,0);
+        unsetenv("LD_PRELOAD");
+        setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
+        if(rem_buf[0])setenv("ENGINEX_HOOK_REMAINING_MS",rem_buf,1);
+        execv(argv[0],argv);
+        _exit(127);
+    }
     setpgid(pid,pid);
     for(;;){int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid){
@@ -1131,6 +1140,7 @@ static int run(char *const argv[],int64_t deadline) {
         if(budget(deadline)){(void)kill_and_reap_bounded(pid,1,"helper process did not exit after SIGKILL, abandoning wait on",argv[0]);errno=ETIMEDOUT;return -1;}usleep(20000);
     }
 }
+static int run(char *const argv[],int64_t deadline) { return run_with_remaining(argv,deadline,0); }
 #ifndef SYSTEMCTL_PATH
 #define SYSTEMCTL_PATH "/bin/systemctl"
 #endif
@@ -1325,6 +1335,12 @@ static const char *apfs_fuse_path(void) {
 #ifndef REAL_MNT_CONTEXT_SET_OPTIONS
 #define REAL_MNT_CONTEXT_SET_OPTIONS() ((int (*)(struct libmnt_context *,const char *))dlsym(RTLD_NEXT,"mnt_context_set_options"))
 #endif
+#ifndef REAL_MNT_CONTEXT_GET_OPTIONS
+#define REAL_MNT_CONTEXT_GET_OPTIONS() ((const char *(*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_get_options"))
+#endif
+#ifndef REAL_MNT_CONTEXT_APPEND_OPTIONS
+#define REAL_MNT_CONTEXT_APPEND_OPTIONS() ((int (*)(struct libmnt_context *,const char *))dlsym(RTLD_NEXT,"mnt_context_append_options"))
+#endif
 #ifndef REAL_MNT_CONTEXT_ENABLE_LAZY
 #define REAL_MNT_CONTEXT_ENABLE_LAZY() ((int (*)(struct libmnt_context *,int))dlsym(RTLD_NEXT,"mnt_context_enable_lazy"))
 #endif
@@ -1499,6 +1515,36 @@ int mnt_context_set_options(struct libmnt_context *ctx,const char *optstr) {
     if(s){s->has_opts=1;snprintf(s->opts,sizeof s->opts,"%s",optstr?optstr:"");}
     pthread_mutex_unlock(&ctx_lock);
     return real(ctx,optstr);
+}
+int mnt_context_append_options(struct libmnt_context *ctx,const char *optstr) {
+    int (*real)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_APPEND_OPTIONS();
+    if(!real)return -ENOSYS;
+    int rc=real(ctx,optstr);
+    if(!rc) {
+        const char *(*get_opt)(struct libmnt_context *)=REAL_MNT_CONTEXT_GET_OPTIONS();
+        const char *cur=get_opt?get_opt(ctx):NULL;
+        pthread_mutex_lock(&ctx_lock);
+        struct hfs_ctx_state *s=ctx_slot(ctx,1);
+        if(s) {
+            if(cur) {
+                s->has_opts=1;
+                snprintf(s->opts,sizeof s->opts,"%s",cur);
+            } else if(optstr&&*optstr) {
+                if(s->has_opts&&s->opts[0]) {
+                    size_t len=strlen(s->opts);
+                    if(len+1+strlen(optstr)<sizeof s->opts) {
+                        s->opts[len]=',';
+                        snprintf(s->opts+len+1,sizeof s->opts-len-1,"%s",optstr);
+                    }
+                } else {
+                    s->has_opts=1;
+                    snprintf(s->opts,sizeof s->opts,"%s",optstr);
+                }
+            }
+        }
+        pthread_mutex_unlock(&ctx_lock);
+    }
+    return rc;
 }
 void mnt_free_context(struct libmnt_context *ctx) {
     void (*real)(struct libmnt_context *)=REAL_MNT_FREE_CONTEXT();
@@ -1889,34 +1935,104 @@ static int has_opt_prefix(const char *opts,const char *pfx) {
     }
     return 0;
 }
+struct utf8_ctx_backup {
+    int active;
+    int has_fstype,set_by_fstype,has_opts,has_disable_helpers,disable_helpers,has_lazy,lazy,asked_lazy,has_mflags;
+    unsigned long orig_mflags;
+    char orig_source[PATH_MAX],orig_target[PATH_MAX],orig_fstype[64],orig_opts[512];
+};
 // Ensure UTF-8 filename decoding on removable FAT/exFAT/NTFS volumes without breaking VFAT
 // case-insensitivity (vfat uses utf8=1, never iocharset=utf8; exfat/ntfs3 use iocharset=utf8).
-static int ensure_utf8_mount_opts(struct libmnt_context *ctx,char saved_opts[512]) {
-    saved_opts[0]=0;
-    char ft[64]="",orig[512]="";int has_ft=0;
+static int ensure_utf8_mount_opts(struct libmnt_context *ctx,struct utf8_ctx_backup *bk) {
+    memset(bk,0,sizeof *bk);
+    char ft[64]="",orig[512]="";
+    int has_ft=0,set_by_ft=0,has_opts=0,has_dis=0,dis=0,has_lazy=0,lazy=0,asked_lazy=0;
     pthread_mutex_lock(&ctx_lock);
     struct hfs_ctx_state *s=ctx_slot(ctx,0);
-    if(s){has_ft=s->has_fstype;snprintf(ft,sizeof ft,"%s",s->fstype);if(s->has_opts)snprintf(orig,sizeof orig,"%s",s->opts);}
+    if(s) {
+        has_ft=s->has_fstype;set_by_ft=s->set_by_fstype;
+        snprintf(ft,sizeof ft,"%s",s->fstype);
+        has_opts=s->has_opts;
+        if(s->has_opts)snprintf(orig,sizeof orig,"%s",s->opts);
+        has_dis=s->has_disable_helpers;dis=s->disable_helpers;
+        has_lazy=s->has_lazy;lazy=s->lazy;asked_lazy=s->asked_lazy;
+    }
     pthread_mutex_unlock(&ctx_lock);
     if(!has_ft||!*ft)return 0;
+    const char *(*get_opt)(struct libmnt_context *)=REAL_MNT_CONTEXT_GET_OPTIONS();
+    const char *live_opts=get_opt?get_opt(ctx):NULL;
+    if(live_opts) {
+        if(strlen(live_opts)>=sizeof orig)return 0;
+        snprintf(orig,sizeof orig,"%s",live_opts);
+        has_opts=1;
+    }
     const char *add=NULL;
     if(!strcmp(ft,"exfat")||!strcmp(ft,"ntfs3")) {
         if(!has_opt_prefix(orig,"iocharset="))add="iocharset=utf8";
     } else if(!strcmp(ft,"vfat")) {
-        if(!has_opt_token(orig,"utf8")&&!has_opt_prefix(orig,"utf8=")&&!has_opt_prefix(orig,"iocharset="))add="utf8=1";
+        if(!has_opt_token(orig,"utf8")&&!has_opt_prefix(orig,"utf8=")&&!has_opt_token(orig,"iocharset=utf8"))add="utf8=1";
     }
     if(!add)return 0;
+    const char *src=mnt_context_get_source(ctx),*tgt=mnt_context_get_target(ctx);
+    if(src&&snprintf(bk->orig_source,sizeof bk->orig_source,"%s",src)>=(int)sizeof bk->orig_source)return 0;
+    if(tgt&&snprintf(bk->orig_target,sizeof bk->orig_target,"%s",tgt)>=(int)sizeof bk->orig_target)return 0;
+    unsigned long orig_mf=0;
+    int (*get_mf)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
+    if(get_mf&&!get_mf(ctx,&orig_mf)){bk->has_mflags=1;bk->orig_mflags=orig_mf;}
     char next[512];
     int n=*orig?snprintf(next,sizeof next,"%s,%s",orig,add):snprintf(next,sizeof next,"%s",add);
     if(n<0||(size_t)n>=sizeof next)return 0;
     int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
     if(!set_opt||set_opt(ctx,next))return 0;
-    snprintf(saved_opts,512,"%s",orig);
+    bk->active=1;
+    bk->has_fstype=has_ft;bk->set_by_fstype=set_by_ft;
+    snprintf(bk->orig_fstype,sizeof bk->orig_fstype,"%s",ft);
+    bk->has_opts=has_opts;
+    snprintf(bk->orig_opts,sizeof bk->orig_opts,"%s",orig);
+    bk->has_disable_helpers=has_dis;bk->disable_helpers=dis;
+    bk->has_lazy=has_lazy;bk->lazy=lazy;bk->asked_lazy=asked_lazy;
     pthread_mutex_lock(&ctx_lock);
     s=ctx_slot(ctx,1);
     if(s){s->has_opts=1;snprintf(s->opts,sizeof s->opts,"%s",next);}
     pthread_mutex_unlock(&ctx_lock);
     return 1;
+}
+static int utf8_restore_ctx(struct libmnt_context *ctx,const struct utf8_ctx_backup *bk) {
+    if(!bk||!bk->active)return -1;
+    int (*reset_ctx)(struct libmnt_context *)=REAL_MNT_RESET_CONTEXT();
+    int (*set_src)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_SOURCE();
+    int (*set_tgt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_TARGET();
+    int (*dis_hlp)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_DISABLE_HELPERS();
+    int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
+    int (*set_mf)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
+    int (*set_pat)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_FSTYPE_PATTERN();
+    int (*set_ft)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_FSTYPE();
+    int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
+    if(!reset_ctx||!set_src||!set_tgt||reset_ctx(ctx))return -1;
+    if(*bk->orig_source&&set_src(ctx,bk->orig_source))return -1;
+    if(*bk->orig_target&&set_tgt(ctx,bk->orig_target))return -1;
+    if(bk->has_disable_helpers&&dis_hlp&&dis_hlp(ctx,bk->disable_helpers))return -1;
+    if(bk->has_lazy&&set_lazy&&set_lazy(ctx,bk->lazy))return -1;
+    if(bk->has_mflags&&bk->orig_mflags&&set_mf&&set_mf(ctx,bk->orig_mflags))return -1;
+    if(bk->has_fstype&&*bk->orig_fstype) {
+        if(bk->set_by_fstype){if(set_ft&&set_ft(ctx,bk->orig_fstype))return -1;}
+        else{if(set_pat&&set_pat(ctx,bk->orig_fstype))return -1;}
+    }
+    if(bk->has_opts&&set_opt&&set_opt(ctx,*bk->orig_opts?bk->orig_opts:NULL))return -1;
+    pthread_mutex_lock(&ctx_lock);
+    struct hfs_ctx_state *cs=ctx_slot(ctx,1);
+    if(cs) {
+        memset(cs,0,sizeof *cs);
+        cs->ctx=ctx;
+        cs->has_fstype=bk->has_fstype;cs->set_by_fstype=bk->set_by_fstype;
+        snprintf(cs->fstype,sizeof cs->fstype,"%s",bk->orig_fstype);
+        cs->has_opts=bk->has_opts;
+        snprintf(cs->opts,sizeof cs->opts,"%s",bk->orig_opts);
+        cs->has_disable_helpers=bk->has_disable_helpers;cs->disable_helpers=bk->disable_helpers;
+        cs->has_lazy=bk->has_lazy;cs->lazy=bk->lazy;cs->asked_lazy=bk->asked_lazy;
+    }
+    pthread_mutex_unlock(&ctx_lock);
+    return 0;
 }
 static int build_hfs_opts(char *out,size_t outsz,const char *orig,int rw,int force) {
     size_t used=0;out[0]=0;
@@ -2370,7 +2486,7 @@ static int after_mount_at(const char *mount_path,const char *label_target,const 
     }
     release_post(); // the visible tree is final; a bridge or guardian run below must not hold edisksd's monitor
     int done=0;
-    if(pioneer&&mode!=MOUNT_POST){const char *rb=RB_BRIDGE_PATH();char remaining[32];int64_t left=deadline-now_ms();snprintf(remaining,sizeof remaining,"%lld",(long long)(left>0?left:1));setenv("ENGINEX_HOOK_REMAINING_MS",remaining,1);char *const a[]={(char *)rb,"--mount-path",(char *)mount_path,NULL};int bridge_rc=run(a,deadline);unsetenv("ENGINEX_HOOK_REMAINING_MS");if(!bridge_rc)done=CONVERTED;else{int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));if(errno==ETIMEDOUT){done=TIMED_OUT;set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");note("bridge timed out on",label_target,errno);if(mode!=MOUNT_PRE)start_import(label_target);}else{set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");note("bridge failed on",label_target,errno);}}}
+    if(pioneer&&mode!=MOUNT_POST){const char *rb=RB_BRIDGE_PATH();int64_t left=deadline-now_ms();char *const a[]={(char *)rb,"--mount-path",(char *)mount_path,NULL};int bridge_rc=run_with_remaining(a,deadline,left>0?left:1);if(!bridge_rc)done=CONVERTED;else{int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));if(errno==ETIMEDOUT){done=TIMED_OUT;set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");note("bridge timed out on",label_target,errno);if(mode!=MOUNT_PRE)start_import(label_target);}else{set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");note("bridge failed on",label_target,errno);}}}
     if(heal) {
 		char timeout[32];
 		int64_t left=deadline-now_ms();
@@ -2442,8 +2558,9 @@ static int private_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_co
     // mount ends without libmount. Its record goes to a utab of its own.
     mkdir(UTAB_DIR,0755);
     if(mount("edisksd-hook",UTAB_DIR,"tmpfs",MS_NODEV|MS_NOSUID|MS_NOEXEC,"mode=0755,size=64k"))note("no private utab for the pre-mount of",target,errno);
-    return real(ctx)||mnt_context_get_status(ctx)!=1?-1:0;
+    return real(ctx)||mnt_context_get_status(ctx)!=1?-2:0;
 }
+#define PREMOUNT_MOUNT_FAILED 5
 // Mount the volume in a private namespace and convert (or heal) it there.
 // Returns 1 when the stick held a rekordbox export and rb-bridge finished, 2
 // when it held one but the conversion did not finish (or is known not to) or no
@@ -2595,7 +2712,8 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
     if(!pid) {
         private_ns=1;seeded_as[0]=0;
-        if(private_mount(ctx,real,target))_exit(0);
+        int pm=private_mount(ctx,real,target);
+        if(pm)_exit(pm==-2?PREMOUNT_MOUNT_FAILED:0);
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
         // the visible mount would repeat on a cold cache inside the same budget.
@@ -3443,18 +3561,21 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
         hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
     }
-    char utf8_saved_opts[512]="";
-    int utf8_opt_added=(vt&&volume(vt)&&!hfs_bk.tried_rw)?ensure_utf8_mount_opts(ctx,utf8_saved_opts):0;
+    struct utf8_ctx_backup utf8_bk={0};
+    int utf8_opt_added=(vt&&volume(vt)&&!hfs_bk.tried_rw)?ensure_utf8_mount_opts(ctx,&utf8_bk):0;
     int pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
+    if(pre==PREMOUNT_MOUNT_FAILED&&utf8_opt_added) {
+        if(!utf8_restore_ctx(ctx,&utf8_bk)) {
+            utf8_opt_added=0;
+            pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
+        }
+    }
+    if(pre==PREMOUNT_MOUNT_FAILED)pre=0;
     pthread_mutex_lock(&post_lock);holding_post=1; // after_mount releases it once the visible tree is final
     int rc=real(ctx),saved=errno;
     if((rc||mnt_context_get_status(ctx)!=1)&&utf8_opt_added) {
-        int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
-        if(set_opt&&!set_opt(ctx,utf8_saved_opts)) {
-            pthread_mutex_lock(&ctx_lock);
-            struct hfs_ctx_state *cs=ctx_slot(ctx,0);
-            if(cs){cs->has_opts=1;snprintf(cs->opts,sizeof cs->opts,"%s",utf8_saved_opts);}
-            pthread_mutex_unlock(&ctx_lock);
+        if(!utf8_restore_ctx(ctx,&utf8_bk)) {
+            utf8_opt_added=0;
             rc=real(ctx);saved=errno;
         }
     }
