@@ -898,34 +898,40 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
                     n = len(calls_log.read_text().splitlines()) if calls_log.exists() else 0
                     self.fail(f'perf-tune call count stayed {n}, want {expected}')
 
+                def set_temp(mc):
+                    # Atomic replace mirrors real sysfs virtual reads (avoids O_TRUNC empty-file race with watch).
+                    tmp = z1 / '.temp.tmp'
+                    tmp.write_text(f'{mc}\n')
+                    os.replace(tmp, z1 / 'temp')
+
                 # Wait until watch finishes its first loop tick at 70C (recording boot-stage=ui-ready).
                 wait_for(ui_dir / 'boot-stage', 'ui-ready')
 
                 # 70C -> 83C (cool -> warm): pulls CPU floor down to 1200000 live!
-                (z1 / 'temp').write_text('83000\n')
+                set_temp(83000)
                 wait_for(sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq', '1200000')
                 self.assertEqual((gpu / 'min_freq').read_text().strip(), '400000000')
                 self.assertEqual(wait_calls(1), 1)
 
                 # 83C -> 80C (stays warm due to >79C hysteresis): zero extra forks, CPU floor stays 1200000.
-                (z1 / 'temp').write_text('80000\n')
+                set_temp(80000)
                 time.sleep(0.35)
                 self.assertEqual(len(calls_log.read_text().splitlines()), 1)
                 self.assertEqual((sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq').read_text().strip(), '1200000')
 
                 # 80C -> 86C (warm -> hot): drops GPU floor to 100MHz.
-                (z1 / 'temp').write_text('86000\n')
+                set_temp(86000)
                 wait_for(gpu / 'min_freq', '100000000')
                 self.assertEqual((sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq').read_text().strip(), '1200000')
                 self.assertEqual(wait_calls(2), 2)
 
                 # 86C -> 80C (hot -> warm): restores GPU floor to 400MHz.
-                (z1 / 'temp').write_text('80000\n')
+                set_temp(80000)
                 wait_for(gpu / 'min_freq', '400000000')
                 self.assertEqual(wait_calls(3), 3)
 
                 # 80C -> 78C (warm -> cool): triggers warm->cool transition and keeps 1416000 CPU floor.
-                (z1 / 'temp').write_text('78000\n')
+                set_temp(78000)
                 self.assertEqual(wait_calls(4), 4)
                 wait_for(sys_root / 'devices/system/cpu/cpu0/cpufreq/scaling_min_freq', '1416000')
 
