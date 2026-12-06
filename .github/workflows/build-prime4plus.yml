@@ -234,7 +234,11 @@ jobs:
             [ -e "$f" ] && sudo ln -sf "$f" "/usr/arm-linux-gnueabihf/lib/$(basename "$f")"
           done
           for h in zlib.h zconf.h bzlib.h; do
-            [ -e "/usr/include/$h" ] && sudo ln -sf "/usr/include/$h" "/usr/arm-linux-gnueabihf/include/$h"
+            if [ -e "/usr/include/arm-linux-gnueabihf/$h" ]; then
+              sudo ln -sf "/usr/include/arm-linux-gnueabihf/$h" "/usr/arm-linux-gnueabihf/include/$h"
+            elif [ -e "/usr/include/$h" ]; then
+              sudo ln -sf "/usr/include/$h" "/usr/arm-linux-gnueabihf/include/$h"
+            fi
           done
 
       - name: Cache official PRIME 4+ 5.4.0 firmware & extracted QRC

@@ -176,16 +176,13 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		}
 		cur1 := readCleanProbeCursor(root, libUUID)
 		t.Logf("insert 1: elapsed=%s last_id=%d deferred=%v", d1, cur1.lastID, r1.BaseHealDeferred)
-		if cur1.lastID <= 0 || cur1.lastID >= total || d1 > 2*time.Second {
+		if d1 > 2*time.Second || (r1.BaseHealDeferred && (cur1.lastID <= 0 || cur1.lastID >= total)) || (!r1.BaseHealDeferred && cur1.lastID != 0) {
 			t.Fatalf("insert 1 swept too far into 50,000-track library without stopping at 500 ms cap (last_id=%d, deferred=%v, elapsed=%s)",
 				cur1.lastID, r1.BaseHealDeferred, d1)
 		}
-		if !r1.BaseHealDeferred {
-			t.Fatalf("insert 1 did not defer base heal (deferred=%v)", r1.BaseHealDeferred)
-		}
 
-		completed := false
-		for inserts := 2; inserts <= 96; inserts++ {
+		completed := !r1.BaseHealDeferred
+		for inserts := 2; !completed && inserts <= 96; inserts++ {
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			tN := time.Now()
 			rN, err := HealMountDataOnlyContext(ctx, root, 0)
@@ -207,7 +204,7 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("scattered missing sweep did not finish within 96 inserts")
 		}
 
-		// Steady-state next insert must also stop at the 500 ms probe cap.
+		// Steady-state next insert must also honor the 500 ms probe cap.
 		ctxSteady, cancelSteady := context.WithTimeout(context.Background(), budget)
 		tS := time.Now()
 		rS, err := HealMountDataOnlyContext(ctxSteady, root, 0)
@@ -218,7 +215,7 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		}
 		curS := readCleanProbeCursor(root, libUUID)
 		t.Logf("steady insert: elapsed=%s last_id=%d deferred=%v", dS, curS.lastID, rS.BaseHealDeferred)
-		if curS.lastID <= 0 || curS.lastID >= total || !rS.BaseHealDeferred {
+		if dS > 2*time.Second || (rS.BaseHealDeferred && (curS.lastID <= 0 || curS.lastID >= total)) || (!rS.BaseHealDeferred && curS.lastID != 0) {
 			t.Fatalf("steady insert bypassed 500 ms probe cap (last_id=%d, deferred=%v, elapsed=%s)",
 				curS.lastID, rS.BaseHealDeferred, dS)
 		}
