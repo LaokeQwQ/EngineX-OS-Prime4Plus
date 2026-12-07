@@ -350,6 +350,11 @@ Pitch Echo	Pitch Echo	Pitch Echo	Pitch Echo
 Slip Roll	Slip Roll	Slip Roll	Slip Roll
 Dub Echo	Dub Echo	Dub Echo	Dub Echo
 Space	Space	Space	Space
+Jet	Jet	Jet	Jet
+Crush	Crush	Crush	Crush
+Low Cut Echo	Low Cut Echo	Low Cut Echo	Low Cut Echo
+Mobius Saw	Mobius Saw	Mobius Saw	Mobius Saw
+Pitch	Pitch	Pitch	Pitch
 ENGINEX VIEW PRESET	ENGINEX 视图预设	ENGINEX 視圖預設	PREAJUSTE DE VISTA ENGINEX
 Stems LAN renderer online:	局域网 Stems 主机在线：	區域網路 Stems 主機在線：	Renderizador LAN de Stems en línea:
 Stems LAN renderer offline:	局域网 Stems 主机离线：	區域網路 Stems 主機離線：	Renderizador LAN de Stems desconectado:
@@ -435,7 +440,7 @@ Sweep FX	滤波效果	濾波效果	FX de barrido
 Resonance	谐振	諧振	Resonancia
 PX Delay Time Mode	先锋效果延时模式 (PX)	先鋒效果延遲模式 (PX)	Modo de tiempo de delay PX
 PX Delay Time (ms)	先锋效果延时 (ms)	先鋒效果延遲 (ms)	Tiempo de delay PX (ms)
-Spiral / Pitch Echo / Dub Echo only; stock Beat FX stay in beats	仅作用于 Spiral / Pitch Echo / Dub Echo；原厂效果仍按节拍同步	僅作用於 Spiral / Pitch Echo / Dub Echo；原廠效果仍依節拍同步	Solo Spiral / Pitch Echo / Dub Echo; los Beat FX originales siguen en beats
+Spiral / Pitch Echo / Dub Echo / Low Cut Echo only; stock Beat FX stay in beats	仅作用于 Spiral / Pitch Echo / Dub Echo / Low Cut Echo；原厂效果仍按节拍同步	僅作用於 Spiral / Pitch Echo / Dub Echo / Low Cut Echo；原廠效果仍依節拍同步	Solo Spiral / Pitch Echo / Dub Echo / Low Cut Echo; los Beat FX originales siguen en beats
 Default (Off)	默认（关闭）	預設（關閉）	Predeterminado (desactivado)
 Milliseconds (ms)	毫秒（ms）	毫秒（ms）	Milisegundos
 Time (ms)	时间（ms）	時間（ms）	Tiempo (ms)

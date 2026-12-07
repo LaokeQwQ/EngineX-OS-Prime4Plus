@@ -53,8 +53,13 @@ func TestFXSelectorRejectsMissingHookAndInvalidUnits(t *testing.T) {
 		code  int
 	}{
 		{"fxUnit=0&fxMode=1", 400}, {"fxUnit=7&fxMode=1", 400},
-		{"fxUnit=1&fxMode=7", 400}, {"fxUnit=1&fxMode=1", 503},
-		{"fxUnit=1&fxMode=6", 503}, // #195 Jet Flanger is the sixth mode
+		{"fxUnit=1&fxMode=7", 400}, {"fxUnit=1&fxMode=12", 400},
+		{"fxUnit=1&fxMode=1", 503},
+		{"fxUnit=1&fxMode=6", 503},  // #195 Jet Flanger
+		{"fxUnit=1&fxMode=8", 503},  // Crush
+		{"fxUnit=1&fxMode=9", 503},  // Low Cut Echo
+		{"fxUnit=1&fxMode=10", 503}, // Mobius Saw
+		{"fxUnit=1&fxMode=11", 503}, // Pitch
 	} {
 		w := httptest.NewRecorder()
 		s.uiUpdate(w, httptest.NewRequest("POST", "/v1/enginex/ui?"+tc.query, nil))

@@ -79,7 +79,8 @@ const rates=[1/16,1/8,1/4,1/2,3/4,1,2,4,8,16,32];
 const ms=[10,18,33,60,110,200,364,663,1207,2197,4000];
 for (let i=0;i<11;i++) { parameter.value=rates[i];scFxMsKnob(parameter);assert.equal(scFxTimeMs,ms[i]); }
 scFxMsStep(parameter,1); assert.equal(scFxTimeMs,4000);
-for (const selected of [-1,4,6]) { c.scFxSelected=selected;assert.equal(scFxMsController(parameter),null); }
+for (const selected of [-1,4,6,8,10,11]) { c.scFxSelected=selected;assert.equal(scFxMsController(parameter),null); }
+c.scFxSelected=9; assert.equal(scFxMsController(parameter),c); // Low Cut Echo (pxIdx=7 -> mode=9)
 scParseSettingsConf(''); assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
 scParseSettingsConf('fx_time_mode=msjunk\nfx_time_ms=ms\n');
 assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);

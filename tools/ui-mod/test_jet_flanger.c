@@ -167,9 +167,9 @@ static void test_bypass_and_flush(void) {
         block(l, r, 0.5f, 1.0f, 1.0f);
         for (unsigned i = 0; i < BLOCK; ++i) CHECK(l[i] == 0 && r[i] == 0);
     }
-    /* A mode past the last one (SC_PFX_FILTER, the Color FX filter) is off, not this effect;
+    /* A mode past the last one (SC_PFX_MAX_MODE) is off, not this effect;
      * so is a negative one. */
-    const int unknown[] = {SC_PFX_FILTER + 1, -1};
+    const int unknown[] = {SC_PFX_MAX_MODE + 1, -1};
     for (unsigned u = 0; u < sizeof unknown / sizeof *unknown; ++u) {
         float l[BLOCK], r[BLOCK], d[BLOCK];
         for (unsigned i = 0; i < BLOCK; ++i) d[i] = l[i] = r[i] = 0.5f * noise();
@@ -177,11 +177,18 @@ static void test_bypass_and_flush(void) {
         for (unsigned n = 0; n < 8; ++n) { sc_pfx_instance_prepare(&fx); sc_pfx_process(&fx, l, r, BLOCK, unknown[u], 0.5f, 0.5f, 1.0f); }
         CHECK(!memcmp(l, d, sizeof l));
     }
-    /* The selector itself stops at the flanger: the filter belongs to Color FX, not to it. */
+    /* The selector rejects SC_PFX_FILTER (Color FX only) and modes past SC_PFX_MAX_MODE,
+     * while accepting Jet Flanger (6) and the extended Beat FX (Crush=8..Pitch=11). */
     sc_pfx_select(0, SC_PFX_FLANGER);
-    CHECK((sc_pfx_routes[0].route & 7) == SC_PFX_FLANGER);
-    sc_pfx_select(0, SC_PFX_FLANGER + 1);
-    CHECK((sc_pfx_routes[0].route & 7) == SC_PFX_FLANGER);
+    CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_FLANGER);
+    sc_pfx_select(0, SC_PFX_FILTER);
+    CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_FLANGER);
+    for (int m = SC_PFX_CRUSH; m <= SC_PFX_PITCH; ++m) {
+        sc_pfx_select(0, m);
+        CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == (unsigned)m);
+    }
+    sc_pfx_select(0, SC_PFX_MAX_MODE + 1);
+    CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_PITCH);
 }
 
 int main(void) {

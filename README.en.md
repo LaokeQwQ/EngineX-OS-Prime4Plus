@@ -90,7 +90,10 @@
 - **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (30/50/80 ms).
 - **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default), monitoring both `MemAvailable` and 32-bit ARM `LowFree`. Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
 
-### 7. Color FX UX Overhaul & Controller Mapping Polish
+### 7. Expanded Pioneer DJM/rekordbox FX & Color FX UX Overhaul
+- **5 new Pioneer DJM / rekordbox real-time DSP effects (zero-alloc, lock-free, zero-`libm`)**:
+  - **Beat FX (FX1/FX2 selector + hardware FX OLED mini-screens)**: Adds **`Crush (PX)`**, **`Low Cut Echo (PX)`** (with 10–4000 ms millisecond delay mode), **`Mobius Saw (PX)`** (4-octave Shepard-Risset endless sawtooth), and **`Pitch (PX)`** (dual-head smoothstep granular shifter, `-12..+12` semitones) alongside `Spiral`, `Pitch Echo`, `Slip Roll`, `Dub Echo`, `Space`, and `Jet Flanger` (10 Pioneer Beat FX total).
+  - **Sound Color FX (bipolar channel knobs + 4-button matrix)**: Unlocks **`Jet`**, **`Crush`**, **`Low Cut Echo`** (post-fader ring-down tail), **`Mobius Saw`**, and **`Pitch`** (11 Pioneer Color FX styles total) in the Control Center popup, 4-button matrix, and Web Console.
 - **Intuitive Color FX control**:
   - Rounded Control Center `Color FX` tile supporting **single-tap ON/OFF** while remembering the last selected style/matrix.
   - **4-button DJM-style Color FX matrix** (`cfx_slots`) allowing independent per-button Color FX assignments and `SHIFT + Sweep FX Button` hardware quick-cycling.

@@ -7,8 +7,12 @@
  *  - Slip Roll: beat-slice circular loop repeater with 64-frame crossfade & background timeline
  *  - Dub Echo: Sound Color FX resonant bandpass + analog tape saturation echo
  *  - Space: Sound Color FX multi-tap delay + 3-stage allpass diffuser reverb
- *  - Jet Flanger (#195): swept comb with regeneration, see SC_PFX_FLANGER below
+ *  - Jet / Jet Flanger (#195): swept comb with regeneration (Beat FX + Color FX Jet)
  *  - Filter: Sound Color FX bipolar 24 dB/oct resonant LPF/HPF (TPT-SVF)
+ *  - Crush: Sound Color FX / Beat FX sample-rate decimation + bitcrush + bipolar resonant filter
+ *  - Low Cut Echo: DJM-900NXS2/A9 crisp echo with 2-pole HPF low-cut feedback & air rolloff
+ *  - Mobius Saw: DJM-900NXS2/A9 endless 4-octave Shepard-Risset sawtooth build-up / dive-bomb
+ *  - Pitch: DJM-900NXS2/A9 real-time dual-head smoothstep granular stereo pitch shifter (-12..+12 st)
  */
 #ifndef SC_PIONEER_FX_H
 #define SC_PIONEER_FX_H
@@ -23,14 +27,19 @@
 
 enum sc_pioneer_fx_mode {
     SC_PFX_OFF = 0,
-    SC_PFX_SPIRAL = 1,     /* Pioneer DJM Spiral: pitch-shifting feedback delay */
-    SC_PFX_PITCH_ECHO = 2, /* Pioneer Pitch Echo: harmonic pitch-shifted recirculation delay */
-    SC_PFX_SLIP_ROLL = 3,  /* Pioneer Slip Roll: beat-slice circular loop repeater */
-    SC_PFX_DUB_ECHO = 4,   /* Pioneer Sound Color FX Dub Echo: resonant band-pass + tape saturation echo */
-    SC_PFX_SPACE = 5,      /* Pioneer Sound Color FX Space: lush multi-tap allpass reverb + delay */
-    SC_PFX_FLANGER = 6,    /* #195 Jet Flanger: selector only, the master menu and its parser do not list it */
-    SC_PFX_FILTER = 7      /* Pioneer Sound Color FX Filter: bipolar 24 dB/oct resonant LPF/HPF */
+    SC_PFX_SPIRAL = 1,       /* Pioneer DJM Spiral: pitch-shifting feedback delay */
+    SC_PFX_PITCH_ECHO = 2,   /* Pioneer Pitch Echo: harmonic pitch-shifted recirculation delay */
+    SC_PFX_SLIP_ROLL = 3,    /* Pioneer Slip Roll: beat-slice circular loop repeater */
+    SC_PFX_DUB_ECHO = 4,     /* Pioneer Sound Color FX Dub Echo: resonant band-pass + tape saturation echo */
+    SC_PFX_SPACE = 5,        /* Pioneer Sound Color FX Space: lush multi-tap allpass reverb + delay */
+    SC_PFX_FLANGER = 6,      /* #195 Jet Flanger (Beat FX) & Pioneer Sound Color FX Jet */
+    SC_PFX_FILTER = 7,       /* Pioneer Sound Color FX Filter: bipolar 24 dB/oct resonant LPF/HPF */
+    SC_PFX_CRUSH = 8,        /* Pioneer Sound Color FX / Beat FX Crush: S&H decimation + bitcrush + resonant filter */
+    SC_PFX_LOW_CUT_ECHO = 9, /* Pioneer Beat FX / Color FX Low Cut Echo: clean echo with 2-pole HPF feedback */
+    SC_PFX_MOBIUS_SAW = 10,  /* Pioneer Beat FX / Color FX Mobius Saw: 4-octave endless Shepard sawtooth */
+    SC_PFX_PITCH = 11        /* Pioneer Beat FX / Color FX Pitch: real-time dual-head granular pitch shifter */
 };
+#define SC_PFX_MAX_MODE SC_PFX_PITCH
 
 #define SC_PFX_RING_SIZE 48000u
 #define SC_PFX_ROLL_FRAMES 12000u
@@ -92,6 +101,24 @@ struct sc_pioneer_fx {
     uint32_t flt_cache_age;
     float flt_cached_time, flt_cached_param;
     float flt_k2, flt_a1_1, flt_a2_1, flt_a3_1, flt_a1_2, flt_a2_2, flt_a3_2;
+
+    /* Crush: sample-and-hold decimation state (reuses flt_ic1/ic2 SVF filter stage) */
+    float crush_hold_l, crush_hold_r, crush_phase;
+
+    /* Low Cut Echo: 2-pole cascaded HPF + air LPF + smoothed delay */
+    float lce_hp1_l, lce_hp1_r;
+    float lce_hp2_l, lce_hp2_r;
+    float lce_lp_l, lce_lp_r;
+    float lce_delay;
+
+    /* Mobius Saw: 4-octave endless Shepard sawtooth synthesizer */
+    float mob_shep_u;
+    float mob_osc_l[4], mob_osc_r[4];
+    float mob_env;
+    float mob_lp_l, mob_lp_r;
+
+    /* Pitch: dual-head smoothstep granular stereo pitch shifter */
+    float pitch_head;
 };
 
 static inline int sc_pioneer_fx_parse(const char *val)
@@ -121,8 +148,18 @@ static inline int sc_pioneer_fx_parse(const char *val)
         return SC_PFX_DUB_ECHO;
     if (!strcmp(buf, "space") || !strcmp(buf, "5"))
         return SC_PFX_SPACE;
+    if (!strcmp(buf, "jet") || !strcmp(buf, "6"))
+        return SC_PFX_FLANGER;
     if (!strcmp(buf, "filter") || !strcmp(buf, "7"))
         return SC_PFX_FILTER;
+    if (!strcmp(buf, "crush") || !strcmp(buf, "8"))
+        return SC_PFX_CRUSH;
+    if (!strcmp(buf, "low_cut_echo") || !strcmp(buf, "9"))
+        return SC_PFX_LOW_CUT_ECHO;
+    if (!strcmp(buf, "mobius_saw") || !strcmp(buf, "10"))
+        return SC_PFX_MOBIUS_SAW;
+    if (!strcmp(buf, "pitch") || !strcmp(buf, "11"))
+        return SC_PFX_PITCH;
     return SC_PFX_OFF;
 }
 
@@ -826,6 +863,309 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
         break;
     }
 
+    case SC_PFX_CRUSH: {
+        /* Pioneer DJM-900NXS2 / DJM-A9 Sound Color FX Crush:
+         *  - Crush stage: fractional sample-and-hold decimation + soft bit quantization + harmonic drive.
+         *  - Bipolar filter stage (official manual spec):
+         *      CCW (time < 0.5): crushed signal -> warm resonant LPF (14 kHz -> 850 Hz) + extra distortion drive.
+         *      CW  (time >= 0.5): crushed signal -> crisp resonant HPF (90 Hz -> 4.6 kHz) metallic sweep.
+         *  - Parameter: crush intensity (decimation factor & bit depth) + filter resonance. */
+        const float ccw = time < 0.5f ? (0.5f - time) * 2.0f : 0.0f;
+        const float cw = time > 0.5f ? (time - 0.5f) * 2.0f : 0.0f;
+        const float amt = ccw + cw;
+        const int is_hp = time >= 0.5f;
+
+        float dt = time - s->flt_cached_time;
+        if (dt < 0.0f) dt = -dt;
+        float dp = param - s->flt_cached_param;
+        if (dp < 0.0f) dp = -dp;
+        if (!s->flt_cache_valid || is_hp != s->flt_is_hp ||
+            dt > 2.0e-3f || dp > 2.0e-3f ||
+            ((dt != 0.0f || dp != 0.0f) && ++s->flt_cache_age >= 8u)) {
+            float fc = is_hp
+                ? 85.0f * sc_pfx_exp2(5.78f * cw)          /* 85 Hz -> ~4.7 kHz HPF */
+                : 14500.0f / sc_pfx_exp2(4.10f * ccw);     /* 14.5 kHz -> ~845 Hz LPF */
+            float g = sc_pfx_tan(3.14159265f * fc * (1.0f / 48000.0f));
+            float q = 0.85f + (0.25f + 0.75f * amt) * (0.45f + param * 2.35f);
+            float k = 1.0f / q;
+            float a1 = 1.0f / (1.0f + g * (g + k));
+            float a2 = g * a1;
+            float a3 = g * a2;
+            s->flt_cache_valid = 1;
+            s->flt_is_hp = is_hp;
+            s->flt_cache_age = 0;
+            s->flt_cached_time = time;
+            s->flt_cached_param = param;
+            s->flt_k2 = k;
+            s->flt_a1_1 = a1; s->flt_a2_1 = a2; s->flt_a3_1 = a3;
+        }
+        const float k = s->flt_k2;
+        const float a1 = s->flt_a1_1, a2 = s->flt_a2_1, a3 = s->flt_a3_1;
+        /* Effective crush intensity stays audible at center (time=0.5) for Beat FX while ramping smoothly with knob. */
+        const float depth = 0.25f + 0.75f * amt;
+        const float hold_step = 1.0f + depth * (2.5f + param * 17.5f); /* ~1.6..21.0 samples (48kHz..2.3kHz) */
+        const float inv_hold = 1.0f / hold_step;
+        float q_steps = 48.0f / sc_pfx_exp2(depth * (1.4f + param * 2.2f));
+        if (q_steps < 4.0f) q_steps = 4.0f;
+        if (q_steps > 48.0f) q_steps = 48.0f;
+        const float inv_q = 1.0f / q_steps;
+        const float drive = 1.0f + ccw * (0.65f + param * 0.95f) + cw * (0.35f + param * 0.55f);
+
+        float hold_l = s->crush_hold_l, hold_r = s->crush_hold_r;
+        float cphase = s->crush_phase;
+        float ic1_l = s->flt_ic1_l[0], ic2_l = s->flt_ic2_l[0];
+        float ic1_r = s->flt_ic1_r[0], ic2_r = s->flt_ic2_r[0];
+
+        for (unsigned i = 0; i < frames; i++) {
+            float in_l = sc_pfx_sanitize(l[i]);
+            float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
+
+            cphase += inv_hold;
+            if (cphase >= 1.0f) {
+                cphase -= 1.0f;
+                if (cphase >= 1.0f) cphase = 0.0f;
+                float dl = sc_pfx_soft_clip(in_l * drive);
+                float dr = sc_pfx_soft_clip(in_r * drive);
+                int ql = (int)(dl * q_steps + (dl >= 0.0f ? 0.5f : -0.5f));
+                int qr = (int)(dr * q_steps + (dr >= 0.0f ? 0.5f : -0.5f));
+                hold_l = (float)ql * inv_q;
+                hold_r = (float)qr * inv_q;
+            }
+
+            float v3 = hold_l - ic2_l;
+            float v1 = a1 * ic1_l + a2 * v3;
+            float v2 = ic2_l + a2 * ic1_l + a3 * v3;
+            ic1_l = sc_pfx_state(2.0f * v1 - ic1_l);
+            ic2_l = sc_pfx_state(2.0f * v2 - ic2_l);
+            float out_l = is_hp ? (hold_l - k * v1 - v2) : v2;
+
+            v3 = hold_r - ic2_r;
+            v1 = a1 * ic1_r + a2 * v3;
+            v2 = ic2_r + a2 * ic1_r + a3 * v3;
+            ic1_r = sc_pfx_state(2.0f * v1 - ic1_r);
+            ic2_r = sc_pfx_state(2.0f * v2 - ic2_r);
+            float out_r = is_hp ? (hold_r - k * v1 - v2) : v2;
+
+            l[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(out_l));
+            if (r) r[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(out_r));
+        }
+        s->crush_hold_l = sc_pfx_state(hold_l);
+        s->crush_hold_r = sc_pfx_state(hold_r);
+        s->crush_phase = cphase;
+        s->flt_ic1_l[0] = ic1_l; s->flt_ic2_l[0] = ic2_l;
+        s->flt_ic1_r[0] = ic1_r; s->flt_ic2_r[0] = ic2_r;
+        wpos = (wpos + frames) % SC_PFX_RING_SIZE;
+        break;
+    }
+
+    case SC_PFX_LOW_CUT_ECHO: {
+        /* Pioneer DJM-900NXS2 / DJM-A9 / DDJ-1000 Low Cut Echo:
+         * Clean stereo echo whose wet & feedback path passes through a steep cascaded 2-pole HPF
+         * (removing kick/sub-bass mud on repeats) plus gentle 1-pole high-frequency air rolloff.
+         * Also supports 10..4000 ms millisecond mode via pioneer_ms.h and post-fader tail ring-down. */
+        const float ccw = time < 0.5f ? (0.5f - time) * 2.0f : 0.0f;
+        const float cw = time > 0.5f ? (time - 0.5f) * 2.0f : 0.0f;
+        const float amt = ccw + cw;
+        /* Delay time: 75 ms .. 675 ms (375 ms at center = 3/4 beat @ 120 BPM). */
+        const float target_d = 3600.0f + time * 28800.0f;
+        float d_cur = s->lce_delay;
+        if (!(d_cur >= 2000.0f && d_cur <= 40000.0f)) d_cur = target_d;
+
+        /* 2-stage cascaded 1-pole HPF (~300 Hz .. ~2.6 kHz) + gentle air LPF (~10 kHz). */
+        float hc = 0.055f + param * 0.22f + cw * 0.10f;
+        if (hc > 0.42f) hc = 0.42f;
+        const float lc = 0.72f - ccw * 0.14f;
+        float fb = 0.30f + param * 0.54f + amt * 0.06f;
+        if (fb < 0.22f) fb = 0.22f;
+        if (fb > 0.86f) fb = 0.86f;
+        const float wet_g = 0.58f + amt * 0.36f;
+        const float dry_g = 1.0f - 0.20f * amt;
+
+        float hp1_l = s->lce_hp1_l, hp1_r = s->lce_hp1_r;
+        float hp2_l = s->lce_hp2_l, hp2_r = s->lce_hp2_r;
+        float lp_l = s->lce_lp_l, lp_r = s->lce_lp_r;
+        uint32_t dub_fade = s->dub_fade;
+
+        for (unsigned i = 0; i < frames; i++) {
+            float in_l = sc_pfx_sanitize(l[i]);
+            float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
+            d_cur += (target_d - d_cur) * 0.002f;
+
+            float dl, dr;
+            sc_pfx_read_stereo(buf_l, buf_r, (float)wpos - d_cur, &dl, &dr);
+
+            /* 12 dB/oct low-cut (2 cascaded 1-pole HPFs) on echo tap */
+            hp1_l = sc_pfx_state(hp1_l + hc * (dl - hp1_l));
+            hp1_r = sc_pfx_state(hp1_r + hc * (dr - hp1_r));
+            float h1l = dl - hp1_l;
+            float h1r = dr - hp1_r;
+            hp2_l = sc_pfx_state(hp2_l + hc * (h1l - hp2_l));
+            hp2_r = sc_pfx_state(hp2_r + hc * (h1r - hp2_r));
+            float h2l = h1l - hp2_l;
+            float h2r = h1r - hp2_r;
+
+            /* Gentle high-frequency air rolloff */
+            lp_l = sc_pfx_state(lp_l + lc * (h2l - lp_l));
+            lp_r = sc_pfx_state(lp_r + lc * (h2r - lp_r));
+
+            float in_send = 0.94f;
+            if (__builtin_expect(dub_fade < 64u, 0))
+                in_send *= (float)(++dub_fade) * (1.0f / 64.0f);
+            float clp_l = sc_pfx_soft_clip(lp_l);
+            float clp_r = sc_pfx_soft_clip(lp_r);
+
+            buf_l[wpos] = sc_pfx_state(in_l * in_send + clp_l * fb);
+            buf_r[wpos] = sc_pfx_state(in_r * in_send + clp_r * fb);
+            if (++wpos == SC_PFX_RING_SIZE) wpos = 0u;
+
+            l[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(in_l * dry_g + clp_l * wet_g));
+            if (r) r[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(in_r * dry_g + clp_r * wet_g));
+        }
+        s->lce_hp1_l = hp1_l; s->lce_hp1_r = hp1_r;
+        s->lce_hp2_l = hp2_l; s->lce_hp2_r = hp2_r;
+        s->lce_lp_l = lp_l; s->lce_lp_r = lp_r;
+        s->lce_delay = d_cur;
+        s->dub_fade = dub_fade;
+        break;
+    }
+
+    case SC_PFX_MOBIUS_SAW: {
+        /* Pioneer DJM-A9 / DDJ-1000 Mobius Saw:
+         * 4-octave Shepard-Risset endless rising/falling sawtooth oscillator with C^1 bell window
+         * (16 * p^2 * (1-p)^2 = exact zero at wrap edges), stereo detune, low-pass analog shaping,
+         * and track-envelope coupling.
+         *  - Beat FX: time = sweep rate (slow build-up to fast laser), param < 0.35 = falling, >= 0.35 = rising + tone.
+         *  - Color FX: hook maps CW -> rising build-up, CCW -> falling dive-bomb. */
+        const int rising = param >= 0.35f;
+        const float bright = rising ? ((param - 0.35f) * (1.0f / 0.65f)) : ((0.35f - param) * (1.0f / 0.35f));
+        const float rate_step = (1.0f / (48000.0f * 6.5f)) * sc_pfx_exp2(3.6f * time);
+        const float du = rising ? rate_step : -rate_step;
+        /* Keep LPF smooth enough so wet fadeouts stay click-free while preserving punchy saw harmonics. */
+        const float lc = 0.12f + bright * 0.24f;
+
+        float u = s->mob_shep_u;
+        float env_track = s->mob_env;
+        float lp_l = s->mob_lp_l, lp_r = s->mob_lp_r;
+        float ol0 = s->mob_osc_l[0], ol1 = s->mob_osc_l[1], ol2 = s->mob_osc_l[2], ol3 = s->mob_osc_l[3];
+        float or0 = s->mob_osc_r[0], or1 = s->mob_osc_r[1], or2 = s->mob_osc_r[2], or3 = s->mob_osc_r[3];
+
+        unsigned i = 0u;
+        while (i < frames) {
+            unsigned chunk = frames - i;
+            if (chunk > 16u) chunk = 16u;
+
+            float inc_l[4], inc_r[4], w_bell[4];
+            for (int k = 0; k < 4; ++k) {
+                float p = u + 0.25f * (float)k;
+                if (p >= 1.0f) p -= 1.0f;
+                if (p < 0.0f) p += 1.0f;
+                float fk = 55.0f * sc_pfx_exp2(4.0f * p); /* 55 Hz .. 880 Hz (4 full octaves) */
+                inc_l[k] = fk * (1.0f / 48000.0f);
+                inc_r[k] = fk * (1.0035f / 48000.0f);     /* +6 cents stereo width */
+                float q = p * (1.0f - p);
+                w_bell[k] = 16.0f * q * q;                /* exact C^1 bell: 0 at 0 & 1, 1.0 at 0.5 */
+            }
+
+            for (unsigned c = 0u; c < chunk; ++c, ++i) {
+                float in_l = sc_pfx_sanitize(l[i]);
+                float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
+                float abs_in = (in_l < 0.0f ? -in_l : in_l) + (in_r < 0.0f ? -in_r : in_r);
+                float coeff = abs_in > env_track ? 0.008f : 0.00025f;
+                env_track = sc_pfx_state(env_track + coeff * (abs_in * 0.5f - env_track));
+
+                ol0 += inc_l[0]; if (ol0 >= 1.0f) ol0 -= 1.0f;
+                ol1 += inc_l[1]; if (ol1 >= 1.0f) ol1 -= 1.0f;
+                ol2 += inc_l[2]; if (ol2 >= 1.0f) ol2 -= 1.0f;
+                ol3 += inc_l[3]; if (ol3 >= 1.0f) ol3 -= 1.0f;
+
+                or0 += inc_r[0]; if (or0 >= 1.0f) or0 -= 1.0f;
+                or1 += inc_r[1]; if (or1 >= 1.0f) or1 -= 1.0f;
+                or2 += inc_r[2]; if (or2 >= 1.0f) or2 -= 1.0f;
+                or3 += inc_r[3]; if (or3 >= 1.0f) or3 -= 1.0f;
+
+                float saw_l = ((2.0f * ol0 - 1.0f) * w_bell[0] +
+                               (2.0f * ol1 - 1.0f) * w_bell[1] +
+                               (2.0f * ol2 - 1.0f) * w_bell[2] +
+                               (2.0f * ol3 - 1.0f) * w_bell[3]) * 0.34f;
+                float saw_r = ((2.0f * or0 - 1.0f) * w_bell[0] +
+                               (2.0f * or1 - 1.0f) * w_bell[1] +
+                               (2.0f * or2 - 1.0f) * w_bell[2] +
+                               (2.0f * or3 - 1.0f) * w_bell[3]) * 0.34f;
+
+                lp_l = sc_pfx_state(lp_l + lc * (saw_l - lp_l));
+                lp_r = sc_pfx_state(lp_r + lc * (saw_r - lp_r));
+
+                float osc_g = 0.24f + 0.34f * (env_track < 1.0f ? env_track : 1.0f);
+                l[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(in_l * 0.62f + lp_l * osc_g));
+                if (r) r[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(in_r * 0.62f + lp_r * osc_g));
+            }
+            u += du * (float)chunk;
+            if (u >= 1.0f) u -= 1.0f;
+            if (u < 0.0f) u += 1.0f;
+        }
+        s->mob_shep_u = u;
+        s->mob_env = env_track;
+        s->mob_lp_l = lp_l; s->mob_lp_r = lp_r;
+        s->mob_osc_l[0] = ol0; s->mob_osc_l[1] = ol1; s->mob_osc_l[2] = ol2; s->mob_osc_l[3] = ol3;
+        s->mob_osc_r[0] = or0; s->mob_osc_r[1] = or1; s->mob_osc_r[2] = or2; s->mob_osc_r[3] = or3;
+        wpos = (wpos + frames) % SC_PFX_RING_SIZE;
+        break;
+    }
+
+    case SC_PFX_PITCH: {
+        /* Pioneer DJM-900NXS2 / DJM-A9 Beat FX Pitch (-50% to +100% -> -12 st to +12 st):
+         * Pure real-time dual-head granular stereo pitch shifter (no echo tail) using exact
+         * constant-sum smoothstep windowing (S(t) + S(1-t) == 1.0) so loudness stays flat.
+         *  - time: -12 semitones (0.5x) at 0.0, 0 st (1.0x) at 0.5, +12 semitones (2.0x) at 1.0.
+         *  - param: fine pitch trim (+-2 st around center 0.5) & grain size (20 ms .. 50 ms). */
+        float semi = (time - 0.5f) * 24.0f + (param - 0.5f) * 4.0f;
+        if (semi < -12.0f) semi = -12.0f;
+        if (semi > 12.0f) semi = 12.0f;
+        if (semi > -0.15f && semi < 0.15f) semi = 0.0f;
+
+        float ratio;
+        if (semi > 0.0f) {
+            ratio = sc_pfx_exp2(semi * (1.0f / 12.0f));
+        } else if (semi < 0.0f) {
+            ratio = 1.0f / sc_pfx_exp2(-semi * (1.0f / 12.0f));
+        } else {
+            ratio = 1.0f;
+        }
+        const float win = 960.0f + param * 1440.0f; /* 20 ms .. 50 ms @ 48 kHz */
+        const float delta = (1.0f - ratio) / win;
+        float head_a = s->pitch_head;
+
+        for (unsigned i = 0; i < frames; i++) {
+            float in_l = sc_pfx_sanitize(l[i]);
+            float in_r = r ? sc_pfx_sanitize(r[i]) : 0.0f;
+
+            buf_l[wpos] = in_l;
+            buf_r[wpos] = in_r;
+
+            float head_b = head_a + 0.5f;
+            if (head_b >= 1.0f) head_b -= 1.0f;
+
+            float fw = (float)wpos;
+            float al, ar, bl, br;
+            sc_pfx_read_stereo(buf_l, buf_r, fw - (64.0f + head_a * win), &al, &ar);
+            sc_pfx_read_stereo(buf_l, buf_r, fw - (64.0f + head_b * win), &bl, &br);
+
+            float ta = head_a < 0.5f ? (2.0f * head_a) : (2.0f * (1.0f - head_a));
+            float wa = ta * ta * (3.0f - 2.0f * ta);
+            float wb = 1.0f - wa;
+
+            head_a += delta;
+            if (head_a >= 1.0f) head_a -= 1.0f;
+            if (head_a < 0.0f) head_a += 1.0f;
+            if (++wpos == SC_PFX_RING_SIZE) wpos = 0u;
+
+            l[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(wa * al + wb * bl));
+            if (r) r[i] = sc_pfx_clamp_out(sc_pfx_soft_clip(wa * ar + wb * br));
+        }
+        s->pitch_head = head_a;
+        break;
+    }
+
     default:
         wpos = (wpos + frames) % SC_PFX_RING_SIZE;
         break;
@@ -876,12 +1216,15 @@ static inline void sc_pfx_instance_reset(struct sc_pfx_instance *s) {
     s->wet = s->time = s->parameter = 0;
 }
 
-/* Slip Roll, Jet Flanger, Dub Echo, Space and Filter put out the whole signal (dry+wet);
- * Spiral and Pitch Echo return dry + wet, so sc_pfx_process strips dry before mixing. */
+/* Slip Roll, Jet Flanger, Dub Echo, Space, Filter, Crush, Low Cut Echo, Mobius Saw and Pitch
+ * put out the whole signal (dry+wet); Spiral and Pitch Echo return dry + wet, so sc_pfx_process
+ * strips dry before mixing. */
 static inline int sc_pfx_replaces_dry(int mode) {
     return mode == SC_PFX_SLIP_ROLL || mode == SC_PFX_FLANGER ||
            mode == SC_PFX_DUB_ECHO || mode == SC_PFX_SPACE ||
-           mode == SC_PFX_FILTER;
+           mode == SC_PFX_FILTER || mode == SC_PFX_CRUSH ||
+           mode == SC_PFX_LOW_CUT_ECHO || mode == SC_PFX_MOBIUS_SAW ||
+           mode == SC_PFX_PITCH;
 }
 
 /* Zero means no prepared bank: input is unchanged; override callers keep it dry. */
@@ -889,7 +1232,7 @@ static inline int sc_pfx_process(struct sc_pfx_instance *s, float *l, float *r,
                                 unsigned frames, int mode, float time, float param, float wet) {
     if (!s || !l || !r) return 0;
     time = sc_pfx_unit(time); param = sc_pfx_unit(param); wet = sc_pfx_unit(wet);
-    if (mode < SC_PFX_OFF || mode > SC_PFX_FILTER) mode = SC_PFX_OFF;
+    if (mode < SC_PFX_OFF || mode > SC_PFX_MAX_MODE) mode = SC_PFX_OFF;
     if (mode == SC_PFX_OFF) wet = 0.0f;
     if ((mode != s->mode || !s->current) && !s->fade) {
         int fresh = !s->current;

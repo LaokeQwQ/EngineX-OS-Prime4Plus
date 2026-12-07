@@ -1099,6 +1099,96 @@ static void test_pioneer_filter_cache(void)
     CHECK(hp_high_e > hp_low_e * 20.0);
 }
 
+/* Crush, Low Cut Echo, Mobius Saw, and Pitch parsing, audio character, NaN immunity, and mono safety. */
+static void test_pioneer_extended_fx(void)
+{
+    CHECK(sc_pioneer_fx_parse("jet") == SC_PFX_FLANGER);
+    CHECK(sc_pioneer_fx_parse("crush") == SC_PFX_CRUSH);
+    CHECK(sc_pioneer_fx_parse("low_cut_echo") == SC_PFX_LOW_CUT_ECHO);
+    CHECK(sc_pioneer_fx_parse("mobius_saw") == SC_PFX_MOBIUS_SAW);
+    CHECK(sc_pioneer_fx_parse("pitch") == SC_PFX_PITCH);
+    CHECK(sc_pioneer_fx_parse("flanger") == SC_PFX_OFF);
+
+    static struct sc_pioneer_fx fx;
+    static const int ext_modes[] = { SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH };
+    for (unsigned mi = 0; mi < 4; ++mi) {
+        int mode = ext_modes[mi];
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1;
+        fx.time = 0.8f;
+        fx.parameter = 0.6f;
+        float bl[256], br[256];
+        double energy = 0.0;
+        for (int b = 0; b < 16; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                float s = 0.4f * sinf(6.2831853f * 440.0f * (float)(b * 256 + i) / 48000.0f);
+                bl[i] = s; br[i] = -s;
+            }
+            sc_pioneer_fx_planar(&fx, bl, br, 256, mode);
+            for (int i = 0; i < 256; ++i) {
+                CHECK(isfinite(bl[i]) && isfinite(br[i]));
+                CHECK(fabsf(bl[i]) <= 4.0f && fabsf(br[i]) <= 4.0f);
+                energy += (double)(bl[i] * bl[i] + br[i] * br[i]);
+            }
+        }
+        CHECK(energy > 0.5);
+        /* NaN/Inf immunity and mono NULL r safety */
+        bl[0] = NAN; bl[1] = INFINITY; bl[2] = -INFINITY; bl[3] = 3.0e38f;
+        br[0] = -INFINITY; br[1] = NAN; br[2] = 3.0e38f; br[3] = INFINITY;
+        sc_pioneer_fx_planar(&fx, bl, br, 256, mode);
+        for (int i = 0; i < 256; ++i) CHECK(isfinite(bl[i]) && isfinite(br[i]));
+        for (int i = 0; i < 64; ++i) bl[i] = 0.25f;
+        sc_pioneer_fx_planar(&fx, bl, NULL, 64, mode);
+        for (int i = 0; i < 64; ++i) CHECK(isfinite(bl[i]));
+    }
+
+    /* Low Cut Echo: echo tail must strongly attenuate 60 Hz bass compared to 2000 Hz treble. */
+    double lce_bass = 0.0, lce_high = 0.0;
+    for (int test_hi = 0; test_hi < 2; ++test_hi) {
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1; fx.time = 0.2f; fx.parameter = 0.7f;
+        float hz = test_hi ? 2000.0f : 60.0f;
+        for (unsigned n = 0; n < 48000; ++n) {
+            float l = (n < 12000) ? 0.5f * sinf(6.2831853f * hz * (float)n / 48000.0f) : 0.0f;
+            float r = l;
+            sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_LOW_CUT_ECHO);
+            if (n >= 14000) {
+                if (test_hi) lce_high += (double)l * l;
+                else lce_bass += (double)l * l;
+            }
+        }
+    }
+    CHECK(lce_high > lce_bass * 8.0);
+
+    /* Mobius Saw: self-oscillating Shepard-Risset sawtooth generates audible signal even on silence. */
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1; fx.time = 0.5f; fx.parameter = 0.7f;
+    double mob_e = 0.0;
+    for (unsigned n = 0; n < 4096; ++n) {
+        float l = 0.0f, r = 0.0f;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_MOBIUS_SAW);
+        mob_e += (double)(l * l + r * r);
+    }
+    CHECK(mob_e > 1.0);
+
+    /* Pitch: shifting a 440 Hz tone up (+12 st, time=1.0) raises zero-crossing rate significantly vs -12 st (time=0.0). */
+    unsigned zc_down = 0, zc_up = 0;
+    for (int up = 0; up < 2; ++up) {
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1; fx.time = up ? 1.0f : 0.0f; fx.parameter = 0.5f;
+        float prev = 0.0f;
+        for (unsigned n = 0; n < 24000; ++n) {
+            float l = 0.5f * sinf(6.2831853f * 440.0f * (float)n / 48000.0f), r = l;
+            sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_PITCH);
+            if (n >= 4000 && ((prev <= 0.0f && l > 0.0f) || (prev >= 0.0f && l < 0.0f))) {
+                if (up) ++zc_up; else ++zc_down;
+            }
+            prev = l;
+        }
+    }
+    CHECK(zc_up > zc_down * 3);
+}
+
 int main(void)
 {
     test_finite();
@@ -1119,6 +1209,7 @@ int main(void)
     test_auto_gain_pumping();
     test_pioneer_fx();
     test_pioneer_filter_cache();
+    test_pioneer_extended_fx();
     test_slip_roll_seam();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);

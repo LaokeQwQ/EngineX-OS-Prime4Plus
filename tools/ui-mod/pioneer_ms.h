@@ -35,7 +35,7 @@ static inline void sc_ms_set_rate(struct sc_pfx_ms *s, unsigned rate) {
     __atomic_store_n(&s->rate, sc_ms_fx_rate(rate), __ATOMIC_RELAXED);
 }
 
-static inline int sc_ms_effect(int mode) { return mode == 1 || mode == 2 || mode == 4; }
+static inline int sc_ms_effect(int mode) { return mode == 1 || mode == 2 || mode == 4 || mode == 9; }
 static inline unsigned sc_ms_clamp(unsigned ms) { return ms < 10 ? 10 : (ms > 4000 ? 4000 : ms); }
 
 /* Digits only, with overflow rejection; in particular "ms" is never numeric. */
@@ -139,7 +139,7 @@ static inline void sc_ms_shift_stereo(const struct sc_pfx_ms *s, float delay, fl
 }
 
 static inline void sc_ms_tap_stereo(const struct sc_pfx_ms *s, float delay, int mode, float *ol, float *or_) {
-    if (mode == 4) {
+    if (mode == 4 || mode == 9) {
         sc_ms_read_stereo(s, delay, ol, or_);
         return;
     }
@@ -192,7 +192,7 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
         tr += a * (nr2 - tr);
         if (!--s->fade) s->delay = s->next_delay;
     }
-    if (mode != 4) {
+    if (mode != 4 && mode != 9) {
         float window = sc_ms_window(s->delay, mode == 2 ? 3072.0f : 4096.0f);
         s->head += (mode == 2 ? 0.5f : (master ? 0.05f : 0.005f + param * 0.15f)) / window;
         if (s->head >= 1.0f) s->head -= 1.0f;
@@ -201,13 +201,14 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
             if (s->head2 >= 1.0f) s->head2 -= 1.0f;
         }
     }
-    if (mode == 4) {
-        s->hp_l = sc_ms_clean(s->hp_l + 0.06f * (tl - s->hp_l));
-        s->hp_r = sc_ms_clean(s->hp_r + 0.06f * (tr - s->hp_r));
+    if (mode == 4 || mode == 9) {
+        float hc = mode == 9 ? (0.08f + param * 0.16f) : 0.06f;
+        s->hp_l = sc_ms_clean(s->hp_l + hc * (tl - s->hp_l));
+        s->hp_r = sc_ms_clean(s->hp_r + hc * (tr - s->hp_r));
         tl -= s->hp_l; tr -= s->hp_r;
     }
     if (mode != 1) {
-        float cutoff = mode == 4 ? 0.28f : 0.40f;
+        float cutoff = mode == 4 ? 0.28f : (mode == 9 ? 0.72f : 0.40f);
         s->lp_l = sc_ms_clean(s->lp_l + cutoff * (tl - s->lp_l));
         s->lp_r = sc_ms_clean(s->lp_r + cutoff * (tr - s->lp_r));
         tl = s->lp_l; tr = s->lp_r;
@@ -222,7 +223,7 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
     s->blend += enabled ? inv_fade : -inv_fade;
     if (s->blend > 1.0f) s->blend = 1.0f;
     if (s->blend < 0.0f) s->blend = 0.0f;
-    float gain = mode == 2 ? 0.65f : 0.70f;
+    float gain = mode == 2 ? 0.65f : (mode == 9 ? 0.78f : 0.70f);
     float wet_l = sc_ms_clean((master ? dl : 0.0f) + tl * gain);
     float wet_r = sc_ms_clean((master ? dr : 0.0f) + tr * gain);
     if (s->blend == 1.0f) { *l = wet_l; *r = wet_r; }

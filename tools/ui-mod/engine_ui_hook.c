@@ -880,8 +880,13 @@ static float cfx_amount(float v) {
     float a = v > 0.505f ? (v - 0.505f) / 0.495f : (v < 0.495f ? (0.495f - v) / 0.495f : 0.0f);
     return a > 1.0f ? 1.0f : a;
 }
-static int cfx_is_post(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE; }
-static int cfx_uses_knob_time(int style) { return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_FILTER; }
+static int cfx_is_post(int style) {
+    return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_LOW_CUT_ECHO;
+}
+static int cfx_uses_knob_time(int style) {
+    return style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE || style == SC_PFX_FILTER ||
+           style == SC_PFX_CRUSH || style == SC_PFX_LOW_CUT_ECHO || style == SC_PFX_PITCH;
+}
 static int cfx_parse_slot(const char *s) {
     if (!s) return CFX_SLOT_ALL;
     while (*s == ' ' || *s == '\t') ++s;
@@ -915,9 +920,7 @@ static int cfx_parse_slots(const char *s, int out[4]) {
         }
         while (len > 0 && (tok[len - 1] == ' ' || tok[len - 1] == '\t')) --len;
         tok[len] = '\0';
-        int st = sc_pioneer_fx_parse(tok);
-        /* Jet Flanger (6) is Beat FX only; never assign it to a Color FX slot. */
-        out[i] = (st == SC_PFX_FLANGER) ? SC_PFX_OFF : st;
+        out[i] = sc_pioneer_fx_parse(tok);
         if (*p == ',') ++p;
     }
     return 1;
@@ -1060,8 +1063,26 @@ static void hook_cfx_process(void *node, int ins, float **in, int outs, float **
     float param = 0.5f;
     if (style == SC_PFX_FILTER) {
         wet = amount < 0.08f ? amount * (1.0f / 0.08f) : 1.0f;
+    } else if (style == SC_PFX_CRUSH) {
+        wet = amount < 0.12f ? amount * (1.0f / 0.12f) : 1.0f;
+        param = 0.35f + 0.60f * amount;
+    } else if (style == SC_PFX_FLANGER) {
+        /* Sound Color FX Jet: concave jet depth, faster sweep & sharper comb resonance away from center. */
+        float rem = 1.0f - amount;
+        wet = 1.0f - rem * rem;
+        time = 0.18f + 0.52f * (1.0f - amount);
+        param = 0.48f + 0.45f * amount;
+    } else if (style == SC_PFX_MOBIUS_SAW) {
+        /* Sound Color FX Mobius Saw: CW = endless rising build-up, CCW = endless falling dive-bomb. */
+        wet = amount < 0.25f ? amount * (1.0f / 0.25f) : 1.0f;
+        time = 0.25f + 0.70f * amount;
+        param = v >= 0.5f ? (0.55f + 0.42f * amount) : (0.22f * (1.0f - amount));
+    } else if (style == SC_PFX_PITCH) {
+        /* Sound Color FX Pitch: exact bipolar -12 st (CCW) .. 0 st (center) .. +12 st (CW). */
+        wet = amount < 0.10f ? amount * (1.0f / 0.10f) : 1.0f;
+        param = 0.5f;
     } else if (cfx_is_post(style)) {
-        /* Dub Echo and Space already shape wet depth & dry ducking from bipolar knob `time`;
+        /* Dub Echo, Space, and Low Cut Echo shape wet depth & dry ducking from bipolar knob `time`;
          * ramp outer wet to 1.0 over 0..35% travel so the knob isn't double-attenuated (amt^2). */
         wet = amount < 0.35f ? amount * (1.0f / 0.35f) : 1.0f;
     } else {
@@ -1142,10 +1163,10 @@ static int px_any_active(void) {
     struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
     if (!routes) return 0;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        if (!px_unit_ever_armed[i] && !(__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7))
+        if (!px_unit_ever_armed[i] && !(__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & SC_PFX_MODE_MASK))
             continue;
         px_unit_ever_armed[i] = 1;
-        if (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7) return 1;
+        if (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & SC_PFX_MODE_MASK) return 1;
         for (unsigned b = 0; b < 2; ++b)
             if (__atomic_load_n(&routes[i].dsp.bank_state[b], __ATOMIC_RELAXED) == SC_PFX_DIRTY)
                 return 1;
@@ -1158,7 +1179,7 @@ static void fx_selector_poll_mode(int check_req) {
     struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
     if (!routes) return;
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
-        if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7)) {
+        if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & SC_PFX_MODE_MASK)) {
             px_unit_ever_armed[i] = 1;
             sc_pfx_instance_prepare(&routes[i].dsp);
         }
@@ -1216,7 +1237,7 @@ static void fx_selector_poll_mode(int check_req) {
         }
         int time_ok = fx_time_in_window(wnow, expires) ||
                       (adj_valid && fx_time_in_window(adj_wnow, expires));
-        if (n == 6 && time_ok && unit >= 1 && unit <= SC_PFX_UNITS && mode <= SC_PFX_FLANGER && request != px_last_request &&
+        if (n == 6 && time_ok && unit >= 1 && unit <= SC_PFX_UNITS && sc_pfx_valid_beat_mode(mode) && request != px_last_request &&
             (a & 0x7f800007u) == (0x35800000u | (unit - 1)) &&
             (b & 0x7f800007u) == (0x36000000u | (unit - 1))) {
             if (mode != 0) {
@@ -1239,7 +1260,7 @@ static void fx_selector_poll_mode(int check_req) {
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         unsigned bound = __atomic_load_n(&routes[i].bound, __ATOMIC_ACQUIRE);
         if (bound && bound != last_bound[i])
-            fprintf(stderr, "engine-ui-hook: PX unit=%u mode=%u owner=%p instance=%p bound\n", i + 1, bound & 7,
+            fprintf(stderr, "engine-ui-hook: PX unit=%u mode=%u owner=%p instance=%p bound\n", i + 1, bound & SC_PFX_MODE_MASK,
                     __atomic_load_n(&routes[i].owner, __ATOMIC_ACQUIRE),
                     __atomic_load_n(&routes[i].effect, __ATOMIC_ACQUIRE));
         last_bound[i] = bound;
@@ -1551,7 +1572,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     if (timing.enabled) {
         struct sc_pfx_route *routes = __atomic_load_n(&fx_selector_supported, __ATOMIC_RELAXED) ? sc_pfx_routes_ptr() : NULL;
         if (routes) for (unsigned i = 0; i < SC_PFX_UNITS; ++i)
-            if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & 7)) {
+            if (px_unit_ever_armed[i] || (__atomic_load_n(&routes[i].route, __ATOMIC_RELAXED) & SC_PFX_MODE_MASK)) {
                 px_unit_ever_armed[i] = 1;
                 sc_ms_prepare(&routes[i].ms);
             }
@@ -2523,7 +2544,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
             if (slot == DSP_MIX) for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
                 struct sc_pfx_route *r = &routes[i];
                 if (__atomic_load_n(&r->native_owner, __ATOMIC_ACQUIRE) != owner) continue;
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
+                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & SC_PFX_MODE_MASK) ||
                     !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE)) {
                     __atomic_store_n(&r->mix, sc_pfx_bits(value), __ATOMIC_RELEASE);
                     __atomic_store_n(&r->native_override, 0, __ATOMIC_RELEASE);
@@ -2534,7 +2555,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                 struct sc_pfx_route *r = &routes[i];
                 if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner) continue;
                 unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
-                if (!(route & 7) || !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE) || !px_is_carrier(owner)) continue;
+                if (!(route & SC_PFX_MODE_MASK) || !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE) || !px_is_carrier(owner)) continue;
                 unsigned char copy[16];
                 const float one = 1.0f;
                 memcpy(copy, event, sizeof copy);
@@ -2545,7 +2566,7 @@ static void dsp_finite_event(unsigned slot, size_t offset, int is_double,
                 // Our DSP owns Wet/Dry. Keep the stock carrier's surrounding
                 // processor at unity, avoiding a second application of Mix.
                 ((dsp_event_fn)dsp_originals[slot])(handler, copy);
-                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7) ||
+                if (!(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & SC_PFX_MODE_MASK) ||
                     !__atomic_load_n(&r->bound, __ATOMIC_ACQUIRE))
                     __atomic_store_n(&r->restore_mix, 1, __ATOMIC_RELEASE);
                 return;

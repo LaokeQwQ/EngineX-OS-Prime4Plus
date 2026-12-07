@@ -1284,14 +1284,16 @@ class UiModSourceTest(unittest.TestCase):
                 bp.verify_boot_ready_loader(source)
 
     def test_px_selector_maps_before_selecting_stock_carrier(self):
-        for name in ("Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet Flanger"):
+        for name in ("Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet Flanger",
+                     "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"):
             self.assertIn(name + " (PX)", bp.FX_CONTROLLER)
         qml = bp.FX_CONTROLLER
         selection = qml.split("function scFxAccept(index) {", 1)[1].split("property var scFxMix", 1)[0]
         self.assertLess(selection.index('root.scCall("fxUnit="'), selection.index('djFxView.selectEffect(mode ?'))
         self.assertLess(selection.index("function(reply)"), selection.index('djFxView.selectEffect(mode ?'))
         self.assertIn('scFxStock.indexOf("Flanger")', qml)
-        self.assertIn('index - scFxStock.length + 1 : 0', qml)
+        self.assertIn('scFxPxModes: [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]', qml)
+        self.assertIn('pxModes[index - scFxStock.length] || 0', qml)
         self.assertIn('Planck.createProperty(scFxBus + "Plus", false, 3)', qml)
         self.assertIn('ActionTranslatorStateChangeNotifier', qml)
         self.assertIn('scFxReady.translator.state = false', qml)
@@ -1308,6 +1310,7 @@ class UiModSourceTest(unittest.TestCase):
         self.assertIn('scFxAutoCommit.stop()', qml)
         self.assertIn('scFxPublishIndex()', qml)
         self.assertIn('Planck.createProperty(scFxBus + "Index", 0.0, 0)', qml)
+        self.assertIn('(idx + 1) / 64.0', qml)
         self.assertIn('if (!mode && scFxSelected < 0)', qml)
         self.assertNotIn('if (Config.device.hasDJFxContinuousKnobs) scFxAccept(scFxIndex)', qml)
 
@@ -1325,8 +1328,10 @@ class UiModSourceTest(unittest.TestCase):
             self.assertIn("ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml", edits)
             oled_edits = edits["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"]
             oled_code = "".join(rep for _, rep in oled_edits)
-            for px_name in ("SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER"):
+            for px_name in ("SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER",
+                            "CRUSH (PX)", "LOW CUT ECHO", "MOBIUS SAW", "PITCH"):
                 self.assertIn(px_name, oled_code)
+            self.assertIn("* 64.0", oled_code)
             self.assertIn("/GUI/Scripted/EngineXFx", oled_code)
             self.assertIn("scPxIndex < scAllNames.length", oled_code)
         finally:
@@ -1383,7 +1388,11 @@ const djFxView = {{
 }};
 let scFxEnabled = true;
 const scFxStock = Array.from({{ length: 26 }}, (_, i) => i === 4 ? "Flanger" : "FX" + i);
-const scFxNames = scFxStock.concat(["Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]);
+const scFxPxModes = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11];
+const scFxNames = scFxStock.concat([
+    "Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)",
+    "Crush (PX)", "Low Cut Echo (PX)", "Mobius Saw (PX)", "Pitch (PX)"
+]);
 const scFxUnit = 2;
 const scFxPath = "/Engine/Mixer/DJFxUnit2/";
 let scFxIndex = -1, scFxSelected = -1, scFxRequest = 0, scFxBusy = false, scFxBrowsing = false;
@@ -1439,13 +1448,21 @@ assert.strictEqual(root.calls[0].arg, 'fxUnit=2&fxMode=1');
 root.calls[0].cb({{ fxBind: false }});
 assert.strictEqual(scFxSelected, 26);
 assert.strictEqual(scFxPopupOpen, true, 'PX commit keeps popup open');
-// Leaving PX (26) back to stock (25) commits immediately (fxMode=0) without extra 150 ms wait:
+// Verify new extended Beat FX map through scFxPxModes (skipping Color FX Filter=7):
+// index 32 -> Crush (mode 8), index 33 -> Low Cut Echo (mode 9), index 34 -> Mobius Saw (mode 10), index 35 -> Pitch (mode 11)
+for (const [idx, wantMode] of [[32, 8], [33, 9], [34, 10], [35, 11]]) {{
+    scFxCommit(idx, scFxPopupOpen);
+    assert.strictEqual(root.calls[root.calls.length - 1].arg, 'fxUnit=2&fxMode=' + wantMode);
+    root.calls[root.calls.length - 1].cb({{ fxBind: false }});
+    assert.strictEqual(scFxSelected, idx);
+}}
+// Leaving PX back to stock (25) commits immediately (fxMode=0) without extra 150 ms wait:
+scFxIndex = 26;
 scFxTurn(-1);
 assert.strictEqual(scFxIndex, 25);
 assert.strictEqual(scFxPxCommit.running, false);
-assert.strictEqual(root.calls.length, 2);
-assert.strictEqual(root.calls[1].arg, 'fxUnit=2&fxMode=0');
-root.calls[1].cb({{}});
+assert.strictEqual(root.calls[root.calls.length - 1].arg, 'fxUnit=2&fxMode=0');
+root.calls[root.calls.length - 1].cb({{}});
 assert.strictEqual(scFxSelected, -1);
 assert.strictEqual(selectedCalls[selectedCalls.length - 1], 25);
 assert.strictEqual(scFxPopupOpen, true);
@@ -1865,7 +1882,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertNotIn("LANGUAGE_ENTRY + UI_SCALE_ENTRY", SRC)
         self.assertNotIn('("CuesLoops", "PausedSavedLoopBehavior"', SRC)
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Cue Countdown", "热标拍数倒数", "熱標拍數倒數", "Cuenta atrás de Cue"], rows)
+        self.assertIn(["Cue Countdown", "Cue 拍数倒数", "Cue 拍數倒數", "Cuenta atrás de Cue"], rows)
 
     def test_deck_list_prime4plus_four_decks(self):
         self.assertIn("function scDeckList() {\n\t\treturn [1, 2, 3, 4]\n\t}", bp.SERVICES_MAIN)
@@ -1902,7 +1919,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
 
     def test_i18n_has_stem(self):
         rows = [l.split("\t") for l in (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines()]
-        self.assertIn(["Stem", "分轨 Stems", "分軌 Stems", "Separar"], rows)
+        self.assertIn(["Stem", "Stem", "Stem", "Separar"], rows)
         self.assertIn(["Tracklist Waveform", "曲目列表波形", "曲目列表波形", "Forma de onda en lista de pistas"], rows)
 
     def test_tracklist_waveform_and_ui_scale(self):
@@ -7018,7 +7035,17 @@ class I18nTranslateRegressionTest(unittest.TestCase):
         "Slip Roll": "official Pioneer DJ Beat FX proper name",
         "Dub Echo": "official Pioneer DJ / Denon Sweep FX proper name",
         "Space": "official Pioneer DJ Color FX proper name",
+        "Jet": "official Pioneer DJ Sound Color FX proper name",
         "Filter": "official Pioneer DJ Color FX proper name",
+        "Crush": "official Pioneer DJ Sound Color FX / Beat FX proper name",
+        "Low Cut Echo": "official Pioneer DJ Beat FX proper name",
+        "Mobius Saw": "official Pioneer DJ Beat FX proper name",
+        "Pitch": "official Pioneer DJ Beat FX proper name",
+        "EQ": "standard DJ equalizer acronym preserved in Chinese UI",
+        "Main": "standard DJ mixer main output bus proper name",
+        "Mic 1 EQ": "standard DJ mixer mic EQ proper name",
+        "Mic 2 EQ": "standard DJ mixer mic EQ proper name",
+        "Reloop": "standard DJ loop hardware button/action proper name",
         "Open Key": "official key notation system proper name",
         "Camelot": "official Camelot wheel key notation proper name",
         "Ableton Link": "official network sync protocol/product name",
@@ -7410,8 +7437,8 @@ class StemsHqHintAndInstallerTest(unittest.TestCase):
             self.assertIn("EngineX Stems", rows[offline_en][lang])
         self.assertIn(offline_en, rows)
         self.assertIn(online_prefix, rows)
-        self.assertEqual(rows[online_prefix]["zh-Hans"], "高音质分轨：")
-        self.assertEqual(rows[online_prefix]["zh-Hant"], "高音質分軌：")
+        self.assertEqual(rows[online_prefix]["zh-Hans"], "高音质 Stems：")
+        self.assertEqual(rows[online_prefix]["zh-Hant"], "高音質 Stems：")
         self.assertEqual(rows[online_prefix]["es"], "Stems de alta calidad:")
         self.assertIn('LibraryTabContent.qml"].append', SRC)
         self.assertIn("root.scLanStemsLine(root.scLanStemsInfo, root.scLang)", SRC)
@@ -7435,11 +7462,11 @@ assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'hp
 assert.equal(scLanStemsLine({{online: true, hostname: 'a$&b', backend: 'hpss'}}, 'en').indexOf('a$&b only offers'), 31);
 scLang = 'zh-Hans';
 assert.equal(scLanStemsLine(null, scLang), rows[{json.dumps(offline_en)}]['zh-Hans']);
-assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), '高音质分轨：studio-mac (htdemucs)');
+assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), '高音质 Stems：studio-mac (htdemucs)');
 scLang = 'zh-Hant';
 assert.equal(scLanStemsLine(null, scLang), rows[{json.dumps(offline_en)}]['zh-Hant']);
-assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), '高音質分軌：studio-mac (htdemucs)');
-assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'hpss'}}, scLang), '本機分軌（基礎音質）：studio-mac 只提供 hpss，不會使用。如需高音質分軌，該電腦需要安裝 htdemucs 模型。');
+assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), '高音質 Stems：studio-mac (htdemucs)');
+assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'hpss'}}, scLang), '本機 Stems（基礎音質）：studio-mac 僅提供 hpss，不會使用。如需高音質 Stems，該電腦需要安裝 htdemucs 模型。');
 scLang = 'es';
 assert.equal(scLanStemsLine(null, scLang), rows[{json.dumps(offline_en)}]['es']);
 assert.equal(scLanStemsLine({{online: true, hostname: 'studio-mac', backend: 'htdemucs'}}, scLang), 'Stems de alta calidad: studio-mac (htdemucs)');
@@ -7451,8 +7478,8 @@ const computer = {{online: true, endpoint: 'http://192.168.1.51:17890', hostname
 const relayOnly = {{online: true, endpoint: 'https://relay.example', hostname: 'relay-box', backend: 'hpss', relay: true}};
 for (const [lang, used, notUsed] of [
     ['en', 'High-quality stems: studio-pc (htdemucs)', 'On-deck stems (basic quality): relay-box only offers hpss, which is not used. For high-quality stems, that computer needs the htdemucs model.'],
-    ['zh-Hans', '高音质分轨：studio-pc (htdemucs)', '本机分轨（基础音质）：relay-box 只提供 hpss，不会使用。如需高音质分轨，该电脑需要安装 htdemucs 模型。'],
-    ['zh-Hant', '高音質分軌：studio-pc (htdemucs)', '本機分軌（基礎音質）：relay-box 只提供 hpss，不會使用。如需高音質分軌，該電腦需要安裝 htdemucs 模型。'],
+    ['zh-Hans', '高音质 Stems：studio-pc (htdemucs)', '本机 Stems（基础音质）：relay-box 仅提供 hpss，不会使用。如需高音质 Stems，该电脑需要安装 htdemucs 模型。'],
+    ['zh-Hant', '高音質 Stems：studio-pc (htdemucs)', '本機 Stems（基礎音質）：relay-box 僅提供 hpss，不會使用。如需高音質 Stems，該電腦需要安裝 htdemucs 模型。'],
     ['es', 'Stems de alta calidad: studio-pc (htdemucs)', 'Stems en el deck (calidad básica): relay-box solo ofrece hpss, que no se utiliza. Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.'],
 ]) {{
     scLang = lang;
@@ -11488,8 +11515,8 @@ assert.equal(scStemText('render', 0.447, ''), '45%');
 assert.equal(scStemText('render', -1, '~3 min'), 'Stems…');
 for (const [lang, waiting, rendering, nearly, failed] of [
     ['en', 'Stems…', '45% · ~3 min', '98% · <1 min', 'Download failed'],
-    ['zh-Hans', '分轨 Stems…', '45% · 约 3 分钟', '98% · 不到 1 分钟', '下载失败'],
-    ['zh-Hant', '分軌 Stems…', '45% · 約 3 分鐘', '98% · 不到 1 分鐘', '下載失敗'],
+    ['zh-Hans', 'Stems…', '45% · 约 3 分钟', '98% · 不到 1 分钟', '下载失败'],
+    ['zh-Hant', 'Stems…', '45% · 約 3 分鐘', '98% · 不到 1 分鐘', '下載失敗'],
     ['es', 'Stems…', '45% · ~3 min', '98% · <1 min', 'Descarga fallida'],
 ]) {{
     scLang = lang;
@@ -15868,16 +15895,16 @@ class StemsProcessingQmlTest(unittest.TestCase):
         keys = [r[0] for r in raw_rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
-        self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Stems Processing"), ["Stems 处理方式", "Stems 處理方式", "Procesamiento de Stems"])
         self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
         self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
         self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
-        self.assertEqual(table.get("On Deck"), ["本机分轨", "本機分軌", "En reproductor"])
+        self.assertEqual(table.get("On Deck"), ["本机 Stems", "本機 Stems", "En reproductor"])
         dicts = bp.encoded_dicts(bp.load_dict())
         for lang, want_title, want_auto, want_lan, want_srv, want_local in (
             ("en", "Stems Processing", "Auto", "LAN Computer", "Server", "On Deck"),
-            ("zh-Hans", "Stems 分轨方式", "自动", "局域网电脑", "服务器", "本机分轨"),
-            ("zh-Hant", "Stems 分軌方式", "自動", "區域網路電腦", "伺服器", "本機分軌"),
+            ("zh-Hans", "Stems 处理方式", "自动", "局域网电脑", "服务器", "本机 Stems"),
+            ("zh-Hant", "Stems 處理方式", "自動", "區域網路電腦", "伺服器", "本機 Stems"),
             ("es", "Procesamiento de Stems", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
         ):
             d = json.loads(dicts[lang])
@@ -15981,7 +16008,12 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
             edits = bp.edits(False)
         finally:
             bp.ROOT = old_root
-        self.assertNotIn(rel, edits)
+        # DreamSkin glass translucency may patch background color on BreadcrumbViewListEntryDelegate.qml,
+        # but no edit may touch TidalIcon, SourceTIDAL.png, or substitute scSlotIcon.
+        joined = "\n".join(o + "\n" + n for o, n in edits.get(rel, []))
+        self.assertNotIn("scSlotIcon", joined)
+        self.assertNotIn("TidalIcon", joined)
+        self.assertNotIn("SourceTIDAL", joined)
         qrc = LAB / "5.4.0/qrc" / rel
         if qrc.is_file():
             text = qrc.read_text(encoding="utf-8")
@@ -16842,12 +16874,14 @@ class ColorFxOptionAAndListEntryLayoutTest(unittest.TestCase):
         self.assertIn('&colorFxSlots=stock,stock,stock,stock', bp.PLAYBACK_ENTRIES)
         self.assertIn('!root.scColorFxMatrixActive', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scFileUrl(trackPath)', bp.OFFLINE_LIBRARY_OVERLAY)
-        self.assertIn('Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 700)', bp.COLOR_FX_TILE)
+        self.assertIn('Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 760)', bp.COLOR_FX_TILE)
         self.assertIn('columns: 5', bp.COLOR_FX_TILE)
+        self.assertIn('columns: 6', bp.COLOR_FX_TILE)
         self.assertNotIn('spacing: -1', bp.COLOR_FX_TILE)
         self.assertNotIn('"reverb"', bp.COLOR_FX_TILE)
         self.assertNotIn('\u25be', bp.COLOR_FX_TILE)
-        for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"):
+        for style_id in ("off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter",
+                         "crush", "low_cut_echo", "mobius_saw", "pitch"):
             self.assertIn(f'"{style_id}"', bp.COLOR_FX_TILE)
         for slot_id in ("all", "filter", "echo", "wash", "noise"):
             self.assertIn(f'"{slot_id}"', bp.COLOR_FX_TILE)
@@ -17162,7 +17196,7 @@ let cyclePropAvailable = true;
 const cycleProp = {{ translator: {{ get value() {{ return cyclePropVal; }}, set value(v) {{ cyclePropVal = v; }} }} }};
 const state = {{
     scPioneerFx: "off", scColorFxSlot: "all", scColorFxAvailable: true,
-    scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"],
+    scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"],
     scColorFxSlots: ["stock", "stock", "stock", "stock"],
     scCfxLastStyle: "dub_echo", scCfxLastSlots: null,
     get scColorFxMatrixActive() {{
@@ -17237,9 +17271,11 @@ state.scColorFxResetSlots();
 assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "stock", "stock", "stock"]);
 assert.equal(state.scPioneerFx, "off");
 
-// 4. settings.conf cfx_slots= parser + JSON colorFxSlots sync.
-state.scParseSettingsConf("cfx_slots=filter,dub_echo,space,off\\n");
-assert.deepEqual(Array.from(state.scColorFxSlots), ["filter", "dub_echo", "space", "stock"]);
+// 4. settings.conf cfx_slots= parser + JSON colorFxSlots sync (including jet, crush, low_cut_echo, mobius_saw, pitch).
+state.scParseSettingsConf("cfx_slots=jet,crush,low_cut_echo,mobius_saw\\n");
+assert.deepEqual(Array.from(state.scColorFxSlots), ["jet", "crush", "low_cut_echo", "mobius_saw"]);
+state.scParseSettingsConf("cfx_slots=pitch,dub_echo,space,off\\n");
+assert.deepEqual(Array.from(state.scColorFxSlots), ["pitch", "dub_echo", "space", "stock"]);
 state.scApply({{ colorFxSlots: ["stock", "spiral", "none", "pitch_echo"], waveform: "rgb" }});
 assert.deepEqual(Array.from(state.scColorFxSlots), ["stock", "spiral", "stock", "pitch_echo"]);
 

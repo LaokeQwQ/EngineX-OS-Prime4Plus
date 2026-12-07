@@ -56,23 +56,36 @@ static void test_impulses(void) {
     assert(first44 == 500u * 441u / 10u);
     assert(sc_ms_fx_rate(96000u) == 48000u && sc_ms_fx_rate(88200u) == 44100u);
     printf("Dub Echo impulse 500 ms @ 44.1 kHz = %u frames PASS\n", first44);
+    /* Low Cut Echo (mode 9) also obeys exact millisecond delay timing. */
+    fresh();
+    unsigned first_lce = UINT32_MAX;
+    for (unsigned i = 0; i <= 500u * 48u + 100u; ++i) {
+        float l = 0, r = 0;
+        sc_ms_mix(&state, i == 0 ? 0.5f : 0, 0, &l, &r, 9, 500u, 0.5f, 0);
+        if (fabsf(l) > 1e-5f && first_lce == UINT32_MAX) first_lce = i;
+        assert(r == 0 && isfinite(l));
+    }
+    assert(first_lce == 500u * 48u);
+    printf("Low Cut Echo impulse 500 ms @ 48 kHz = %u frames PASS\n", first_lce);
 }
 static void test_off_and_neighbours(void) {
     fresh(); static struct sc_pfx_ms before; memcpy(&before, &state, sizeof state);
-    for (unsigned mode = 0; mode <= 6; ++mode) { /* 6: #195 Jet Flanger, no millisecond mode */
+    for (unsigned mode = 0; mode <= 11; ++mode) { /* 6 Jet, 7 Filter, 8 Crush, 10 Mobius Saw, 11 Pitch: no ms mode */
         float l = 0.125f, r = -0.25f;
         sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 0, 0.5f, 0);
         assert(l == 0.125f && r == -0.25f && !memcmp(&before, &state, sizeof state));
-        if (mode == 0 || mode == 3 || mode >= 5) {
+        if (!sc_ms_effect((int)mode)) {
             sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 4000, 0.5f, 0);
             assert(l == 0.125f && r == -0.25f && !memcmp(&before, &state, sizeof state));
         }
     }
-    puts("OFF byte identity; Slip Roll/Space unchanged PASS");
+    puts("OFF byte identity; non-delay FX unchanged PASS");
 }
 static void test_clicks_and_golden(void) {
-    for (int mode = 1; mode <= 4; ++mode) {
-        if (!sc_ms_effect(mode)) continue;
+    static const int ms_modes[] = {1, 2, 4, 9};
+    for (unsigned mi = 0; mi < sizeof ms_modes / sizeof *ms_modes; ++mi) {
+        int mode = ms_modes[mi];
+        assert(sc_ms_effect(mode));
         fresh(); float previous = 0, maximum = 0;
         uint64_t hash = UINT64_C(14695981039346656037);
         for (unsigned i = 0; i < 8 * 48000; ++i) {

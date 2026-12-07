@@ -188,7 +188,7 @@ var (
 	uiSyncGuardPcts    = []int{0, 10, 15, 20}
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales         = []int{110, 105, 100, 95, 90, 85, 80, 75}
-	uiPioneerFxModes   = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
+	uiPioneerFxModes   = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"}
 	uiColorFxSlots     = []string{"all", "filter", "echo", "wash", "noise"}
 	uiShadowModes      = []string{"auto", "engine", "cdj"}
 	uiRbLibraryViews   = []string{"folders", "merged", "device", "onelibrary"}
@@ -210,7 +210,7 @@ var (
 	uiBootAnims = []string{"stock", "cyber", "vinyl", "minimal", "custom"}
 	// Per-button Color FX matrix for PRIME 4+'s 4 physical Sweep FX buttons (Filter, Echo, Wash, Noise).
 	uiColorFxSlotStyleDefaults = []string{"stock", "stock", "stock", "stock"}
-	uiColorFxSlotStyles        = []string{"stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"}
+	uiColorFxSlotStyles        = []string{"stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"}
 	// padModeSlots (#381): the four Pad Mode slots, each a pad mode name or Default (the stock mode of that slot).
 	uiPadModeSlotDefaults = []string{"Default", "Default", "Default", "Default"}
 	uiPadModeSlotChoices  = []string{"Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"}

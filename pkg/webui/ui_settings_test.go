@@ -2117,10 +2117,14 @@ func TestColorFxSlotsMatrixAndGitHubMirrorSettings(t *testing.T) {
 		t.Fatalf("reloaded mismatch: slots=%v mirror=%q", loaded.ColorFxSlots, loaded.GitHubMirror)
 	}
 
-	// Combined update and invalid rejections.
-	if code, v := uiPost(t, srv.URL, "colorFxSlots=filter,pitch_echo,slip_roll,none&githubMirror=off"); code != 200 ||
-		!slices.Equal(v.ColorFxSlots, []string{"filter", "pitch_echo", "slip_roll", "stock"}) || v.GitHubMirror != "off" {
-		t.Fatalf("combined update: code=%d slots=%v mirror=%q", code, v.ColorFxSlots, v.GitHubMirror)
+	// Combined update (including new DJM/rekordbox Pioneer FX: jet, crush, low_cut_echo, mobius_saw, pitch) and invalid rejections.
+	if code, v := uiPost(t, srv.URL, "colorFxSlots=jet,crush,low_cut_echo,mobius_saw&githubMirror=off"); code != 200 ||
+		!slices.Equal(v.ColorFxSlots, []string{"jet", "crush", "low_cut_echo", "mobius_saw"}) || v.GitHubMirror != "off" {
+		t.Fatalf("combined update (new FX): code=%d slots=%v mirror=%q", code, v.ColorFxSlots, v.GitHubMirror)
+	}
+	if code, v := uiPost(t, srv.URL, "colorFxSlots=pitch,pitch_echo,slip_roll,none&githubMirror=off"); code != 200 ||
+		!slices.Equal(v.ColorFxSlots, []string{"pitch", "pitch_echo", "slip_roll", "stock"}) || v.GitHubMirror != "off" {
+		t.Fatalf("combined update (pitch): code=%d slots=%v mirror=%q", code, v.ColorFxSlots, v.GitHubMirror)
 	}
 	for _, bad := range []string{"colorFxSlots=spiral,dub_echo", "colorFxSlots=spiral,bogus,space,stock", "colorFxSlotFilter=reverb", "githubMirror=invalid"} {
 		if code, _ := uiPost(t, srv.URL, bad); code != 400 {

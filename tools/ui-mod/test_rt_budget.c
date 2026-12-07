@@ -125,7 +125,7 @@ int main(void)
                             samples[p][0][i] = x; samples[p][1][i] = -x;
                         }
                     }
-                    int mode = (int)((block / 8) % 8); /* OFF, all selector modes (#195), Filter, transitions */
+                    int mode = (int)((block / 8) % (SC_PFX_MAX_MODE + 1)); /* OFF, all Pioneer FX modes, Filter, transitions */
                     if (path == 2) {
                         selector.time_ms = ms;
                         sc_pfx_instance_prepare(&selector);

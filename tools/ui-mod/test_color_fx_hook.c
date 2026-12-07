@@ -765,10 +765,34 @@ int main(void) {
         assert(cfx_parse_slots("filter, dub_echo, SPACE, stock\n", parsed) == 1);
         assert(parsed[0] == SC_PFX_FILTER && parsed[1] == SC_PFX_DUB_ECHO &&
                parsed[2] == SC_PFX_SPACE && parsed[3] == SC_PFX_OFF);
-        // Jet Flanger is Beat FX only; never assigned to a Color FX slot.
+        // Legacy "flanger" token stays rejected; "jet" and the 4 new Pioneer DJM/rekordbox FX parse cleanly.
         assert(cfx_parse_slots("flanger,spiral,pitch_echo,slip_roll", parsed) == 1);
         assert(parsed[0] == SC_PFX_OFF && parsed[1] == SC_PFX_SPIRAL &&
                parsed[2] == SC_PFX_PITCH_ECHO && parsed[3] == SC_PFX_SLIP_ROLL);
+        assert(cfx_parse_slots("jet,crush,low_cut_echo,mobius_saw", parsed) == 1);
+        assert(parsed[0] == SC_PFX_FLANGER && parsed[1] == SC_PFX_CRUSH &&
+               parsed[2] == SC_PFX_LOW_CUT_ECHO && parsed[3] == SC_PFX_MOBIUS_SAW);
+        assert(cfx_parse_slots("pitch,stock,jet,crush", parsed) == 1);
+        assert(parsed[0] == SC_PFX_PITCH && parsed[1] == SC_PFX_OFF &&
+               parsed[2] == SC_PFX_FLANGER && parsed[3] == SC_PFX_CRUSH);
+        assert(cfx_is_post(SC_PFX_LOW_CUT_ECHO) == 1);
+        assert(cfx_is_post(SC_PFX_FLANGER) == 0 && cfx_is_post(SC_PFX_CRUSH) == 0 &&
+               cfx_is_post(SC_PFX_MOBIUS_SAW) == 0 && cfx_is_post(SC_PFX_PITCH) == 0);
+        // Verify all 5 new Pioneer FX run real audio blocks through pre/post Color FX hooks without fault.
+        {
+            static const int new_cfx[5] = {SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH};
+            __atomic_store_n(&cfx_slots_active, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELEASE);
+            for (int k = 0; k < 5; ++k) {
+                __atomic_store_n(&cfx_style, new_cfx[k], __ATOMIC_RELEASE);
+                set_ctrl_type(0, "Filter"); knob(0, 0.85f);
+                prepare();
+                void *target_node = cfx_is_post(new_cfx[k]) ? ctl[0].spare : ctl[0].node;
+                assert(!run(target_node, 16).stock && cfx_channels[0].dsp.mode == new_cfx[k]);
+                set_ctrl_type(0, "None"); knob(0, 0.50f); settles(0); prepare();
+            }
+            __atomic_store_n(&cfx_style, SC_PFX_OFF, __ATOMIC_RELEASE);
+        }
 
         // Hot-reload via settings.conf: arms Color FX banks even when pioneer_fx=off!
         __atomic_store_n(&cfx_installed, 1, __ATOMIC_RELAXED);

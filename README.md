@@ -90,7 +90,10 @@
 - **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（30/50/80 ms），触控、波形缩放与多轨加载更跟手。
 - **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`），同时监测 `MemAvailable` 与 32 位 ARM `LowFree`。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
 
-### 7. Color FX 交互重构与控制器映射优化
+### 7. 先锋 DJM/rekordbox 扩展效果器与 Color FX 交互重构
+- **新增 5 款先锋 DJM / rekordbox 风格实时 DSP 效果器（零堆分配、零锁、零 `libm`）**：
+  - **Beat FX（FX1/FX2 旋钮直选 + 实体 FX OLED 小屏显示）**：新增 **`Crush (PX)`**、**`Low Cut Echo (PX)`**（支持 10–4000 ms 毫秒延时模式）、**`Mobius Saw (PX)`**（4 倍频程 Shepard-Risset 无限上升/下降锯齿波）、**`Pitch (PX)`**（双读头平滑颗粒移调 `-12..+12` 半音），与既有 `Spiral` / `Pitch Echo` / `Slip Roll` / `Dub Echo` / `Space` / `Jet Flanger` 组成 10 款先锋扩展 Beat FX。
+  - **Sound Color FX（通道双极旋钮 + 4 键矩阵）**：开放 **`Jet`**、**`Crush`**、**`Low Cut Echo`**（推子后自然尾音）、**`Mobius Saw`**、**`Pitch`**（共 11 款先锋风格），支持在控制中心圆角弹窗、4 键 Color FX 矩阵与 Web 控制台自由分配。
 - **更顺手的 Color FX 触发方式**：
   - 控制中心下拉菜单提供圆角 `Color FX` 快捷磁贴，支持**单击直接开/关**并自动记忆上次风格/模式。
   - 新增 **4 键 DJM 风格 Color FX 矩阵槽位**（`cfx_slots`），可将不同 Sweep FX 物理按键映射到各自喜爱的 Color FX 风格，支持 `SHIFT + Sweep FX 按键` 实体快捷循环切换。

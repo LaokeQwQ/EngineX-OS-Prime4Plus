@@ -33,27 +33,33 @@ static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect);
 static inline unsigned sc_pfx_bits(float f) { unsigned n; memcpy(&n, &f, 4); return n; }
 static inline float sc_pfx_float(unsigned n) { float f; memcpy(&f, &n, 4); return f; }
 
+#define SC_PFX_MODE_MASK 15u
+#define SC_PFX_GEN_STEP  16u
+static inline int sc_pfx_valid_beat_mode(unsigned mode) {
+    return mode <= (unsigned)SC_PFX_MAX_MODE && mode != (unsigned)SC_PFX_FILTER;
+}
+
 static inline void sc_pfx_select(unsigned unit, unsigned mode) {
     struct sc_pfx_route *routes = sc_pfx_routes_ptr();
-    if (!routes || unit >= SC_PFX_UNITS || mode > SC_PFX_FLANGER) return;
+    if (!routes || unit >= SC_PFX_UNITS || !sc_pfx_valid_beat_mode(mode)) return;
     struct sc_pfx_route *r = &routes[unit];
     unsigned old = __atomic_load_n(&r->route, __ATOMIC_RELAXED);
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
-    if ((old & 7) && mode && bound && ((bound ^ old) & ~7u) == 0) {
-        __atomic_store_n(&r->route, (old & ~7u) | mode, __ATOMIC_RELEASE);
+    if ((old & SC_PFX_MODE_MASK) && mode && bound && ((bound ^ old) & ~SC_PFX_MODE_MASK) == 0) {
+        __atomic_store_n(&r->route, (old & ~SC_PFX_MODE_MASK) | mode, __ATOMIC_RELEASE);
         return; /* Same proven carrier: one atomic mode change, no stock gap. */
     }
-    unsigned next = ((old + 8) & ~7u) | mode;
+    unsigned next = ((old + SC_PFX_GEN_STEP) & ~SC_PFX_MODE_MASK) | mode;
     __atomic_store_n(&r->route, next, __ATOMIC_RELEASE);
 }
 
 static inline int sc_pfx_arm(unsigned unit, unsigned mode, unsigned a, unsigned b) {
     struct sc_pfx_route *routes = sc_pfx_routes_ptr();
-    if (!routes || unit >= SC_PFX_UNITS) return 0;
+    if (!routes || unit >= SC_PFX_UNITS || !sc_pfx_valid_beat_mode(mode)) return 0;
     struct sc_pfx_route *r = &routes[unit];
     unsigned old = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
-    if (mode && (old & 7) && bound && ((bound ^ old) & ~7u) == 0) {
+    if (mode && (old & SC_PFX_MODE_MASK) && bound && ((bound ^ old) & ~SC_PFX_MODE_MASK) == 0) {
         sc_pfx_select(unit, mode);
         return 1;
     }
@@ -106,7 +112,7 @@ static inline int sc_pfx_bind_context(void *owner, void *effect) {
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         struct sc_pfx_route *r = &routes[i];
         if (__atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) != owner ||
-            !(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & 7)) continue;
+            !(__atomic_load_n(&r->route, __ATOMIC_ACQUIRE) & SC_PFX_MODE_MASK)) continue;
         if (found != SC_PFX_UNITS) return 0;
         found = i;
     }
@@ -118,9 +124,9 @@ static inline int sc_pfx_bind(unsigned unit, void *owner, void *effect) {
     if (!routes || unit >= SC_PFX_UNITS || !owner || !effect) return 0;
     struct sc_pfx_route *r = &routes[unit];
     unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
-    if (!(route & 7)) return 0;
+    if (!(route & SC_PFX_MODE_MASK)) return 0;
     unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
-    if (bound && !((bound ^ route) & ~7u) &&
+    if (bound && !((bound ^ route) & ~SC_PFX_MODE_MASK) &&
         __atomic_load_n(&r->owner, __ATOMIC_ACQUIRE) == owner &&
         __atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) == effect) return 1;
     __atomic_store_n(&r->bound, 0, __ATOMIC_RELEASE);
@@ -197,7 +203,7 @@ static inline struct sc_pfx_route *sc_pfx_enter_input(void *effect, void *buffer
         struct sc_pfx_route *r = &routes[i];
         unsigned route = __atomic_load_n(&r->route, __ATOMIC_ACQUIRE);
         unsigned bound = __atomic_load_n(&r->bound, __ATOMIC_ACQUIRE);
-        if (!(route & 7) || !bound || ((bound ^ route) & ~7u) ||
+        if (!(route & SC_PFX_MODE_MASK) || !bound || ((bound ^ route) & ~SC_PFX_MODE_MASK) ||
             __atomic_load_n(&r->effect, __ATOMIC_ACQUIRE) != effect) continue;
         if (buffers && __atomic_load_n(&r->input_a, __ATOMIC_ACQUIRE) != buffers &&
             __atomic_load_n(&r->input_b, __ATOMIC_ACQUIRE) != buffers) continue;
@@ -207,15 +213,15 @@ static inline struct sc_pfx_route *sc_pfx_enter_input(void *effect, void *buffer
     if (!found || __atomic_exchange_n(&found->busy, 1, __ATOMIC_ACQUIRE)) return NULL;
     if (__atomic_load_n(&found->route, __ATOMIC_ACQUIRE) != generation ||
         !__atomic_load_n(&found->bound, __ATOMIC_ACQUIRE) ||
-        ((__atomic_load_n(&found->bound, __ATOMIC_ACQUIRE) ^ generation) & ~7u) ||
+        ((__atomic_load_n(&found->bound, __ATOMIC_ACQUIRE) ^ generation) & ~SC_PFX_MODE_MASK) ||
         __atomic_load_n(&found->effect, __ATOMIC_ACQUIRE) != effect ||
         (buffers && __atomic_load_n(&found->input_a, __ATOMIC_ACQUIRE) != buffers &&
          __atomic_load_n(&found->input_b, __ATOMIC_ACQUIRE) != buffers)) {
         __atomic_store_n(&found->busy, 0, __ATOMIC_RELEASE);
         return NULL;
     }
-    *mode = generation & 7;
-    found->render_epoch = generation & ~7u;
+    *mode = generation & SC_PFX_MODE_MASK;
+    found->render_epoch = generation & ~SC_PFX_MODE_MASK;
     return found;
 }
 static inline struct sc_pfx_route *sc_pfx_enter(void *effect, unsigned *mode) { return sc_pfx_enter_input(effect, NULL, mode); }

@@ -100,8 +100,10 @@ FX_CONTROLLER = r'''
         for (let i = 0; i < scFxControllers.length; ++i) {
             const c = scFxControllers[i]
             if (!c || !c.djFxView || c.scFxBusy) continue
-            const mode = c.scFxSelected - c.scFxStock.length + 1
-            if ((mode === 1 || mode === 2 || mode === 4) && c.djFxView.variantParameters[0] === parameter) return c
+            const pxModes = c.scFxPxModes || [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+            const pxIdx = c.scFxSelected - c.scFxStock.length
+            const mode = pxIdx >= 0 && pxIdx < pxModes.length ? pxModes[pxIdx] : 0
+            if ((mode === 1 || mode === 2 || mode === 4 || mode === 9) && c.djFxView.variantParameters[0] === parameter) return c
         }
         return null
     }
@@ -192,13 +194,15 @@ FX_CONTROLLER = r'''
     function scFxPublishIndex() {
         if (scFxIndexProp && scFxIndexProp.translator) {
             const idx = scFxIndex >= 0 ? scFxIndex : (scFxSelected >= 0 ? scFxSelected : (djFxView ? djFxView.selectionIndex : -1))
-            scFxIndexProp.translator.value = idx >= 0 ? (idx + 1) / 32.0 : 0.0
+            scFxIndexProp.translator.value = idx >= 0 ? (idx + 1) / 64.0 : 0.0
         }
     }
     readonly property var scFxStock: djFxView ? Array.from(djFxView.effectsNames) : []
     readonly property bool scFxEnabled: !!root.scFxSelectorAvailable && scFxStock.indexOf("Flanger") >= 0
+    readonly property var scFxPxModes: [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
     readonly property var scFxNames: scFxEnabled ? scFxStock.concat([
-        "Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)"]) : scFxStock
+        "Spiral (PX)", "Pitch Echo (PX)", "Slip Roll (PX)", "Dub Echo (PX)", "Space (PX)", "Jet Flanger (PX)",
+        "Crush (PX)", "Low Cut Echo (PX)", "Mobius Saw (PX)", "Pitch (PX)"]) : scFxStock
     readonly property var scFxTimeParameter: djFxView && djFxView.variantParameters.length ? djFxView.variantParameters[0] : null
     Connections {
         target: scCtrl.scFxTimeParameter
@@ -329,7 +333,8 @@ FX_CONTROLLER = r'''
         }
         if (!moved || !continuous) return
         const next = scFxIndex
-        const nextMode = next >= scFxStock.length ? next - scFxStock.length + 1 : 0
+        const pxModes = typeof scFxPxModes !== "undefined" ? scFxPxModes : [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        const nextMode = next >= scFxStock.length ? (pxModes[next - scFxStock.length] || 0) : 0
         if (!nextMode) {
             scFxPxCommit.stop()
             scFxPendingCommit = -1
@@ -354,7 +359,8 @@ FX_CONTROLLER = r'''
             scFxTurnDir = 0
         }
         if (!scFxEnabled) { djFxView.selectEffect(index); return }
-        const mode = index >= scFxStock.length ? index - scFxStock.length + 1 : 0
+        const pxModes = typeof scFxPxModes !== "undefined" ? scFxPxModes : [1, 2, 3, 4, 5, 6, 8, 9, 10, 11]
+        const mode = index >= scFxStock.length ? (pxModes[index - scFxStock.length] || 0) : 0
         if (!mode && scFxSelected < 0) {
             scFxIndex = index
             scFxSelected = -1
@@ -4378,7 +4384,7 @@ SERVICES_MAIN = """
 	}
 	property string scPioneerFx: "off"
 	property string scColorFxSlot: "all"
-	readonly property var scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+	readonly property var scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 	property var scColorFxSlots: ["stock", "stock", "stock", "stock"]
 	property string scCfxLastStyle: "dub_echo"
 	property var scCfxLastSlots: null
@@ -5681,13 +5687,13 @@ SERVICES_MAIN = """
 			else if (key === "colorFxSlot") { if (["all", "filter", "echo", "wash", "noise"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (key === "colorFxSlots" || key === "cfx_slots") {
 				const raw = val.split(",").map(s => s.trim().toLowerCase()).map(s => (s === "off" || s === "none" || s === "") ? "stock" : s)
-				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 				if (raw.length === 4 && raw.every(s => ok.indexOf(s) >= 0)) scColorFxSlots = raw
 			}
 			else if (key === "colorFxSlotFilter" || key === "cfxSlot1" || key === "colorFxSlotEcho" || key === "cfxSlot2" || key === "colorFxSlotWash" || key === "cfxSlot3" || key === "colorFxSlotNoise" || key === "cfxSlot4") {
 				const idx = (key === "colorFxSlotFilter" || key === "cfxSlot1") ? 0 : (key === "colorFxSlotEcho" || key === "cfxSlot2") ? 1 : (key === "colorFxSlotWash" || key === "cfxSlot3") ? 2 : 3
 				const norm = (val === "off" || val === "none" || val === "") ? "stock" : String(val).trim().toLowerCase()
-				if (["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"].indexOf(norm) >= 0) {
+				if (["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"].indexOf(norm) >= 0) {
 					const next = (Array.isArray(scColorFxSlots) && scColorFxSlots.length === 4 ? scColorFxSlots : ["stock", "stock", "stock", "stock"]).slice()
 					next[idx] = norm
 					scColorFxSlots = next
@@ -6287,7 +6293,7 @@ SERVICES_MAIN = """
 			else if (v.pioneer_fx !== undefined) { scPioneerFx = v.pioneer_fx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
 			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
 			else if (v.color_fx_slot !== undefined) { if (["all", "filter", "echo", "wash", "noise"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
-			const cfxValid = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+			const cfxValid = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 			if (v.colorFxSlots && typeof v.colorFxSlots !== "string" && v.colorFxSlots.length === 4) {
 				const cs = v.colorFxSlots.map(s => { const k = String(s || "").trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
 				if (cs.every(s => cfxValid.indexOf(s) >= 0) && !scSameItems(scColorFxSlots, cs)) scColorFxSlots = cs
@@ -6466,7 +6472,7 @@ SERVICES_MAIN = """
 			else if (key === "pioneer_fx") { root.scPioneerFx = val || "off"; if (root.scPioneerFx !== "off") root.scCfxLastStyle = root.scPioneerFx }
 			else if (key === "color_fx_slot") { if (["all", "filter", "echo", "wash", "noise"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (key === "cfx_slots") {
-				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
+				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 				const cs = val.split(",").map(s => { const k = s.trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
 				if (cs.length === 4 && cs.every(s => ok.indexOf(s) >= 0)) root.scColorFxSlots = cs
 			}
@@ -8954,8 +8960,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Color FX Style"
 			// Played by each channel's filter knob; shown only where the hook installed that (its ready marker).
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			values: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPioneerFx))]
 			onSelected: function(index) {
 				const clearMatrix = root.scColorFxMatrixActive
@@ -8975,8 +8981,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			objectName: "EngineX_ColorFxSlot_0"
 			text: "Filter Button FX"
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(0)))]
 			onSelected: function(index) { root.scColorFxSetSlot(0, ids[index]) }
 		},
@@ -8984,8 +8990,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			objectName: "EngineX_ColorFxSlot_1"
 			text: "Echo Button FX"
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(1)))]
 			onSelected: function(index) { root.scColorFxSetSlot(1, ids[index]) }
 		},
@@ -8993,8 +8999,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			objectName: "EngineX_ColorFxSlot_2"
 			text: "Wash Button FX"
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(2)))]
 			onSelected: function(index) { root.scColorFxSetSlot(2, ids[index]) }
 		},
@@ -9002,8 +9008,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			objectName: "EngineX_ColorFxSlot_3"
 			text: "Noise Button FX"
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
-			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var ids: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			values: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlotStyle(3)))]
 			onSelected: function(index) { root.scColorFxSetSlot(3, ids[index]) }
 		},
@@ -9022,7 +9028,7 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			wrapMode: Text.WordWrap
 			color: "#9a9a9a"
 			font.pixelSize: 16
-			text: "Spiral / Pitch Echo / Dub Echo only; stock Beat FX stay in beats"
+			text: "Spiral / Pitch Echo / Dub Echo / Low Cut Echo only; stock Beat FX stay in beats"
 		},
 		EntryBase.ListEntry {
 			text: "PX Delay Time (ms)"
@@ -11302,10 +11308,10 @@ COLOR_FX_TILE = """
 			height: 104
 			radius: 16
 			color: Style.surface03Color
-			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
-			readonly property var matrixIds: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter"]
-			readonly property var matrixLabels: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter"]
+			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
+			readonly property var matrixIds: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
+			readonly property var matrixLabels: ["Stock", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise"]
 			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise"]
 			readonly property var hwBtnLabels: ["Filter", "Echo", "Wash", "Noise"]
@@ -11450,8 +11456,8 @@ COLOR_FX_TILE = """
 				objectName: "ControlCenter_ColorFx_Popup"
 				parent: root
 				anchors.centerIn: parent
-				width: Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 700)
-				padding: 18
+				width: Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 760)
+				padding: 16
 				z: typeof ZValues !== "undefined" ? ZValues.Modal : 1000
 				modal: true
 				dim: true
@@ -11462,7 +11468,7 @@ COLOR_FX_TILE = """
 					border { width: 1; color: "#68707c" }
 				}
 				contentItem: Column {
-					spacing: 10
+					spacing: 8
 					Item {
 						width: parent.width
 						height: 36
@@ -11530,14 +11536,14 @@ COLOR_FX_TILE = """
 						id: cfxStyleGrid
 						width: parent.width
 						columns: 4
-						spacing: 8
+						spacing: 6
 						Repeater {
 							model: scColorFxTile.styleIds.length
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
 								width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
-								height: 44
-								radius: 9
+								height: 38
+								radius: 8
 								readonly property bool chosen: !scColorFxTile.matrixOn && root.scPioneerFx === scColorFxTile.styleIds[index]
 								color: chosen ? "#00c3e3" : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
 								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
@@ -11585,7 +11591,7 @@ COLOR_FX_TILE = """
 							Rectangle {
 								objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
 								width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
-								height: 40
+								height: 36
 								radius: 8
 								readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
 								color: chosen ? "#00c3e3" : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
@@ -11636,7 +11642,7 @@ COLOR_FX_TILE = """
 								spacing: 6
 								Rectangle {
 									width: 72
-									height: 36
+									height: 60
 									radius: 7
 									color: cfxMatrixRow.curStyle !== "stock" ? "#1d3540" : "#2c313a"
 									border { width: 1; color: cfxMatrixRow.curStyle !== "stock" ? "#00c3e3" : "#545c68" }
@@ -11653,17 +11659,19 @@ COLOR_FX_TILE = """
 										color: cfxMatrixRow.curStyle !== "stock" ? "#7ef0ff" : "#cfd6e0"
 									}
 								}
-								Row {
+								Grid {
+									columns: 6
 									spacing: 4
+									width: cfxMatrixRow.width - 72 - 6
 									Repeater {
 										model: scColorFxTile.matrixIds.length
 										Rectangle {
 											objectName: "ControlCenter_ColorFx_Matrix_" + cfxMatrixRow.btnIdx + "_" + scColorFxTile.matrixIds[index]
 											readonly property string styleId: scColorFxTile.matrixIds[index]
 											readonly property bool chosen: cfxMatrixRow.curStyle === styleId
-											width: Math.floor((cfxMatrixRow.width - 72 - 6 - (scColorFxTile.matrixIds.length - 1) * 4) / scColorFxTile.matrixIds.length)
-											height: 36
-											radius: 7
+											width: Math.floor((cfxMatrixRow.width - 72 - 6 - 5 * 4) / 6)
+											height: 28
+											radius: 6
 											color: chosen ? (styleId === "stock" ? "#4e5662" : "#00c3e3") : cfxCellTap.pressed ? "#5e6570" : "#353a42"
 											border { width: 1; color: chosen ? (styleId === "stock" ? "#9aa4b2" : "#7ef0ff") : "#525a66" }
 											Text {
@@ -17450,14 +17458,15 @@ def edits(dev: bool):
         ("import QtQuick 2.12", "import QtQuick 2.12\nimport Planck 1.0"),
         ("                readonly property string fxType: fxConfig.channel[modelData].fxType", """                readonly property int scUnit: fxConfig.hasSendStyleEffects ? Number(modelData) : 3 + Math.max(0, Number(String(modelData).replace("Channel", "")) - 1)
                 readonly property var scPxProp: Planck.getProperty("/GUI/Scripted/EngineXFx" + scUnit + "Index")
-                readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 32.0) - 1 : -1
+                readonly property int scPxIndex: scPxProp && scPxProp.translator && scPxProp.translator.value > 0 ? Math.round(scPxProp.translator.value * 64.0) - 1 : -1
                 readonly property var scAllNames: [
                     "ECHO", "ECHO OUT", "SWELL VERB", "DELAY", "FLANGER", "PHASER", "HOLD ECHO",
                     "PING PONG", "RECYCLER", "ROLL", "STUTTER OUT", "RISER", "PITCH DOWN",
                     "SCALE DOWN", "REVERB", "LFO VERB", "REVERB DROP", "REVERSE VERB",
                     "REVERB RISE", "FLANGER (-)", "FLEX GATE", "BEATBREAK", "LFO FILTER",
                     "BACKSPIN", "BRAKE", "CRUSH",
-                    "SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER"
+                    "SPIRAL", "PITCH ECHO", "SLIP ROLL", "DUB ECHO", "SPACE", "JET FLANGER",
+                    "CRUSH (PX)", "LOW CUT ECHO", "MOBIUS SAW", "PITCH"
                 ]
                 readonly property string scCustomName: scPxIndex >= 0 && scPxIndex < scAllNames.length ? scAllNames[scPxIndex] : ""
                 readonly property string fxType: scCustomName !== "" ? scCustomName : fxConfig.channel[modelData].fxType"""),

@@ -228,16 +228,16 @@ int main(int argc, char **argv) {
                     cfx_control.type_ptr = bn;
                     cfx_control.type_len = (unsigned)strlen(bn);
                     if ((block / 128) & 1) {
-                        __atomic_store_n(&cfx_slot_styles[0], SC_PFX_FILTER, __ATOMIC_RELEASE);
-                        __atomic_store_n(&cfx_slot_styles[1], SC_PFX_DUB_ECHO, __ATOMIC_RELEASE);
-                        __atomic_store_n(&cfx_slot_styles[2], SC_PFX_SPACE, __ATOMIC_RELEASE);
-                        __atomic_store_n(&cfx_slot_styles[3], SC_PFX_SPIRAL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[0], SC_PFX_CRUSH, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[1], SC_PFX_LOW_CUT_ECHO, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[2], SC_PFX_MOBIUS_SAW, __ATOMIC_RELEASE);
+                        __atomic_store_n(&cfx_slot_styles[3], SC_PFX_PITCH, __ATOMIC_RELEASE);
                         __atomic_store_n(&cfx_slots_active, 1, __ATOMIC_RELEASE);
                     } else {
                         __atomic_store_n(&cfx_slots_active, 0, __ATOMIC_RELEASE);
                     }
                     hook_cfx_value(&cfx_control, block / 16 % 3 ? 0.95f : 0.5f);
-                    __atomic_store_n(&cfx_style, (int)(block / 64 % 6), __ATOMIC_RELAXED);
+                    __atomic_store_n(&cfx_style, (int)(block / 32 % (SC_PFX_MAX_MODE + 1)), __ATOMIC_RELAXED);
                     sc_pfx_instance_prepare(&cfx_channels[0].dsp);
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);
