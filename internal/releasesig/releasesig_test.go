@@ -178,11 +178,11 @@ func TestEmbeddedReleaseKeyIsTheMaintainersKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := base64.StdEncoding.EncodeToString(der); got != "MCowBQYDK2VwAyEAkVGt4Q1qVUQV5/PW5Il8lxuTjMIpW+RaNBt3RSJWJk0=" {
+	if got := base64.StdEncoding.EncodeToString(der); got != "MCowBQYDK2VwAyEA62O/R+72LJVGxQuDU5qjPXvN3D51c4EKWM3Ha7psBkk=" {
 		t.Fatalf("embedded key is %s", got)
 	}
 	// The key is found in built binaries by its one base64 line (release-gate.sh): keep the PEM in that shape.
-	if !strings.Contains(TrustedPublicKeysPEM[0], "\nMCowBQYDK2VwAyEAkVGt4Q1qVUQV5/PW5Il8lxuTjMIpW+RaNBt3RSJWJk0=\n") {
+	if !strings.Contains(TrustedPublicKeysPEM[0], "\nMCowBQYDK2VwAyEA62O/R+72LJVGxQuDU5qjPXvN3D51c4EKWM3Ha7psBkk=\n") {
 		t.Fatal("the embedded PEM does not carry the key as one base64 line")
 	}
 }

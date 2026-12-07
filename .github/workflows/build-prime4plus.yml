@@ -330,6 +330,37 @@ jobs:
           ls -lh out/prime4plus
           cat out/prime4plus/SHA256SUMS.txt
 
+      - name: Sign & verify release manifest (SHA256SUMS.txt.sig)
+        env:
+          ENGINEX_RELEASE_KEY_PEM: ${{ secrets.ENGINEX_RELEASE_KEY }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push' }}
+        run: |
+          set -eu
+          if [ -z "${ENGINEX_RELEASE_KEY_PEM}" ]; then
+            if [ "${IS_RELEASE_TAG}" = "true" ]; then
+              echo "ERROR: ENGINEX_RELEASE_KEY secret is required to publish a signed release tag" >&2
+              exit 1
+            fi
+            echo "Skipping manifest signing (ENGINEX_RELEASE_KEY secret not available in this context)"
+            exit 0
+          fi
+          KEY_DIR=$(mktemp -d)
+          chmod 700 "$KEY_DIR"
+          trap 'rm -rf "$KEY_DIR"' EXIT
+          (
+            umask 077
+            printf '%s\n' "${ENGINEX_RELEASE_KEY_PEM}" > "$KEY_DIR/release.key"
+          )
+          unset ENGINEX_RELEASE_KEY_PEM
+          CGO_ENABLED=0 go build -trimpath -o "$KEY_DIR/enginex-sign" ./cmd/enginex-sign
+          rm -f out/prime4plus/SHA256SUMS.txt.sig
+          ENGINEX_RELEASE_KEY="$KEY_DIR/release.key" "$KEY_DIR/enginex-sign" out/prime4plus/SHA256SUMS.txt
+          rm -f "$KEY_DIR/release.key"
+          "$KEY_DIR/enginex-sign" --verify --tag "${RELEASE_TAG}" out/prime4plus/SHA256SUMS.txt
+          "$KEY_DIR/enginex-sign" --list-keys
+          ls -lh out/prime4plus/SHA256SUMS.txt out/prime4plus/SHA256SUMS.txt.sig
+
       - name: Upload PRIME 4+ build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -342,9 +373,11 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -eu
-          TAG="${{ steps.meta.outputs.tag }}"
+          test -f out/prime4plus/SHA256SUMS.txt.sig
+          TAG="${RELEASE_TAG}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" out/prime4plus/* --clobber
           else

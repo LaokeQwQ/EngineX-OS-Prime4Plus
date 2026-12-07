@@ -126,14 +126,14 @@ Grab the latest PRIME 4+ build from **[Releases](https://github.com/LaokeQwQ/Eng
 - `PRIME4PLUS-<version>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` (unified USB / OTA package)
 - `PRIME4PLUS-<version>-EngineX-OS-Data-Bundle.tar.gz` (data bundle archive)
 - `EngineX-Installer-<version>-<platform>` (Windows, macOS Intel/Apple Silicon, Linux)
-- `SHA256SUMS.txt` (SHA-256 verification manifest)
+- `SHA256SUMS.txt` & `SHA256SUMS.txt.sig` (SHA-256 verification manifest & Ed25519 release signature)
 
 ### Steps
 1. **Prerequisite**: Ensure your PRIME 4+ is running official **Engine OS 5.4.0**.
-2. **First-time install (once)**: Connect via USB-B and run `EngineX-Installer` to unlock and install EngineX OS on PRIME 4+ (preserves music and libraries).
+2. **First-time install / migrating from upstream**: Keep your PRIME 4+ on the same LAN as your computer (or connect via USB-B in Firmware Update Mode) and run `EngineX-Installer` from this repository — it automatically verifies the Ed25519 release signature and installs/upgrades EngineX OS (preserves music and libraries).
 3. **Future updates**:
-   - **On-deck OTA**: Check and install directly from `Settings → Device` or the `:8080` Web Console (fetches from this repository with automatic GH-Proxy acceleration for China IPs).
-   - **USB update**: Copy `PRIME4PLUS-*-Update.img` to the root of a USB drive and trigger update from the unit or installer.
+   - **On-deck OTA**: Check and install directly from `Settings → Device` or the `:8080` Web Console (fetches from this repository, verifies the embedded Ed25519 release signature, and accelerates downloads in China via GH-Proxy).
+   - **USB update**: Copy `PRIME4PLUS-*-Update.img` to the root of a USB drive and trigger update via `Settings → Update → Reboot` or the installer.
 
 ---
 

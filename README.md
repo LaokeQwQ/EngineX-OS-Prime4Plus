@@ -126,14 +126,14 @@
 - `PRIME4PLUS-<版本>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`（U 盘/OTA 统一更新包）
 - `PRIME4PLUS-<版本>-EngineX-OS-Data-Bundle.tar.gz`（数据归档包）
 - `EngineX-Installer-<版本>-<平台>`（Windows / macOS Intel & Apple Silicon / Linux 安装器）
-- `SHA256SUMS.txt`（完整性校验清单）
+- `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`（完整校验清单与本仓库 Ed25519 发布签名）
 
 ### 安装步骤
 1. **前提要求**：请先将 PRIME 4+ 升级至官方 **Engine OS 5.4.0**。
-2. **首次安装（仅需执行一次）**：通过 USB-B 连接电脑，运行对应平台的 `EngineX-Installer`，按提示完成 PRIME 4+ 解锁与首次安装（不清空用户音乐与曲库）。
+2. **首次安装 / 从原项目迁移**：确保 PRIME 4+ 与电脑在同一局域网（或通过 USB-B 进入 Firmware Update Mode），直接运行本仓库发布的 `EngineX-Installer` 即可自动验证 Ed25519 签名并完成安装/升级（不清空用户音乐与曲库）。
 3. **后续更新**：
-   - **本机在线 OTA**：在 PRIME 4+ 屏幕 `Settings → Device` 或 `:8080` Web 控制台直接检查并一键更新（默认从本仓库拉取，国内 IP 自动走 GH-Proxy 加速）。
-   - **U 盘更新**：将 `PRIME4PLUS-*-Update.img` 拷入 U 盘根目录，在设备端或安装器中触发更新。
+   - **本机在线 OTA**：在 PRIME 4+ 屏幕 `Settings → Device` 或 `:8080` Web 控制台直接检查并一键更新（默认从本仓库拉取，内置本仓库 Ed25519 公钥自动验签，国内 IP 自动走 GH-Proxy 加速）。
+   - **U 盘更新**：将 `PRIME4PLUS-*-Update.img` 拷入 U 盘根目录，在设备端 `Settings → Update → Reboot` 或安装器中触发更新。
 
 ---
 
