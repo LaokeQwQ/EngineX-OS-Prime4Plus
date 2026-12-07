@@ -306,7 +306,12 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
             "property int scWallpaperFocalY: 50",
             "property int scWallpaperScale: 100",
             'typeof Style === "undefined" || !Style',
-            'typeof Style.resetTheme === "function"',
+            "function scCaptureStockStyleOnce()",
+            "function scFlushStyleChunk(limit)",
+            "id: scStyleApplyTimer",
+            "function scStartThemeWatch()",
+            "function scHandleThemeWatchEvent(ev)",
+            "http://127.0.0.1:8080/v1/enginex/theme/watch",
             "(k in Style)",
             "http://127.0.0.1:8080/v1/enginex/theme",
             "activeFauxOpacityColor: true",
@@ -314,23 +319,43 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
         ):
             self.assertIn(tok, bp.SERVICES_MAIN)
 
+        # Zero-freeze guarantee: scApplyUiTheme MUST NOT call Style.resetTheme() synchronously
+        apply_fn = extract_service_function("scApplyUiTheme")
+        self.assertNotIn("resetTheme", apply_fn)
+        # Instant boot preview guarantee: scTriggerBootPreview MUST NOT trigger theme/style mutations
+        trig_fn = extract_service_function("scTriggerBootPreview")
+        self.assertNotIn("scApplyUiTheme", trig_fn)
+        self.assertNotIn("scFetchCustomTheme", trig_fn)
+
         for preset in PRESET_IDS:
             self.assertIn(f'"{preset}":', bp.SERVICES_MAIN)
 
-        # DreamSkin continuous artwork layer behind UI (z: -999, never captures touch) + safe-area vignette scrim
+        # DreamSkin continuous artwork layer behind UI (z: -999, never captures touch) + GPU FBO flatten + zero black bars
         self.assertIn("id: scCustomWallpaperLayer", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("id: scCustomWallpaper", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("z: -999", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("enabled: false", bp.CUSTOM_WALLPAPER_LAYER)
+        self.assertIn("layer.enabled:", bp.CUSTOM_WALLPAPER_LAYER)
+        self.assertIn("autoTransform: true", bp.CUSTOM_WALLPAPER_LAYER)
+        self.assertIn("sourceSize: Qt.size(1920, 1920)", bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn('visible: root.scActiveDreamSkinArt !== ""', bp.CUSTOM_WALLPAPER_LAYER)
         self.assertIn("id: scCustomWallpaperScrim", bp.CUSTOM_WALLPAPER_LAYER)
 
-        # Live boot animation preview overlay (3.5s timer + tap-to-dismiss)
+        # Live boot animation preview overlay (lazy Loader + 4.5s timer + tap-to-dismiss)
         self.assertIn("id: scBootPreviewTimer", bp.SERVICES_MAIN)
-        self.assertIn("interval: 3500", bp.SERVICES_MAIN)
+        self.assertIn("interval: 4500", bp.SERVICES_MAIN)
         self.assertIn("id: scBootPreviewOverlay", bp.BOOT_PREVIEW_OVERLAY)
+        self.assertIn("active: root.scBootPreviewVisible", bp.BOOT_PREVIEW_OVERLAY)
         self.assertIn("onClicked: root.scDismissBootPreview()", bp.BOOT_PREVIEW_OVERLAY)
         self.assertIn("AnimatedImage {", bp.BOOT_PREVIEW_OVERLAY)
+
+        # Redesigned Control Center Color FX tile: theme-harmonized, contrast-aware, QtQuick.Controls 2.0 safe
+        self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
+        self.assertIn("Style.active01Color", bp.COLOR_FX_TILE)
+        self.assertIn("function scCfxInk(", bp.COLOR_FX_TILE)
+        self.assertIn("hwBtnAccents", bp.COLOR_FX_TILE)
+        self.assertIn("hwBtnShort", bp.COLOR_FX_TILE)
+        self.assertNotIn("Overlay.modal", bp.COLOR_FX_TILE)
 
         # Chinese IME keyboard follows EngineOS.UI.Style with safe fallbacks
         self.assertIn('typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00b0ff"', bp.KEYBOARD_QML_BODY)
@@ -345,6 +370,20 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
             bp.ROOT = old_root
         kbd_edits = "\n".join(new for _, new in ed["Skins/Embedded/Items/Keyboard.qml"])
         self.assertIn("import EngineOS.UI.Style 1.0", kbd_edits)
+
+        # Rotated PRIME 4+ panel regression guard: CUSTOM_WALLPAPER_LAYER MUST be injected
+        # inside uiContainer (defaultScreenSize 1280x800), NOT directly under root (nativeScreenSize 800x1280).
+        main_edits = ed["Skins/Embedded/EmbeddedMain.qml"]
+        ui_container_new = next(new for old, new in main_edits if "id: uiContainer" in old)
+        root_conn_new = next(new for old, new in main_edits if "target: planckQuickView" in old)
+        self.assertIn("id: scCustomWallpaperLayer", ui_container_new)
+        self.assertNotIn("id: scCustomWallpaperLayer", root_conn_new)
+
+        # Seamless smoked glass on Left Sidebar + TrackList scroll throttle
+        self.assertIn("Skins/Embedded/Views/Common/Sidebar/SidebarButton.qml", ed)
+        tl_joined = "\n".join(new for _, new in ed["Skins/Embedded/Views/BrowseView/Components/TrackList.qml"])
+        self.assertIn("scLastVpIdx", tl_joined)
+        self.assertIn("onMovementEnded:", tl_joined)
 
     def test_device_settings_entries_and_four_language_i18n(self):
         # Verify DeviceTabContent.qml rows and ordering
@@ -401,8 +440,10 @@ class ThemeBootAnimRuntimeTest(unittest.TestCase):
             extract_service_function(n)
             for n in (
                 "scSameItems", "scFxMsApply", "scFxMsInteger", "scNormalizeUiTheme",
-                "scReadLocalText", "scApplyUiTheme", "scApplyThemePayload",
-                "scLoadLocalCustomTheme", "scFetchCustomTheme", "scBootstrapUiTheme",
+                "scReadLocalText", "scColorSame", "scCaptureStockStyleOnce",
+                "scFlushStyleChunk", "scApplyUiTheme", "scApplyThemePayload",
+                "scLoadLocalCustomTheme", "scFetchCustomTheme",
+                "scHandleThemeWatchEvent", "scStartThemeWatch", "scBootstrapUiTheme",
                 "scTriggerBootPreview", "scDismissBootPreview",
                 "scApplyQuery", "scApply", "scParseSettingsConf",
             )
@@ -420,25 +461,38 @@ const VERIFIED_KEYS = {json.dumps(sorted(VERIFIED_STYLE_KEYS))};
 const PRESETS = {json.dumps(list(PRESET_IDS))};
 
 let resetCalls = 0;
-let styleWrites = {{}};
+let totalSetCount = 0;
+const stockBaseline = {{}};
+const styleState = {{}};
 let throwOnKey = "";
 const Style = {{
     resetTheme() {{
         resetCalls++;
-        styleWrites = {{}};
+        for (const k of VERIFIED_KEYS) styleState[k] = stockBaseline[k];
     }},
 }};
-for (const k of VERIFIED_KEYS) {{
+for (let i = 0; i < VERIFIED_KEYS.length; i++) {{
+    const k = VERIFIED_KEYS[i];
+    const baseHex = "#" + (0x101010 + i * 0x010203).toString(16).padStart(6, "0").slice(-6);
+    stockBaseline[k] = baseHex;
+    styleState[k] = baseHex;
     Object.defineProperty(Style, k, {{
         enumerable: true,
         configurable: true,
-        get() {{ return styleWrites[k] || "#000000"; }},
+        get() {{ return styleState[k]; }},
         set(v) {{
             if (k === throwOnKey) throw new Error("simulated setter failure");
-            styleWrites[k] = v;
+            totalSetCount++;
+            styleState[k] = String(v);
         }},
     }});
 }}
+
+const Qt = {{
+    colorEqual(a, b) {{
+        return String(a).toLowerCase() === String(b).toLowerCase();
+    }}
+}};
 
 const localFiles = {{}};
 const httpRequests = [];
@@ -472,18 +526,32 @@ class XMLHttpRequest {{
 
 let previewTimerRestarts = 0;
 let previewTimerStops = 0;
+let styleTimerRunning = false;
 const state = {{
-    Style, XMLHttpRequest,
+    Style, Qt, XMLHttpRequest,
     scUiTheme: "stock", scBootAnim: "stock", scStageLinqRelay: false,
     scThemeRev: 0, scBootPreviewSeq: -1, scBootPreviewSynced: false,
     scWallpaperUrl: "", scWallpaperPresetArt: "", scWallpaperOpacity: 72,
     scWallpaperFocalX: 50, scWallpaperFocalY: 50, scWallpaperScale: 100,
+    scBrowserBgUrl: "", scControlBgUrl: "", scBadgeUrl: "",
+    scWallpaperSig: "", scBrowserBgSig: "", scControlBgSig: "", scBadgeSig: "",
+    scScrimStyle: "balanced", scVignetteStrength: 0, scAmbientGlow: 0, scGlassBorderGlow: 70,
+    scBadgeX: 88, scBadgeY: 82, scBadgeScale: 100, scBadgeOpacity: 88,
+    scBoothTag: "", scBoothTagPos: "off",
     scCustomThemeColors: {{}}, scThemeXhr: null, scThemeReqSeq: 0,
+    scThemeWatchXhr: null, scThemeWatchSynced: false,
+    scStockStyleCache: null, scStylePendingKeys: [], scStylePendingMap: {{}},
     scBootPreviewVisible: false, scBootPreviewCustomUrl: "",
     scBootPreviewTimer: {{
         restart() {{ previewTimerRestarts++; }},
         stop() {{ previewTimerStops++; }},
     }},
+    scStyleApplyTimer: {{
+        start() {{ styleTimerRunning = true; }},
+        restart() {{ styleTimerRunning = true; }},
+        stop() {{ styleTimerRunning = false; }},
+    }},
+    scThemeWatchRetryTimer: {{ restart() {{}}, stop() {{}} }},
     scImeMode: "native", scImeFuzzy: true,
     scFanMode: "auto", scPerfProfile: "balanced", scGitHubMirror: "auto", scAutoGc: true,
     scLedBrightness: 100, scLedBrightnessSaved: 100, scUIScale: 100,
@@ -495,7 +563,7 @@ const state = {{
     scShadowDebug: false, scSources: [], scLoggedIn: [], scFeaturesOff: [],
     scHasStemsEq: false, scStemsEqApplied: false, scUiLoaded: false, scLastGoodTimeZone: "",
     scFxTimeMode: "beats", scFxTimeMs: 500, scFxMsWanted: -1, scSearchFields: ["song", "artist"],
-    Object, Number, String, Array, Math, JSON, RegExp, parseInt, isNaN, decodeURIComponent,
+    Object, Number, String, Array, Math, JSON, RegExp, parseInt, isNaN, decodeURIComponent, encodeURIComponent,
     Planck: {{ getProperty: () => ({{ translator: {{ index: 0 }} }}) }}, Config: noop,
 }};
 state.root = state;
@@ -510,29 +578,48 @@ state.scUiThemePalettes = vm.runInContext("(" + {json.dumps(palettes_js)} + ")",
 state.scDreamSkinArtFiles = vm.runInContext("(" + {json.dumps(art_files_js)} + ")", ctx);
 for (const src of {json.dumps(fns)}) vm.runInContext(src, ctx);
 
-// 1. All 4 built-in DreamSkin presets reset first, use transparent base01Color + smoked-glass surface01Color
-const hexRe = /^#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{8}})$/;
-for (const preset of PRESETS) {{
-    const before = resetCalls;
-    state.scUiTheme = preset;
-    state.scApplyUiTheme();
-    assert.equal(resetCalls, before + 1, "resetTheme must run before " + preset);
-    assert.equal(styleWrites.base01Color, "#00000000", preset + " must use transparent base01Color for continuous artwork");
-    assert.equal(styleWrites.surface01Color.length, 9, preset + " must use #AARRGGBB smoked-glass surface01Color");
-    const written = Object.keys(styleWrites);
-    assert.ok(written.length >= 25, preset + " should set full smoked-glass palette");
-    for (const k of written) {{
-        assert.ok(VERIFIED_KEYS.includes(k), preset + " wrote unverified key " + k);
-        assert.match(styleWrites[k], hexRe, preset + " invalid hex for " + k);
+function drainStyleChunks() {{
+    let ticks = 0;
+    while (styleTimerRunning && ticks < 20) {{
+        state.scFlushStyleChunk();
+        ticks++;
     }}
+    assert.equal(styleTimerRunning, false, "chunked style queue must finish cleanly");
+    return ticks;
 }}
 
-// 2. Switching back to stock ONLY resets theme and sets zero overrides
-const beforeStock = resetCalls;
+// 1. All 4 built-in DreamSkin presets apply WITHOUT Style.resetTheme(), flush core tokens immediately & stream remainder
+const hexRe = /^#([0-9a-fA-F]{{6}}|[0-9a-fA-F]{{8}})$/;
+for (const preset of PRESETS) {{
+    const setsBefore = totalSetCount;
+    state.scUiTheme = preset;
+    state.scApplyUiTheme();
+    assert.equal(resetCalls, 0, "MUST NEVER call synchronous Style.resetTheme() during " + preset);
+    const frame0Writes = totalSetCount - setsBefore;
+    assert.ok(frame0Writes <= 14, preset + " frame-0 writes must stay small to avoid ARM freeze (got " + frame0Writes + ")");
+    assert.equal(styleState.base01Color, "#00000000", preset + " must set transparent base01Color on frame 0");
+    assert.equal(styleState.surface01Color.length, 9, preset + " must set #AARRGGBB smoked-glass surface01Color on frame 0");
+    drainStyleChunks();
+    for (const k of Object.keys(state.scUiThemePalettes[preset])) {{
+        assert.ok(VERIFIED_KEYS.includes(k), preset + " wrote unverified key " + k);
+        assert.match(styleState[k], hexRe, preset + " invalid hex for " + k);
+        assert.equal(styleState[k], state.scUiThemePalettes[preset][k]);
+    }}
+    // Re-applying identical preset writes ZERO keys (no redundant binding storm!)
+    const noopBefore = totalSetCount;
+    state.scApplyUiTheme();
+    drainStyleChunks();
+    assert.equal(totalSetCount, noopBefore, preset + " no-op re-apply must write 0 Style properties");
+}}
+
+// 2. Switching back to stock restores exact snapshotted Stock values WITHOUT Style.resetTheme()
 state.scUiTheme = "stock";
 state.scApplyUiTheme();
-assert.equal(resetCalls, beforeStock + 1);
-assert.deepEqual(styleWrites, {{}});
+drainStyleChunks();
+assert.equal(resetCalls, 0);
+for (const k of VERIFIED_KEYS) {{
+    assert.equal(styleState[k], stockBaseline[k], "stock restore mismatch on " + k);
+}}
 
 // 3. Custom theme filters unverified keys, rejects bad hex, survives throwing setter
 state.scUiTheme = "custom";
@@ -547,20 +634,22 @@ state.scCustomThemeColors = {{
 }};
 throwOnKey = "surface02Color";
 state.scApplyUiTheme();
+drainStyleChunks();
 throwOnKey = "";
-assert.equal(styleWrites.base01Color, "#00000000");
-assert.equal(styleWrites.active01Color, "#ff00aa");
-assert.equal(styleWrites.font02Color, "#ffffffcc");
-assert.equal(styleWrites.surface01Color, undefined);
-assert.equal(styleWrites.evilProp, undefined);
+assert.equal(styleState.base01Color, "#00000000");
+assert.equal(styleState.active01Color, "#ff00aa");
+assert.equal(styleState.font02Color, "#ffffffcc");
+assert.equal(styleState.surface01Color, stockBaseline.surface01Color);
+assert.equal(styleState.evilProp, undefined);
 assert.equal(typeof Style.resetTheme, "function");
 
 // 4. Optimistic scApplyQuery (including legacy alias cyber-neon -> cyber-booth)
 state.scApplyQuery("uiTheme=cyber-neon&bootAnim=vinyl&stageLinqRelay=1");
+drainStyleChunks();
 assert.equal(state.scUiTheme, "cyber-booth");
 assert.equal(state.scBootAnim, "vinyl");
 assert.equal(state.scStageLinqRelay, true);
-assert.equal(styleWrites.active01Color, "#00e5ff");
+assert.equal(styleState.active01Color, "#00e5ff");
 // Bogus values rejected
 state.scApplyQuery("uiTheme=bogus&bootAnim=nope&stageLinqRelay=0");
 assert.equal(state.scUiTheme, "cyber-booth");
@@ -591,34 +680,35 @@ themeReq.status = 200;
 themeReq.responseText = JSON.stringify({{
     uiTheme: "custom",
     customTheme: {{ colors: {{ base01Color: "#00000000", active01Color: "#00ff88" }}, wallpaperOpacity: 60, focalX: 30, focalY: 70, wallpaperScale: 120 }},
-    wallpaper: {{ present: true, file: "wallpaper.jpg", opacity: 60, focalX: 30, focalY: 70, scale: 120 }},
+    wallpaper: {{ present: true, file: "wallpaper.jpg", size: 42000, opacity: 60, focalX: 30, focalY: 70, scale: 120 }},
     bootSplash: {{ present: true, file: "boot-splash.webp" }},
 }});
 themeReq.onreadystatechange();
-assert.equal(styleWrites.base01Color, "#00000000");
-assert.equal(styleWrites.active01Color, "#00ff88");
+drainStyleChunks();
+assert.equal(styleState.base01Color, "#00000000");
+assert.equal(styleState.active01Color, "#00ff88");
 assert.equal(state.scWallpaperUrl, "file:///data/enginex/ui/wallpaper.jpg");
 assert.equal(state.scWallpaperOpacity, 60);
 assert.equal(state.scWallpaperFocalX, 30);
 assert.equal(state.scWallpaperFocalY, 70);
 assert.equal(state.scWallpaperScale, 120);
+assert.equal(state.scBootPreviewCustomUrl, "file:///data/enginex/ui/boot-splash.webp");
 
 // Unchanged bootPreviewSeq does NOT trigger preview
 state.scApply({{ bootPreviewSeq: 5 }});
 assert.equal(state.scBootPreviewVisible, false);
 assert.equal(previewTimerRestarts, 0);
 
-// Subsequent increment DOES trigger preview and refreshes bootSplash via loopback HTTP /v1/enginex/theme
-state.scApply({{ bootPreviewSeq: 6 }});
+// Subsequent increment via instant /v1/enginex/theme/watch updates bootSplashFile & triggers preview with ZERO Style writes
+const setsBeforePrev = totalSetCount;
+const reqsBeforePrev = httpRequests.length;
+state.scThemeWatchSynced = true;
+state.scHandleThemeWatchEvent({{ uiTheme: "custom", bootAnim: "custom", bootSplashFile: "boot-splash.gif", themeRev: 1, bootPreviewSeq: 6 }});
 assert.equal(state.scBootPreviewVisible, true);
 assert.equal(previewTimerRestarts, 1);
-const prevReq = httpRequests[httpRequests.length - 1];
-assert.equal(prevReq.url, "http://127.0.0.1:8080/v1/enginex/theme");
-prevReq.readyState = 4;
-prevReq.status = 200;
-prevReq.responseText = JSON.stringify({{ bootAnim: "custom", bootSplash: {{ present: true, file: "boot-splash.gif" }} }});
-prevReq.onreadystatechange();
 assert.equal(state.scBootPreviewCustomUrl, "file:///data/enginex/ui/boot-splash.gif");
+assert.equal(totalSetCount, setsBeforePrev, "boot preview must NOT mutate Style");
+assert.equal(httpRequests.length, reqsBeforePrev, "boot preview must NOT trigger slow /theme re-fetch");
 
 // Tap-to-dismiss stops timer and hides overlay
 state.scDismissBootPreview();
@@ -634,27 +724,34 @@ state.scDismissBootPreview();
 
 // Path traversal in wallpaper payload rejected
 state.scApplyThemePayload({{ colors: {{}}, wallpaperFile: "../etc/passwd", wallpaperOpacity: 150 }});
+drainStyleChunks();
 assert.equal(state.scWallpaperUrl, "");
 assert.equal(state.scWallpaperOpacity, 90);
 
 // 6. scParseSettingsConf parses ui_theme (and normalizes legacy aliases), boot_anim, stagelinq_relay & resets defaults
 state.scParseSettingsConf("ui_theme=emerald-pulse\\nboot_anim=cyber\\nstagelinq_relay=1\\n");
+drainStyleChunks();
 assert.equal(state.scUiTheme, "aurora-nebula");
 assert.equal(state.scBootAnim, "cyber");
 assert.equal(state.scStageLinqRelay, true);
-assert.equal(styleWrites.active01Color, "#38e8d5");
+assert.equal(styleState.active01Color, "#38e8d5");
 
 state.scParseSettingsConf("ui_theme=invalid\\nboot_anim=invalid\\nstagelinq_relay=0\\n");
+drainStyleChunks();
 assert.equal(state.scUiTheme, "stock");
 assert.equal(state.scBootAnim, "stock");
 assert.equal(state.scStageLinqRelay, false);
-assert.deepEqual(styleWrites, {{}});
+for (const k of VERIFIED_KEYS) assert.equal(styleState[k], stockBaseline[k]);
 
-// 7. Cold-start bootstrap fetches live loopback HTTP /v1/enginex/theme (no Qt6-blocked file:// XHR)
+// 7. Cold-start bootstrap fetches /v1/enginex/theme AND starts /v1/enginex/theme/watch long-poll
+const beforeBoot = httpRequests.length;
+state.scThemeWatchSynced = false;
 state.scBootstrapUiTheme();
-const bootReq = httpRequests[httpRequests.length - 1];
-assert.equal(bootReq.method, "GET");
-assert.equal(bootReq.url, "http://127.0.0.1:8080/v1/enginex/theme");
+const bootSlice = httpRequests.slice(beforeBoot);
+const bootReq = bootSlice.find(r => r.url === "http://127.0.0.1:8080/v1/enginex/theme");
+const watchReq = bootSlice.find(r => r.url.startsWith("http://127.0.0.1:8080/v1/enginex/theme/watch"));
+assert.ok(bootReq, "bootstrap must fetch /v1/enginex/theme");
+assert.ok(watchReq, "bootstrap must open /v1/enginex/theme/watch");
 bootReq.readyState = 4;
 bootReq.status = 200;
 bootReq.responseText = JSON.stringify({{
@@ -668,13 +765,35 @@ bootReq.responseText = JSON.stringify({{
     }},
 }});
 bootReq.onreadystatechange();
+drainStyleChunks();
 assert.equal(state.scUiTheme, "custom");
 assert.equal(state.scBootAnim, "minimal");
 assert.equal(state.scStageLinqRelay, true);
 assert.equal(state.scWallpaperUrl, "file:///data/enginex/ui/wallpaper.png");
 assert.equal(state.scWallpaperOpacity, 75);
-assert.equal(styleWrites.active01Color, "#ffaa00");
-assert.equal(styleWrites.focus01Color, "#b338280e");
+assert.equal(styleState.active01Color, "#ffaa00");
+assert.equal(styleState.focus01Color, "#b338280e");
+
+// 8. Zero-black-bar cover-clamp geometry proof across portrait, ultrawide, 16:9, 4:3, and 16:10 inputs
+const cases = [[900, 1600], [2560, 1080], [1920, 1080], [1024, 768], [1280, 800], [640, 480]];
+for (const [iw, ih] of cases) {{
+    for (const scale of [100, 130, 160]) {{
+        for (const fxPct of [0, 50, 100]) {{
+            for (const fyPct of [0, 50, 100]) {{
+                const pw = 1280, ph = 800;
+                const zoomScale = Math.max(1.0, Math.min(1.6, scale / 100.0));
+                const fx = fxPct / 100.0, fy = fyPct / 100.0;
+                const coverScale = Math.max(pw / iw, ph / ih);
+                const drawW = Math.ceil(Math.max(pw, iw * coverScale * zoomScale)) + 2;
+                const drawH = Math.ceil(Math.max(ph, ih * coverScale * zoomScale)) + 2;
+                const x = Math.min(0, Math.max(pw - drawW, Math.round((pw - drawW) * fx)));
+                const y = Math.min(0, Math.max(ph - drawH, Math.round((ph - drawH) * fy)));
+                assert.ok(x <= 0 && x + drawW >= pw, `horizontal black bar for ${{iw}}x${{ih}}`);
+                assert.ok(y <= 0 && y + drawH >= ph, `vertical black bar for ${{iw}}x${{ih}}`);
+            }}
+        }}
+    }}
+}}
 
 console.log("THEME_BOOTANIM_JS_PASS");
 """

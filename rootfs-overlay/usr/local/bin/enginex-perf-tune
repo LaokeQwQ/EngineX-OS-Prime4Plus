@@ -124,7 +124,7 @@ case $perf_profile in
         cpu_sr=20000
         cpu_io_busy=1
         gpu_floor=400000000
-        gpu_poll=30
+        gpu_poll=16
         ;;
     cool)
         cpu_floor=816000
@@ -142,7 +142,7 @@ case $perf_profile in
         cpu_sr=30000
         cpu_io_busy=1
         gpu_floor=300000000
-        gpu_poll=50
+        gpu_poll=20
         ;;
 esac
 if [ "$thermal" = hot ]; then

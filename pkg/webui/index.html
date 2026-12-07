@@ -49,7 +49,13 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 .skin-btn{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:8px;border:1px solid var(--soft);background:var(--raise);cursor:pointer;text-align:left;transition:border-color .15s,background-color .15s}.skin-btn:hover{border-color:var(--accent)}.skin-btn.on{border-color:var(--accent);background:rgba(46,230,214,.12)}.skin-btn b{font-size:13.5px;font-weight:600;line-height:1.25}
 .swatches{display:flex;gap:5px;align-items:center}.swatches i{width:14px;height:14px;border-radius:4px;border:1px solid rgba(255,255,255,.2);display:inline-block}
 .color-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0}.color-cell{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:var(--raise);border:1px solid var(--line);min-width:0}.color-cell label{font-size:13px;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.color-cell input[type=color]{width:38px;height:30px;min-height:0;padding:2px;border-radius:6px;flex:none;cursor:pointer}
-.media-thumb{display:block;max-width:100%;max-height:128px;border-radius:8px;border:1px solid var(--line);background:#07090c;margin-top:8px;object-fit:contain}
+.media-thumb{display:block;width:216px;max-width:100%;aspect-ratio:16/10;border-radius:8px;border:1px solid var(--line);background:#07090c;margin-top:8px;object-fit:cover}
+.crop-bg{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(4,7,12,.82);backdrop-filter:blur(8px)}.crop-bg[hidden]{display:none}
+.crop-box{width:min(760px,100%);max-height:92vh;overflow:auto;border-radius:14px;background:var(--card);border:1px solid var(--soft);padding:14px 16px;display:flex;flex-direction:column;gap:10px;box-shadow:0 20px 60px rgba(0,0,0,.65)}
+.crop-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.crop-head b{font-size:15px}
+.crop-stage{position:relative;width:100%;aspect-ratio:16/10;border-radius:10px;overflow:hidden;background:#05070c;border:1.5px solid var(--accent);cursor:grab;touch-action:none;user-select:none}.crop-stage:active{cursor:grabbing}.crop-stage canvas{display:block;width:100%;height:100%}
+.crop-grid{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(to right,rgba(255,255,255,.22) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.22) 1px,transparent 1px);background-size:33.333% 33.333%;background-position:33.333% 33.333%;opacity:.55}
+.crop-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .range-row{display:flex;align-items:center;gap:10px;width:100%;margin-top:6px}.range-row input[type=range]{flex:1;min-height:0;padding:0;border:0;background:transparent;accent-color:var(--accent)}.range-row output{font-family:var(--mono);font-size:13px;color:var(--accent);min-width:38px;text-align:right}
 .net-pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}.net-sub{margin-top:12px;font-size:13px;font-weight:650;color:var(--dim);text-transform:uppercase;letter-spacing:.06em}
 @media(max-width:880px){.grid{grid-template-columns:minmax(0,1fr)}#guard{max-width:70vw}.langs button,.seg button{min-height:40px}}
@@ -338,6 +344,20 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 </div>
 </div>
 </section>
+</div>
+<div class="crop-bg" id="wpCropModal" role="dialog" aria-modal="true" hidden>
+ <div class="crop-box">
+  <div class="crop-head">
+   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b data-i18n="wpCropTitle"></b><span class="pill" id="wpCropDim">1280×800 · 16:10</span></div>
+   <button class="btn" id="wpCropClose" type="button" aria-label="Close">×</button>
+  </div>
+  <div class="crop-stage" id="wpCropStage"><canvas id="wpCropCanvas" width="1280" height="800"></canvas><div class="crop-grid"></div></div>
+  <div class="range-row"><label for="wpCropZoom" class="sub" data-i18n="wpCropZoom" style="white-space:nowrap"></label><input id="wpCropZoom" type="range" min="100" max="300" step="1" value="100"><output id="wpCropZoomVal">100%</output><button class="btn" id="wpCropReset" type="button" data-i18n="wpCropReset"></button></div>
+  <div class="crop-foot">
+   <small data-i18n="wpCropHint"></small>
+   <div style="display:flex;gap:8px"><button class="btn" id="wpCropCancel" type="button" data-i18n="wpCropCancel"></button><button class="btn primary" id="wpCropConfirm" type="button" data-i18n="wpCropConfirm"></button></div>
+  </div>
+ </div>
 </div>
 <div id="notice" role="status"></div>
 <script>
@@ -804,7 +824,7 @@ themeColorsReset:['Custom colors reset.','自定义配色已重置。','自訂�
 themeImportOk:['Skin JSON imported.','皮肤 JSON 已导入。','皮膚 JSON 已匯入。','JSON del tema importado.'],
 themeImportBad:['Invalid skin JSON file.','皮肤 JSON 文件格式无效。','皮膚 JSON 檔案格式無效。','Archivo JSON de tema no válido.'],
 themeWpTitle:['Background Wallpaper','自定义背景壁纸','自訂背景桌布','Fondo de pantalla'],
-themeWpSub:['Optional custom skin backdrop (PNG / JPG / WebP, max 8 MB).','自定义皮肤可选背景图（PNG / JPG / WebP，最大 8 MB）。','自訂皮膚可選背景圖（PNG / JPG / WebP，最大 8 MB）。','Fondo opcional para el tema personalizado (PNG / JPG / WebP, máx. 8 MB).'],
+themeWpSub:['Built-in theme baseline: 1280×800 (16:10). Uploads open an interactive 16:10 cropper for zero black bars (PNG / JPG / WebP, max 8 MB).','内置主题基准尺寸 1280×800（16:10），上传后支持自由拖拽/缩放剪裁，满屏无黑边（PNG / JPG / WebP，最大 8 MB）。','內建主題基準尺寸 1280×800（16:10），上傳後支援自由拖曳/縮放剪裁，滿螢幕無黑邊（PNG / JPG / WebP，最大 8 MB）。','Base integrada 1280×800 (16:10). Al subir se abre el recortador interactivo 16:10 sin bordes negros (PNG / JPG / WebP, máx. 8 MB).'],
 themeWpUpload:['Upload Wallpaper','上传壁纸','上傳桌布','Subir fondo'],
 themeWpOpacity:['Wallpaper Opacity','壁纸透明度','桌布透明度','Opacidad del fondo'],
 themeWpAlt:['Wallpaper preview','壁纸预览','桌布預覽','Vista previa del fondo'],
@@ -812,6 +832,13 @@ themeWpSaved:['Wallpaper uploaded.','壁纸已上传。','桌布已上傳。','F
 themeWpRemoved:['Wallpaper removed.','壁纸已移除。','桌布已移除。','Fondo eliminado.'],
 themeWpNone:['No wallpaper uploaded','未上传壁纸','未上傳桌布','Sin fondo subido'],
 themeWpTooBig:['Wallpaper exceeds 8 MB limit.','壁纸大小超过 8 MB 限制。','桌布大小超過 8 MB 限制。','El fondo supera el límite de 8 MB.'],
+wpCropTitle:['Crop to PRIME 4+ Baseline (1280×800)','剪裁为 PRIME 4+ 基准尺寸 (1280×800)','剪裁為 PRIME 4+ 基準尺寸 (1280×800)','Recortar a base PRIME 4+ (1280×800)'],
+wpCropZoom:['Zoom','缩放','縮放','Zoom'],
+wpCropReset:['Reset','重置','重設','Restablecer'],
+wpCropHint:['Drag to pan, scroll or slide to zoom. Exports 1280×800 (16:10) with zero black bars.','拖动平移画面，滚轮或滑块缩放；按 1280×800（16:10）无黑边输出。','拖動平移畫面，滾輪或滑桿縮放；按 1280×800（16:10）無黑邊輸出。','Arrastra para mover y haz zoom; exporta 1280×800 (16:10) sin bordes negros.'],
+wpCropCancel:['Cancel','取消','取消','Cancelar'],
+wpCropConfirm:['Crop & Upload (1280×800)','确认剪裁并上传','確認剪裁並上傳','Recortar y subir'],
+wpCropErr:['Could not decode image file.','无法解码所选图片，请更换 PNG/JPG/WebP。','無法解碼所選圖片，請更換 PNG/JPG/WebP。','No se pudo decodificar la imagen.'],
 themeBootTitle:['Boot Animation','开机动画','開機動畫','Animación de arranque'],
 themeBootSub:['Plays while Engine starts. Custom upload supports GIF / WebP / PNG / JPG (max 12 MB).','在 Engine 启动期间播放。自定义上传支持 GIF / WebP / PNG / JPG（最大 12 MB）。','在 Engine 啟動期間播放。自訂上傳支援 GIF / WebP / PNG / JPG（最大 12 MB）。','Se muestra al iniciar Engine. La subida personalizada admite GIF / WebP / PNG / JPG (máx. 12 MB).'],
 bootStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
@@ -821,7 +848,7 @@ bootMinimal:['Minimal Dark','极简暗夜','極簡暗夜','Minimal Oscuro'],
 bootCustom:['Custom Upload','自定义动画 / 图片','自訂動畫 / 圖片','Personalizado'],
 themeBsUpload:['Upload Boot Media','上传开机动画/图','上傳開機動畫/圖','Subir animación'],
 themeBsPreviewBtn:['Preview on Deck','在碟机上预览','在碟機上預覽','Previsualizar en deck'],
-themeBsPreviewSent:['Boot animation preview triggered on deck (3.5s).','已在碟机屏幕触发开机动画预览（3.5 秒）。','已在碟機螢幕觸發開機動畫預覽（3.5 秒）。','Vista previa de arranque activada en el deck (3,5 s).'],
+themeBsPreviewSent:['Boot animation preview triggered on deck (4.5s).','已在碟机屏幕实时触发开机动画预览（4.5 秒）。','已在碟機螢幕即時觸發開機動畫預覽（4.5 秒）。','Vista previa de arranque activada en el deck (4,5 s).'],
 themeBsAlt:['Boot splash preview','开机画面预览','開機畫面預覽','Vista previa de arranque'],
 themeBsSaved:['Boot media uploaded and activated.','开机动画/图片已上传并设为自定义。','開機動畫/圖片已上傳並設為自訂。','Animación de arranque subida y activada.'],
 themeBsRemoved:['Custom boot media removed.','已移除自定义开机动画/图片。','已移除自訂開機動畫/圖片。','Animación personalizada eliminada.'],
@@ -1202,10 +1229,18 @@ $('themeImportFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if
 })};
 $('wpOpacity').oninput=()=>{$('wpOpacityVal').textContent=$('wpOpacity').value+'%'};
 $('wpOpacity').onchange=()=>action(async()=>{const res=await post('theme',{wallpaperOpacity:Number($('wpOpacity').value)});renderTheme(res)});
-$('wpFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>uploadThemeAsset('theme/wallpaper',f,8*1024*1024,'themeWpTooBig','themeWpSaved',$('wpState')))};
+const wpCrop={open:false,img:null,objUrl:'',fileName:'wallpaper',nw:0,nh:0,baseScale:1,zoom:1,ox:0,oy:0,cb:null,drag:false,sx:0,sy:0,oox:0,ooy:0};
+function wpCropClamp(){if(!wpCrop.img)return;const dw=wpCrop.nw*wpCrop.baseScale*wpCrop.zoom,dh=wpCrop.nh*wpCrop.baseScale*wpCrop.zoom;wpCrop.ox=Math.min(0,Math.max(1280-dw,wpCrop.ox));wpCrop.oy=Math.min(0,Math.max(800-dh,wpCrop.oy))}
+function wpCropDraw(){const cv=$('wpCropCanvas');if(!cv||!wpCrop.img)return;const ctx=cv.getContext('2d');ctx.fillStyle='#05070c';ctx.fillRect(0,0,1280,800);wpCropClamp();const dw=wpCrop.nw*wpCrop.baseScale*wpCrop.zoom,dh=wpCrop.nh*wpCrop.baseScale*wpCrop.zoom;ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(wpCrop.img,wpCrop.ox,wpCrop.oy,dw,dh);const zp=Math.round(wpCrop.zoom*100);$('wpCropZoom').value=zp;$('wpCropZoomVal').textContent=zp+'%'}
+function wpCropSetZoom(nz,ax,ay){const z=Math.max(1,Math.min(3,nz)),x=ax===undefined?640:ax,y=ay===undefined?400:ay,r=z/wpCrop.zoom;wpCrop.ox=x-(x-wpCrop.ox)*r;wpCrop.oy=y-(y-wpCrop.oy)*r;wpCrop.zoom=z;wpCropDraw()}
+function wpCropReset(){if(!wpCrop.img)return;wpCrop.zoom=1;const dw=wpCrop.nw*wpCrop.baseScale,dh=wpCrop.nh*wpCrop.baseScale;wpCrop.ox=(1280-dw)/2;wpCrop.oy=(800-dh)/2;wpCropDraw()}
+function wpCropClose(){wpCrop.open=false;wpCrop.img=null;wpCrop.cb=null;wpCrop.drag=false;if(wpCrop.objUrl){URL.revokeObjectURL(wpCrop.objUrl);wpCrop.objUrl=''}$('wpCropModal').hidden=true}
+function openWpCropModal(file,cb){if(!file)return;if(wpCrop.objUrl){URL.revokeObjectURL(wpCrop.objUrl);wpCrop.objUrl=''}const img=new Image(),u=URL.createObjectURL(file);wpCrop.objUrl=u;img.onload=()=>{const nw=img.naturalWidth||img.width||0,nh=img.naturalHeight||img.height||0;if(nw<=0||nh<=0){wpCropClose();notice(t('wpCropErr'),true);return}wpCrop.img=img;wpCrop.nw=nw;wpCrop.nh=nh;wpCrop.baseScale=Math.max(1280/nw,800/nh);wpCrop.fileName=(file.name||'wallpaper').replace(/\.[^.]+$/,'')||'wallpaper';wpCrop.cb=cb;wpCrop.open=true;$('wpCropDim').textContent=nw+'×'+nh+' → 1280×800';$('wpCropModal').hidden=false;wpCropReset()};img.onerror=()=>{wpCropClose();notice(t('wpCropErr'),true)};img.src=u}
+(()=>{const st=$('wpCropStage');st.addEventListener('pointerdown',e=>{if(!wpCrop.open)return;wpCrop.drag=true;wpCrop.sx=e.clientX;wpCrop.sy=e.clientY;wpCrop.oox=wpCrop.ox;wpCrop.ooy=wpCrop.oy;st.setPointerCapture(e.pointerId)});st.addEventListener('pointermove',e=>{if(!wpCrop.drag)return;const r=st.getBoundingClientRect();wpCrop.ox=wpCrop.oox+(e.clientX-wpCrop.sx)*(1280/Math.max(1,r.width));wpCrop.oy=wpCrop.ooy+(e.clientY-wpCrop.sy)*(800/Math.max(1,r.height));wpCropDraw()});const stop=()=>{wpCrop.drag=false};st.addEventListener('pointerup',stop);st.addEventListener('pointercancel',stop);st.addEventListener('wheel',e=>{if(!wpCrop.open)return;e.preventDefault();const r=st.getBoundingClientRect();wpCropSetZoom(wpCrop.zoom*(e.deltaY<0?1.08:0.92),((e.clientX-r.left)/Math.max(1,r.width))*1280,((e.clientY-r.top)/Math.max(1,r.height))*800)},{passive:false});$('wpCropZoom').oninput=()=>wpCropSetZoom(Number($('wpCropZoom').value)/100);$('wpCropReset').onclick=wpCropReset;$('wpCropClose').onclick=wpCropClose;$('wpCropCancel').onclick=wpCropClose;$('wpCropModal').addEventListener('click',e=>{if(e.target===$('wpCropModal'))wpCropClose()});window.addEventListener('keydown',e=>{if(wpCrop.open&&e.key==='Escape')wpCropClose()});$('wpCropConfirm').onclick=()=>{if(!wpCrop.open||!wpCrop.img)return;const cb=wpCrop.cb,nm=wpCrop.fileName+'-1280x800.jpg';$('wpCropCanvas').toBlob(b=>{if(!b){notice(t('wpCropErr'),true);return}const f=new File([b],nm,{type:'image/jpeg'});wpCropClose();if(cb)cb(f)},'image/jpeg',0.92)}})();
+$('wpFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;openWpCropModal(f,cropped=>action(()=>uploadThemeAsset('theme/wallpaper',cropped,8*1024*1024,'themeWpTooBig','themeWpSaved',$('wpState'))))};
 $('wpRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/wallpaper',{method:'DELETE'});renderTheme(res);notice(t('themeWpRemoved'))});
 $('bootAnim').onchange=()=>action(async()=>{const res=await post('theme',{bootAnim:$('bootAnim').value});renderTheme(res)});
-$('bsFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>uploadThemeAsset('theme/boot-splash',f,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState')))};
+$('bsFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;const isStatic=f.type==='image/png'||f.type==='image/jpeg'||/\.(png|jpe?g)$/i.test(f.name||'');if(isStatic){openWpCropModal(f,cropped=>action(()=>uploadThemeAsset('theme/boot-splash',cropped,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState'))))}else{action(()=>uploadThemeAsset('theme/boot-splash',f,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState')))}};
 $('bsRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/boot-splash',{method:'DELETE'});renderTheme(res);notice(t('themeBsRemoved'))});
 $('bsPreviewDeckBtn').onclick=()=>action(async()=>{await post('theme/preview-boot');notice(t('themeBsPreviewSent'))});
 

@@ -894,6 +894,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 					break
 				}
 			}
+			if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
+				s.notifyThemeWatchers()
+			}
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
 			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)

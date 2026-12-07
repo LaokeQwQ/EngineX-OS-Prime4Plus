@@ -3,10 +3,13 @@ package webui
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
+	_ "image/jpeg"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -14,10 +17,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func newThemeTestServer(t *testing.T) (*Server, string) {
@@ -1310,5 +1315,233 @@ func TestDreamSkinDIYMultiSceneSlotsAndZipV2(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &st)
 	if st.Slots["badge"].Present {
 		t.Fatalf("expected badge slot cleared after DELETE")
+	}
+}
+
+func TestThemeWallpaperCanonicalBaselineAndEmbeddedPresets(t *testing.T) {
+	s, _ := newThemeTestServer(t)
+
+	for _, ep := range []struct {
+		name string
+		do   func() *httptest.ResponseRecorder
+	}{
+		{"local", func() *httptest.ResponseRecorder { return doLocalReq(s, http.MethodGet, "/v1/enginex/theme", nil, "") }},
+		{"api", func() *httptest.ResponseRecorder { return doAuthAPIReq(s, http.MethodGet, "/api/theme", nil, "") }},
+	} {
+		w := ep.do()
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s GET theme: %d %s", ep.name, w.Code, w.Body.String())
+		}
+		var st themeStatusResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			t.Fatalf("%s decode: %v", ep.name, err)
+		}
+		if st.WallpaperBaseline.Width != 1280 || st.WallpaperBaseline.Height != 800 || st.WallpaperBaseline.Aspect != "16:10" {
+			t.Fatalf("%s wallpaperBaseline mismatch: got %+v, want 1280x800 16:10", ep.name, st.WallpaperBaseline)
+		}
+	}
+
+	// All 4 embedded DreamSkin presets must decode to exact 1280x800 JPEG (zero black bars on PRIME 4+ 16:10 display).
+	if len(builtinPresetArtIDs) != 4 {
+		t.Fatalf("expected 4 built-in preset artworks, got %d", len(builtinPresetArtIDs))
+	}
+	for _, id := range builtinPresetArtIDs {
+		w := doLocalReq(s, http.MethodGet, "/v1/enginex/theme/preset-art/"+id, nil, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET preset-art/%s: got %d", id, w.Code)
+		}
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(w.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("DecodeConfig preset-art/%s: %v", id, err)
+		}
+		if format != "jpeg" || cfg.Width != 1280 || cfg.Height != 800 {
+			t.Fatalf("preset-art/%s dimensions=%dx%d format=%q, want 1280x800 jpeg", id, cfg.Width, cfg.Height, format)
+		}
+	}
+}
+
+func TestThemeWatchInstantWakeupTimeoutAndAuth(t *testing.T) {
+	s, _ := newThemeTestServer(t)
+
+	// 1. Non-loopback /v1/enginex/theme/watch rejected with 403; unauthenticated /api/theme/watch rejected with 401.
+	reqLAN := httptest.NewRequest(http.MethodGet, "/v1/enginex/theme/watch", nil)
+	reqLAN.RemoteAddr = "192.168.1.50:5555"
+	recLAN := httptest.NewRecorder()
+	s.ServeHTTP(recLAN, reqLAN)
+	if recLAN.Code != http.StatusForbidden {
+		t.Fatalf("LAN /v1/enginex/theme/watch: got %d, want 403", recLAN.Code)
+	}
+	reqUnauth := httptest.NewRequest(http.MethodGet, "/api/theme/watch", nil)
+	reqUnauth.RemoteAddr = "192.168.1.50:5555"
+	recUnauth := httptest.NewRecorder()
+	s.ServeHTTP(recUnauth, reqUnauth)
+	if recUnauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth /api/theme/watch: got %d, want 401", recUnauth.Code)
+	}
+
+	// 2. Initial handshake without filter params returns immediately with current snapshot.
+	t0 := time.Now()
+	w := doLocalReq(s, http.MethodGet, "/v1/enginex/theme/watch", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("initial /watch: %d %s", w.Code, w.Body.String())
+	}
+	if time.Since(t0) > 500*time.Millisecond {
+		t.Fatalf("initial /watch should return immediately, took %v", time.Since(t0))
+	}
+	var ev themeWatchEvent
+	if err := json.Unmarshal(w.Body.Bytes(), &ev); err != nil {
+		t.Fatalf("decode initial /watch: %v", err)
+	}
+	if ev.Changed || ev.ThemeRev != 0 || ev.BootPreviewSeq != 0 || ev.UiTheme != "stock" || ev.BootAnim != "stock" {
+		t.Fatalf("unexpected initial watch snapshot: %+v", ev)
+	}
+
+	// 3. Long-poll timeout returns changed=false cleanly after timeoutMs.
+	tTimeout := time.Now()
+	w = doLocalReq(s, http.MethodGet, "/v1/enginex/theme/watch?themeRev=0&bootPreviewSeq=0&uiTheme=stock&bootAnim=stock&timeoutMs=120", nil, "")
+	elapsed := time.Since(tTimeout)
+	if w.Code != http.StatusOK {
+		t.Fatalf("timeout /watch: %d %s", w.Code, w.Body.String())
+	}
+	if elapsed < 90*time.Millisecond || elapsed > 2*time.Second {
+		t.Fatalf("timeout /watch duration out of bounds: %v", elapsed)
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ev); err != nil {
+		t.Fatalf("decode timeout /watch: %v", err)
+	}
+	if ev.Changed {
+		t.Fatalf("expected changed=false on quiet timeout, got %+v", ev)
+	}
+
+	// 4. Concurrent skin switch wakes a blocked /watch caller instantaneously (<500ms vs 5000ms timeout).
+	type watchResult struct {
+		code int
+		body []byte
+		dur  time.Duration
+	}
+	startWatch := func(query string) <-chan watchResult {
+		ch := make(chan watchResult, 1)
+		go func() {
+			start := time.Now()
+			rec := doLocalReq(s, http.MethodGet, "/v1/enginex/theme/watch?"+query, nil, "")
+			ch <- watchResult{code: rec.Code, body: slices.Clone(rec.Body.Bytes()), dur: time.Since(start)}
+		}()
+		return ch
+	}
+
+	resCh := startWatch("themeRev=0&bootPreviewSeq=0&uiTheme=stock&bootAnim=stock&timeoutMs=5000")
+	time.Sleep(35 * time.Millisecond)
+	if pw := doAuthAPIReq(s, http.MethodPost, "/api/theme", strings.NewReader(`{"uiTheme":"cyber-booth"}`), "application/json"); pw.Code != http.StatusOK {
+		t.Fatalf("POST /api/theme cyber-booth: %d %s", pw.Code, pw.Body.String())
+	}
+	res := <-resCh
+	if res.code != http.StatusOK {
+		t.Fatalf("skin wakeup /watch: %d %s", res.code, string(res.body))
+	}
+	if res.dur >= 2*time.Second {
+		t.Fatalf("skin wakeup took too long (%v), missed broadcast", res.dur)
+	}
+	if err := json.Unmarshal(res.body, &ev); err != nil {
+		t.Fatalf("decode skin wakeup: %v", err)
+	}
+	if !ev.Changed || ev.UiTheme != "cyber-booth" || ev.ThemeRev < 1 {
+		t.Fatalf("unexpected skin wakeup event: %+v", ev)
+	}
+
+	// 5. Concurrent boot preview wakes a blocked /watch caller instantaneously (<500ms).
+	q2 := fmt.Sprintf("themeRev=%d&bootPreviewSeq=%d&uiTheme=%s&bootAnim=%s&timeoutMs=5000",
+		ev.ThemeRev, ev.BootPreviewSeq, ev.UiTheme, ev.BootAnim)
+	resCh2 := startWatch(q2)
+	time.Sleep(35 * time.Millisecond)
+	if pw := doAuthAPIReq(s, http.MethodPost, "/api/theme/preview-boot", nil, ""); pw.Code != http.StatusOK {
+		t.Fatalf("POST /api/theme/preview-boot: %d %s", pw.Code, pw.Body.String())
+	}
+	res2 := <-resCh2
+	if res2.code != http.StatusOK {
+		t.Fatalf("preview wakeup /watch: %d %s", res2.code, string(res2.body))
+	}
+	if res2.dur >= 2*time.Second {
+		t.Fatalf("preview wakeup took too long (%v), missed broadcast", res2.dur)
+	}
+	var ev2 themeWatchEvent
+	if err := json.Unmarshal(res2.body, &ev2); err != nil {
+		t.Fatalf("decode preview wakeup: %v", err)
+	}
+	if !ev2.Changed || ev2.BootPreviewSeq != 1 {
+		t.Fatalf("unexpected preview wakeup event: %+v", ev2)
+	}
+
+	// 6. Client context cancellation exits cleanly without waiting for timeout.
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		q3 := fmt.Sprintf("themeRev=%d&bootPreviewSeq=%d&uiTheme=%s&bootAnim=%s&timeoutMs=5000",
+			ev2.ThemeRev, ev2.BootPreviewSeq, ev2.UiTheme, ev2.BootAnim)
+		req := httptest.NewRequest(http.MethodGet, "/v1/enginex/theme/watch?"+q3, nil).WithContext(ctx)
+		req.RemoteAddr = "127.0.0.1:41234"
+		s.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("/watch did not exit promptly on context cancel")
+	}
+}
+
+func TestThemeCropperUIAndZeroInnerHTML(t *testing.T) {
+	stripComments := func(src string) string {
+		reBlock := regexp.MustCompile(`(?s)/\*.*?\*/|<!--.*?-->`)
+		src = reBlock.ReplaceAllString(src, "")
+		reLine := regexp.MustCompile(`(?m)^\s*//.*$`)
+		return reLine.ReplaceAllString(src, "")
+	}
+
+	studioBytes, err := assets.ReadFile("skin_editor.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	studio := string(studioBytes)
+	for _, needle := range []string{
+		`id="cropModal"`,
+		`id="ccSubSwitch"`,
+		`id="baselineChip"`,
+		`1280×800`,
+		`16:10`,
+		`Color FX`,
+	} {
+		if !strings.Contains(studio, needle) {
+			t.Errorf("skin_editor.html missing %q", needle)
+		}
+	}
+
+	indexBytes, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexHTML := string(indexBytes)
+	for _, needle := range []string{
+		`id="wpCropModal"`,
+		`id="wpCropCanvas"`,
+		`1280×800`,
+		`aspect-ratio:16/10`,
+	} {
+		if !strings.Contains(indexHTML, needle) {
+			t.Errorf("index.html missing %q", needle)
+		}
+	}
+
+	for name, content := range map[string]string{
+		"skin_editor.html": studio,
+		"index.html":       indexHTML,
+	} {
+		clean := stripComments(content)
+		for _, banned := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML"} {
+			if strings.Contains(clean, banned) {
+				t.Errorf("%s contains forbidden DOM injection sink %q in executable code", name, banned)
+			}
+		}
 	}
 }

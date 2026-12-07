@@ -1051,11 +1051,32 @@ SERVICES_MAIN = """
 			screenSaverBackgroundColor: "#07050a", splashScreenBackgroundColor: "#07050a"
 		}
 	})
+	property var scStockStyleCache: null
+	property var scStylePendingKeys: []
+	property var scStylePendingMap: ({})
+	property string scWallpaperSig: ""
+	property string scBrowserBgSig: ""
+	property string scControlBgSig: ""
+	property string scBadgeSig: ""
+	property var scThemeWatchXhr: null
+	property bool scThemeWatchSynced: false
 	Timer {
 		id: scBootPreviewTimer
-		interval: 3500
+		interval: 4500
 		repeat: false
 		onTriggered: root.scDismissBootPreview()
+	}
+	Timer {
+		id: scStyleApplyTimer
+		interval: 16
+		repeat: true
+		onTriggered: root.scFlushStyleChunk(10)
+	}
+	Timer {
+		id: scThemeWatchRetryTimer
+		interval: 2000
+		repeat: false
+		onTriggered: root.scStartThemeWatch()
 	}
 	function scReadLocalText(url, cb) {
 		try {
@@ -1071,29 +1092,96 @@ SERVICES_MAIN = """
 			if (typeof cb === "function") cb("")
 		}
 	}
+	function scCaptureStockStyleOnce() {
+		if (scStockStyleCache || typeof Style === "undefined" || !Style || !scStyleColorKeys) return
+		const snap = {}
+		const keys = Object.keys(scStyleColorKeys)
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			if (k in Style) {
+				try { snap[k] = String(Style[k]) } catch (e) {}
+			}
+		}
+		scStockStyleCache = snap
+	}
+	function scColorSame(cur, want) {
+		try {
+			if (typeof Qt !== "undefined" && Qt && typeof Qt.colorEqual === "function") {
+				return Qt.colorEqual(cur, want)
+			}
+		} catch (e) {}
+		return String(cur || "").toLowerCase() === String(want || "").toLowerCase()
+	}
+	function scFlushStyleChunk(limit) {
+		if (typeof Style === "undefined" || !Style || !scStylePendingKeys || scStylePendingKeys.length === 0) {
+			scStyleApplyTimer.stop()
+			return
+		}
+		const n = Math.min(limit || 10, scStylePendingKeys.length)
+		for (let i = 0; i < n; i++) {
+			const k = scStylePendingKeys[i]
+			const val = scStylePendingMap[k]
+			if (val !== undefined && (k in Style)) {
+				try {
+					if (!scColorSame(Style[k], val)) Style[k] = val
+				} catch (e) {}
+			}
+		}
+		if (n >= scStylePendingKeys.length) {
+			scStylePendingKeys = []
+			scStylePendingMap = ({})
+			scStyleApplyTimer.stop()
+		} else {
+			scStylePendingKeys = scStylePendingKeys.slice(n)
+		}
+	}
 	function scApplyUiTheme() {
 		try {
 			if (typeof Style === "undefined" || !Style) return
-			if (typeof Style.resetTheme === "function") Style.resetTheme()
+			scCaptureStockStyleOnce()
 			const mode = scNormalizeUiTheme(scUiTheme) || "stock"
-			if (mode === "stock") return
 			let palette = null
 			if (mode === "custom") {
 				palette = (typeof scCustomThemeColors === "object" && scCustomThemeColors) ? scCustomThemeColors : null
-			} else if (typeof scUiThemePalettes === "object" && scUiThemePalettes && scUiThemePalettes[mode]) {
+			} else if (mode !== "stock" && typeof scUiThemePalettes === "object" && scUiThemePalettes && scUiThemePalettes[mode]) {
 				palette = scUiThemePalettes[mode]
 			}
-			if (!palette || typeof palette !== "object") return
-			const keys = Object.keys(palette)
+			const keys = Object.keys(scStyleColorKeys || {})
+			const wantMap = {}
 			for (let i = 0; i < keys.length; i++) {
 				const k = keys[i]
-				if (!scStyleColorKeys || !scStyleColorKeys[k]) continue
-				const val = palette[k]
-				if (typeof val !== "string" || !/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(val)) continue
-				if (typeof Style !== "undefined" && Style && (k in Style)) {
-					try { Style[k] = val } catch (e) {}
+				let val = (palette && typeof palette[k] === "string" && /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(palette[k]))
+					? palette[k]
+					: (scStockStyleCache ? scStockStyleCache[k] : undefined)
+				if (val !== undefined && (k in Style) && !scColorSame(Style[k], val)) {
+					wantMap[k] = val
 				}
 			}
+			const dirty = Object.keys(wantMap)
+			if (dirty.length === 0) {
+				scStylePendingKeys = []
+				scStylePendingMap = ({})
+				scStyleApplyTimer.stop()
+				return
+			}
+			// Prioritize core visible surface/text/accent tokens in Frame 0 for instant response,
+			// then stream secondary deck/waveform/keyboard tokens across 16ms ticks to prevent UI freezes.
+			const priority = [
+				"base01Color", "surface01Color", "surface02Color", "surface03Color", "surface04Color",
+				"opaqueBase01Color", "surfaceCast01Color", "active01Color", "font02Color", "font01Color",
+				"focus01Color", "focus02Color"
+			]
+			const ordered = []
+			for (let i = 0; i < priority.length; i++) {
+				if (wantMap[priority[i]] !== undefined) ordered.push(priority[i])
+			}
+			for (let i = 0; i < dirty.length; i++) {
+				if (priority.indexOf(dirty[i]) < 0) ordered.push(dirty[i])
+			}
+			scStylePendingKeys = ordered
+			scStylePendingMap = wantMap
+			scFlushStyleChunk(12)
+			if (scStylePendingKeys.length > 0) scStyleApplyTimer.restart()
 		} catch (e) {}
 	}
 	function scApplyThemePayload(data) {
@@ -1109,9 +1197,10 @@ SERVICES_MAIN = """
 			? data.customTheme.colors
 			: (typeof data.colors === "object" && data.colors ? data.colors : {})
 		scCustomThemeColors = colors
-		let wf = ""
+		let wf = "", wSize = 0
 		if (data.wallpaper && typeof data.wallpaper === "object") {
 			wf = (data.wallpaper.present && data.wallpaper.file) ? String(data.wallpaper.file).trim() : ""
+			wSize = Number(data.wallpaper.size) || 0
 		} else if (data.customTheme && typeof data.customTheme.wallpaperFile === "string") {
 			wf = data.customTheme.wallpaperFile.trim()
 		} else if (typeof data.wallpaperFile === "string") {
@@ -1139,29 +1228,49 @@ SERVICES_MAIN = """
 		if (data.wallpaper && typeof data.wallpaper.scale === "number") sc = data.wallpaper.scale
 		else if (data.customTheme && typeof data.customTheme.wallpaperScale === "number") sc = data.customTheme.wallpaperScale
 		scWallpaperScale = Math.max(100, Math.min(160, Math.round(sc)))
-		const nextUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
-		if (nextUrl && nextUrl === scWallpaperUrl) scWallpaperUrl = ""
-		scWallpaperUrl = nextUrl
+		const nextWpUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
+		const nextWpSig = wf ? (wf + ":" + wSize + ":" + (data.themeRev || 0)) : ""
+		if (nextWpUrl !== scWallpaperUrl) {
+			scWallpaperUrl = nextWpUrl
+			scWallpaperSig = nextWpSig
+		} else if (nextWpUrl && wSize > 0 && scWallpaperSig !== "" && scWallpaperSig.split(":")[1] !== String(wSize)) {
+			// Same filename overwritten with new cropped artwork -> force clean image reload once.
+			scWallpaperUrl = ""
+			scWallpaperUrl = nextWpUrl
+			scWallpaperSig = nextWpSig
+		} else {
+			scWallpaperSig = nextWpSig
+		}
 		const ctObj = (data.customTheme && typeof data.customTheme === "object") ? data.customTheme : data
-		const cleanSlotFile = function(slotKey, fallbackField) {
-			let sf = ""
+		const cleanSlotMeta = function(slotKey, fallbackField) {
+			let sf = "", sz = 0
 			if (data.slots && data.slots[slotKey] && data.slots[slotKey].present && data.slots[slotKey].file) {
 				sf = String(data.slots[slotKey].file).trim()
+				sz = Number(data.slots[slotKey].size) || 0
 			} else if (ctObj && typeof ctObj[fallbackField] === "string") {
 				sf = ctObj[fallbackField].trim()
 			}
 			if (sf && (sf.indexOf("/") >= 0 || sf.indexOf("\\\\") >= 0 || sf.indexOf("..") >= 0)) sf = ""
-			return sf ? ("file:///data/enginex/ui/" + sf) : ""
+			return { url: sf ? ("file:///data/enginex/ui/" + sf) : "", sig: sf ? (sf + ":" + sz) : "" }
 		}
-		const nextBrowser = cleanSlotFile("browser", "browserBgFile")
-		if (nextBrowser && nextBrowser === scBrowserBgUrl) scBrowserBgUrl = ""
-		scBrowserBgUrl = nextBrowser
-		const nextControl = cleanSlotFile("control", "controlBgFile")
-		if (nextControl && nextControl === scControlBgUrl) scControlBgUrl = ""
-		scControlBgUrl = nextControl
-		const nextBadge = cleanSlotFile("badge", "badgeFile")
-		if (nextBadge && nextBadge === scBadgeUrl) scBadgeUrl = ""
-		scBadgeUrl = nextBadge
+		const brM = cleanSlotMeta("browser", "browserBgFile")
+		if (brM.url !== scBrowserBgUrl || (brM.url && brM.sig !== scBrowserBgSig)) {
+			if (brM.url && brM.url === scBrowserBgUrl) scBrowserBgUrl = ""
+			scBrowserBgUrl = brM.url
+			scBrowserBgSig = brM.sig
+		}
+		const ccM = cleanSlotMeta("control", "controlBgFile")
+		if (ccM.url !== scControlBgUrl || (ccM.url && ccM.sig !== scControlBgSig)) {
+			if (ccM.url && ccM.url === scControlBgUrl) scControlBgUrl = ""
+			scControlBgUrl = ccM.url
+			scControlBgSig = ccM.sig
+		}
+		const bgM = cleanSlotMeta("badge", "badgeFile")
+		if (bgM.url !== scBadgeUrl || (bgM.url && bgM.sig !== scBadgeSig)) {
+			if (bgM.url && bgM.url === scBadgeUrl) scBadgeUrl = ""
+			scBadgeUrl = bgM.url
+			scBadgeSig = bgM.sig
+		}
 		if (ctObj) {
 			if (typeof ctObj.scrimStyle === "string" && ["balanced", "cinema", "neon-top", "duotone", "clear"].indexOf(ctObj.scrimStyle) >= 0) scScrimStyle = ctObj.scrimStyle
 			if (typeof ctObj.vignetteStrength === "number") scVignetteStrength = Math.max(0, Math.min(100, Math.round(ctObj.vignetteStrength)))
@@ -1202,14 +1311,94 @@ SERVICES_MAIN = """
 			x.send()
 		} catch (e) {}
 	}
+	function scHandleThemeWatchEvent(ev) {
+		if (!ev || typeof ev !== "object") return
+		const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+		if (typeof ev.bootAnim === "string" && validAnims.indexOf(ev.bootAnim) >= 0) scBootAnim = ev.bootAnim
+		if (typeof ev.bootSplashFile === "string") {
+			const bf = ev.bootSplashFile.trim()
+			scBootPreviewCustomUrl = (bf && bf.indexOf("/") < 0 && bf.indexOf("\\\\") < 0 && bf.indexOf("..") < 0)
+				? ("file:///data/enginex/ui/" + bf) : ""
+		}
+		let themeChanged = false
+		if (typeof ev.uiTheme === "string") {
+			const nt = scNormalizeUiTheme(ev.uiTheme)
+			if (nt && nt !== scUiTheme) {
+				scUiTheme = nt
+				themeChanged = true
+			}
+		}
+		let revChanged = false
+		if (ev.themeRev !== undefined) {
+			const trev = parseInt(ev.themeRev)
+			if (!isNaN(trev)) {
+				if (scThemeWatchSynced && trev !== scThemeRev) revChanged = true
+				scThemeRev = trev
+			}
+		}
+		let previewFired = false
+		if (ev.bootPreviewSeq !== undefined) {
+			const pseq = parseInt(ev.bootPreviewSeq)
+			if (!isNaN(pseq)) {
+				const synced = scBootPreviewSynced
+				const prevSeq = scBootPreviewSeq
+				scBootPreviewSeq = pseq
+				scBootPreviewSynced = true
+				if (synced && prevSeq >= 0 && pseq > prevSeq) previewFired = true
+			}
+		}
+		const wasSynced = scThemeWatchSynced
+		scThemeWatchSynced = true
+		if (previewFired) {
+			scTriggerBootPreview()
+		}
+		if (wasSynced && (themeChanged || revChanged)) {
+			if (scUiTheme === "custom") {
+				scFetchCustomTheme()
+			} else if (themeChanged) {
+				scApplyUiTheme()
+			}
+		}
+	}
+	function scStartThemeWatch() {
+		try {
+			if (scThemeWatchXhr && scThemeWatchXhr.readyState > 0 && scThemeWatchXhr.readyState < 4) return
+			const x = new XMLHttpRequest()
+			scThemeWatchXhr = x
+			let url = "http://127.0.0.1:8080/v1/enginex/theme/watch"
+			if (scThemeWatchSynced) {
+				url += "?themeRev=" + encodeURIComponent(String(scThemeRev))
+					+ "&bootPreviewSeq=" + encodeURIComponent(String(Math.max(0, scBootPreviewSeq)))
+					+ "&uiTheme=" + encodeURIComponent(scUiTheme || "stock")
+					+ "&bootAnim=" + encodeURIComponent(scBootAnim || "stock")
+					+ "&timeoutMs=20000"
+			}
+			x.open("GET", url)
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				if (scThemeWatchXhr === x) scThemeWatchXhr = null
+				if (x.status === 200) {
+					let ev = null
+					try { ev = JSON.parse(x.responseText) } catch (e) {}
+					if (ev) scHandleThemeWatchEvent(ev)
+					scStartThemeWatch()
+				} else {
+					scThemeWatchRetryTimer.restart()
+				}
+			}
+			x.send()
+		} catch (e) {
+			scThemeWatchRetryTimer.restart()
+		}
+	}
 	function scBootstrapUiTheme() {
 		// Load via loopback HTTP (Qt6 disables file:// XHR unless QML_XHR_ALLOW_FILE_READ=1).
 		scFetchCustomTheme()
+		scStartThemeWatch()
 	}
 	function scTriggerBootPreview() {
-		if (scBootAnim === "custom") {
-			scFetchCustomTheme()
-		}
+		// Start preview immediately with zero Style mutations; scBootPreviewCustomUrl is
+		// already kept fresh by /v1/enginex/theme/watch and scApplyThemePayload.
 		scBootPreviewVisible = true
 		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.restart === "function")
 			scBootPreviewTimer.restart()
@@ -1536,6 +1725,7 @@ SERVICES_MAIN = """
 	property bool scGcIdle: false
 	property var scGcState: ({armed: true, quietSince: 0, lastRun: -Infinity, loadSig: 0, loadSeq: 0, loadAt: 0, followAt: 0}) // start-up garbage counts as a stop
 	function scGcCheck() {
+		if (typeof scAutoGc === "boolean" && !scAutoGc) return false
 		const now = Date.now(), g = scGcState
 		let p = scGcProps
 		if (!p) p = [{}, {}, {}, {}]
@@ -4774,6 +4964,7 @@ SERVICES_MAIN = """
 	// (its count, /v1/enginex/art/gen, looked at when rows are made again, at most every 20 s), another source is
 	// browsed, or 10 minutes have passed (a cover server that failed for a while).
 	property var scArtMisses: ({}) // scope|url -> {at, gen} of the gateway's 404
+	property int scArtMissCount: 0 // O(1) guard so local TrackList scroll skips scRowArtCheck
 	property int scArtMissGen: 0 // moves when scArtMisses does, so the rows' bindings look again
 	property int scArtGatewayGen: -1 // the gateway's count when last looked at; -1: not yet
 	property real scArtCheckedAt: 0
@@ -4785,8 +4976,11 @@ SERVICES_MAIN = """
 	function scRowArtSeen(url, failed) { // failed: the row's Image reached Image.Error (its own file has QtQuick's Image)
 		if (!failed || String(url).indexOf("http://127.0.0.1:8080/v1/enginex/art?") !== 0) return
 		const misses = Object.keys(scArtMisses).length < 512 ? scArtMisses : ({})
-		misses[scScope + "|" + url] = {at: Date.now(), gen: scArtGatewayGen}
+		const key = scScope + "|" + url
+		const had = Object.prototype.hasOwnProperty.call(misses, key)
+		misses[key] = {at: Date.now(), gen: scArtGatewayGen}
 		scArtMisses = misses
+		if (typeof scArtMissCount === "number") scArtMissCount = had ? scArtMissCount : (Object.keys(misses).length)
 		scArtMissGen = (scArtMissGen + 1) & 0xffffff
 		if (scArtGatewayGen < 0) scRowArtCheck()
 	}
@@ -4805,15 +4999,17 @@ SERVICES_MAIN = """
 			if (typeof gen !== "number") return
 			const misses = {}
 			let dropped = false
+			let kept = 0
 			for (const key of Object.keys(scArtMisses)) {
 				const miss = scArtMisses[key]
 				if (miss.gen < 0) miss.gen = gen // missed just before the first look: the count then
-				if (miss.gen === gen) misses[key] = miss
+				if (miss.gen === gen) { misses[key] = miss; kept++ }
 				else dropped = true
 			}
 			scArtGatewayGen = gen
 			if (dropped) {
 				scArtMisses = misses
+				if (typeof scArtMissCount === "number") scArtMissCount = kept
 				scArtMissGen = (scArtMissGen + 1) & 0xffffff
 			}
 		}
@@ -5657,10 +5853,10 @@ SERVICES_MAIN = """
 				if (nt) {
 					scUiTheme = nt
 					if (nt === "custom") {
-						if (typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
 						if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+					} else if (typeof scApplyUiTheme === "function") {
+						scApplyUiTheme()
 					}
-					if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 				}
 			}
 			else if (key === "bootAnim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) scBootAnim = val
@@ -6331,10 +6527,11 @@ SERVICES_MAIN = """
 				}
 			}
 			if (scThemeChanged || scThemeRevChanged) {
-				if (scUiTheme === "custom" || scThemeRevChanged) {
+				if (scUiTheme === "custom") {
 					if (typeof scFetchCustomTheme === "function") scFetchCustomTheme()
+				} else if (scThemeChanged) {
+					if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 				}
-				if (typeof scApplyUiTheme === "function") scApplyUiTheme()
 			}
 			if (v.bootPreviewSeq !== undefined) {
 				const pseq = parseInt(v.bootPreviewSeq)
@@ -7920,6 +8117,7 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 				objectName: "EngineX_BootMode_customStatic"
 				anchors.fill: parent
 				fillMode: Image.PreserveAspectCrop
+				autoTransform: true
 				smooth: true
 				cache: false
 				visible: {mode_expr} === "custom" && status === Image.Ready && (!({is_anim}) || {anim_id}.status === Image.Error)
@@ -7935,6 +8133,12 @@ CUSTOM_WALLPAPER_LAYER = """	Item {
 		clip: true
 		enabled: false
 		visible: root.scActiveDreamSkinArt !== ""
+		// Flatten static wallpaper + ambient glow + scrim + vignette + badge into one GPU FBO texture
+		// so 60fps TrackList scrolling and deck waveforms composite a single quad instead of 5 full-screen alpha passes.
+		readonly property real fboScale: (width > 0 && height > 0) ? Math.min(1.0, 1280.0 / Math.max(width, height)) : 1.0
+		layer.enabled: visible && scCustomWallpaper.status === Image.Ready && width > 0 && height > 0
+		layer.smooth: false
+		layer.textureSize: Qt.size(Math.max(1, Math.round(width * fboScale)), Math.max(1, Math.round(height * fboScale)))
 
 		Image {
 			id: scCustomWallpaper
@@ -7945,17 +8149,19 @@ CUSTOM_WALLPAPER_LAYER = """	Item {
 			readonly property real coverScale: (implicitWidth > 0 && implicitHeight > 0 && parent.width > 0 && parent.height > 0)
 				? Math.max(parent.width / implicitWidth, parent.height / implicitHeight)
 				: 1.0
-			readonly property real drawW: (implicitWidth > 0 && implicitHeight > 0)
+			readonly property real drawW: Math.ceil(Math.max(parent.width, (implicitWidth > 0 && implicitHeight > 0)
 				? implicitWidth * coverScale * zoomScale
-				: parent.width * zoomScale
-			readonly property real drawH: (implicitWidth > 0 && implicitHeight > 0)
+				: parent.width * zoomScale)) + 2
+			readonly property real drawH: Math.ceil(Math.max(parent.height, (implicitWidth > 0 && implicitHeight > 0)
 				? implicitHeight * coverScale * zoomScale
-				: parent.height * zoomScale
+				: parent.height * zoomScale)) + 2
 			width: drawW
 			height: drawH
-			x: (parent.width - drawW) * fx
-			y: (parent.height - drawH) * fy
+			x: Math.min(0, Math.max(parent.width - drawW, Math.round((parent.width - drawW) * fx)))
+			y: Math.min(0, Math.max(parent.height - drawH, Math.round((parent.height - drawH) * fy)))
 			fillMode: Image.Stretch
+			autoTransform: true
+			sourceSize: Qt.size(1920, 1920)
 			smooth: true
 			asynchronous: true
 			cache: false
@@ -8041,6 +8247,7 @@ CUSTOM_WALLPAPER_LAYER = """	Item {
 			y: Math.round((parent.height - height) * Math.max(0.0, Math.min(1.0, (root.scBadgeY === undefined ? 82 : root.scBadgeY) / 100.0)))
 			opacity: Math.max(0.1, Math.min(1.0, (root.scBadgeOpacity || 88) / 100.0))
 			fillMode: Image.PreserveAspectFit
+			autoTransform: true
 			smooth: true
 			asynchronous: true
 			cache: false
@@ -8101,26 +8308,29 @@ CUSTOM_WALLPAPER_LAYER = """	Item {
 """
 
 BOOT_PREVIEW_OVERLAY = """
-		// Live on-deck Boot Animation Preview overlay triggered by /v1/enginex/theme/preview-boot
-		Item {
+		// Live on-deck Boot Animation Preview overlay (lazy-loaded: zero idle overhead, instant launch)
+		Loader {
 			id: scBootPreviewOverlay
 			objectName: "EngineX_BootPreviewOverlay"
 			z: ZValues.SplashScreen
 			parent: Overlay.overlay ? Overlay.overlay : uiContainer
 			anchors.fill: parent
-			visible: root.scBootPreviewVisible
-			enabled: visible
-
-			Rectangle {
-				anchors.fill: parent
-				color: "#000000"
-				visible: root.scBootAnim === "stock" || (root.scBootAnim === "custom" && scPreviewCustomAnim.status !== Image.Ready && scPreviewCustomStatic.status !== Image.Ready)
-				Image {
+			active: root.scBootPreviewVisible
+			visible: active
+			enabled: active
+			sourceComponent: Component {
+				Item {
 					anchors.fill: parent
-					fillMode: Image.PreserveAspectCrop
-					source: root.scBootPreviewVisible ? Qt.resolvedUrl("./img/SplashScreen" + (PlanckGUI.views.isPortrait ? "_portrait" : PlanckGUI.views.isAspect16x9 ? "_16x9" : "") + ".png") : ""
-				}
-			}
+					Rectangle {
+						anchors.fill: parent
+						color: "#000000"
+						visible: root.scBootAnim === "stock" || (root.scBootAnim === "custom" && scPreviewCustomAnim.status !== Image.Ready && scPreviewCustomStatic.status !== Image.Ready)
+						Image {
+							anchors.fill: parent
+							fillMode: Image.PreserveAspectCrop
+							source: Qt.resolvedUrl("./img/SplashScreen" + (PlanckGUI.views.isPortrait ? "_portrait" : PlanckGUI.views.isAspect16x9 ? "_16x9" : "") + ".png")
+						}
+					}
 """ + _boot_anim_modes_qml(
     "scPreview",
     "root.scBootAnim",
@@ -8129,29 +8339,31 @@ BOOT_PREVIEW_OVERLAY = """
     "scPreviewCustomAnim",
     "scPreviewCustomStatic",
 ) + """
-			Rectangle {
-				anchors.horizontalCenter: parent.horizontalCenter
-				anchors.bottom: parent.bottom
-				anchors.bottomMargin: 28
-				height: 40
-				width: Math.min(parent.width - 48, scBootPreviewHint.implicitWidth + 32)
-				radius: 20
-				color: "#cc0b0f16"
-				border.width: 1
-				border.color: "#4400e5ff"
-				Text {
-					id: scBootPreviewHint
-					anchors.centerIn: parent
-					text: root.scT("Boot Animation Preview") + " · " + root.scT("Tap to dismiss")
-					color: "#e6eef8"
-					font.pixelSize: 16
-					font.bold: true
-				}
-			}
+					Rectangle {
+						anchors.horizontalCenter: parent.horizontalCenter
+						anchors.bottom: parent.bottom
+						anchors.bottomMargin: 28
+						height: 40
+						width: Math.min(parent.width - 48, scBootPreviewHint.implicitWidth + 32)
+						radius: 20
+						color: "#cc0b0f16"
+						border.width: 1
+						border.color: "#4400e5ff"
+						Text {
+							id: scBootPreviewHint
+							anchors.centerIn: parent
+							text: root.scT("Boot Animation Preview") + " · " + root.scT("Tap to dismiss")
+							color: "#e6eef8"
+							font.pixelSize: 16
+							font.bold: true
+						}
+					}
 
-			MouseArea {
-				anchors.fill: parent
-				onClicked: root.scDismissBootPreview()
+					MouseArea {
+						anchors.fill: parent
+						onClicked: root.scDismissBootPreview()
+					}
+				}
 			}
 		}
 """
@@ -11307,7 +11519,14 @@ COLOR_FX_TILE = """
 			width: 256
 			height: 104
 			radius: 16
+			clip: true
 			color: Style.surface03Color
+			border {
+				width: 1
+				color: anyOn
+					? Qt.rgba(activeCol.r, activeCol.g, activeCol.b, 0.56)
+					: Qt.rgba(1, 1, 1, 0.12)
+			}
 			readonly property var styleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 			readonly property var styleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Jet", "Filter", "Crush", "Low Cut Echo", "Mobius Saw", "Pitch"]
 			readonly property var matrixIds: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
@@ -11315,11 +11534,29 @@ COLOR_FX_TILE = """
 			readonly property var slotIds: ["all", "filter", "echo", "wash", "noise"]
 			readonly property var slotLabels: ["All", "Filter", "Echo", "Wash", "Noise"]
 			readonly property var hwBtnLabels: ["Filter", "Echo", "Wash", "Noise"]
+			readonly property var hwBtnShort: ["F", "E", "W", "N"]
+			readonly property var hwBtnAccents: ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24"]
 			readonly property int curIdx: Math.max(0, styleIds.indexOf(root.scPioneerFx))
 			readonly property int curSlotIdx: Math.max(0, slotIds.indexOf(root.scColorFxSlot))
 			readonly property bool activeOn: root.scPioneerFx !== "off"
 			readonly property bool matrixOn: !!root.scColorFxMatrixActive
 			readonly property bool anyOn: activeOn || matrixOn
+			readonly property color accentCol: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00c3e3"
+			readonly property color accent2Col: typeof Style !== "undefined" && Style && Style.stemsEnabledColor ? Style.stemsEnabledColor : "#38bdf8"
+			readonly property color activeCol: matrixOn ? accent2Col : accentCol
+			readonly property color inkOnActive: scCfxInk(activeCol)
+			readonly property color inkOnPrimary: scCfxInk(accentCol)
+			readonly property color titleCol: typeof Style !== "undefined" && Style && Style.font02Color ? Style.font02Color : "#f5f7fb"
+			readonly property color mutedCol: typeof Style !== "undefined" && Style && Style.font01Color ? Style.font01Color : "#b7c0ce"
+			function scCfxInk(c) {
+				if (!c) return "#090b12"
+				const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+				return lum > 0.44 ? "#090b12" : "#ffffff"
+			}
+			function scMatrixStyleLabel(styleId) {
+				const idx = matrixIds.indexOf(styleId)
+				return root.scT(idx >= 0 ? matrixLabels[idx] : "Stock")
+			}
 			onVisibleChanged: if (!visible && scCfxPopup.opened) scCfxPopup.close()
 			Component.onDestruction: if (scCfxPopup.opened) scCfxPopup.close()
 			function scStepStyle(delta) {
@@ -11327,38 +11564,83 @@ COLOR_FX_TILE = """
 				const next = (curIdx + delta + n) % n
 				root.scCall("pioneerFx=" + styleIds[next] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
 			}
+			// Top luminous accent lightbar when Color FX is engaged
+			Rectangle {
+				x: 18
+				y: 0
+				width: scColorFxTile.width - 36
+				height: 2
+				radius: 1
+				visible: scColorFxTile.anyOn
+				color: scColorFxTile.activeCol
+				opacity: 0.92
+			}
+			// Header row: status LED + title + pill toggle
 			Item {
-				x: 14
-				y: 7
-				width: scColorFxTile.width - 28
+				x: 13
+				y: 8
+				width: scColorFxTile.width - 26
 				height: 24
-				Text {
+				Item {
+					id: cfxLedWrap
 					anchors.left: parent.left
 					anchors.verticalCenter: parent.verticalCenter
-					width: parent.width - 70
+					width: 14
+					height: 14
+					Rectangle {
+						anchors.centerIn: parent
+						width: 14
+						height: 14
+						radius: 7
+						visible: scColorFxTile.anyOn
+						color: Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.28)
+					}
+					Rectangle {
+						anchors.centerIn: parent
+						width: 7
+						height: 7
+						radius: 3.5
+						color: scColorFxTile.anyOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.26)
+					}
+				}
+				Text {
+					anchors.left: cfxLedWrap.right
+					anchors.leftMargin: 6
+					anchors.right: cfxTogglePill.left
+					anchors.rightMargin: 8
+					anchors.verticalCenter: parent.verticalCenter
 					elide: Text.ElideRight
 					text: "Color FX"
 					font: Style.fontH4
-					color: Style.font01Color
+					color: scColorFxTile.anyOn ? scColorFxTile.titleCol : scColorFxTile.mutedCol
 				}
 				Rectangle {
+					id: cfxTogglePill
 					objectName: "ControlCenter_ColorFx_Toggle"
 					anchors.right: parent.right
 					anchors.verticalCenter: parent.verticalCenter
-					width: 64
-					height: 22
-					radius: 11
-					color: scColorFxTile.anyOn ? (cfxToggleTap.pressed ? "#009bb5" : "#00c3e3") : (cfxToggleTap.pressed ? "#5e6570" : "#3a3f48")
-					border { width: 1; color: scColorFxTile.anyOn ? "#7ef0ff" : "#666e7a" }
+					width: 68
+					height: 23
+					radius: 11.5
+					color: scColorFxTile.anyOn
+						? (cfxToggleTap.pressed ? Qt.darker(scColorFxTile.activeCol, 1.18) : scColorFxTile.activeCol)
+						: (cfxToggleTap.pressed ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.08))
+					border {
+						width: 1
+						color: scColorFxTile.anyOn
+							? Qt.rgba(1, 1, 1, 0.34)
+							: Qt.rgba(1, 1, 1, 0.18)
+					}
 					Text {
 						anchors.centerIn: parent
-						width: parent.width - 8
+						width: parent.width - 10
 						horizontalAlignment: Text.AlignHCenter
 						elide: Text.ElideRight
 						text: scColorFxTile.matrixOn ? root.scT("4-BTN") : (scColorFxTile.activeOn ? root.scT("On") : root.scT("Off"))
-						font.pixelSize: 12
+						font.pixelSize: 11
 						font.bold: true
-						color: "#ffffff"
+						font.letterSpacing: 0.4
+						color: scColorFxTile.anyOn ? scColorFxTile.inkOnActive : scColorFxTile.mutedCol
 					}
 					MouseArea {
 						id: cfxToggleTap
@@ -11367,87 +11649,166 @@ COLOR_FX_TILE = """
 					}
 				}
 			}
-			Row {
-				x: 12
+			// Recessed smoked-glass control well
+			Rectangle {
+				x: 10
 				y: 38
-				spacing: 4
-				Rectangle {
-					objectName: "ControlCenter_ColorFx_Prev"
-					width: 38
-					height: 54
-					radius: 8
-					color: cfxPrevTap.pressed ? "#5e6570" : "#3d434d"
-					border { width: 1; color: "#68707c" }
-					Text {
-						anchors.centerIn: parent
-						text: "<"
-						font: Style.fontH3
-						color: "#ffffff"
-					}
-					MouseArea {
-						id: cfxPrevTap
-						anchors.fill: parent
-						onClicked: scColorFxTile.scStepStyle(-1)
-					}
+				width: scColorFxTile.width - 20
+				height: 56
+				radius: 12
+				color: Qt.rgba(0.03, 0.04, 0.07, 0.56)
+				border {
+					width: 1
+					color: scColorFxTile.anyOn
+						? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.24)
+						: Qt.rgba(1, 1, 1, 0.08)
 				}
-				Rectangle {
-					id: cfxPicker
-					objectName: "ControlCenter_ColorFx_Picker"
-					width: scColorFxTile.width - 24 - 76 - 8
-					height: 54
-					radius: 8
-					color: scColorFxTile.anyOn ? (cfxPickTap.pressed ? "#009bb5" : "#00c3e3") : (cfxPickTap.pressed ? "#5e6570" : "#3d434d")
-					border { width: 1; color: scColorFxTile.anyOn ? "#7ef0ff" : "#68707c" }
-					Row {
-						anchors.centerIn: parent
-						spacing: 6
+				Row {
+					x: 4
+					y: 4
+					spacing: 4
+					Rectangle {
+						objectName: "ControlCenter_ColorFx_Prev"
+						width: 34
+						height: 48
+						radius: 9
+						color: cfxPrevTap.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.07)
+						border { width: 1; color: Qt.rgba(1, 1, 1, 0.11) }
 						Text {
-							width: Math.min(implicitWidth, cfxPicker.width - 24)
-							anchors.verticalCenter: parent.verticalCenter
-							horizontalAlignment: Text.AlignHCenter
-							elide: Text.ElideRight
-							text: scColorFxTile.matrixOn ? root.scT("4-Button") : root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
-							font: Style.fontH4
-							color: "#ffffff"
+							anchors.centerIn: parent
+							text: "\u2039"
+							font.pixelSize: 22
+							font.bold: true
+							color: scColorFxTile.titleCol
 						}
-						Item {
-							width: 10
-							height: 6
-							clip: true
+						MouseArea {
+							id: cfxPrevTap
+							anchors.fill: parent
+							onClicked: scColorFxTile.scStepStyle(-1)
+						}
+					}
+					Rectangle {
+						id: cfxPicker
+						objectName: "ControlCenter_ColorFx_Picker"
+						width: scColorFxTile.width - 20 - 8 - 68 - 8
+						height: 48
+						radius: 9
+						clip: true
+						color: scColorFxTile.anyOn
+							? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, cfxPickTap.pressed ? 0.34 : 0.20)
+							: (cfxPickTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.06))
+						border {
+							width: scColorFxTile.anyOn ? 1.5 : 1
+							color: scColorFxTile.anyOn
+								? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.82)
+								: Qt.rgba(1, 1, 1, 0.12)
+						}
+						// Subtle vertical accent bar inside active picker
+						Rectangle {
+							x: 4
 							anchors.verticalCenter: parent.verticalCenter
-							Rectangle {
-								width: 7
-								height: 7
-								rotation: 45
-								color: "#ffffff"
+							width: 3
+							height: 26
+							radius: 1.5
+							visible: scColorFxTile.anyOn
+							color: scColorFxTile.activeCol
+						}
+						Column {
+							anchors.centerIn: parent
+							width: parent.width - 18
+							spacing: 2
+							Row {
 								anchors.horizontalCenter: parent.horizontalCenter
-								y: -4
+								spacing: 5
+								Text {
+									width: Math.min(implicitWidth, cfxPicker.width - 32)
+									anchors.verticalCenter: parent.verticalCenter
+									horizontalAlignment: Text.AlignHCenter
+									elide: Text.ElideRight
+									text: scColorFxTile.matrixOn ? root.scT("4-Button") : root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
+									font.pixelSize: 15
+									font.bold: true
+									color: scColorFxTile.anyOn ? scColorFxTile.titleCol : scColorFxTile.mutedCol
+								}
+								Item {
+									width: 9
+									height: 5
+									clip: true
+									anchors.verticalCenter: parent.verticalCenter
+									Rectangle {
+										width: 6
+										height: 6
+										rotation: 45
+										color: scColorFxTile.anyOn ? scColorFxTile.activeCol : scColorFxTile.mutedCol
+										anchors.horizontalCenter: parent.horizontalCenter
+										y: -3.5
+									}
+								}
+							}
+							// 4-Button mode: live miniature F/E/W/N hardware LED indicators
+							Row {
+								anchors.horizontalCenter: parent.horizontalCenter
+								spacing: 4
+								visible: scColorFxTile.matrixOn
+								Repeater {
+									model: 4
+									Rectangle {
+										readonly property bool slotCustom: root.scColorFxSlotStyle(index) !== "stock"
+										width: 24
+										height: 13
+										radius: 4
+										color: slotCustom ? scColorFxTile.hwBtnAccents[index] : Qt.rgba(1, 1, 1, 0.10)
+										Text {
+											anchors.centerIn: parent
+											text: scColorFxTile.hwBtnShort[index]
+											font.pixelSize: 9
+											font.bold: true
+											color: slotCustom ? "#090b12" : Qt.rgba(1, 1, 1, 0.55)
+										}
+									}
+								}
+							}
+							// Global / Off mode: crisp scope subtitle
+							Text {
+								anchors.horizontalCenter: parent.horizontalCenter
+								width: parent.width
+								horizontalAlignment: Text.AlignHCenter
+								elide: Text.ElideRight
+								visible: !scColorFxTile.matrixOn
+								text: scColorFxTile.activeOn
+									? root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx]).toUpperCase()
+									: "SWEEP FX"
+								font.pixelSize: 10
+								font.bold: true
+								font.letterSpacing: 0.7
+								color: scColorFxTile.activeOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.44)
 							}
 						}
+						MouseArea {
+							id: cfxPickTap
+							anchors.fill: parent
+							onClicked: scCfxPopup.opened ? scCfxPopup.close() : scCfxPopup.open()
+						}
 					}
-					MouseArea {
-						id: cfxPickTap
-						anchors.fill: parent
-						onClicked: scCfxPopup.opened ? scCfxPopup.close() : scCfxPopup.open()
-					}
-				}
-				Rectangle {
-					objectName: "ControlCenter_ColorFx_Next"
-					width: 38
-					height: 54
-					radius: 8
-					color: cfxNextTap.pressed ? "#5e6570" : "#3d434d"
-					border { width: 1; color: "#68707c" }
-					Text {
-						anchors.centerIn: parent
-						text: ">"
-						font: Style.fontH3
-						color: "#ffffff"
-					}
-					MouseArea {
-						id: cfxNextTap
-						anchors.fill: parent
-						onClicked: scColorFxTile.scStepStyle(1)
+					Rectangle {
+						objectName: "ControlCenter_ColorFx_Next"
+						width: 34
+						height: 48
+						radius: 9
+						color: cfxNextTap.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.07)
+						border { width: 1; color: Qt.rgba(1, 1, 1, 0.11) }
+						Text {
+							anchors.centerIn: parent
+							text: "\u203a"
+							font.pixelSize: 22
+							font.bold: true
+							color: scColorFxTile.titleCol
+						}
+						MouseArea {
+							id: cfxNextTap
+							anchors.fill: parent
+							onClicked: scColorFxTile.scStepStyle(1)
+						}
 					}
 				}
 			}
@@ -11463,34 +11824,85 @@ COLOR_FX_TILE = """
 				dim: true
 				closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 				background: Rectangle {
-					radius: 16
-					color: Style.surface02Color
-					border { width: 1; color: "#68707c" }
+					radius: 18
+					clip: true
+					color: Qt.rgba(0.055, 0.065, 0.095, 0.96)
+					border {
+						width: 1
+						color: scColorFxTile.anyOn
+							? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.42)
+							: Qt.rgba(1, 1, 1, 0.16)
+					}
+					Rectangle {
+						anchors.top: parent.top
+						anchors.left: parent.left
+						anchors.right: parent.right
+						height: 3
+						color: scColorFxTile.anyOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.16)
+					}
 				}
 				contentItem: Column {
-					spacing: 8
+					spacing: 10
+					// Modal header
 					Item {
 						width: parent.width
-						height: 36
-						Text {
+						height: 38
+						Row {
 							anchors.left: parent.left
 							anchors.verticalCenter: parent.verticalCenter
-							width: parent.width - 196
-							elide: Text.ElideRight
-							text: root.scT("Color FX Style")
-							font: Style.fontH2
-							color: Style.font01Color
+							spacing: 10
+							Rectangle {
+								anchors.verticalCenter: parent.verticalCenter
+								width: 10
+								height: 10
+								radius: 5
+								color: scColorFxTile.anyOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.30)
+							}
+							Text {
+								anchors.verticalCenter: parent.verticalCenter
+								text: root.scT("Color FX Style")
+								font: Style.fontH2
+								color: scColorFxTile.titleCol
+							}
+							Rectangle {
+								anchors.verticalCenter: parent.verticalCenter
+								height: 24
+								width: Math.min(180, cfxStatusChipTxt.implicitWidth + 18)
+								radius: 12
+								color: scColorFxTile.anyOn
+									? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.20)
+									: Qt.rgba(1, 1, 1, 0.07)
+								border {
+									width: 1
+									color: scColorFxTile.anyOn
+										? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.65)
+										: Qt.rgba(1, 1, 1, 0.14)
+								}
+								Text {
+									id: cfxStatusChipTxt
+									anchors.centerIn: parent
+									width: parent.width - 12
+									horizontalAlignment: Text.AlignHCenter
+									elide: Text.ElideRight
+									text: scColorFxTile.matrixOn
+										? root.scT("4-BTN")
+										: (scColorFxTile.activeOn ? root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx]) : root.scT("Stock"))
+									font.pixelSize: 12
+									font.bold: true
+									color: scColorFxTile.anyOn ? scColorFxTile.activeCol : scColorFxTile.mutedCol
+								}
+							}
 						}
 						Rectangle {
 							objectName: "ControlCenter_ColorFx_Reset"
 							anchors.right: cfxCloseBtn.left
-							anchors.rightMargin: 10
+							anchors.rightMargin: 8
 							anchors.verticalCenter: parent.verticalCenter
-							width: 136
+							width: 132
 							height: 34
-							radius: 8
-							color: cfxResetTap.pressed ? "#5e6570" : "#3a3f48"
-							border { width: 1; color: "#707884" }
+							radius: 10
+							color: cfxResetTap.pressed ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.07)
+							border { width: 1; color: Qt.rgba(1, 1, 1, 0.18) }
 							Text {
 								anchors.fill: parent
 								anchors.leftMargin: 8
@@ -11499,9 +11911,9 @@ COLOR_FX_TILE = """
 								verticalAlignment: Text.AlignVCenter
 								elide: Text.ElideRight
 								text: root.scT("Reset to Stock")
-								font.pixelSize: 13
+								font.pixelSize: 12
 								font.bold: true
-								color: "#ffffff"
+								color: scColorFxTile.titleCol
 							}
 							MouseArea {
 								id: cfxResetTap
@@ -11514,16 +11926,16 @@ COLOR_FX_TILE = """
 							objectName: "ControlCenter_ColorFx_Close"
 							anchors.right: parent.right
 							anchors.verticalCenter: parent.verticalCenter
-							width: 38
+							width: 34
 							height: 34
-							radius: 8
-							color: cfxCloseTap.pressed ? "#6a6a6a" : "#3a3f48"
-							border { width: 1; color: "#707884" }
+							radius: 10
+							color: cfxCloseTap.pressed ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(1, 1, 1, 0.08)
+							border { width: 1; color: Qt.rgba(1, 1, 1, 0.18) }
 							Text {
 								anchors.centerIn: parent
 								text: "\u00d7"
 								font: Style.fontH2
-								color: "#ffffff"
+								color: scColorFxTile.titleCol
 							}
 							MouseArea {
 								id: cfxCloseTap
@@ -11532,163 +11944,128 @@ COLOR_FX_TILE = """
 							}
 						}
 					}
-					Grid {
-						id: cfxStyleGrid
-						width: parent.width
-						columns: 4
-						spacing: 6
-						Repeater {
-							model: scColorFxTile.styleIds.length
-							Rectangle {
-								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
-								height: 38
-								radius: 8
-								readonly property bool chosen: !scColorFxTile.matrixOn && root.scPioneerFx === scColorFxTile.styleIds[index]
-								color: chosen ? "#00c3e3" : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
-								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
-								Text {
-									anchors.fill: parent
-									anchors.leftMargin: 6
-									anchors.rightMargin: 6
-									horizontalAlignment: Text.AlignHCenter
-									verticalAlignment: Text.AlignVCenter
-									elide: Text.ElideRight
-									text: root.scT(scColorFxTile.styleLabels[index])
-									font: Style.fontH4
-									color: "#ffffff"
-								}
-								MouseArea {
-									id: cfxStyleTap
-									anchors.fill: parent
-									onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
-								}
-							}
-						}
-					}
+					// Card 1: Global Color FX Style + Target Button Strip
 					Rectangle {
 						width: parent.width
-						height: 1
-						color: "#444b55"
-						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
-					}
-					Text {
-						width: parent.width
-						elide: Text.ElideRight
-						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
-						text: root.scT("Color FX Button")
-						font: Style.fontH4
-						color: "#b8c0cc"
-					}
-					Grid {
-						id: cfxSlotGrid
-						width: parent.width
-						visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
-						columns: 5
-						spacing: 8
-						Repeater {
-							model: scColorFxTile.slotIds.length
-							Rectangle {
-								objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
-								width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
-								height: 36
-								radius: 8
-								readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
-								color: chosen ? "#00c3e3" : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
-								border { width: 1; color: chosen ? "#7ef0ff" : "#5c6470" }
-								Text {
-									anchors.fill: parent
-									anchors.leftMargin: 6
-									anchors.rightMargin: 6
-									horizontalAlignment: Text.AlignHCenter
-									verticalAlignment: Text.AlignVCenter
-									elide: Text.ElideRight
-									text: root.scT(scColorFxTile.slotLabels[index])
-									font: Style.fontH4
-									color: "#ffffff"
-								}
-								MouseArea {
-									id: cfxSlotTap
-									anchors.fill: parent
-									onClicked: root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])
-								}
-							}
-						}
-					}
-					Rectangle {
-						width: parent.width
-						height: 1
-						color: "#444b55"
-					}
-					Text {
-						width: parent.width
-						elide: Text.ElideRight
-						text: root.scT("Per-Button Color FX")
-						font: Style.fontH4
-						color: "#b8c0cc"
-					}
-					Column {
-						id: cfxMatrixCol
-						objectName: "ControlCenter_ColorFx_Matrix"
-						width: parent.width
-						spacing: 6
-						Repeater {
-							model: 4
-							Row {
-								id: cfxMatrixRow
-								readonly property int btnIdx: index
-								readonly property string curStyle: root.scColorFxSlotStyle(btnIdx)
-								width: cfxMatrixCol.width
+						height: cfxGlobalCardCol.implicitHeight + 20
+						radius: 12
+						color: Qt.rgba(1, 1, 1, 0.035)
+						border { width: 1; color: Qt.rgba(1, 1, 1, 0.08) }
+						Column {
+							id: cfxGlobalCardCol
+							x: 10
+							y: 10
+							width: parent.width - 20
+							spacing: 8
+							Grid {
+								id: cfxStyleGrid
+								width: parent.width
+								columns: 4
 								spacing: 6
-								Rectangle {
-									width: 72
-									height: 60
-									radius: 7
-									color: cfxMatrixRow.curStyle !== "stock" ? "#1d3540" : "#2c313a"
-									border { width: 1; color: cfxMatrixRow.curStyle !== "stock" ? "#00c3e3" : "#545c68" }
-									Text {
-										anchors.fill: parent
-										anchors.leftMargin: 4
-										anchors.rightMargin: 4
-										horizontalAlignment: Text.AlignHCenter
-										verticalAlignment: Text.AlignVCenter
-										elide: Text.ElideRight
-										text: root.scT(scColorFxTile.hwBtnLabels[cfxMatrixRow.btnIdx]).toUpperCase()
-										font.pixelSize: 12
-										font.bold: true
-										color: cfxMatrixRow.curStyle !== "stock" ? "#7ef0ff" : "#cfd6e0"
+								Repeater {
+									model: scColorFxTile.styleIds.length
+									Rectangle {
+										objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
+										width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
+										height: 36
+										radius: 9
+										readonly property bool chosen: !scColorFxTile.matrixOn && root.scPioneerFx === scColorFxTile.styleIds[index]
+										readonly property bool isOff: scColorFxTile.styleIds[index] === "off"
+										color: chosen
+											? (isOff ? Qt.rgba(1, 1, 1, 0.18) : scColorFxTile.accentCol)
+											: (cfxStyleTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.06))
+										border {
+											width: chosen ? 1.5 : 1
+											color: chosen
+												? (isOff ? Qt.rgba(1, 1, 1, 0.42) : Qt.rgba(1, 1, 1, 0.36))
+												: Qt.rgba(1, 1, 1, 0.10)
+										}
+										Text {
+											anchors.fill: parent
+											anchors.leftMargin: 6
+											anchors.rightMargin: 6
+											horizontalAlignment: Text.AlignHCenter
+											verticalAlignment: Text.AlignVCenter
+											elide: Text.ElideRight
+											text: root.scT(scColorFxTile.styleLabels[index])
+											font.pixelSize: 14
+											font.bold: chosen
+											color: chosen ? (isOff ? scColorFxTile.titleCol : scColorFxTile.inkOnPrimary) : scColorFxTile.titleCol
+										}
+										MouseArea {
+											id: cfxStyleTap
+											anchors.fill: parent
+											onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
+										}
 									}
 								}
+							}
+							Rectangle {
+								width: parent.width
+								height: 1
+								color: Qt.rgba(1, 1, 1, 0.08)
+								visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
+							}
+							Item {
+								width: parent.width
+								height: 18
+								visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
+								Text {
+									anchors.left: parent.left
+									anchors.verticalCenter: parent.verticalCenter
+									width: parent.width
+									elide: Text.ElideRight
+									text: root.scT("Color FX Button")
+									font.pixelSize: 12
+									font.bold: true
+									color: scColorFxTile.mutedCol
+								}
+							}
+							Rectangle {
+								width: parent.width
+								height: 40
+								radius: 10
+								visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
+								color: Qt.rgba(0, 0, 0, 0.28)
+								border { width: 1; color: Qt.rgba(1, 1, 1, 0.07) }
 								Grid {
-									columns: 6
-									spacing: 4
-									width: cfxMatrixRow.width - 72 - 6
+									id: cfxSlotGrid
+									x: 4
+									y: 4
+									width: parent.width - 8
+									columns: 5
+									spacing: 6
 									Repeater {
-										model: scColorFxTile.matrixIds.length
+										model: scColorFxTile.slotIds.length
 										Rectangle {
-											objectName: "ControlCenter_ColorFx_Matrix_" + cfxMatrixRow.btnIdx + "_" + scColorFxTile.matrixIds[index]
-											readonly property string styleId: scColorFxTile.matrixIds[index]
-											readonly property bool chosen: cfxMatrixRow.curStyle === styleId
-											width: Math.floor((cfxMatrixRow.width - 72 - 6 - 5 * 4) / 6)
-											height: 28
-											radius: 6
-											color: chosen ? (styleId === "stock" ? "#4e5662" : "#00c3e3") : cfxCellTap.pressed ? "#5e6570" : "#353a42"
-											border { width: 1; color: chosen ? (styleId === "stock" ? "#9aa4b2" : "#7ef0ff") : "#525a66" }
+											objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
+											width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
+											height: 32
+											radius: 7
+											readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
+											color: chosen
+												? scColorFxTile.accentCol
+												: (cfxSlotTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.05))
+											border {
+												width: 1
+												color: chosen ? Qt.rgba(1, 1, 1, 0.32) : Qt.rgba(1, 1, 1, 0.08)
+											}
 											Text {
 												anchors.fill: parent
-												anchors.leftMargin: 3
-												anchors.rightMargin: 3
+												anchors.leftMargin: 6
+												anchors.rightMargin: 6
 												horizontalAlignment: Text.AlignHCenter
 												verticalAlignment: Text.AlignVCenter
 												elide: Text.ElideRight
-												text: root.scT(scColorFxTile.matrixLabels[index])
-												font.pixelSize: 12
-												color: "#ffffff"
+												text: root.scT(scColorFxTile.slotLabels[index])
+												font.pixelSize: 13
+												font.bold: chosen
+												color: chosen ? scColorFxTile.inkOnPrimary : scColorFxTile.titleCol
 											}
 											MouseArea {
-												id: cfxCellTap
+												id: cfxSlotTap
 												anchors.fill: parent
-												onClicked: root.scColorFxSetSlot(cfxMatrixRow.btnIdx, styleId)
+												onClicked: root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])
 											}
 										}
 									}
@@ -11696,12 +12073,152 @@ COLOR_FX_TILE = """
 							}
 						}
 					}
-					Text {
+					// Card 2: Per-Button 4-Slot DJM Matrix
+					Rectangle {
 						width: parent.width
-						elide: Text.ElideRight
-						text: root.scT("Hold SHIFT + Sweep FX button to cycle its effect")
-						font.pixelSize: 13
-						color: "#9aa4b2"
+						height: cfxMatrixCardCol.implicitHeight + 20
+						radius: 12
+						color: Qt.rgba(1, 1, 1, 0.035)
+						border { width: 1; color: Qt.rgba(1, 1, 1, 0.08) }
+						Column {
+							id: cfxMatrixCardCol
+							x: 10
+							y: 10
+							width: parent.width - 20
+							spacing: 7
+							Item {
+								width: parent.width
+								height: 20
+								Text {
+									id: cfxMatrixTitle
+									anchors.left: parent.left
+									anchors.verticalCenter: parent.verticalCenter
+									text: root.scT("Per-Button Color FX")
+									font.pixelSize: 13
+									font.bold: true
+									color: scColorFxTile.titleCol
+								}
+								Text {
+									anchors.left: cfxMatrixTitle.right
+									anchors.leftMargin: 12
+									anchors.right: parent.right
+									anchors.verticalCenter: parent.verticalCenter
+									horizontalAlignment: Text.AlignRight
+									elide: Text.ElideRight
+									text: root.scT("Hold SHIFT + Sweep FX button to cycle its effect")
+									font.pixelSize: 11
+									color: scColorFxTile.mutedCol
+									opacity: 0.78
+								}
+							}
+							Column {
+								id: cfxMatrixCol
+								objectName: "ControlCenter_ColorFx_Matrix"
+								width: parent.width
+								spacing: 6
+								Repeater {
+									model: 4
+									Row {
+										id: cfxMatrixRow
+										readonly property int btnIdx: index
+										readonly property string curStyle: root.scColorFxSlotStyle(btnIdx)
+										readonly property bool isCustom: curStyle !== "stock"
+										readonly property color btnAccent: scColorFxTile.hwBtnAccents[btnIdx]
+										width: cfxMatrixCol.width
+										spacing: 6
+										Rectangle {
+											width: 84
+											height: 58
+											radius: 9
+											clip: true
+											color: cfxMatrixRow.isCustom
+												? Qt.rgba(cfxMatrixRow.btnAccent.r, cfxMatrixRow.btnAccent.g, cfxMatrixRow.btnAccent.b, 0.16)
+												: Qt.rgba(1, 1, 1, 0.05)
+											border {
+												width: 1
+												color: cfxMatrixRow.isCustom
+													? Qt.rgba(cfxMatrixRow.btnAccent.r, cfxMatrixRow.btnAccent.g, cfxMatrixRow.btnAccent.b, 0.65)
+													: Qt.rgba(1, 1, 1, 0.10)
+											}
+											Rectangle {
+												anchors.left: parent.left
+												anchors.top: parent.top
+												anchors.bottom: parent.bottom
+												width: 3
+												color: cfxMatrixRow.btnAccent
+												opacity: cfxMatrixRow.isCustom ? 1.0 : 0.42
+											}
+											Column {
+												anchors.centerIn: parent
+												width: parent.width - 12
+												spacing: 2
+												Text {
+													width: parent.width
+													horizontalAlignment: Text.AlignHCenter
+													elide: Text.ElideRight
+													text: root.scT(scColorFxTile.hwBtnLabels[cfxMatrixRow.btnIdx]).toUpperCase()
+													font.pixelSize: 12
+													font.bold: true
+													font.letterSpacing: 0.5
+													color: cfxMatrixRow.isCustom ? cfxMatrixRow.btnAccent : scColorFxTile.titleCol
+												}
+												Text {
+													width: parent.width
+													horizontalAlignment: Text.AlignHCenter
+													elide: Text.ElideRight
+													text: scColorFxTile.scMatrixStyleLabel(cfxMatrixRow.curStyle)
+													font.pixelSize: 10
+													color: cfxMatrixRow.isCustom ? scColorFxTile.titleCol : scColorFxTile.mutedCol
+													opacity: cfxMatrixRow.isCustom ? 0.92 : 0.68
+												}
+											}
+										}
+										Grid {
+											columns: 6
+											spacing: 4
+											width: cfxMatrixRow.width - 84 - 6
+											Repeater {
+												model: scColorFxTile.matrixIds.length
+												Rectangle {
+													objectName: "ControlCenter_ColorFx_Matrix_" + cfxMatrixRow.btnIdx + "_" + scColorFxTile.matrixIds[index]
+													readonly property string styleId: scColorFxTile.matrixIds[index]
+													readonly property bool chosen: cfxMatrixRow.curStyle === styleId
+													width: Math.floor((cfxMatrixRow.width - 84 - 6 - 5 * 4) / 6)
+													height: 27
+													radius: 6
+													color: chosen
+														? (styleId === "stock" ? Qt.rgba(1, 1, 1, 0.18) : scColorFxTile.accentCol)
+														: (cfxCellTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.055))
+													border {
+														width: 1
+														color: chosen
+															? (styleId === "stock" ? Qt.rgba(1, 1, 1, 0.40) : Qt.rgba(1, 1, 1, 0.34))
+															: Qt.rgba(1, 1, 1, 0.09)
+													}
+													Text {
+														anchors.fill: parent
+														anchors.leftMargin: 3
+														anchors.rightMargin: 3
+														horizontalAlignment: Text.AlignHCenter
+														verticalAlignment: Text.AlignVCenter
+														elide: Text.ElideRight
+														text: root.scT(scColorFxTile.matrixLabels[index])
+														font.pixelSize: 11.5
+														font.bold: chosen
+														color: chosen ? (styleId === "stock" ? scColorFxTile.titleCol : scColorFxTile.inkOnPrimary) : scColorFxTile.titleCol
+													}
+													MouseArea {
+														id: cfxCellTap
+														anchors.fill: parent
+														onClicked: root.scColorFxSetSlot(cfxMatrixRow.btnIdx, styleId)
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
 					}
 				}
 			}
@@ -14011,12 +14528,16 @@ def edits(dev: bool):
             # The actual main view has finished loading and the stock splash has
             # disappeared. Do not equate resource registration with UI readiness.
             ('objectName: "SplashScreenLoader"', 'objectName: "SplashScreenLoader"' + BOOT_READY),
-            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + CUSTOM_WALLPAPER_LAYER + f"\n	Connections {{\n		target: planckQuickView\n"),
+            (f"	Connections {{\n		target: planckQuickView\n", services + main + ZOOM_PROP + "\n	Rectangle { anchors.fill: parent; z: -1000; color: \"#000000\" } // UI Scale: no window colour round the edges\n" + f"\n	Connections {{\n		target: planckQuickView\n"),
             # The overlay (Control Center, popups) fills uiContainer's unscaled box: scale it
             # the same way about the same centre, or its top bar sits above the screen.
             ("		Overlay.overlay.anchors.fill = uiContainer\n",
              "		Overlay.overlay.anchors.fill = uiContainer\n		Overlay.overlay.scale = Qt.binding(function() { return uiContainer.scale })\n"),
-            ("		id: uiContainer\n", "		id: uiContainer\n" + (LOGIN_POPUP_OPEN_530 + LOGIN_DIALOG.replace("@LOGIN_LAYER@", LOGIN_LAYER_530) + LOGIN_POPUP_CLOSE_530) + USB_PREPARING_BANNER + BOOT_PREVIEW_OVERLAY),
+            # DreamSkin wallpaper & booth tag MUST live inside uiContainer (defaultScreenSize 1280x800,
+            # rotated alongside all UI views and Overlay.overlay). Parenting to root (nativeScreenSize 800x1280
+            # on rotated physical PRIME 4+ panels) clipped the wallpaper to an 800px center strip with 240px
+            # equal-width black bars on both left and right edges.
+            ("		id: uiContainer\n", "		id: uiContainer\n" + CUSTOM_WALLPAPER_LAYER + "\n" + (LOGIN_POPUP_OPEN_530 + LOGIN_DIALOG.replace("@LOGIN_LAYER@", LOGIN_LAYER_530) + LOGIN_POPUP_CLOSE_530) + USB_PREPARING_BANNER + BOOT_PREVIEW_OVERLAY),
             ("                Rectangle {\n                    anchors.fill: parent\n                    color: Style.base01Color\n",
              "                Rectangle {\n                    anchors.fill: parent\n                    color: (root.scActiveDreamSkinArt !== \"\" && scCustomWallpaper.status === Image.Ready) ? \"transparent\" : Style.base01Color\n"),
             # UI Scale: QT_SCALE_FACTOR leaves a black band under EGLFS (nativeScreenSize and
@@ -14458,6 +14979,19 @@ def edits(dev: bool):
                 "                }\n",
             ),
         ],
+        # DreamSkin seamless smoked glass on Left Sidebar: LegacySidebar/Sidebar already paint
+        # Style.surface01Color behind all buttons; painting surface01Color again on every inactive
+        # SidebarButton double-darkened the left rail. Keep Stock 100% unchanged.
+        v + "Common/Sidebar/SidebarButton.qml": [
+            (
+                "    property color backgroundColor: {\n"
+                "        isActive ? (sideBarHasFocus ? Style.focus02Color : Style.focus01Color) : Style.surface01Color\n"
+                "    }\n",
+                "    property color backgroundColor: {\n"
+                '        isActive ? (sideBarHasFocus ? Style.focus02Color : Style.focus01Color) : (Style.base01Color.a < 0.99 ? "transparent" : Style.surface01Color)\n'
+                "    }\n",
+            ),
+        ],
         # DreamSkin SearchBox pill polish: add a tunable 1.5px accent focus hairline around
         # the rounded search bar when a translucent DreamSkin is active (no-op on Denon Stock).
         v + "StatusBar/LegacyStatusBar.qml": [
@@ -14508,8 +15042,8 @@ def edits(dev: bool):
             'source: (!row.modelData.albumArt || row.modelData.albumArt === "image://streaming/") && row.streamingProviderName && root.scScope !== "tidal" && row.modelData.song'
             ' ? root.scRowArt(root.scPlainTitle(row.modelData.song), row.modelData.artist || "", root.scArtMissGen)'
             ' : (row.modelData.albumArt ? row.modelData.albumArt : "")\n'
-            '    onStatusChanged: root.scRowArtSeen(source, status === Image.Error)\n'
-            '    Component.onCompleted: root.scRowArtCheck()',
+            '    onStatusChanged: if (status === Image.Error) root.scRowArtSeen(source, true)\n'
+            '    Component.onCompleted: if (root.scArtMissCount > 0) root.scRowArtCheck()',
         ), (
             "asynchronous: true\n",
             "asynchronous: true\n"
@@ -14522,13 +15056,13 @@ def edits(dev: bool):
             '        visible: !!parent && parent.status !== Image.Ready && String(parent.source) !== ""\n'
             "    }\n",
         )],
-        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: row.modelData.bpm || root.scPreview(row.modelData.providerName)[1]')],
-        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: row.modelData.key || root.scPreview(row.modelData.providerName)[2] || ""')],
+        v + "BrowseView/Components/Components/BrowseViewBpm.qml": [('text: row.modelData.bpm || ""', 'text: row.modelData.bpm || (row.modelData.providerName ? root.scPreview(row.modelData.providerName)[1] : "")')],
+        v + "BrowseView/Components/Components/Key.qml": [('text: row.modelData.key || ""', 'text: row.modelData.key || (row.modelData.providerName ? (root.scPreview(row.modelData.providerName)[2] || "") : "")')],
         v + "BrowseView/Components/Components/Song.qml": [('title: row.modelData.song || ""', 'title: root.scPlainTitle(row.modelData.song)')],
         # #305: a streamed row's provider mark is its own service's (scRowIcon), not the slot's TIDAL; a service's own colours, stock's size.
         v + "BrowseView/Components/Components/ProviderIcon.qml": [(
             'source: row.modelData.providerIconUri ?? ""\n',
-            'readonly property string scMark: root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "")\n'
+            'readonly property string scMark: row.modelData.providerIconUri ? root.scRowIcon(row.modelData.providerIconUri ?? "", row.modelData.providerName || "") : ""\n'
             "        useOriginal: scMark !== \"\"\n"
             '        source: scMark !== "" ? scMark : (row.modelData.providerIconUri ?? "")\n',
         )],
@@ -17605,6 +18139,73 @@ def legacy_qml_fixes():
         # CF009 / CF010 / H143: after a view switch or Instant Double the track list
         # and breadcrumb stack grabbed focus mid-transition and the encoder lost it.
         v + "BrowseView/Components/TrackList.qml": [
+            (
+                "            function setViewPortIndex() {\n"
+                "                if (!trackList.collectionController.setViewPortIndex) {\n"
+                "                    return\n"
+                "                }\n\n"
+                "                const delegates = trackListView.contentItem.children\n"
+                "                const targetY = trackListView.contentY\n\n"
+                "                for (let i = 0; i < delegates.length; i++) {\n"
+                "                    const delegate = delegates[i]\n\n"
+                "                    if (delegate.index !== undefined &&\n"
+                "                        delegate.y <= targetY &&\n"
+                "                        delegate.y + delegate.height > targetY) {\n"
+                "                        trackList.collectionController.setViewPortIndex(delegate.index)\n"
+                "                        return\n"
+                "                    }\n"
+                "                }\n"
+                "            }\n\n"
+                "            onContentYChanged: {\n"
+                "                checkFetchMore()\n"
+                "                setViewPortIndex()\n\n"
+                "                if (scrollBar.forceHide && Math.abs(contentY - lastContentY) > 32) {\n"
+                "                    scrollBar.forceHide = false\n"
+                "                }\n"
+                "            }\n\n"
+                "            onMovementStarted: {\n"
+                "                lastContentY = contentY\n"
+                "            }\n",
+                "            property int scLastVpIdx: -1\n"
+                "            property double scLastVpAt: 0\n\n"
+                "            function setViewPortIndex(force) {\n"
+                "                if (!trackList.collectionController || !trackList.collectionController.setViewPortIndex) {\n"
+                "                    return\n"
+                "                }\n"
+                "                const now = Date.now()\n"
+                "                if (!force && now - scLastVpAt < 80) {\n"
+                "                    return\n"
+                "                }\n"
+                "                scLastVpAt = now\n\n"
+                "                const delegates = trackListView.contentItem.children\n"
+                "                const targetY = trackListView.contentY\n\n"
+                "                for (let i = 0; i < delegates.length; i++) {\n"
+                "                    const delegate = delegates[i]\n\n"
+                "                    if (delegate.index !== undefined &&\n"
+                "                        delegate.y <= targetY &&\n"
+                "                        delegate.y + delegate.height > targetY) {\n"
+                "                        if (force || delegate.index !== scLastVpIdx) {\n"
+                "                            scLastVpIdx = delegate.index\n"
+                "                            trackList.collectionController.setViewPortIndex(delegate.index)\n"
+                "                        }\n"
+                "                        return\n"
+                "                    }\n"
+                "                }\n"
+                "            }\n\n"
+                "            onContentYChanged: {\n"
+                "                checkFetchMore()\n"
+                "                setViewPortIndex(false)\n\n"
+                "                if (scrollBar.forceHide && Math.abs(contentY - lastContentY) > 32) {\n"
+                "                    scrollBar.forceHide = false\n"
+                "                }\n"
+                "            }\n\n"
+                "            onMovementStarted: {\n"
+                "                lastContentY = contentY\n"
+                "            }\n\n"
+                "            onMovementEnded: {\n"
+                "                setViewPortIndex(true)\n"
+                "            }\n",
+            ),
             (
                 "    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview\n",
                 "    readonly property bool showOverView: showBrowseView && PlanckGUI.views.browseViewController.showTrackOverview && (typeof root === \"undefined\" || root.scTracklistWaveform === undefined || root.scTracklistWaveform)\n",

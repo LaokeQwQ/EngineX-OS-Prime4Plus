@@ -311,7 +311,7 @@ for cpu in 0 1 2 3; do
 done
 has simple_ondemand "$gpu/governor"
 has 300000000 "$gpu/min_freq"
-has 50 "$gpu/polling_interval"
+has 20 "$gpu/polling_interval"
 has 50 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/up_threshold"
 has 10 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_factor"
 has 30000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
@@ -437,7 +437,7 @@ has 15 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_down_fact
 has 20000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
 has 1 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/io_is_busy"
 has 400000000 "$gpu/min_freq"
-has 30 "$gpu/polling_interval"
+has 16 "$gpu/polling_interval"
 printf '83000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 1200000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"

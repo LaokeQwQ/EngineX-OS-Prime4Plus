@@ -330,7 +330,7 @@ func (s *Server) handleSlotAssetPost(w http.ResponseWriter, r *http.Request) {
 		}
 		savedUI = true
 	}
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -360,7 +360,7 @@ func (s *Server) handleSlotAssetDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	endMut := s.beginUIMutation()
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(true)
 
 	respond(w, s.buildThemeStatusLocked())

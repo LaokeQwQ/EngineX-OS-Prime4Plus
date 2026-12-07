@@ -1037,7 +1037,7 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             run_tune()
             self.assertEqual((od / 'sampling_rate').read_text().strip(), '30000')
             self.assertEqual((od / 'io_is_busy').read_text().strip(), '1')
-            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '50')
+            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '20')
 
             # VM + Network sysctls
             expected_proc = {
@@ -1087,7 +1087,7 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             run_tune('--if-changed')
             self.assertEqual((od / 'sampling_rate').read_text().strip(), '20000')
             self.assertEqual((od / 'io_is_busy').read_text().strip(), '1')
-            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '30')
+            self.assertEqual((gpu / 'polling_interval').read_text().strip(), '16')
 
             # 3. Cool profile
             (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')

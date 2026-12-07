@@ -957,7 +957,7 @@ func (s *Server) handleAutoPalettePost(w http.ResponseWriter, r *http.Request) {
 		}
 		savedUI = true
 	}
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())

@@ -334,6 +334,8 @@ type Server struct {
 	bootPreviewSeq   atomic.Int64
 	themeRev         atomic.Int64
 	themeMu          sync.Mutex
+	themeNotifyMu    sync.Mutex
+	themeNotifyCh    chan struct{}
 }
 
 func New(cfg Config, jobs *Jobs) *Server {

@@ -87,7 +87,7 @@
 - **Pad LED brightness fix**: Fixes broken pad brightness control with startup sync, lock-free updates, and a smooth 10%–100% brightness curve.
 
 ### 6. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
-- **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (30/50/80 ms).
+- **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (16/20/80 ms).
 - **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default), monitoring both `MemAvailable` and 32-bit ARM `LowFree`. Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
 
 ### 7. Expanded Pioneer DJM/rekordbox FX & Color FX UX Overhaul

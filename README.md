@@ -87,7 +87,7 @@
 - **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
 
 ### 6. 播放感知自动 GC / 内存回收 / RK3288 性能调度
-- **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（30/50/80 ms），触控、波形缩放与多轨加载更跟手。
+- **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（16/20/80 ms），触控、列表滑动、波形缩放与多轨加载更跟手。
 - **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`），同时监测 `MemAvailable` 与 32 位 ARM `LowFree`。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
 
 ### 7. 先锋 DJM/rekordbox 扩展效果器与 Color FX 交互重构

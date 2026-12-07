@@ -45,6 +45,8 @@ const (
 	defaultGlassOpacity          = 52
 	minGlassOpacity              = 20
 	maxGlassOpacity              = 90
+	canonicalWallpaperWidth      = 1280
+	canonicalWallpaperHeight     = 800
 )
 
 var (
@@ -285,20 +287,27 @@ type wallpaperStatus struct {
 	URL       string `json:"url"`
 }
 
+type wallpaperBaselineSpec struct {
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Aspect string `json:"aspect"`
+}
+
 type themeStatusResponse struct {
-	UiTheme          string                      `json:"uiTheme"`
-	BootAnim         string                      `json:"bootAnim"`
-	StageLinqRelay   bool                        `json:"stageLinqRelay"`
-	ThemeRev         int64                       `json:"themeRev"`
-	BootPreviewSeq   int64                       `json:"bootPreviewSeq"`
-	Presets          []themePreset               `json:"presets"`
-	BootPresets      []bootAnimPreset            `json:"bootPresets"`
-	CustomTheme      customThemeFile             `json:"customTheme"`
-	BootSplash       themeAssetStatus            `json:"bootSplash"`
-	Wallpaper        wallpaperStatus             `json:"wallpaper"`
-	Slots            map[string]themeAssetStatus `json:"slots"`
-	SavedSkins       []savedSkinEntry            `json:"savedSkins"`
-	ExtractedPalette *ExtractedPalette           `json:"extractedPalette,omitempty"`
+	UiTheme           string                      `json:"uiTheme"`
+	BootAnim          string                      `json:"bootAnim"`
+	StageLinqRelay    bool                        `json:"stageLinqRelay"`
+	ThemeRev          int64                       `json:"themeRev"`
+	BootPreviewSeq    int64                       `json:"bootPreviewSeq"`
+	WallpaperBaseline wallpaperBaselineSpec       `json:"wallpaperBaseline"`
+	Presets           []themePreset               `json:"presets"`
+	BootPresets       []bootAnimPreset            `json:"bootPresets"`
+	CustomTheme       customThemeFile             `json:"customTheme"`
+	BootSplash        themeAssetStatus            `json:"bootSplash"`
+	Wallpaper         wallpaperStatus             `json:"wallpaper"`
+	Slots             map[string]themeAssetStatus `json:"slots"`
+	SavedSkins        []savedSkinEntry            `json:"savedSkins"`
+	ExtractedPalette  *ExtractedPalette           `json:"extractedPalette,omitempty"`
 }
 
 // stockStyleColors returns the exact Engine OS 5.4.0 EngineOS.UI.Style 1.0 stock defaults
@@ -606,6 +615,7 @@ func (s *Server) RegisterThemeRoutes() {
 	}{
 		{http.MethodGet, "", s.handleThemeGet},
 		{http.MethodPost, "", s.handleThemePost},
+		{http.MethodGet, "/watch", s.handleThemeWatch},
 		{http.MethodGet, "/preset-art/{id}", s.handlePresetArtGet},
 		{http.MethodGet, "/boot-splash", s.handleBootSplashGet},
 		{http.MethodPost, "/boot-splash", s.handleBootSplashPost},
@@ -1181,11 +1191,16 @@ func (s *Server) buildThemeStatusLocked() themeStatusResponse {
 	slots := s.loadDIYSlotStatusLocked(&ct)
 
 	return themeStatusResponse{
-		UiTheme:          ui.UiTheme,
-		BootAnim:         ui.BootAnim,
-		StageLinqRelay:   ui.StageLinqRelay,
-		ThemeRev:         s.themeRev.Load(),
-		BootPreviewSeq:   s.bootPreviewSeq.Load(),
+		UiTheme:        ui.UiTheme,
+		BootAnim:       ui.BootAnim,
+		StageLinqRelay: ui.StageLinqRelay,
+		ThemeRev:       s.themeRev.Load(),
+		BootPreviewSeq: s.bootPreviewSeq.Load(),
+		WallpaperBaseline: wallpaperBaselineSpec{
+			Width:  canonicalWallpaperWidth,
+			Height: canonicalWallpaperHeight,
+			Aspect: "16:10",
+		},
 		Presets:          builtinThemePresets(),
 		BootPresets:      builtinBootAnimPresets(),
 		CustomTheme:      ct,
@@ -1194,6 +1209,155 @@ func (s *Server) buildThemeStatusLocked() themeStatusResponse {
 		Slots:            slots,
 		SavedSkins:       s.listSavedSkinsLocked(ui.UiTheme, ct.ActiveSkinID),
 		ExtractedPalette: ct.Palette,
+	}
+}
+
+func (s *Server) themeWatchChan() <-chan struct{} {
+	s.themeNotifyMu.Lock()
+	defer s.themeNotifyMu.Unlock()
+	if s.themeNotifyCh == nil {
+		s.themeNotifyCh = make(chan struct{})
+	}
+	return s.themeNotifyCh
+}
+
+func (s *Server) notifyThemeWatchers() {
+	s.themeNotifyMu.Lock()
+	if s.themeNotifyCh != nil {
+		close(s.themeNotifyCh)
+		s.themeNotifyCh = make(chan struct{})
+	}
+	s.themeNotifyMu.Unlock()
+}
+
+func (s *Server) bumpThemeRev() int64 {
+	rev := s.themeRev.Add(1)
+	s.notifyThemeWatchers()
+	return rev
+}
+
+func (s *Server) bumpBootPreviewSeq() int64 {
+	seq := s.bootPreviewSeq.Add(1)
+	s.notifyThemeWatchers()
+	return seq
+}
+
+type themeWatchEvent struct {
+	ThemeRev       int64  `json:"themeRev"`
+	BootPreviewSeq int64  `json:"bootPreviewSeq"`
+	UiTheme        string `json:"uiTheme"`
+	BootAnim       string `json:"bootAnim"`
+	BootSplashFile string `json:"bootSplashFile"`
+	Changed        bool   `json:"changed"`
+}
+
+func (s *Server) snapshotThemeWatchEvent() themeWatchEvent {
+	s.themeMu.Lock()
+	defer s.themeMu.Unlock()
+	s.uiMu.Lock()
+	ui := s.loadUI()
+	s.uiMu.Unlock()
+	splashFile := ""
+	if file, _, _, ok := s.findBootSplashLocked(); ok {
+		splashFile = file
+	}
+	return themeWatchEvent{
+		ThemeRev:       s.themeRev.Load(),
+		BootPreviewSeq: s.bootPreviewSeq.Load(),
+		UiTheme:        ui.UiTheme,
+		BootAnim:       ui.BootAnim,
+		BootSplashFile: splashFile,
+	}
+}
+
+// handleThemeWatch provides an instant (<10ms) localhost long-poll wakeup for on-deck QML
+// whenever WebUI changes the active DreamSkin, custom theme, wallpaper, or triggers a
+// Boot Animation Preview — eliminating the up-to-3s blind poll lag at zero idle CPU.
+func (s *Server) handleThemeWatch(w http.ResponseWriter, r *http.Request) {
+	if !s.requireThemeLocalGuard(w, r) {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	q := r.URL.Query()
+	hasFilter := q.Has("themeRev") || q.Has("bootPreviewSeq") || q.Has("uiTheme") || q.Has("bootAnim")
+	wantThemeRev, hasThemeRev := int64(0), false
+	if raw := strings.TrimSpace(q.Get("themeRev")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			wantThemeRev, hasThemeRev = n, true
+		}
+	}
+	wantPreviewSeq, hasPreviewSeq := int64(0), false
+	if raw := strings.TrimSpace(q.Get("bootPreviewSeq")); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			wantPreviewSeq, hasPreviewSeq = n, true
+		}
+	}
+	wantUiTheme := strings.TrimSpace(q.Get("uiTheme"))
+	wantBootAnim := strings.TrimSpace(q.Get("bootAnim"))
+
+	timeout := 20 * time.Second
+	if raw := strings.TrimSpace(q.Get("timeoutMs")); raw != "" {
+		if ms, err := strconv.Atoi(raw); err == nil {
+			if ms < 50 {
+				ms = 50
+			} else if ms > 25000 {
+				ms = 25000
+			}
+			timeout = time.Duration(ms) * time.Millisecond
+		}
+	}
+
+	isDiff := func(ev themeWatchEvent) bool {
+		if hasThemeRev && ev.ThemeRev != wantThemeRev {
+			return true
+		}
+		if hasPreviewSeq && ev.BootPreviewSeq != wantPreviewSeq {
+			return true
+		}
+		if wantUiTheme != "" && ev.UiTheme != wantUiTheme {
+			return true
+		}
+		if wantBootAnim != "" && ev.BootAnim != wantBootAnim {
+			return true
+		}
+		return false
+	}
+
+	// Subscribe BEFORE snapshotting so concurrent mutations can never be missed.
+	ch := s.themeWatchChan()
+	ev := s.snapshotThemeWatchEvent()
+	if !hasFilter {
+		respond(w, ev)
+		return
+	}
+	if isDiff(ev) {
+		ev.Changed = true
+		respond(w, ev)
+		return
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ch:
+			ch = s.themeWatchChan()
+			ev = s.snapshotThemeWatchEvent()
+			if isDiff(ev) {
+				ev.Changed = true
+				respond(w, ev)
+				return
+			}
+		case <-timer.C:
+			ev = s.snapshotThemeWatchEvent()
+			ev.Changed = isDiff(ev)
+			respond(w, ev)
+			return
+		case <-s.closed:
+			return
+		case <-r.Context().Done():
+			return
+		}
 	}
 }
 
@@ -1473,8 +1637,8 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 		savedUI = true
 	}
 
-	s.themeRev.Add(1)
 	s.writeBootSplashConfigQMLLocked()
+	s.bumpThemeRev()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -1592,6 +1756,7 @@ func (s *Server) handleBootSplashPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeBootSplashConfigQMLLocked()
+	s.notifyThemeWatchers()
 	endMut(false)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -1626,8 +1791,8 @@ func (s *Server) handleBootSplashDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	s.uiMu.Unlock()
 
-	s.themeRev.Add(1)
 	s.writeBootSplashConfigQMLLocked()
+	s.bumpThemeRev()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -1739,7 +1904,7 @@ func (s *Server) handleWallpaperPost(w http.ResponseWriter, r *http.Request) {
 			savedUI = true
 		}
 	}
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(!savedUI)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -1766,7 +1931,7 @@ func (s *Server) handleWallpaperDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	endMut := s.beginUIMutation()
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(true)
 
 	respond(w, s.buildThemeStatusLocked())
@@ -1777,7 +1942,7 @@ func (s *Server) handleBootPreviewPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endMut := s.beginUIMutation()
-	seq := s.bootPreviewSeq.Add(1)
+	seq := s.bumpBootPreviewSeq()
 	endMut(true)
 	respond(w, map[string]any{
 		"ok":             true,
@@ -1992,7 +2157,7 @@ func (s *Server) applySavedSkinLocked(id string) error {
 		endMut(false)
 		return saveErr
 	}
-	s.themeRev.Add(1)
+	s.bumpThemeRev()
 	endMut(false)
 	return nil
 }

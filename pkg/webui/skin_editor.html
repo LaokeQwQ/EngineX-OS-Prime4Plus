@@ -313,8 +313,55 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
 .boot-btn{padding:10px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.03);text-align:left;font-weight:600;font-size:13px}
 .boot-btn.on{border-color:var(--accent);background:rgba(245,184,65,.15);color:#ffe4a0}
 
+/* Canonical Baseline Chip & Interactive 1280x800 Crop Modal */
+.baseline-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:rgba(56,232,213,.11);border:1px solid rgba(56,232,213,.32);color:#9bf3e9;font-size:10.5px;font-weight:700;font-family:var(--mono);letter-spacing:.02em}
+.crop-backdrop{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(3,5,10,.82);backdrop-filter:blur(10px)}
+.crop-modal{width:min(860px,100%);max-height:94vh;overflow:auto;border-radius:18px;background:linear-gradient(180deg,#111726,#0b0f19);border:1px solid rgba(255,255,255,.16);box-shadow:0 28px 80px rgba(0,0,0,.72);display:flex;flex-direction:column;gap:12px;padding:16px 18px}
+.crop-hdr{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.crop-hdr-l{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.crop-hdr h3{margin:0;font-size:15.5px;letter-spacing:.01em}
+.crop-dim-pill{padding:3px 9px;border-radius:999px;background:rgba(245,184,65,.14);border:1px solid rgba(245,184,65,.38);color:#ffe29b;font-family:var(--mono);font-size:11px;font-weight:700}
+.crop-stage{position:relative;width:100%;aspect-ratio:16/10;border-radius:12px;overflow:hidden;background:#05070c;border:1.5px solid rgba(245,184,65,.55);box-shadow:inset 0 0 0 1px rgba(255,255,255,.08);cursor:grab;touch-action:none;user-select:none}
+.crop-stage:active{cursor:grabbing}
+.crop-stage canvas{display:block;width:100%;height:100%}
+.crop-grid{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(to right,rgba(255,255,255,.22) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.22) 1px,transparent 1px);background-size:33.333% 33.333%;background-position:33.333% 33.333%;opacity:.55}
+.crop-safe{position:absolute;inset:0;pointer-events:none}
+.crop-safe-top{position:absolute;left:0;right:0;top:0;height:10%;background:rgba(6,10,18,.38);border-bottom:1px dashed rgba(56,232,213,.65);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:rgba(155,243,233,.9);letter-spacing:.06em}
+.crop-safe-bot{position:absolute;left:0;right:0;bottom:0;height:11%;background:rgba(6,10,18,.38);border-top:1px dashed rgba(56,232,213,.65);display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700;color:rgba(155,243,233,.9);letter-spacing:.06em}
+.crop-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:12px;background:rgba(255,255,255,.03);border:1px solid var(--line)}
+.crop-zoom-wrap{display:flex;align-items:center;gap:8px;flex:1;min-width:210px}
+.crop-zoom-wrap b{font-family:var(--mono);font-size:12px;min-width:42px;text-align:right}
+.crop-quick{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.crop-toggles{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.crop-toggles label{display:inline-flex;align-items:center;gap:5px;cursor:pointer;font-weight:600}
+.crop-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.crop-note{font-size:11.5px;color:var(--muted)}
+
+/* 1:1 Control Center Tiles & Redesigned Color FX Tile Preview */
+.p4-cc-tiles-wrap{flex:1;padding:3% 4.2% 2%;display:flex;flex-direction:column;justify-content:space-between;min-height:0}
+.p4-cc-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:2.2%;align-content:start}
+.p4-tile{border-radius:11px;padding:7% 8%;display:flex;flex-direction:column;justify-content:space-between;gap:7%;aspect-ratio:256/104;border:1px solid rgba(255,255,255,.12);position:relative;overflow:hidden}
+.p4-tile-top{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:clamp(8px,.9vw,11.5px);font-weight:600}
+.p4-tile-segs{display:grid;grid-template-columns:repeat(3,1fr);gap:3px;flex:1}
+.p4-tile-seg{border-radius:6px;display:grid;place-items:center;font-size:clamp(6.5px,.72vw,9.5px);font-weight:700;border:1px solid rgba(255,255,255,.14)}
+.p4-cfx-topline{position:absolute;top:0;left:9%;right:9%;height:2px;border-radius:1px}
+.p4-cfx-led{width:7px;height:7px;border-radius:50%;flex:none}
+.p4-cfx-pill{padding:1.5px 7px;border-radius:999px;font-size:clamp(6.5px,.72vw,9.5px);font-weight:800;letter-spacing:.03em;border:1px solid rgba(255,255,255,.28)}
+.p4-cfx-well{flex:1;border-radius:8px;background:rgba(8,10,18,.56);border:1px solid rgba(255,255,255,.12);padding:3px;display:grid;grid-template-columns:16% 1fr 16%;gap:3px;align-items:stretch}
+.p4-cfx-step{border-radius:6px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.11);display:grid;place-items:center;font-size:clamp(10px,1.15vw,15px);font-weight:700}
+.p4-cfx-pick{border-radius:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative;padding:0 5px}
+.p4-cfx-pick-bar{position:absolute;left:3px;top:18%;bottom:18%;width:2.5px;border-radius:2px}
+.p4-cfx-pick-name{font-size:clamp(8px,.9vw,11.5px);font-weight:700;line-height:1.05;white-space:nowrap}
+.p4-cfx-leds{display:flex;gap:3px}
+.p4-cfx-leds i{font-style:normal;font-size:clamp(5.5px,.6vw,7.8px);font-weight:800;padding:1px 4px;border-radius:3px;line-height:1.1}
+.p4-cc-uber{height:15%;display:grid;grid-template-columns:repeat(4,1fr);gap:2.4%;margin-top:auto}
+.p4-uber-btn{border-radius:9px;border:1px solid rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center;gap:6px;font-size:clamp(8px,.9vw,11.5px);font-weight:600}
+.p4-cc-subswitch{display:inline-flex;gap:3px;background:rgba(255,255,255,.05);padding:2.5px;border-radius:8px;border:1px solid var(--line)}
+.p4-cc-subswitch button{border:0;background:transparent;color:var(--muted);padding:3px 9px;border-radius:6px;font-size:11px;font-weight:600}
+.p4-cc-subswitch button.on{background:rgba(56,232,213,.18);color:#a7f6ed}
+
 /* Toast */
-.toast{position:fixed;right:18px;bottom:18px;z-index:90;padding:10px 15px;border-radius:11px;background:rgba(12,17,28,.95);border:1px solid var(--line2);color:var(--ink);font-size:13px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.55);opacity:0;transform:translateY(10px);pointer-events:none;transition:.2s}
+.toast{position:fixed;right:18px;bottom:18px;z-index:140;padding:10px 15px;border-radius:11px;background:rgba(12,17,28,.95);border:1px solid var(--line2);color:var(--ink);font-size:13px;font-weight:600;box-shadow:0 12px 30px rgba(0,0,0,.55);opacity:0;transform:translateY(10px);pointer-events:none;transition:.2s}
 .toast.show{opacity:1;transform:translateY(0)}
 .toast.err{border-color:rgba(255,85,104,.55);color:#ffb0ba}
 .toast.ok{border-color:rgba(46,229,157,.5);color:#a7f8d6}
@@ -398,6 +445,10 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
             <button class="vpill" data-view="ime" id="vpIme"></button>
           </div>
           <div class="stage-meta">
+            <div class="p4-cc-subswitch" id="ccSubSwitch" hidden>
+              <button type="button" class="on" data-ccsub="tiles" id="ccSubTiles"></button>
+              <button type="button" data-ccsub="about" id="ccSubAbout"></button>
+            </div>
             <span class="contrast-pill" id="contrastPill">AAA 9.2:1</span>
             <button class="btn sm" id="btnAutoContrast" hidden></button>
             <button class="btn sm" id="btnUndo" disabled>↶</button>
@@ -467,7 +518,10 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
         <!-- TAB 1: MULTI-SCENE ARTWORK & FRAMING -->
         <div class="dock-pane on" id="dpaneScenes">
           <div class="card">
-            <h3><span id="lblMultiScene"></span><button class="btn xs" id="btnResetFraming"></button></h3>
+            <h3>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap"><span id="lblMultiScene"></span><span class="baseline-chip" id="baselineChip">1280×800 · 16:10</span></span>
+              <button class="btn xs" id="btnResetFraming"></button>
+            </h3>
             <div class="slot-grid" id="sceneSlotGrid">
               <div class="slot-card on" id="slotCardMain">
                 <div class="slot-thumb" id="slotThumbMain"><img id="slotImgMain" alt="" hidden><div class="slot-empty" id="slotEmptyMain">—</div><span class="slot-badge-pill" id="slotPillMain" hidden>ON</span></div>
@@ -475,6 +529,7 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
                   <b id="lblSlotMain"></b>
                   <div class="slot-btns">
                     <button type="button" class="btn xs" id="btnUploadArt"></button>
+                    <button type="button" class="btn xs" id="btnCropArt" title="1280×800 Crop" disabled>✂</button>
                     <button type="button" class="btn xs danger" id="btnClearArt">×</button>
                   </div>
                 </div>
@@ -485,6 +540,7 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
                   <b id="lblSlotBrowser"></b>
                   <div class="slot-btns">
                     <button type="button" class="btn xs" id="btnUploadBrowser"></button>
+                    <button type="button" class="btn xs" id="btnCropBrowser" title="1280×800 Crop" disabled>✂</button>
                     <button type="button" class="btn xs danger" id="btnClearBrowser" disabled>×</button>
                   </div>
                 </div>
@@ -495,6 +551,7 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
                   <b id="lblSlotControl"></b>
                   <div class="slot-btns">
                     <button type="button" class="btn xs" id="btnUploadControl"></button>
+                    <button type="button" class="btn xs" id="btnCropControl" title="1280×800 Crop" disabled>✂</button>
                     <button type="button" class="btn xs danger" id="btnClearControl" disabled>×</button>
                   </div>
                 </div>
@@ -681,6 +738,53 @@ input[type=range]{width:100%;accent-color:var(--accent);cursor:pointer;margin:0}
   </section>
 </div>
 
+<div class="crop-backdrop" id="cropModal" role="dialog" aria-modal="true" hidden>
+  <div class="crop-modal">
+    <div class="crop-hdr">
+      <div class="crop-hdr-l">
+        <h3 id="cropTitle"></h3>
+        <span class="baseline-chip" id="cropTargetChip"></span>
+        <span class="crop-dim-pill" id="cropDimPill">1280×800</span>
+      </div>
+      <button type="button" class="btn sm" id="cropCloseBtn" aria-label="Close">×</button>
+    </div>
+    <div class="crop-stage" id="cropStage">
+      <canvas id="cropCanvas" width="1280" height="800"></canvas>
+      <div class="crop-grid" id="cropGrid"></div>
+      <div class="crop-safe" id="cropSafe" hidden>
+        <div class="crop-safe-top" id="cropSafeTop">TOP BAR / SEARCH</div>
+        <div class="crop-safe-bot" id="cropSafeBot">4-DECK STATUS BAR</div>
+      </div>
+    </div>
+    <div class="crop-bar">
+      <div class="crop-zoom-wrap">
+        <span id="lblCropZoom" style="font-size:12px;color:var(--muted);font-weight:600"></span>
+        <button type="button" class="btn xs" id="cropZoomOut">−</button>
+        <input type="range" id="rngCropZoom" min="100" max="300" step="1" value="100" style="flex:1">
+        <button type="button" class="btn xs" id="cropZoomIn">+</button>
+        <b id="valCropZoom">100%</b>
+      </div>
+      <div class="crop-quick">
+        <button type="button" class="btn xs" id="cropAlignCenter"></button>
+        <button type="button" class="btn xs" id="cropAlignTop"></button>
+        <button type="button" class="btn xs" id="cropAlignBot"></button>
+        <button type="button" class="btn xs" id="cropResetBtn"></button>
+      </div>
+      <div class="crop-toggles">
+        <label><input type="checkbox" id="chkCropGrid" checked><span id="lblCropGrid"></span></label>
+        <label><input type="checkbox" id="chkCropSafe"><span id="lblCropSafe"></span></label>
+      </div>
+    </div>
+    <div class="crop-foot">
+      <span class="crop-note" id="cropNote"></span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" id="cropCancelBtn"></button>
+        <button type="button" class="btn primary" id="cropConfirmBtn"></button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -737,7 +841,12 @@ const I18N = {
     recipes:{stock:'原厂四色', bocchi:'结束乐队', cyber:'赛博霓虹', club:'黑金俱乐部', aurora:'极光冰川'},
     presetDesc:{'stock':'纯净原厂 Engine OS 界面，一键无损还原','gothic-void':'暗金虚空圣殿 · 曜石磨砂玻璃 + 熔金高亮','cyber-booth':'雨夜赛博都会 · 深靛玻璃 + 电光青粉','aurora-nebula':'极光星空湖影 · 钴蓝玻璃 + 极光青绿','sakura-night':'月夜樱庭灯影 · 绯紫玻璃 + 樱粉暖琥珀'},
     presetName:{'stock':'Denon 原厂','gothic-void':'虚空圣殿','cyber-booth':'赛博夜城','aurora-nebula':'极光星海','sakura-night':'夜樱微光'},
-    bootNames:{'stock':'Denon 原厂','cyber':'赛博脉冲','vinyl':'黑胶旋转','minimal':'极简暗黑','custom':'自定义上传'}
+    bootNames:{'stock':'Denon 原厂','cyber':'赛博脉冲','vinyl':'黑胶旋转','minimal':'极简暗黑','custom':'自定义上传'},
+    baselineChip:'基准 1280×800 · 16:10', ccSubTiles:'快捷磁贴', ccSubAbout:'设置 / 关于',
+    cropTitle:'剪裁为 PRIME 4+ 基准画幅', cropZoom:'缩放', cropCenter:'居中铺满', cropTop:'顶对齐', cropBot:'底对齐', cropReset:'重置',
+    cropGrid:'三分构图线', cropSafe:'安全区参考', cropCancel:'取消', cropConfirm:'确认剪裁并上传 (1280×800)',
+    cropNote:'以内置主题 1280×800 (16:10) 为基准：拖动平移 / 滚轮缩放，自动无黑边满屏输出。',
+    cropDim:'原图 {0}×{1} → 1280×800 · 无黑边', cropSlotBoot:'开机静态图', cropLoadErr:'无法读取所选图片，请换一张 PNG/JPG/WebP'
   },
   'zh-Hant': {
     tabGallery:'皮膚庫', tabStudio:'DIY 工坊', tabBoot:'開機動畫',
@@ -788,7 +897,12 @@ const I18N = {
     recipes:{stock:'原廠四色', bocchi:'結束樂隊', cyber:'賽博霓虹', club:'黑金俱樂部', aurora:'極光冰川'},
     presetDesc:{'stock':'純淨原廠 Engine OS 介面，一鍵無損還原','gothic-void':'暗金虛空聖殿 · 曜石磨砂玻璃 + 熔金高亮','cyber-booth':'雨夜賽博都會 · 深靛玻璃 + 電光青粉','aurora-nebula':'極光星空湖影 · 鈷藍玻璃 + 極光青綠','sakura-night':'月夜櫻庭燈影 · 緋紫玻璃 + 櫻粉暖琥珀'},
     presetName:{'stock':'Denon 原廠','gothic-void':'虛空聖殿','cyber-booth':'賽博夜城','aurora-nebula':'極光星海','sakura-night':'夜櫻微光'},
-    bootNames:{'stock':'Denon 原廠','cyber':'賽博脈衝','vinyl':'黑膠旋轉','minimal':'極簡暗黑','custom':'自訂上傳'}
+    bootNames:{'stock':'Denon 原廠','cyber':'賽博脈衝','vinyl':'黑膠旋轉','minimal':'極簡暗黑','custom':'自訂上傳'},
+    baselineChip:'基準 1280×800 · 16:10', ccSubTiles:'快捷磁貼', ccSubAbout:'設定 / 關於',
+    cropTitle:'剪裁為 PRIME 4+ 基準畫幅', cropZoom:'縮放', cropCenter:'置中鋪滿', cropTop:'頂對齊', cropBot:'底對齊', cropReset:'重設',
+    cropGrid:'三分構圖線', cropSafe:'安全區參考', cropCancel:'取消', cropConfirm:'確認剪裁並上傳 (1280×800)',
+    cropNote:'以內建主題 1280×800 (16:10) 為基準：拖動平移 / 滾輪縮放，自動無黑邊滿螢幕輸出。',
+    cropDim:'原圖 {0}×{1} → 1280×800 · 無黑邊', cropSlotBoot:'開機靜態圖', cropLoadErr:'無法讀取所選圖片，請更換 PNG/JPG/WebP'
   },
   'en': {
     tabGallery:'Skin Library', tabStudio:'DIY Studio', tabBoot:'Boot Animation',
@@ -839,7 +953,12 @@ const I18N = {
     recipes:{stock:'Denon Stock', bocchi:'Kessoku 4', cyber:'Cyber Neon', club:'Gold Club', aurora:'Aurora Ice'},
     presetDesc:{'stock':'Original Denon Engine OS look · 1-click reset','gothic-void':'Obsidian gothic cathedral & molten gold smoked glass','cyber-booth':'Rain-slick neo-Tokyo neon cyan & magenta glass','aurora-nebula':'Milky Way & boreal lake luminous teal glass','sakura-night':'Moonlit Kyoto sakura garden & rose-plum glass'},
     presetName:{'stock':'Denon Stock','gothic-void':'Gothic Void','cyber-booth':'Cyber Booth','aurora-nebula':'Aurora Nebula','sakura-night':'Sakura Midnight'},
-    bootNames:{'stock':'Denon Stock','cyber':'Cyber Pulse','vinyl':'Vinyl Spin','minimal':'Minimal Dark','custom':'Custom Upload'}
+    bootNames:{'stock':'Denon Stock','cyber':'Cyber Pulse','vinyl':'Vinyl Spin','minimal':'Minimal Dark','custom':'Custom Upload'},
+    baselineChip:'Baseline 1280×800 · 16:10', ccSubTiles:'Quick Tiles', ccSubAbout:'Settings / About',
+    cropTitle:'Crop to PRIME 4+ Baseline', cropZoom:'Zoom', cropCenter:'Center', cropTop:'Top', cropBot:'Bottom', cropReset:'Reset',
+    cropGrid:'Thirds Grid', cropSafe:'HUD Safe Area', cropCancel:'Cancel', cropConfirm:'Crop & Upload (1280×800)',
+    cropNote:'Locked to built-in 1280×800 (16:10) baseline: drag to pan & scroll to zoom with zero black bars.',
+    cropDim:'Source {0}×{1} → 1280×800 · No Bars', cropSlotBoot:'Static Boot Splash', cropLoadErr:'Could not decode image (use PNG/JPG/WebP)'
   },
   'es': {
     tabGallery:'Biblioteca', tabStudio:'Estudio DIY', tabBoot:'Inicio 60fps',
@@ -890,9 +1009,17 @@ const I18N = {
     recipes:{stock:'Denon', bocchi:'Kessoku 4', cyber:'Ciber Neón', club:'Club Oro', aurora:'Aurora'},
     presetDesc:{'stock':'Aspecto original de Engine OS','gothic-void':'Catedral obsidiana y cristal dorado','cyber-booth':'Neón ciber lluvioso en cian y magenta','aurora-nebula':'Aurora boreal y lago estrellado','sakura-night':'Jardín nocturno de sakura y cristal ciruela'},
     presetName:{'stock':'Denon Original','gothic-void':'Vacío Gótico','cyber-booth':'Cabina Ciber','aurora-nebula':'Nebulosa Aurora','sakura-night':'Sakura Nocturno'},
-    bootNames:{'stock':'Denon Original','cyber':'Pulso Ciber','vinyl':'Vinilo','minimal':'Oscuro minimalista','custom':'Personalizado'}
+    bootNames:{'stock':'Denon Original','cyber':'Pulso Ciber','vinyl':'Vinilo','minimal':'Oscuro minimalista','custom':'Personalizado'},
+    baselineChip:'Base 1280×800 · 16:10', ccSubTiles:'Accesos', ccSubAbout:'Ajustes / Acerca',
+    cropTitle:'Recortar a base PRIME 4+', cropZoom:'Zoom', cropCenter:'Centrar', cropTop:'Arriba', cropBot:'Abajo', cropReset:'Restablecer',
+    cropGrid:'Cuadrícula', cropSafe:'Zona segura', cropCancel:'Cancelar', cropConfirm:'Recortar y subir (1280×800)',
+    cropNote:'Base 1280×800 (16:10) igual a los temas integrados: arrastra y haz zoom sin bordes negros.',
+    cropDim:'Origen {0}×{1} → 1280×800 · Sin bordes', cropSlotBoot:'Inicio estático', cropLoadErr:'No se pudo leer la imagen (usa PNG/JPG/WebP)'
   }
 };
+
+const CANONICAL_W = 1280;
+const CANONICAL_H = 800;
 
 const STOCK_COLORS = {
   base01Color:'#0a0a0a', opaqueBase01Color:'#aa0a0a0a', surfaceCast01Color:'#aa0a0a0a',
@@ -927,6 +1054,7 @@ if (!I18N[lang]) lang = 'zh-Hans';
 let serverState = null;
 let mode = 'gallery';
 let stageView = 'library';
+let ccSubView = 'tiles';
 let dockTab = 'scenes';
 let dragMode = 'art';
 let comparingStock = false;
@@ -1895,42 +2023,127 @@ function renderStage() {
       )
     );
   } else if (stageView === 'settings') {
-    // 1:1 PRIME 4+ Control Center -> Settings -> About/Update (matching bocchi_about_icons.png!)
-    const ccTabs = [[icoGrid(i2),'控制中心',false], [icoLayout(i2),'布局',false], [icoUser(i2),'配置',false], [icoGear(a1),'设置',true]];
-    const subTabs = ['设备', '混音台', '效果', '麦克风', '服务', '关于 / 更新'];
-    mainBody = mkEl('div', { cls:'p4-cc', style:{ background:baseBg, color:f2 } },
-      mkEl('div', { cls:'p4-cc-hdr', style:{ background:s1 } },
-        ...ccTabs.map(([ico, lbl, on]) => mkEl('span', { cls:'p4-cc-tab', style:{ color:on ? a1 : f2 } }, ico, mkEl('span', { txt:lbl }))),
-        mkEl('span', { cls:'p4-cc-x' }, icoClose(i2))
-      ),
-      mkEl('div', { cls:'p4-cc-inner', style:{ background:s1 } },
-        mkEl('div', { cls:'p4-cc-subbar', style:{ background:s2 } },
-          ...subTabs.map((st, idx) => mkEl('div', { cls:'p4-cc-sub', txt:st, style:{
-            background: idx === 5 ? s3 : 'transparent',
-            color: idx === 5 ? a1 : f2
-          } }))
+    if (ccSubView === 'tiles') {
+      // 1:1 PRIME 4+ Control Center Quick Tiles featuring redesigned EngineX Color FX tile
+      const ccTabs = [[icoGrid(a1),'控制中心',true], [icoLayout(i2),'布局',false], [icoUser(i2),'配置',false], [icoGear(i2),'设置',false]];
+      const mkSimpleTile = (title, sub, active, segs) => mkEl('div', {
+        cls:'p4-tile',
+        style:{
+          background: active ? `linear-gradient(180deg, ${toCssAlpha(c.active01Color, 0.22)}, ${s2})` : s2,
+          borderColor: active ? toCssAlpha(c.active01Color, 0.52) : 'rgba(255,255,255,.12)',
+          color: f2
+        }
+      },
+        mkEl('div', { cls:'p4-tile-top' },
+          mkEl('span', { txt:title, style:{ color:f2 } }),
+          mkEl('span', { txt:sub, style:{ fontSize:'0.78em', color: active ? a1 : f1, fontWeight:'700' } })
         ),
-        mkEl('div', { cls:'p4-cc-panel' },
-          mkEl('div', { txt:'PRIME 4 PLUS', style:{ fontSize:'clamp(11px,1.2vw,15px)', fontWeight:'600', color:f2 } }),
-          mkEl('div', { txt:'EngineX OS · PRIME 4+ 5.4.0 (github.com/LaokeQwQ/EngineX-OS-Prime4Plus)', style:{ color:f1 } }),
-          mkEl('div', { txt:'网页控制台 http://enginex.lan:8080  ·  当前主题: ' + (draft.name || 'DreamSkin'), style:{ color:f2 } }),
-          mkEl('div', { cls:'p4-about-card', style:{ background:s2, borderLeftColor:a1 } },
-            mkEl('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:'8px' } },
-              mkEl('b', { txt:'EngineX OS · PRIME 4+ 专版', style:{ color:a1, fontSize:'clamp(9.5px,1.08vw,14px)' } }),
-              mkEl('span', { txt:'github.com/LaokeQwQ/EngineX-OS-Prime4Plus', style:{ fontSize:'clamp(7.5px,.76vw,10px)', padding:'2px 7px', borderRadius:'4px', background:s3, color:f1 } })
-            ),
-            mkEl('div', { txt:'• DreamSkin 2.0 梦幻 DIY 皮肤：多场景独立画作、5 种氛围遮罩、双色提取与贴纸签名', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } }),
-            mkEl('div', { txt:'• 26 键中文拼音输入法 & 曲库简拼检索：键盘底部一键切换、词频记忆与首字母搜索', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } }),
-            mkEl('div', { txt:'• 高端机型 Output EQ & 专业音频解锁：原生 10 段 Main / Booth / Zone Output EQ DSP、3 段 Stems EQ 与软削波 Limiter', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } })
+        segs ? mkEl('div', { cls:'p4-tile-segs' },
+          ...segs.map(([lbl, on]) => mkEl('div', {
+            cls:'p4-tile-seg',
+            txt:lbl,
+            style:{
+              background: on ? a1 : 'rgba(255,255,255,.06)',
+              color: on ? finv : f1,
+              borderColor: on ? a1 : 'rgba(255,255,255,.12)'
+            }
+          }))
+        ) : mkEl('div', { style:{ height:'4px', borderRadius:'2px', background: active ? a1 : 'rgba(255,255,255,.14)', width: active ? '72%' : '45%' } })
+      );
+      const hwLeds = [
+        ['F','#38bdf8'], ['E','#a78bfa'], ['W','#34d399'], ['N','#fbbf24']
+      ];
+      const cfxTile = mkEl('div', {
+        cls:'p4-tile',
+        style:{
+          background: `linear-gradient(180deg, ${toCssAlpha(c.surface03Color, 0.94)}, ${toCssAlpha(c.surface02Color, 0.92)})`,
+          borderColor: toCssAlpha(c.active01Color, 0.72),
+          boxShadow: `0 0 0 1px ${toCssAlpha(c.active01Color, 0.22)}, inset 0 1px 0 rgba(255,255,255,.09)`,
+          color: f2
+        }
+      },
+        mkEl('div', { cls:'p4-cfx-topline', style:{ background: a1 } }),
+        mkEl('div', { cls:'p4-tile-top' },
+          mkEl('div', { style:{ display:'flex', alignItems:'center', gap:'5px', minWidth:'0' } },
+            mkEl('span', { cls:'p4-cfx-led', style:{ background: a1, boxShadow:`0 0 8px ${a1}` } }),
+            mkEl('span', { txt:'Color FX', style:{ color:f2, fontWeight:'700' } })
           ),
-          mkEl('div', { cls:'p4-scrollbar', style:{ top:'6%', bottom:'6%' } })
+          mkEl('span', { cls:'p4-cfx-pill', txt:'4-BTN', style:{ background: stems, color: pickInverseInk(Object.values(parseHex(c.stemsEnabledColor)).slice(1)).hex, borderColor:'rgba(255,255,255,.32)' } })
+        ),
+        mkEl('div', { cls:'p4-cfx-well' },
+          mkEl('div', { cls:'p4-cfx-step', txt:'‹', style:{ color:f2 } }),
+          mkEl('div', { cls:'p4-cfx-pick', style:{ background: toCssAlpha(c.active01Color, 0.14), border:'1px solid ' + toCssAlpha(c.active01Color, 0.42) } },
+            mkEl('span', { cls:'p4-cfx-pick-bar', style:{ background: a1 } }),
+            mkEl('span', { cls:'p4-cfx-pick-name', txt:'Crush', style:{ color:f2 } }),
+            mkEl('div', { cls:'p4-cfx-leds' },
+              ...hwLeds.map(([ch, hex]) => mkEl('i', { txt:ch, style:{ background: hex, color:'#090b12' } }))
+            )
+          ),
+          mkEl('div', { cls:'p4-cfx-step', txt:'›', style:{ color:f2 } })
         )
-      ),
-      mkEl('div', { cls:'p4-cc-foot', style:{ background:s1, color:f2 } },
-        mkEl('span', { txt:'固件更新模式' }),
-        mkEl('span', { txt:'选项', style:{ padding:'5px 24px', borderRadius:'4px', background:s3, color:f2 } })
-      )
-    );
+      );
+      mainBody = mkEl('div', { cls:'p4-cc', style:{ background:baseBg, color:f2 } },
+        mkEl('div', { cls:'p4-cc-hdr', style:{ background:s1 } },
+          ...ccTabs.map(([ico, lbl, on]) => mkEl('span', { cls:'p4-cc-tab', style:{ color:on ? a1 : f2 } }, ico, mkEl('span', { txt:lbl }))),
+          mkEl('span', { cls:'p4-cc-x' }, icoClose(i2))
+        ),
+        mkEl('div', { cls:'p4-cc-tiles-wrap' },
+          mkEl('div', { cls:'p4-cc-grid' },
+            mkSimpleTile('Wi-Fi', 'ON', true),
+            mkSimpleTile('Bluetooth', 'OFF', false),
+            mkSimpleTile('Quantize', 'ON', true),
+            cfxTile,
+            mkSimpleTile('Screen', '85%', false, [['Low',false],['Mid',false],['Max',true]]),
+            mkSimpleTile('Sync', 'BPM', true),
+            mkSimpleTile('Engine Lighting', 'DMX', false),
+            mkSimpleTile('Day Mode', 'OFF', false)
+          ),
+          mkEl('div', { cls:'p4-cc-uber' },
+            mkEl('div', { cls:'p4-uber-btn', style:{ background:s2, color:f2 } }, mkEl('span', { txt:'Source' })),
+            mkEl('div', { cls:'p4-uber-btn', style:{ background:s2, color:f2 } }, mkEl('span', { txt:'Mixer' })),
+            mkEl('div', { cls:'p4-uber-btn', style:{ background:s2, color:f2 } }, mkEl('span', { txt:'Record' })),
+            mkEl('div', { cls:'p4-uber-btn', style:{ background:s2, color:a1, borderColor:toCssAlpha(c.active01Color, 0.35) } }, mkEl('span', { txt:'User Profile' }))
+          )
+        )
+      );
+    } else {
+      // 1:1 PRIME 4+ Control Center -> Settings -> About/Update (matching bocchi_about_icons.png!)
+      const ccTabs = [[icoGrid(i2),'控制中心',false], [icoLayout(i2),'布局',false], [icoUser(i2),'配置',false], [icoGear(a1),'设置',true]];
+      const subTabs = ['设备', '混音台', '效果', '麦克风', '服务', '关于 / 更新'];
+      mainBody = mkEl('div', { cls:'p4-cc', style:{ background:baseBg, color:f2 } },
+        mkEl('div', { cls:'p4-cc-hdr', style:{ background:s1 } },
+          ...ccTabs.map(([ico, lbl, on]) => mkEl('span', { cls:'p4-cc-tab', style:{ color:on ? a1 : f2 } }, ico, mkEl('span', { txt:lbl }))),
+          mkEl('span', { cls:'p4-cc-x' }, icoClose(i2))
+        ),
+        mkEl('div', { cls:'p4-cc-inner', style:{ background:s1 } },
+          mkEl('div', { cls:'p4-cc-subbar', style:{ background:s2 } },
+            ...subTabs.map((st, idx) => mkEl('div', { cls:'p4-cc-sub', txt:st, style:{
+              background: idx === 5 ? s3 : 'transparent',
+              color: idx === 5 ? a1 : f2
+            } }))
+          ),
+          mkEl('div', { cls:'p4-cc-panel' },
+            mkEl('div', { txt:'PRIME 4 PLUS', style:{ fontSize:'clamp(11px,1.2vw,15px)', fontWeight:'600', color:f2 } }),
+            mkEl('div', { txt:'EngineX OS · PRIME 4+ 5.4.0 (github.com/LaokeQwQ/EngineX-OS-Prime4Plus)', style:{ color:f1 } }),
+            mkEl('div', { txt:'网页控制台 http://enginex.lan:8080  ·  当前主题: ' + (draft.name || 'DreamSkin'), style:{ color:f2 } }),
+            mkEl('div', { cls:'p4-about-card', style:{ background:s2, borderLeftColor:a1 } },
+              mkEl('div', { style:{ display:'flex', justifyContent:'space-between', alignItems:'center', gap:'8px' } },
+                mkEl('b', { txt:'EngineX OS · PRIME 4+ 专版', style:{ color:a1, fontSize:'clamp(9.5px,1.08vw,14px)' } }),
+                mkEl('span', { txt:'github.com/LaokeQwQ/EngineX-OS-Prime4Plus', style:{ fontSize:'clamp(7.5px,.76vw,10px)', padding:'2px 7px', borderRadius:'4px', background:s3, color:f1 } })
+              ),
+              mkEl('div', { txt:'• DreamSkin 2.0 梦幻 DIY 皮肤：多场景独立画作、5 种氛围遮罩、双色提取与贴纸签名', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } }),
+              mkEl('div', { txt:'• 26 键中文拼音输入法 & 曲库简拼检索：键盘底部一键切换、词频记忆与首字母搜索', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } }),
+              mkEl('div', { txt:'• 高端机型 Output EQ & 专业音频解锁：原生 10 段 Main / Booth / Zone Output EQ DSP、3 段 Stems EQ 与软削波 Limiter', style:{ color:f1, fontSize:'clamp(7.5px,.8vw,10.5px)' } })
+            ),
+            mkEl('div', { cls:'p4-scrollbar', style:{ top:'6%', bottom:'6%' } })
+          )
+        ),
+        mkEl('div', { cls:'p4-cc-foot', style:{ background:s1, color:f2 } },
+          mkEl('span', { txt:'固件更新模式' }),
+          mkEl('span', { txt:'选项', style:{ padding:'5px 24px', borderRadius:'4px', background:s3, color:f2 } })
+        )
+      );
+    }
   } else if (stageView === 'eq') {
     // 1:1 PRIME 4+ 10-Band Main / Booth / Zone Output EQ Overlay (matching bocchi_output_eq.png!)
     const freqs = ['30Hz','60Hz','125Hz','250Hz','500Hz','1kHz','2kHz','4kHz','8kHz','16kHz'];
@@ -2105,6 +2318,9 @@ function syncStudioControls() {
   syncSlotCardUI('slotImgMain', 'slotEmptyMain', 'slotPillMain', null, draft.artPreviewUrl, '—');
   syncSlotCardUI('slotImgBrowser', 'slotEmptyBrowser', 'slotPillBrowser', 'btnClearBrowser', draft.slots.browser, t('slotFallback'));
   syncSlotCardUI('slotImgControl', 'slotEmptyControl', 'slotPillControl', 'btnClearControl', draft.slots.control, t('slotFallback'));
+  if ($('btnCropArt')) $('btnCropArt').disabled = !draft.artPreviewUrl;
+  if ($('btnCropBrowser')) $('btnCropBrowser').disabled = !draft.slots.browser;
+  if ($('btnCropControl')) $('btnCropControl').disabled = !draft.slots.control;
   $('slotCardMain').classList.toggle('on', stageView === 'perf' || stageView === 'ime');
   $('slotCardBrowser').classList.toggle('on', stageView === 'library');
   $('slotCardControl').classList.toggle('on', stageView === 'settings');
@@ -2178,10 +2394,193 @@ function renderAdvTokens() {
   }
 }
 
+// --- Interactive 1280x800 (16:10) Canonical Baseline Image Cropper (Zero Black Bars) ---
+const cropper = {
+  open: false, img: null, objUrl: '', fileName: 'artwork',
+  nw: 0, nh: 0, baseScale: 1, zoom: 1, offX: 0, offY: 0,
+  onConfirm: null, dragging: false, startX: 0, startY: 0, origOffX: 0, origOffY: 0
+};
+
+function cropClamp() {
+  if (!cropper.img || !cropper.nw || !cropper.nh) return;
+  const dw = cropper.nw * cropper.baseScale * cropper.zoom;
+  const dh = cropper.nh * cropper.baseScale * cropper.zoom;
+  cropper.offX = Math.min(0, Math.max(CANONICAL_W - dw, cropper.offX));
+  cropper.offY = Math.min(0, Math.max(CANONICAL_H - dh, cropper.offY));
+}
+
+function cropDraw() {
+  const cv = $('cropCanvas');
+  if (!cv || !cropper.img) return;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#05070c';
+  ctx.fillRect(0, 0, CANONICAL_W, CANONICAL_H);
+  cropClamp();
+  const dw = cropper.nw * cropper.baseScale * cropper.zoom;
+  const dh = cropper.nh * cropper.baseScale * cropper.zoom;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(cropper.img, cropper.offX, cropper.offY, dw, dh);
+  const zPct = Math.round(cropper.zoom * 100);
+  $('rngCropZoom').value = zPct;
+  $('valCropZoom').textContent = zPct + '%';
+}
+
+function cropSetZoom(nextZoom, anchorX, anchorY) {
+  const z = Math.max(1.0, Math.min(3.0, nextZoom));
+  const ax = anchorX === undefined ? CANONICAL_W / 2 : anchorX;
+  const ay = anchorY === undefined ? CANONICAL_H / 2 : anchorY;
+  const ratio = z / cropper.zoom;
+  cropper.offX = ax - (ax - cropper.offX) * ratio;
+  cropper.offY = ay - (ay - cropper.offY) * ratio;
+  cropper.zoom = z;
+  cropDraw();
+}
+
+function cropAlign(mode) {
+  if (!cropper.img) return;
+  if (mode === 'reset') cropper.zoom = 1.0;
+  const dw = cropper.nw * cropper.baseScale * cropper.zoom;
+  const dh = cropper.nh * cropper.baseScale * cropper.zoom;
+  cropper.offX = (CANONICAL_W - dw) / 2;
+  if (mode === 'top') cropper.offY = 0;
+  else if (mode === 'bottom') cropper.offY = CANONICAL_H - dh;
+  else cropper.offY = (CANONICAL_H - dh) / 2;
+  cropDraw();
+}
+
+function closeCropModal() {
+  cropper.open = false;
+  cropper.img = null;
+  cropper.onConfirm = null;
+  cropper.dragging = false;
+  if (cropper.objUrl) { URL.revokeObjectURL(cropper.objUrl); cropper.objUrl = ''; }
+  $('cropModal').hidden = true;
+}
+
+function openCropModal({ imgSource, fileName, slotLabel, onConfirm }) {
+  if (!imgSource) return;
+  if (cropper.objUrl) { URL.revokeObjectURL(cropper.objUrl); cropper.objUrl = ''; }
+  const img = new Image();
+  let srcUrl = '';
+  if (imgSource instanceof Blob) {
+    srcUrl = URL.createObjectURL(imgSource);
+    cropper.objUrl = srcUrl;
+  } else {
+    img.crossOrigin = 'anonymous';
+    srcUrl = String(imgSource);
+  }
+  img.onload = () => {
+    const nw = img.naturalWidth || img.width || 0;
+    const nh = img.naturalHeight || img.height || 0;
+    if (nw <= 0 || nh <= 0) { closeCropModal(); showToast(t('cropLoadErr'), 'err'); return; }
+    cropper.img = img;
+    cropper.nw = nw;
+    cropper.nh = nh;
+    cropper.baseScale = Math.max(CANONICAL_W / nw, CANONICAL_H / nh);
+    cropper.zoom = 1.0;
+    cropper.fileName = (fileName || 'artwork').replace(/\.[^.]+$/, '') || 'artwork';
+    cropper.onConfirm = onConfirm;
+    cropper.open = true;
+    $('cropTargetChip').textContent = slotLabel || '1280×800';
+    $('cropDimPill').textContent = t('cropDim', nw, nh);
+    $('cropGrid').hidden = !$('chkCropGrid').checked;
+    $('cropSafe').hidden = !$('chkCropSafe').checked;
+    $('cropModal').hidden = false;
+    cropAlign('center');
+  };
+  img.onerror = () => { closeCropModal(); showToast(t('cropLoadErr'), 'err'); };
+  img.src = srcUrl;
+}
+
+(function wireCropModal() {
+  const stage = $('cropStage');
+  stage.addEventListener('pointerdown', e => {
+    if (!cropper.open) return;
+    cropper.dragging = true;
+    cropper.startX = e.clientX;
+    cropper.startY = e.clientY;
+    cropper.origOffX = cropper.offX;
+    cropper.origOffY = cropper.offY;
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!cropper.dragging) return;
+    const rect = stage.getBoundingClientRect();
+    const sx = CANONICAL_W / Math.max(1, rect.width);
+    const sy = CANONICAL_H / Math.max(1, rect.height);
+    cropper.offX = cropper.origOffX + (e.clientX - cropper.startX) * sx;
+    cropper.offY = cropper.origOffY + (e.clientY - cropper.startY) * sy;
+    cropDraw();
+  });
+  const endDrag = () => { cropper.dragging = false; };
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  stage.addEventListener('wheel', e => {
+    if (!cropper.open) return;
+    e.preventDefault();
+    const rect = stage.getBoundingClientRect();
+    const ax = ((e.clientX - rect.left) / Math.max(1, rect.width)) * CANONICAL_W;
+    const ay = ((e.clientY - rect.top) / Math.max(1, rect.height)) * CANONICAL_H;
+    cropSetZoom(cropper.zoom * (e.deltaY < 0 ? 1.08 : 0.92), ax, ay);
+  }, { passive: false });
+
+  $('rngCropZoom').oninput = () => cropSetZoom(Number($('rngCropZoom').value) / 100);
+  $('cropZoomOut').onclick = () => cropSetZoom(cropper.zoom - 0.15);
+  $('cropZoomIn').onclick = () => cropSetZoom(cropper.zoom + 0.15);
+  $('cropAlignCenter').onclick = () => cropAlign('center');
+  $('cropAlignTop').onclick = () => cropAlign('top');
+  $('cropAlignBot').onclick = () => cropAlign('bottom');
+  $('cropResetBtn').onclick = () => cropAlign('reset');
+  $('chkCropGrid').onchange = () => { $('cropGrid').hidden = !$('chkCropGrid').checked; };
+  $('chkCropSafe').onchange = () => { $('cropSafe').hidden = !$('chkCropSafe').checked; };
+  $('cropCloseBtn').onclick = closeCropModal;
+  $('cropCancelBtn').onclick = closeCropModal;
+  $('cropModal').addEventListener('click', e => { if (e.target === $('cropModal')) closeCropModal(); });
+  window.addEventListener('keydown', e => { if (cropper.open && e.key === 'Escape') closeCropModal(); });
+
+  $('cropConfirmBtn').onclick = () => {
+    if (!cropper.open || !cropper.img) return;
+    const cb = cropper.onConfirm;
+    const outName = cropper.fileName + '-1280x800.jpg';
+    const cv = $('cropCanvas');
+    cv.toBlob(blob => {
+      if (!blob) { showToast(t('cropLoadErr'), 'err'); return; }
+      const file = new File([blob], outName, { type: 'image/jpeg' });
+      closeCropModal();
+      if (cb) cb(file);
+    }, 'image/jpeg', 0.92);
+  };
+})();
+
+function promptCropAndUploadMain(file) {
+  if (!file) return;
+  if (file.size > 16 * 1024 * 1024) { showToast('Image must be <= 16 MB', 'err'); return; }
+  openCropModal({
+    imgSource: file,
+    fileName: file.name,
+    slotLabel: t('slotMain'),
+    onConfirm: cropped => handleArtworkFile(cropped, true)
+  });
+}
+
+function promptCropAndUploadSlot(slot, file) {
+  if (!file) return;
+  if (slot === 'badge') { handleSlotUpload(slot, file); return; }
+  if (file.size > 16 * 1024 * 1024) { showToast('Image must be <= 16 MB', 'err'); return; }
+  openCropModal({
+    imgSource: file,
+    fileName: file.name,
+    slotLabel: slot === 'browser' ? t('slotBrowser') : t('slotControl'),
+    onConfirm: cropped => handleSlotUpload(slot, cropped)
+  });
+}
+
 // --- Upload Handlers: Main Art + Multi-Scene Slots (browser, control, badge) ---
-async function handleArtworkFile(file) {
+async function handleArtworkFile(file, resetFraming = false) {
   if (!file) return;
   if (file.size > 8 * 1024 * 1024) { showToast('Image must be <= 8 MB', 'err'); return; }
+  if (resetFraming) { draft.focalX = 50; draft.focalY = 50; draft.wallpaperScale = 100; }
   const objUrl = URL.createObjectURL(file), tmpImg = new Image();
   tmpImg.onload = () => {
     const pal = extractPaletteFromImage(tmpImg); URL.revokeObjectURL(objUrl);
@@ -2189,7 +2588,7 @@ async function handleArtworkFile(file) {
     draft.glassOpacity = pal.recommendedGlass; draft.wallpaperOpacity = pal.recommendedOpacity;
     renderExtractedSwatches(); pushUndo();
     draft.colors = synthesizeGlassFromMood(pal.swatches[0], pal.swatches[1] || pal.swatches[0], draft.glassTint, draft.glassOpacity, pal.avg, pal.lumStats);
-    if (!draft.name || draft.name === 'Gothic Void' || draft.name.endsWith('Remix')) draft.name = (file.name || 'DreamSkin').replace(/\.[^.]+$/, '').slice(0, 32);
+    if (!draft.name || draft.name === 'Gothic Void' || draft.name.endsWith('Remix')) draft.name = (file.name || 'DreamSkin').replace(/(-1280x800)?\.[^.]+$/, '').slice(0, 32);
     syncStudioControls(); renderStage();
   };
   tmpImg.src = objUrl;
@@ -2366,9 +2765,18 @@ function setMode(next) {
 function setStageView(next) {
   stageView = next;
   for (const x of $('viewPills').querySelectorAll('.vpill')) x.classList.toggle('on', x.dataset.view === stageView);
+  if ($('ccSubSwitch')) $('ccSubSwitch').hidden = (stageView !== 'settings');
   $('slotCardMain').classList.toggle('on', stageView === 'perf' || stageView === 'ime');
   $('slotCardBrowser').classList.toggle('on', stageView === 'library');
   $('slotCardControl').classList.toggle('on', stageView === 'settings');
+  renderStage();
+}
+
+function setCcSubView(next) {
+  ccSubView = (next === 'about') ? 'about' : 'tiles';
+  if ($('ccSubSwitch')) {
+    for (const b of $('ccSubSwitch').querySelectorAll('button')) b.classList.toggle('on', b.dataset.ccsub === ccSubView);
+  }
   renderStage();
 }
 
@@ -2389,12 +2797,13 @@ function applyI18n() {
     ['heroTitle','heroTitle'], ['heroSub','heroSub'], ['heroNewBtn','heroNew'], ['heroImportBtn','importZip'], ['heroStockBtn','restoreStock'],
     ['secCurated','curated'], ['secCuratedHint','curatedHint'], ['secSaved','saved'],
     ['vpPerf','vpPerf'], ['vpLib','vpLib'], ['vpSettings','vpSettings'], ['vpEq','vpEq'], ['vpIme','vpIme'],
+    ['ccSubTiles','ccSubTiles'], ['ccSubAbout','ccSubAbout'],
     ['btnCompareStock','compareStock'], ['btnAutoContrast','autoContrast'],
     ['dragModeArt','dragArt'], ['dragModeBadge','dragBadge'],
     ['lblIdentity','identity'], ['lblSyncNote','syncNote'], ['lblSkinName','skinName'], ['lblSkinAuthor','skinAuthor'],
     ['btnApplyLive','applyLive'], ['btnSaveLibrary','saveLib'], ['btnExportZip','exportZip'],
     ['dtabScenes','dtabScenes'], ['dtabAtmos','dtabAtmos'], ['dtabColors','dtabColors'], ['dtabTokens','dtabTokens'],
-    ['lblMultiScene','multiScene'], ['btnResetFraming','resetFraming'],
+    ['lblMultiScene','multiScene'], ['baselineChip','baselineChip'], ['btnResetFraming','resetFraming'],
     ['lblSlotMain','slotMain'], ['lblSlotBrowser','slotBrowser'], ['lblSlotControl','slotControl'],
     ['btnUploadArt','upload'], ['btnUploadBrowser','upload'], ['btnUploadControl','upload'],
     ['dropTitle','dropTitle'], ['dropSub','dropSub'],
@@ -2411,7 +2820,11 @@ function applyI18n() {
     ['lblDeckWaveStep','deckWaveStep'], ['lblDeckWaveSub','deckWaveSub'],
     ['lblWaveLow','waveLow'], ['lblWaveMid','waveMid'], ['lblWaveHigh','waveHigh'],
     ['lblAdvTokens','advTokens'], ['btnCopyJson','copyJson'],
-    ['lblBootTitle','bootTitle'], ['btnUploadBoot','uploadBoot'], ['btnRemoveBoot','removeBoot'], ['btnPreviewBootDeck','previewBoot']
+    ['lblBootTitle','bootTitle'], ['btnUploadBoot','uploadBoot'], ['btnRemoveBoot','removeBoot'], ['btnPreviewBootDeck','previewBoot'],
+    ['cropTitle','cropTitle'], ['lblCropZoom','cropZoom'], ['cropAlignCenter','cropCenter'],
+    ['cropAlignTop','cropTop'], ['cropAlignBot','cropBot'], ['cropResetBtn','cropReset'],
+    ['lblCropGrid','cropGrid'], ['lblCropSafe','cropSafe'], ['cropNote','cropNote'],
+    ['cropCancelBtn','cropCancel'], ['cropConfirmBtn','cropConfirm']
   ];
   for (const [id, key] of map) { const el = $(id); if (el) el.textContent = t(key); }
   $('screenWrap').dataset.dropHint = t('dropHint');
@@ -2448,6 +2861,7 @@ function buildDIYPayload(extra) {
 // --- Wire All Events ---
 for (const tab of document.querySelectorAll('.nav-tab')) tab.onclick = () => setMode(tab.dataset.mode);
 for (const vp of $('viewPills').querySelectorAll('.vpill')) vp.onclick = () => setStageView(vp.dataset.view);
+if ($('ccSubSwitch')) for (const cb of $('ccSubSwitch').querySelectorAll('button')) cb.onclick = () => setCcSubView(cb.dataset.ccsub);
 for (const dt of $('dockTabs').querySelectorAll('.dtab')) dt.onclick = () => setDockTab(dt.dataset.dtab);
 for (const dm of $('dragModeSeg').querySelectorAll('button')) dm.onclick = () => setDragMode(dm.dataset.drag);
 
@@ -2480,9 +2894,37 @@ $('btnUploadBrowser').onclick = () => $('slotBrowserInput').click();
 $('btnUploadControl').onclick = () => $('slotControlInput').click();
 $('btnUploadBadge').onclick = () => $('slotBadgeInput').click();
 
-$('artFileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleArtworkFile(f); };
-$('slotBrowserInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleSlotUpload('browser', f); };
-$('slotControlInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleSlotUpload('control', f); };
+$('btnCropArt').onclick = () => {
+  if (!draft.artPreviewUrl) return;
+  openCropModal({
+    imgSource: draft.artPreviewUrl,
+    fileName: draft.name || 'wallpaper',
+    slotLabel: t('slotMain'),
+    onConfirm: cropped => handleArtworkFile(cropped, true)
+  });
+};
+$('btnCropBrowser').onclick = () => {
+  if (!draft.slots.browser) return;
+  openCropModal({
+    imgSource: draft.slots.browser,
+    fileName: (draft.name || 'browser') + '-browser',
+    slotLabel: t('slotBrowser'),
+    onConfirm: cropped => handleSlotUpload('browser', cropped)
+  });
+};
+$('btnCropControl').onclick = () => {
+  if (!draft.slots.control) return;
+  openCropModal({
+    imgSource: draft.slots.control,
+    fileName: (draft.name || 'control') + '-control',
+    slotLabel: t('slotControl'),
+    onConfirm: cropped => handleSlotUpload('control', cropped)
+  });
+};
+
+$('artFileInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; promptCropAndUploadMain(f); };
+$('slotBrowserInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; promptCropAndUploadSlot('browser', f); };
+$('slotControlInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; promptCropAndUploadSlot('control', f); };
 $('slotBadgeInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; handleSlotUpload('badge', f); };
 
 $('btnClearBrowser').onclick = () => handleSlotClear('browser');
@@ -2498,9 +2940,9 @@ for (const target of [$('artDropZone'), $('screenWrap')]) {
     const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (!f) return;
     if (f.name.toLowerCase().endsWith('.zip')) handleImportZipFile(f);
-    else if (stageView === 'library') handleSlotUpload('browser', f);
-    else if (stageView === 'settings') handleSlotUpload('control', f);
-    else handleArtworkFile(f);
+    else if (stageView === 'library') promptCropAndUploadSlot('browser', f);
+    else if (stageView === 'settings') promptCropAndUploadSlot('control', f);
+    else promptCropAndUploadMain(f);
   });
 }
 
@@ -2688,14 +3130,27 @@ $('btnExportZip').onclick = async () => {
   } catch (e) { showToast(e.message, 'err'); }
 };
 
-$('btnUploadBoot').onclick = () => $('bootFileInput').click();
-$('bootFileInput').onchange = async e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+const uploadBootSplashFile = async f => {
   try {
     const fd = new FormData(); fd.append('file', f, f.name);
     serverState = await apiJson('/api/theme/boot-splash', { method:'POST', body:fd });
     renderBootPane(); showToast(f.name, 'ok');
   } catch (err) { showToast(err.message, 'err'); }
+};
+$('btnUploadBoot').onclick = () => $('bootFileInput').click();
+$('bootFileInput').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const isStatic = f.type === 'image/png' || f.type === 'image/jpeg' || /\.(png|jpe?g)$/i.test(f.name || '');
+  if (isStatic) {
+    openCropModal({
+      imgSource: f,
+      fileName: f.name,
+      slotLabel: t('cropSlotBoot'),
+      onConfirm: cropped => uploadBootSplashFile(cropped)
+    });
+  } else {
+    uploadBootSplashFile(f);
+  }
 };
 $('btnRemoveBoot').onclick = async () => {
   try { serverState = await apiJson('/api/theme/boot-splash', { method:'DELETE' }); renderBootPane(); }
