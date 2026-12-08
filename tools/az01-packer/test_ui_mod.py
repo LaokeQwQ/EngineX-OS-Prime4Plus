@@ -650,6 +650,8 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scDriveProtect": "driveProtect",
             "scAutoGc": "autoGc",
+            "scImeFuzzy": "imeFuzzy",
+            "scStageLinqRelay": "stageLinqRelay",
         }
         for version, skin in (("5.4.0", "Embedded"),):
             qrc = LAB / version / "qrc"

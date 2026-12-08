@@ -228,6 +228,28 @@ def check_balanced_delimiters(src: str, label: str = "QML") -> None:
         raise AssertionError(f"{label}: unclosed delimiters remaining: {stack[:5]}")
 
 
+# Qt 6 QML properties backed by C++ int setters (QFont::setPixelSize, QQuickText::setMaximumLineCount,
+# QQuickGrid::setColumns/Rows, QAbstractAnimation::setLoops, QTimer::setInterval, etc.). Assigning a
+# fractional literal like `font.pixelSize: 11.5` fails QML compilation at startup with
+# `Invalid property assignment: int expected`, aborting the entire root window tree (v5.4.0.1-r2).
+QT6_INT_QML_PROPS_RE = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?:font\.pixelSize|minimumPixelSize|maximumLineCount|columns|rows|duration|interval|loops"
+    r"|currentIndex|cacheBuffer|displayMarginBeginning|displayMarginEnd|layer\.samples)"
+    r"\s*:\s*-?\d+\.\d+\b"
+)
+
+
+def check_no_float_on_int_qml_properties(src: str, label: str = "QML") -> None:
+    for idx, line in enumerate(src.splitlines(), 1):
+        code = line.split("//", 1)[0]
+        m = QT6_INT_QML_PROPS_RE.search(code)
+        if m:
+            raise AssertionError(
+                f"{label}:{idx}: float literal assigned to Qt 6 int QML property: {m.group(0)!r}"
+            )
+
+
 def extract_service_function(name: str) -> str:
     m = re.search(rf"\tfunction {re.escape(name)}\([^)]*\)\s*\{{[\s\S]*?\n\t\}}", bp.SERVICES_MAIN)
     assert m is not None, f"missing function {name} in SERVICES_MAIN"
@@ -963,8 +985,48 @@ class ThemeBootAnimReal540BuildTest(unittest.TestCase):
                     for lbl in expected_labels[lang]:
                         self.assertIn(lbl, dev_text, (lang, lbl))
 
+                    # 5. Every generated QML file in every language pack must have zero float literals on Qt 6 int properties
+                    qml_files = sorted((out / lang).rglob("*.qml"))
+                    self.assertGreater(len(qml_files), 400, f"expected >400 QML files in {lang}")
+                    for qml_path in qml_files:
+                        rel = qml_path.relative_to(out)
+                        check_no_float_on_int_qml_properties(
+                            qml_path.read_text(encoding="utf-8"), str(rel)
+                        )
+
             for preset in PRESET_IDS:
                 self.assertTrue((out / "icons/dreamskins" / f"{preset}.jpg").is_file(), f"missing bundled dreamskin art for {preset}")
+
+
+class Qt6QmlIntPropertyStaticGuardTest(unittest.TestCase):
+    def test_no_float_literal_on_qt6_int_qml_properties(self):
+        # Self-test: reproduce the exact v5.4.0.1-r2 ControlCenterTab.qml:956 fatal boot regression
+        with self.assertRaises(AssertionError):
+            check_no_float_on_int_qml_properties("Text {\n    font.pixelSize: 11.5\n}\n", "ControlCenterTab.qml")
+        # Valid qreal properties (e.g. Qt 6 Rectangle border.width, opacity, scale) remain allowed
+        check_no_float_on_int_qml_properties("Rectangle { border.width: 1.5; opacity: 0.75; font.pixelSize: 12 }", "ok.qml")
+
+        for name in ("COLOR_FX_TILE", "SERVICES_MAIN", "CUSTOM_WALLPAPER_LAYER", "BOOT_PREVIEW_OVERLAY"):
+            check_no_float_on_int_qml_properties(getattr(bp, name), f"build_packs.{name}")
+
+        old_root = bp.ROOT
+        try:
+            for root_prefix in ("Skins/Embedded/", "Embedded/"):
+                bp.ROOT = root_prefix
+                for scaled in (False, True):
+                    for qml_key, patches in bp.edits(scaled).items():
+                        if isinstance(patches, str):
+                            check_no_float_on_int_qml_properties(
+                                patches, f"{qml_key}[scaled={scaled}]"
+                            )
+                        elif isinstance(patches, (list, tuple)):
+                            for idx, item in enumerate(patches):
+                                if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], str):
+                                    check_no_float_on_int_qml_properties(
+                                        item[1], f"{qml_key}[scaled={scaled}#{idx}]"
+                                    )
+        finally:
+            bp.ROOT = old_root
 
 
 if __name__ == "__main__":

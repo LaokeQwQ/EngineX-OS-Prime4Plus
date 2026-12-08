@@ -12203,7 +12203,7 @@ COLOR_FX_TILE = """
 														verticalAlignment: Text.AlignVCenter
 														elide: Text.ElideRight
 														text: root.scT(scColorFxTile.matrixLabels[index])
-														font.pixelSize: 11.5
+														font.pixelSize: 12
 														font.bold: chosen
 														color: chosen ? (styleId === "stock" ? scColorFxTile.titleCol : scColorFxTile.inkOnPrimary) : scColorFxTile.titleCol
 													}

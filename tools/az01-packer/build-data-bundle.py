@@ -1225,10 +1225,12 @@ done
 mkdir -p "$alsa_dest"
 cp 99-enginex.conf "$alsa_dest/.99-enginex.conf.new"
 mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
-# Same-version repairs preserve fallback. A newly installed version gets one try.
+# Same-release repairs preserve fallback. A newly installed version or -rN revision gets one try.
+clear_fallback=0
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
-    rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
-        "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
+    clear_fallback=1
+elif [ -f release-tag ] && [ "$(cat "$old/bundle/release-tag" 2>/dev/null)" != "$(cat release-tag)" ]; then
+    clear_fallback=1
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ]; then
     rm -rf "/data/AppDataUser/AIR Music Technology/Engine/.cache/qml"
@@ -1241,6 +1243,10 @@ printf '1\n' > "$dest/gen2-unlocked"
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
 rm -rf "$dest/.install-done"
+if [ "$clear_fallback" = 1 ]; then
+    rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
+        "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
+fi
 # Purge stale QML bytecode, browse caches, FX handshake temp files, and rekordbox staging dirs
 # on every install/upgrade so Qt never loads stale .qmlc from the previous build.
 rm -rf "$dest/ui/qml-cache" "$dest/ui/mods-overlay/qml-cache" "$dest/cache/browse-v1" "$dest"/rb-stage/.rb-src-*

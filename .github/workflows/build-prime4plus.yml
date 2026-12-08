@@ -61,6 +61,7 @@ jobs:
             tools/az01-packer/build-prime4plus.sh \
             tools/az01-packer/check-release-manifest.sh \
             tools/az01-packer/sign-release.sh \
+            tools/az01-packer/verify-prime4plus-qml-boot.sh \
             tools/aacenc/build.sh \
             tools/stems/run-home-worker.sh
 
@@ -141,7 +142,7 @@ jobs:
     name: Build PRIME 4+ Firmware & Installers
     needs: verify
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
@@ -230,7 +231,7 @@ jobs:
             gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross \
             libc6:armhf libc6-dev:armhf zlib1g-dev:armhf libbz2-dev:armhf \
-            e2fsprogs qemu-user
+            e2fsprogs qemu-user qemu-user-binfmt
           # Make Ubuntu multiarch armhf zlib/bzip2 archives and headers visible to CMake CMAKE_FIND_ROOT_PATH (/usr/arm-linux-gnueabihf).
           sudo mkdir -p /usr/arm-linux-gnueabihf/lib /usr/arm-linux-gnueabihf/include
           for f in /usr/lib/arm-linux-gnueabihf/libz.* /usr/lib/arm-linux-gnueabihf/libbz2.*; do
@@ -329,6 +330,15 @@ jobs:
           fi
           ls -lh out/prime4plus
           cat out/prime4plus/SHA256SUMS.txt
+
+      - name: QEMU-ARM real PRIME 4+ Engine 5.4.0 QML compile & boot-ready gate
+        run: |
+          set -eu
+          FW_IMG="$HOME/.cache/enginex-prime4plus-5.4.0/PRIME4PLUS-5.4.0-Update.img"
+          BUNDLE=$(echo out/prime4plus/PRIME4PLUS-*-EngineX-OS-Data-Bundle.tar.gz)
+          sudo bash tools/az01-packer/verify-prime4plus-qml-boot.sh \
+            --fw-img "$FW_IMG" \
+            --bundle "$BUNDLE"
 
       - name: Sign & verify release manifest (SHA256SUMS.txt.sig)
         env:

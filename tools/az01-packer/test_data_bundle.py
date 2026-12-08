@@ -526,6 +526,55 @@ class DataBundleTest(unittest.TestCase):
         cat = subprocess.run(['debugfs', '-R', 'cat /enginex/bundle/release-tag', str(img)], capture_output=True, text=True).stdout
         self.assertEqual(cat, 'v5.3.0.1.1-r2\n')
 
+    def test_same_version_revision_tag_upgrade_clears_safe_mode_while_reinstall_keeps_it(self):
+        r2 = self.build(out='rev-r2', release_tag='v5.3.0.1.1-r2')
+        r3 = self.build(out='rev-r3', release_tag='v5.3.0.1.1-r3')
+        src_r2 = self.extract(r2)
+        dest = self.tmp / ('data-rev/' + legacy.DATA_NAME)
+        alsa_dest = self.tmp / 'data-rev/system/var/overlay/lib/alsa/conf.d'
+
+        # 1. Install v5.3.0.1.1-r2, then simulate engine-ui-guard falling back to persistent safe-mode.
+        self.sh(src_r2 / 'install.sh', dest, alsa_dest=alsa_dest)
+        for marker, val in (('safe-mode', 'ui-ready-timeout\n'), ('boot-failures', '3\n'),
+                            ('mods-quarantined', ''), ('last-crash', '')):
+            (dest / 'ui' / marker).write_text(val)
+
+        # 2. Reinstalling the exact same v5.3.0.1.1-r2 preserves safe-mode fallback.
+        self.sh(src_r2 / 'install.sh', dest, alsa_dest=alsa_dest)
+        self.assertTrue((dest / 'ui/safe-mode').exists(), 'same-release reinstall must preserve safe-mode')
+        self.assertTrue((dest / 'ui/boot-failures').exists(), 'same-release reinstall must preserve boot-failures')
+
+        # 3. Upgrading to v5.3.0.1.1-r3 (same version.txt, new release-tag) clears safe-mode & crash markers.
+        shutil.rmtree(self.tmp / 'x')
+        src_r3 = self.extract(r3)
+        self.sh(src_r3 / 'install.sh', dest, alsa_dest=alsa_dest)
+        self.assertEqual((dest / 'bundle/release-tag').read_text(), 'v5.3.0.1.1-r3\n')
+        for marker in ('safe-mode', 'boot-failures', 'mods-quarantined', 'last-crash'):
+            self.assertFalse((dest / 'ui' / marker).exists(), f'-rN upgrade must clear ui/{marker}')
+
+        # 4. Also verify host-install-userdata.py backup injection recovery.
+        for tool in ('debugfs', 'mkfs.ext4'):
+            if subprocess.run(['which', tool], capture_output=True).returncode != 0:
+                return
+        img = self.tmp / 'userdata-rev.img'
+        subprocess.run(['dd', 'if=/dev/zero', f'of={img}', 'bs=1M', 'count=32'], check=True, capture_output=True)
+        subprocess.run(['mkfs.ext4', '-F', str(img)], check=True, capture_output=True)
+        hspec = importlib.util.spec_from_file_location('host_install_userdata_rev', HERE / 'host-install-userdata.py')
+        hmod = importlib.util.module_from_spec(hspec)
+        hspec.loader.exec_module(hmod)
+        hmod.inject(img, r2['bundle'])
+        flag = self.tmp / 'safe-flag'
+        flag.write_text('ui-ready-timeout\n')
+        subprocess.run(
+            ['debugfs', '-w', '-R', f'write "{flag}" "/enginex/ui/safe-mode"', str(img)],
+            check=True, capture_output=True, text=True,
+        )
+        # Re-injecting r2 over r2 keeps safe-mode; injecting r3 over r2 clears it.
+        hmod.inject(img, r2['bundle'])
+        self.assertEqual(hmod.image_kind(img, 'enginex/ui/safe-mode'), 'regular')
+        hmod.inject(img, r3['bundle'])
+        self.assertIsNone(hmod.image_kind(img, 'enginex/ui/safe-mode'))
+
     def test_sd_high_speed_script_is_packaged_and_wired_at_boot(self):
         src = self.extract(self.build())
         script = src / 'bin/enginex-sd-highspeed'

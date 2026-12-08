@@ -49,12 +49,27 @@ def _q(path):
     return f'"{s}"'
 
 
+BOOT_FALLBACK_MARKERS = (
+    'safe-mode', 'mods-quarantined', 'boot-count', 'boot-token', 'boot-ready',
+    'last-crash', 'boot-failures', 'boot-window', 'boot-progress', 'boot-stage', 'boot-report-latest',
+)
+
+
 def image_kind(img, rel):
     """'directory', 'symlink', 'regular' or None for /rel inside the image."""
     target = '/' + str(rel).replace('\\', '/').strip('/')
     out = subprocess.run(['debugfs', '-R', f'stat {_q(target)}', str(img)], capture_output=True, text=True).stdout
     m = re.search(r'Type: (\w+)', out)
     return m.group(1) if m else None
+
+
+def image_text(img, rel):
+    """Return stripped text of regular file /rel inside the image, or ''."""
+    if image_kind(img, rel) != 'regular':
+        return ''
+    target = '/' + str(rel).replace('\\', '/').strip('/')
+    out = subprocess.run(['debugfs', '-R', f'cat {_q(target)}', str(img)], capture_output=True, text=True).stdout
+    return out.strip()
 
 
 def unwrap_bundle_or_img(bundle: Path) -> bytes:
@@ -281,6 +296,14 @@ def inject(img_path, bundle_tar, check=True, ssh_key=None):
             old = directory / legacy_names.ALSA_FILE
             if image_kind(img, str(old)) in ('regular', 'symlink'):
                 removes.append(old)
+        new_tag = (broot / 'release-tag').read_text().strip() if (broot / 'release-tag').is_file() else ''
+        prev_ver = image_text(img, f'{root}/ui/.pack-version')
+        prev_tag = image_text(img, f'{root}/bundle/release-tag')
+        if prev_ver != version or (new_tag and prev_tag != new_tag):
+            for marker in BOOT_FALLBACK_MARKERS:
+                rel_m = Path(root) / 'ui' / marker
+                if image_kind(img, str(rel_m)) in ('regular', 'symlink'):
+                    removes.append(rel_m)
         script = generate_debugfs_script(files, all_dirs, links, removes=removes)
         script_file = tmp / 'debugfs_script.txt'
         script_file.write_text(script)

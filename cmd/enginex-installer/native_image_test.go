@@ -227,3 +227,84 @@ func TestRename234NativeImageAcceptsBothSuiteNames(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeImageBackupClearsSafeModeOnRevisionOrVersionUpgrade(t *testing.T) {
+	ctx := ctxT(t)
+	r2 := buildBundle(t, "PRIME4PLUS", "5.4.0.1", "v5.4.0.1-r2")
+	r3 := buildBundle(t, "PRIME4PLUS", "5.4.0.1", "v5.4.0.1-r3")
+	bR2, err := readBundle(ctx, r2.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bR3, err := readBundle(ctx, r3.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build initial backup at v5.4.0.1-r2 and seed persistent safe-mode + crash markers.
+	o := testOpts(t)
+	o.defaults()
+	o.Key = filepath.Join(t.TempDir(), "no-key")
+	baseImg, _, err := buildImage(ctx, o, bR2, 64<<20, "base.img", "az01-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPath := filepath.Join(t.TempDir(), "seeded-r2.img")
+	src, closer, err := ext4.OpenFileSource(baseImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := ext4.OpenCopy(ctx, src, seedPath)
+	closer.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.Apply(ctx, ext4.ChangeSet{
+		Files: []ext4.Entry{
+			imageBytes("enginex/ui/safe-mode", []byte("ui-ready-timeout\n"), 0o600),
+			imageBytes("enginex/ui/boot-failures", []byte("3\n"), 0o600),
+			imageBytes("enginex/ui/mods-quarantined", []byte(""), 0o600),
+		},
+	}); err != nil {
+		rw.Close()
+		t.Fatal(err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Re-injecting the exact same v5.4.0.1-r2 over the backup preserves safe-mode fallback.
+	o.Backup = seedPath
+	sameOut, _, err := buildImage(ctx, o, bR2, 64<<20, "same.img", "az01-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roSame, err := ext4.Open(sameOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind, err := roSame.Lstat("enginex/ui/safe-mode"); err != nil || kind != ext4.Regular {
+		roSame.Close()
+		t.Fatalf("same-release backup repair should preserve safe-mode, got kind=%v err=%v", kind, err)
+	}
+	roSame.Close()
+
+	// 2. Injecting v5.4.0.1-r3 (same version.txt, newer release-tag) clears safe-mode and crash markers.
+	upgOut, _, err := buildImage(ctx, o, bR3, 64<<20, "upgraded.img", "az01-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roUpg, err := ext4.Open(upgOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roUpg.Close()
+	for _, marker := range []string{"safe-mode", "boot-failures", "mods-quarantined"} {
+		if kind, err := roUpg.Lstat("enginex/ui/" + marker); err != nil || kind != ext4.Missing {
+			t.Fatalf("v5.4.0.1-r2 -> v5.4.0.1-r3 backup upgrade must clear ui/%s, got kind=%v err=%v", marker, kind, err)
+		}
+	}
+	if got, err := roUpg.ReadFile("enginex/bundle/release-tag", 64); err != nil || string(got) != "v5.4.0.1-r3\n" {
+		t.Fatalf("release-tag readback: %q, %v", got, err)
+	}
+}

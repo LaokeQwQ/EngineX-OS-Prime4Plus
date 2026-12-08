@@ -285,6 +285,31 @@ func inject(args []string) error {
 			cs.Remove = append(cs.Remove, old)
 		}
 	}
+	newTag := ""
+	if b, ok := get("release-tag"); ok {
+		newTag = strings.TrimSpace(string(b))
+	}
+	readTrimmed := func(p string) string {
+		if k, err := fs.Lstat(p); err != nil || k != ext4.Regular {
+			return ""
+		}
+		b, err := fs.ReadFile(p, 256)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if readTrimmed(root+"/ui/.pack-version") != version || (newTag != "" && readTrimmed(root+"/bundle/release-tag") != newTag) {
+		for _, m := range []string{"safe-mode", "mods-quarantined", "boot-count", "boot-token", "boot-ready",
+			"last-crash", "boot-failures", "boot-window", "boot-progress", "boot-stage", "boot-report-latest"} {
+			p := root + "/ui/" + m
+			if kind, err := fs.Lstat(p); err != nil {
+				return err
+			} else if kind == ext4.Regular || kind == ext4.Symlink {
+				cs.Remove = append(cs.Remove, p)
+			}
+		}
+	}
 	if err := fs.Apply(context.Background(), cs); err != nil {
 		fs.Close()
 		return err
