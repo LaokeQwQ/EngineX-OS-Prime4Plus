@@ -7,16 +7,16 @@ require (
 	github.com/devgianlu/go-librespot v0.10.5
 	github.com/ebitengine/purego v0.11.3
 	github.com/google/uuid v1.6.0
-	github.com/gorilla/websocket v1.5.3
+	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hajimehoshi/go-mp3 v0.3.4
-	github.com/hirochachacha/go-smb2 v1.1.0
+	github.com/hirochachacha/go-smb2 v1.1.1-0.20260830081004-7245fbcee17a
 	github.com/jfreymuth/oggvorbis v1.0.5
 	github.com/mewkiz/flac v1.0.14
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/ulikunitz/xz v0.5.17
-	golang.org/x/crypto v0.60.0
-	golang.org/x/sys v0.50.0
-	golang.org/x/text v0.44.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/sys v0.51.0
+	golang.org/x/text v0.45.0
 	google.golang.org/protobuf v1.36.11
 	modernc.org/sqlite v1.61.1
 )
