@@ -260,6 +260,7 @@ type Server struct {
 
 	fan             *fanController
 	reclaim         *memReclaimer
+	sched           *autoScheduler
 	perfTuneMu      sync.Mutex
 	perfTuneRunning bool
 	perfTunePending bool
@@ -450,8 +451,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
 		s.fan.start()
 	}
+	s.sched = newAutoScheduler(s)
 	if isDeckStateDir(cfg.StateDir) {
 		s.reclaim.Start()
+		s.sched.start()
 	}
 	s.mux.HandleFunc("GET /api/thermal", s.handleThermalGet)
 	s.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
@@ -923,6 +926,9 @@ func (s *Server) Close() {
 	s.closeMu.Unlock()
 	s.prolinkRetryWG.Wait()
 	s.perfTuneWG.Wait()
+	if s.sched != nil {
+		s.sched.Close()
+	}
 	if s.reclaim != nil {
 		s.reclaim.Close()
 	}

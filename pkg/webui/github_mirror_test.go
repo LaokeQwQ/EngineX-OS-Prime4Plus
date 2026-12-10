@@ -547,3 +547,46 @@ func TestCheckReleaseEmptyJSONMirrorFallbackAndShortRetryBackoff(t *testing.T) {
 		}
 	})
 }
+
+func TestGeoIPParallelProbeDoesNotStarveFastEndpoint(t *testing.T) {
+	oldURLs := githubMirrorGeoIPURLs
+	oldClient := githubMirrorGeoIPClient
+	t.Cleanup(func() {
+		githubMirrorGeoIPURLs = oldURLs
+		githubMirrorGeoIPClient = oldClient
+		resetGitHubMirrorGeoCache()
+	})
+	resetGitHubMirrorGeoCache()
+
+	releaseSlow := make(chan struct{})
+	slow1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-releaseSlow:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow1.Close()
+	slow2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-releaseSlow:
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow2.Close()
+	defer close(releaseSlow)
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("CN\n"))
+	}))
+	defer fast.Close()
+
+	githubMirrorGeoIPURLs = []string{slow1.URL, slow2.URL, fast.URL}
+	githubMirrorGeoIPClient = &http.Client{Timeout: 3 * time.Second}
+
+	start := time.Now()
+	if !isChinaIP(context.Background(), "") {
+		t.Fatal("expected isChinaIP=true from fast 3rd endpoint")
+	}
+	if elapsed := time.Since(start); elapsed > 750*time.Millisecond {
+		t.Fatalf("parallel GeoIP probe took %v despite instant 3rd endpoint (sequential starvation)", elapsed)
+	}
+}

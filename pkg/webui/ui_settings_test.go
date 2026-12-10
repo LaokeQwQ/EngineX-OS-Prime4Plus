@@ -2164,6 +2164,7 @@ func TestUIIndexPRIME4PlusControlsAndPolish(t *testing.T) {
 		`id="githubMirror"`,
 		`id="fanMode"`,
 		`id="perfProfile"`,
+		`data-toggle="autoSched"`,
 		`data-toggle="autoGc"`,
 		`id="reclaimBtn"`,
 		`id="sataBadge"`,

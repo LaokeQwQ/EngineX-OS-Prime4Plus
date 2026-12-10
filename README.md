@@ -10,7 +10,7 @@
 <p>
   <a href="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml"><img src="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml/badge.svg" alt="Build PRIME 4+"></a>
   <img src="https://img.shields.io/badge/Target-Denon%20DJ%20PRIME%204%2B%20(JC11S)-00b0ff?style=flat-square" alt="Denon DJ PRIME 4+ (JC11S)">
-  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.1-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
+  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.2-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
   <a href="https://github.com/Cd1s/EngineX-OS"><img src="https://img.shields.io/badge/Upstream-Cd1s%2FEngineX--OS-2ea043?style=flat-square" alt="Upstream Cd1s/EngineX-OS"></a>
 </p>
 
@@ -23,7 +23,7 @@
 ---
 
 > **项目说明与上游引用**  
-> 本仓库是基于优秀开源项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)**（当前同步至 EngineX OS `5.4.0.1` / 官方 Engine OS `5.4.0` 底座）维护的 **Denon DJ PRIME 4+（`inmusic,jc11s` / `PRIME4PLUS`）单机型专属分支**。  
+> 本仓库是基于优秀开源项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)**（当前基于 EngineX OS `5.4.0.2` / 官方 Engine OS `5.4.0` 底座深度定制）维护的 **Denon DJ PRIME 4+（`inmusic,jc11s` / `PRIME4PLUS`）单机型专属分支**。  
 > EngineX OS 原生核心能力（4 轨 Stems 分离、7 大流媒体与离线曲库、Rekordbox USB 即插直读与 Pro DJ Link、WebDAV/NAS、`:8080` Web 控制台、四语言界面、21 项实时音频保护等）的完整功能介绍与使用手册，请参阅原项目仓库 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 及官方文档 **[enginexdj.com](https://enginexdj.com)**。
 >
 > **⚠️ 仅适用于 Denon DJ PRIME 4+（JC11S，32-bit ARMv7 / RK3288）**：本分支已精简其他 15 款机型的专用逻辑与打包目标，请勿将本仓库产出的固件刷入非 PRIME 4+ 机型。
@@ -69,7 +69,7 @@
   - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销，完全不影响实时音频；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
   - **DreamSkin Studio 2.0 在线工作台（`http://<打碟机IP>:8080/skin-editor`）**：配备 **1:1 还原 PRIME 4+ Engine OS 5.4.0 实机界面的 1280×800 五视图交互画布**（`曲库搜索` / `四碟波形` / `控制中心` / `Output EQ` / `26键输入法`）与 **4 标签分段专业检查器**（`场景画作` / `氛围贴纸` / `色彩四碟` / `50 令牌`）；支持直接在屏幕上拖拽调整背景构图焦点或贴纸坐标、1-Click `双色提取 + 反色护眼`、WCAG 实时对比度遥测、按住对比原厂、撤销/重做、多套已保存皮肤库（`/data/enginex/ui/skins/`），以及含全素材 SHA-256 校验的 **`.dreamskin.zip`（v2 多场景格式，向下兼容 v1）** 便携皮肤包导入/导出。
 - **自定义开机动画（60fps GPU 加速）**：劫持原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 0ms 冷启动读取）：
-  - 内置 **4 套 60fps 预设**（`原厂`、`赛博脉冲`、`黑胶唱盘`、`极简暗夜`），并支持在 Web 控制台或皮肤工坊上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，利用原厂 Qt `libqgif.so`/`libqwebp.so` 硬件加速播放，文件缺失或异常自动无缝回退原厂图）。
+  - 内置 **4 套升级版 60fps 纯净多图层预设**（`原厂`、`赛博脉冲`：扫描线 + 音频频谱灯条 + 星轨HUD；`黑胶唱盘`：光泽唱片沟槽 + 动态唱臂 + 频闪环；`极简暗夜`：呼吸极光光晕 + 进度流光），并支持上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，硬件加速解码）。
   - 支持 Web 控制台及皮肤工坊一键 **实机即时预览开机动画**（无需重启，点击屏幕任意处关闭）。
 
 ### 4. StageLinQ 增强、自动 BBR 与低延迟网络栈
@@ -86,21 +86,23 @@
   - **硬件级故障安全**：绝不禁用内核 `thermal_zone*/mode`；一旦温度传感器读数异常，强制故障安全回退原厂 `step_wise` 策略并拉满风速；进入安全模式、关机或卸载时自动恢复原厂温控。
 - **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
 
-### 6. 播放感知自动 GC / 内存回收 / RK3288 性能调度
-- **CPU/GPU 动态低延迟调度**：支持 `balanced`（均衡）/ `performance`（高性能，内置 >82°C 迟滞降频保护）/ `cool`（低温节能）三档配置，并精细调校 RK3288 `ondemand` `sampling_rate` / `io_is_busy` 与 Mali-T760 GPU `polling_interval`（16/20/80 ms），触控、列表滑动、波形缩放与多轨加载更跟手。
-- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收，以及默认关闭、可按需开启的自动 GC（`auto_gc`），同时监测 `MemAvailable` 与 32 位 ARM `LowFree`。后台内存回收与 SD 高速重绑均依赖 C 层无锁实时音频活动心跳（`/run/enginex/audio-activity`）进行**闭环保护（Fail-Closed）**——播放状态未知或正在放歌时绝不执行 `drop_caches` 或设备重绑，零 XRUN 风险。
+### 6. 播放感知自动 GC / 自动动态调度（`Auto Dynamic Scheduling`）/ 卡顿根除
+- **自动动态调度（`auto_sched`，默认开启）**：在均衡模式（`balanced`）下自动感应曲库加载、多轨播放与 SoC 温度，在 `boost`（极速加载）、`active`（现场低扰，后台 cgroup 配额压低至 `CPUQuota=30%`）、`idle`（省电回稳 `75%`）与 `thermal`（≥82°C 温控保护）之间无感切换，并在设备设置与 Web 控制台实时显示当前调度档位与后台限额。
+- **偶然卡顿专项调优**：清零原厂极低的 `vm.dirty_background_bytes=51200`/`vm.dirty_bytes` 避免频繁同步刷盘抖动；将 SQLite 启动预热移离音频 DMA IRQ 核心（CPU 3 → CPU 2）并加入实时音频忙闲分块让路；精简控制器 `GlobalAssignmentConfig` 轮询开销。
+- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收与按需开启自动 GC（`auto_gc`），监测 `MemAvailable` 与 `LowFree` 并严格校验 `/run/enginex/audio-activity`，正在播放或状态未知时绝不触发 `drop_caches` 或设备重绑。
 
-### 7. 先锋 DJM/rekordbox 扩展效果器与 Color FX 交互重构
+### 7. 先锋 DJM/rekordbox 扩展效果器、Color FX 与先锋 Key Shift 打击垫
 - **新增 5 款先锋 DJM / rekordbox 风格实时 DSP 效果器（零堆分配、零锁、零 `libm`）**：
   - **Beat FX（FX1/FX2 旋钮直选 + 实体 FX OLED 小屏显示）**：新增 **`Crush (PX)`**、**`Low Cut Echo (PX)`**（支持 10–4000 ms 毫秒延时模式）、**`Mobius Saw (PX)`**（4 倍频程 Shepard-Risset 无限上升/下降锯齿波）、**`Pitch (PX)`**（双读头平滑颗粒移调 `-12..+12` 半音），与既有 `Spiral` / `Pitch Echo` / `Slip Roll` / `Dub Echo` / `Space` / `Jet Flanger` 组成 10 款先锋扩展 Beat FX。
   - **Sound Color FX（通道双极旋钮 + 4 键矩阵）**：开放 **`Jet`**、**`Crush`**、**`Low Cut Echo`**（推子后自然尾音）、**`Mobius Saw`**、**`Pitch`**（共 11 款先锋风格），支持在控制中心圆角弹窗、4 键 Color FX 矩阵与 Web 控制台自由分配。
-- **更顺手的 Color FX 触发方式**：
-  - 控制中心下拉菜单提供圆角 `Color FX` 快捷磁贴，支持**单击直接开/关**并自动记忆上次风格/模式。
-  - 新增 **4 键 DJM 风格 Color FX 矩阵槽位**（`cfx_slots`），可将不同 Sweep FX 物理按键映射到各自喜爱的 Color FX 风格，支持 `SHIFT + Sweep FX 按键` 实体快捷循环切换。
-- **控制器与打击垫映射细节修复**：修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯与 PAD 状态同步等交互问题。
+- **先锋风格 Key Shift 打击垫（`Shift + HOT CUE`，屏幕上可直接更改指定 Hot Cue）**：
+  - 按下 **`Shift + HOT CUE`**（每路碟机独立状态，默认开启，可在设置中开关）进入 Key Shift 模式，1–8 打击垫映射半音升降（`Mid -3..+4` / `Down -7..0` / `Up 0..+7`，可用实体 `Parameter ◄/►` 或触控切换），自动启用 `KeyLock` 并同步触发指定的热点记忆（默认 `Cue 1`，存在时跳转触发）。
+  - **屏幕快捷控制条与指定 Hot Cue 选择器**：开启 Key Shift 后，屏幕 Pads 区顶部直接显示当前调性/半音偏移、`[Cue N ▾]` 九宫格内嵌选择器（一键切换 `仅变调 Off` 或 `Cue 1–8`，自动高亮已标记的 Hot Cue 点）、`Key 0` 一键回原调、范围切换与可点击的 8 个屏幕变调打击垫。
+- **更顺手的 Color FX 与控制器映射**：
+  - 控制中心提供圆角 `Color FX` 快捷磁贴与 **4 键 DJM 矩阵槽位**（`cfx_slots`，支持 `SHIFT + Sweep FX 按键` 快捷循环）；修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯同步问题。
 
 ### 8. 国内网络加速、国内 NTP 接管与本仓库 OTA
-- **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持时区回退与并发合并），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
+- **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持并发生存竞争探测与时区回退），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
 - **国内多节点 NTP 接管**：优先配置阿里云、腾讯云、国家授时中心、中国 NTP 池、清华大学等国内授时节点（`ntp.aliyun.com`、`ntp1.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn`、`cn.ntp.org.cn`、`ntp.tuna.tsinghua.edu.cn`），国际回退服务器设为 `time.apple.com`；安全模式与卸载时自动还原原厂配置。
 - **独立 OTA 更新源**：本机在线检查更新与 `EngineX-Installer` 默认更新源已切换至本仓库 **[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**。
 
@@ -112,6 +114,7 @@
 
 | 实际问题 | 根因与修复方案 |
 | :--- | :--- |
+| **OTA 在线检查更新失败 / 限流 / 错把 `Up to date` 当安装完成 / 国内探测卡顿** | 并发竞速探测 GeoIP 消除顺序超时阻塞；新增空 `/releases/latest` 时回退 `/releases?per_page=10` 及 HTTP `403`/`429` GitHub 网页解析回退，确保 `gh-proxy` 返回空 `{}` 时继续回退；修复 `boot-activate.sh` 叠挂绑定与 `Update.qml` 完成提示文案。 |
 | **CJK / 日韩文 / 拉丁文 / 特殊字符曲目文件名读写异常** | 全链路统一 UTF-8 与 NFC/NFD 规范化（SQLite 双形态查询、DeviceSQL CP1252/UTF-8 兼容）；FAT32/exFAT 挂载支持 `utf8=1`/`iocharset=utf8` 带 `mnt_reset_context` 回退并容忍 `Chmod` `EPERM`/`EOPNOTSUPP`；修补 255 字节 UTF-8 截断（含标签写入临时文件）、QML `scFileUrl` 编码与 RFC 5987 下载文件名头。 |
 | **U 盘存在固件 `.img` 文件时 OneLibrary 列表无法识别** | 放宽 `rb-bridge` 按需模式空间预留判断、跳过 staging 冗余容量计入、空间紧张时支持分块就地回退，并修复 `swapNext()` 基准状态同步（`h.Base`），U 盘同时存放固件 `.img` 时 OneLibrary 列表与导入完全正常。 |
 | **打开量化（Q）后 djay 移植 OneLibrary Hot Cue 无法触发** | 修复非单调/单锚点/2–15 拍截断节拍网格前后外推，为亚毫秒占位 `outUsec` 添加预取整过滤防止普通 Hot Cue 被误判为 Loop，修正 `fastSR` 解码与 `LoopRegionOutPosition` 判定，并支持无波形 djay OneLibrary 轨迹合成。 |

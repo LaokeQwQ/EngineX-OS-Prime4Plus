@@ -80,14 +80,14 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                 'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
                 'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
             }
-            # reserve-thermal at 99C must be ignored: GPU stays at 300 MHz (mains:balanced:cool).
+            # reserve-thermal at 99C must be ignored: GPU stays at 300 MHz (mains:balanced:none:cool).
             r = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune')],
                                env=env, capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(iw_log.read_text().splitlines(), ['iw dev wlan0 set power_save off'])
             self.assertEqual((sys_root / 'block/sda/queue/read_ahead_kb').read_text().strip(), '2048')
             self.assertEqual((gpu / 'min_freq').read_text().strip(), '300000000')
-            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:cool')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:none:cool')
 
             # Thermal hysteresis on cpu-thermal: >85C drops GPU floor to 100 MHz, 82C holds hot, <=80C restores 300 MHz.
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('86000\n')
@@ -95,21 +95,21 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                                 env=env, capture_output=True, text=True)
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertEqual((gpu / 'min_freq').read_text().strip(), '100000000')
-            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:hot')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:none:hot')
 
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('82000\n')
             r3 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune'), '--if-changed'],
                                 env=env, capture_output=True, text=True)
             self.assertEqual(r3.returncode, 0, r3.stderr)
             self.assertEqual((gpu / 'min_freq').read_text().strip(), '100000000')
-            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:hot')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:none:hot')
 
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('80000\n')
             r4 = subprocess.run(['sh', str(bundle_bin / 'enginex-perf-tune'), '--if-changed'],
                                 env=env, capture_output=True, text=True)
             self.assertEqual(r4.returncode, 0, r4.stderr)
             self.assertEqual((gpu / 'min_freq').read_text().strip(), '300000000')
-            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:cool')
+            self.assertEqual((root / 'state').read_text().strip(), 'mains:balanced:none:cool')
 
             # Safe-mode entry via engine-ui-guard fallback restores step_wise on cpu-thermal/gpu-thermal (skips reserve-thermal).
             r_fb = subprocess.run(
@@ -162,6 +162,7 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                 'ENGINEX_PRIMARY_UI_DIR': str(ui_dir),
                 'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'),
                 'ENGINEX_POWER_STATE_FILE': str(root / 'state'),
+                'ENGINEX_SCHED_MODE_FILE': str(root / 'sched-mode'),
             }
 
             def run_tune(*args):
@@ -183,32 +184,50 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
             # 1. Default balanced (and invalid values fall back to balanced).
             (ui_dir / 'settings.conf').write_text('perf_profile=bogus\n')
             run_tune()
-            check(1200000, 50, 10, 300000000, 'mains:balanced:cool')
+            check(1200000, 50, 10, 300000000, 'mains:balanced:none:cool')
 
             # 2. Switch to cool via --if-changed.
             (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')
             run_tune('--if-changed')
-            check(816000, 65, 8, 200000000, 'mains:cool:cool')
+            check(816000, 65, 8, 200000000, 'mains:cool:none:cool')
 
             # 3. Switch to performance via --if-changed: 1.416 GHz CPU floor, 400 MHz GPU floor.
             (ui_dir / 'settings.conf').write_text('perf_profile=performance\n')
             run_tune('--if-changed')
-            check(1416000, 35, 15, 400000000, 'mains:performance:cool')
+            check(1416000, 35, 15, 400000000, 'mains:performance:none:cool')
 
             # 4. Performance thermal floor pullback: above 82C (83C), CPU floor pulls down to 1.2 GHz even with --if-changed.
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('83000\n')
             run_tune('--if-changed')
-            check(1200000, 35, 15, 400000000, 'mains:performance:cool')
+            check(1200000, 35, 15, 400000000, 'mains:performance:none:cool')
 
             # 5. Above 85C (86C): thermal=hot drops GPU floor to 100 MHz and keeps CPU at 1.2 GHz.
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('86000\n')
             run_tune('--if-changed')
-            check(1200000, 35, 15, 100000000, 'mains:performance:hot')
+            check(1200000, 35, 15, 100000000, 'mains:performance:none:hot')
 
             # 6. Cool back to 79C: restores performance 1.416 GHz CPU & 400 MHz GPU floors.
             (sys_root / 'class/thermal/thermal_zone1/temp').write_text('79000\n')
             run_tune('--if-changed')
-            check(1416000, 35, 15, 400000000, 'mains:performance:cool')
+            check(1416000, 35, 15, 400000000, 'mains:performance:none:cool')
+
+            # 7. autoSched dynamic scheduling tiers when perf_profile=balanced.
+            (ui_dir / 'settings.conf').write_text('perf_profile=balanced\nauto_sched=1\n')
+            (root / 'sched-mode').write_text('boost\n')
+            run_tune('--if-changed')
+            check(1416000, 35, 15, 400000000, 'mains:balanced:boost:cool')
+            (root / 'sched-mode').write_text('active\n')
+            run_tune('--if-changed')
+            check(1200000, 45, 12, 300000000, 'mains:balanced:active:cool')
+            (root / 'sched-mode').write_text('idle\n')
+            run_tune('--if-changed')
+            check(1008000, 55, 8, 200000000, 'mains:balanced:idle:cool')
+            (root / 'sched-mode').write_text('thermal\n')
+            run_tune('--if-changed')
+            check(816000, 65, 8, 200000000, 'mains:balanced:thermal:cool')
+            (ui_dir / 'settings.conf').write_text('perf_profile=balanced\nauto_sched=0\n')
+            run_tune('--if-changed')
+            check(1200000, 50, 10, 300000000, 'mains:balanced:none:cool')
 
     def _sdhs_setup(self, root: Path):
         for sub in ('sys/class/mmc_host/mmc1/device', 'sys/bus/mmc/devices/mmc1:aaaa/block/mmcblk1',

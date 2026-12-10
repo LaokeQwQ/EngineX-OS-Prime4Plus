@@ -13,10 +13,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -437,6 +439,264 @@ func (s *Server) installedRelease() string {
 	return releasesig.InstalledRelease(s.installedVersion(), tags)
 }
 
+var githubWebBase = "https://github.com"
+
+type githubReleaseAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
+}
+
+type githubReleaseResp struct {
+	Tag        string               `json:"tag_name"`
+	URL        string               `json:"html_url"`
+	Draft      bool                 `json:"draft"`
+	Prerelease bool                 `json:"prerelease"`
+	Assets     []githubReleaseAsset `json:"assets"`
+}
+
+func (r githubReleaseResp) hasSignedUpdateImage(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	var hasImg, hasSums, hasSig bool
+	for _, a := range r.Assets {
+		if strings.HasPrefix(a.Name, prefix+"-") && strings.HasSuffix(a.Name, "-Update.img") && strings.HasPrefix(a.URL, "https://") {
+			hasImg = true
+		}
+		if a.Name == releasesig.SumsAssetName {
+			hasSums = true
+		}
+		if a.Name == releasesig.SigAssetName {
+			hasSig = true
+		}
+	}
+	return hasImg && hasSums && hasSig
+}
+
+func (s *Server) fetchJSONCandidates(ctx context.Context, hc *http.Client, rawURL string, h http.Header, decode func(io.Reader) bool) (lastStatus int, sawInvalidBody, sawTransportErr, ok bool) {
+	candidates := s.githubCandidateURLs(ctx, rawURL)
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), h)
+		if err != nil {
+			lastStatus = 0
+			sawTransportErr = true
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastStatus = resp.StatusCode
+			resp.Body.Close()
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		decodedOK := decode(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if !decodedOK {
+			sawInvalidBody = true
+			lastStatus = 0
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		return http.StatusOK, false, false, true
+	}
+	return lastStatus, sawInvalidBody, sawTransportErr, false
+}
+
+var releaseHrefRE = regexp.MustCompile(`href="([^"]+)"`)
+
+func extractReleaseTagFromPath(urlPath string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(urlPath, marker)
+	if idx < 0 {
+		return ""
+	}
+	tag := urlPath[idx+len(marker):]
+	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
+		tag = tag[:q]
+	}
+	if decoded, err := url.PathUnescape(tag); err == nil {
+		tag = decoded
+	}
+	return strings.TrimSpace(tag)
+}
+
+func (s *Server) fetchWebExpandedAssets(ctx context.Context, hc *http.Client, repo, tag string) ([]githubReleaseAsset, bool) {
+	webBase := strings.TrimRight(githubWebBase, "/")
+	rawAssetsURL := webBase + "/" + repo + "/releases/expanded_assets/" + url.PathEscape(tag)
+	cands := s.githubCandidateURLs(ctx, rawAssetsURL)
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawAssetsURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			return nil, false
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if rerr != nil || status != http.StatusOK {
+			if hasFallback {
+				continue
+			}
+			return nil, false
+		}
+		needle := "/" + repo + "/releases/download/"
+		seen := make(map[string]bool)
+		var out []githubReleaseAsset
+		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
+			href := string(m[1])
+			idx := strings.Index(href, needle)
+			if idx < 0 {
+				continue
+			}
+			rest := href[idx+len(needle):]
+			parts := strings.SplitN(rest, "/", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			name := parts[1]
+			if q := strings.IndexAny(name, "?#"); q >= 0 {
+				name = name[:q]
+			}
+			if decoded, derr := url.PathUnescape(name); derr == nil {
+				name = decoded
+			}
+			if name == "" || strings.Contains(name, "/") || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, githubReleaseAsset{
+				Name: name,
+				URL:  webBase + needle + parts[0] + "/" + parts[1],
+			})
+		}
+		if len(out) > 0 {
+			return out, true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (s *Server) checkReleaseWebFallback(ctx context.Context, hc *http.Client, repo, prefix string) (githubReleaseResp, bool) {
+	webBase := strings.TrimRight(githubWebBase, "/")
+	if !strings.HasPrefix(webBase, "https://") {
+		return githubReleaseResp{}, false
+	}
+	latestWebURL := webBase + "/" + repo + "/releases/latest"
+	cands := s.githubCandidateURLs(ctx, latestWebURL)
+	var latestTag string
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, latestWebURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		finalPath := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalPath = resp.Request.URL.Path
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusOK {
+			latestTag = extractReleaseTagFromPath(finalPath)
+			if latestTag == "" {
+				latestTag = extractReleaseTagFromPath(string(body))
+			}
+			if latestTag != "" {
+				break
+			}
+		}
+		if !hasFallback {
+			break
+		}
+	}
+	if latestTag != "" {
+		if assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, latestTag); ok {
+			rel := githubReleaseResp{
+				Tag:    latestTag,
+				URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(latestTag),
+				Assets: assets,
+			}
+			if prefix == "" || rel.hasSignedUpdateImage(prefix) {
+				return rel, true
+			}
+		}
+	}
+	if prefix == "" {
+		return githubReleaseResp{}, false
+	}
+	// If latest web tag had no assets, inspect recent release tags on the HTML releases page.
+	listWebURL := webBase + "/" + repo + "/releases"
+	cands = s.githubCandidateURLs(ctx, listWebURL)
+	var tags []string
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, listWebURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status != http.StatusOK {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		needle := "/" + repo + "/releases/tag/"
+		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
+			href := string(m[1])
+			if !strings.Contains(href, needle) {
+				continue
+			}
+			t := extractReleaseTagFromPath(href)
+			if t != "" && !slices.Contains(tags, t) {
+				tags = append(tags, t)
+				if len(tags) >= 8 {
+					break
+				}
+			}
+		}
+		break
+	}
+	for _, t := range tags {
+		if t == latestTag {
+			continue
+		}
+		assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, t)
+		if !ok {
+			continue
+		}
+		cand := githubReleaseResp{
+			Tag:    t,
+			URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(t),
+			Assets: assets,
+		}
+		if cand.hasSignedUpdateImage(prefix) {
+			return cand, true
+		}
+	}
+	return githubReleaseResp{}, false
+}
+
 func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	current := s.installedVersion()
 	v := updateStatus{Repo: repo, Current: current, checked: time.Now()}
@@ -446,77 +706,72 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	type releaseResp struct {
-		Tag    string `json:"tag_name"`
-		URL    string `json:"html_url"`
-		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
-	}
 	rawURL := base + "/repos/" + repo + "/releases/latest"
 	h := http.Header{"Accept": {"application/vnd.github+json"}}
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Second}
 	}
-	candidates := s.githubCandidateURLs(ctx, rawURL)
-	var rel releaseResp
-	decoded := false
-	lastStatus := 0
-	for i, cand := range candidates {
-		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), h)
-		if err != nil {
-			lastStatus = 0
-			if hasFallback {
-				continue
-			}
-			v.Error = "GitHub unreachable"
-			v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
-			return v
+	prefix := imagePrefix(deviceCompatible())
+
+	var rel githubReleaseResp
+	lastStatus, sawInvalidBody, sawTransportErr, decoded := s.fetchJSONCandidates(ctx, hc, rawURL, h, func(body io.Reader) bool {
+		var cand githubReleaseResp
+		if json.NewDecoder(body).Decode(&cand) != nil || strings.TrimSpace(cand.Tag) == "" {
+			return false
 		}
-		if resp.StatusCode != http.StatusOK {
-			lastStatus = resp.StatusCode
-			resp.Body.Close()
-			if hasFallback {
-				continue
-			}
-			// GitHub answers 404 both for no release yet and for a private repository.
-			v.Error = "no release found (no releases yet, or the repository is private)"
-			if lastStatus != http.StatusNotFound {
-				v.Error = "GitHub unreachable"
-			}
-			v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
-			return v
+		rel = cand
+		return true
+	})
+	webAllowed := s.cfg.GitHubURL == "" || (githubWebBase != "https://github.com" && strings.HasPrefix(githubWebBase, "https://"))
+	rateLimited := lastStatus == http.StatusForbidden || lastStatus == http.StatusTooManyRequests
+	if !decoded && webAllowed && (rateLimited || (sawTransportErr && !sawInvalidBody && prefix != "")) {
+		if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok {
+			rel = webRel
+			decoded = true
 		}
-		var candRel releaseResp
-		derr := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&candRel)
-		resp.Body.Close()
-		if derr != nil || strings.TrimSpace(candRel.Tag) == "" {
-			lastStatus = 0
-			if hasFallback {
-				continue
-			}
-			v.Error = "GitHub unreachable"
-			v.checked = time.Now().Add(time.Minute - updateCacheFor)
-			return v
-		}
-		rel = candRel
-		decoded = true
-		break
 	}
 	if !decoded {
 		v.Error = "GitHub unreachable"
 		if lastStatus == http.StatusNotFound {
 			v.Error = "no release found (no releases yet, or the repository is private)"
 		}
-		v.checked = time.Now().Add(time.Minute - updateCacheFor)
+		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
 		return v
 	}
+
+	// If /releases/latest points to an asset-less release (e.g. a tag whose asset build failed),
+	// fall back to recent signed releases that actually ship this model's *-Update.img.
+	if prefix != "" && (!dataBundleBoards[prefix] || !s.isGen2Locked()) && len(rel.Assets) == 0 {
+		var list []githubReleaseResp
+		listURL := base + "/repos/" + repo + "/releases?per_page=10"
+		if listStatus, listInvalid, listTransportErr, ok := s.fetchJSONCandidates(ctx, hc, listURL, h, func(body io.Reader) bool {
+			var items []githubReleaseResp
+			if json.NewDecoder(body).Decode(&items) != nil {
+				return false
+			}
+			list = items
+			return true
+		}); ok {
+			for _, cand := range list {
+				if cand.Draft || cand.Prerelease || strings.TrimSpace(cand.Tag) == "" {
+					continue
+				}
+				if cand.hasSignedUpdateImage(prefix) {
+					rel = cand
+					break
+				}
+			}
+		} else if webAllowed && (listStatus == http.StatusForbidden || listStatus == http.StatusTooManyRequests || (listTransportErr && !listInvalid)) {
+			if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok && len(webRel.Assets) > 0 {
+				rel = webRel
+			}
+		}
+	}
+
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
-	if prefix := imagePrefix(deviceCompatible()); prefix != "" {
+	if prefix != "" {
 		// All models use <PREFIX>-<version>-...Update.img; Gen-2 images carry the /data bundle.
 		find := func(suffix string) string {
 			for _, a := range rel.Assets {

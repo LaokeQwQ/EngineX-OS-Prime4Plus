@@ -275,31 +275,67 @@ func probeChinaIP(ctx context.Context) (isCN bool, ok bool) {
 	if hc == nil {
 		hc = &http.Client{Timeout: githubMirrorGeoTimeout}
 	}
+	var urls []string
 	for _, endpoint := range githubMirrorGeoIPURLs {
-		if strings.TrimSpace(endpoint) == "" {
-			continue
+		if u := strings.TrimSpace(endpoint); u != "" {
+			urls = append(urls, u)
 		}
-		pctx, cancel := context.WithTimeout(ctx, githubMirrorGeoTimeout)
-		req, err := http.NewRequestWithContext(pctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			cancel()
-			continue
+	}
+	if len(urls) == 0 {
+		return false, false
+	}
+	timeout := githubMirrorGeoTimeout
+	if dl, hasDL := ctx.Deadline(); hasDL {
+		if rem := time.Until(dl) / 3; rem > 0 && rem < timeout {
+			if rem < 250*time.Millisecond {
+				rem = 250 * time.Millisecond
+			}
+			timeout = rem
 		}
-		req.Header.Set("User-Agent", "EngineX-OS")
-		req.Header.Set("Accept", "application/json, text/plain")
-		resp, err := hc.Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		b, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		resp.Body.Close()
-		cancel()
-		if rerr != nil || resp.StatusCode != http.StatusOK {
-			continue
-		}
-		if cn, parsed := parseGeoIPChina(b); parsed {
-			return cn, true
+	}
+	pctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	type geoRes struct {
+		cn bool
+		ok bool
+	}
+	ch := make(chan geoRes, len(urls))
+	for _, endpoint := range urls {
+		go func(ep string) {
+			req, err := http.NewRequestWithContext(pctx, http.MethodGet, ep, nil)
+			if err != nil {
+				ch <- geoRes{}
+				return
+			}
+			req.Header.Set("User-Agent", "EngineX-OS")
+			req.Header.Set("Accept", "application/json, text/plain")
+			resp, err := hc.Do(req)
+			if err != nil {
+				ch <- geoRes{}
+				return
+			}
+			b, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
+			resp.Body.Close()
+			if rerr != nil || resp.StatusCode != http.StatusOK {
+				ch <- geoRes{}
+				return
+			}
+			if cn, parsed := parseGeoIPChina(b); parsed {
+				ch <- geoRes{cn: cn, ok: true}
+				return
+			}
+			ch <- geoRes{}
+		}(endpoint)
+	}
+	for range urls {
+		select {
+		case r := <-ch:
+			if r.ok {
+				return r.cn, true
+			}
+		case <-ctx.Done():
+			return false, false
 		}
 	}
 	return false, false

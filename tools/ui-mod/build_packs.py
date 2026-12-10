@@ -4454,6 +4454,144 @@ SERVICES_MAIN = """
 		target: root
 		function onScBeatJumpPadsChanged() { root.scSyncBeatJumpPads() }
 	}
+	property bool scKeyShiftPads: true
+	property int scKeyShiftCue: 1
+	property bool scKeyShiftPadsSynced: false
+	property bool scKeyShiftCueSynced: false
+	property int scKeyShiftDecksMask: 0
+	property int scKeyShiftBanksMask: 0
+	readonly property var scKeyShiftPadsPropRef: Planck.createProperty("EngineXKeyShiftPads", 0.0, 0)
+	readonly property var scKeyShiftCuePropRef: Planck.createProperty("EngineXKeyShiftCue", 0.0, 0)
+	readonly property var scKeyShiftDecksPropRef: Planck.createProperty("EngineXKeyShiftDecks", 0.0, 0)
+	readonly property var scKeyShiftBanksPropRef: Planck.createProperty("EngineXKeyShiftBanks", 0.0, 0)
+	readonly property var scKeyShiftPadsProp: scKeyShiftPadsPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")
+	readonly property var scKeyShiftCueProp: scKeyShiftCuePropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")
+	readonly property var scKeyShiftDecksProp: scKeyShiftDecksPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+	readonly property var scKeyShiftBanksProp: scKeyShiftBanksPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+	function scSyncKeyShiftSettings() {
+		const pp = scKeyShiftPadsProp && scKeyShiftPadsProp.translator ? scKeyShiftPadsProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")
+		const pc = scKeyShiftCueProp && scKeyShiftCueProp.translator ? scKeyShiftCueProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")
+		if (!pp || !pp.translator || !pc || !pc.translator || !scUiLoaded) {
+			scKeyShiftPadsSynced = false; scKeyShiftCueSynced = false; return
+		}
+		pp.translator.value = scKeyShiftPads ? 1.0 : 0.5
+		pc.translator.value = (Math.max(0, Math.min(8, scKeyShiftCue)) + 1) / 16.0
+		if (!scKeyShiftPads) scSetKeyShiftDeckMask(0)
+		scKeyShiftPadsSynced = true
+		scKeyShiftCueSynced = true
+	}
+	function scDeckBit(d) { return d >= 1 && d <= 4 ? (1 << d) : 0 }
+	function scReadKeyShiftDecksFromState() {
+		const p = scKeyShiftDecksProp && scKeyShiftDecksProp.translator ? scKeyShiftDecksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+		if (!p || !p.translator) return scKeyShiftDecksMask
+		const m = Math.round(p.translator.value * 32.0) & 30
+		if (m !== scKeyShiftDecksMask) scKeyShiftDecksMask = m
+		return m
+	}
+	function scIsKeyShiftDeck(d) {
+		return scKeyShiftPads && (scKeyShiftDecksMask & scDeckBit(d)) !== 0
+	}
+	function scSetKeyShiftDeckMask(mask) {
+		const clean = mask & 30
+		scKeyShiftDecksMask = clean
+		const p = scKeyShiftDecksProp && scKeyShiftDecksProp.translator ? scKeyShiftDecksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+		if (p && p.translator) p.translator.value = clean / 32.0
+	}
+	function scSetKeyShiftDeck(d, on) {
+		const bit = scDeckBit(d)
+		if (!bit) return
+		if (on && scKeyShiftPads) {
+			const pv = Planck.getProperty("/Engine/Deck%1/Pads/View".arg(d))
+			const po = Planck.getProperty("/Engine/Deck%1/Pads/IndexOffset".arg(d))
+			if (pv && pv.translator && pv.translator.string !== "CUES") pv.translator.string = "CUES"
+			if (po && po.translator && po.translator.unnormalized !== 0) po.translator.unnormalized = 0
+		}
+		const cur = scReadKeyShiftDecksFromState()
+		const next = on && scKeyShiftPads ? (cur | bit) : (cur & ~bit)
+		scSetKeyShiftDeckMask(next)
+	}
+	function scReadKeyShiftBanksFromState() {
+		const p = scKeyShiftBanksProp && scKeyShiftBanksProp.translator ? scKeyShiftBanksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+		if (!p || !p.translator) return scKeyShiftBanksMask
+		const m = Math.round(p.translator.value * 256.0) & 255
+		if (m !== scKeyShiftBanksMask) scKeyShiftBanksMask = m
+		return m
+	}
+	function scGetKeyShiftBank(d) {
+		if (d < 1 || d > 4) return 0
+		const b = (scKeyShiftBanksMask >> ((d - 1) * 2)) & 3
+		return (b === 1 || b === 2) ? b : 0
+	}
+	function scStepKeyShiftBank(d, dir) {
+		if (d < 1 || d > 4) return
+		const order = [1, 0, 2]
+		const cur = scGetKeyShiftBank(d)
+		const pos = Math.max(0, order.indexOf(cur))
+		const nextPos = dir < 0 ? Math.max(0, pos - 1) : (dir > 0 ? Math.min(2, pos + 1) : pos)
+		const nextBank = order[nextPos]
+		const shift = (d - 1) * 2
+		const curMask = scReadKeyShiftBanksFromState()
+		const nextMask = (curMask & ~(3 << shift)) | (nextBank << shift)
+		scKeyShiftBanksMask = nextMask
+		const p = scKeyShiftBanksProp && scKeyShiftBanksProp.translator ? scKeyShiftBanksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+		if (p && p.translator) p.translator.value = nextMask / 256.0
+	}
+	function scKeyShiftSemitones(bank) {
+		return bank === 1 ? [-7, -6, -5, -4, -3, -2, -1, 0] : (bank === 2 ? [0, 1, 2, 3, 4, 5, 6, 7] : [-3, -2, -1, 0, 1, 2, 3, 4])
+	}
+	function scApplyDeckKeySemitone(d, target) {
+		if (d < 1 || d > 4) return
+		const pKl = Planck.getProperty("/Engine/Deck%1/Track/KeyLock".arg(d))
+		if (pKl && pKl.translator && pKl.translator.editable !== false && !pKl.translator.state) pKl.translator.state = true
+		const pOff = Planck.getProperty("/Engine/Deck%1/Track/KeyOffset".arg(d))
+		const pReset = Planck.getProperty("/Engine/Deck%1/Track/KeyReset".arg(d))
+		const pInc = Planck.getProperty("/Engine/Deck%1/Track/IncrementKey".arg(d))
+		const pDec = Planck.getProperty("/Engine/Deck%1/Track/DecrementKey".arg(d))
+		const cur = pOff && pOff.translator && typeof pOff.translator.unnormalized === "number" ? Math.round(pOff.translator.unnormalized) : 0
+		if (target === 0) {
+			if (cur !== 0 && pReset && pReset.translator && pReset.translator.editable !== false) pReset.translator.state = true
+			return
+		}
+		let delta = target - cur
+		if (1 + Math.abs(target) < Math.abs(delta) && pReset && pReset.translator && pReset.translator.editable !== false) {
+			pReset.translator.state = true
+			delta = target
+		}
+		const n = Math.min(24, Math.abs(delta))
+		const pStep = delta > 0 ? pInc : pDec
+		if (pStep && pStep.translator && pStep.translator.editable !== false) {
+			for (let i = 0; i < n; i++) pStep.translator.state = true
+		}
+	}
+	function scTriggerKeyShiftCue(d, down) {
+		const cue = scKeyShiftCue
+		if (cue < 1 || cue > 8) return
+		if (down) {
+			const pEx = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Exists".arg(d).arg(cue))
+			if (!(pEx && pEx.translator && pEx.translator.state)) return
+		}
+		const pPad = Planck.getProperty("/Engine/Deck%1/Pads/Pad%2/Action".arg(d).arg(cue))
+		if (pPad && pPad.translator && pPad.translator.editable !== false) pPad.translator.value = down ? 1.0 : 0.0
+	}
+	Connections {
+		target: root
+		function onScKeyShiftPadsChanged() { root.scSyncKeyShiftSettings() }
+		function onScKeyShiftCueChanged() { root.scSyncKeyShiftSettings() }
+	}
+	Connections {
+		target: root.scKeyShiftDecksProp && root.scKeyShiftDecksProp.translator ? root.scKeyShiftDecksProp.translator : null
+		ignoreUnknownSignals: true
+		function onValueChanged() { root.scReadKeyShiftDecksFromState() }
+	}
+	Connections {
+		target: root.scKeyShiftBanksProp && root.scKeyShiftBanksProp.translator ? root.scKeyShiftBanksProp.translator : null
+		ignoreUnknownSignals: true
+		function onValueChanged() { root.scReadKeyShiftBanksFromState() }
+	}
+	Timer {
+		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced); repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncKeyShiftSettings()
+	}
 	property bool scRestoreBpmOnUnsync: false
 	// #289: the controller engine reads the setting from /GUI/Scripted/EngineXRestoreBpm (its
 	// centre LED), written here on every change: instant, no poll field.
@@ -4515,6 +4653,7 @@ SERVICES_MAIN = """
 	property string scFanMode: "auto"
 	property string scPerfProfile: "balanced"
 	property string scGitHubMirror: "auto"
+	property bool scAutoSched: true
 	property bool scAutoGc: true
 	property bool scReclaimBusy: false
 	property string scReclaimStatus: ""
@@ -4760,7 +4899,7 @@ SERVICES_MAIN = """
 			if (v.currentVersion && v.currentVersion !== "dev") scVersion = v.currentVersion
 			const scWasUpdating = scUpdating
 			scUpdating = !!v.updating
-			scUpdateText = v.error ? scT(v.error) : v.updating ? scT("Updating…") + " " + Math.round((v.progress || 0.05) * 100) + "%" : v.updateAvailable ? scT("New release available:") + " " + v.latestVersion : scT("Up to date") + " (" + v.currentVersion + ")"
+			scUpdateText = v.error ? scT(v.error) : v.updating ? (v.progress >= 1 ? scT("Update installed. Restarting Engine…") : scT("Updating…") + " " + Math.round((v.progress || 0.05) * 100) + "%") : v.updateAvailable ? scT("New release available:") + " " + v.latestVersion : scT("Up to date") + " (" + v.currentVersion + ")"
 			// An update that failed (a release without a valid signature, a damaged download)
 			// is told to the user in a prompt, not only in the small line of the About page.
 			// "Update installed. Please reboot" also comes as an error text, with progress 1.
@@ -5900,6 +6039,8 @@ SERVICES_MAIN = """
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
 			else if (key === "fxKnobStep") { const s = parseInt(val); if (!isNaN(s) && [1, 2, 3, 4, 6].indexOf(s) >= 0) scFxKnobStep = s }
 			else if (key === "beatJumpPads") scBeatJumpPads = on
+			else if (key === "keyShiftPads") scKeyShiftPads = on
+			else if (key === "keyShiftCue") { const c = val === "off" ? 0 : parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
 			else if (key === "swapLoopOrder") scSwapLoopOrder = on
 			else if (key === "syncGuardPct") scSyncGuardPct = parseInt(val) || 0
 			else if (key === "browserDualColumn") scDualColumn = on
@@ -5913,6 +6054,7 @@ SERVICES_MAIN = """
 			else if (key === "fanMode" && ["auto", "cool", "quiet", "max"].indexOf(val) >= 0) scFanMode = val
 			else if (key === "perfProfile" && ["balanced", "performance", "cool"].indexOf(val) >= 0) scPerfProfile = val
 			else if (key === "githubMirror" && ["auto", "gh-proxy", "off"].indexOf(val) >= 0) scGitHubMirror = val
+			else if (key === "autoSched") scAutoSched = on
 			else if (key === "autoGc") scAutoGc = on
 			else if (key === "shadowMode" && val) scShadowMode = val
 			else if (key === "consoleLineView") scConsoleLine = on
@@ -6461,6 +6603,8 @@ SERVICES_MAIN = """
 			else if (v.perf_profile !== undefined && ["balanced", "performance", "cool"].indexOf(v.perf_profile) >= 0) scPerfProfile = v.perf_profile
 			if (v.githubMirror !== undefined && ["auto", "gh-proxy", "off"].indexOf(v.githubMirror) >= 0) scGitHubMirror = v.githubMirror
 			else if (v.github_mirror !== undefined && ["auto", "gh-proxy", "off"].indexOf(v.github_mirror) >= 0) scGitHubMirror = v.github_mirror
+			if (v.autoSched !== undefined) scAutoSched = !!v.autoSched
+			else if (v.auto_sched !== undefined) scAutoSched = v.auto_sched !== "0" && v.auto_sched !== 0 && v.auto_sched !== false
 			if (v.autoGc !== undefined) scAutoGc = !!v.autoGc
 			else if (v.auto_gc !== undefined) scAutoGc = v.auto_gc !== "0" && v.auto_gc !== 0 && v.auto_gc !== false
 			if (v.uiScale !== undefined) scUIScale = parseInt(v.uiScale) || 100
@@ -6469,6 +6613,10 @@ SERVICES_MAIN = """
 			else if (v.stems_eq_mode !== undefined) scStemsEqMode = v.stems_eq_mode === "1" || v.stems_eq_mode === 1 || v.stems_eq_mode === true
 			if (v.beatJumpPads !== undefined) scBeatJumpPads = !!v.beatJumpPads
 			else if (v.beat_jump_pads !== undefined) scBeatJumpPads = v.beat_jump_pads === "1" || v.beat_jump_pads === 1 || v.beat_jump_pads === true
+			if (v.keyShiftPads !== undefined) scKeyShiftPads = !!v.keyShiftPads
+			else if (v.key_shift_pads !== undefined) scKeyShiftPads = v.key_shift_pads !== "0" && v.key_shift_pads !== 0 && v.key_shift_pads !== false
+			if (v.keyShiftCue !== undefined) { const c = parseInt(v.keyShiftCue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
+			else if (v.key_shift_cue !== undefined) { const c = parseInt(v.key_shift_cue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
 			if (v.rollHideTriplets !== undefined) root.scRollHideTriplets = !!v.rollHideTriplets
@@ -6618,8 +6766,11 @@ SERVICES_MAIN = """
 		root.scFanMode = "auto"
 		root.scPerfProfile = "balanced"
 		root.scGitHubMirror = "auto"
+		root.scAutoSched = true
 		root.scAutoGc = true
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1 (PRIME 4+ has physical Beat Jump buttons)
+		root.scKeyShiftPads = true // on unless key_shift_pads=0
+		root.scKeyShiftCue = 1
 		root.scRollHideTriplets = false
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
 		root.scColorFxSlot = "all"
@@ -6652,10 +6803,13 @@ SERVICES_MAIN = """
 			else if (key === "fan_mode" && ["auto", "cool", "quiet", "max"].indexOf(val) >= 0) root.scFanMode = val
 			else if (key === "perf_profile" && ["balanced", "performance", "cool"].indexOf(val) >= 0) root.scPerfProfile = val
 			else if (key === "github_mirror" && ["auto", "gh-proxy", "off"].indexOf(val) >= 0) root.scGitHubMirror = val
+			else if (key === "auto_sched") root.scAutoSched = val !== "0" && val !== "false"
 			else if (key === "auto_gc") root.scAutoGc = val !== "0" && val !== "false"
 			else if (key === "ui_scale") root.scUIScale = parseInt(val) || 100
 			else if (key === "stems_eq_mode") root.scStemsEqMode = val === "1"
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
+			else if (key === "key_shift_pads") root.scKeyShiftPads = val !== "0" && val !== "false"
+			else if (key === "key_shift_cue") { const c = parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) root.scKeyShiftCue = c }
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
 			else if (key === "pad_mode_slots") {
@@ -6688,6 +6842,7 @@ SERVICES_MAIN = """
 		if (typeof scSyncReverseJog === "function") scSyncReverseJog(true)
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
+		if (typeof scSyncKeyShiftSettings === "function") scSyncKeyShiftSettings()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
 		if (root.scUiTheme === "custom" && typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
 		if (typeof scApplyUiTheme === "function") scApplyUiTheme()
@@ -7763,37 +7918,105 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
     and EmbeddedMain.qml's live boot preview overlay (cyber, vinyl, minimal, custom)."""
     is_anim = f"/\\.(gif|webp)$/i.test({custom_url_expr})"
     return f"""
-			// 1. Cyber Pulse: midnight obsidian backdrop, glowing rotating cyan/blue orbital rings, 7-bar audio spectrum
+			// 1. Cyber Pulse: obsidian booth reactor, HUD brackets, dual orbital tick rings, 11-bar harmonic equalizer & sweep beam
 			Rectangle {{
 				id: {prefix}CyberMode
 				objectName: "EngineX_BootMode_cyber"
 				anchors.fill: parent
-				color: "#05070d"
+				color: "#04070e"
 				visible: {mode_expr} === "cyber"
+
+				// Soft radial ambient glow layers (pure Rectangles, zero shader overhead)
+				Rectangle {{
+					anchors.centerIn: parent
+					width: Math.max(300, Math.min(parent.width, parent.height) * 0.72)
+					height: width
+					radius: width / 2
+					color: "#091830"
+					opacity: 0.36
+					SequentialAnimation on opacity {{
+						loops: Animation.Infinite
+						running: {prefix}CyberMode.visible && ({running_expr})
+						NumberAnimation {{ from: 0.24; to: 0.44; duration: 1600; easing.type: Easing.InOutSine }}
+						NumberAnimation {{ from: 0.44; to: 0.24; duration: 1600; easing.type: Easing.InOutSine }}
+					}}
+				}}
+				Rectangle {{
+					anchors.centerIn: parent
+					width: Math.max(200, Math.min(parent.width, parent.height) * 0.48)
+					height: width
+					radius: width / 2
+					color: "#0e00e5ff"
+				}}
+
+				// Subtle corner HUD framing brackets
+				Item {{
+					anchors.fill: parent
+					anchors.margins: 28
+					opacity: 0.55
+					Rectangle {{ anchors.left: parent.left; anchors.top: parent.top; width: 22; height: 2; color: "#00e5ff" }}
+					Rectangle {{ anchors.left: parent.left; anchors.top: parent.top; width: 2; height: 22; color: "#00e5ff" }}
+					Rectangle {{ anchors.right: parent.right; anchors.top: parent.top; width: 22; height: 2; color: "#00e5ff" }}
+					Rectangle {{ anchors.right: parent.right; anchors.top: parent.top; width: 2; height: 22; color: "#00e5ff" }}
+					Rectangle {{ anchors.left: parent.left; anchors.bottom: parent.bottom; width: 22; height: 2; color: "#2979ff" }}
+					Rectangle {{ anchors.left: parent.left; anchors.bottom: parent.bottom; width: 2; height: 22; color: "#2979ff" }}
+					Rectangle {{ anchors.right: parent.right; anchors.bottom: parent.bottom; width: 22; height: 2; color: "#2979ff" }}
+					Rectangle {{ anchors.right: parent.right; anchors.bottom: parent.bottom; width: 2; height: 22; color: "#2979ff" }}
+				}}
 
 				Column {{
 					anchors.centerIn: parent
-					spacing: 24
+					spacing: 22
 
 					Item {{
 						id: {prefix}CyberRingWrap
 						anchors.horizontalCenter: parent.horizontalCenter
-						readonly property real ringSize: Math.max(160, Math.min({prefix}CyberMode.width, {prefix}CyberMode.height) * 0.44)
+						readonly property real ringSize: Math.max(180, Math.min({prefix}CyberMode.width, {prefix}CyberMode.height) * 0.46)
 						width: ringSize
 						height: ringSize
 
+						// Outer rotating 24-tick orbital bezel
+						Item {{
+							id: {prefix}CyberTickWheel
+							anchors.fill: parent
+							RotationAnimator on rotation {{
+								from: 0
+								to: 360
+								duration: 9000
+								loops: Animation.Infinite
+								running: {prefix}CyberMode.visible && ({running_expr})
+							}}
+							Repeater {{
+								model: 24
+								Rectangle {{
+									readonly property real ang: (index * 15) * Math.PI / 180
+									readonly property real rad: {prefix}CyberTickWheel.width * 0.49
+									width: index % 6 === 0 ? 4 : 2
+									height: index % 6 === 0 ? 14 : (index % 2 === 0 ? 9 : 5)
+									radius: 1
+									x: {prefix}CyberTickWheel.width / 2 + Math.cos(ang) * rad - width / 2
+									y: {prefix}CyberTickWheel.height / 2 + Math.sin(ang) * rad - height / 2
+									rotation: index * 15 + 90
+									color: index % 6 === 0 ? "#00e5ff" : (index % 2 === 0 ? "#2979ff" : "#18375c")
+								}}
+							}}
+						}}
+
+						// Primary rotating reactor ring + orbital nodes
 						Rectangle {{
 							id: {prefix}CyberOuterRing
-							anchors.fill: parent
+							anchors.centerIn: parent
+							width: parent.width * 0.88
+							height: width
 							radius: width / 2
-							color: "#081220"
-							border.width: 3
-							border.color: "#123454"
+							color: "#071120"
+							border.width: 2
+							border.color: "#164672"
 
 							RotationAnimator on rotation {{
 								from: 0
 								to: 360
-								duration: 2400
+								duration: 2800
 								loops: Animation.Infinite
 								running: {prefix}CyberMode.visible && ({running_expr})
 							}}
@@ -7802,80 +8025,82 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 								model: 4
 								Rectangle {{
 									readonly property real ang: (index * 90) * Math.PI / 180
-									readonly property real rad: {prefix}CyberOuterRing.width * 0.5 - 3
-									width: index % 2 === 0 ? 12 : 8
+									readonly property real rad: {prefix}CyberOuterRing.width * 0.5 - 2
+									width: index % 2 === 0 ? 11 : 7
 									height: width
 									radius: width / 2
 									x: {prefix}CyberOuterRing.width / 2 + Math.cos(ang) * rad - width / 2
 									y: {prefix}CyberOuterRing.height / 2 + Math.sin(ang) * rad - height / 2
-									color: index % 2 === 0 ? "#00e5ff" : "#2979ff"
+									color: index % 2 === 0 ? "#00e5ff" : "#5c6bc0"
 								}}
 							}}
 						}}
 
+						// Counter-rotating inner precision ring
 						Rectangle {{
 							id: {prefix}CyberInnerRing
 							anchors.centerIn: parent
-							width: parent.width * 0.78
+							width: parent.width * 0.72
 							height: width
 							radius: width / 2
-							color: "transparent"
+							color: "#091629"
 							border.width: 2
-							border.color: "#1b4a78"
+							border.color: "#2566a3"
 
 							RotationAnimator on rotation {{
 								from: 360
 								to: 0
-								duration: 3400
+								duration: 4200
 								loops: Animation.Infinite
 								running: {prefix}CyberMode.visible && ({running_expr})
 							}}
 
 							Rectangle {{
 								anchors.horizontalCenter: parent.horizontalCenter
-								y: -5
-								width: 10
-								height: 10
+								y: -4
+								width: 9
+								height: 9
 								radius: 5
 								color: "#00e5ff"
 							}}
 							Rectangle {{
 								anchors.horizontalCenter: parent.horizontalCenter
 								y: parent.height - 5
-								width: 8
-								height: 8
+								width: 7
+								height: 7
 								radius: 4
-								color: "#2979ff"
+								color: "#7c4dff"
 							}}
 						}}
 
+						// 11-bar harmonic equalizer analyzer inside core
 						Row {{
 							anchors.centerIn: parent
-							spacing: 8
+							spacing: 6
 							Repeater {{
-								model: 7
+								model: 11
 								Item {{
-									width: 9
-									height: 76
+									width: 7
+									height: 92
 									Rectangle {{
 										anchors.centerIn: parent
-										width: 9
-										radius: 4.5
-										height: 20
-										color: index % 2 === 0 ? "#00e5ff" : "#2979ff"
+										width: 7
+										radius: 4
+										height: 14 + (Math.abs(index - 5) % 2) * 4
+										color: Math.abs(index - 5) <= 1 ? "#00e5ff" : (Math.abs(index - 5) <= 3 ? "#2979ff" : "#6c5ce7")
 										SequentialAnimation on height {{
 											loops: Animation.Infinite
 											running: {prefix}CyberMode.visible && ({running_expr})
 											NumberAnimation {{
-												from: 14 + (index % 3) * 6
-												to: 40 + ((index * 17) % 34)
-												duration: 270 + (index % 4) * 90
+												from: 14 + (Math.abs(index - 5) % 2) * 4
+												to: 88 - Math.abs(index - 5) * 9
+												duration: 240 + ((index * 53) % 210)
 												easing.type: Easing.InOutSine
 											}}
 											NumberAnimation {{
-												from: 40 + ((index * 17) % 34)
-												to: 14 + (index % 3) * 6
-												duration: 270 + (index % 4) * 90
+												from: 88 - Math.abs(index - 5) * 9
+												to: 14 + (Math.abs(index - 5) % 2) * 4
+												duration: 260 + ((index * 71) % 220)
 												easing.type: Easing.InOutSine
 											}}
 										}}
@@ -7887,21 +8112,338 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 
 					Column {{
 						anchors.horizontalCenter: parent.horizontalCenter
-						spacing: 6
+						spacing: 8
 						Text {{
 							anchors.horizontalCenter: parent.horizontalCenter
 							text: "EngineX OS"
-							color: "#f2f7ff"
+							color: "#f4f8ff"
 							font.pixelSize: 42
 							font.bold: true
-							font.letterSpacing: 4
+							font.letterSpacing: 5
+						}}
+						Rectangle {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							width: {prefix}CyberTag.implicitWidth + 28
+							height: 28
+							radius: 14
+							color: "#11233e"
+							border.width: 1
+							border.color: "#3800e5ff"
+							Text {{
+								id: {prefix}CyberTag
+								anchors.centerIn: parent
+								text: "PRIME 4+ · JC11S"
+								color: "#00e5ff"
+								font.pixelSize: 15
+								font.bold: true
+								font.letterSpacing: 4
+							}}
+						}}
+						Rectangle {{
+							id: {prefix}CyberSweepTrack
+							anchors.horizontalCenter: parent.horizontalCenter
+							width: Math.max(180, Math.min({prefix}CyberMode.width * 0.34, 340))
+							height: 3
+							radius: 2
+							color: "#0e1a2e"
+							clip: true
+							Rectangle {{
+								id: {prefix}CyberSweepBeam
+								width: Math.max(54, Math.round(parent.width * 0.32))
+								height: parent.height
+								radius: 2
+								color: "#00e5ff"
+								x: 0
+								SequentialAnimation on x {{
+									loops: Animation.Infinite
+									running: {prefix}CyberMode.visible && ({running_expr})
+									NumberAnimation {{
+										from: 0
+										to: Math.max(0, {prefix}CyberSweepTrack.width - {prefix}CyberSweepBeam.width)
+										duration: 950
+										easing.type: Easing.InOutCubic
+									}}
+									NumberAnimation {{
+										from: Math.max(0, {prefix}CyberSweepTrack.width - {prefix}CyberSweepBeam.width)
+										to: 0
+										duration: 950
+										easing.type: Easing.InOutCubic
+									}}
+								}}
+							}}
+						}}
+					}}
+				}}
+			}}
+
+			// 2. Vinyl Spin: brushed-alloy direct-drive platter, 36 strobe dots, specular sheen grooves & articulated tonearm
+			Rectangle {{
+				id: {prefix}VinylMode
+				objectName: "EngineX_BootMode_vinyl"
+				anchors.fill: parent
+				color: "#06080c"
+				visible: {mode_expr} === "vinyl"
+
+				Rectangle {{
+					anchors.centerIn: parent
+					width: Math.max(260, Math.min(parent.width, parent.height) * 0.64)
+					height: width
+					radius: width / 2
+					color: "#0c141d"
+					opacity: 0.45
+				}}
+
+				Column {{
+					anchors.centerIn: parent
+					spacing: 22
+
+					Item {{
+						id: {prefix}VinylStage
+						anchors.horizontalCenter: parent.horizontalCenter
+						readonly property real platterSize: Math.max(188, Math.min({prefix}VinylMode.width, {prefix}VinylMode.height) * 0.47)
+						width: platterSize + 44
+						height: platterSize
+
+						// Machined static outer platter well & rim
+						Rectangle {{
+							anchors.centerIn: parent
+							width: {prefix}VinylStage.platterSize + 14
+							height: width
+							radius: width / 2
+							color: "#11151d"
+							border.width: 2
+							border.color: "#2b3545"
+						}}
+
+						// Spinning 33.3 RPM direct-drive vinyl platter
+						Rectangle {{
+							id: {prefix}VinylPlatter
+							anchors.centerIn: parent
+							width: {prefix}VinylStage.platterSize
+							height: width
+							radius: width / 2
+							color: "#090b10"
+							border.width: 2
+							border.color: "#1f2734"
+
+							RotationAnimator on rotation {{
+								from: 0
+								to: 360
+								duration: 1800
+								loops: Animation.Infinite
+								running: {prefix}VinylMode.visible && ({running_expr})
+							}}
+
+							// Dual specular reflection sheens across vinyl surface
+							Rectangle {{
+								anchors.centerIn: parent
+								width: parent.width * 0.86
+								height: 18
+								radius: 9
+								rotation: 26
+								color: "#12ffffff"
+							}}
+							Rectangle {{
+								anchors.centerIn: parent
+								width: parent.width * 0.86
+								height: 10
+								radius: 5
+								rotation: 116
+								color: "#0800e5ff"
+							}}
+
+							// Concentric micro-groove rings
+							Repeater {{
+								model: 5
+								Rectangle {{
+									anchors.centerIn: parent
+									width: {prefix}VinylPlatter.width * (0.86 - index * 0.09)
+									height: width
+									radius: width / 2
+									color: "transparent"
+									border.width: 1
+									border.color: index % 2 === 0 ? "#1b2330" : "#151c27"
+								}}
+							}}
+
+							// 36 machined platter strobe dots
+							Repeater {{
+								model: 36
+								Rectangle {{
+									readonly property real ang: (index * 10) * Math.PI / 180
+									readonly property real rad: {prefix}VinylPlatter.width * 0.465
+									width: index % 9 === 0 ? 7 : (index % 3 === 0 ? 5 : 3)
+									height: width
+									radius: width / 2
+									x: {prefix}VinylPlatter.width / 2 + Math.cos(ang) * rad - width / 2
+									y: {prefix}VinylPlatter.height / 2 + Math.sin(ang) * rad - height / 2
+									color: index % 9 === 0 ? "#00e5ff" : (index % 3 === 0 ? "#00e676" : "#3a4759")
+								}}
+							}}
+
+							// Cue rotation position beam on platter
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: parent.height * 0.09
+								width: 4
+								height: parent.height * 0.19
+								radius: 2
+								color: "#00e676"
+							}}
+
+							// Metallic vinyl center label
+							Rectangle {{
+								anchors.centerIn: parent
+								width: parent.width * 0.34
+								height: width
+								radius: width / 2
+								color: "#0d252b"
+								border.width: 2
+								border.color: "#00e676"
+
+								Rectangle {{
+									anchors.centerIn: parent
+									width: parent.width * 0.72
+									height: width
+									radius: width / 2
+									color: "transparent"
+									border.width: 1
+									border.color: "#4400e5ff"
+								}}
+								Rectangle {{
+									anchors.centerIn: parent
+									width: parent.width * 0.32
+									height: width
+									radius: width / 2
+									color: "#00e5ff"
+								}}
+								Rectangle {{
+									anchors.centerIn: parent
+									width: 9
+									height: 9
+									radius: 5
+									color: "#06080c"
+								}}
+							}}
+						}}
+
+						// Warm strobe prism indicator (bottom-left of platter well)
+						Rectangle {{
+							anchors.left: parent.left
+							anchors.leftMargin: 10
+							anchors.bottom: parent.bottom
+							anchors.bottomMargin: 10
+							width: 12
+							height: 12
+							radius: 6
+							color: "#182430"
+							border.width: 1
+							border.color: "#00e5ff"
+							Rectangle {{
+								anchors.centerIn: parent
+								width: 6
+								height: 6
+								radius: 3
+								color: "#00e5ff"
+							}}
+						}}
+
+						// Articulated S-arm gimbal pivot + counterweight + headshell (top-right)
+						Item {{
+							id: {prefix}VinylTonearm
+							anchors.right: parent.right
+							anchors.top: parent.top
+							anchors.topMargin: 4
+							width: 64
+							height: {prefix}VinylStage.platterSize * 0.72
+							transformOrigin: Item.Top
+							rotation: 24
+							SequentialAnimation on rotation {{
+								loops: Animation.Infinite
+								running: {prefix}VinylMode.visible && ({running_expr})
+								NumberAnimation {{ from: 24; to: 22; duration: 2200; easing.type: Easing.InOutSine }}
+								NumberAnimation {{ from: 22; to: 24; duration: 2200; easing.type: Easing.InOutSine }}
+							}}
+
+							// Counterweight cylinder behind pivot
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: -14
+								width: 16
+								height: 18
+								radius: 3
+								color: "#2b3545"
+								border.width: 1
+								border.color: "#52637a"
+							}}
+							// Gimbal turret base
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: 2
+								width: 34
+								height: 34
+								radius: 17
+								color: "#181e28"
+								border.width: 2
+								border.color: "#435268"
+								Rectangle {{
+									anchors.centerIn: parent
+									width: 10
+									height: 10
+									radius: 5
+									color: "#00e5ff"
+								}}
+							}}
+							// Matte silver tonearm tube
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: 26
+								width: 5
+								height: parent.height - 40
+								radius: 2
+								color: "#7f8ea3"
+							}}
+							// Headshell & tracking stylus LED
+							Rectangle {{
+								anchors.horizontalCenter: parent.horizontalCenter
+								y: parent.height - 20
+								width: 12
+								height: 22
+								radius: 3
+								rotation: 12
+								color: "#1f2836"
+								border.width: 1
+								border.color: "#6b7c93"
+								Rectangle {{
+									anchors.horizontalCenter: parent.horizontalCenter
+									anchors.bottom: parent.bottom
+									anchors.bottomMargin: 3
+									width: 5
+									height: 5
+									radius: 3
+									color: "#00e676"
+								}}
+							}}
+						}}
+					}}
+
+					Column {{
+						anchors.horizontalCenter: parent.horizontalCenter
+						spacing: 6
+						Text {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							text: "EngineX OS · PRIME 4+"
+							color: "#f2f6fa"
+							font.pixelSize: 32
+							font.bold: true
+							font.letterSpacing: 3
 						}}
 						Text {{
 							anchors.horizontalCenter: parent.horizontalCenter
-							text: "PRIME 4+ · JC11S"
-							color: "#00e5ff"
-							opacity: 0.88
-							font.pixelSize: 18
+							text: "DIRECT DRIVE · 33.3 RPM"
+							color: "#00e676"
+							opacity: 0.85
+							font.pixelSize: 13
 							font.bold: true
 							font.letterSpacing: 5
 						}}
@@ -7909,160 +8451,76 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 				}}
 			}}
 
-			// 2. Vinyl Spin: 33.3 RPM jog platter with concentric grooves, 24 glowing strobe ticks, emerald/cyan spindle
-			Rectangle {{
-				id: {prefix}VinylMode
-				objectName: "EngineX_BootMode_vinyl"
-				anchors.fill: parent
-				color: "#08090c"
-				visible: {mode_expr} === "vinyl"
-
-				Column {{
-					anchors.centerIn: parent
-					spacing: 24
-
-					Rectangle {{
-						id: {prefix}VinylPlatter
-						anchors.horizontalCenter: parent.horizontalCenter
-						readonly property real platterSize: Math.max(170, Math.min({prefix}VinylMode.width, {prefix}VinylMode.height) * 0.45)
-						width: platterSize
-						height: platterSize
-						radius: width / 2
-						color: "#0f1217"
-						border.width: 2
-						border.color: "#222a35"
-
-						RotationAnimator on rotation {{
-							from: 0
-							to: 360
-							duration: 1800
-							loops: Animation.Infinite
-							running: {prefix}VinylMode.visible && ({running_expr})
-						}}
-
-						Rectangle {{
-							anchors.centerIn: parent
-							width: parent.width * 0.84
-							height: width
-							radius: width / 2
-							color: "transparent"
-							border.width: 1
-							border.color: "#1b212c"
-						}}
-						Rectangle {{
-							anchors.centerIn: parent
-							width: parent.width * 0.68
-							height: width
-							radius: width / 2
-							color: "transparent"
-							border.width: 1
-							border.color: "#202835"
-						}}
-						Rectangle {{
-							anchors.centerIn: parent
-							width: parent.width * 0.52
-							height: width
-							radius: width / 2
-							color: "transparent"
-							border.width: 1
-							border.color: "#1a202b"
-						}}
-
-						Repeater {{
-							model: 24
-							Rectangle {{
-								readonly property real ang: (index * 15) * Math.PI / 180
-								readonly property real rad: {prefix}VinylPlatter.width * 0.46
-								width: index % 6 === 0 ? 7 : 4
-								height: width
-								radius: width / 2
-								x: {prefix}VinylPlatter.width / 2 + Math.cos(ang) * rad - width / 2
-								y: {prefix}VinylPlatter.height / 2 + Math.sin(ang) * rad - height / 2
-								color: index % 6 === 0 ? "#00e676" : (index % 2 === 0 ? "#00e5ff" : "#2f3a4a")
-							}}
-						}}
-
-						Rectangle {{
-							anchors.horizontalCenter: parent.horizontalCenter
-							y: parent.height * 0.08
-							width: 4
-							height: parent.height * 0.17
-							radius: 2
-							color: "#00e676"
-						}}
-
-						Rectangle {{
-							anchors.centerIn: parent
-							width: parent.width * 0.30
-							height: width
-							radius: width / 2
-							color: "#0c221b"
-							border.width: 2
-							border.color: "#00e676"
-
-							Rectangle {{
-								anchors.centerIn: parent
-								width: parent.width * 0.38
-								height: width
-								radius: width / 2
-								color: "#00e5ff"
-							}}
-							Rectangle {{
-								anchors.centerIn: parent
-								width: 8
-								height: 8
-								radius: 4
-								color: "#08090c"
-							}}
-						}}
-					}}
-
-					Text {{
-						anchors.horizontalCenter: parent.horizontalCenter
-						text: "EngineX OS · PRIME 4+"
-						color: "#f2f5f8"
-						font.pixelSize: 32
-						font.bold: true
-						font.letterSpacing: 3
-					}}
-				}}
-			}}
-
-			// 3. Minimal Dark: pure OLED black backdrop, crisp wordmark, sweeping cyan progress glow bar
+			// 3. Minimal Dark: stealth OLED obsidian void, ambient breathing halo, dual-layer laser beam
 			Rectangle {{
 				id: {prefix}MinimalMode
 				objectName: "EngineX_BootMode_minimal"
 				anchors.fill: parent
-				color: "#000000"
+				color: "#020408"
 				visible: {mode_expr} === "minimal"
+
+				Rectangle {{
+					anchors.centerIn: parent
+					width: Math.max(260, Math.min(parent.width, parent.height) * 0.56)
+					height: width
+					radius: width / 2
+					color: "#0d00e5ff"
+					SequentialAnimation on opacity {{
+						loops: Animation.Infinite
+						running: {prefix}MinimalMode.visible && ({running_expr})
+						NumberAnimation {{ from: 0.16; to: 0.42; duration: 1800; easing.type: Easing.InOutSine }}
+						NumberAnimation {{ from: 0.42; to: 0.16; duration: 1800; easing.type: Easing.InOutSine }}
+					}}
+				}}
 
 				Column {{
 					anchors.centerIn: parent
-					spacing: 20
+					spacing: 22
 
-					Text {{
+					Column {{
 						anchors.horizontalCenter: parent.horizontalCenter
-						text: "EngineX OS"
-						color: "#ffffff"
-						font.pixelSize: 46
-						font.bold: true
-						font.letterSpacing: 6
+						spacing: 8
+						Text {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							text: "EngineX OS"
+							color: "#ffffff"
+							font.pixelSize: 48
+							font.bold: true
+							font.letterSpacing: 7
+						}}
+						Text {{
+							anchors.horizontalCenter: parent.horizontalCenter
+							text: "EngineX OS · PRIME 4+"
+							color: "#8996a8"
+							font.pixelSize: 15
+							font.bold: true
+							font.letterSpacing: 5
+						}}
 					}}
 
 					Rectangle {{
 						id: {prefix}MinimalTrack
 						anchors.horizontalCenter: parent.horizontalCenter
-						width: Math.max(180, Math.min({prefix}MinimalMode.width * 0.42, 420))
-						height: 4
-						radius: 2
-						color: "#151a22"
+						width: Math.max(200, Math.min({prefix}MinimalMode.width * 0.44, 440))
+						height: 5
+						radius: 3
+						color: "#111722"
 						clip: true
 
 						Rectangle {{
-							id: {prefix}MinimalGlow
-							width: Math.max(48, Math.round({prefix}MinimalTrack.width * 0.36))
+							id: {prefix}MinimalAura
+							width: Math.max(88, Math.round({prefix}MinimalTrack.width * 0.46))
 							height: parent.height
-							radius: 2
+							radius: 3
+							color: "#3800e5ff"
+							x: Math.max(0, {prefix}MinimalGlow.x - 16)
+						}}
+
+						Rectangle {{
+							id: {prefix}MinimalGlow
+							width: Math.max(48, Math.round({prefix}MinimalTrack.width * 0.30))
+							height: parent.height
+							radius: 3
 							color: "#00e5ff"
 							x: 0
 							SequentialAnimation on x {{
@@ -8071,13 +8529,13 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 								NumberAnimation {{
 									from: 0
 									to: Math.max(0, {prefix}MinimalTrack.width - {prefix}MinimalGlow.width)
-									duration: 1100
+									duration: 1050
 									easing.type: Easing.InOutSine
 								}}
 								NumberAnimation {{
 									from: Math.max(0, {prefix}MinimalTrack.width - {prefix}MinimalGlow.width)
 									to: 0
-									duration: 1100
+									duration: 1050
 									easing.type: Easing.InOutSine
 								}}
 							}}
@@ -8087,8 +8545,8 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 					Text {{
 						anchors.horizontalCenter: parent.horizontalCenter
 						text: "PRIME 4+"
-						color: "#6e7b8b"
-						font.pixelSize: 15
+						color: "#5f6e80"
+						font.pixelSize: 13
 						font.bold: true
 						font.letterSpacing: 6
 					}}
@@ -9293,7 +9751,24 @@ def pad_mode_slot_entries():
 
 
 # Beat Jump Pad Bank: Shift + LOOP hardware pad mode (off by default).
-BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
+BEAT_JUMP_ENTRIES = (switch_entry("Key Shift (Shift + HOT CUE)", "scKeyShiftPads", "keyShiftPads")
+    + """
+		@HEADLINE@ {
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue"
+		},
+		EntryBase.ListEntry {
+			text: "Key Shift Target Cue"
+			readonly property var ids: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+			values: ["Off (Key Only)", "Cue 1", "Cue 2", "Cue 3", "Cue 4", "Cue 5", "Cue 6", "Cue 7", "Cue 8"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scKeyShiftCue))]
+			onSelected: function(index) { root.scCall("keyShiftCue=" + ids[index]) }
+		},
+"""
+    + switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
     + """
 		@HEADLINE@ {
 			leftPadding: 24; rightPadding: 24
@@ -9639,6 +10114,7 @@ PERF_GC_ENTRIES = ("""
 			onSelected: function(index) { root.scCall("perfProfile=" + ids[index]) }
 		},
 """
+    + switch_entry("Auto Dynamic Scheduling", "scAutoSched", "autoSched", '\t\t\tobjectName: "EngineX_AutoSched"\n')
     + switch_entry("Auto Memory Cleanup", "scAutoGc", "autoGc", '\t\t\tobjectName: "EngineX_AutoGc"\n')
     + """
 		EntryBase.PrefsButtonEntry {
@@ -15563,7 +16039,70 @@ def edits(dev: bool):
         v + "StatusBar/AbstractStatusBar.qml": [(f"dragPosition * {H}", f"dragPosition * {UH}")],
         v + "EmbeddedBase.qml": [(f"implicitWidth: {W}\n", f"implicitWidth: {UW}\n"), (f"implicitHeight: {H}\n", f"implicitHeight: {UH}\n")],
         v + "StorageMode/StorageModeOverlay.qml": size,
-        ROOT + "Items/Pads/PadModeSelectDialogue.qml": size,
+        ROOT + "Items/Pads/PadModeSelectDialogue.qml": size + [
+            ('            Text {\n'
+             '                anchors.verticalCenter: parent.verticalCenter\n'
+             '                text: "Performance Pads"\n'
+             '                font: Style.mainFont(32)\n'
+             '                color: Style.font02Color\n'
+             '            }\n\n'
+             '            Rectangle {\n'
+             '                anchors.verticalCenter: parent.verticalCenter\n'
+             '                width: 2\n'
+             '                height: 32\n'
+             '                color: Style.surface03Color\n'
+             '            }\n',
+             '            Text {\n'
+             '                anchors.verticalCenter: parent.verticalCenter\n'
+             '                text: "Performance Pads"\n'
+             '                font: Style.mainFont(32)\n'
+             '                color: Style.font02Color\n'
+             '            }\n\n'
+             '            Rectangle {\n'
+             '                anchors.verticalCenter: parent.verticalCenter\n'
+             '                width: 2\n'
+             '                height: 32\n'
+             '                color: Style.surface03Color\n'
+             '            }\n\n'
+             '            Rectangle {\n'
+             '                objectName: "EngineX_KeyShiftModeBtn"\n'
+             '                anchors.verticalCenter: parent.verticalCenter\n'
+             '                visible: typeof root !== "undefined" && !!root && !!root.scKeyShiftPads\n'
+             '                implicitWidth: scKsDlgTxt.implicitWidth + 24\n'
+             '                implicitHeight: 34\n'
+             '                radius: 17\n'
+             '                color: (typeof root !== "undefined" && root && root.scIsKeyShiftDeck(padModeSelect.deckIndex)) ? Style.active01Color : Style.surface02Color\n'
+             '                border.width: 1\n'
+             '                border.color: (typeof root !== "undefined" && root && root.scIsKeyShiftDeck(padModeSelect.deckIndex)) ? Style.active01Color : Style.surface03Color\n'
+             '                Text {\n'
+             '                    id: scKsDlgTxt\n'
+             '                    anchors.centerIn: parent\n'
+             '                    text: typeof root !== "undefined" && root && root.scT ? root.scT("Key Shift") : "Key Shift"\n'
+             '                    color: (typeof root !== "undefined" && root && root.scIsKeyShiftDeck(padModeSelect.deckIndex)) ? Style.fontInverted02Color : Style.font02Color\n'
+             '                    font.pixelSize: 16\n'
+             '                    font.bold: true\n'
+             '                }\n'
+             '                MouseArea {\n'
+             '                    anchors.fill: parent\n'
+             '                    onClicked: {\n'
+             '                        if (typeof root !== "undefined" && root) {\n'
+             '                            const on = !root.scIsKeyShiftDeck(padModeSelect.deckIndex)\n'
+             '                            root.scSetKeyShiftDeck(padModeSelect.deckIndex, on)\n'
+             '                        }\n'
+             '                        padModeSelect.padViewDeckModeSelect.hide()\n'
+             '                    }\n'
+             '                }\n'
+             '            }\n'),
+            ('                                onClicked: {\n'
+             '                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n'
+             '                                    padModeSelect.padViewDeckModeSelect.hide()\n'
+             '                                }\n',
+             '                                onClicked: {\n'
+             '                                    if (typeof root !== "undefined" && root && root.scSetKeyShiftDeck) root.scSetKeyShiftDeck(padModeSelect.deckIndex, false)\n'
+             '                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n'
+             '                                    padModeSelect.padViewDeckModeSelect.hide()\n'
+             '                                }\n'),
+        ],
         prefs + "Entries/private/ColorWheelDialog.qml": size,
         # Settings -> Device -> Pad LED Brightness also dims the on-screen pads.
         ROOT + "Items/Pads/Pads.qml": [("id: pads\n", "id: pads\n    opacity: typeof root !== \"undefined\" && root && root.scLedBrightness ? Math.max(0.2, Math.min(1, root.scLedBrightness / 100)) : 1\n")],
@@ -15608,6 +16147,101 @@ def edits(dev: bool):
         '    readonly property bool scBeatJumpPads: scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled\n'
         '    property int scBeatJumpDecks: 0\n'
         '    onScBeatJumpPadsChanged: if (!scBeatJumpPads) scBeatJumpDecks = 0\n'
+        '    property var pKeyShiftPads: Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")\n'
+        '    property var pKeyShiftCue: Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")\n'
+        '    property var pKeyShiftDecks: Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")\n'
+        '    property var pKeyShiftBanks: Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")\n'
+        '    property real scKeyShiftPadsState: 0\n'
+        '    property bool scKeyShiftPadsPolled: true\n'
+        '    readonly property bool scKeyShiftPads: scKeyShiftPadsState > 0 ? scKeyShiftPadsState > 0.75 : scKeyShiftPadsPolled\n'
+        '    property int scKeyShiftCueState: -1\n'
+        '    property int scKeyShiftCuePolled: 1\n'
+        '    readonly property int scKeyShiftCue: scKeyShiftCueState >= 0 ? scKeyShiftCueState : scKeyShiftCuePolled\n'
+        '    property int scKeyShiftDecks: 0\n'
+        '    property int scKeyShiftBanks: 0\n'
+        '    readonly property real scKeyShiftPadsSignal: pKeyShiftPads && pKeyShiftPads.translator ? pKeyShiftPads.translator.value : 0\n'
+        '    readonly property real scKeyShiftCueSignal: pKeyShiftCue && pKeyShiftCue.translator ? pKeyShiftCue.translator.value : 0\n'
+        '    readonly property real scKeyShiftDecksSignal: pKeyShiftDecks && pKeyShiftDecks.translator ? pKeyShiftDecks.translator.value : 0\n'
+        '    readonly property real scKeyShiftBanksSignal: pKeyShiftBanks && pKeyShiftBanks.translator ? pKeyShiftBanks.translator.value : 0\n'
+        '    onScKeyShiftPadsSignalChanged: scSyncKeyShiftFromState()\n'
+        '    onScKeyShiftCueSignalChanged: scSyncKeyShiftFromState()\n'
+        '    onScKeyShiftDecksSignalChanged: scSyncKeyShiftFromState()\n'
+        '    onScKeyShiftBanksSignalChanged: scSyncKeyShiftFromState()\n'
+        '    onScKeyShiftPadsChanged: {\n'
+        '        if (!scKeyShiftPads && scKeyShiftDecks !== 0) {\n'
+        '            scKeyShiftDecks = 0\n'
+        '            if (pKeyShiftDecks && pKeyShiftDecks.translator) pKeyShiftDecks.translator.value = 0.0\n'
+        '        }\n'
+        '    }\n'
+        '    function scIsKeyShift(deckPath) {\n'
+        '        const bit = scBeatJumpBit(deckPath)\n'
+        '        return !!scKeyShiftPads && bit !== 0 && (scKeyShiftDecks & bit) !== 0\n'
+        '    }\n'
+        '    function scSetKeyShift(deckPath, on) {\n'
+        '        const bit = scBeatJumpBit(deckPath)\n'
+        '        const next = on && scKeyShiftPads ? (scKeyShiftDecks | bit) : (scKeyShiftDecks & ~bit)\n'
+        '        if (next !== scKeyShiftDecks) scKeyShiftDecks = next\n'
+        '        if (!scGlobalConfig.pKeyShiftDecks || !scGlobalConfig.pKeyShiftDecks.translator)\n'
+        '            scGlobalConfig.pKeyShiftDecks = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")\n'
+        '        if (scGlobalConfig.pKeyShiftDecks && scGlobalConfig.pKeyShiftDecks.translator)\n'
+        '            scGlobalConfig.pKeyShiftDecks.translator.value = next / 32.0\n'
+        '    }\n'
+        '    function scDeckSlotFromPath(deckPath) {\n'
+        '        const m = /^\\/Engine\\/Deck([1-4])\\//.exec(String(deckPath || ""))\n'
+        '        return m ? parseInt(m[1]) - 1 : -1\n'
+        '    }\n'
+        '    function scGetKeyShiftBank(deckPath) {\n'
+        '        const slot = scDeckSlotFromPath(deckPath)\n'
+        '        if (slot < 0) return 0\n'
+        '        const b = (scKeyShiftBanks >> (slot * 2)) & 3\n'
+        '        return (b === 1 || b === 2) ? b : 0\n'
+        '    }\n'
+        '    function scStepKeyShiftBank(deckPath, dir) {\n'
+        '        const slot = scDeckSlotFromPath(deckPath)\n'
+        '        if (slot < 0) return\n'
+        '        const order = [1, 0, 2]\n'
+        '        const cur = scGetKeyShiftBank(deckPath)\n'
+        '        const pos = Math.max(0, order.indexOf(cur))\n'
+        '        const nextPos = dir < 0 ? Math.max(0, pos - 1) : (dir > 0 ? Math.min(2, pos + 1) : pos)\n'
+        '        const nextBank = order[nextPos]\n'
+        '        const next = (scKeyShiftBanks & ~(3 << (slot * 2))) | (nextBank << (slot * 2))\n'
+        '        if (next !== scKeyShiftBanks) scKeyShiftBanks = next\n'
+        '        if (!scGlobalConfig.pKeyShiftBanks || !scGlobalConfig.pKeyShiftBanks.translator)\n'
+        '            scGlobalConfig.pKeyShiftBanks = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")\n'
+        '        if (scGlobalConfig.pKeyShiftBanks && scGlobalConfig.pKeyShiftBanks.translator)\n'
+        '            scGlobalConfig.pKeyShiftBanks.translator.value = next / 256.0\n'
+        '    }\n'
+        '    function scKeyShiftSemitones(bank) {\n'
+        '        return bank === 1 ? [-7, -6, -5, -4, -3, -2, -1, 0] : (bank === 2 ? [0, 1, 2, 3, 4, 5, 6, 7] : [-3, -2, -1, 0, 1, 2, 3, 4])\n'
+        '    }\n'
+        '    function scSyncKeyShiftFromState() {\n'
+        '        if (!scGlobalConfig.pKeyShiftPads || !scGlobalConfig.pKeyShiftPads.translator)\n'
+        '            scGlobalConfig.pKeyShiftPads = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")\n'
+        '        if (!scGlobalConfig.pKeyShiftCue || !scGlobalConfig.pKeyShiftCue.translator)\n'
+        '            scGlobalConfig.pKeyShiftCue = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")\n'
+        '        if (!scGlobalConfig.pKeyShiftDecks || !scGlobalConfig.pKeyShiftDecks.translator)\n'
+        '            scGlobalConfig.pKeyShiftDecks = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")\n'
+        '        if (!scGlobalConfig.pKeyShiftBanks || !scGlobalConfig.pKeyShiftBanks.translator)\n'
+        '            scGlobalConfig.pKeyShiftBanks = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")\n'
+        '        const tp = scGlobalConfig.pKeyShiftPads && scGlobalConfig.pKeyShiftPads.translator\n'
+        '        if (tp && tp.value !== scGlobalConfig.scKeyShiftPadsState)\n'
+        '            scGlobalConfig.scKeyShiftPadsState = tp.value\n'
+        '        const tc = scGlobalConfig.pKeyShiftCue && scGlobalConfig.pKeyShiftCue.translator\n'
+        '        if (tc && tc.value > 0) {\n'
+        '            const c = Math.max(0, Math.min(8, Math.round(tc.value * 16.0) - 1))\n'
+        '            if (c !== scGlobalConfig.scKeyShiftCueState) scGlobalConfig.scKeyShiftCueState = c\n'
+        '        }\n'
+        '        const td = scGlobalConfig.pKeyShiftDecks && scGlobalConfig.pKeyShiftDecks.translator\n'
+        '        if (td) {\n'
+        '            const dm = Math.round(td.value * 32.0) & 30\n'
+        '            if (dm !== scGlobalConfig.scKeyShiftDecks) scGlobalConfig.scKeyShiftDecks = dm\n'
+        '        }\n'
+        '        const tb = scGlobalConfig.pKeyShiftBanks && scGlobalConfig.pKeyShiftBanks.translator\n'
+        '        if (tb) {\n'
+        '            const bm = Math.round(tb.value * 256.0) & 255\n'
+        '            if (bm !== scGlobalConfig.scKeyShiftBanks) scGlobalConfig.scKeyShiftBanks = bm\n'
+        '        }\n'
+        '    }\n'
         '    function scBeatJumpBit(deckPath) {\n'
         '        const m = /^\\/Engine\\/Deck([1-4])\\//.exec(String(deckPath || ""))\n'
         '        return m ? 1 << parseInt(m[1]) : 0\n'
@@ -15720,11 +16354,21 @@ def edits(dev: bool):
         '        if (scGlobalConfig.scReverseJogRightEffective !== nextR) scGlobalConfig.scReverseJogRightEffective = nextR\n'
         '    }\n'
         '    Timer {\n'
+        '        property int scPollTick: 0\n'
         '        interval: 500; running: true; repeat: true; triggeredOnStart: true\n'
         '        onTriggered: {\n'
+        '            const tick = scPollTick++\n'
+        '            const ready = scGlobalConfig.scPadBrightnessLive &&\n'
+        '                scGlobalConfig.scBeatJumpPadsState > 0 &&\n'
+        '                scGlobalConfig.scKeyShiftPadsState > 0 &&\n'
+        '                scGlobalConfig.scKeyShiftCueState >= 0 &&\n'
+        '                !!(scGlobalConfig.pReverseJogReady && scGlobalConfig.pReverseJogReady.translator && scGlobalConfig.pReverseJogReady.translator.state) &&\n'
+        '                scGlobalConfig.scPadModeSlots.every((_, i) => !!(scGlobalConfig.pPadModeSlots[i] && scGlobalConfig.pPadModeSlots[i].translator))\n'
+        '            if (ready && (tick % 4) !== 0) return\n'
         '            scGlobalConfig.scSyncReverseJogFromState()\n'
         '            scGlobalConfig.scSyncPadBrightnessFromState()\n'
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
+        '            scGlobalConfig.scSyncKeyShiftFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
         '        }\n'
         '    }\n'
@@ -15749,6 +16393,8 @@ def edits(dev: bool):
         '                        scGlobalConfig.scReverseJogLeft = !!j.jogInvertLeft\n'
         '                        scGlobalConfig.scReverseJogRight = !!j.jogInvertRight\n'
         '                        if (j.beatJumpPads !== undefined) scGlobalConfig.scBeatJumpPadsPolled = !!j.beatJumpPads\n'
+        '                        if (j.keyShiftPads !== undefined) scGlobalConfig.scKeyShiftPadsPolled = !!j.keyShiftPads\n'
+        '                        if (j.keyShiftCue !== undefined) { const kc = parseInt(j.keyShiftCue); if (!isNaN(kc) && kc >= 0 && kc <= 8) scGlobalConfig.scKeyShiftCuePolled = kc }\n'
         '                        if (j.bpmDecimals !== undefined)\n'
         '                            scGlobalConfig.scBpmDecimals = parseInt(j.bpmDecimals) === 1 ? 1 : 2\n'
         '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
@@ -15934,8 +16580,10 @@ def edits(dev: bool):
     scaled["ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml"] = [(
         "    property int ledType: LedType.None\n",
         "    property int ledType: LedType.None\n"
-        "    // Beat Jump pad mode (Shift + LOOP, globalConfig.scBeatJumpPads) and custom Pad Mode Button slots.\n"
+        "    // Beat Jump pad mode (Shift + LOOP, globalConfig.scBeatJumpPads), Key Shift (Shift + HOT CUE, globalConfig.scKeyShiftPads) and custom Pad Mode Button slots.\n"
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+        "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
+        "    property bool scEnteringKeyShift: false\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
         "    readonly property bool scHasCustomPadModes: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scHasCustomPadModes\n"
         "    readonly property int scCustomOwnerIndex: {\n"
@@ -15976,6 +16624,8 @@ def edits(dev: bool):
         "            }\n"
         "            if (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scSetCustomBeatJump === \"function\")\n"
         "                globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
+        "            if (!module.scEnteringKeyShift && deckConfig.padsMode !== \"CUES\" && typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scSetKeyShift === \"function\")\n"
+        "                globalConfig.scSetKeyShift(deckConfig.activeDeckPath, false)\n"
         "        }\n"
         "    }\n",
     ), (
@@ -15985,11 +16635,12 @@ def edits(dev: bool):
         "            readonly property string scCustomMode: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadModeSlot === \"function\"\n"
         "                ? globalConfig.scPadModeSlot(model.index) : \"Default\"\n"
         "            readonly property bool lit: module.scBeatJumpOn ? model.index === 1\n"
+        "                : module.scKeyShiftOn ? model.index === 0\n"
         "                : (module.scCustomBeatJumpOn || module.scHasCustomPadModes)\n"
         "                    ? (module.scCustomOwnerIndex >= 0 ? model.index === module.scCustomOwnerIndex\n"
         "                        : (button.scCustomMode === \"Default\" && !!(pLit.translator && pLit.translator.state)))\n"
         "                : pLit.translator && pLit.translator.state\n"
-        "            readonly property bool flash: module.scBeatJumpOn ? false\n"
+        "            readonly property bool flash: (module.scBeatJumpOn || module.scKeyShiftOn) ? false\n"
         "                : (module.scCustomBeatJumpOn || module.scHasCustomPadModes)\n"
         "                    ? (module.scCustomOwnerIndex >= 0 ? false\n"
         "                        : (button.scCustomMode === \"Default\" && !!(pFlash.translator && pFlash.translator.state)))\n"
@@ -15998,6 +16649,8 @@ def edits(dev: bool):
         "                ? (model.index === 1 ? globalConfig.padsModeSelectedAltColor\n"
         "                    : pLit.translator && pLit.translator.state && module.scLoopColorProp && module.scLoopColorProp.translator\n"
         "                        ? module.scLoopColorProp.translator.color : pColor.translator && pColor.translator.color)\n"
+        "                : module.scKeyShiftOn\n"
+        "                    ? (model.index === 0 ? globalConfig.padsModeSelectedAltColor : (pColor.translator && pColor.translator.color))\n"
         "                : (module.scCustomBeatJumpOn || module.scHasCustomPadModes)\n"
         "                    ? (module.scCustomOwnerIndex >= 0\n"
         "                        ? (model.index === module.scCustomOwnerIndex ? globalConfig.padsModeSelectedAltColor\n"
@@ -16010,11 +16663,32 @@ def edits(dev: bool):
         "                        if (globalConfig.shift) {\n"
         "                            Planck.getProperty(\n",
         "                        if (globalConfig.shift) {\n"
+        "                            if (model.index === 0 && globalConfig.scKeyShiftPads) {\n"
+        "                                if (module.scBeatJumpOn) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
+        "                                if (typeof globalConfig.scSetCustomBeatJump === \"function\") globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
+        "                                const nextKeyShift = !module.scKeyShiftOn\n"
+        "                                if (nextKeyShift) {\n"
+        "                                    module.scEnteringKeyShift = true\n"
+        "                                    try {\n"
+        "                                        if (deckConfig.pPadsView && deckConfig.pPadsView.translator && deckConfig.padsMode !== \"CUES\")\n"
+        "                                            deckConfig.pPadsView.translator.string = \"CUES\"\n"
+        "                                        if (deckConfig.pPadIndexOffset && deckConfig.pPadIndexOffset.translator && deckConfig.padIndexOffset !== 0)\n"
+        "                                            deckConfig.pPadIndexOffset.translator.unnormalized = 0\n"
+        "                                    } finally {\n"
+        "                                        module.scEnteringKeyShift = false\n"
+        "                                    }\n"
+        "                                }\n"
+        "                                if (typeof globalConfig.scSetKeyShift === \"function\")\n"
+        "                                    globalConfig.scSetKeyShift(deckConfig.activeDeckPath, nextKeyShift)\n"
+        "                                return\n"
+        "                            }\n"
         "                            if (model.index === 1 && globalConfig.scBeatJumpPads) {\n"
+        "                                if (typeof globalConfig.scSetKeyShift === \"function\") globalConfig.scSetKeyShift(deckConfig.activeDeckPath, false)\n"
         "                                if (typeof globalConfig.scSetCustomBeatJump === \"function\") globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
         "                                globalConfig.scSetBeatJump(deckConfig.activeDeckPath, true)\n"
         "                                return\n"
         "                            }\n"
+        "                            if (typeof globalConfig.scSetKeyShift === \"function\") globalConfig.scSetKeyShift(deckConfig.activeDeckPath, false)\n"
         "                            if (module.scCustomBeatJumpOn && typeof globalConfig.scSetCustomBeatJump === \"function\") globalConfig.scSetCustomBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            Planck.getProperty(\n",
     ), (
@@ -16024,6 +16698,7 @@ def edits(dev: bool):
         "                            ).translator.trigger()\n"
         "                        }\n",
         "                        } else {\n"
+        "                            if (module.scKeyShiftOn && typeof globalConfig.scSetKeyShift === \"function\") globalConfig.scSetKeyShift(deckConfig.activeDeckPath, false)\n"
         "                            if (module.scBeatJumpOn) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            const customMode = (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scPadModeSlot === \"function\")\n"
         "                                ? globalConfig.scPadModeSlot(model.index) : \"Default\"\n"
@@ -16052,12 +16727,33 @@ def edits(dev: bool):
         "                            ).translator.trigger()\n"
         "                        }\n",
     )]
+    scaled["ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"] = [(
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n"
+        "                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n"
+        "                            return\n"
+        "                        }\n",
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n"
+        "                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (assignmentEnabled && value > 0 && typeof globalConfig !== \"undefined\" && globalConfig &&\n"
+        "                            typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath) &&\n"
+        "                            !globalConfig.shift && !globalConfig.leftParameter) {\n"
+        "                            globalConfig.scStepKeyShiftBank(deckConfig.activeDeckPath, model.direction === \"Left\" ? -1 : 1)\n"
+        "                            return\n"
+        "                        }\n",
+    )]
     scaled["ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml"] = [(
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n",
         "    property int displayOffset: deckConfig.name === \"Right\" ? 8 : 0\n"
         "    // Beat Jump pad mode (Shift + LOOP): pad 1 is the stock JumpBack and pad 2 the stock JumpForward, on the\n"
         "    // deck's own beat jump length (the stock Beat Jump buttons' properties); pads 3-8 and Shift + pad do nothing.\n"
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
+        "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
+        "    readonly property var scPKeyOffset: Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\")\n"
+        "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
         "    function scBeatJumpPress(padIndex) {\n"
         "        const action = [\"JumpBack\", \"JumpForward\"][padIndex - 1]\n"
@@ -16070,6 +16766,60 @@ def edits(dev: bool):
         "        const p = action ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"BeatJump/\" + action) : null\n"
         "        const t = p && p.translator\n"
         "        if (t && t.editable !== false) t.state = true\n"
+        "    }\n"
+        "    function scKeyShiftTargetSemi(padIndex) {\n"
+        "        const bank = typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scGetKeyShiftBank === \"function\"\n"
+        "            ? globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath) : 0\n"
+        "        const arr = typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scKeyShiftSemitones === \"function\"\n"
+        "            ? globalConfig.scKeyShiftSemitones(bank) : [-3, -2, -1, 0, 1, 2, 3, 4]\n"
+        "        return arr[Math.max(0, Math.min(7, padIndex - 1))]\n"
+        "    }\n"
+        "    function scKeyShiftPadPress(padIndex, shiftHeld) {\n"
+        "        const base = deckConfig.activeDeckTrackPath\n"
+        "        const pReset = Planck.getProperty(base + \"KeyReset\")\n"
+        "        if (shiftHeld) {\n"
+        "            if (pReset && pReset.translator && pReset.translator.editable !== false) pReset.translator.state = true\n"
+        "            return 0\n"
+        "        }\n"
+        "        const pKl = Planck.getProperty(base + \"KeyLock\")\n"
+        "        if (pKl && pKl.translator && pKl.translator.editable !== false && !pKl.translator.state) pKl.translator.state = true\n"
+        "        const target = scKeyShiftTargetSemi(padIndex)\n"
+        "        const pOff = Planck.getProperty(base + \"KeyOffset\")\n"
+        "        const pInc = Planck.getProperty(base + \"IncrementKey\")\n"
+        "        const pDec = Planck.getProperty(base + \"DecrementKey\")\n"
+        "        const cur = pOff && pOff.translator && typeof pOff.translator.unnormalized === \"number\" ? Math.round(pOff.translator.unnormalized) : 0\n"
+        "        if (target === 0) {\n"
+        "            if (cur !== 0 && pReset && pReset.translator && pReset.translator.editable !== false) pReset.translator.state = true\n"
+        "        } else {\n"
+        "            let delta = target - cur\n"
+        "            if (1 + Math.abs(target) < Math.abs(delta) && pReset && pReset.translator && pReset.translator.editable !== false) {\n"
+        "                pReset.translator.state = true\n"
+        "                delta = target\n"
+        "            }\n"
+        "            const n = Math.min(24, Math.abs(delta))\n"
+        "            const pStep = delta > 0 ? pInc : pDec\n"
+        "            if (pStep && pStep.translator && pStep.translator.editable !== false) {\n"
+        "                for (let i = 0; i < n; i++) pStep.translator.state = true\n"
+        "            }\n"
+        "        }\n"
+        "        const cue = typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scKeyShiftCue === \"number\"\n"
+        "            ? globalConfig.scKeyShiftCue : 1\n"
+        "        if (cue >= 1 && cue <= 8) {\n"
+        "            const pEx = Planck.getProperty(base + \"QuickCue\" + cue + \"Exists\")\n"
+        "            if (pEx && pEx.translator && pEx.translator.state) {\n"
+        "                const pPad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + cue + \"/Action\")\n"
+        "                if (pPad && pPad.translator && pPad.translator.editable !== false) {\n"
+        "                    pPad.translator.value = 1.0\n"
+        "                    return cue\n"
+        "                }\n"
+        "            }\n"
+        "        }\n"
+        "        return 0\n"
+        "    }\n"
+        "    function scKeyShiftPadRelease(cue) {\n"
+        "        if (cue < 1 || cue > 8) return\n"
+        "        const pPad = Planck.getProperty(deckConfig.activeDeckPath + \"Pads/Pad\" + cue + \"/Action\")\n"
+        "        if (pPad && pPad.translator) pPad.translator.value = 0.0\n"
         "    }\n"
         "    function scIsHotCueLoop(slot) {\n"
         "        if (deckConfig.padsMode !== \"CUES\" || slot < 1 || slot > 8) return false\n"
@@ -16093,7 +16843,7 @@ def edits(dev: bool):
         "                    }\n"
         "                }\n",
         "                output: QtObject {\n"
-        "                    // Outside the Beat Jump mode every message goes to the stock ActionOutput, untouched. A pad held\n"
+        "                    // Outside Beat Jump / Key Shift every message goes to the stock ActionOutput, untouched. A pad held\n"
         "                    // when the mode starts is released through it.\n"
         "                    property QtObject scStock: ActionOutput {\n"
         "                        target: PropertyTarget {\n"
@@ -16104,6 +16854,7 @@ def edits(dev: bool):
         "                    }\n"
         "                    property bool scStockHeld: false\n"
         "                    property bool scLoopHeld: false\n"
+        "                    property int scKeyHeldCue: 0\n"
         "                    function setValue(channel, value, assignmentEnabled, timestamp) {\n"
         "                        if (value > 0) scLoopHeld = false\n"
         "                        const anyBj = module.scBeatJumpOn || !!module.scCustomBeatJumpOn\n"
@@ -16114,6 +16865,18 @@ def edits(dev: bool):
         "                            }\n"
         "                            return\n"
         "                        }\n"
+        "                        if (module.scKeyShiftOn && !(scStockHeld && !(value > 0))) {\n"
+        "                            if (!(value > 0)) {\n"
+        "                                if (scKeyHeldCue > 0) { module.scKeyShiftPadRelease(scKeyHeldCue); scKeyHeldCue = 0 }\n"
+        "                                return\n"
+        "                            }\n"
+        "                            if (assignmentEnabled && value > 0) {\n"
+        "                                if (scKeyHeldCue > 0) { module.scKeyShiftPadRelease(scKeyHeldCue); scKeyHeldCue = 0 }\n"
+        "                                scKeyHeldCue = module.scKeyShiftPadPress(actionPad.padIndex, !!globalConfig.shift)\n"
+        "                            }\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (typeof scKeyHeldCue !== \"undefined\" && scKeyHeldCue > 0 && !(value > 0)) { module.scKeyShiftPadRelease(scKeyHeldCue); scKeyHeldCue = 0 }\n"
         "                        if (typeof scLoopHeld !== \"undefined\" && scLoopHeld && !(value > 0)) {\n"
         "                            scLoopHeld = false\n"
         "                            return\n"
@@ -16142,12 +16905,16 @@ def edits(dev: bool):
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : \"\")\n"
         "                        : module.scCustomBeatJumpOn\n"
         "                        ? (model.index === 0 ? \"JUMP -\" : model.index === 1 ? \"JUMP +\" : model.index === 2 ? \"\\u00d71/2\" : model.index === 3 ? \"\\u00d72\" : \"\")\n"
+        "                        : module.scKeyShiftOn\n"
+        "                        ? (function() { const s = module.scKeyShiftTargetSemi(model.index + 1); return s === 0 ? \"KEY 0\" : (s > 0 ? \"+\" + s : \"\" + s) })()\n"
         "                        : (pLabel && pLabel.translator ? pLabel.translator.string : \"\")\n",
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
-        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && ((pFlash && pFlash.translator && pFlash.translator.state) ||\n"
-        "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
+        "                    invertDisplay: !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (module.scKeyShiftOn\n"
+        "                        ? (module.scKeyCurOff === module.scKeyShiftTargetSemi(model.index + 1))\n"
+        "                        : ((pFlash && pFlash.translator && pFlash.translator.state) ||\n"
+        "                           (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)))\n",
     )]
     # Keep the stock two-item BeatJump layout. The forward target lives
     # inside the size field, so it cannot widen AutoLoop / BeatJump / LEAD.
@@ -17024,19 +17791,29 @@ def edits(dev: bool):
     ]
     scaled["ControlSurfaceModules/ControlSurfaceModules/private/ActionPadRGBLed.qml"] = [
         ("    enabled: deckConfig.inDJMode\n", "    enabled: deckConfig.inDJMode\n" + pad_brt),
-        # Beat Jump pad mode (players + custom pad mode button): stock palette colours through the same brightness path.
+        # Beat Jump + Key Shift pad modes (players + custom pad mode button): stock palette colours through the same brightness path.
         ("    readonly property int padIndex: index + 1\n",
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && ((!!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0) || (typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)))\n"
          "    readonly property color scBeatJumpColor: !deckConfig.padsEnabled || index > ((typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)) ? 3 : 1) ? globalConfig.padDisabledColor\n"
-         "        : index === 0 ? globalConfig.systemBlueLedColor : index === 1 ? globalConfig.padsModeSelectedAltColor : index === 2 ? globalConfig.ledYellowColor : globalConfig.systemWhiteLedColor\n"),
-        ("    listenToEditable: true\n", "    listenToEditable: !scBeatJumpOn\n"),
-        ("    listenToFlash: deckConfig.inDJMode\n", "    listenToFlash: deckConfig.inDJMode && !scBeatJumpOn\n"),
-        ("    pState: Planck.getProperty(padPath + \"State\")\n", "    pState: scBeatJumpOn ? null : Planck.getProperty(padPath + \"State\")\n"),
+         "        : index === 0 ? globalConfig.systemBlueLedColor : index === 1 ? globalConfig.padsModeSelectedAltColor : index === 2 ? globalConfig.ledYellowColor : globalConfig.systemWhiteLedColor\n"
+         "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
+         "    readonly property var scPKeyOffset: Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\")\n"
+         "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property int scKeyBank: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scGetKeyShiftBank === \"function\" ? globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath) : 0\n"
+         "    readonly property int scKeySemi: scKeyBank === 1 ? index - 7 : (scKeyBank === 2 ? index : index - 3)\n"
+         "    readonly property color scKeyShiftColor: !deckConfig.padsEnabled ? globalConfig.padDisabledColor\n"
+         "        : scKeyCurOff === scKeySemi ? globalConfig.systemWhiteLedColor\n"
+         "        : scKeySemi === 0 ? globalConfig.ledYellowColor\n"
+         "        : scKeySemi > 0 ? globalConfig.systemBlueLedColor\n"
+         "        : globalConfig.padsModeSelectedAltColor\n"),
+        ("    listenToEditable: true\n", "    listenToEditable: !scBeatJumpOn && !(typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn)\n"),
+        ("    listenToFlash: deckConfig.inDJMode\n", "    listenToFlash: deckConfig.inDJMode && !scBeatJumpOn && !(typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn)\n"),
+        ("    pState: Planck.getProperty(padPath + \"State\")\n", "    pState: (scBeatJumpOn || (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn)) ? null : Planck.getProperty(padPath + \"State\")\n"),
         ("    pColor: deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n",
-         "    pColor: !scBeatJumpOn && deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"),
+         "    pColor: !scBeatJumpOn && !(typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) && deckConfig.padsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"),
         ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (deckConfig.padsEnabled) {\n"),
+         "    onColor: {\n        if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn && typeof scKeyShiftColor !== \"undefined\") {\n            scKeyShiftColor\n        } else if (deckConfig.padsEnabled) {\n"),
         ("        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
          "            deckConfig.pTempoSyncedFlashState\n",
          "        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
@@ -17064,6 +17841,11 @@ def edits(dev: bool):
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
          "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
+         "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
+         "    readonly property var scPKeyOffset: Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\")\n"
+         "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property int scKeyBank: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scGetKeyShiftBank === \"function\" ? globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath) : 0\n"
+         "    readonly property int scKeySemi: scKeyBank === 1 ? index - 7 : (scKeyBank === 2 ? index : index - 3)\n"
          "    readonly property int scHotCueSlot: (deckConfig.padIndexOffset || 0) + padIndex\n"
          "    readonly property bool scHotCueLoopActive: {\n"
          "        if (deckConfig.padsMode !== \"CUES\" || scHotCueSlot < 1 || scHotCueSlot > 8) return false\n"
@@ -17081,7 +17863,7 @@ def edits(dev: bool):
          "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
          "    }\n"),
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
-         "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (deckConfig.padsEnabled) {\n"),
+         "    readonly property int ledValue: {\n        if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) {\n            deckConfig.padsEnabled ? (scKeyCurOff === scKeySemi || scKeySemi === 0 ? 127 : 1) : 0\n        } else if (deckConfig.padsEnabled) {\n"),
         ("                case \"CUES\":\n"
          "                    if (padState) {\n"
          "                        isPressed ? 1 : 127\n"
@@ -17236,9 +18018,219 @@ def edits(dev: bool):
     scaled[ROOT + "Items/Pads/Pads.qml"].extend([
         ("    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n",
          "    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n"
-         "    onVisibleChanged: if (!visible && padViewDeckModeSelect && padViewDeckModeSelect.visible) padViewDeckModeSelect.hide()\n"),
+         "    readonly property bool scKeyShiftOn: typeof root !== \"undefined\" && !!root && typeof root.scIsKeyShiftDeck === \"function\" && root.scIsKeyShiftDeck(pads.deckIndex)\n"
+         "    property bool scCuePickerOpen: false\n"
+         "    readonly property int scKeyShiftBank: typeof root !== \"undefined\" && !!root && typeof root.scGetKeyShiftBank === \"function\" ? root.scGetKeyShiftBank(pads.deckIndex) : 0\n"
+         "    readonly property var scKeyShiftSemis: typeof root !== \"undefined\" && !!root && typeof root.scKeyShiftSemitones === \"function\" ? root.scKeyShiftSemitones(scKeyShiftBank) : [-3, -2, -1, 0, 1, 2, 3, 4]\n"
+         "    readonly property var scPKeyOffset: pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/KeyOffset\") : null\n"
+         "    readonly property int scKeyOffsetVal: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property var scPCurrentKey: pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/CurrentKey\") : null\n"
+         "    readonly property string scCurrentKeyStr: scPCurrentKey && scPCurrentKey.translator ? String(scPCurrentKey.translator.string || \"\") : \"\"\n"
+         "    onVisibleChanged: if (!visible && padViewDeckModeSelect && padViewDeckModeSelect.visible) padViewDeckModeSelect.hide()\n"
+         "    Connections {\n"
+         "        target: pads.padViewDeckModeSelect\n"
+         "        ignoreUnknownSignals: true\n"
+         "        function onPadViewModeChanged() {\n"
+         "            if (pads.padViewDeckModeSelect && pads.padViewDeckModeSelect.padViewMode !== \"CUES\" && typeof root !== \"undefined\" && root && root.scSetKeyShiftDeck)\n"
+         "                root.scSetKeyShiftDeck(pads.deckIndex, false)\n"
+         "        }\n"
+         "    }\n"),
         ("        enabled: pads.padViewDeckModeSelect.showModeSelectUI\n",
          "        enabled: pads.visible && pads.padViewDeckModeSelect.showModeSelectUI\n"),
+        ("        GridLayout {\n            id: padsLayout\n",
+         "        GridLayout {\n            id: padsLayout\n            visible: !pads.scKeyShiftOn\n"),
+        ("                    scSlotIndex: index\n                }\n            }\n        }\n",
+         "                    scSlotIndex: index\n                }\n            }\n        }\n\n"
+         "        ColumnLayout {\n"
+         "            id: scKeyShiftPanel\n"
+         "            objectName: \"EngineX_KeyShiftPanel_\" + pads.deckIndex\n"
+         "            visible: pads.scKeyShiftOn\n"
+         "            onVisibleChanged: if (!visible) pads.scCuePickerOpen = false\n"
+         "            Layout.fillWidth: true\n"
+         "            Layout.fillHeight: true\n"
+         "            Layout.leftMargin: padViewDeckModeSelect.showModeSelectUI && !isPadLayoutMirrored ? 0 : 12\n"
+         "            Layout.rightMargin: padViewDeckModeSelect.showModeSelectUI && isPadLayoutMirrored ? 0 : 12\n"
+         "            Layout.topMargin: 3\n"
+         "            Layout.bottomMargin: 3\n"
+         "            spacing: 3\n"
+         "            RowLayout {\n"
+         "                Layout.fillWidth: true\n"
+         "                implicitHeight: 22\n"
+         "                spacing: 4\n"
+         "                Text {\n"
+         "                    id: scKeyShiftHeaderText\n"
+         "                    objectName: \"EngineX_KeyShiftHeader_\" + pads.deckIndex\n"
+         "                    text: (typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key Shift\") : \"Key Shift\") + \" · \" + (pads.scKeyOffsetVal > 0 ? (\"+\" + pads.scKeyOffsetVal) : String(pads.scKeyOffsetVal)) + (pads.scCurrentKeyStr ? (\" (\" + pads.scCurrentKeyStr + \")\") : \"\")\n"
+         "                    color: Style.active01Color\n"
+         "                    font.pixelSize: 13\n"
+         "                    font.bold: true\n"
+         "                    elide: Text.ElideRight\n"
+         "                    Layout.fillWidth: true\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    id: scKeyShiftCueBtn\n"
+         "                    objectName: \"EngineX_KeyShiftCueBtn_\" + pads.deckIndex\n"
+         "                    implicitWidth: scKeyShiftCueTxt.implicitWidth + 14\n"
+         "                    implicitHeight: 22\n"
+         "                    radius: 4\n"
+         "                    color: pads.scCuePickerOpen ? Style.active01Color : Style.surface03Color\n"
+         "                    border.width: 1\n"
+         "                    border.color: (typeof root !== \"undefined\" && root && root.scKeyShiftCue >= 1) ? Style.active01Color : Style.surface02Color\n"
+         "                    Text {\n"
+         "                        id: scKeyShiftCueTxt\n"
+         "                        anchors.centerIn: parent\n"
+         "                        readonly property int qCue: typeof root !== \"undefined\" && root ? root.scKeyShiftCue : 1\n"
+         "                        text: (qCue >= 1 ? (\"Cue \" + qCue) : (typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key Only\") : \"Key Only\")) + \" \\u25be\"\n"
+         "                        color: pads.scCuePickerOpen ? Style.fontInverted02Color : Style.font02Color\n"
+         "                        font.pixelSize: 12\n"
+         "                        font.bold: true\n"
+         "                    }\n"
+         "                    MouseArea {\n"
+         "                        anchors.fill: parent\n"
+         "                        onClicked: pads.scCuePickerOpen = !pads.scCuePickerOpen\n"
+         "                    }\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    implicitWidth: 22\n"
+         "                    implicitHeight: 22\n"
+         "                    radius: 4\n"
+         "                    color: Style.surface03Color\n"
+         "                    Text { anchors.centerIn: parent; text: \"\\u25c2\"; color: Style.font02Color; font.pixelSize: 12; font.bold: true }\n"
+         "                    MouseArea { anchors.fill: parent; onClicked: if (typeof root !== \"undefined\" && root) root.scStepKeyShiftBank(pads.deckIndex, -1) }\n"
+         "                }\n"
+         "                Text {\n"
+         "                    text: pads.scKeyShiftBank === 1 ? \"-7..0\" : (pads.scKeyShiftBank === 2 ? \"0..+7\" : \"-3..+4\")\n"
+         "                    color: Style.font01Color\n"
+         "                    font.pixelSize: 11\n"
+         "                    font.bold: true\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    implicitWidth: 22\n"
+         "                    implicitHeight: 22\n"
+         "                    radius: 4\n"
+         "                    color: Style.surface03Color\n"
+         "                    Text { anchors.centerIn: parent; text: \"\\u25b8\"; color: Style.font02Color; font.pixelSize: 12; font.bold: true }\n"
+         "                    MouseArea { anchors.fill: parent; onClicked: if (typeof root !== \"undefined\" && root) root.scStepKeyShiftBank(pads.deckIndex, 1) }\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    objectName: \"EngineX_KeyShiftResetBtn_\" + pads.deckIndex\n"
+         "                    implicitWidth: scKeyResetTxt.implicitWidth + 10\n"
+         "                    implicitHeight: 22\n"
+         "                    radius: 4\n"
+         "                    color: Style.surface03Color\n"
+         "                    Text {\n"
+         "                        id: scKeyResetTxt\n"
+         "                        anchors.centerIn: parent\n"
+         "                        text: typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key 0\") : \"Key 0\"\n"
+         "                        color: Style.font02Color\n"
+         "                        font.pixelSize: 11\n"
+         "                        font.bold: true\n"
+         "                    }\n"
+         "                    MouseArea { anchors.fill: parent; onClicked: if (typeof root !== \"undefined\" && root) root.scApplyDeckKeySemitone(pads.deckIndex, 0) }\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    objectName: \"EngineX_KeyShiftDoneBtn_\" + pads.deckIndex\n"
+         "                    implicitWidth: scKeyDoneTxt.implicitWidth + 10\n"
+         "                    implicitHeight: 22\n"
+         "                    radius: 4\n"
+         "                    color: Style.surface02Color\n"
+         "                    border.width: 1\n"
+         "                    border.color: Style.surface03Color\n"
+         "                    Text {\n"
+         "                        id: scKeyDoneTxt\n"
+         "                        anchors.centerIn: parent\n"
+         "                        text: typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Done\") : \"Done\"\n"
+         "                        color: Style.font02Color\n"
+         "                        font.pixelSize: 11\n"
+         "                    }\n"
+         "                    MouseArea {\n"
+         "                        anchors.fill: parent\n"
+         "                        onClicked: { pads.scCuePickerOpen = false; if (typeof root !== \"undefined\" && root) root.scSetKeyShiftDeck(pads.deckIndex, false) }\n"
+         "                    }\n"
+         "                }\n"
+         "            }\n"
+         "            GridLayout {\n"
+         "                id: scKeyShiftPadGrid\n"
+         "                visible: !pads.scCuePickerOpen\n"
+         "                columns: pads.isWideLayout ? 8 : 4\n"
+         "                columnSpacing: 4\n"
+         "                rowSpacing: 3\n"
+         "                Layout.fillWidth: true\n"
+         "                Layout.fillHeight: true\n"
+         "                Repeater {\n"
+         "                    model: 8\n"
+         "                    Rectangle {\n"
+         "                        required property int index\n"
+         "                        readonly property int semi: pads.scKeyShiftSemis[index]\n"
+         "                        readonly property bool isCur: pads.scKeyOffsetVal === semi\n"
+         "                        Layout.fillWidth: true\n"
+         "                        implicitHeight: 30\n"
+         "                        radius: 4\n"
+         "                        color: isCur ? Style.active01Color : (scPadMa.pressed ? Style.surface03Color : Style.surface02Color)\n"
+         "                        border.width: 1\n"
+         "                        border.color: isCur ? Style.active01Color : (semi === 0 ? \"#e0b840\" : (semi > 0 ? \"#30a8e0\" : \"#a864ff\"))\n"
+         "                        Text {\n"
+         "                            anchors.centerIn: parent\n"
+         "                            text: semi === 0 ? \"0\" : (semi > 0 ? (\"+\" + semi) : String(semi))\n"
+         "                            color: isCur ? Style.fontInverted02Color : Style.font02Color\n"
+         "                            font.pixelSize: 15\n"
+         "                            font.bold: true\n"
+         "                        }\n"
+         "                        MouseArea {\n"
+         "                            id: scPadMa\n"
+         "                            anchors.fill: parent\n"
+         "                            onPressed: {\n"
+         "                                if (typeof root !== \"undefined\" && root) {\n"
+         "                                    root.scApplyDeckKeySemitone(pads.deckIndex, parent.semi)\n"
+         "                                    root.scTriggerKeyShiftCue(pads.deckIndex, true)\n"
+         "                                }\n"
+         "                            }\n"
+         "                            onReleased: if (typeof root !== \"undefined\" && root) root.scTriggerKeyShiftCue(pads.deckIndex, false)\n"
+         "                            onCanceled: if (typeof root !== \"undefined\" && root) root.scTriggerKeyShiftCue(pads.deckIndex, false)\n"
+         "                        }\n"
+         "                    }\n"
+         "                }\n"
+         "            }\n"
+         "            GridLayout {\n"
+         "                id: scKeyShiftCueGrid\n"
+         "                objectName: \"EngineX_KeyShiftCuePicker_\" + pads.deckIndex\n"
+         "                visible: pads.scCuePickerOpen\n"
+         "                columns: pads.isWideLayout ? 9 : 5\n"
+         "                columnSpacing: 4\n"
+         "                rowSpacing: 3\n"
+         "                Layout.fillWidth: true\n"
+         "                Layout.fillHeight: true\n"
+         "                Repeater {\n"
+         "                    model: 9\n"
+         "                    Rectangle {\n"
+         "                        required property int index\n"
+         "                        readonly property var pEx: index > 0 && pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/QuickCue\" + index + \"Exists\") : null\n"
+         "                        readonly property bool cueExists: index === 0 || !!(pEx && pEx.translator && pEx.translator.state)\n"
+         "                        readonly property bool isSel: typeof root !== \"undefined\" && root && root.scKeyShiftCue === index\n"
+         "                        Layout.fillWidth: true\n"
+         "                        implicitHeight: 30\n"
+         "                        radius: 4\n"
+         "                        color: isSel ? Style.active01Color : (cueExists ? \"#1c3832\" : Style.surface02Color)\n"
+         "                        border.width: isSel ? 2 : 1\n"
+         "                        border.color: isSel ? \"#ffffff\" : (cueExists ? \"#2ee6a8\" : Style.surface03Color)\n"
+         "                        Text {\n"
+         "                            anchors.centerIn: parent\n"
+         "                            text: index === 0 ? (typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key Only\") : \"Key Only\") : (\"Cue \" + index)\n"
+         "                            color: isSel ? Style.fontInverted02Color : (cueExists ? Style.font02Color : Style.font01Color)\n"
+         "                            font.pixelSize: 12\n"
+         "                            font.bold: isSel || cueExists\n"
+         "                        }\n"
+         "                        MouseArea {\n"
+         "                            anchors.fill: parent\n"
+         "                            onClicked: {\n"
+         "                                if (typeof root !== \"undefined\" && root) root.scCall(\"keyShiftCue=\" + index)\n"
+         "                                pads.scCuePickerOpen = false\n"
+         "                            }\n"
+         "                        }\n"
+         "                    }\n"
+         "                }\n"
+         "            }\n"
+         "        }\n"),
     ])
     scaled["Skins/EngineOS/UI/Controls/Pad.qml"] = [
         ("    id: pad\n",

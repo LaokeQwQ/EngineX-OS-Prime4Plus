@@ -5091,11 +5091,14 @@ static int db_prewarm_test_hold;
 #endif
 static int db_prewarm_test_avail_set;
 static unsigned db_prewarm_test_avail_mib;
+static int db_prewarm_test_audio_busy_set;
+static int db_prewarm_test_audio_busy;
 static unsigned long long db_prewarm_files_warmed;
 static unsigned long long db_prewarm_bytes_warmed;
 static unsigned long long db_prewarm_skipped_dedup;
 static unsigned long long db_prewarm_skipped_mem;
 static unsigned long long db_prewarm_dropped_overflow;
+static unsigned long long db_prewarm_paced_sleeps;
 
 static unsigned sqlite_read_meminfo_mib(const char *key) {
     int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
@@ -5458,14 +5461,32 @@ static void db_prewarm_seen_put_locked(const struct stat *st) {
     db_prewarm_seen[idx].valid = 1;
 }
 
+static int db_prewarm_target_cpu(long online) {
+    // Keep prewarm off CPU 3 (PRIME 4+ Audio DMA IRQ ffb20000 chrt-f-99 core), using background CPU 2.
+    if (online >= 4) return 2;
+    if (online > 1) return (int)(online - 1);
+    return -1;
+}
+
+static int db_prewarm_audio_is_busy(uint32_t *last_seq, uint64_t *busy_until_ms, uint64_t now_ms) {
+    if (__atomic_load_n(&db_prewarm_test_audio_busy_set, __ATOMIC_ACQUIRE))
+        return __atomic_load_n(&db_prewarm_test_audio_busy, __ATOMIC_RELAXED) != 0;
+    uint32_t seq = __atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED);
+    if (seq != *last_seq) {
+        *last_seq = seq;
+        *busy_until_ms = now_ms + 300ULL;
+    }
+    return *busy_until_ms != 0 && now_ms < *busy_until_ms;
+}
+
 static void *db_prewarm_worker(void *arg) {
     (void)arg;
     prctl(PR_SET_NAME, "EngineXPrewarm", 0, 0, 0);
-    long online = sysconf(_SC_NPROCESSORS_ONLN);
-    if (online > 1) {
+    int target_cpu = db_prewarm_target_cpu(sysconf(_SC_NPROCESSORS_ONLN));
+    if (target_cpu >= 0) {
         cpu_set_t cp;
         CPU_ZERO(&cp);
-        CPU_SET((int)(online - 1), &cp);
+        CPU_SET(target_cpu, &cp);
         (void)sched_setaffinity(0, sizeof cp, &cp);
     }
     struct sched_param sp = {.sched_priority = 0};
@@ -5532,6 +5553,8 @@ static void *db_prewarm_worker(void *arg) {
         (void)posix_fadvise(fd, 0, (off_t)to_read, POSIX_FADV_WILLNEED);
 
         uint64_t done = 0, next_yield = 4ULL << 20, next_memchk = 16ULL << 20;
+        uint32_t audio_seq = __atomic_load_n(&sc_audio_activity_seq, __ATOMIC_RELAXED);
+        uint64_t audio_busy_until = 0;
         while (done < to_read) {
             size_t want = (size_t)(to_read - done < DB_PREWARM_CHUNK ? to_read - done : DB_PREWARM_CHUNK);
             ssize_t nr;
@@ -5544,7 +5567,11 @@ static void *db_prewarm_worker(void *arg) {
                 next_memchk += 16ULL << 20;
                 if (db_prewarm_avail_mib() < min_avail) break;
             }
-            if (done >= next_yield) {
+            if (db_prewarm_audio_is_busy(&audio_seq, &audio_busy_until, mono_ms_now())) {
+                __atomic_add_fetch(&db_prewarm_paced_sleeps, 1ULL, __ATOMIC_RELAXED);
+                next_yield = done + (4ULL << 20);
+                usleep(8000);
+            } else if (done >= next_yield) {
                 next_yield += 4ULL << 20;
                 usleep(1000);
             }

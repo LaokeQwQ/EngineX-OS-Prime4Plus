@@ -663,6 +663,11 @@ EOF
 # The stock script also forces Gigabit Ethernet down to 100 Mbps on every Engine
 # start; first-generation images set 1000 (debloat patch), so do these (BH-GC2-6).
 if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
+    # Live OTA re-activation: unmount any earlier bind mount first so we read the clean
+    # underlying stock script instead of stacking mounts or reading a replaced inode.
+    if [ -z "${ENGINEX_CUSTOM:-}" ] && grep -Fq " /usr/Engine/Scripts/engine " /proc/self/mounts 2>/dev/null; then
+        umount /usr/Engine/Scripts/engine 2>/dev/null || :
+    fi
     script_stage=$(mktemp /run/enginex-engine-script.XXXXXX)
     sed -E \
         -e "s|^([[:space:]]*)/usr/Engine/Engine([[:space:]])|\\1$bin_dir/engine-ui-guard launch /usr/Engine/Engine\\2|" \
@@ -813,6 +818,9 @@ if [ -f "$hosts_target" ] && [ ! -L "$hosts_target" ]; then
     else
         mv -f "$hosts_stage" /run/enginex/hosts
         if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_HOSTS_FILE:-}" ]; then
+            if [ -z "${ENGINEX_CUSTOM:-}" ] && grep -Fq " $hosts_target " /proc/self/mounts 2>/dev/null; then
+                umount "$hosts_target" 2>/dev/null || :
+            fi
             mount --bind /run/enginex/hosts "$hosts_target" 2>/dev/null || :
         fi
     fi
@@ -911,6 +919,9 @@ if [ -f "$bundle_dir/version.txt" ]; then
     image_version=/etc/enginex/version.txt
     [ -f "$image_version" ] || image_version=${legacy_etc}/version.txt
     if [ ! -f "$image_version" ] || ! cmp -s "$bundle_dir/version.txt" "$image_version"; then
+        if [ -z "${ENGINEX_CUSTOM:-}" ] && grep -Fq " $image_version " /proc/self/mounts 2>/dev/null; then
+            umount "$image_version" 2>/dev/null || :
+        fi
         cp "$bundle_dir/version.txt" /run/enginex/version.txt
         if [ -f "$image_version" ]; then
             mount --bind /run/enginex/version.txt "$image_version" 2>/dev/null || :

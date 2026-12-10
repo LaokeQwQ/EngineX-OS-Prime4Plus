@@ -68,6 +68,9 @@ type ThermalHealthSnapshot struct {
 	FanPercent    int     `json:"fanPercent"`
 	PerfProfile   string  `json:"perfProfile"`
 	AutoGC        bool    `json:"autoGc"`
+	AutoSched     bool    `json:"autoSched"`
+	SchedTier     string  `json:"schedTier,omitempty"`
+	SliceQuotaPct int     `json:"sliceQuotaPct,omitempty"`
 	MemTotalMB    int     `json:"memTotalMB"`
 	MemAvailMB    int     `json:"memAvailMB"`
 	MemUsedPct    int     `json:"memUsedPct"`
@@ -585,6 +588,7 @@ func (s *Server) thermalHealthSnapshot() ThermalHealthSnapshot {
 	}
 	avail, tempValid, cpuC, gpuC, state, maxState, pct := s.fan.snapshot(fanMode)
 	mem := s.reclaim.memorySnapshot()
+	schedTier, sliceQuota, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, s.inSafeMode())
 	return ThermalHealthSnapshot{
 		Available:     avail,
 		TempValid:     tempValid,
@@ -596,6 +600,9 @@ func (s *Server) thermalHealthSnapshot() ThermalHealthSnapshot {
 		FanPercent:    pct,
 		PerfProfile:   v.PerfProfile,
 		AutoGC:        v.AutoGC,
+		AutoSched:     v.AutoSched,
+		SchedTier:     schedTier,
+		SliceQuotaPct: sliceQuota,
 		MemTotalMB:    mem.MemTotalMB,
 		MemAvailMB:    mem.MemAvailMB,
 		MemUsedPct:    mem.MemUsedPct,

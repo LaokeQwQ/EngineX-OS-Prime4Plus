@@ -445,6 +445,8 @@ type uiSettings struct {
 	UIScale             int      `json:"uiScale"`
 	StemsEqMode         bool     `json:"stemsEqMode"`
 	BeatJumpPads        bool     `json:"beatJumpPads"`
+	KeyShiftPads        bool     `json:"keyShiftPads"`       // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
+	KeyShiftCue         int      `json:"keyShiftCue"`        // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
 	RestoreBpmOnUnsync  bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
 	RollHideTriplets    bool     `json:"rollHideTriplets"`   // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
 	PadModeSlots        []string `json:"padModeSlots"`       // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
@@ -463,6 +465,7 @@ type uiSettings struct {
 	FanMode             string   `json:"fanMode"`
 	PerfProfile         string   `json:"perfProfile"`
 	AutoGC              bool     `json:"autoGc"`
+	AutoSched           bool     `json:"autoSched"`
 	ColorFxSlots        []string `json:"colorFxSlots"`
 	GitHubMirror        string   `json:"githubMirror"`
 	ImeMode             string   `json:"imeMode"`
@@ -579,7 +582,7 @@ func (s *Server) loadUI() uiSettings {
 		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
-		FanMode: "auto", PerfProfile: "balanced", AutoGC: true,
+		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true, KeyShiftPads: true, KeyShiftCue: 1,
 		ColorFxSlots: slices.Clone(uiColorFxSlotStyleDefaults), GitHubMirror: "auto",
 		ImeMode: "native", ImeFuzzy: true,
 		UiTheme: "stock", BootAnim: "stock",
@@ -737,6 +740,12 @@ func (s *Server) loadUI() uiSettings {
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
+		case "key_shift_pads":
+			v.KeyShiftPads = val != "0" && !strings.EqualFold(val, "false")
+		case "key_shift_cue":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 8 {
+				v.KeyShiftCue = n
+			}
 		case "restore_bpm_on_unsync":
 			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
 		case "roll_hide_triplets":
@@ -800,6 +809,8 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "auto_gc":
 			v.AutoGC = val != "0" && !strings.EqualFold(val, "false")
+		case "auto_sched":
+			v.AutoSched = val != "0" && !strings.EqualFold(val, "false")
 		case "ime_mode":
 			if slices.Contains(uiImeModes, val) {
 				v.ImeMode = val
@@ -1031,6 +1042,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.BeatJumpPads {
 		text += "beat_jump_pads=1\n"
 	}
+	if !v.KeyShiftPads {
+		text += "key_shift_pads=0\n"
+	}
+	if v.KeyShiftCue != 1 {
+		text += "key_shift_cue=" + strconv.Itoa(v.KeyShiftCue) + "\n"
+	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
 	}
@@ -1081,6 +1098,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if !v.AutoGC {
 		text += "auto_gc=0\n"
+	}
+	if !v.AutoSched {
+		text += "auto_sched=0\n"
 	}
 	if slices.Contains(uiImeModes, v.ImeMode) && v.ImeMode != "native" {
 		text += "ime_mode=" + v.ImeMode + "\n"
@@ -1538,6 +1558,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	prevSdHighSpeed := v.SdHighSpeed
 	prevFanMode := v.FanMode
 	prevPerfProfile := v.PerfProfile
+	prevAutoSched := v.AutoSched
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
@@ -1702,6 +1723,38 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.BeatJumpPads = b
+	}
+	if q.Has("keyShiftPads") || q.Has("key_shift_pads") {
+		raw := q.Get("keyShiftPads")
+		if !q.Has("keyShiftPads") {
+			raw = q.Get("key_shift_pads")
+		}
+		b, ok := parseBoolParam(raw)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.KeyShiftPads = b
+	}
+	if q.Has("keyShiftCue") || q.Has("key_shift_cue") {
+		raw := strings.TrimSpace(q.Get("keyShiftCue"))
+		if !q.Has("keyShiftCue") {
+			raw = strings.TrimSpace(q.Get("key_shift_cue"))
+		}
+		var cue int
+		if strings.EqualFold(raw, "off") {
+			cue = 0
+		} else {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > 8 {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			cue = n
+		}
+		v.KeyShiftCue = cue
 	}
 	if q.Has("restoreBpmOnUnsync") {
 		b, ok := parseBoolParam(q.Get("restoreBpmOnUnsync"))
@@ -1898,6 +1951,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGC = b
+	}
+	if q.Has("autoSched") || q.Has("auto_sched") {
+		raw := q.Get("autoSched")
+		if !q.Has("autoSched") {
+			raw = q.Get("auto_sched")
+		}
+		b, ok := parseBoolParam(raw)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AutoSched = b
 	}
 	if q.Has("imeMode") || q.Has("ime_mode") {
 		val := q.Get("imeMode")
@@ -2245,7 +2311,8 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if q.Has("fanMode") && v.FanMode != prevFanMode {
 		s.notifyFanMode()
 	}
-	if q.Has("perfProfile") && v.PerfProfile != prevPerfProfile {
+	if (q.Has("perfProfile") && v.PerfProfile != prevPerfProfile) || ((q.Has("autoSched") || q.Has("auto_sched")) && v.AutoSched != prevAutoSched) {
+		s.notifyAutoSched()
 		s.triggerPerfTuneAsync()
 	}
 	if q.Has("webdav") || q.Has("nas") {

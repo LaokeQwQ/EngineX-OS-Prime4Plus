@@ -10,7 +10,7 @@
 <p>
   <a href="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml"><img src="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml/badge.svg" alt="Build PRIME 4+"></a>
   <img src="https://img.shields.io/badge/Target-Denon%20DJ%20PRIME%204%2B%20(JC11S)-00b0ff?style=flat-square" alt="Denon DJ PRIME 4+ (JC11S)">
-  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.1-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
+  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.2-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
   <a href="https://github.com/Cd1s/EngineX-OS"><img src="https://img.shields.io/badge/Upstream-Cd1s%2FEngineX--OS-2ea043?style=flat-square" alt="Upstream Cd1s/EngineX-OS"></a>
 </p>
 
@@ -23,7 +23,7 @@
 ---
 
 > **Upstream Project Reference**  
-> This repository is a **dedicated Denon DJ PRIME 4+ (`inmusic,jc11s` / `PRIME4PLUS`) fork** of **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** (synced to EngineX OS `5.4.0.1` on official Engine OS `5.4.0`).  
+> This repository is a **dedicated Denon DJ PRIME 4+ (`inmusic,jc11s` / `PRIME4PLUS`) fork** of **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** (built on EngineX OS `5.4.0.2` / official Engine OS `5.4.0`).  
 > For complete documentation of upstream EngineX OS core features (4-Part Stems, 7 streaming services & Offline Library, Rekordbox USB direct bridge & Pro DJ Link, WebDAV/NAS, `:8080` Web Console, 4-language UI, 21 real-time DSP guards, etc.), please refer to the upstream repository **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** and user guide **[enginexdj.com](https://enginexdj.com)**.
 >
 > **⚠️ Denon DJ PRIME 4+ (`JC11S`, 32-bit ARMv7 / RK3288) ONLY**: Non-PRIME 4+ model overrides and multi-model packaging targets have been pruned. Do not flash artifacts from this repository onto other hardware.
@@ -69,7 +69,7 @@
   - Switch live from on-deck `Settings → Device` or the `:8080` Web Console with zero reboot, zero heavy per-frame blur shaders, and zero RT audio overhead; the 26-key Chinese Pinyin IME automatically harmonizes with the active DreamSkin and inverse-ink token, and localized UI keeps pro DJ proper nouns (`Stems`, `Output EQ`, `Main`/`Booth`/`Zone`, `Key`, `Loop`, `Hot Cue`).
   - **DreamSkin Studio 2.0 (`http://<deck-ip>:8080/skin-editor`)**: Features a **pixel-faithful 1:1 PRIME 4+ Engine OS 5.4.0 1280×800 5-view live bezel mirror** (`Browser / Search`, `4-Deck Waves`, `Control Center`, `Output EQ`, `26-Key IME`) paired with a **4-tab segmented DIY inspector** (`Scenes`, `FX & Sticker`, `Colors & Decks`, `50 Tokens`). Drag directly on the screen to pan artwork focal point or move your DJ Logo sticker, run 1-click Dual-Tone + WCAG Guard, inspect live WCAG telemetry, hold to compare Stock, undo/redo, manage persistent on-deck skins (`/data/enginex/ui/skins/`), and share SHA-256-verified **`.dreamskin.zip` (`enginex-dreamskin-v2` multi-scene format, backwards-compatible with v1)** packs.
 - **Custom 60fps Boot Animations**: Enhances `SplashScreen.qml` while keeping stock safety confirmations and safe-mode fallback intact (zero-warning 0ms cold boot via `boot-splash-config.qml` + loopback API):
-  - **4 built-in 60fps presets** (`Stock`, `Cyber Pulse`, `Vinyl Spin`, `Minimal Dark`) plus **custom animated GIF / animated WebP / PNG / JPG upload** (≤ 12 MiB, hardware-decoded via stock Qt `libqgif.so`/`libqwebp.so`, automatic stock fallback on missing/corrupt files).
+  - **4 upgraded 60fps multi-layer built-in presets** (`Stock`, `Cyber Pulse`: sweep scanline + 7-bar spectrum + orbital rings; `Vinyl Spin`: specular grooves + animated tonearm + strobe dots; `Minimal Dark`: breathing aurora glow + shimmer beam) plus **custom animated GIF / animated WebP / PNG / JPG upload** (≤ 12 MiB, hardware-decoded via stock Qt `libqgif.so`/`libqwebp.so`, automatic stock fallback on missing/corrupt files).
   - One-tap **Live On-Deck Boot Preview** right from the Web Console or DreamSkin Studio without rebooting.
 
 ### 4. StageLinQ Enhancements, Auto-BBR & Low-Latency Network Stack
@@ -86,21 +86,22 @@
   - **Fail-safe thermal guard**: Never disables kernel `thermal_zone*/mode`; automatically fails safe to stock `step_wise` + max cooling state on sensor read errors, and restores stock thermal control on `auto`, shutdown, safe-mode, or uninstall.
 - **Pad LED brightness fix**: Fixes broken pad brightness control with startup sync, lock-free updates, and a smooth 10%–100% brightness curve.
 
-### 6. Playback-Aware Auto-GC, Memory Reclamation & RK3288 Performance Profiles
-- **Responsive CPU/GPU dynamic scheduling**: Selectable `balanced`, `performance` (with >82°C thermal hysteresis pullback), and `cool` profiles with tuned RK3288 `ondemand` `sampling_rate` / `io_is_busy` and Mali-T760 GPU `polling_interval` (16/20/80 ms).
-- **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc` (off by default), monitoring both `MemAvailable` and 32-bit ARM `LowFree`. Both `drop_caches` and SD high-speed rebind consult a lock-free C real-time audio activity heartbeat (`/run/enginex/audio-activity`) and **fail closed** whenever playback is active or unknown — zero audio xrun impact.
+### 6. Playback-Aware Auto-GC, Auto Dynamic Scheduling & Stutter Elimination
+- **Auto Dynamic Scheduling (`auto_sched`, ON by default)**: Automatically tracks library import/download load, deck playback, and SoC temperature under `balanced`, switching seamlessly across `boost` (fast loads), `active` (live playback priority with background `CPUQuota=30%`), `idle` (`75%`), and `thermal` (`≥82°C` pullback), with live tier + quota telemetry on-deck and in the Web Console.
+- **Stutter & jitter elimination**: Clears stock low `vm.dirty_background_bytes=51200`/`vm.dirty_bytes`, isolates SQLite boot prewarming onto CPU 2 (away from CPU 3 Audio IRQ) with audio-busy chunk pacing, and skips redundant `GlobalAssignmentConfig` translator polling.
+- **Fail-closed memory reclamation**: One-tap Web Console memory reclaim plus opt-in `auto_gc`, monitoring `MemAvailable` and `LowFree` while consulting `/run/enginex/audio-activity` so `drop_caches` and SD rebind never interrupt active playback.
 
-### 7. Expanded Pioneer DJM/rekordbox FX & Color FX UX Overhaul
+### 7. Expanded Pioneer DJM/rekordbox FX, Color FX & Pioneer Key Shift Pads
 - **5 new Pioneer DJM / rekordbox real-time DSP effects (zero-alloc, lock-free, zero-`libm`)**:
   - **Beat FX (FX1/FX2 selector + hardware FX OLED mini-screens)**: Adds **`Crush (PX)`**, **`Low Cut Echo (PX)`** (with 10–4000 ms millisecond delay mode), **`Mobius Saw (PX)`** (4-octave Shepard-Risset endless sawtooth), and **`Pitch (PX)`** (dual-head smoothstep granular shifter, `-12..+12` semitones) alongside `Spiral`, `Pitch Echo`, `Slip Roll`, `Dub Echo`, `Space`, and `Jet Flanger` (10 Pioneer Beat FX total).
   - **Sound Color FX (bipolar channel knobs + 4-button matrix)**: Unlocks **`Jet`**, **`Crush`**, **`Low Cut Echo`** (post-fader ring-down tail), **`Mobius Saw`**, and **`Pitch`** (11 Pioneer Color FX styles total) in the Control Center popup, 4-button matrix, and Web Console.
-- **Intuitive Color FX control**:
-  - Rounded Control Center `Color FX` tile supporting **single-tap ON/OFF** while remembering the last selected style/matrix.
-  - **4-button DJM-style Color FX matrix** (`cfx_slots`) allowing independent per-button Color FX assignments and `SHIFT + Sweep FX Button` hardware quick-cycling.
-- **Pad & layer mapping refinements**: Fixes first layer-switch Beat Jump cancellation (`PadModeSelect.qml`) and aligns Hot Cue Loop pad/LED indicators.
+- **Pioneer-style Key Shift Pads (`Shift + HOT CUE`, on-screen editable Hot Cue)**:
+  - Pressing **`Shift + HOT CUE`** toggles Key Shift mode per deck (enabled by default, configurable in Settings). Pads 1–8 shift semitones (`Mid -3..+4` / `Down -7..0` / `Up 0..+7`, stepped via `Parameter ◄/►` or touch), enable `KeyLock`, and trigger the designated Hot Cue (default `Cue 1`, skipped safely when unset).
+  - **On-screen Key Shift Strip & Cue Selector**: Displays live semitone offset & key, an inline **`[Cue N ▾]`** 9-tile picker (`Key Only` / `Cue 1–8` with set-cue highlights), bank arrows, `Key 0` reset, `Done` exit, and touch-clickable semitone pads right inside `Pads.qml`.
+- **Intuitive Color FX & Pad refinements**: Rounded Control Center `Color FX` tile supporting **single-tap ON/OFF**, **4-button Color FX matrix** (`cfx_slots`, `SHIFT + Sweep FX Button` cycle), layer-switch Beat Jump preservation, and Hot Cue Loop LED fixes.
 
 ### 8. China GitHub Acceleration, Domestic NTP Takeover & Fork OTA
-- **GH-Proxy China GitHub Accelerator**: Implements [GH-Proxy](https://gh-proxy.com/docs/github-accelerator) acceleration (`https://gh-proxy.org/<original_https_url>`) for mainland China IP devices (with timezone fallback and singleflight detection) across OTA updates, `SHA256SUMS.txt`, installer downloads, and tunnel binaries. Automatically falls back to direct GitHub on non-200 responses, empty/HTML bodies, or failed SHA-256/Ed25519 verification; configurable via `auto` / `gh-proxy` / `off`.
+- **GH-Proxy China GitHub Accelerator**: Implements [GH-Proxy](https://gh-proxy.com/docs/github-accelerator) acceleration (`https://gh-proxy.org/<original_https_url>`) for mainland China IP devices (with parallel GeoIP probing & timezone fallback) across OTA updates, `SHA256SUMS.txt`, installer downloads, and tunnel binaries. Automatically falls back to direct GitHub on non-200 responses, empty/`{}`/HTML bodies, or failed SHA-256/Ed25519 verification; configurable via `auto` / `gh-proxy` / `off`.
 - **Domestic China NTP takeover**: Prioritizes multiple mainland China NTP servers (`ntp.aliyun.com`, `ntp1.aliyun.com`, `ntp.tencent.com`, `ntp.ntsc.ac.cn`, `cn.ntp.org.cn`, `ntp.tuna.tsinghua.edu.cn`) with `FallbackNTP=time.apple.com`, restoring stock NTP settings automatically in safe-mode or on uninstall.
 - **Repository-scoped OTA**: On-deck OTA checks and `EngineX-Installer` default to this repository (**[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**).
 
@@ -112,6 +113,7 @@
 
 | Issue | Root Cause & Fix |
 | :--- | :--- |
+| **OTA release check timeouts, rate-limit `403`/`429` failures, empty `/releases/latest`, and premature `Up to date` text** | Parallel GeoIP racing avoids sequential timeout starvation; added `/releases?per_page=10` and GitHub HTML `/releases/latest` + `/expanded_assets/` scrape fallback alongside validation-aware JSON candidate iteration (`{}` proxy guard); fixed stacked `boot-activate.sh` bind mounts and `Update.qml` completion text (`"Update installed. Restarting Engine…"`). |
 | **CJK / Japanese / Korean / Latin / special-character track filename R/W failures** | End-to-end UTF-8 + NFC/NFD normalization (dual NFC+NFD SQLite queries, DeviceSQL CP1252/UTF-8 handling), FAT32/exFAT `utf8=1`/`iocharset=utf8` fallback with `mnt_reset_context` and `Chmod` `EPERM`/`EOPNOTSUPP` tolerance, 255-byte UTF-8 truncation guards (including short tag temp filenames), QML `scFileUrl`, and RFC 5987 `filename*=` headers. |
 | **OneLibrary list fails to load when a firmware `.img` exists on the USB drive** | Fixed `rb-bridge` low-space headroom accounting, staging sizing, chunked in-place fallback, and `swapNext()` `h.Base` refresh so OneLibrary USB drives work reliably even with firmware `.img` files present. |
 | **Quantize (`Q`) ON prevents OneLibrary-migrated djay Hot Cues from triggering** | Fixed non-monotonic/single-anchor/short beat-grid extrapolation, sub-ms dummy `outUsec` pre-rounding guard (preventing plain Hot Cues from being misread as loops), `fastSR` decoding, `LoopRegionOutPosition` checks, and waveform-less djay OneLibrary synthesis. |

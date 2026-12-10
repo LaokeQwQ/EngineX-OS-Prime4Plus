@@ -463,6 +463,32 @@ printf '10000\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampli
 rm -f "$ENGINEX_UI_DIR/settings.conf"
 ok 'reserve-thermal is ignored, perf_profile knobs apply with >82C pullback, and a hot cpu-thermal zone keeps the lowest GPU clock'
 
+# Auto dynamic scheduler tiers (boost/active/idle/thermal) when perf_profile=balanced & auto_sched!=0, plus dirty_*_bytes=0 clear.
+printf '51200\n' > "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
+printf '1048576\n' > "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
+printf 'balanced\n' > "$MOCK_ROOT/dummy" && rm -f "$MOCK_ROOT/dummy"
+printf 'boost\n' > "$MOCK_ROOT/sched-mode"
+printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
+ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 0 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
+has 0 "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
+has 1416000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+has 400000000 "$gpu/min_freq"
+printf 'idle\n' > "$MOCK_ROOT/sched-mode"
+ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 1008000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+has 200000000 "$gpu/min_freq"
+printf 'thermal\n' > "$MOCK_ROOT/sched-mode"
+ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 816000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+# auto_sched=0 ignores sched-mode and stays balanced (1200000).
+printf 'auto_sched=0\n' > "$ENGINEX_UI_DIR/settings.conf"
+printf 'boost\n' > "$MOCK_ROOT/sched-mode"
+ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
+has 1200000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+rm -f "$ENGINEX_UI_DIR/settings.conf" "$MOCK_ROOT/sched-mode"
+ok 'dirty_background_bytes/dirty_bytes cleared cleanly and auto_sched dynamic sched-mode tiers apply when enabled'
+
 rm "$gpu/governor"
 ln -s /dev/full "$gpu/governor"
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1

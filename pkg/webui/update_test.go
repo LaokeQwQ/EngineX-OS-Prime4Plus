@@ -796,3 +796,117 @@ func TestGen2EndToEndReReleaseApplyAndCustomDirResolution(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckReleaseSkipsEmptyLatestAndFallsBackOnRateLimit(t *testing.T) {
+	oldVF, oldIVF, oldBCD, oldLBCD, oldDCP, oldIRTF := versionFile, imageVersionFile, bundleCustomDir, legacyBundleCustomDir, deviceCompatiblePath, imageReleaseTagFile
+	t.Cleanup(func() {
+		versionFile, imageVersionFile = oldVF, oldIVF
+		bundleCustomDir, legacyBundleCustomDir = oldBCD, oldLBCD
+		deviceCompatiblePath, imageReleaseTagFile = oldDCP, oldIRTF
+	})
+
+	root := t.TempDir()
+	deviceCompatiblePath = filepath.Join(root, "compatible")
+	os.WriteFile(deviceCompatiblePath, []byte("inmusic,jc11s\x00"), 0o644)
+	bundleCustomDir = filepath.Join(root, "enginex-custom")
+	legacyBundleCustomDir = filepath.Join(root, "legacy-custom")
+	imageVersionFile = filepath.Join(root, "no-image-version")
+	imageReleaseTagFile = filepath.Join(root, "no-image-release-tag")
+
+	img := validGen2Img(t, "PRIME4PLUS", "5.4.0.2")
+	imgName := "PRIME4PLUS-5.4.0.2-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img"
+	tag := "v5.4.0.2"
+	sums := []byte(fmt.Sprintf("%x  %s\n%s  %s\n", sha256.Sum256(img), imgName, releasesig.TagDigest(tag), releasesig.TagEntryName))
+	sig, err := releasesig.Sign(testReleasePriv, sums)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Asset-less /releases/latest (e.g. failed tag build v5.4.9) skips to /releases?per_page=10 signed release.
+	var gh *httptest.Server
+	gh = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest":
+			fmt.Fprintf(w, `{"tag_name":"v5.4.9","html_url":"https://x/v5.4.9","assets":[]}`)
+		case "/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases":
+			fmt.Fprintf(w, `[
+				{"tag_name":"v5.4.9","html_url":"https://x/v5.4.9","assets":[]},
+				{"tag_name":%q,"html_url":"https://x/v5.4.0.2","assets":[
+					{"name":%q,"browser_download_url":%q},
+					{"name":%q,"browser_download_url":%q},
+					{"name":%q,"browser_download_url":%q}
+				]}
+			]`, tag, imgName, gh.URL+"/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/"+imgName,
+				releasesig.SumsAssetName, gh.URL+"/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/"+releasesig.SumsAssetName,
+				releasesig.SigAssetName, gh.URL+"/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/"+releasesig.SigAssetName)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gh.Close()
+
+	verFile := filepath.Join(root, "enginex", "version.txt")
+	os.MkdirAll(filepath.Dir(verFile), 0o700)
+	os.WriteFile(verFile, []byte("5.4.0.1\n"), 0o644)
+	versionFile = verFile
+	s := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: filepath.Join(root, "state1"),
+		GitHubURL: gh.URL, HTTP: gh.Client(), VersionFile: verFile}, nil)
+	got := getUpdate(s, "")
+	if got.Error != "" || !got.UpdateAvailable || got.Latest != tag || !strings.HasSuffix(got.DownloadURL, imgName) {
+		t.Fatalf("empty latest fallback = %+v, want Latest=%s with Update.img DownloadURL", got, tag)
+	}
+
+	// 2. HTTP 403 rate-limit on REST API falls back cleanly to GitHub web /releases/latest + /expanded_assets.
+	var web *httptest.Server
+	web = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest":
+			http.Redirect(w, r, "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.2", http.StatusFound)
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.2":
+			_, _ = w.Write([]byte("ok"))
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/expanded_assets/v5.4.0.2":
+			fmt.Fprintf(w, `<ul>
+				<li><a href="/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/%s">%s</a></li>
+				<li><a href="/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/%s">sums</a></li>
+				<li><a href="/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/%s">sig</a></li>
+			</ul>`, imgName, imgName, releasesig.SumsAssetName, releasesig.SigAssetName)
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/" + imgName:
+			_, _ = w.Write(img)
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/" + releasesig.SumsAssetName:
+			_, _ = w.Write(sums)
+		case "/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/v5.4.0.2/" + releasesig.SigAssetName:
+			_, _ = w.Write(sig)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer web.Close()
+
+	oldWeb := githubWebBase
+	oldAllowUnsafe := githubAllowUnsafeRedirects
+	t.Cleanup(func() {
+		githubWebBase = oldWeb
+		githubAllowUnsafeRedirects = oldAllowUnsafe
+	})
+	githubWebBase = web.URL
+	githubAllowUnsafeRedirects = true
+
+	customDir := filepath.Join(root, "enginex2")
+	os.MkdirAll(customDir, 0o700)
+	vf2 := filepath.Join(customDir, "version.txt")
+	os.WriteFile(vf2, []byte("5.4.0.1\n"), 0o644)
+	os.WriteFile(filepath.Join(customDir, "gen2-unlocked"), []byte("1\n"), 0o644)
+	s2 := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: filepath.Join(root, "state2"),
+		GitHubURL: web.URL, HTTP: web.Client(), VersionFile: vf2}, nil)
+	got2 := getUpdate(s2, "")
+	if got2.Error != "" || !got2.UpdateAvailable || got2.Latest != tag || !strings.HasSuffix(got2.DownloadURL, imgName) {
+		t.Fatalf("rate-limit web fallback = %+v, want Latest=%s with Update.img DownloadURL", got2, tag)
+	}
+	digest, msg := s2.signedAssetDigest(got2.DownloadURL, got2.Latest)
+	if msg != "" || digest == "" {
+		t.Fatalf("signedAssetDigest via web fallback failed: digest=%q msg=%q", digest, msg)
+	}
+}

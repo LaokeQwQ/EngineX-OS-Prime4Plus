@@ -642,6 +642,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scMasterLimiter": "masterLimiter",
             "scAutoGain": "autoGain", "scUpfaderEcho": "upfaderEcho",
             "scStemsEqMode": "stemsEqMode", "scBeatJumpPads": "beatJumpPads",
+            "scKeyShiftPads": "keyShiftPads",
             "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
             "scTracklistWaveform": "tracklistWaveform", "scOmniSource": "omniSource",
@@ -649,6 +650,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scDriveProtect": "driveProtect",
+            "scAutoSched": "autoSched",
             "scAutoGc": "autoGc",
             "scImeFuzzy": "imeFuzzy",
             "scStageLinqRelay": "stageLinqRelay",
@@ -1855,6 +1857,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             "Fader Echo": ("scUpfaderEcho", "upfaderEcho", bp.PLAYBACK_ENTRIES),
             "Stems EQ Mode": ("scStemsEqMode", "stemsEqMode", bp.PLAYBACK_ENTRIES),
             "Beat Jump Pad Bank": ("scBeatJumpPads", "beatJumpPads", bp.BEAT_JUMP_ENTRIES),
+            "Key Shift (Shift + HOT CUE)": ("scKeyShiftPads", "keyShiftPads", bp.BEAT_JUMP_ENTRIES),
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
             "Tracklist Waveform": ("scTracklistWaveform", "tracklistWaveform", bp.LIBRARY_ENTRIES),
@@ -1862,6 +1865,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
             "High-speed SD card": ("scSdHighSpeed", "sdHighSpeed", bp.SD_HIGH_SPEED_ENTRIES),
             "Drive Removal Protection": ("scDriveProtect", "driveProtect", bp.DRIVE_PROTECT_ENTRY),
+            "Auto Dynamic Scheduling": ("scAutoSched", "autoSched", bp.PERF_GC_ENTRIES),
             "Auto Memory Cleanup": ("scAutoGc", "autoGc", bp.PERF_GC_ENTRIES),
         }
         for text, (flag, key, qml) in rows.items():
@@ -10023,8 +10027,16 @@ for (const scope of ['tidal', 'deezer', 'spotify', '']) for (const paired of [tr
                 self.assertIn("height: src.width > 0 ? (src.height / src.width) * width : 0", text)  # 5.4.0's stock line
 
     def test_the_offline_playlist_mark_keeps_stock_tidal_icon(self):
-        text, patched = self.patched_for("5.4.0", "Skins/Embedded/", self.OFFLINE)
-        self.assertFalse(patched, "BreadcrumbViewListEntryDelegate.qml must not override stock TidalOfflinePlaylist icon")
+        text, _patched = self.patched_for("5.4.0", "Skins/Embedded/", self.OFFLINE)
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            file_edits = bp.edits(False).get(self.OFFLINE, [])
+        finally:
+            bp.ROOT = old_root
+        joined = "\n".join(o + "\n" + n for o, n in file_edits)
+        self.assertNotIn("TidalIcon", joined, "BreadcrumbViewListEntryDelegate.qml must not override stock TidalOfflinePlaylist icon")
+        self.assertNotIn("SourceTIDAL", joined)
         self.assertNotIn("scSlotIcon", text)
         self.assertIn('objectName: "TidalIcon"', text)
         self.assertIn('source: "qrc:/Skins/UIKit/Icons/SourceTIDAL.png"', text)
@@ -10245,8 +10257,11 @@ assert.equal(effective(false, false, ""), false);
             self.assertIn("function scSyncReverseJogFromState()", gcfg)
             self.assertIn("running: true; repeat: true; triggeredOnStart: true", gcfg)
             # #325: the same 500 ms timer also brings the pad LED brightness, so its handler is a block
-            # that starts with the reverse-jog sync.
-            self.assertRegex(gcfg, r"onTriggered: \{\s*scGlobalConfig\.scSyncReverseJogFromState\(\)")
+            # that runs the steady-state throttle gate and reverse-jog sync.
+            self.assertRegex(
+                gcfg,
+                r"onTriggered: \{\s*const tick = scPollTick\+\+[\s\S]*?if \(ready && \(tick % 4\) !== 0\) return\s*scGlobalConfig\.scSyncReverseJogFromState\(\)",
+            )
             self.assertNotIn("readonly property bool scReverseJogLeftEffective:", gcfg)
 
             if shutil.which("node"):
@@ -17022,7 +17037,7 @@ class XMLHttpRequest {{
     send() {{ lastXhr = this; }}
 }}
 const state = {{
-    scFanMode: "auto", scPerfProfile: "balanced", scGitHubMirror: "auto", scAutoGc: true,
+    scFanMode: "auto", scPerfProfile: "balanced", scGitHubMirror: "auto", scAutoSched: true, scAutoGc: true,
     scReclaimBusy: false, scReclaimStatus: "",
     scReclaimClearTimer: {{ restart() {{ clearTimerRestarts++; }} }},
     scLedBrightness: 100, scLedBrightnessSaved: 100, scUIScale: 100,
@@ -17050,10 +17065,11 @@ for (const src of {json.dumps([fn_same, fn_ms_apply, fn_ms_int, fn_apply_query, 
     vm.runInContext(src, ctx);
 }}
 // Optimistic query apply
-state.scApplyQuery("fanMode=cool&perfProfile=performance&githubMirror=gh-proxy&autoGc=0");
+state.scApplyQuery("fanMode=cool&perfProfile=performance&githubMirror=gh-proxy&autoSched=0&autoGc=0");
 assert.equal(state.scFanMode, "cool");
 assert.equal(state.scPerfProfile, "performance");
 assert.equal(state.scGitHubMirror, "gh-proxy");
+assert.equal(state.scAutoSched, false);
 assert.equal(state.scAutoGc, false);
 // Invalid values ignored
 state.scApplyQuery("fanMode=bogus&perfProfile=turbo&githubMirror=invalid");
@@ -17061,21 +17077,24 @@ assert.equal(state.scFanMode, "cool");
 assert.equal(state.scPerfProfile, "performance");
 assert.equal(state.scGitHubMirror, "gh-proxy");
 // JSON apply from /v1/enginex/ui
-state.scApply({{ fanMode: "quiet", perfProfile: "cool", githubMirror: "off", autoGc: true, waveform: "3band" }});
+state.scApply({{ fanMode: "quiet", perfProfile: "cool", githubMirror: "off", autoSched: true, autoGc: true, waveform: "3band" }});
 assert.equal(state.scFanMode, "quiet");
 assert.equal(state.scPerfProfile, "cool");
 assert.equal(state.scGitHubMirror, "off");
+assert.equal(state.scAutoSched, true);
 assert.equal(state.scAutoGc, true);
 // settings.conf parser
-state.scParseSettingsConf("fan_mode=max\\nperf_profile=performance\\ngithub_mirror=gh-proxy\\nauto_gc=0\\n");
+state.scParseSettingsConf("fan_mode=max\\nperf_profile=performance\\ngithub_mirror=gh-proxy\\nauto_sched=0\\nauto_gc=0\\n");
 assert.equal(state.scFanMode, "max");
 assert.equal(state.scPerfProfile, "performance");
 assert.equal(state.scGitHubMirror, "gh-proxy");
+assert.equal(state.scAutoSched, false);
 assert.equal(state.scAutoGc, false);
 state.scParseSettingsConf("");
 assert.equal(state.scFanMode, "auto");
 assert.equal(state.scPerfProfile, "balanced");
 assert.equal(state.scGitHubMirror, "auto");
+assert.equal(state.scAutoSched, true);
 assert.equal(state.scAutoGc, true);
 // Free RAM RPC
 state.scReclaimMemory();
@@ -17397,6 +17416,234 @@ console.log('scIsHotCueLoop PASS');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("scIsHotCueLoop PASS", res.stdout)
+
+
+class KeyShiftPadsTest(unittest.TestCase):
+    CS = "ControlSurfaceModules/ControlSurfaceModules/"
+    QRC = LAB / "5.4.0/qrc"
+
+    @classmethod
+    def setUpClass(cls):
+        qrc = legacy.qrc_dir("5.4.0")
+        if qrc and qrc.is_dir():
+            cls.QRC = qrc
+        if not (cls.QRC / cls.CS / "ActionPads.qml").is_file():
+            raise unittest.SkipTest("requires 5.4.0 QRC")
+        cls._tmp = tempfile.mkdtemp(prefix="keyshift-pack-")
+        cls.out = Path(cls._tmp) / "packs"
+        subprocess.run(
+            [sys.executable, str(BUILD_PACKS), "--qrc", str(cls.QRC), "--out", str(cls.out)],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(getattr(cls, "_tmp", ""), ignore_errors=True)
+
+    def read_en(self, rel: str) -> str:
+        return (self.out / "en" / rel).read_text(encoding="utf-8")
+
+    @unittest.skipUnless(shutil.which("node"), "node required")
+    def test_key_shift_pads_mode_cue_jump_parameter_banks_leds_and_screen_selector(self):
+        main_qml = self.read_en("Skins/Embedded/EmbeddedMain.qml")
+        pads_qml = self.read_en("Skins/Embedded/Items/Pads/Pads.qml")
+        dlg_qml = self.read_en("Skins/Embedded/Items/Pads/PadModeSelectDialogue.qml")
+        g_qml = self.read_en(self.CS + "GlobalAssignmentConfig.qml")
+        pm_qml = self.read_en(self.CS + "PadModeSelect.qml")
+        param_qml = self.read_en(self.CS + "Parameter.qml")
+        ap_qml = self.read_en(self.CS + "ActionPads.qml")
+        rgb_qml = self.read_en(self.CS + "private/ActionPadRGBLed.qml")
+        sim_qml = self.read_en(self.CS + "private/ActionPadSimpleLed.qml")
+        ao_src = (self.QRC / "airAssignments/InputAssignment/ActionOutput.qml").read_text(encoding="utf-8")
+
+        for marker in ("EngineXKeyShiftPads", "EngineXKeyShiftCue", "EngineXKeyShiftDecks", "EngineXKeyShiftBanks"):
+            self.assertIn(marker, main_qml)
+            self.assertIn(marker, g_qml)
+        for marker in ('objectName: "EngineX_KeyShiftPanel_"', 'objectName: "EngineX_KeyShiftCueBtn_"', 'objectName: "EngineX_KeyShiftCuePicker_"'):
+            self.assertIn(marker, pads_qml)
+        self.assertIn('objectName: "EngineX_KeyShiftModeBtn"', dlg_qml)
+        self.assertIn("scStepKeyShiftBank", param_qml)
+        self.assertIn("scKeyShiftColor", rgb_qml)
+        self.assertIn("scKeyShiftOn", sim_qml)
+
+        # Extract functions / bindings via existing helpers
+        fn = PlayerBeatJumpPadModeTest.function
+        bd = PlayerBeatJumpPadModeTest.binding
+        out_block = ap_qml[ap_qml.index("output: QtObject {"):]
+        ao_fns = [fn(ao_src, n) for n in ("hold", "setValue", "storePropertyPath", "resetStoredPropertyValue")]
+        g_fns = {n: fn(g_qml, n) for n in (
+            "scBeatJumpBit", "scIsKeyShift", "scSetKeyShift", "scDeckSlotFromPath",
+            "scGetKeyShiftBank", "scStepKeyShiftBank", "scKeyShiftSemitones", "scSyncKeyShiftFromState",
+        )}
+        ap_fns = {n: fn(ap_qml, n) for n in (
+            "scKeyShiftTargetSemi", "scKeyShiftPadPress", "scKeyShiftPadRelease", "scIsHotCueLoop",
+        )}
+        ap_set_val = fn(out_block, "setValue")
+
+        script = f"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) {{
+    const ns = (this.match(/%\\d+/g) || []).map(s => +s.slice(1));
+    return ns.length ? this.split('%' + Math.min(...ns)).join(String(v)) : String(this);
+}};
+function compile(scopes, src) {{
+    let code = 'return (' + src.replace(/^function\\s+\\w+/, 'function') + ')';
+    for (let i = 0; i < scopes.length; i++) code = 'with (s' + i + ') {{ ' + code + ' }}';
+    return new Function(...scopes.map((_, i) => 's' + i), code)(...scopes);
+}}
+let writes = [];
+const props = {{}};
+function makeProp(path) {{
+    if (!props[path]) {{
+        const isHold = /\\/Pads\\/Pad\\d+\\/Action$/.test(path);
+        props[path] = {{
+            path,
+            translator: {{
+                valueType: isHold ? 'HoldAction' : 'Action',
+                editable: true,
+                _s: false, _v: 0, _u: 0, _str: 'CUES',
+                get state() {{ return this._s }},
+                set state(v) {{
+                    this._s = v;
+                    writes.push(path + ' state=' + v);
+                    const mInc = /^\\/Engine\\/Deck(\\d+)\\/Track\\/IncrementKey$/.exec(path);
+                    const mDec = /^\\/Engine\\/Deck(\\d+)\\/Track\\/DecrementKey$/.exec(path);
+                    const mRst = /^\\/Engine\\/Deck(\\d+)\\/Track\\/KeyReset$/.exec(path);
+                    if (v && mInc) prop('/Engine/Deck' + mInc[1] + '/Track/KeyOffset').translator._u += 1;
+                    if (v && mDec) prop('/Engine/Deck' + mDec[1] + '/Track/KeyOffset').translator._u -= 1;
+                    if (v && mRst) prop('/Engine/Deck' + mRst[1] + '/Track/KeyOffset').translator._u = 0;
+                }},
+                get value() {{ return this._v }},
+                set value(v) {{ this._v = v; writes.push(path + ' value=' + v); }},
+                get unnormalized() {{ return this._u }},
+                set unnormalized(v) {{ this._u = v; writes.push(path + ' u=' + v); }},
+                get string() {{ return this._str }},
+                set string(v) {{ this._str = v; writes.push(path + ' str=' + v); }},
+                trigger() {{ writes.push(path + ' trigger'); }},
+            }},
+        }};
+    }}
+    return props[path];
+}}
+const prop = makeProp;
+const Planck = {{ getProperty: prop }};
+const device = {{ shift: false, leftParameter: false }};
+const deckConfig = {{
+    name: 'Left', activeDeckPath: '/Engine/Deck1/',
+    get activeDeckTrackPath() {{ return this.activeDeckPath + 'Track/' }},
+    padsMode: 'CUES', padIndexOffset: 0, padsEnabled: true,
+}};
+const globalConfig = {{
+    shift: false, leftParameter: false,
+    pKeyShiftPads: prop('/GUI/Scripted/EngineXKeyShiftPads'),
+    pKeyShiftCue: prop('/GUI/Scripted/EngineXKeyShiftCue'),
+    pKeyShiftDecks: prop('/GUI/Scripted/EngineXKeyShiftDecks'),
+    pKeyShiftBanks: prop('/GUI/Scripted/EngineXKeyShiftBanks'),
+    scKeyShiftPadsState: 0, scKeyShiftPadsPolled: true,
+    get scKeyShiftPads() {{ return this.scKeyShiftPadsState > 0 ? this.scKeyShiftPadsState > 0.75 : this.scKeyShiftPadsPolled }},
+    scKeyShiftCueState: -1, scKeyShiftCuePolled: 1,
+    get scKeyShiftCue() {{ return this.scKeyShiftCueState >= 0 ? this.scKeyShiftCueState : this.scKeyShiftCuePolled }},
+    scKeyShiftDecks: 0, scKeyShiftBanks: 0,
+}};
+const gScopes = [globalConfig, {{ scGlobalConfig: globalConfig, Planck }}];
+for (const [n, src] of Object.entries({json.dumps(g_fns)})) globalConfig[n] = compile(gScopes, src);
+
+// Default state: KeyShiftPads ON, KeyShiftCue=1, banks Mid (-3..+4)
+assert.equal(globalConfig.scKeyShiftPads, true);
+assert.equal(globalConfig.scKeyShiftCue, 1);
+assert.deepEqual(globalConfig.scKeyShiftSemitones(globalConfig.scGetKeyShiftBank('/Engine/Deck1/')), [-3,-2,-1,0,1,2,3,4]);
+
+// Enter Key Shift on Deck 1; Deck 3 stays untouched
+globalConfig.scSetKeyShift('/Engine/Deck1/', true);
+assert.equal(globalConfig.scIsKeyShift('/Engine/Deck1/'), true);
+assert.equal(globalConfig.scIsKeyShift('/Engine/Deck3/'), false);
+assert.equal(prop('/GUI/Scripted/EngineXKeyShiftDecks').translator._v, 2 / 32.0);
+
+const mod = {{
+    get scKeyShiftOn() {{ return globalConfig.scIsKeyShift(deckConfig.activeDeckPath) }},
+    scBeatJumpOn: false, scCustomBeatJumpOn: false,
+}};
+const mScopes = [mod, {{ globalConfig, deckConfig, Planck }}];
+for (const [n, src] of Object.entries({json.dumps(ap_fns)})) mod[n] = compile(mScopes, src);
+
+function makeStock(pathFn) {{
+    const target = {{ get path() {{ return pathFn() }}, get() {{ return prop(this.path).translator }}, getPropertyPath() {{ return this.path }} }};
+    const o = {{ target, behaviour: 0, alwaysTrigger: false, debug: false, privatePart: {{ enabledTargets: {{}}, heldPropertyPath: '' }}, force: {{ auto: 0, action: 1, hold: 2, twoState: 3 }} }};
+    for (const s of {json.dumps(ao_fns)}) o[s.match(/^function (\\w+)/)[1]] = compile([o, {{ Planck }}], s);
+    return o;
+}}
+const padOut = [];
+for (let n = 1; n <= 8; n++) {{
+    const ap = {{ padIndex: n }};
+    const pathFn = () => deckConfig.activeDeckPath + 'Pads/Pad' + n + '/' + (globalConfig.shift ? 'ShiftAction' : 'Action');
+    const out = {{ scStock: makeStock(pathFn), scStockHeld: false, scLoopHeld: false, scKeyHeldCue: 0 }};
+    out.setValue = compile([out, {{ module: mod, actionPad: ap }}, {{ globalConfig, deckConfig, Planck }}], {json.dumps(ap_set_val)});
+    padOut.push(out);
+}}
+
+// Set QuickCue 1 and QuickCue 3 present; leave QuickCue 5 missing
+prop('/Engine/Deck1/Track/QuickCue1Exists').translator._s = true;
+prop('/Engine/Deck1/Track/QuickCue3Exists').translator._s = true;
+
+// Press Pad 6 (+2 semitones): enables KeyLock, steps KeyOffset to +2, triggers & holds Pad1 (Cue 1), releases cleanly
+writes = [];
+padOut[5].setValue(0, 1.0, true, 0);
+assert.equal(prop('/Engine/Deck1/Track/KeyLock').translator._s, true);
+assert.equal(prop('/Engine/Deck1/Track/KeyOffset').translator._u, 2);
+assert.ok(writes.includes('/Engine/Deck1/Pads/Pad1/Action value=1'), 'Cue 1 triggered on press');
+writes = [];
+padOut[5].setValue(0, 0.0, true, 0);
+assert.deepEqual(writes, ['/Engine/Deck1/Pads/Pad1/Action value=0'], 'Cue 1 released cleanly');
+
+// Switch designated Hot Cue on screen via StateMap sync -> Cue 3
+prop('/GUI/Scripted/EngineXKeyShiftCue').translator._v = (3 + 1) / 16.0;
+globalConfig.scSyncKeyShiftFromState();
+assert.equal(globalConfig.scKeyShiftCue, 3);
+
+// Step bank via Parameter Right -> Up (0..+7), Press Pad 8 (+7 semitones -> jumps Cue 3)
+globalConfig.scStepKeyShiftBank('/Engine/Deck1/', 1);
+assert.equal(globalConfig.scGetKeyShiftBank('/Engine/Deck1/'), 2);
+writes = [];
+padOut[7].setValue(0, 1.0, true, 0);
+padOut[7].setValue(0, 0.0, true, 0);
+assert.equal(prop('/Engine/Deck1/Track/KeyOffset').translator._u, 7);
+assert.ok(writes.includes('/Engine/Deck1/Pads/Pad3/Action value=1'), 'Cue 3 triggered on press');
+
+// Missing Cue 5: key shifts safely to 0 (pad 1 of Up bank = 0) WITHOUT writing empty Cue 5 Action
+prop('/GUI/Scripted/EngineXKeyShiftCue').translator._v = (5 + 1) / 16.0;
+globalConfig.scSyncKeyShiftFromState();
+writes = [];
+padOut[0].setValue(0, 1.0, true, 0);
+padOut[0].setValue(0, 0.0, true, 0);
+assert.equal(prop('/Engine/Deck1/Track/KeyOffset').translator._u, 0);
+assert.ok(!writes.some(w => w.includes('Pad5/Action')), 'Empty Cue 5 must not be overwritten');
+
+// Cue 0 (Off / Key Only): shifts to -7 without cue jump
+prop('/GUI/Scripted/EngineXKeyShiftCue').translator._v = (0 + 1) / 16.0;
+globalConfig.scSyncKeyShiftFromState();
+globalConfig.scStepKeyShiftBank('/Engine/Deck1/', -1);
+globalConfig.scStepKeyShiftBank('/Engine/Deck1/', -1); // Mid -> Down (-7..0)
+assert.equal(globalConfig.scGetKeyShiftBank('/Engine/Deck1/'), 1);
+writes = [];
+padOut[0].setValue(0, 1.0, true, 0);
+padOut[0].setValue(0, 0.0, true, 0);
+assert.equal(prop('/Engine/Deck1/Track/KeyOffset').translator._u, -7);
+assert.ok(!writes.some(w => w.includes('/Pads/Pad')), 'Key Only skips all cue writes');
+
+// Shift + Pad resets Key to 0 and never sends ShiftAction delete
+globalConfig.shift = true;
+writes = [];
+padOut[0].setValue(0, 1.0, true, 0);
+padOut[0].setValue(0, 0.0, true, 0);
+assert.equal(prop('/Engine/Deck1/Track/KeyOffset').translator._u, 0);
+assert.ok(!writes.some(w => w.includes('ShiftAction')), 'Shift+Pad in Key Shift must never delete hot cue');
+globalConfig.shift = false;
+
+console.log('KEY_SHIFT_ALL_PASS');
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("KEY_SHIFT_ALL_PASS", res.stdout)
 
 
 if __name__ == "__main__":

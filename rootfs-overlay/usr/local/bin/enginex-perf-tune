@@ -65,6 +65,7 @@ if_changed=
 
 # PRIME 4+ (JC11S) is mains-powered (AC-only); thermal state and perf_profile drive CPU/GPU knobs.
 perf_profile=balanced
+auto_sched=1
 if [ -r "$boot_ui/settings.conf" ]; then
     while IFS= read -r _pp_line || [ -n "$_pp_line" ]; do
         case $_pp_line in
@@ -74,6 +75,14 @@ if [ -r "$boot_ui/settings.conf" ]; then
                 _pp=$(printf '%s' "$_pp" | tr -d ' \t\r')
                 case $_pp in
                     balanced|performance|cool) perf_profile=$_pp ;;
+                esac ;;
+            auto_sched=*)
+                _as=${_pp_line#auto_sched=}
+                _as=${_as%%#*}
+                _as=$(printf '%s' "$_as" | tr -d ' \t\r')
+                case $_as in
+                    0|false|FALSE|False) auto_sched=0 ;;
+                    1|true|TRUE|True) auto_sched=1 ;;
                 esac ;;
         esac
     done < "$boot_ui/settings.conf"
@@ -86,6 +95,21 @@ fi
 prev_state=
 if [ -n "$state_file" ] && [ -r "$state_file" ]; then
     read_val "$state_file" prev_state || prev_state=
+fi
+
+sched_mode=none
+sched_file=${ENGINEX_SCHED_MODE_FILE:-}
+if [ -z "$sched_file" ] && [ -n "${ENGINEX_RUN_DIR:-}" ]; then
+    sched_file=$ENGINEX_RUN_DIR/sched-mode
+elif [ -z "$sched_file" ] && [ "$SYS" = /sys ]; then
+    sched_file=/run/enginex/sched-mode
+fi
+if [ "$auto_sched" = 1 ] && [ "$perf_profile" = balanced ] && [ -n "$sched_file" ] && [ -r "$sched_file" ]; then
+    if read_val "$sched_file" _sm; then
+        case $_sm in
+            boost|active|idle|thermal) sched_mode=$_sm ;;
+        esac
+    fi
 fi
 
 # Hottest thermal zone in millidegrees, 0 when unknown (skip reserve-thermal).
@@ -110,8 +134,8 @@ else
     thermal=cool
 fi
 
-# Audio first. RK3288 CPUs stay dynamic (ondemand) per selected perf_profile.
-# Locking 1.6 GHz ran decks above 90 C (#237/#298); performance pulls CPU floor back
+# Audio first. RK3288 CPUs stay dynamic (ondemand) per selected perf_profile (and auto_sched tier when balanced).
+# Locking 1.6 GHz ran decks above 90 C (#237/#298); performance/boost pulls CPU floor back
 # to 1.2 GHz above 82 C and GPU drops to its lowest clock above 85 C (clearing <=80 C).
 case $perf_profile in
     performance)
@@ -136,23 +160,66 @@ case $perf_profile in
         gpu_poll=80
         ;;
     *)
-        cpu_floor=1200000
-        cpu_up=50
-        cpu_down=10
-        cpu_sr=30000
-        cpu_io_busy=1
-        gpu_floor=300000000
-        gpu_poll=20
+        case $sched_mode in
+            boost)
+                cpu_floor=1416000
+                if [ "$thermal" = hot ] || [ "$hot" -gt 82000 ]; then
+                    cpu_floor=1200000
+                fi
+                cpu_up=35
+                cpu_down=15
+                cpu_sr=20000
+                cpu_io_busy=1
+                gpu_floor=400000000
+                gpu_poll=16
+                ;;
+            active)
+                cpu_floor=1200000
+                cpu_up=45
+                cpu_down=12
+                cpu_sr=25000
+                cpu_io_busy=1
+                gpu_floor=300000000
+                gpu_poll=20
+                ;;
+            idle)
+                cpu_floor=1008000
+                cpu_up=55
+                cpu_down=8
+                cpu_sr=40000
+                cpu_io_busy=1
+                gpu_floor=200000000
+                gpu_poll=40
+                ;;
+            thermal)
+                cpu_floor=816000
+                cpu_up=65
+                cpu_down=8
+                cpu_sr=50000
+                cpu_io_busy=0
+                gpu_floor=200000000
+                gpu_poll=80
+                ;;
+            *)
+                cpu_floor=1200000
+                cpu_up=50
+                cpu_down=10
+                cpu_sr=30000
+                cpu_io_busy=1
+                gpu_floor=300000000
+                gpu_poll=20
+                ;;
+        esac
         ;;
 esac
 if [ "$thermal" = hot ]; then
     gpu_floor=0
 fi
 
-profile="mains:$perf_profile:$thermal"
+profile="mains:$perf_profile:$sched_mode:$thermal"
 if [ -n "$if_changed" ] && [ -n "$state_file" ] && [ "$prev_state" = "$profile" ]; then
     _cur_floor=
-    if [ "$perf_profile" = performance ] && read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" _cur_floor && [ "$_cur_floor" != "$cpu_floor" ]; then
+    if { [ "$perf_profile" = performance ] || [ "$sched_mode" = boost ]; } && read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" _cur_floor && [ "$_cur_floor" != "$cpu_floor" ]; then
         :
     else
         exit 0
@@ -194,6 +261,8 @@ done
 
 write_knob "$PROC/sys/vm/swappiness" 10
 write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
+write_knob "$PROC/sys/vm/dirty_background_bytes" 0 quiet
+write_knob "$PROC/sys/vm/dirty_bytes" 0 quiet
 write_knob "$PROC/sys/vm/dirty_background_ratio" 5
 write_knob "$PROC/sys/vm/dirty_ratio" 15
 # 32-bit ARM RK3288 ZONE_NORMAL lowmem headroom and smooth trickle writeback.

@@ -885,3 +885,12 @@ Noise Button FX	Noise 键效果	Noise 鍵效果	FX botón Noise
 4-Button	独立映射	獨立映射	4 botones
 Hold SHIFT + Sweep FX button to cycle its effect	按住 SHIFT + Sweep FX 键可快速切换该键效果	按住 SHIFT + Sweep FX 鍵可快速切換該鍵效果	Mantén SHIFT + botón Sweep FX para cambiar su efecto
 4-BTN	四键自定义	四鍵自訂	4 BOTONES
+Update installed. Restarting Engine…	更新已安装，正在重启 Engine…	更新已安裝，正在重新啟動 Engine…	Actualización instalada. Reiniciando Engine…
+Auto Dynamic Scheduling	自动动态调度	自動動態調度	Programación dinámica automática
+Key Shift (Shift + HOT CUE)	Shift + HOT CUE 键位变调	Shift + HOT CUE 鍵位變調	Key Shift (Shift + HOT CUE)
+Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue	Shift + HOT CUE 开启 1–8 打击垫升降调；可在屏幕上修改指定 Hot Cue	Shift + HOT CUE 開啟 1–8 打擊墊升降調；可在螢幕上修改指定 Hot Cue	Shift + HOT CUE: cambio de tono en pads 1–8; edita el Hot Cue en pantalla
+Key Shift Target Cue	Key Shift 指定 Hot Cue	Key Shift 指定 Hot Cue	Hot Cue de Key Shift
+Off (Key Only)	关闭（仅变调）	關閉（僅變調）	Desactivado (solo tono)
+Key Shift	键位变调	鍵位變調	Cambio de tono
+Key Only	仅变调	僅變調	Solo tono
+Key 0	原调	原調	Tono 0

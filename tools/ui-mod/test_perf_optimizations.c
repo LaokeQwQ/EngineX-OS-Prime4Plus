@@ -469,9 +469,30 @@ static void test_prewarm_crash_proof(const char *root_in) {
     db_prewarm_wait_idle_for_test();
     assert(db_prewarm_head == db_prewarm_tail);
 
+    /* 6. CPU affinity avoids Audio DMA IRQ CPU 3 (uses CPU 2 on 4-core), and audio-busy paces chunks */
+    assert(db_prewarm_target_cpu(4) == 2);
+    assert(db_prewarm_target_cpu(8) == 2);
+    assert(db_prewarm_target_cpu(2) == 1);
+    assert(db_prewarm_target_cpu(1) == -1);
+    char busy_db[1024];
+    snprintf(busy_db, sizeof busy_db, "%s/m_busy.db", dbdir);
+    f = fopen(busy_db, "wb");
+    assert(f);
+    for (int i = 0; i < 128; i++) assert(fwrite(blk, 1, sizeof blk, f) == sizeof blk);
+    assert(fclose(f) == 0);
+    __atomic_store_n(&db_prewarm_files_warmed, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_paced_sleeps, 0ULL, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_test_audio_busy, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&db_prewarm_test_audio_busy_set, 1, __ATOMIC_RELEASE);
+    db_prewarm_enqueue(busy_db);
+    db_prewarm_wait_idle_for_test();
+    assert(__atomic_load_n(&db_prewarm_files_warmed, __ATOMIC_RELAXED) == 1);
+    assert(__atomic_load_n(&db_prewarm_paced_sleeps, __ATOMIC_RELAXED) >= 2ULL);
+    __atomic_store_n(&db_prewarm_test_audio_busy_set, 0, __ATOMIC_RELEASE);
+
     db_prewarm_test_avail_set = 0;
     sqlite_test_mem_mib = 0;
-    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, overflow-safe, crash-safe): PASS");
+    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, overflow-safe, crash-safe, CPU2/audio-paced): PASS");
 }
 
 static void test_bss_lazy_and_inotify_poll(const char *root_in) {
