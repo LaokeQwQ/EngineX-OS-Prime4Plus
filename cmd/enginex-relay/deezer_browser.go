@@ -15,7 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 const deezerBrowserIdle = 5 * time.Minute
@@ -49,22 +50,18 @@ func newDeezerBrowser(endpoint string) *deezerBrowser {
 
 // The caller holds the browser mutex; events may be interleaved with replies.
 func (c *deezerCDP) call(ctx context.Context, sessionID, method string, params, out any) error {
-	deadline := time.Now().Add(12 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	if err := ctx.Err(); err != nil {
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	if err := callCtx.Err(); err != nil {
 		return err
 	}
-	c.conn.SetWriteDeadline(deadline)
-	c.conn.SetReadDeadline(deadline)
 	c.nextID++
 	id := c.nextID
 	req := map[string]any{"id": id, "method": method, "params": params}
 	if sessionID != "" {
 		req["sessionId"] = sessionID
 	}
-	if err := c.conn.WriteJSON(req); err != nil {
+	if err := wsjson.Write(callCtx, c.conn, req); err != nil {
 		return err
 	}
 	for {
@@ -75,7 +72,7 @@ func (c *deezerCDP) call(ctx context.Context, sessionID, method string, params, 
 				Code int `json:"code"`
 			} `json:"error"`
 		}
-		if err := c.conn.ReadJSON(&reply); err != nil {
+		if err := wsjson.Read(callCtx, c.conn, &reply); err != nil {
 			return err
 		}
 		if reply.ID != id {
@@ -118,7 +115,11 @@ func (b *deezerBrowser) startLocked(ctx context.Context, sess session) error {
 	if epErr != nil || wsErr != nil || (wsURL.Scheme != "ws" && wsURL.Scheme != "wss") || !strings.EqualFold(wsURL.Hostname(), epURL.Hostname()) {
 		return errors.New("Chrome CDP returned invalid debugger URL")
 	}
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, version.URL, nil)
+	conn, _, err := websocket.Dial(ctx, version.URL, &websocket.DialOptions{
+		HTTPClient: &http.Client{
+			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		},
+	})
 	if err != nil {
 		return err
 	}
@@ -203,7 +204,7 @@ func (b *deezerBrowser) disposeLocked() {
 		_ = a.rpc.call(ctx, "", "Target.disposeBrowserContext", map[string]any{"browserContextId": a.contextID}, nil)
 		cancel()
 	}
-	a.rpc.conn.Close()
+	_ = a.rpc.conn.CloseNow()
 	b.active = nil
 }
 
