@@ -19,7 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type browserRPCRequest struct {
@@ -51,15 +52,15 @@ func browserFixture(t *testing.T) (*server, *fakeDeezerChrome) {
 		json.NewEncoder(w).Encode(map[string]any{"webSocketDebuggerUrl": "ws" + strings.TrimPrefix(chrome.URL, "http") + "/cdp"})
 	})
 	mux.HandleFunc("/cdp", func(w http.ResponseWriter, r *http.Request) {
-		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		defer conn.Close()
+		defer conn.CloseNow()
 		for {
 			var req browserRPCRequest
-			if err := conn.ReadJSON(&req); err != nil {
+			if err := wsjson.Read(context.Background(), conn, &req); err != nil {
 				return
 			}
 			f.mu.Lock()
@@ -67,7 +68,7 @@ func browserFixture(t *testing.T) (*server, *fakeDeezerChrome) {
 			cookies, fail := f.cookies, f.failMethod == req.Method
 			f.mu.Unlock()
 			if fail {
-				conn.WriteJSON(map[string]any{"id": req.ID, "error": map[string]any{"code": -1, "message": "do not expose CDP data"}})
+				_ = wsjson.Write(context.Background(), conn, map[string]any{"id": req.ID, "error": map[string]any{"code": -1, "message": "do not expose CDP data"}})
 				continue
 			}
 			result := map[string]any{}
@@ -86,10 +87,10 @@ func browserFixture(t *testing.T) (*server, *fakeDeezerChrome) {
 				f.disposed <- struct{}{}
 			}
 			// An unrelated event must never be confused with a command reply.
-			if err := conn.WriteJSON(map[string]any{"method": "Page.frameNavigated", "params": map[string]any{}}); err != nil {
+			if err := wsjson.Write(context.Background(), conn, map[string]any{"method": "Page.frameNavigated", "params": map[string]any{}}); err != nil {
 				return
 			}
-			if err := conn.WriteJSON(map[string]any{"id": req.ID, "result": result}); err != nil {
+			if err := wsjson.Write(context.Background(), conn, map[string]any{"id": req.ID, "result": result}); err != nil {
 				return
 			}
 		}
@@ -559,5 +560,118 @@ func TestDeezerBrowserStatelessQRBothPrefixes(t *testing.T) {
 				t.Fatal("phone fallback became trusted")
 			}
 		})
+	}
+}
+
+func TestDeezerBrowserCDPCallRespectsContextCancel(t *testing.T) {
+	mux := http.NewServeMux()
+	serverDone := make(chan struct{})
+	chrome := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		chrome.Close()
+		select {
+		case <-serverDone:
+		case <-time.After(2 * time.Second):
+		}
+	})
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"webSocketDebuggerUrl": "ws" + strings.TrimPrefix(chrome.URL, "http") + "/cdp"})
+	})
+	mux.HandleFunc("/cdp", func(w http.ResponseWriter, r *http.Request) {
+		defer close(serverDone)
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		var req browserRPCRequest
+		if err := wsjson.Read(context.Background(), conn, &req); err != nil {
+			return
+		}
+		// Stall without replying until the client cancels and closes the connection.
+		for {
+			if _, _, err := conn.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	})
+
+	b := newDeezerBrowser(chrome.URL)
+	t.Cleanup(b.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := b.startLocked(ctx, session{Token: browserTestToken, Expires: time.Now().Add(time.Minute)})
+	if err == nil {
+		t.Fatal("expected error when CDP reply stalls past context deadline")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("cancelled CDP call took too long: %s", time.Since(start))
+	}
+	if b.active != nil {
+		t.Fatal("failed startup retained active browser session")
+	}
+}
+
+func TestDeezerBrowserLargeScreenshotExceedsDefaultWSLimit(t *testing.T) {
+	// coder/websocket defaults to a 32 KiB read limit; real CDP JPEG frames exceed it.
+	// Pad a valid JPEG comment/tail so the base64-encoded CDP payload is well over 64 KiB.
+	var jpegBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, image.NewRGBA(image.Rect(0, 0, 390, 680)), nil); err != nil {
+		t.Fatal(err)
+	}
+	jpegBuf.Write(bytes.Repeat([]byte{0x00}, 64<<10))
+	largeB64 := base64.StdEncoding.EncodeToString(jpegBuf.Bytes())
+
+	mux := http.NewServeMux()
+	chrome := httptest.NewServer(mux)
+	t.Cleanup(chrome.Close)
+	mux.HandleFunc("/json/version", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"webSocketDebuggerUrl": "ws" + strings.TrimPrefix(chrome.URL, "http") + "/cdp"})
+	})
+	mux.HandleFunc("/cdp", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var req browserRPCRequest
+			if err := wsjson.Read(context.Background(), conn, &req); err != nil {
+				return
+			}
+			result := map[string]any{}
+			switch req.Method {
+			case "Target.createBrowserContext":
+				result["browserContextId"] = "ctx-large"
+			case "Target.createTarget":
+				result["targetId"] = "target-large"
+			case "Target.attachToTarget":
+				result["sessionId"] = "session-large"
+			case "Page.captureScreenshot":
+				result["data"] = largeB64
+			case "Network.getCookies":
+				result["cookies"] = []map[string]any{}
+			}
+			if err := wsjson.Write(context.Background(), conn, map[string]any{"id": req.ID, "result": result}); err != nil {
+				return
+			}
+		}
+	})
+
+	s := newTestServer(t)
+	s.browser = newDeezerBrowser(chrome.URL)
+	t.Cleanup(s.browser.close)
+	openBrowserQR(t, s, browserTestToken, false)
+
+	w := do(s.routes(), "GET", "/m/deezer/frame?t="+browserTestToken, "", nil)
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("large frame failed: status=%d content-type=%q body=%q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+	if w.Body.Len() <= 64<<10 {
+		t.Fatalf("expected >64 KiB JPEG payload, got %d bytes", w.Body.Len())
 	}
 }

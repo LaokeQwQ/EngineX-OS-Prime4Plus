@@ -84,3 +84,54 @@ func TestSMBIdleConnectionSurvivesShortCachePause(t *testing.T) {
 		t.Fatalf("read after pause: %q %v", b, err)
 	}
 }
+
+func TestSMBDialCancelsHandshakeAndClosesConn(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer serverConn.Close()
+
+	// Drain client negotiate bytes so DialConn blocks awaiting server reply.
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		_, _ = io.Copy(io.Discard, serverConn)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	c, err := Dial(ctx, "smb://nas.local/music", "user", "password", func(context.Context, string, string) (net.Conn, error) {
+		return clientConn, nil
+	})
+	if err == nil {
+		c.Close()
+		t.Fatal("expected error when handshake context is cancelled")
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("cancelled SMB handshake took too long: %s", time.Since(start))
+	}
+	select {
+	case <-readDone:
+	case <-time.After(time.Second):
+		t.Fatal("client connection was not closed after handshake cancellation")
+	}
+}
+
+func TestSMBDialMalformedNegotiateResponseReturnsError(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	go func() {
+		defer serverConn.Close()
+		buf := make([]byte, 512)
+		_, _ = serverConn.Read(buf)
+		// Send a NetBIOS direct-TCP header with a truncated, invalid SMB2 body.
+		_, _ = serverConn.Write([]byte{0x00, 0x00, 0x00, 0x08, 0xfe, 'S', 'M', 'B', 0x00, 0x00, 0x00, 0x00})
+	}()
+
+	c, err := Dial(context.Background(), "smb://nas.local/music", "user", "password", func(context.Context, string, string) (net.Conn, error) {
+		return clientConn, nil
+	})
+	if err == nil {
+		c.Close()
+		t.Fatal("expected error on malformed SMB2 negotiate response")
+	}
+}
