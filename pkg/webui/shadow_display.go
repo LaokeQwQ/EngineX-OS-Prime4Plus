@@ -1313,7 +1313,8 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("low") {
 		style, err := parseShadowWaveStyle(r.URL.Query())
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			http.Error(w, "invalid style", http.StatusBadRequest)
 			return
 		}
 		index, width, height := -1, 2048, 128

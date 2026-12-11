@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -171,10 +172,12 @@ func (p *stemsProxy) health(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]any{"ok": false, "error": fmt.Sprintf("stems backend status %d", resp.StatusCode)})
 		return
 	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(200)
-	_, _ = w.Write(body)
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		writeJSON(w, 502, map[string]any{"ok": false, "error": "stems backend returned invalid health payload"})
+		return
+	}
+	writeJSON(w, 200, parsed)
 }
 
 // engine relays one render session. The Engine child speaks first and the

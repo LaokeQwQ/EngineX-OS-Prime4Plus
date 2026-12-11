@@ -887,12 +887,8 @@ func deckShareRequestError(status int) error {
 }
 
 func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, error) {
-	peer = strings.TrimSpace(peer)
-	peers := s.sharePeers()
-	if peer == "" && len(peers) == 1 {
-		peer = peers[0]
-	}
-	if peer == "" || !slices.Contains(peers, peer) || !s.isLocalSubnetIP(peer) {
+	canonicalPeer, ok := s.lookupSharePeer(peer)
+	if !ok {
 		return deckShareSummary{}, http.StatusBadRequest, false, errors.New("select a discovered EngineX peer deck")
 	}
 	normCode := normalizeAccessCode(code)
@@ -903,7 +899,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 	// Nothing in this first request depends on the code.
 	peerClient := s.peerHTTPClient(8 * time.Second)
 	chReqBody, _ := json.Marshal(map[string]int{"version": deckShareProtocol})
-	chResp, err := peerClient.Post(s.sharePeerURL(peer, "/peer/deck-share/challenge"), "application/json", bytes.NewReader(chReqBody))
+	chResp, err := peerClient.Post(s.sharePeerURL(canonicalPeer, "/peer/deck-share/challenge"), "application/json", bytes.NewReader(chReqBody))
 	if err != nil {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("could not reach source deck")
 	}
@@ -952,7 +948,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		"clientPub":   base64.StdEncoding.EncodeToString(clientPub),
 		"clientProof": hex.EncodeToString(keys.clientProof(token)),
 	})
-	reqResp, err := peerClient.Post(s.sharePeerURL(peer, "/peer/deck-share/request"), "application/json", bytes.NewReader(reqBody))
+	reqResp, err := peerClient.Post(s.sharePeerURL(canonicalPeer, "/peer/deck-share/request"), "application/json", bytes.NewReader(reqBody))
 	if err != nil {
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("could not reach source deck")
 	}
@@ -973,7 +969,7 @@ func (s *Server) pullDeckShare(peer, code string) (deckShareSummary, int, bool, 
 		return deckShareSummary{}, http.StatusBadGateway, false, errors.New("source deck authentication failed")
 	}
 
-	tReq, err := http.NewRequest(http.MethodGet, s.sharePeerURL(peer, "/peer/deck-share/transfer"), nil)
+	tReq, err := http.NewRequest(http.MethodGet, s.sharePeerURL(canonicalPeer, "/peer/deck-share/transfer"), nil)
 	if err != nil {
 		return deckShareSummary{}, http.StatusInternalServerError, false, errors.New("transfer request invalid")
 	}

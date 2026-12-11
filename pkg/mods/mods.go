@@ -689,9 +689,10 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 		if !isSafeRelPath(name) || strings.Contains(name, "\\") || strings.Contains(name, "..") {
 			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
 		}
-		stageClean := filepath.Clean(stage) + string(filepath.Separator)
-		path := filepath.Clean(filepath.Join(stage, filepath.FromSlash(name)))
-		if !strings.HasPrefix(path, stageClean) {
+		stageClean := filepath.Clean(stage)
+		path := filepath.Clean(filepath.Join(stageClean, filepath.FromSlash(name)))
+		rel, rErr := filepath.Rel(stageClean, path)
+		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(path, stageClean+string(filepath.Separator)) {
 			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
 		}
 		switch h.Typeflag {
@@ -913,7 +914,8 @@ func (m *Manager) UninstallMod(id string) error {
 		if mod.ID != id {
 			continue
 		}
-		if mod.Drive != "internal" || mod.Dir != filepath.Join(filepath.Dir(m.uiDir), "mods", id) {
+		modsRoot := filepath.Join(filepath.Dir(m.uiDir), "mods")
+		if mod.Drive != "internal" || mod.Dir != filepath.Join(modsRoot, id) {
 			return errors.New("only internal mods can be uninstalled")
 		}
 		if mod.Enabled && mod.Valid {
@@ -921,8 +923,14 @@ func (m *Manager) UninstallMod(id string) error {
 				log.Printf("mods: uninstall %s: ignoring failed stop: %v", id, err) // a broken script must not make the mod permanent
 			}
 		}
-		if err := os.RemoveAll(mod.Dir); err != nil {
-			return err
+		root, rErr := os.OpenRoot(modsRoot)
+		if rErr != nil {
+			return rErr
+		}
+		rmErr := root.RemoveAll(mod.ID)
+		_ = root.Close()
+		if rmErr != nil {
+			return rmErr
 		}
 		state := m.loadStateLocked()
 		delete(state.Mods, id)
@@ -1028,6 +1036,7 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	targetID := id
 	var enabledFrom struct{ drive, digest string }
 	state := m.loadStateLocked()
 	{
@@ -1045,19 +1054,20 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 		if found == nil {
 			return fmt.Errorf("mod %q not found", id)
 		}
+		targetID = found.ID
 		if enabled && !found.Valid {
-			return fmt.Errorf("cannot enable invalid mod %q: %s", id, found.Error)
+			return fmt.Errorf("cannot enable invalid mod %q: %s", targetID, found.Error)
 		}
 		enabledFrom.drive = found.Drive
 		if enabled && found.Drive != "internal" {
 			// The content approved now, before any of its scripts runs.
 			d, err := modDigest(found.Dir)
 			if err != nil {
-				return fmt.Errorf("cannot enable mod %q from %s: %w", id, found.Drive, err)
+				return fmt.Errorf("cannot enable mod %q from %s: %w", targetID, found.Drive, err)
 			}
 			enabledFrom.digest = d
 		}
-		prev := state.Mods[id]
+		prev := state.Mods[targetID]
 		// found.Enabled is what discovery accepted: a removable mod whose content changed since it
 		// was enabled is off, and its scripts are not run to stop it either.
 		if found.Valid && (found.Enabled != enabled || (enabled && prev.Quarantined)) {
@@ -1071,20 +1081,20 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 					if action == "start" {
 						return err
 					}
-					log.Printf("mods: disable %s: ignoring failed stop: %v", id, err) // a broken script must not keep the mod on
+					log.Printf("mods: disable %s: ignoring failed stop: %v", targetID, err) // a broken script must not keep the mod on
 				}
 			}
 		}
 	}
 
-	modState := state.Mods[id]
+	modState := state.Mods[targetID]
 	modState.Enabled = enabled
 	modState.Quarantined = false // an explicit user choice lifts a per-mod quarantine
 	modState.Source, modState.Digest = "", ""
 	if enabled && enabledFrom.drive != "internal" {
 		modState.Source, modState.Digest = enabledFrom.drive, enabledFrom.digest
 	}
-	state.Mods[id] = modState
+	state.Mods[targetID] = modState
 
 	if err := m.saveStateLocked(state); err != nil {
 		return err

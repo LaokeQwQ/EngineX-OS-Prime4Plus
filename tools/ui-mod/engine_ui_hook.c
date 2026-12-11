@@ -4480,8 +4480,14 @@ static int oa_replay(void *o, const struct oa_string *s, const uchar *prefs) {
     char regrid_run[PATH_MAX + 24];
     int regrid = 0;
     if (!rekordbox_stream && (size_t)snprintf(regrid_run, sizeof regrid_run, "%s.regrid.run", perf) < sizeof regrid_run) {
+        int rdir = -1;
+        const char *rname = NULL;
         struct stat rst;
-        if (!lstat(regrid_run, &rst) && S_ISREG(rst.st_mode) && !unlink(regrid_run)) regrid = 1;
+        if (sc_shadow_split_parent(regrid_run, &rdir, &rname)) {
+            if (!fstatat(rdir, rname, &rst, AT_SYMLINK_NOFOLLOW) && S_ISREG(rst.st_mode) && !unlinkat(rdir, rname, 0))
+                regrid = 1;
+            close(rdir);
+        }
     }
     if (!rekordbox_stream && access(perf, F_OK)) {
         // Single fail-closed choke point: never hand a shadow copy (or a regrid
@@ -5377,8 +5383,14 @@ static int sqlite_is_verified_internal_path(const char *local_path) {
     int is_media_mnt = !has_int_pfx && sqlite_path_is_media_mount(resolved);
     if (!has_int_pfx && !is_media_mnt) return 0;
 
+    int fd = open(resolved, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+
     struct stat st;
-    if (lstat(resolved, &st) != 0 || !S_ISREG(st.st_mode)) return 0;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return 0;
+    }
 
     int skip_statfs = 0;
     unsigned maj = (unsigned)major(st.st_dev);
@@ -5392,14 +5404,20 @@ static int sqlite_is_verified_internal_path(const char *local_path) {
 #endif
     if (!skip_statfs) {
         struct statfs64 sfs;
-        if (statfs64(resolved, &sfs) != 0) return 0;
+        if (fstatfs64(fd, &sfs) != 0) {
+            close(fd);
+            return 0;
+        }
         unsigned long ft = (unsigned long)sfs.f_type;
         if (ft == 0x65735546UL /* FUSE */ || ft == 0x6969UL /* NFS */ ||
             ft == 0x517BUL /* SMB */ || ft == 0xFF534D42UL /* CIFS */ ||
             ft == 0xFE534D42UL /* SMB2 */ || ft == 0x01021994UL /* TMPFS */ ||
-            ft == 0x794C7630UL /* OVERLAYFS */)
+            ft == 0x794C7630UL /* OVERLAYFS */) {
+            close(fd);
             return 0;
+        }
     }
+    close(fd);
     int dev_kind = sqlite_sysfs_dev_is_fixed_internal(maj, min);
     if (dev_kind == 1) return has_int_pfx;
     if (dev_kind == 2) return has_int_pfx || is_media_mnt;
@@ -6967,7 +6985,7 @@ static int s19_cxx_string(const void *field, char *out, size_t cap, char **raw_p
     return 1;
 }
 
-static int s19_join_path(char *dst, size_t cap, const char *dir, const char *name) {
+__attribute__((unused)) static int s19_join_path(char *dst, size_t cap, const char *dir, const char *name) {
     size_t dlen = strlen(dir), nlen = strlen(name);
     if (dlen + 1 + nlen >= cap) return 0;
     memcpy(dst, dir, dlen);
@@ -7013,26 +7031,27 @@ static int s19_migrate_overview_dir(const char *old_dir, const char *new_dir) {
 
     DIR *d = opendir(old_dir);
     if (!d) return -1;
+    int old_fd = dirfd(d);
+    int new_fd = open(new_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (old_fd < 0 || new_fd < 0) {
+        if (new_fd >= 0) close(new_fd);
+        closedir(d);
+        return -1;
+    }
     int moved = 0, failed = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        char src[PATH_MAX], dst[PATH_MAX];
-        if (!s19_join_path(src, sizeof src, old_dir, e->d_name) ||
-            !s19_join_path(dst, sizeof dst, new_dir, e->d_name)) {
-            failed = 1;
-            continue;
-        }
-        struct stat sst;
-        if (lstat(src, &sst) != 0 || !S_ISREG(sst.st_mode)) continue;
-        struct stat dst_st;
-        if (lstat(dst, &dst_st) == 0 || errno != ENOENT) continue;
-        if (rename(src, dst) != 0) {
+        struct stat sst, dst_st;
+        if (fstatat(old_fd, e->d_name, &sst, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(sst.st_mode)) continue;
+        if (fstatat(new_fd, e->d_name, &dst_st, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) continue;
+        if (renameat(old_fd, e->d_name, new_fd, e->d_name) != 0) {
             failed = 1;
             continue;
         }
         moved++;
     }
+    close(new_fd);
     closedir(d);
     if (rmdir(old_dir) != 0) {
         // Non-fatal if existing files remained in old_dir during merge.
@@ -7254,8 +7273,14 @@ static const char *volatile_path(int dirfd, const char *path, char out[PATH_MAX]
     snprintf(root, sizeof root, "/tmp/enginex-engine-volatile-%u", (unsigned)geteuid());
     if (!strncmp(full, root, strlen(root)) && full[strlen(root)] == '/') return path;
     if (mkdir(root, 0700) && errno != EEXIST) return NULL;
+    int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) {
+        errno = EACCES; return NULL;
+    }
     struct stat st;
-    if (lstat(root, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) {
+    int bad_root = fstat(root_fd, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077);
+    close(root_fd);
+    if (bad_root) {
         errno = EACCES; return NULL;
     }
     if (snprintf(out, PATH_MAX, "%s%s", root, full) >= PATH_MAX) {

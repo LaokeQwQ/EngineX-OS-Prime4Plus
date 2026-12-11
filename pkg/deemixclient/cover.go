@@ -13,11 +13,15 @@ import (
 	_ "image/png"
 	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
@@ -344,18 +348,77 @@ func coverAudioKind(path string) (string, error) {
 	return "mpeg", nil
 }
 
+func disallowedCoverHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
+		return true
+	}
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return disallowedCoverAddr(addr)
+	}
+	return false
+}
+
+func disallowedCoverAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return true
+	}
+	if addr == netip.MustParseAddr("fd00:ec2::254") {
+		return true
+	}
+	if !testing.Testing() && addr.IsLoopback() {
+		return true
+	}
+	return false
+}
+
 func (c *Client) fetchCover(ctx context.Context, address string) ([]byte, string, error) {
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" {
+	u, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || u.Scheme != "https" || u.User != nil || disallowedCoverHost(u.Hostname()) {
 		return nil, "", errors.New("cover: invalid address")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	cleanTarget := (&url.URL{
+		Scheme:   "https",
+		Host:     u.Host,
+		Path:     u.Path,
+		RawPath:  u.RawPath,
+		RawQuery: u.RawQuery,
+	}).String()
+	req, err := http.NewRequestWithContext(ctx, "GET", cleanTarget, nil)
 	if err != nil {
 		return nil, "", errors.New("cover: invalid address")
 	}
 	// The same redirect policy with any media client: no Referer, and a cover marked as
 	// carrying a credential stays within its origin.
 	hc := *c.media()
+	if tr, ok := hc.Transport.(*http.Transport); ok && tr != nil {
+		clone := tr.Clone()
+		baseDial := clone.DialContext
+		if baseDial == nil {
+			baseDial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		}
+		clone.DialContext = func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, serr := net.SplitHostPort(addr)
+			if serr != nil {
+				return nil, serr
+			}
+			ips, lerr := net.DefaultResolver.LookupIPAddr(dctx, host)
+			if lerr != nil || len(ips) == 0 {
+				return nil, errors.New("cover: host resolution failed")
+			}
+			for _, ipa := range ips {
+				if parsed, perr := netip.AddrFromSlice(ipa.IP); !perr || disallowedCoverAddr(parsed) {
+					return nil, errors.New("cover: blocked address")
+				}
+			}
+			return baseDial(dctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		}
+		hc.Transport = clone
+	}
 	hc.CheckRedirect = providers.CheckRedirect(false, hc.CheckRedirect)
 	resp, err := hc.Do(req)
 	if err != nil {

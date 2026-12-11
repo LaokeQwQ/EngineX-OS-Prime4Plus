@@ -896,8 +896,22 @@ static int sc_rbs_changes(void *arg, int n, char **v, char **names) {
 // import mark cleared, and the Track analysed; only while the row is as the insert left it and the
 // library is uuid's. It ends with "SELECT changes()": 1 when the row was filled. NULL when b is
 // not a whole, complete file with trackData and beatData (why says what is wrong).
+static int sc_rbs_valid_uuid(const char *uuid) {
+    if (!uuid || !*uuid) return 0;
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)uuid; *p; p++, n++) {
+        unsigned char c = *p;
+        int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 c == '-' || c == '_' || c == '.' || c == ':';
+        if (!ok || n >= 128) return 0;
+    }
+    return 1;
+}
+
 static char *sc_rbs_fill_sql(const unsigned char *b, size_t n, long long track, long long active, const char *uuid, const char **why) {
     static const char *const columns[] = {"trackData", "overviewWaveFormData", "beatData", "quickCues", "loops"};
+    *why = "invalid uuid";
+    if (!sc_rbs_valid_uuid(uuid)) return NULL;
     size_t at = 5, len[5], start[5], total = 1088 + strlen(uuid);
     *why = "not an RBXA1 file";
     if (n < 5 || memcmp(b, "RBXA1", 5)) return NULL;

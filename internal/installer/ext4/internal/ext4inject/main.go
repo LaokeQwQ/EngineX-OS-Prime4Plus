@@ -109,7 +109,21 @@ func readTar(r io.Reader, gz bool) (map[string]member, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+		rawName := strings.TrimSuffix(h.Name, "/")
+		if rawName == "" || strings.HasPrefix(rawName, "/") || strings.Contains(rawName, "\\") {
+			return nil, nil, fmt.Errorf("unsafe tar entry path %q", h.Name)
+		}
+		bad := false
+		for _, seg := range strings.Split(rawName, "/") {
+			if seg == "" || seg == "." || seg == ".." {
+				bad = true
+				break
+			}
+		}
+		name := path.Clean(rawName)
+		if bad || name == "." || strings.HasPrefix(name, "..") || strings.HasPrefix(name, "/") {
+			return nil, nil, fmt.Errorf("unsafe tar entry path %q", h.Name)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			dirs = append(dirs, name)

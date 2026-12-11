@@ -50,7 +50,7 @@ def decode(port, b):
     return d
 
 
-def listen(port):
+def listen(port, bind_addr=""):
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):
@@ -59,7 +59,7 @@ def listen(port):
         except OSError:
             pass
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    s.bind(("", port))
+    s.bind((bind_addr, port))
     s.setblocking(False)
     return s
 
@@ -112,6 +112,7 @@ def main():
     ap.add_argument("--seconds", type=int, default=180)
     ap.add_argument("--prime4", help="IP of the PRIME 4 / SC5000 (optional)")
     ap.add_argument("--cdj", action="append", default=[], help="IP of a CDJ (optional, repeatable)")
+    ap.add_argument("--bind", default="", help="Local IP/interface to bind UDP capture sockets (default: all interfaces for broadcast packets)")
     a = ap.parse_args()
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -124,7 +125,7 @@ def main():
     say("EngineX OS Pro DJ Link capture  %s  (%s %s, Python %s)" % (stamp, platform.system(), platform.release(), platform.python_version()))
     for port, label in PORTS.items():
         try:
-            socks[listen(port)] = port
+            socks[listen(port, a.bind)] = port
             say("listening  UDP %-5d %s" % (port, label))
         except OSError as e:
             say("CANNOT listen on UDP %d (%s): close rekordbox / Engine DJ / other DJ apps and run again" % (port, e))

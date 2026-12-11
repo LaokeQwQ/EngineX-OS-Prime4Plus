@@ -134,13 +134,23 @@ else
     thermal=cool
 fi
 
+_warm_pullback=0
+if [ "$hot" -gt 82000 ]; then
+    _warm_pullback=1
+elif [ "$hot" -gt 79000 ]; then
+    _cur_min_f=
+    if read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" _cur_min_f && [ "$_cur_min_f" = 1200000 ]; then
+        _warm_pullback=1
+    fi
+fi
+
 # Audio first. RK3288 CPUs stay dynamic (ondemand) per selected perf_profile (and auto_sched tier when balanced).
 # Locking 1.6 GHz ran decks above 90 C (#237/#298); performance/boost pulls CPU floor back
-# to 1.2 GHz above 82 C and GPU drops to its lowest clock above 85 C (clearing <=80 C).
+# to 1.2 GHz above 82 C (clearing <=79 C) and GPU drops to its lowest clock above 85 C (clearing <=80 C).
 case $perf_profile in
     performance)
         cpu_floor=1416000
-        if [ "$thermal" = hot ] || [ "$hot" -gt 82000 ]; then
+        if [ "$thermal" = hot ] || [ "$_warm_pullback" = 1 ]; then
             cpu_floor=1200000
         fi
         cpu_up=35
@@ -163,7 +173,7 @@ case $perf_profile in
         case $sched_mode in
             boost)
                 cpu_floor=1416000
-                if [ "$thermal" = hot ] || [ "$hot" -gt 82000 ]; then
+                if [ "$thermal" = hot ] || [ "$_warm_pullback" = 1 ]; then
                     cpu_floor=1200000
                 fi
                 cpu_up=35

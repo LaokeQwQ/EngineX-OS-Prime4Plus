@@ -371,8 +371,8 @@ func (s *Server) handleSkinSlotAssetGet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	skinDir, err := safeSkinDir(s.skinsDir(), id)
-	if err != nil {
+	_, skinDir, ok := s.lookupSavedSkinDir(id)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
@@ -384,12 +384,13 @@ func (s *Server) handleSkinSlotAssetGet(w http.ResponseWriter, r *http.Request) 
 	s.themeMu.Lock()
 	file, mimeType, _, found := findAssetInDir(skinDir, spec.Base, spec.Exts, "")
 	var data []byte
+	var err error
 	if found {
-		target := filepath.Clean(filepath.Join(skinDir, file))
-		if strings.HasPrefix(target, skinDir+string(filepath.Separator)) {
-			data, err = os.ReadFile(target)
+		if root, rerr := os.OpenRoot(skinDir); rerr == nil {
+			data, err = root.ReadFile(file)
+			_ = root.Close()
 		} else {
-			found = false
+			err = rerr
 		}
 	}
 	s.themeMu.Unlock()

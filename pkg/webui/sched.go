@@ -15,14 +15,17 @@ import (
 )
 
 const (
-	schedDefaultInterval  = 2500 * time.Millisecond
-	schedBoostHold        = 5 * time.Second
-	schedUIActivityWindow = 2500 * time.Millisecond
-	schedThermalLimitC    = 82.0
-	schedCPUHighPct       = 65
-	schedSlicePlayPct     = 30
-	schedSliceBoostIdle   = 60
-	schedSliceIdlePct     = 75
+	schedDefaultInterval   = 2500 * time.Millisecond
+	schedBoostHold         = 5 * time.Second
+	schedUIActivityWindow  = 2500 * time.Millisecond
+	schedThermalWarmLimitC = 82.0
+	schedThermalWarmClearC = 79.0
+	schedThermalHotLimitC  = 85.0
+	schedThermalHotClearC  = 80.0
+	schedCPUHighPct        = 65
+	schedSlicePlayPct      = 30
+	schedSliceBoostIdle    = 60
+	schedSliceIdlePct      = 75
 )
 
 type schedInputs struct {
@@ -33,6 +36,7 @@ type schedInputs struct {
 	hasCPU        bool
 	maxTempC      float64
 	tempValid     bool
+	prevThermal   string
 	playingDecks  int
 	confirmedIdle bool
 	uiBusy        bool
@@ -56,6 +60,7 @@ type autoScheduler struct {
 	prevTotal      uint64
 	cpuPct         int
 	tier           string
+	thermalStage   string
 	sliceQuota     int
 	hasSliceQuota  bool
 	boostUntil     time.Time
@@ -79,6 +84,7 @@ func newAutoScheduler(s *Server) *autoScheduler {
 		enableOS:       isDeck,
 		interval:       schedDefaultInterval,
 		now:            time.Now,
+		thermalStage:   "cool",
 		wake:           make(chan struct{}, 1),
 		stop:           make(chan struct{}),
 	}
@@ -182,44 +188,64 @@ func activeBackgroundJobs(jobs *Jobs) int {
 	return n
 }
 
-func computeSchedTier(in schedInputs, prevTier string, boostUntil, now time.Time) (tier string, nextBoostUntil time.Time, sliceQuota int) {
+func nextThermalStage(tempValid bool, maxTempC float64, prev string) string {
+	if !tempValid {
+		return "cool"
+	}
+	if maxTempC >= schedThermalHotLimitC || (prev == "hot" && maxTempC > schedThermalHotClearC) {
+		return "hot"
+	}
+	if maxTempC >= schedThermalWarmLimitC || ((prev == "warm" || prev == "hot") && maxTempC > schedThermalWarmClearC) {
+		return "warm"
+	}
+	return "cool"
+}
+
+func computeSchedTier(in schedInputs, prevTier string, boostUntil, now time.Time) (tier, nextThermal string, nextBoostUntil time.Time, sliceQuota int) {
 	liveBusy := in.playingDecks > 0 || !in.confirmedIdle
+	nextThermal = nextThermalStage(in.tempValid, in.maxTempC, in.prevThermal)
 	if in.safeMode || !in.autoSched {
 		if !in.safeMode && in.perfProfile != "balanced" {
 			if liveBusy {
-				return in.perfProfile, time.Time{}, schedSlicePlayPct
+				return in.perfProfile, nextThermal, time.Time{}, schedSlicePlayPct
 			}
-			return in.perfProfile, time.Time{}, schedSliceIdlePct
+			return in.perfProfile, nextThermal, time.Time{}, schedSliceIdlePct
 		}
-		return "off", time.Time{}, schedSliceIdlePct
+		return "off", nextThermal, time.Time{}, schedSliceIdlePct
 	}
 	if in.perfProfile != "balanced" {
 		if liveBusy {
-			return in.perfProfile, time.Time{}, schedSlicePlayPct
+			return in.perfProfile, nextThermal, time.Time{}, schedSlicePlayPct
 		}
-		return in.perfProfile, time.Time{}, schedSliceIdlePct
+		return in.perfProfile, nextThermal, time.Time{}, schedSliceIdlePct
 	}
-	if in.tempValid && in.maxTempC >= schedThermalLimitC {
-		return "thermal", time.Time{}, schedSlicePlayPct
+	if nextThermal == "hot" {
+		return "thermal", nextThermal, time.Time{}, schedSlicePlayPct
+	}
+	if nextThermal == "warm" {
+		if liveBusy {
+			return "active", nextThermal, time.Time{}, schedSlicePlayPct
+		}
+		return "idle", nextThermal, time.Time{}, schedSliceIdlePct
 	}
 	if in.uiBusy || in.activeJobs > 0 || (in.hasCPU && in.cpuPct >= schedCPUHighPct) {
 		quota := schedSliceBoostIdle
 		if liveBusy {
 			quota = schedSlicePlayPct
 		}
-		return "boost", now.Add(schedBoostHold), quota
+		return "boost", nextThermal, now.Add(schedBoostHold), quota
 	}
 	if prevTier == "boost" && !boostUntil.IsZero() && now.Before(boostUntil) {
 		quota := schedSliceBoostIdle
 		if liveBusy {
 			quota = schedSlicePlayPct
 		}
-		return "boost", boostUntil, quota
+		return "boost", nextThermal, boostUntil, quota
 	}
 	if liveBusy {
-		return "active", time.Time{}, schedSlicePlayPct
+		return "active", nextThermal, time.Time{}, schedSlicePlayPct
 	}
-	return "idle", time.Time{}, schedSliceIdlePct
+	return "idle", nextThermal, time.Time{}, schedSliceIdlePct
 }
 
 func isAutoSchedTier(tier string) bool {
@@ -252,6 +278,7 @@ func (sc *autoScheduler) step() {
 	hasPrev := sc.hasPrevCPU
 	prevBusy, prevTotal := sc.prevBusy, sc.prevTotal
 	prevTier := sc.tier
+	prevThermal := sc.thermalStage
 	prevQuota := sc.sliceQuota
 	hasPrevQuota := sc.hasSliceQuota
 	boostUntil := sc.boostUntil
@@ -279,12 +306,13 @@ func (sc *autoScheduler) step() {
 		hasCPU:        hasCPU,
 		maxTempC:      maxTemp,
 		tempValid:     tempValid,
+		prevThermal:   prevThermal,
 		playingDecks:  playingDecks,
 		confirmedIdle: confirmedIdle,
 		uiBusy:        uiActivityRecent(uiActPath, now),
 		activeJobs:    activeBackgroundJobs(sc.s.jobs),
 	}
-	tier, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
+	tier, nextThermal, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
 
 	sc.mu.Lock()
 	if ok {
@@ -296,10 +324,12 @@ func (sc *autoScheduler) step() {
 		sc.cpuPct = cpuPct
 	}
 	sc.tier = tier
+	sc.thermalStage = nextThermal
 	sc.boostUntil = nextBoost
 	sc.sliceQuota = sliceQuota
 	sc.hasSliceQuota = true
 	tierChanged := prevTier != tier
+	thermalChanged := prevThermal != nextThermal
 	quotaChanged := !hasPrevQuota || prevQuota != sliceQuota
 	wrotePrev := sc.wroteSchedFile
 	sc.mu.Unlock()
@@ -307,7 +337,7 @@ func (sc *autoScheduler) step() {
 	if canWriteDisk && runDir != "" {
 		schedFile := filepath.Join(runDir, "sched-mode")
 		if isAutoSchedTier(tier) {
-			if tierChanged || !wrotePrev {
+			if tierChanged || thermalChanged || !wrotePrev {
 				if err := os.MkdirAll(runDir, 0o755); err == nil {
 					if err := writeAtomic(runDir, "sched-mode", []byte(tier+"\n")); err == nil {
 						sc.mu.Lock()
@@ -325,12 +355,16 @@ func (sc *autoScheduler) step() {
 		}
 	}
 
-	if tierChanged && (isAutoSchedTier(tier) || isAutoSchedTier(prevTier)) && applyFn != nil {
+	if (tierChanged || thermalChanged) && (isAutoSchedTier(tier) || isAutoSchedTier(prevTier)) && applyFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := applyFn(ctx, tier); err != nil && sc.s != nil && isDeckStateDir(sc.s.cfg.StateDir) {
 			log.Printf("stream-sync: auto-sched perf-tune (%s): %v", tier, err)
 		}
 		cancel()
+	}
+
+	if (tierChanged && (tier == "boost" || prevTier == "boost" || tier == "thermal" || prevTier == "thermal")) || thermalChanged {
+		sc.s.notifyFanMode()
 	}
 
 	if quotaChanged && sliceFn != nil {

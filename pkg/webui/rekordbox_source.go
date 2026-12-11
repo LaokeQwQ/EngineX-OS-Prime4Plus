@@ -297,7 +297,10 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string) ([]prolink.
 	if list == "all" {
 		rows, err = link.Tracks()
 	} else {
-		id, _ := strconv.ParseUint(list, 10, 32)
+		id, perr := strconv.ParseUint(list, 10, 32)
+		if perr != nil || id > 1<<32-1 {
+			return nil, "", errors.New("rekordbox: invalid playlist id")
+		}
 		rows, err = link.PlaylistTracks(uint32(id))
 	}
 	if len(rows) == 0 {
@@ -494,7 +497,7 @@ const rbxArtPixels = 1600 * 1600
 func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 	ip, n, _ := strings.Cut(strings.TrimPrefix(address, rbxCoverScheme), "/")
 	art, err := strconv.ParseUint(n, 10, 32)
-	if host := g.s.rekordboxHost(); err != nil || art == 0 || host == nil || host.IP != ip {
+	if host := g.s.rekordboxHost(); err != nil || art == 0 || art > 1<<32-1 || host == nil || host.IP != ip {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, rbxArtTime)
@@ -716,7 +719,7 @@ func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (
 	}
 	parts := strings.Split(ref.track.ID, "\x00")
 	tid, err := strconv.ParseUint(parts[len(parts)-1], 10, 32)
-	if err != nil || len(parts) != 3 {
+	if err != nil || tid > 1<<32-1 || len(parts) != 3 {
 		return ref, errors.New("rekordbox: bad track")
 	}
 	rbxMarkLoading()

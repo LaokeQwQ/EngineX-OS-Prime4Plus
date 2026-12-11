@@ -409,12 +409,14 @@
           <small>${r.local ? u.you : u.ghRev} · ${esc(new Date(r.at).toLocaleDateString())}</small>${r.stars ? stars(r.stars) : ""}</p>
         <p class="mx-rt">${esc(String(r.text).slice(0, 1500))}</p></div></article>`).join("") : `<p class="mx-dim">${u.noRev}</p>`}</div>
       <form class="mx-form" data-form="review">
-        <div class="mx-row"><label>${u.name}<input name="name" maxlength="40" required value="${esc(localStorage.getItem("enginex-mods-nick") || "")}"></label>
+        <div class="mx-row"><label>${u.name}<input name="name" maxlength="40" required value=""></label>
           <fieldset class="mx-rate"><legend>${u.stars}</legend>${[5, 4, 3, 2, 1].map((i) => `<input type="radio" name="stars" value="${i}" id="mx-s${i}"><label for="mx-s${i}" title="${i}/5">★</label>`).join("")}</fieldset></div>
         <label>${u.text}<textarea name="text" rows="3" maxlength="2000" required></textarea></label>
         <p class="mx-msg" aria-live="polite"></p>
         <div class="mx-acts"><button class="btn pri" type="submit">${u.post}</button>${m.issues.length || m.issue ? `<button class="btn" type="button" data-act="sync">${u.sync}</button>` : ""}</div>
       </form>`;
+    const nickEl = dlg.querySelector('form[data-form="review"] input[name="name"]');
+    if (nickEl) nickEl.value = localStorage.getItem("enginex-mods-nick") || "";
   }
 
   function uploadView() {

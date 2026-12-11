@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -630,7 +631,14 @@ func (s *Server) sharePeerURL(ip, p string) string {
 	if port == 0 {
 		port = 8080
 	}
-	return "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + p
+	base := &url.URL{
+		Scheme: "http",
+		Host:   net.JoinHostPort(ip, strconv.Itoa(port)),
+	}
+	if rel, err := url.Parse(p); err == nil {
+		return base.ResolveReference(rel).String()
+	}
+	return base.String() + p
 }
 
 func (s *Server) sharePeers() []string {
@@ -653,6 +661,25 @@ func (s *Server) sharePeers() []string {
 	}
 	sort.Strings(peers)
 	return peers
+}
+
+func (s *Server) lookupSharePeer(peer string) (string, bool) {
+	peer = strings.TrimSpace(peer)
+	peers := s.sharePeers()
+	if peer == "" {
+		if len(peers) != 1 {
+			return "", false
+		}
+		peer = peers[0]
+	}
+	for _, known := range peers {
+		if known == peer {
+			if addr, err := netip.ParseAddr(known); err == nil && addr.IsValid() && s.isLocalSubnetIP(addr.String()) {
+				return addr.String(), true
+			}
+		}
+	}
+	return "", false
 }
 
 func (s *Server) isKnownSharePeer(ip string) bool {

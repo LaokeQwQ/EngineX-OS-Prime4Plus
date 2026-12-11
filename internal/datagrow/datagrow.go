@@ -267,7 +267,7 @@ func parseMajMin(s string) (uint64, error) {
 	}
 	maj, err1 := strconv.ParseUint(majStr, 10, 32)
 	min, err2 := strconv.ParseUint(minStr, 10, 32)
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || maj > 1<<32-1 || min > 1<<32-1 {
 		return 0, fmt.Errorf("invalid major:minor %q", s)
 	}
 	return unix.Mkdev(uint32(maj), uint32(min)), nil

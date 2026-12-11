@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -82,11 +84,33 @@ func (p *SelfHostedProvider) Config() NASConfig {
 	return p.cfg
 }
 
+var defaultSelfHostedClient = func() *http.Client {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("selfhosted: host resolution failed")
+		}
+		for _, ipa := range ips {
+			if disallowedSelfHostedIP(ipa.IP) {
+				return nil, errors.New("selfhosted: blocked target address")
+			}
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+	}
+	return LockRedirects(&http.Client{Timeout: 30 * time.Second, Transport: t})
+}()
+
 func (p *SelfHostedProvider) httpClient() *http.Client {
 	if p != nil && p.client != nil {
 		return p.client
 	}
-	return LockRedirects(nil)
+	return defaultSelfHostedClient
 }
 
 // downloadHTTPClient derives a streaming download client with Timeout:0 and
@@ -426,6 +450,32 @@ type subsonicSong struct {
 	Path        string  `json:"path"`
 }
 
+func disallowedSelfHostedIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return true
+	}
+	return addr == netip.MustParseAddr("fd00:ec2::254")
+}
+
+func disallowedSelfHostedHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return disallowedSelfHostedIP(ip)
+	}
+	return false
+}
+
 func validateBaseURL(proto, raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -441,7 +491,26 @@ func validateBaseURL(proto, raw string) (*url.URL, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("%s: missing URL host", proto)
 	}
+	if disallowedSelfHostedHost(u.Hostname()) {
+		return nil, fmt.Errorf("%s: target host is not allowed", proto)
+	}
 	return u, nil
+}
+
+func buildURLFromBase(baseU *url.URL, subPath string, query url.Values) string {
+	u := *baseU
+	u.User = nil
+	u.Fragment = ""
+	if strings.HasPrefix(subPath, "/") {
+		u.Path = strings.TrimRight(baseU.Path, "/") + subPath
+	} else {
+		u.Path = strings.TrimRight(baseU.Path, "/") + "/" + subPath
+	}
+	u.RawPath = ""
+	if query != nil {
+		u.RawQuery = query.Encode()
+	}
+	return u.String()
 }
 
 // sanitizeRawURLs scrubs embedded http(s)/smb URLs (stripping userinfo, queries, fragments)
@@ -559,7 +628,8 @@ func redactNestedErr(err error) error {
 }
 
 func (p *SelfHostedProvider) subsonicGet(ctx context.Context, action string, extra url.Values, out *subsonicResponse) error {
-	if _, err := validateBaseURL("subsonic", p.cfg.URL); err != nil {
+	baseU, err := validateBaseURL("subsonic", p.cfg.URL)
+	if err != nil {
 		return err
 	}
 	params := p.subsonicAuthParams()
@@ -568,7 +638,7 @@ func (p *SelfHostedProvider) subsonicGet(ctx context.Context, action string, ext
 			params.Add(k, v)
 		}
 	}
-	u := strings.TrimRight(p.cfg.URL, "/") + "/rest/" + action + ".view?" + params.Encode()
+	u := buildURLFromBase(baseU, "/rest/"+action+".view", params)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return redactURLError(err)
@@ -716,7 +786,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	// First try /rest/download.view?id=<id>
 	params := p.subsonicAuthParams()
 	params.Set("id", trackID)
-	downloadURL := strings.TrimRight(p.cfg.URL, "/") + "/rest/download.view?" + params.Encode()
+	downloadURL := buildURLFromBase(baseU, "/rest/download.view", params)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
@@ -735,7 +805,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		streamParams := p.subsonicAuthParams()
 		streamParams.Set("id", trackID)
 		streamParams.Set("format", "raw")
-		streamURL := strings.TrimRight(p.cfg.URL, "/") + "/rest/stream.view?" + streamParams.Encode()
+		streamURL := buildURLFromBase(baseU, "/rest/stream.view", streamParams)
 		req, err = http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 		if err != nil {
 			return "", redactURLError(err)
@@ -845,7 +915,14 @@ func (p *SelfHostedProvider) webdavPropfindResponse(ctx context.Context, targetU
     <D:getcontentlength/>
   </D:prop>
 </D:propfind>`
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", targetURL, bytes.NewBufferString(propfindXML))
+	cleanTarget := (&url.URL{
+		Scheme:   targetU.Scheme,
+		Host:     targetU.Host,
+		Path:     targetU.Path,
+		RawPath:  targetU.RawPath,
+		RawQuery: targetU.RawQuery,
+	}).String()
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", cleanTarget, bytes.NewBufferString(propfindXML))
 	if err != nil {
 		return nil, redactURLError(err)
 	}
@@ -1295,10 +1372,17 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 		_, _ = io.Copy(io.Discard, io.LimitReader(redirect.Body, 4<<10))
 		redirect.Body.Close()
 	}
-	if err != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil {
+	if err != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil || disallowedSelfHostedHost(loc.Hostname()) {
 		return nil, errors.New("webdav: download redirect has no usable address")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc.String(), nil)
+	cleanSigned := (&url.URL{
+		Scheme:   loc.Scheme,
+		Host:     loc.Host,
+		Path:     loc.Path,
+		RawPath:  loc.RawPath,
+		RawQuery: loc.RawQuery,
+	}).String()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanSigned, nil)
 	if err != nil {
 		return nil, redactURLError(err)
 	}
@@ -1441,17 +1525,19 @@ func (p *SelfHostedProvider) getPlexPart(key string) string {
 }
 
 func (p *SelfHostedProvider) plexGet(ctx context.Context, pathAndQuery string, out *plexContainer) error {
-	if _, err := validateBaseURL("plex", p.cfg.URL); err != nil {
+	baseU, err := validateBaseURL("plex", p.cfg.URL)
+	if err != nil {
 		return err
 	}
-	sep := "?"
-	if strings.Contains(pathAndQuery, "?") {
-		sep = "&"
+	subPath, rawQuery, _ := strings.Cut(pathAndQuery, "?")
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return fmt.Errorf("plex: invalid query: %w", err)
 	}
-	u := strings.TrimRight(p.cfg.URL, "/") + pathAndQuery
 	if tok := p.plexToken(); tok != "" {
-		u += sep + "X-Plex-Token=" + url.QueryEscape(tok)
+		q.Set("X-Plex-Token", tok)
 	}
+	u := buildURLFromBase(baseU, subPath, q)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -1640,14 +1726,15 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 		return "", fmt.Errorf("plex: could not resolve part key for track %q", trackID)
 	}
 
-	downloadURL := strings.TrimRight(baseU.String(), "/") + partKey
-	if tok := p.plexToken(); tok != "" {
-		if strings.Contains(downloadURL, "?") {
-			downloadURL += "&X-Plex-Token=" + url.QueryEscape(tok)
-		} else {
-			downloadURL += "?X-Plex-Token=" + url.QueryEscape(tok)
-		}
+	subPath, rawQuery, _ := strings.Cut(partKey, "?")
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", fmt.Errorf("plex: invalid part query: %w", err)
 	}
+	if tok := p.plexToken(); tok != "" {
+		q.Set("X-Plex-Token", tok)
+	}
+	downloadURL := buildURLFromBase(baseU, subPath, q)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {

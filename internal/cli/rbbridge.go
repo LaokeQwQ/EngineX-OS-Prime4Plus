@@ -146,10 +146,16 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		rep := newDriveReporter(*mount)
 		rep.Start()
 		started := false
+		var smartMatch uint32
+		if uint64(*smart) > 1<<32-1 {
+			smartMatch = 1<<32 - 1
+		} else {
+			smartMatch = uint32(*smart)
+		}
 		opts := bridge.MountOptions{
 			Full:       *full,
 			OnDemand:   rbOnDemandEnabled(),
-			SmartMatch: uint32(*smart),
+			SmartMatch: smartMatch,
 			Settings:   *uiSettings,
 			Publish:    takePublishMark(*mount),
 			Progress:   func(done, total int) { rep.Report(done, total, false) },

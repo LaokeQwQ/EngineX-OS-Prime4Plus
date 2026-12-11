@@ -577,7 +577,7 @@ func mountDevice(mount string) (string, uint64, error) {
 			maj, min, ok := strings.Cut(fields[2], ":")
 			a, e1 := strconv.ParseUint(maj, 10, 32)
 			b, e2 := strconv.ParseUint(min, 10, 32)
-			if ok && e1 == nil && e2 == nil && (dev == "" || point == mount) {
+			if ok && e1 == nil && e2 == nil && a <= 1<<32-1 && b <= 1<<32-1 && (dev == "" || point == mount) {
 				dev, devno = fields[i+2], unix.Mkdev(uint32(a), uint32(b))
 			}
 		}

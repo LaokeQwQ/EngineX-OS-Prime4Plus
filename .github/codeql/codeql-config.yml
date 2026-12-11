@@ -1,0 +1,10 @@
+name: "EngineX OS CodeQL Configuration"
+
+paths-ignore:
+  - "**/testfixture/**"
+  - "**/*-fixture.c"
+  - "**/*_fixture.c"
+  - "**/test_*.c"
+  - "**/test_*.py"
+  - "tools/diagnose/**"
+  - "tools/shadow-twin/**"

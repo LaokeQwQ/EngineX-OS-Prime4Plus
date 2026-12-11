@@ -403,3 +403,46 @@ func TestFanControlSafeModeForcesAutoAndHoldsStepWise(t *testing.T) {
 		t.Fatalf("runDir safe-mode snapshot FanMode = %q, want auto", snap.FanMode)
 	}
 }
+
+func TestFanControlSkipsRedundantWritesAndBoostPreCools(t *testing.T) {
+	m := newMockThermalSys(t, true)
+	mode := "cool"
+	tier := "idle"
+	fc := newFanController(m.root, func() string { return mode })
+	fc.mu.Lock()
+	fc.getSchedTier = func() string { return tier }
+	fc.mu.Unlock()
+
+	curStatePath := filepath.Join(m.coolingDir, "cur_state")
+	// 1. At 52 C under cool+idle, target state is 1 (50 C step).
+	m.setTemps(t, 52000, 48000)
+	fc.step()
+	if got := readTrimmedFile(curStatePath); got != "1" {
+		t.Fatalf("cool+idle @ 52C cur_state = %q, want 1", got)
+	}
+	if st := fanPollInterval(mode, tier, 52.0, true); st != fanControlInterval {
+		t.Fatalf("cool+idle poll = %v, want %v", st, fanControlInterval)
+	}
+
+	// Sentinel in cur_state proves repeat step() at unchanged state skips redundant sysfs write.
+	if err := os.WriteFile(curStatePath, []byte("99\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fc.step()
+	if got := readTrimmedFile(curStatePath); got != "99" {
+		t.Fatalf("repeat step rewrote unchanged fan state (got %q, want untouched sentinel 99)", got)
+	}
+
+	// 2. Switching scheduler to boost pre-cools (+6 C lead): 52 C evaluates as 58 C -> state 2 and 1.5s poll!
+	tier = "boost"
+	fc.step()
+	if got := readTrimmedFile(curStatePath); got != "2" {
+		t.Fatalf("cool+boost @ 52C cur_state = %q, want 2", got)
+	}
+	if st := fanPollInterval(mode, tier, 52.0, true); st != fanControlHotInterval {
+		t.Fatalf("cool+boost poll = %v, want %v", st, fanControlHotInterval)
+	}
+	if st := fanPollInterval("quiet", "idle", 52.0, true); st != fanControlQuietInterval {
+		t.Fatalf("quiet+idle poll = %v, want %v", st, fanControlQuietInterval)
+	}
+}

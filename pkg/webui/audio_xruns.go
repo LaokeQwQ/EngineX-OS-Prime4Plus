@@ -81,7 +81,7 @@ func readAudioXruns() AudioXrunsSnapshot {
 					snap.LastXrunAt = n
 				}
 			case "rate":
-				if n, err := strconv.ParseUint(v, 10, 32); err == nil {
+				if n, err := strconv.ParseUint(v, 10, 32); err == nil && n <= 1<<32-1 {
 					snap.RateHz = uint32(n)
 				}
 			}

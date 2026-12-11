@@ -23,20 +23,37 @@ var serviceIcons = map[string]string{
 	"tidal":      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/><g fill="#fff"><path d="M16 18l7 7-7 7-7-7z"/><path d="M32 18l7 7-7 7-7-7z"/><path d="M48 18l7 7-7 7-7-7z"/><path d="M32 34l7 7-7 7-7-7z"/></g></svg>`,
 }
 
+var serviceIconFiles = map[string]string{
+	"netease":    "netease.png",
+	"spotify":    "spotify.png",
+	"applemusic": "applemusic.png",
+	"soundcloud": "soundcloud.png",
+	"deezer":     "deezer.png",
+	"beatport":   "beatport.png",
+	"webdav":     "webdav.png",
+	"nas":        "nas.png",
+	"tidal":      "tidal.png",
+}
+
 // serviceIcon is public: phone pages have no console cookie, and only the ids
 // above are served, so nothing else on disk can be reached.
 func (s *Server) serviceIcon(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	svg, ok := serviceIcons[id]
-	if !ok {
+	pngName, hasFile := serviceIconFiles[id]
+	if !ok || !hasFile {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Cache-Control", "max-age=86400")
-	if b, err := os.ReadFile(filepath.Join(s.uiDir(), "icons", id+".png")); err == nil {
-		w.Header().Set("Content-Type", "image/png")
-		w.Write(b)
-		return
+	if root, err := os.OpenRoot(filepath.Join(s.uiDir(), "icons")); err == nil {
+		b, rerr := root.ReadFile(pngName)
+		_ = root.Close()
+		if rerr == nil {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(b)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
 	io.WriteString(w, svg)

@@ -174,14 +174,55 @@ func TestAutoSchedulerTiersThermalSliceAndSafeMode(t *testing.T) {
 		t.Fatalf("expected boost hold, got %q", snap.SchedTier)
 	}
 
-	// 4. Thermal >= 82 C immediately overrides boost -> thermal tier!
+	// 4. Two-stage thermal clamping + hysteresis:
+	//    Stage 1 (>= 82 C, clears <= 79 C): clamps ceiling out of boost down to active!
 	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("83500\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(1 * time.Second)
 	sc.step()
+	if snap := s.thermalHealthSnapshot(); snap.SchedTier != "active" {
+		t.Fatalf("warm clamp @ 83.5C snapshot = %+v, want active (clamped from boost)", snap)
+	}
+	// Still above 79 C (80.5 C) with UI activity -> hysteresis keeps warm clamp (must not oscillate back into boost).
+	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("80500\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(uiActPath, now, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(1 * time.Second)
+	sc.step()
+	if snap := s.thermalHealthSnapshot(); snap.SchedTier != "active" {
+		t.Fatalf("warm hysteresis @ 80.5C snapshot = %+v, want active", snap)
+	}
+	// Dropping <= 79 C clears warm clamp and allows boost again.
+	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("78500\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(1 * time.Second)
+	sc.step()
+	if snap := s.thermalHealthSnapshot(); snap.SchedTier != "boost" {
+		t.Fatalf("warm clear @ 78.5C snapshot = %+v, want boost", snap)
+	}
+
+	// Stage 2 (>= 85 C, clears <= 80 C): full thermal (816 MHz) floor!
+	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("85500\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(1 * time.Second)
+	sc.step()
 	if snap := s.thermalHealthSnapshot(); snap.SchedTier != "thermal" {
-		t.Fatalf("thermal override snapshot = %+v", snap)
+		t.Fatalf("thermal override @ 85.5C snapshot = %+v", snap)
+	}
+	// Holding at 81 C (> 80 C) stays in thermal; cooling to 52 C exits cleanly.
+	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("81000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(1 * time.Second)
+	sc.step()
+	if snap := s.thermalHealthSnapshot(); snap.SchedTier != "thermal" {
+		t.Fatalf("thermal hysteresis @ 81C snapshot = %+v", snap)
 	}
 	if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte("52000\n"), 0o644); err != nil {
 		t.Fatal(err)

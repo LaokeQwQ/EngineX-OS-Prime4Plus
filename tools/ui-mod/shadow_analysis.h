@@ -139,11 +139,31 @@ static int sc_shadow_regrid_path(const char *path, char *out, size_t cap, const 
     return (size_t)snprintf(out, cap, "%s%s", path, suffix) < cap;
 }
 
+static int sc_shadow_split_parent(const char *path, int *dirfd_out, const char **name_out) {
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path || !slash[1]) return 0;
+    size_t dlen = (size_t)(slash - path);
+    char dir[640];
+    if (dlen >= sizeof dir) return 0;
+    memcpy(dir, path, dlen);
+    dir[dlen] = '\0';
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    *dirfd_out = fd;
+    *name_out = slash + 1;
+    return 1;
+}
+
 static int sc_shadow_analysis_staged(const char *path) {
     char sidecar[640];
     if (!sc_shadow_regrid_path(path, sidecar, sizeof sidecar, ".analysis")) return 0;
+    int dirfd = -1;
+    const char *name = NULL;
+    if (!sc_shadow_split_parent(sidecar, &dirfd, &name)) return 0;
     struct stat st;
-    return !lstat(sidecar, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= SC_SHADOW_MAX;
+    int ok = !fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= SC_SHADOW_MAX;
+    close(dirfd);
+    return ok;
 }
 
 // Validate that <copy>.perf exists as a regular file and matches EXPF v1 framing
@@ -199,7 +219,12 @@ static int sc_shadow_regrid_ready(const char *path) {
     char marker[640];
     struct stat st;
     if (!sc_shadow_regrid_path(path, marker, sizeof marker, ".perf.regrid")) return 0;
-    return !lstat(marker, &st) && S_ISREG(st.st_mode) && sc_shadow_perf_valid(path);
+    int dirfd = -1;
+    const char *name = NULL;
+    if (!sc_shadow_split_parent(marker, &dirfd, &name)) return 0;
+    int ok = !fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode);
+    close(dirfd);
+    return ok && sc_shadow_perf_valid(path);
 }
 
 // Parse a "<trackId>\t<copyPath>" datagram for the native 5.3.0 regrid socket.
@@ -240,7 +265,18 @@ static int sc_shadow_regrid_arm(const char *path) {
     if (!sc_shadow_regrid_path(path, src, sizeof src, ".perf.regrid") ||
         !sc_shadow_regrid_path(path, dst, sizeof dst, ".perf.regrid.run")) return 0;
     if (!sc_shadow_perf_valid(path)) return 0;
-    return !lstat(src, &st) && S_ISREG(st.st_mode) && !rename(src, dst);
+    int src_dir = -1, dst_dir = -1;
+    const char *src_name = NULL, *dst_name = NULL;
+    if (!sc_shadow_split_parent(src, &src_dir, &src_name)) return 0;
+    if (!sc_shadow_split_parent(dst, &dst_dir, &dst_name)) {
+        close(src_dir);
+        return 0;
+    }
+    int ok = !fstatat(src_dir, src_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+             !renameat(src_dir, src_name, dst_dir, dst_name);
+    close(dst_dir);
+    close(src_dir);
+    return ok;
 }
 
 static int sc_shadow_regrid_armed(const char *rel) {
@@ -248,7 +284,12 @@ static int sc_shadow_regrid_armed(const char *rel) {
     struct stat st;
     if ((size_t)snprintf(marker, sizeof marker, "%s/%s.perf.regrid.run", sc_shadow_root, rel) >= sizeof marker) return 0;
     if ((size_t)snprintf(full, sizeof full, "%s/%s", sc_shadow_root, rel) >= sizeof full) return 0;
-    return !lstat(marker, &st) && S_ISREG(st.st_mode) && sc_shadow_perf_valid(full);
+    int dirfd = -1;
+    const char *name = NULL;
+    if (!sc_shadow_split_parent(marker, &dirfd, &name)) return 0;
+    int ok = !fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode);
+    close(dirfd);
+    return ok && sc_shadow_perf_valid(full);
 }
 
 struct sc_shadow_row_info {

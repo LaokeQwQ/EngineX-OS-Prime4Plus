@@ -863,39 +863,57 @@ static inline int sc_stream_ov_replay_parse(const char *msg, size_t len, long lo
     return 1;
 }
 
+static inline int sc_stream_ov_open_dir(void) {
+    return open(sc_stream_ov_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+}
+
 static inline int sc_stream_ov_replay_ready(const char *audio_path) {
-    char fp[65], arm[PATH_MAX], replay[PATH_MAX];
+    char fp[65], arm_name[96], replay[PATH_MAX];
     struct stat st;
     if (!sc_stream_ov_replay_fp(audio_path, fp)) return 0;
-    if (snprintf(arm, sizeof arm, "%s/%s.replay.arm", sc_stream_ov_dir, fp) >= (int)sizeof arm ||
+    if (snprintf(arm_name, sizeof arm_name, "%s.replay.arm", fp) >= (int)sizeof arm_name ||
         snprintf(replay, sizeof replay, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)sizeof replay)
         return 0;
-    return !lstat(arm, &st) && S_ISREG(st.st_mode) && sc_stream_ov_expf_valid(replay);
+    int dirfd = sc_stream_ov_open_dir();
+    if (dirfd < 0) return 0;
+    int ok = !fstatat(dirfd, arm_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode);
+    close(dirfd);
+    return ok && sc_stream_ov_expf_valid(replay);
 }
 
 // Atomically moves <dir>/<fp>.replay.arm -> <dir>/<fp>.replay.run when Engine's
 // AnalysisQueue starts an in-place overview replay for a streamed track.
 static inline int sc_stream_ov_replay_arm(const char *audio_path) {
-    char fp[65], arm[PATH_MAX], run[PATH_MAX], replay[PATH_MAX];
+    char fp[65], arm_name[96], run_name[96], replay[PATH_MAX];
     struct stat st;
     if (!sc_stream_ov_replay_fp(audio_path, fp)) return 0;
-    if (snprintf(arm, sizeof arm, "%s/%s.replay.arm", sc_stream_ov_dir, fp) >= (int)sizeof arm ||
-        snprintf(run, sizeof run, "%s/%s.replay.run", sc_stream_ov_dir, fp) >= (int)sizeof run ||
+    if (snprintf(arm_name, sizeof arm_name, "%s.replay.arm", fp) >= (int)sizeof arm_name ||
+        snprintf(run_name, sizeof run_name, "%s.replay.run", fp) >= (int)sizeof run_name ||
         snprintf(replay, sizeof replay, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)sizeof replay)
         return 0;
     if (!sc_stream_ov_expf_valid(replay)) return 0;
-    return !lstat(arm, &st) && S_ISREG(st.st_mode) && !rename(arm, run);
+    int dirfd = sc_stream_ov_open_dir();
+    if (dirfd < 0) return 0;
+    int ok = !fstatat(dirfd, arm_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+             !renameat(dirfd, arm_name, dirfd, run_name);
+    close(dirfd);
+    return ok;
 }
 
 // Consumes one-shot <dir>/<fp>.replay.run in OfflineAnalyzer and returns <dir>/<fp>.replay.
 static inline int sc_stream_ov_replay_consume(const char *audio_path, char *replay_out, size_t replay_cap) {
-    char fp[65], run[PATH_MAX];
+    char fp[65], run_name[96];
     struct stat st;
     if (!replay_out || replay_cap < 2 || !sc_stream_ov_replay_fp(audio_path, fp)) return 0;
-    if (snprintf(run, sizeof run, "%s/%s.replay.run", sc_stream_ov_dir, fp) >= (int)sizeof run ||
+    if (snprintf(run_name, sizeof run_name, "%s.replay.run", fp) >= (int)sizeof run_name ||
         snprintf(replay_out, replay_cap, "%s/%s.replay", sc_stream_ov_dir, fp) >= (int)replay_cap)
         return 0;
-    return !lstat(run, &st) && S_ISREG(st.st_mode) && !unlink(run);
+    int dirfd = sc_stream_ov_open_dir();
+    if (dirfd < 0) return 0;
+    int ok = !fstatat(dirfd, run_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+             !unlinkat(dirfd, run_name, 0);
+    close(dirfd);
+    return ok;
 }
 
 #endif

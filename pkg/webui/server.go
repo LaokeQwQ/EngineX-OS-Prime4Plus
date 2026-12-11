@@ -439,6 +439,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/logs", s.downloadLogs)
 	s.mux.HandleFunc("GET /api/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
+	s.sched = newAutoScheduler(s)
 	s.fan = newFanController(thermalSysRoot, func() string {
 		if s.inSafeMode() {
 			return "auto"
@@ -447,11 +448,17 @@ func New(cfg Config, jobs *Jobs) *Server {
 		defer s.uiMu.Unlock()
 		return s.loadUI().FanMode
 	})
+	s.fan.getSchedTier = func() string {
+		s.uiMu.Lock()
+		v := s.loadUI()
+		s.uiMu.Unlock()
+		tier, _, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, s.inSafeMode())
+		return tier
+	}
 	s.reclaim = newMemReclaimer(s)
 	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
 		s.fan.start()
 	}
-	s.sched = newAutoScheduler(s)
 	if isDeckStateDir(cfg.StateDir) {
 		s.reclaim.Start()
 		s.sched.start()

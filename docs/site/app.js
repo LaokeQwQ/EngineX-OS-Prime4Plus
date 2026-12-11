@@ -155,8 +155,22 @@
       const nodes = [];
       while (w.nextNode()) if (re.test(w.currentNode.nodeValue)) nodes.push(w.currentNode), (re.lastIndex = 0);
       nodes.forEach((n) => {
+        const text = n.nodeValue || "";
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+          const mk = document.createElement("mark");
+          mk.textContent = m[0];
+          frag.appendChild(mk);
+          last = m.index + m[0].length;
+          if (!m[0].length) break;
+        }
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
         const span = document.createElement("span");
-        span.innerHTML = esc(n.nodeValue).replace(new RegExp(esc(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), (m) => `<mark>${m}</mark>`);
+        span.appendChild(frag);
         n.replaceWith(span);
       });
     });

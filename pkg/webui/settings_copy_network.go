@@ -11,6 +11,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,13 +83,20 @@ func (s *Server) copyPeers() []string {
 	return peers
 }
 
-func (s *Server) copyKnownPeer(ip string) bool {
+func (s *Server) copyKnownPeerIP(ip string) (string, bool) {
 	for _, peer := range s.copyPeers() {
 		if peer == ip {
-			return true
+			if addr, err := netip.ParseAddr(peer); err == nil && addr.IsValid() {
+				return addr.String(), true
+			}
 		}
 	}
-	return false
+	return "", false
+}
+
+func (s *Server) copyKnownPeer(ip string) bool {
+	_, ok := s.copyKnownPeerIP(ip)
+	return ok
 }
 
 func (s *Server) copyPeerURL(ip, path string) string {
@@ -95,7 +104,12 @@ func (s *Server) copyPeerURL(ip, path string) string {
 	if port == 0 {
 		port = 8080
 	}
-	return "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + path
+	u := url.URL{
+		Scheme: "http",
+		Host:   net.JoinHostPort(ip, strconv.Itoa(port)),
+		Path:   path,
+	}
+	return u.String()
 }
 
 func decodeCopyRequest(w http.ResponseWriter, r *http.Request, into any) error {
@@ -112,8 +126,8 @@ func decodeCopyRequest(w http.ResponseWriter, r *http.Request, into any) error {
 }
 
 func (s *Server) settingsCopyRequest(w http.ResponseWriter, r *http.Request) {
-	ip := copyRemoteIP(r)
-	if !s.copyKnownPeer(ip) {
+	ip, ok := s.copyKnownPeerIP(copyRemoteIP(r))
+	if !ok {
 		fail(w, 403, errors.New("requester is not a discovered EngineX peer"))
 		return
 	}
@@ -163,16 +177,17 @@ func (s *Server) settingsCopyTransfer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) copyBegin(ip string) error {
-	if !s.copyKnownPeer(ip) {
+	peerIP, ok := s.copyKnownPeerIP(ip)
+	if !ok {
 		return errors.New("source is not a discovered EngineX peer")
 	}
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	p := &copyPeerRequest{Token: hex.EncodeToString(nonce[:]), Peer: ip, Expires: time.Now().Add(time.Minute)}
+	p := &copyPeerRequest{Token: hex.EncodeToString(nonce[:]), Peer: peerIP, Expires: time.Now().Add(time.Minute)}
 	b, _ := json.Marshal(map[string]string{"token": p.Token})
-	response, err := copyPeerHTTP.Post(s.copyPeerURL(ip, "/peer/settings-copy/request"), "application/json", bytes.NewReader(b))
+	response, err := copyPeerHTTP.Post(s.copyPeerURL(peerIP, "/peer/settings-copy/request"), "application/json", bytes.NewReader(b))
 	if err != nil {
 		return errors.New("could not reach source deck")
 	}

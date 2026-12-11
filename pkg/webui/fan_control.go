@@ -24,11 +24,16 @@ var (
 var jc11sFanPWMLevels = [7]int{0, 77, 95, 109, 125, 157, 255}
 
 const (
-	fanControlInterval = 3 * time.Second
-	fanHysteresisC     = 3.0
-	fanSafetyWarnTempC = 85.0
-	fanSafetyCritTempC = 90.0
-	fanDefaultMaxState = 6
+	fanControlInterval      = 3 * time.Second
+	fanControlHotInterval   = 1500 * time.Millisecond
+	fanControlQuietInterval = 4 * time.Second
+	fanHysteresisC          = 3.0
+	fanBoostLeadTempC       = 6.0
+	fanBoostPreCoolMinTempC = 48.0
+	fanAdaptiveHotTempC     = 74.0
+	fanSafetyWarnTempC      = 85.0
+	fanSafetyCritTempC      = 90.0
+	fanDefaultMaxState      = 6
 )
 
 type fanCurvePoint struct {
@@ -47,9 +52,9 @@ var (
 		{85, 6},
 	}
 	fanCurveQuiet = []fanCurvePoint{
-		{65, 1},
-		{74, 2},
-		{80, 3},
+		{62, 1},
+		{70, 2},
+		{77, 3},
 		{85, 5},
 		{90, 6},
 	}
@@ -91,21 +96,26 @@ type thermalHardware struct {
 }
 
 type fanController struct {
-	mu            sync.Mutex
-	sysRoot       string
-	hw            thermalHardware
-	getMode       func() string
-	curState      int
-	hasState      bool
-	userMode      bool // true when we have switched thermal zones to user_space
-	pwmManual     bool // true when we have switched hwmon pwm1_enable to 1 (manual)
-	origPWMEnable string
-	interval      time.Duration
-	wake          chan struct{}
-	stop          chan struct{}
-	stopOnce      sync.Once
-	started       bool
-	wg            sync.WaitGroup
+	mu               sync.Mutex
+	sysRoot          string
+	hw               thermalHardware
+	getMode          func() string
+	getSchedTier     func() string
+	curState         int
+	hasState         bool
+	lastMode         string
+	lastWrittenState int
+	hasWrittenState  bool
+	nextPoll         time.Duration
+	userMode         bool // true when we have switched thermal zones to user_space
+	pwmManual        bool // true when we have switched hwmon pwm1_enable to 1 (manual)
+	origPWMEnable    string
+	interval         time.Duration
+	wake             chan struct{}
+	stop             chan struct{}
+	stopOnce         sync.Once
+	started          bool
+	wg               sync.WaitGroup
 }
 
 func readTrimmedFile(path string) string {
@@ -280,6 +290,10 @@ func evalCurveWithHysteresis(curve []fanCurvePoint, tempC float64, curState int,
 // computeFanTargetState computes the safe cooling state 0..maxState with 3 C
 // step-down hysteresis and unconditional >=85 C / >=90 C thermal safety overrides.
 func computeFanTargetState(mode string, tempC float64, curState int, hasState bool, maxState int) int {
+	return computeFanTargetStateWithSched(mode, "", tempC, curState, hasState, maxState)
+}
+
+func computeFanTargetStateWithSched(mode, schedTier string, tempC float64, curState int, hasState bool, maxState int) int {
 	if maxState <= 0 {
 		maxState = fanDefaultMaxState
 	}
@@ -288,7 +302,11 @@ func computeFanTargetState(mode string, tempC float64, curState int, hasState bo
 	case "max":
 		target = maxState
 	case "cool":
-		target = evalCurveWithHysteresis(fanCurveCool, tempC, curState, hasState, maxState)
+		evalTemp := tempC
+		if schedTier == "boost" && tempC >= fanBoostPreCoolMinTempC {
+			evalTemp = tempC + fanBoostLeadTempC
+		}
+		target = evalCurveWithHysteresis(fanCurveCool, evalTemp, curState, hasState, maxState)
 	case "quiet":
 		target = evalCurveWithHysteresis(fanCurveQuiet, tempC, curState, hasState, maxState)
 	default:
@@ -306,12 +324,23 @@ func computeFanTargetState(mode string, tempC float64, curState int, hasState bo
 	return min(max(target, 0), maxState)
 }
 
+func fanPollInterval(mode, schedTier string, maxC float64, tempValid bool) time.Duration {
+	if !tempValid || mode == "max" || schedTier == "boost" || maxC >= fanAdaptiveHotTempC {
+		return fanControlHotInterval
+	}
+	if mode == "cool" {
+		return fanControlInterval
+	}
+	return fanControlQuietInterval
+}
+
 func newFanController(sysRoot string, getMode func() string) *fanController {
 	return &fanController{
 		sysRoot:  sysRoot,
 		hw:       discoverThermalHardware(sysRoot),
 		getMode:  getMode,
 		interval: fanControlInterval,
+		nextPoll: fanControlInterval,
 		wake:     make(chan struct{}, 1),
 		stop:     make(chan struct{}),
 	}
@@ -376,12 +405,21 @@ func (fc *fanController) setHwmonManual(manual bool) {
 }
 
 func (fc *fanController) writeFanState(state int) {
+	if fc.hasWrittenState && fc.lastWrittenState == state {
+		return
+	}
 	if fc.hw.coolingDir != "" {
-		_ = os.WriteFile(filepath.Join(fc.hw.coolingDir, "cur_state"), []byte(strconv.Itoa(state)+"\n"), 0o644)
+		if err := os.WriteFile(filepath.Join(fc.hw.coolingDir, "cur_state"), []byte(strconv.Itoa(state)+"\n"), 0o644); err == nil {
+			fc.lastWrittenState = state
+			fc.hasWrittenState = true
+		}
 		return
 	}
 	if fc.hw.hwmonPWM != "" {
-		_ = os.WriteFile(fc.hw.hwmonPWM, []byte(strconv.Itoa(fanStateToPWM(state, fc.hw.maxState))+"\n"), 0o644)
+		if err := os.WriteFile(fc.hw.hwmonPWM, []byte(strconv.Itoa(fanStateToPWM(state, fc.hw.maxState))+"\n"), 0o644); err == nil {
+			fc.lastWrittenState = state
+			fc.hasWrittenState = true
+		}
 	}
 }
 
@@ -437,15 +475,33 @@ func (fc *fanController) readTemps() (cpuC, gpuC, maxC float64, valid bool) {
 // step runs one control cycle (safe to call directly in unit tests).
 func (fc *fanController) step() {
 	fc.mu.Lock()
+	available := fc.hw.available
+	getMode := fc.getMode
+	getSchedTier := fc.getSchedTier
+	fc.mu.Unlock()
+	if !available {
+		return
+	}
+
+	mode := "auto"
+	if getMode != nil {
+		if m := getMode(); slices.Contains(uiFanModes, m) {
+			mode = m
+		}
+	}
+	schedTier := ""
+	if getSchedTier != nil {
+		schedTier = getSchedTier()
+	}
+
+	fc.mu.Lock()
 	defer fc.mu.Unlock()
 	if !fc.hw.available {
 		return
 	}
-	mode := "auto"
-	if fc.getMode != nil {
-		if m := fc.getMode(); slices.Contains(uiFanModes, m) {
-			mode = m
-		}
+	if mode != fc.lastMode {
+		fc.hasState = false
+		fc.lastMode = mode
 	}
 	if mode == "auto" {
 		// Ensure zones are on step_wise (even if left in user_space from a prior run)
@@ -454,6 +510,8 @@ func (fc *fanController) step() {
 		fc.setHwmonManual(false)
 		fc.userMode = false
 		fc.hasState = false
+		fc.hasWrittenState = false
+		fc.nextPoll = fanControlQuietInterval
 		return
 	}
 	if mode == "max" {
@@ -463,6 +521,7 @@ func (fc *fanController) step() {
 		fc.curState = fc.hw.maxState
 		fc.hasState = true
 		fc.writeFanState(fc.hw.maxState)
+		fc.nextPoll = fanControlHotInterval
 		return
 	}
 	// cool / quiet require at least one valid thermal sensor reading. Whenever no
@@ -476,15 +535,31 @@ func (fc *fanController) step() {
 		fc.curState = fc.hw.maxState
 		fc.hasState = true
 		fc.writeFanState(fc.hw.maxState)
+		fc.nextPoll = fanControlHotInterval
 		return
 	}
 	fc.setZonesPolicy("user_space")
 	fc.setHwmonManual(true)
 	fc.userMode = true
-	target := computeFanTargetState(mode, maxC, fc.curState, fc.hasState, fc.hw.maxState)
+	target := computeFanTargetStateWithSched(mode, schedTier, maxC, fc.curState, fc.hasState, fc.hw.maxState)
 	fc.curState = target
 	fc.hasState = true
 	fc.writeFanState(target)
+	fc.nextPoll = fanPollInterval(mode, schedTier, maxC, true)
+}
+
+func (fc *fanController) currentPollInterval(fallback time.Duration) time.Duration {
+	fc.mu.Lock()
+	next := fc.nextPoll
+	override := fc.interval
+	fc.mu.Unlock()
+	if override > 0 && override != fanControlInterval {
+		return override
+	}
+	if next > 0 {
+		return next
+	}
+	return fallback
 }
 
 func (fc *fanController) start() {
@@ -504,16 +579,25 @@ func (fc *fanController) start() {
 	go func() {
 		defer fc.wg.Done()
 		fc.step()
-		tk := time.NewTicker(interval)
+		curPoll := fc.currentPollInterval(interval)
+		tk := time.NewTicker(curPoll)
 		defer tk.Stop()
+		syncTicker := func() {
+			if next := fc.currentPollInterval(interval); next != curPoll && next > 0 {
+				curPoll = next
+				tk.Reset(curPoll)
+			}
+		}
 		for {
 			select {
 			case <-fc.stop:
 				return
 			case <-fc.wake:
 				fc.step()
+				syncTicker()
 			case <-tk.C:
 				fc.step()
+				syncTicker()
 			}
 		}
 	}()
@@ -540,6 +624,7 @@ func (fc *fanController) Close() {
 		fc.setZonesPolicy("step_wise")
 		fc.setHwmonManual(false)
 		fc.userMode = false
+		fc.hasWrittenState = false
 	}
 	fc.mu.Unlock()
 }

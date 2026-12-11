@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -56,6 +57,7 @@ var installerExecutable = os.Executable
 // options are the flags plus the seams the tests point at real local things.
 type options struct {
 	Bundle, Backup, Key, Password string
+	SSHHostKey                    string
 	Repo, API                     string
 	Mirror                        string   // auto, gh-proxy, or off
 	MirrorBase                    string   // optional GH-Proxy base override for tests (default https://gh-proxy.org/)
@@ -76,6 +78,8 @@ type options struct {
 	In                            io.Reader
 	ListUSB                       func(context.Context) string // host USB devices, one "vid:pid name" per line
 	hinted                        map[string]bool
+	sshHostKeyMu                  sync.Mutex
+	sshHostKeys                   map[string]string
 	mirrorMu                      sync.Mutex
 	chinaChecked                  bool
 	chinaCheckedAt                time.Time
@@ -902,6 +906,46 @@ func mtime(p string) time.Time {
 
 // ---- mode A: SSH ------------------------------------------------------------
 
+func formatSSHHostKeySHA256(key ssh.PublicKey) string {
+	return ssh.FingerprintSHA256(key)
+}
+
+func (o *options) sshHostKeyCallback(ip string) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if key == nil {
+			return errors.New("ssh: server presented empty host key")
+		}
+		gotFP := formatSSHHostKeySHA256(key)
+		want := strings.TrimSpace(o.SSHHostKey)
+		if want != "" {
+			if !strings.HasPrefix(want, "SHA256:") {
+				rawHex := sha256.Sum256(key.Marshal())
+				gotHex := hex.EncodeToString(rawHex[:])
+				if subtle.ConstantTimeCompare([]byte(strings.ToLower(want)), []byte(gotHex)) == 1 {
+					return nil
+				}
+			}
+			if subtle.ConstantTimeCompare([]byte(want), []byte(gotFP)) != 1 {
+				return fmt.Errorf("ssh: host key mismatch for %s (got %s, want %s)", ip, gotFP, want)
+			}
+			return nil
+		}
+		o.sshHostKeyMu.Lock()
+		defer o.sshHostKeyMu.Unlock()
+		if o.sshHostKeys == nil {
+			o.sshHostKeys = map[string]string{}
+		}
+		if prev, ok := o.sshHostKeys[ip]; ok {
+			if subtle.ConstantTimeCompare([]byte(prev), []byte(gotFP)) != 1 {
+				return fmt.Errorf("ssh: host key changed mid-session for %s (was %s, now %s)", ip, prev, gotFP)
+			}
+			return nil
+		}
+		o.sshHostKeys[ip] = gotFP
+		return nil
+	}
+}
+
 func dialSSH(ctx context.Context, o *options, ip string) (*ssh.Client, error) {
 	var auth []ssh.AuthMethod
 	var signers []ssh.Signer
@@ -941,8 +985,7 @@ func dialSSH(ctx context.Context, o *options, ip string) (*ssh.Client, error) {
 		return p, nil
 	}), len(passwords)))
 	cfg := &ssh.ClientConfig{User: "root", Auth: auth, Timeout: 5 * time.Second,
-		// shortcut: decks are reflashed and get new host keys, and this is a LAN install; pin keys if this ever runs over a WAN.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+		HostKeyCallback: o.sshHostKeyCallback(ip)}
 	addr := net.JoinHostPort(ip, strconv.Itoa(o.SSHPort))
 	conn, err := (&net.Dialer{Timeout: cfg.Timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -1868,6 +1911,7 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Backup, "userdata-backup", "", "mode B: a backup image of the deck's data partition to inject into (keeps the user's files; if omitted, a fresh partition is created)")
 	fs.StringVar(&o.Key, "key", "", "mode A: SSH private key (default ~/.ssh/id_*; password denon is also tried)")
 	fs.StringVar(&o.Password, "password", "", "mode A: SSH password for root")
+	fs.StringVar(&o.SSHHostKey, "ssh-host-key", "", "mode A: optional expected SSH host key SHA-256 fingerprint (default: session TOFU)")
 	fs.StringVar(&o.Repo, "repo", defaultGitHubRepo, "GitHub repository to download from")
 	fs.StringVar(&o.Mirror, "mirror", defaultMirrorMode, "GitHub download mirror mode: auto (China IP GH-Proxy acceleration + fallback), gh-proxy, or off")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")

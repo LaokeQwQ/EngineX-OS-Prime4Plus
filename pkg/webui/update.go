@@ -1205,9 +1205,10 @@ func unpackBundleReader(r io.Reader, dir string) (string, error) {
 		if strings.Contains(name, "..") || strings.Contains(name, "\\") {
 			return "", bad
 		}
-		dirClean := filepath.Clean(dir) + string(filepath.Separator)
-		dest := filepath.Clean(filepath.Join(dir, filepath.FromSlash(name)))
-		if !strings.HasPrefix(dest, dirClean) {
+		dirClean := filepath.Clean(dir)
+		dest := filepath.Clean(filepath.Join(dirClean, filepath.FromSlash(name)))
+		rel, rErr := filepath.Rel(dirClean, dest)
+		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(dest, dirClean+string(filepath.Separator)) {
 			return "", bad
 		}
 		switch h.Typeflag {

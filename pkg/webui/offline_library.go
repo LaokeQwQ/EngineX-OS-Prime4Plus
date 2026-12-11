@@ -351,7 +351,12 @@ func resolveOfflineFilePath(streamDir, candidate string) (string, os.FileInfo, e
 	if strings.HasPrefix(filepath.Base(realPath), ".") {
 		return "", nil, errors.New("offline: hidden files cannot be accessed")
 	}
-	st, err := os.Stat(realPath)
+	root, err := os.OpenRoot(rootReal)
+	if err != nil {
+		return "", nil, err
+	}
+	defer root.Close()
+	st, err := root.Stat(relReal)
 	if err != nil {
 		return "", nil, err
 	}

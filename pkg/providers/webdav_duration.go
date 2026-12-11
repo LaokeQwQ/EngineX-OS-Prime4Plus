@@ -115,7 +115,12 @@ func (p *SelfHostedProvider) webdavFetchRange(ctx context.Context, trackID, sign
 
 	var resp *http.Response
 	if signedURL != "" {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, signedURL, nil)
+		su, serr := url.Parse(strings.TrimSpace(signedURL))
+		if serr != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" || su.User != nil || disallowedSelfHostedHost(su.Hostname()) {
+			return nil, 0, signedURL, errors.New("webdav: invalid range redirect URL")
+		}
+		cleanSigned := (&url.URL{Scheme: su.Scheme, Host: su.Host, Path: su.Path, RawPath: su.RawPath, RawQuery: su.RawQuery}).String()
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, cleanSigned, nil)
 		if rerr != nil {
 			return nil, 0, signedURL, redactURLError(rerr)
 		}
@@ -123,17 +128,21 @@ func (p *SelfHostedProvider) webdavFetchRange(ctx context.Context, trackID, sign
 		c := *p.httpClient()
 		c.Jar = nil
 		resp, err = c.Do(req)
-		resolvedSigned = signedURL
+		resolvedSigned = cleanSigned
 	} else {
 		baseU, berr := validateBaseURL("webdav", p.cfg.URL)
 		if berr != nil {
 			return nil, 0, "", berr
 		}
 		targetU, uerr := resolveWebDAVURL(p.cfg.URL, trackID)
-		if uerr != nil {
+		if uerr != nil || disallowedSelfHostedHost(targetU.Hostname()) {
+			if uerr == nil {
+				uerr = errors.New("webdav: target host is not allowed")
+			}
 			return nil, 0, "", uerr
 		}
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, targetU.String(), nil)
+		cleanTarget := (&url.URL{Scheme: targetU.Scheme, Host: targetU.Host, Path: targetU.Path, RawPath: targetU.RawPath, RawQuery: targetU.RawQuery}).String()
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, cleanTarget, nil)
 		if rerr != nil {
 			return nil, 0, "", redactURLError(rerr)
 		}
@@ -146,10 +155,10 @@ func (p *SelfHostedProvider) webdavFetchRange(ctx context.Context, trackID, sign
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 				resp.Body.Close()
 			}
-			if locErr != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil {
+			if locErr != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil || disallowedSelfHostedHost(loc.Hostname()) {
 				return nil, 0, "", errors.New("webdav: range redirect has no usable address")
 			}
-			resolvedSigned = loc.String()
+			resolvedSigned = (&url.URL{Scheme: loc.Scheme, Host: loc.Host, Path: loc.Path, RawPath: loc.RawPath, RawQuery: loc.RawQuery}).String()
 			offReq, rerr := http.NewRequestWithContext(ctx, http.MethodGet, resolvedSigned, nil)
 			if rerr != nil {
 				return nil, 0, "", redactURLError(rerr)

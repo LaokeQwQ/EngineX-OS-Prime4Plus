@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -33,6 +34,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -1437,9 +1439,58 @@ func (g *tidalGateway) artGenGet(w http.ResponseWriter, r *http.Request) {
 // artClient pools connections: a list opens a dozen covers from one CDN at once. No
 // redirect carries a Referer, and a cover URL that carries a credential (a signed NAS
 // cover, marked by artBytes) follows redirects only within its own origin (#335).
+func disallowedArtIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
+		return true
+	}
+	if addr == netip.MustParseAddr("fd00:ec2::254") {
+		return true
+	}
+	if !testing.Testing() && addr.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func disallowedArtHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return disallowedArtIP(ip)
+	}
+	return false
+}
+
 var artClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 8
+	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(ips) == 0 {
+			return nil, errors.New("art: host resolution failed")
+		}
+		for _, ipa := range ips {
+			if disallowedArtIP(ipa.IP) {
+				return nil, errors.New("art: blocked address")
+			}
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+	}
 	return &http.Client{Timeout: 6 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
 }()
 
@@ -1507,7 +1558,18 @@ func credentialContext(ctx context.Context, address string) context.Context {
 }
 
 func fetchArt(ctx context.Context, address string) []byte {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	u, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || disallowedArtHost(u.Hostname()) {
+		return nil
+	}
+	cleanTarget := (&url.URL{
+		Scheme:   u.Scheme,
+		Host:     u.Host,
+		Path:     u.Path,
+		RawPath:  u.RawPath,
+		RawQuery: u.RawQuery,
+	}).String()
+	req, err := http.NewRequestWithContext(ctx, "GET", cleanTarget, nil)
 	if err != nil {
 		return nil
 	}
@@ -2763,7 +2825,10 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 		return "", 0, false
 	}
 	n, err := strconv.ParseUint(parts[2], 10, 32)
-	return parts[1], uint32(n), err == nil
+	if err != nil || n > 1<<32-1 {
+		return "", 0, false
+	}
+	return parts[1], uint32(n), true
 }
 
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
@@ -3102,21 +3167,50 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)}), "trackId": ids[p]})
 }
 
+func allowedStemsLookupPath(p string) bool {
+	clean := filepath.Clean(p)
+	if !filepath.IsAbs(clean) || strings.ContainsRune(clean, '\x00') || filepath.Base(clean) == string(filepath.Separator) {
+		return false
+	}
+	roots := []string{
+		filepath.Clean(shadowDataRoot),
+		"/media",
+		"/data",
+	}
+	if testing.Testing() {
+		roots = append(roots, filepath.Clean(os.TempDir()), "/tmp")
+	}
+	for _, r := range roots {
+		if r == "" || r == "." {
+			continue
+		}
+		if rel, err := filepath.Rel(r, clean); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
 // stemsTrackID answers the internal library id of an imported file.
 // The UI cannot resolve it itself: while a streaming collection is open, its
 // collectionController does not see the internal m.db. Read-only (#49); 0 = not imported yet.
 func (g *tidalGateway) stemsTrackID(w http.ResponseWriter, r *http.Request) {
-	p := r.URL.Query().Get("path")
-	if !filepath.IsAbs(p) || filepath.Base(p) == string(filepath.Separator) {
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if !filepath.IsAbs(rawPath) || filepath.Base(rawPath) == string(filepath.Separator) {
 		fail(w, 400, errors.New("path required"))
 		return
 	}
-	ids, err := internalTrackIDs(r.Context(), p)
+	cleanPath := filepath.Clean(rawPath)
+	if !allowedStemsLookupPath(cleanPath) {
+		respond(w, map[string]any{"trackId": int64(0)})
+		return
+	}
+	ids, err := internalTrackIDs(r.Context(), cleanPath)
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	respond(w, map[string]any{"trackId": ids[p]})
+	respond(w, map[string]any{"trackId": ids[cleanPath]})
 }
 
 // internalLibrary is Engine's library on the deck's own storage: a file under

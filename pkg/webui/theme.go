@@ -1007,17 +1007,22 @@ func (s *Server) findAssetLocked(prefix string, exts []string, preferredFile str
 }
 
 func findAssetInDir(dir, prefix string, exts []string, preferredFile string) (file, mimeType string, size int64, ok bool) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", "", 0, false
+	}
+	defer root.Close()
 	if preferredFile != "" {
 		if ext, valid := isAllowedAssetFilename(prefix, preferredFile, exts); valid {
-			if sz, exists := regularFileSize(filepath.Join(dir, preferredFile)); exists {
-				return preferredFile, extToMIME[ext], sz, true
+			if st, serr := root.Lstat(preferredFile); serr == nil && st.Mode().IsRegular() {
+				return preferredFile, extToMIME[ext], st.Size(), true
 			}
 		}
 	}
 	for _, ext := range exts {
 		name := prefix + "." + ext
-		if sz, exists := regularFileSize(filepath.Join(dir, name)); exists {
-			return name, extToMIME[ext], sz, true
+		if st, serr := root.Lstat(name); serr == nil && st.Mode().IsRegular() {
+			return name, extToMIME[ext], st.Size(), true
 		}
 	}
 	return "", "", 0, false
@@ -1053,6 +1058,30 @@ func swatchesFromColors(colors map[string]string) []string {
 
 func (s *Server) skinsDir() string {
 	return filepath.Join(s.uiDir(), dreamSkinsDirName)
+}
+
+func (s *Server) lookupSavedSkinDir(id string) (skinID, skinDir string, ok bool) {
+	if !skinSlugRE.MatchString(id) || strings.Contains(id, "..") || strings.ContainsAny(id, `/\`) {
+		return "", "", false
+	}
+	base := filepath.Clean(s.skinsDir())
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return "", "", false
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if name == id && skinSlugRE.MatchString(name) {
+			joined := filepath.Clean(filepath.Join(base, name))
+			if strings.HasPrefix(joined, base+string(filepath.Separator)) {
+				return name, joined, true
+			}
+		}
+	}
+	return "", "", false
 }
 
 // listSavedSkinsLocked returns all valid saved DreamSkins sorted by UpdatedAt desc, then ID.
@@ -2084,11 +2113,16 @@ func (s *Server) writeSkinPackDirLocked(id string, ct customThemeFile, bgData []
 }
 
 func (s *Server) applySavedSkinLocked(id string) error {
-	skinDir, err := safeSkinDir(s.skinsDir(), id)
-	if err != nil {
-		return err
+	skinID, skinDir, ok := s.lookupSavedSkinDir(id)
+	if !ok {
+		return os.ErrNotExist
 	}
-	themeBytes, err := os.ReadFile(filepath.Join(skinDir, "theme.json"))
+	skinRoot, err := os.OpenRoot(skinDir)
+	if err != nil {
+		return os.ErrNotExist
+	}
+	defer skinRoot.Close()
+	themeBytes, err := skinRoot.ReadFile("theme.json")
 	if err != nil {
 		return os.ErrNotExist
 	}
@@ -2097,7 +2131,7 @@ func (s *Server) applySavedSkinLocked(id string) error {
 		return errors.New("corrupt skin theme.json")
 	}
 	var mf savedSkinManifest
-	if mb, err := os.ReadFile(filepath.Join(skinDir, "manifest.json")); err == nil {
+	if mb, err := skinRoot.ReadFile("manifest.json"); err == nil {
 		_ = json.Unmarshal(mb, &mf)
 	}
 
@@ -2108,7 +2142,7 @@ func (s *Server) applySavedSkinLocked(id string) error {
 
 	bgFile, _, _, hasBg := findAssetInDir(skinDir, "background", wallpaperExts, mf.BackgroundFile)
 	if hasBg && bgFile != "" {
-		bgBytes, err := os.ReadFile(filepath.Join(skinDir, bgFile))
+		bgBytes, err := skinRoot.ReadFile(bgFile)
 		if err != nil {
 			return err
 		}
@@ -2142,7 +2176,7 @@ func (s *Server) applySavedSkinLocked(id string) error {
 		return err
 	}
 
-	ct.ActiveSkinID = id
+	ct.ActiveSkinID = skinID
 	if err := s.saveCustomThemeLocked(ct); err != nil {
 		return err
 	}
@@ -2307,13 +2341,16 @@ func (s *Server) handleSkinSave(w http.ResponseWriter, r *http.Request) {
 					bgExt = ext
 				}
 			}
-		} else if existingDir, err := safeSkinDir(s.skinsDir(), id); err == nil {
+		} else if _, existingDir, ok := s.lookupSavedSkinDir(id); ok {
 			if existingBg, _, _, ok := findAssetInDir(existingDir, "background", wallpaperExts, ""); ok {
-				if b, err := os.ReadFile(filepath.Join(existingDir, existingBg)); err == nil {
-					if ext, _, valid := detectImageFormat(b, false); valid {
-						bgData = b
-						bgExt = ext
+				if root, rerr := os.OpenRoot(existingDir); rerr == nil {
+					if b, err := root.ReadFile(existingBg); err == nil {
+						if ext, _, valid := detectImageFormat(b, false); valid {
+							bgData = b
+							bgExt = ext
+						}
 					}
+					_ = root.Close()
 				}
 			}
 		}
@@ -2343,16 +2380,22 @@ func (s *Server) handleSkinArtGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	skinDir, err := safeSkinDir(s.skinsDir(), id)
-	if err != nil {
+	_, skinDir, ok := s.lookupSavedSkinDir(id)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	s.themeMu.Lock()
 	file, mimeType, _, ok := findAssetInDir(skinDir, "background", wallpaperExts, "")
 	var data []byte
+	var err error
 	if ok {
-		data, err = os.ReadFile(filepath.Join(skinDir, file))
+		if root, rerr := os.OpenRoot(skinDir); rerr == nil {
+			data, err = root.ReadFile(file)
+			_ = root.Close()
+		} else {
+			err = rerr
+		}
 	}
 	s.themeMu.Unlock()
 	if !ok || err != nil {
@@ -2393,23 +2436,30 @@ func (s *Server) handleSkinDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	skinDir, err := safeSkinDir(s.skinsDir(), id)
-	if err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid skin id"))
+	skinID, _, ok := s.lookupSavedSkinDir(id)
+	if !ok {
+		if !skinSlugRE.MatchString(id) {
+			fail(w, http.StatusBadRequest, errors.New("invalid skin id"))
+			return
+		}
+		http.NotFound(w, r)
 		return
 	}
 	s.themeMu.Lock()
 	defer s.themeMu.Unlock()
-	if _, err := os.Stat(skinDir); os.IsNotExist(err) {
+	skinsRoot, err := os.OpenRoot(s.skinsDir())
+	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
-	if err := os.RemoveAll(skinDir); err != nil {
-		fail(w, http.StatusInternalServerError, err)
+	rmErr := skinsRoot.RemoveAll(skinID)
+	_ = skinsRoot.Close()
+	if rmErr != nil {
+		fail(w, http.StatusInternalServerError, rmErr)
 		return
 	}
 	ct := s.loadCustomThemeLocked()
-	if ct.ActiveSkinID == id {
+	if ct.ActiveSkinID == skinID {
 		ct.ActiveSkinID = ""
 		_ = s.saveCustomThemeLocked(ct)
 	}
@@ -2530,20 +2580,28 @@ func (s *Server) handleSkinExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	skinDir, err := safeSkinDir(s.skinsDir(), id)
-	if err != nil {
+	skinID, skinDir, ok := s.lookupSavedSkinDir(id)
+	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	s.themeMu.Lock()
-	themeBytes, err := os.ReadFile(filepath.Join(skinDir, "theme.json"))
+	skinRoot, err := os.OpenRoot(skinDir)
 	if err != nil {
+		s.themeMu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	themeBytes, err := skinRoot.ReadFile("theme.json")
+	if err != nil {
+		_ = skinRoot.Close()
 		s.themeMu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
 	ct, ok := parseCustomThemeJSON(themeBytes)
 	if !ok {
+		_ = skinRoot.Close()
 		s.themeMu.Unlock()
 		fail(w, http.StatusInternalServerError, errors.New("corrupt skin"))
 		return
@@ -2551,7 +2609,7 @@ func (s *Server) handleSkinExport(w http.ResponseWriter, r *http.Request) {
 	var bgData []byte
 	bgExt := ""
 	if bgFile, _, _, hasBg := findAssetInDir(skinDir, "background", wallpaperExts, ""); hasBg {
-		if b, err := os.ReadFile(filepath.Join(skinDir, bgFile)); err == nil {
+		if b, err := skinRoot.ReadFile(bgFile); err == nil {
 			if ext, _, valid := detectImageFormat(b, false); valid {
 				bgData = b
 				bgExt = ext
@@ -2563,15 +2621,16 @@ func (s *Server) handleSkinExport(w http.ResponseWriter, r *http.Request) {
 			bgExt = "jpg"
 		}
 	}
+	_ = skinRoot.Close()
 	slots := readDIYSlotsFromDir(skinDir)
 	s.themeMu.Unlock()
 
-	zipBytes, err := buildDreamSkinZip(id, ct, bgData, bgExt, slots)
+	zipBytes, err := buildDreamSkinZip(skinID, ct, bgData, bgExt, slots)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeZipResponse(w, id, zipBytes)
+	writeZipResponse(w, skinID, zipBytes)
 }
 
 func (s *Server) handleActiveSkinExport(w http.ResponseWriter, r *http.Request) {
