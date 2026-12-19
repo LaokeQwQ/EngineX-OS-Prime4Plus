@@ -26,6 +26,8 @@ import (
 var errAACNotVerified = errors.New("stems pipeline: renderer omitted PCM without hook verification")
 
 type pipeline struct {
+	zeroFrom    int64
+	inBase      int64
 	mu          sync.Mutex
 	heard       bool      // the worker sent its first byte of the Stems stream (workerHeard)
 	out         io.Writer // to Engine
@@ -81,7 +83,7 @@ var maxInFlight = 60.0
 const maxInFlightBytes = 24 << 20
 
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{}), resumeGen: 1}
+	p := &pipeline{zeroFrom: -1, out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{}), resumeGen: 1}
 	p.room = sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
@@ -222,6 +224,9 @@ func (p *pipeline) queueZero(n int) {
 	if n <= 0 {
 		return
 	}
+	if p.zeroFrom < 0 {
+		p.zeroFrom = p.returned
+	}
 	p.compact()
 	p.compactInput()
 	bytesLen := n * 4
@@ -255,17 +260,33 @@ func (p *pipeline) compactInput() {
 	if p.inHead == 0 || len(p.input) == 0 {
 		return
 	}
+	drop := p.inHead
+	if p.zeroFrom >= 0 && p.aac != nil {
+		covered := max(p.zeroFrom, p.aac.sentEnd())
+		if covered < p.returned {
+			if covered <= p.inBase {
+				drop = 0
+			} else {
+				drop = min(drop, int((covered-p.inBase)*4))
+			}
+		}
+	}
+	if drop <= 0 {
+		return
+	}
 	switch n := len(p.input[0]); {
-	case p.inHead == n:
+	case drop == n:
 		for c := range p.input {
 			p.input[c] = p.input[c][:0]
 		}
-		p.inHead = 0
-	case p.inHead >= n/2:
+		p.inBase += int64(drop / 4)
+		p.inHead -= drop
+	case drop >= n/2:
 		for c := range p.input {
-			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][p.inHead:])]
+			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][drop:])]
 		}
-		p.inHead = 0
+		p.inBase += int64(drop / 4)
+		p.inHead -= drop
 	}
 }
 
@@ -329,6 +350,32 @@ func (p *pipeline) goLocal() (int64, bool) {
 	if p.local != nil || p.ended || p.err != nil || p.maxBlock == 0 || ch < 1 || ch > 2 || !(rate >= 8000 && rate <= 192000) ||
 		p.nplanes != 0 && p.nplanes != 4*ch {
 		return 0, false
+	}
+	if p.zeroFrom >= 0 {
+		covered := p.zeroFrom
+		if p.aac != nil {
+			covered = max(covered, p.aac.sentEnd())
+		}
+		if p.eng.FramesOut > covered {
+			// Uncovered zero placeholder frames were already written to Engine; falling back would
+			// leave a silent audio hole in the saved .stems file.
+			return 0, false
+		}
+		if covered < p.returned {
+			rewindTo := max(p.eng.FramesOut, covered)
+			if rewindTo < p.inBase || len(p.input) != ch {
+				return 0, false
+			}
+			dropFrames := int(p.returned - rewindTo)
+			if dropFrames > p.queued() {
+				return 0, false
+			}
+			for i := range p.planes {
+				p.planes[i] = p.planes[i][:len(p.planes[i])-dropFrames*4]
+			}
+			p.returned = rewindTo
+			p.inHead = int((rewindTo - p.inBase) * 4)
+		}
 	}
 	if p.nplanes == 0 { // the renderer stopped before it said how wide its replies are: the deck says it now
 		if p.greeted {
@@ -431,7 +478,7 @@ func (p *pipeline) queued() int {
 
 // reply hands Engine up to n queued frames: the header and every plane in one write.
 func (p *pipeline) reply(n int) {
-	n = min(n, p.queued())
+	n = min(n, p.deliverableQueued())
 	b := strconv.AppendInt(append(p.rbuf[:0], "returnFrames="...), int64(n), 10)
 	b = append(b, '\n', '\n')
 	if n > 0 {
@@ -457,7 +504,7 @@ func (p *pipeline) finishBlock() {
 
 // flush sends every queued frame, in maxBlock pieces.
 func (p *pipeline) flush() {
-	for !p.hold && p.queued() > 0 {
+	for !p.hold && p.deliverableQueued() > 0 {
 		p.reply(p.maxBlock)
 	}
 }
@@ -994,4 +1041,19 @@ func (u *uploader) stop() {
 	u.stopped = true
 	u.cond.Broadcast()
 	u.mu.Unlock()
+}
+
+func (p *pipeline) deliverableQueued() int {
+	q := p.queued()
+	if q == 0 || p.zeroFrom < 0 || p.local != nil || p.final || p.aac == nil || p.aac.ended {
+		return q
+	}
+	safeUntil := max(p.zeroFrom, p.aac.lastEnd)
+	if safeUntil <= p.eng.FramesOut {
+		return 0
+	}
+	if avail := int(safeUntil - p.eng.FramesOut); avail < q {
+		return avail
+	}
+	return q
 }

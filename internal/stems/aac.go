@@ -48,6 +48,7 @@ const (
 )
 
 type aacLink struct {
+	lastSentEnd atomic.Int64
 	closeQueue  sync.Once
 	conn        *net.UnixConn
 	q           chan []byte
@@ -82,6 +83,7 @@ func dialHook() *aacLink {
 
 func newLink(c *net.UnixConn) *aacLink {
 	l := &aacLink{conn: c, q: make(chan []byte, 4096), sent: make(chan struct{}), verdictCh: make(chan struct{}), lastEnd: -1024}
+	l.lastSentEnd.Store(-1024)
 	go l.send()
 	go l.read()
 	return l
@@ -93,6 +95,9 @@ func (l *aacLink) send() {
 		if !l.gone.Load() {
 			if _, err := l.conn.Write(m); err != nil {
 				l.giveUp()
+			} else if len(m) >= 24 && m[0] == 'P' {
+				end := int64(binary.LittleEndian.Uint64(m[8:])) + int64(binary.LittleEndian.Uint64(m[16:]))
+				l.lastSentEnd.Store(end)
 			}
 		}
 		l.queued.Add(-int64(len(m)))
@@ -347,4 +352,11 @@ func (l *aacLink) drainForFallback() {
 		l.close()
 		l.giveUp()
 	}
+}
+
+func (l *aacLink) sentEnd() int64 {
+	if l == nil {
+		return -1024
+	}
+	return l.lastSentEnd.Load()
 }

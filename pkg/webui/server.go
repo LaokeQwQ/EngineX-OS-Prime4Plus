@@ -549,8 +549,6 @@ func New(cfg Config, jobs *Jobs) *Server {
 	})
 	s.mux.HandleFunc("GET /api/boot-report", s.downloadBootReport)
 	s.automix = newAutomixManager(s.automixConfigPath())
-	s.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
-	s.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
 
 	s.mux.HandleFunc("GET /api/update", s.update)
 	s.mux.HandleFunc("POST /api/ui", s.uiUpdate)
@@ -1361,19 +1359,6 @@ func (s *Server) tryAuthCheck(r *http.Request, match func() bool) (ok, locked bo
 				if now.Sub(v.first) > authWindow && !now.Before(v.until) {
 					delete(s.authFails, k)
 				}
-			}
-			for len(s.authFails) >= 4096 {
-				var oldestKey string
-				var oldestTime time.Time
-				for k, v := range s.authFails {
-					if oldestKey == "" || v.first.Before(oldestTime) {
-						oldestKey, oldestTime = k, v.first
-					}
-				}
-				if oldestKey == "" {
-					break
-				}
-				delete(s.authFails, oldestKey)
 			}
 		}
 		if len(s.authFails) < authEntryBudget {

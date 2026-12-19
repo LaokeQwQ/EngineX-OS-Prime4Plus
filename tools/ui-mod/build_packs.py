@@ -8684,6 +8684,7 @@ SERVICES_MAIN = """
 				const ck = "pioneerFx" + t.charAt(0).toUpperCase() + t.slice(1)
 				const ov = v[ck] !== undefined ? v[ck] : v["pioneer_fx_" + t]
 				if (ov !== undefined) scSetCfxOverride(t, ov)
+			}
 			if (v.pioneerFx !== undefined) { scPioneerFx = v.pioneerFx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
 			else if (v.pioneer_fx !== undefined) { scPioneerFx = v.pioneer_fx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
 			if (v.colorFxSlot !== undefined) { if (["all", "filter", "echo", "wash", "noise"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
@@ -20327,13 +20328,8 @@ def edits(dev: bool):
         # Keep the stock geometryTag and multi-screen image selection for every panel,
         # and layer the 60 fps GPU scene-graph ŽITO boot animation over the static fallback.
         ROOT + "Items/SplashScreen.qml": [
-            ("import QtQuick 2.0\n", "import QtQuick 2.15\n"),
             ("\t\tImage {\n\t\t\tsource:",
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
-            ("source: splashscreen.hasConfirmation && splashscreen.isReady",
-             "source: (!scBootAnim.visible || scBootAnim.bgFailed) ? (splashscreen.hasConfirmation && splashscreen.isReady"),
-            (": splashscreenLoader.source\n",
-             ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: !scBootAnim.visible || scBootAnim.opacity < 1\n"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("import QtQuick 2.0\n", "import QtQuick 2.12\n"),
             ("        readonly property bool isReady: PlanckGUI.views.splashScreenController.viewModel.isReady\n",

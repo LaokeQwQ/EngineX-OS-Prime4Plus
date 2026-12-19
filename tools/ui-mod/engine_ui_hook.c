@@ -12818,7 +12818,7 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
     }
 }
 #else
-static void install_stems_folder_row(uintptr_t base, size_t page) { (void)base; (void)page; }
+A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) { (void)base; (void)page; }
 #endif
 #endif
 

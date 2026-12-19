@@ -405,6 +405,16 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	if err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
-	return err
+	res, err := q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("hot cue update for track %d affected %d rows", trackID, n)
+	}
+	return nil
 }

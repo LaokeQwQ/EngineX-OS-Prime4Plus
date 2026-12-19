@@ -980,7 +980,7 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 // upgradeLocked swaps an installed internal mod for the staged newer version.
 func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 	state := m.loadStateLocked()
-	enabled := state.Mods[id].Enabled
+	enabled := state.Mods[id].Enabled && !state.Mods[id].Quarantined
 	if enabled && old.Valid {
 		if err := m.lifecycle(old, "stop"); err != nil {
 			log.Printf("mods: upgrade %s: ignoring failed stop of the old version: %v", id, err) // a broken old script must not block its own fix

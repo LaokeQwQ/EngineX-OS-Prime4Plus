@@ -1507,6 +1507,11 @@ func (s *SoundCloud) webMedia(ctx context.Context, id string, lossless bool) (So
 
 // signedAddress follows the API's redirect by hand, keeping credentials off the CDN.
 func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string, error) {
+	u, err := url.Parse(address)
+	base, baseErr := url.Parse(s.base())
+	if err != nil || baseErr != nil || !sameOrigin(u, base) {
+		return "", errors.New("soundcloud: invalid stream address")
+	}
 	h, err := s.headers(ctx)
 	if err != nil {
 		return "", err
@@ -1524,12 +1529,15 @@ func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string,
 	}
 	defer resp.Body.Close()
 	if location, err := resp.Location(); err == nil {
+		if (location.Scheme != "http" && location.Scheme != "https") || location.Host == "" {
+			return "", errors.New("soundcloud: invalid stream address")
+		}
 		return location.String(), nil
 	}
 	if resp.StatusCode == http.StatusOK {
 		return address, nil
 	}
-	return "", fmt.Errorf("soundcloud: stream refused: %w", StatusError(resp.StatusCode))
+	return "", errors.New("soundcloud: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
 }
 
 // segments reads an HLS playlist. An encrypted one is refused, not decrypted.

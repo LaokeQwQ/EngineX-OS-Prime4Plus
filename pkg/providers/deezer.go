@@ -114,7 +114,7 @@ func (d *Deezer) deezerRef(ctx context.Context, s string) string {
 // short link, whose redirects are followed only within Deezer's own hosts.
 func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	if IsDeezerUserID(raw) {
+	if deezerUserID.MatchString(raw) {
 		return raw, nil
 	}
 	if id := d.deezerRef(ctx, raw); id != "" {
@@ -124,7 +124,7 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	next, err := url.Parse(raw)
 	for hop := 0; err == nil && hop < 6; hop++ {
-		if next.Scheme != "https" || !deezerLinkHosts[next.Hostname()] {
+		if next.Scheme != "https" || next.User != nil || !deezerLinkHosts[next.Hostname()] {
 			break
 		}
 		req, e := http.NewRequestWithContext(ctx, "GET", next.String(), nil)
@@ -138,6 +138,9 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 		resp.Body.Close()
 		location, e := resp.Location()
 		if e != nil {
+			break
+		}
+		if location.Scheme != "https" || location.User != nil || !deezerLinkHosts[location.Hostname()] {
 			break
 		}
 		if id := d.deezerRef(ctx, location.String()); id != "" {

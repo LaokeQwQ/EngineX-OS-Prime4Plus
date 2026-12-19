@@ -3458,6 +3458,9 @@ func displayFileName(artist, title, ext string) string {
 		return strings.TrimSpace(v)
 	}
 	title, artist = clean(title), clean(artist)
+	if strings.Trim(strings.TrimSuffix(title, filepath.Ext(title)), ". ") == "" && (strings.EqualFold(filepath.Ext(title), ext) || strings.Trim(title, ". ") == "") {
+		return ""
+	}
 	if title == "" {
 		return ""
 	}

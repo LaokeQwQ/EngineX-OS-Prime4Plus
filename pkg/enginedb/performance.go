@@ -626,7 +626,37 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	samples := float64(sampleCount)
 	p := Performance{}
 	var e error
-	if len(a.Beats) == 1 {
+	// Keep PQT2 sub-millisecond positions on the upstream path. The PRIME
+	// import path also handles incomplete grids found in djay exports.
+	if !cuesOnly && len(a.BeatSubUS) == 0 && (len(a.Beats) == 0 && len(a.Cues) > 0 || len(a.Beats) > 0 && (a.Beats[0].Number == 0 || (len(a.Beats) < 16 && t.Duration > 0 && len(a.Cues) > 0))) {
+		positions, firstBeat := prepareBeatGrid(t, a, sr, samples, offset, cuesOnly)
+		if len(positions) >= 2 {
+			// Engine beatData natively supports negative pre-zero sample_position anchors
+			// (see stock samples and ParseDisplayPerformance), keeping bar-1 BPM exact.
+			var b bytes.Buffer
+			put(&b, big, float64(sr))
+			put(&b, big, samples)
+			b.WriteByte(1)
+			for grid := 0; grid < 2; grid++ {
+				put(&b, big, uint64(len(positions)))
+				for i, pos := range positions {
+					put(&b, little, pos)
+					put(&b, little, int64(i)+firstBeat-1)
+					next := uint32(1)
+					if i == len(positions)-1 {
+						next = 0
+					}
+					put(&b, little, next)
+					put(&b, little, uint32(0))
+				}
+			}
+			b.WriteByte(0)
+			p.Beats, e = QCompress(b.Bytes())
+			if e != nil {
+				return p, e
+			}
+		}
+	} else if len(a.Beats) == 1 {
 		p.Beats, e = encodeSingleBeatGrid(a.Beats[0], t.BPM, sr, samples, offset)
 		if e != nil {
 			return p, e
@@ -1001,3 +1031,206 @@ func WaveRGB(w rekordbox.Waveform, i int) [3]byte {
 }
 
 const maxTrackDurationSeconds = 86400.0
+
+func validGridBPM(bpm float64) bool {
+	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm >= 20 && bpm < 499.5
+}
+
+func beatTimeMS(b rekordbox.Beat) float64 {
+	ms := float64(b.TimeMS)
+	if b.SubUS > 0 && b.SubUS < 1000 {
+		ms += float64(b.SubUS) / 1000.0
+	}
+	return ms
+}
+
+func prepareBeatGrid(t rekordbox.Track, a *rekordbox.Analysis, sr int, samples, offset float64, cuesOnly bool) ([]float64, int64) {
+	srF := float64(sr)
+	if len(a.Beats) > 0 {
+		clean := make([]rekordbox.Beat, 0, len(a.Beats))
+		for i, beat := range a.Beats {
+			if math.IsNaN(beat.BPM) || math.IsInf(beat.BPM, 0) || beat.BPM < 0 {
+				beat.BPM = 0
+			}
+			if i == 0 {
+				clean = append(clean, beat)
+				continue
+			}
+			if beatTimeMS(beat) <= beatTimeMS(clean[len(clean)-1]) {
+				continue // skip duplicate/backtracking timestamps instead of degrading the track
+			}
+			clean = append(clean, beat)
+		}
+		rawPos := beatPositionsWithOffset(clean, srF, offset)
+		positions := make([]float64, 0, len(clean))
+		kept := make([]rekordbox.Beat, 0, len(clean))
+		for i, pos := range rawPos {
+			if math.IsNaN(pos) || math.IsInf(pos, 0) {
+				pos = beatTimeMS(clean[i])*srF/1000 - offset
+			}
+			if math.IsNaN(pos) || math.IsInf(pos, 0) {
+				continue
+			}
+			if len(positions) > 0 && pos <= positions[len(positions)-1] {
+				exact := beatTimeMS(clean[i])*srF/1000 - offset
+				if math.IsNaN(exact) || math.IsInf(exact, 0) || exact <= positions[len(positions)-1] {
+					continue
+				}
+				pos = exact
+			}
+			positions = append(positions, pos)
+			kept = append(kept, clean[i])
+		}
+		if len(positions) == 0 {
+			return nil, 0
+		}
+		firstBeat := int64(kept[0].Number)
+		if firstBeat < 1 {
+			firstBeat = 1
+		}
+		firstStep := 0.0
+		switch {
+		case validGridBPM(kept[0].BPM):
+			firstStep = 60 * srF / kept[0].BPM
+		case validGridBPM(t.BPM):
+			firstStep = 60 * srF / t.BPM
+		case len(positions) >= 2:
+			firstStep = positions[1] - positions[0]
+		default:
+			firstStep = 60 * srF / 120
+		}
+		stepSamples := 0.0
+		lastBPM := kept[len(kept)-1].BPM
+		switch {
+		case validGridBPM(lastBPM):
+			stepSamples = 60 * srF / lastBPM
+		case validGridBPM(t.BPM):
+			stepSamples = 60 * srF / t.BPM
+		case len(positions) >= 2:
+			stepSamples = positions[len(positions)-1] - positions[len(positions)-2]
+		default:
+			stepSamples = 60 * srF / 120
+		}
+		minStep, maxStep := 60*srF/500, 60*srF/20
+		if math.IsNaN(firstStep) || math.IsInf(firstStep, 0) || firstStep < minStep {
+			firstStep = minStep
+		} else if firstStep > maxStep {
+			firstStep = maxStep
+		}
+		if math.IsNaN(stepSamples) || math.IsInf(stepSamples, 0) || stepSamples < minStep {
+			stepSamples = minStep
+		} else if stepSamples > maxStep {
+			stepSamples = maxStep
+		}
+		origCount := len(positions)
+		// Extrapolate backward toward 0 when the beatgrid starts late so early Hot Cues
+		// before the first anchor still quantize cleanly, preserving downbeat bar phase.
+		if len(positions) < maxSynthBeatAnchors && positions[0] > 2*firstStep {
+			leadF := math.Floor(positions[0] / firstStep)
+			maxLead := maxSynthBeatAnchors - len(positions)
+			lead := maxLead
+			if !math.IsNaN(leadF) && !math.IsInf(leadF, 0) && leadF < float64(maxLead) {
+				lead = int(leadF)
+			}
+			if lead > 0 {
+				prefix := make([]float64, 0, lead+len(positions))
+				for k := lead; k >= 1; k-- {
+					p := positions[0] - float64(k)*firstStep
+					if len(prefix) > 0 && p <= prefix[len(prefix)-1] {
+						continue
+					}
+					if p < positions[0] {
+						prefix = append(prefix, p)
+					}
+				}
+				if added := len(prefix); added > 0 {
+					positions = append(prefix, positions...)
+					firstBeat = ((firstBeat-1-int64(added))%4+4)%4 + 1
+				}
+			}
+		}
+		// Engine rejects 1-anchor beatgrids ("beat grid must have at least two anchors").
+		// Emit at least 3 markers (beats_until_next == 1) so stock_oa never confuses it
+		// with a 2-marker stock OfflineAnalyzer grid.
+		if origCount == 1 {
+			base := positions[len(positions)-1]
+			for k := 1; len(positions) < maxSynthBeatAnchors; k++ {
+				nextPos := base + float64(k)*stepSamples
+				positions = append(positions, nextPos)
+				if len(positions) >= 3 && (samples <= 0 || nextPos >= samples) {
+					break
+				}
+			}
+		} else if samples > 0 && positions[len(positions)-1] < samples-2*stepSamples &&
+			(origCount >= 16 || (origCount >= 2 && samples >= 30*srF && positions[len(positions)-1] < 0.8*samples)) {
+			// Extend prematurely truncated real-track grids (including 2..15-beat truncated
+			// PQTZ grids on full-length tracks) so late-song Hot Cues align under Quantize.
+			base := positions[len(positions)-1]
+			for k := 1; len(positions) < maxSynthBeatAnchors; k++ {
+				nextPos := base + float64(k)*stepSamples
+				positions = append(positions, nextPos)
+				if nextPos >= samples {
+					break
+				}
+			}
+		}
+		return positions, firstBeat
+	}
+
+	// OneLibrary tracks exported with Hot Cues and valid BPM but no PQTZ beatgrid:
+	// synthesize a cue-phase-aligned constant-BPM grid so Quantize Hot Cues work immediately.
+	if cuesOnly || len(a.Cues) == 0 || !validGridBPM(t.BPM) || samples <= 0 {
+		return nil, 0
+	}
+	stepSamples := 60 * srF / t.BPM
+	anchor := -1.0
+	for _, c := range a.Cues {
+		if c.HotCue > 0 {
+			p := clampCueSample(c.TimeMS, sr, offset, samples)
+			if anchor < 0 || p < anchor {
+				anchor = p
+			}
+		}
+	}
+	if anchor < 0 {
+		for _, c := range a.Cues {
+			p := clampCueSample(c.TimeMS, sr, offset, samples)
+			if anchor < 0 || p < anchor {
+				anchor = p
+			}
+		}
+	}
+	if anchor < 0 {
+		anchor = 0
+	}
+	start := anchor - math.Floor(anchor/stepSamples)*stepSamples
+	if start < 0 || math.IsNaN(start) {
+		start = 0
+	}
+	capHint := maxSynthBeatAnchors
+	if est := samples/stepSamples + 4; !math.IsNaN(est) && !math.IsInf(est, 0) && est > 0 && est < float64(capHint) {
+		capHint = int(est)
+	}
+	positions := make([]float64, 0, capHint)
+	for k := 0; len(positions) < maxSynthBeatAnchors; k++ {
+		pos := start + float64(k)*stepSamples
+		positions = append(positions, pos)
+		if len(positions) >= 3 && pos >= samples {
+			break
+		}
+	}
+	return positions, 1
+}
+
+const maxSynthBeatAnchors = 20000
+
+func clampCueSample(ms uint32, sr int, offset, samples float64) float64 {
+	pos := float64(ms)*float64(sr)/1000 - offset
+	if math.IsNaN(pos) || math.IsInf(pos, 0) || pos < 0 {
+		pos = 0
+	}
+	if samples >= 5*float64(sr) && pos >= samples {
+		pos = max(0, samples-1)
+	}
+	return pos
+}

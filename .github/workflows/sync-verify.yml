@@ -31,7 +31,10 @@ jobs:
             go.mod
             go.sum
             /tmp/compile
+      - name: PRIME regression checks
+        run: go test -v -count=1 -timeout 90s -run 'TestPrime(SharedUpdate|RejectsOutdated|AggregateCPU)|TestAutoSched|TestThermalEndpoint|TestIMEUISettings|TestUpdateChecks|TestHookFeatureNames|TestBootReportStock|TestConsoleShowUI|TestPipelineRejects|TestAAC2Midstream|TestApplyPendingHotCue|TestR2_Encode|TestEncodePerformanceDjay|TestBuildPDBRejectsOversized|TestUpgradeDoesNotStart|TestModDigestDetects|TestLifecycleScript|TestPrimeHub' ./pkg/webui ./internal/stems ./pkg/enginedb ./pkg/prolink ./pkg/mods ./cmd/enginex-installer
       - name: Device storage fixtures
+        if: always()
         run: |
           go test -c ./pkg/webui -o /tmp/webui.test
           cd pkg/webui

@@ -2001,6 +2001,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	v.Board = board
 	v.BuildTag = currentBuildTag()
 	v.Player = playerBoards[board]
+	v.FourDeckRoleActive = s.activeRole(v)
 	v.Capabilities = deviceCapabilities(compat)
 	if s.isLegacy504Pack() {
 		v.Capabilities.JogWheel = false

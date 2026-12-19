@@ -234,6 +234,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
 		}
+		if link != nil {
+			link.drainForFallback()
+		}
 		at, ok := pipe.goLocal()
 		if !ok {
 			return why

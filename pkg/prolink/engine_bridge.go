@@ -2232,6 +2232,11 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 // format. It is shared by the deck write-back path and the generated Link
 // export path so metadata encoding stays identical.
 func BuildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte, error) {
+	for _, t := range tracks {
+		if len(t.Comment) > 4096 {
+			return nil, fmt.Errorf("rekordbox: track %d comment exceeds page size", t.ID)
+		}
+	}
 	return buildPDB(tracks, playlists)
 }
 
