@@ -428,9 +428,7 @@ func (c *Client) fetchCover(ctx context.Context, address string) ([]byte, string
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("cover: HTTP %d", resp.StatusCode)
 	}
-	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
-	data, err := io.ReadAll(io.LimitReader(sr, maxCoverBytes+1))
-	sr.Stop()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
 	if err != nil {
 		return nil, "", errors.New("cover: transfer interrupted")
 	}

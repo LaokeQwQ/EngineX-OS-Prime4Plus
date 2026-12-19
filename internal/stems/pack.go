@@ -56,7 +56,6 @@ type unpackWriter struct {
 	s        stream
 	channels int
 	cur      []byte
-	out      []byte
 	want     int
 	err      error
 }
@@ -66,12 +65,7 @@ func newUnpackWriter(w io.Writer) *unpackWriter {
 	u.s.keep = true
 	u.s.data = func(b []byte) {
 		if u.cur = append(u.cur, b...); len(u.cur) == u.want && u.err == nil {
-			need := u.want * 2
-			if cap(u.out) < need {
-				u.out = make([]byte, 0, need)
-			}
-			u.out = unpackSamples(u.out[:0], u.cur)
-			_, u.err = u.w.Write(u.out)
+			_, u.err = u.w.Write(unpackSamples(make([]byte, 0, u.want*2), u.cur))
 		}
 	}
 	return u
@@ -87,7 +81,7 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 			if err != nil || c == 0 {
 				return 0, errors.New("stems pack: bad init header")
 			}
-			u.channels = c
+			u.channels = int(c)
 			return 0, nil
 		}
 		if f["action"] != "block" {
@@ -97,7 +91,7 @@ func (u *unpackWriter) Write(b []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		u.want, u.cur = n*u.channels*2, u.cur[:0]
+		u.want, u.cur = int(n)*u.channels*2, u.cur[:0]
 		return int64(u.want), nil
 	})
 	return len(b), cmpErr(e, u.err)
@@ -110,7 +104,6 @@ type packWriter struct {
 	s          stream
 	planes     int // numReturnChannels: four stems per input channel
 	cur        []byte
-	out        []byte
 	want       int
 	err        error
 	aac        func([]byte) error
@@ -177,7 +170,7 @@ func (p *packWriter) Write(b []byte) (int, error) {
 			p.want, p.cur = 0, p.cur[:0]
 			return 0, nil
 		}
-		p.want, p.cur = n*p.planes*4, p.cur[:0]
+		p.want, p.cur = int(n)*p.planes*4, p.cur[:0]
 		return int64(p.want), nil
 	})
 	return len(b), cmpErr(e, p.err)

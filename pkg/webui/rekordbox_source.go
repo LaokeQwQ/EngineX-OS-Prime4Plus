@@ -374,10 +374,7 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string) ([]prolink.
 	if list == "all" {
 		rows, err = link.Tracks()
 	} else {
-		id, perr := strconv.ParseUint(list, 10, 32)
-		if perr != nil || id > 1<<32-1 {
-			return nil, "", errors.New("rekordbox: invalid playlist id")
-		}
+		id, _ := strconv.ParseUint(list, 10, 32)
 		rows, err = link.PlaylistTracks(uint32(id))
 	}
 	if len(rows) == 0 {
@@ -578,7 +575,7 @@ const rbxArtPixels = 1600 * 1600
 func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 	ip, n, _ := strings.Cut(strings.TrimPrefix(address, rbxCoverScheme), "/")
 	art, err := strconv.ParseUint(n, 10, 32)
-	if host := g.s.rekordboxHost(); err != nil || art == 0 || art > 1<<32-1 || host == nil || host.IP != ip {
+	if host := g.s.rekordboxHost(); err != nil || art == 0 || host == nil || host.IP != ip {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, rbxArtTime)
@@ -605,90 +602,10 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 		link.Close()
 	}
 	rbxArtRelease()
-	if err != nil || len(data) > maxArtBytes {
-		return nil
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width*cfg.Height > rbxArtPixels || format != "jpeg" && format != "png" {
-		return nil
-	}
-	if format == "jpeg" {
-		if !validCompleteJPEG(data) {
-			return nil
-		}
-		return data
-	}
-	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
 	}
-	var b bytes.Buffer
-	if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) != nil || b.Len() > maxArtBytes {
-		return nil
-	}
-	return b.Bytes()
-}
-
-// validCompleteJPEG verifies a JPEG stream's segment framing and trailing EOI
-// marker (FF D9) without decoding a full RGBA pixel buffer in RAM.
-func validCompleteJPEG(data []byte) bool {
-	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
-		return false
-	}
-	i := 2
-	sawSOS := false
-	for i < len(data) {
-		if data[i] != 0xff {
-			return false
-		}
-		for i < len(data) && data[i] == 0xff {
-			i++
-		}
-		if i >= len(data) {
-			return false
-		}
-		marker := data[i]
-		i++
-		if marker == 0xd9 { // EOI
-			return sawSOS
-		}
-		if marker == 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker == 0x01 {
-			continue
-		}
-		if i+2 > len(data) {
-			return false
-		}
-		segLen := int(data[i])<<8 | int(data[i+1])
-		if segLen < 2 || i+segLen > len(data) {
-			return false
-		}
-		i += segLen
-		if marker == 0xda { // SOS: scan entropy-coded data until next non-stuffed, non-RST marker
-			sawSOS = true
-			for i < len(data) {
-				if data[i] != 0xff {
-					i++
-					continue
-				}
-				j := i + 1
-				for j < len(data) && data[j] == 0xff {
-					j++
-				}
-				if j >= len(data) {
-					return false
-				}
-				next := data[j]
-				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
-					i = j + 1
-					continue
-				}
-				// Reached a real marker (EOI or next segment header).
-				i = j - 1
-				break
-			}
-		}
-	}
-	return false
+	return decodeLinkCover(ctx, data)
 }
 
 // rbxPath is a path of the computer as one slash-separated absolute path, whichever its system.
@@ -810,7 +727,7 @@ func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (
 	}
 	parts := strings.Split(ref.track.ID, "\x00")
 	tid, err := strconv.ParseUint(parts[len(parts)-1], 10, 32)
-	if err != nil || tid > 1<<32-1 || len(parts) != 3 {
+	if err != nil || len(parts) != 3 {
 		return ref, errors.New("rekordbox: bad track")
 	}
 	rbxMarkLoading()
@@ -1118,4 +1035,64 @@ func dropOldest(cache string) bool {
 		}
 	}
 	return oldest != "" && os.Remove(oldest) == nil
+}
+
+func validCompleteJPEG(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return false
+	}
+	i := 2
+	sawSOS := false
+	for i < len(data) {
+		if data[i] != 0xff {
+			return false
+		}
+		for i < len(data) && data[i] == 0xff {
+			i++
+		}
+		if i >= len(data) {
+			return false
+		}
+		marker := data[i]
+		i++
+		if marker == 0xd9 { // EOI
+			return sawSOS
+		}
+		if marker == 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker == 0x01 {
+			continue
+		}
+		if i+2 > len(data) {
+			return false
+		}
+		segLen := int(data[i])<<8 | int(data[i+1])
+		if segLen < 2 || i+segLen > len(data) {
+			return false
+		}
+		i += segLen
+		if marker == 0xda { // SOS: scan entropy-coded data until next non-stuffed, non-RST marker
+			sawSOS = true
+			for i < len(data) {
+				if data[i] != 0xff {
+					i++
+					continue
+				}
+				j := i + 1
+				for j < len(data) && data[j] == 0xff {
+					j++
+				}
+				if j >= len(data) {
+					return false
+				}
+				next := data[j]
+				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
+					i = j + 1
+					continue
+				}
+				// Reached a real marker (EOI or next segment header).
+				i = j - 1
+				break
+			}
+		}
+	}
+	return false
 }

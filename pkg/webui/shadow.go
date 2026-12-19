@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
 	"hash/fnv"
 	"io"
 	"log"
@@ -50,7 +51,6 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
-	"golang.org/x/text/unicode/norm"
 )
 
 const shadowBeaconPort = 50199 // EngineX players find each other here
@@ -635,17 +635,26 @@ func (s *Server) releaseShadowMemory() {
 // and Engine keeps a path's analysis; new paths get the source's (#49).
 func (s *Server) shadowDir() string { return filepath.Join(filepath.Dir(s.uiDir()), "shadow-v3") }
 
-var shadowValidRoles = []string{"13", "24", "12", "34", "1", "2"}
-
-// activeRole reads fourDeckRolePath when present (PRIME 4+ uses Stage 1
-// ConsoleLineView instead and never writes fourDeckRolePath).
-func (s *Server) activeRole(uiSettings) string {
-	b, err := os.ReadFile(fourDeckRolePath)
-	if err != nil {
+// activeRole is the role engine-ui-guard applied ("13", "24", "12", "34", "1", "2"),
+// or "" without the 4-deck layout.
+func (s *Server) activeRole(v uiSettings) string {
+	if !v.FourDeckWaveform {
 		return ""
 	}
-	if role := strings.TrimSpace(string(b)); slices.Contains(shadowValidRoles, role) {
+	b, err := os.ReadFile(fourDeckRolePath)
+	if role := strings.TrimSpace(string(b)); slices.Contains(uiFourDeckRoles[1:], role) {
 		return role
+	}
+	// #160: on an all-in-one console (PRIME 4 / PRIME 4+ / PRIME 4 G2 / SC LIVE 4)
+	// Engine already has its decks and needs no player assignment bind-mount; when
+	// engine-ui-guard has not written fourDeckRolePath yet, resolve the role directly.
+	if err != nil && os.IsNotExist(err) {
+		if p := imagePrefix(deviceCompatible()); p != "" && !playerBoards[p] {
+			if slices.Contains(uiFourDeckRoles[1:], v.FourDeckRole) {
+				return v.FourDeckRole
+			}
+			return "12"
+		}
 	}
 	return ""
 }
@@ -702,26 +711,15 @@ func netPathFile(np, dataRoot, mediaRoot string) string {
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
 		return ""
 	}
-	cleanMedia := filepath.Clean(mediaRoot)
-	cleanData := filepath.Clean(dataRoot)
-	if strings.Contains(parts[1], "..") || strings.ContainsAny(parts[1], `/\`) {
-		return ""
-	}
-	base := filepath.Clean(filepath.Join(cleanMedia, parts[1]))
+	base := filepath.Join(mediaRoot, parts[1])
 	if parts[1] == "(Unknown)" {
-		base = cleanData
-	} else if !strings.HasPrefix(base, cleanMedia+string(filepath.Separator)) {
-		return ""
+		base = dataRoot
 	}
 	rel, ok := prolink.SafeRel(parts[2])
-	if !ok {
+	if !ok || strings.Contains(parts[1], "..") {
 		return ""
 	}
-	out := filepath.Clean(filepath.Join(base, rel))
-	if !strings.HasPrefix(out, base+string(filepath.Separator)) {
-		return ""
-	}
-	return out
+	return filepath.Join(base, rel)
 }
 
 var shadowAudioExt = []string{".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".mp4", ".aac", ".ogg", ".alac"}
@@ -754,13 +752,9 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 		return ""
 	}
 	if i := strings.LastIndex(parts[1], " ("); i > 0 && strings.HasSuffix(parts[1], ")") {
-		cleanMedia := filepath.Clean(mediaRoot)
-		vol := parts[1][:i]
-		if !strings.Contains(vol, "..") && !strings.ContainsAny(vol, `/\`) {
-			candidate := filepath.Clean(filepath.Join(cleanMedia, vol, rel))
-			if strings.HasPrefix(candidate, cleanMedia+string(filepath.Separator)) && regularAudioFile(candidate) {
-				return candidate
-			}
+		candidate := filepath.Join(mediaRoot, parts[1][:i], rel)
+		if regularAudioFile(candidate) {
+			return candidate
 		}
 	}
 	entries, _ := os.ReadDir(mediaRoot)
@@ -1132,7 +1126,6 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	hadOwn := !s.shadow.ownAt.IsZero()
 	s.shadow.own, s.shadow.ownAt, s.shadow.ownExport, s.shadow.ownDecks = own, time.Now(), ex, players
 	s.shadow.dbg.event("post", map[string]any{"decks": slimDecks(own)})
 	// Master on another of our decks is a claim too (#217): a console's Line In
@@ -1144,7 +1137,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	// A paused deck that became Engine's master without MASTER pressed (Engine started,
 	// a track loaded) does not take the link's master: a CDJ would not either.
 	// The first post after we started only sets where the presses stand.
-	pressed := masterPress > s.shadow.ownMasterPress && hadOwn
+	pressed := masterPress > s.shadow.ownMasterPress && !s.shadow.ownAt.IsZero()
 	claimed := ex.Master && (!s.shadow.ownMaster || masterDeck != s.shadow.ownMasterDeck || pressed) && (masterPlaying || pressed)
 	s.shadow.ownMaster, s.shadow.ownMasterDeck, s.shadow.ownMasterPress = ex.Master, masterDeck, masterPress
 	s.shadow.mu.Unlock()
@@ -2193,10 +2186,6 @@ func fnvSum(v string) uint64 { h := fnv.New64a(); h.Write([]byte(v)); return h.S
 // peerDecksGet serves this deck's own decks to the other EngineX player (LAN,
 // read-only: deck state and the loaded track, nothing else).
 func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	sh := s.shadow
 	now := time.Now()
 	sh.mu.Lock()
@@ -2260,10 +2249,6 @@ func (s *Server) shareDisplayOnly(w http.ResponseWriter) bool {
 }
 
 func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2289,10 +2274,6 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 // its silent copy: Engine takes a local file's cover from its tags, and the copy of a track whose
 // cover lives in the library (a rekordbox export, Engine's Artwork folder) had none (2026-11-29).
 func (s *Server) peerArtGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2351,10 +2332,6 @@ func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
 // peerPerfGet serves the current deck's analysis as EXPF (#49) or as the
 // original compressed blobs for a peer that can fill its shadow row at load.
 func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -3452,15 +3429,10 @@ func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, e
 	return fp, nil
 }
 
-const shadowSidecarMaxSuffix = ".perf.regrid.run"
-
 // displayFileName is "Artist - Title<ext>" without the characters a file name
-// cannot carry; "" when there is no usable title. Normalizes to NFC, guards
-// empty stems / leading dots / Windows reserved names, and caps UTF-8 byte
-// length to 255 - len(ext) - len(".perf.regrid.run") on a rune boundary.
+// cannot carry; "" when there is no title.
 func displayFileName(artist, title, ext string) string {
 	clean := func(v string) string {
-		v = norm.NFC.String(v)
 		v = strings.Map(func(r rune) rune {
 			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 				return -1
@@ -3476,79 +3448,32 @@ func displayFileName(artist, title, ext string) string {
 	if artist != "" {
 		title = artist + " - " + title
 	}
-	outExt := ext
-	stem := title
-	if ext != "" && strings.EqualFold(filepath.Ext(title), ext) {
-		// a tagless file is titled by its name: no "x.mp3.mp3", preserve its ext case
-		outExt = filepath.Ext(title)
-		stem = strings.TrimSuffix(title, outExt)
+	if r := []rune(title); len(r) > 120 {
+		title = string(r[:120])
 	}
-	stem = trimDotSpace(stem)
-	if stem == "" {
-		return ""
+	title = strings.TrimRight(title, ". ")
+	if strings.EqualFold(filepath.Ext(title), ext) {
+		return shadowAudioName(title) // a tagless file is titled by its name: no "x.mp3.mp3"
 	}
-	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
-	if maxStem <= 0 {
-		return ""
-	}
-	if len(stem) > maxStem {
-		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-		if stem == "" {
-			return ""
-		}
-	}
-	if isWindowsReservedBase(stem) {
-		stem = "_" + stem
-		if len(stem) > maxStem {
-			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-			if stem == "" {
-				return ""
-			}
-		}
-	}
-	return stem + outExt
+	return shadowAudioName(title + ext)
 }
 
-// sanitizeShadowPeerFileName enforces the same NFC, dot/space, reserved-name,
-// and 255-byte (including ".perf.regrid.run") safety cap on peer-provided names.
-func sanitizeShadowPeerFileName(rawName, ext string) string {
-	base := filepath.Base(strings.ReplaceAll(rawName, `\`, "/"))
-	base = norm.NFC.String(base)
-	base = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
-			return -1
-		}
-		return r
-	}, base)
-	base = strings.TrimSpace(base)
-	if base == "" || base == "." || base == ".." || !strings.EqualFold(filepath.Ext(base), ext) {
-		return "track" + ext
+// Reserve room for the longest sibling marker. A rune count alone does
+// not bound the byte length of CJK or emoji titles on the local volume.
+func shadowAudioName(name string) string {
+	const limit = 255 - len(".perf.regrid.run")
+	if len(name) <= limit {
+		return name
 	}
-	outExt := filepath.Ext(base)
-	stem := trimDotSpace(strings.TrimSuffix(base, outExt))
-	if stem == "" {
-		return "track" + ext
+	ext := filepath.Ext(name)
+	budget := limit - len(ext)
+	if budget <= 0 {
+		return ""
 	}
-	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
-	if maxStem <= 0 {
-		return "track" + ext
+	for !utf8.RuneStart(name[budget]) {
+		budget--
 	}
-	if len(stem) > maxStem {
-		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-		if stem == "" {
-			return "track" + ext
-		}
-	}
-	if isWindowsReservedBase(stem) {
-		stem = "_" + stem
-		if len(stem) > maxStem {
-			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-			if stem == "" {
-				return "track" + ext
-			}
-		}
-	}
-	return stem + outExt
+	return strings.TrimRight(name[:budget], ". ") + ext
 }
 
 // engineLibrary is the "Engine Library" folder whose m.db lists f: the
@@ -4407,9 +4332,11 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 	if slices.Contains(shadowAudioExt, p.Ext) {
 		ext = p.Ext
 	}
-	// The copy keeps the peer's file name (Engine shows it for a file without tags),
-	// re-enforcing NFC normalization and the 255-byte cap (including ".perf.regrid.run").
-	name := sanitizeShadowPeerFileName(p.Name, ext)
+	// The copy keeps the peer's file name (Engine shows it for a file without tags).
+	name := sanitizeShadowPeerFileName(filepath.Base(p.Name), ext)
+	if name == "." || name == ".." || strings.ToLower(filepath.Ext(name)) != ext {
+		name = "track" + ext
+	}
 	dir := filepath.Join(s.shadowDir(), fmt.Sprintf("peer-%x", fnvSum(key)))
 	// The UI stretches a rekordbox export's low overview by its Contents/ path
 	// (scOverviewScale): a copy of such a track keeps it, so it draws as it does there.
@@ -5196,7 +5123,7 @@ func (s *Server) shadowLoop() {
 				if err != nil {
 					return
 				}
-				if addr != nil && addr.IP != nil && !isLocalIP(addr.IP) && s.isLocalSubnetIP(addr.IP.String()) {
+				if !isLocalIP(addr.IP) {
 					sh.handleUDP(conn, b[:n], addr, time.Now())
 				}
 			}
@@ -5485,4 +5412,46 @@ func (s *Server) shadowPollPeers() {
 		}
 		sh.mu.Unlock()
 	}
+}
+
+const shadowSidecarMaxSuffix = ".perf.regrid.run"
+
+func sanitizeShadowPeerFileName(rawName, ext string) string {
+	base := filepath.Base(strings.ReplaceAll(rawName, `\`, "/"))
+	base = norm.NFC.String(base)
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." || !strings.EqualFold(filepath.Ext(base), ext) {
+		return "track" + ext
+	}
+	outExt := filepath.Ext(base)
+	stem := trimDotSpace(strings.TrimSuffix(base, outExt))
+	if stem == "" {
+		return "track" + ext
+	}
+	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
+	if maxStem <= 0 {
+		return "track" + ext
+	}
+	if len(stem) > maxStem {
+		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+		if stem == "" {
+			return "track" + ext
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return "track" + ext
+			}
+		}
+	}
+	return stem + outExt
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 )
 
-func TestFixMP3GridsWritesStampWhenZeroCandidates(t *testing.T) {
+func TestFixMP3GridsWritesStampWhenZeroCandidatesPrimeParity(t *testing.T) {
 	dbPath, root, db := testlibrary.Create(t)
 	wavRel := "../Music/song.wav"
 	testfixture.Write(t, root, "Music/song.wav", testfixture.WAV(false))

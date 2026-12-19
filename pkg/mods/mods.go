@@ -116,9 +116,8 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// stream-sync runs SCHED_IDLE, nice 19 and pinned to the background CPU; mod daemons must not
-	// inherit that, but must stay off CPU0 (real-time ALSA audio core). Reset best-effort inside
-	// the child before handing over to the script.
-	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; n=$(nproc 2>/dev/null || echo 4); if [ "$n" -gt 1 ] 2>/dev/null; then taskset -pc "1-$((n-1))" $$ >/dev/null 2>&1; fi; exec /bin/sh "$@"`
+	// inherit that. Reset best-effort inside the child before handing over to the script.
+	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 0-3 $$ >/dev/null 2>&1; exec /bin/sh "$@"`
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", reset, "sh", filepath.Join(mod.Dir, mod.Script), action)
 	cmd.Env = append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
 	// Own process group: a timeout kills the script's children too, not just sh.
@@ -135,8 +134,8 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 // because the enabled flag survives reboots but the daemons do not. Failures are logged only.
 func (m *Manager) StartEnabled() {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	list, err := m.discoverLocked()
-	m.mu.Unlock()
 	if err != nil {
 		log.Printf("mods: start enabled: %v", err)
 		return
@@ -326,8 +325,11 @@ func modDigestBounded(dir string, entryLimit, depthLimit int) (string, error) {
 	}
 	sig := sha256.New()
 	for _, f := range files {
-		dev, ino, ctimSec, ctimNsec := statSignature(f.info)
-		fmt.Fprintf(sig, "%q %v %d %d %d %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), dev, ino, ctimSec, ctimNsec)
+		var ino uint64
+		if st, ok := f.info.Sys().(*syscall.Stat_t); ok {
+			ino = st.Ino
+		}
+		fmt.Fprintf(sig, "%q %v %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), ino)
 	}
 	key := hex.EncodeToString(sig.Sum(nil))
 	digestCacheMu.Lock()
@@ -564,10 +566,7 @@ func validateScript(modDir, evalModDir, script string) error {
 			return fmt.Errorf("script %q escapes mod directory via symlink", script)
 		}
 		st, err := os.Stat(evalScript)
-		if err != nil {
-			return fmt.Errorf("cannot stat script %q: %w", script, err)
-		}
-		if !st.Mode().IsRegular() {
+		if err == nil && !st.Mode().IsRegular() {
 			return fmt.Errorf("script %q is not a regular file", script)
 		}
 	} else {
@@ -856,27 +855,21 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 		if err != nil {
 			return nil, err
 		}
-		if h.Typeflag == tar.TypeXGlobalHeader { // git archive / GitHub tarballs start with a pax global header
-			continue
-		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
 		}
-		if !isSafeRelPath(name) || strings.Contains(name, "\\") || strings.Contains(name, "..") {
+		if !isSafeRelPath(name) || strings.Contains(name, "\\") {
 			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
 		}
-		stageClean := filepath.Clean(stage)
-		path := filepath.Clean(filepath.Join(stageClean, filepath.FromSlash(name)))
-		rel, rErr := filepath.Rel(stageClean, path)
-		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(path, stageClean+string(filepath.Separator)) {
-			return nil, fmt.Errorf("unsafe archive path %q", h.Name)
-		}
+		path := filepath.Join(stage, name)
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(path, 0755); err != nil {
 				return nil, err
 			}
+		case tar.TypeXGlobalHeader: // git archive / GitHub tarballs start with a pax global header
+			continue
 		case tar.TypeReg, tar.TypeRegA:
 			if h.Size < 0 || h.Size > limit-total {
 				return nil, errors.New("archive contents exceed 16 MiB")
@@ -973,7 +966,6 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 	}
 	list, err := m.discoverLocked()
 	if err != nil {
-		_ = os.RemoveAll(dest)
 		return nil, err
 	}
 	for i := range list {
@@ -981,7 +973,6 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 			return &list[i], nil
 		}
 	}
-	_ = os.RemoveAll(dest)
 	return nil, errors.New("installed mod could not be discovered")
 }
 
@@ -1005,17 +996,12 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 	if err := os.Rename(old.Dir, backup); err != nil {
 		return nil, err
 	}
-	rollback := func() {
-		_ = os.RemoveAll(old.Dir)
-		_ = os.Rename(backup, old.Dir)
-	}
 	if err := os.Rename(staged, old.Dir); err != nil {
 		_ = os.Rename(backup, old.Dir)
 		return nil, err
 	}
 	list, err := m.discoverLocked()
 	if err != nil {
-		rollback()
 		return nil, err
 	}
 	for i := range list {
@@ -1043,19 +1029,16 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 				ms.Enabled = false
 				state.Mods[id] = ms
 				if err := m.saveStateLocked(state); err != nil {
-					rollback()
 					return nil, err
 				}
 				list[i].Enabled = false
 			}
 		}
 		if err := m.applyActiveOverlayLocked(""); err != nil {
-			rollback()
 			return nil, err
 		}
 		return &list[i], nil
 	}
-	rollback()
 	return nil, errors.New("upgraded mod could not be discovered")
 }
 
@@ -1108,8 +1091,7 @@ func (m *Manager) UninstallMod(id string) error {
 		if mod.ID != id {
 			continue
 		}
-		modsRoot := filepath.Join(filepath.Dir(m.uiDir), "mods")
-		if mod.Drive != "internal" || mod.Dir != filepath.Join(modsRoot, id) {
+		if mod.Drive != "internal" || mod.Dir != filepath.Join(filepath.Dir(m.uiDir), "mods", id) {
 			return errors.New("only internal mods can be uninstalled")
 		}
 		if mod.Enabled && mod.Valid {
@@ -1117,14 +1099,8 @@ func (m *Manager) UninstallMod(id string) error {
 				log.Printf("mods: uninstall %s: ignoring failed stop: %v", id, err) // a broken script must not make the mod permanent
 			}
 		}
-		root, rErr := os.OpenRoot(modsRoot)
-		if rErr != nil {
-			return rErr
-		}
-		rmErr := root.RemoveAll(mod.ID)
-		_ = root.Close()
-		if rmErr != nil {
-			return rmErr
+		if err := os.RemoveAll(mod.Dir); err != nil {
+			return err
 		}
 		digestCacheMu.Lock()
 		delete(digestCache, mod.Dir)
@@ -1297,18 +1273,18 @@ func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts Compati
 			found.Valid = true
 		}
 		if enabled && !found.Valid {
-			return fmt.Errorf("cannot enable invalid mod %q: %s", targetID, found.Error)
+			return fmt.Errorf("cannot enable invalid mod %q: %s", id, found.Error)
 		}
 		enabledFrom.drive = found.Drive
 		if enabled && (found.Drive != "internal" || enabledFrom.forcedHost != "") {
 			// The content approved now, before any of its scripts runs.
 			d, err := modDigest(found.Dir)
 			if err != nil {
-				return fmt.Errorf("cannot enable mod %q from %s: %w", targetID, found.Drive, err)
+				return fmt.Errorf("cannot enable mod %q from %s: %w", id, found.Drive, err)
 			}
 			enabledFrom.digest = d
 		}
-		prev := state.Mods[targetID]
+		prev := state.Mods[id]
 		// found.Enabled is what discovery accepted: a removable mod whose content changed since it
 		// was enabled is off, and its scripts are not run to stop it either.
 		if found.Valid && (found.Enabled != enabled || (enabled && prev.Quarantined)) {
@@ -1322,13 +1298,13 @@ func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts Compati
 					if action == "start" {
 						return err
 					}
-					log.Printf("mods: disable %s: ignoring failed stop: %v", targetID, err) // a broken script must not keep the mod on
+					log.Printf("mods: disable %s: ignoring failed stop: %v", id, err) // a broken script must not keep the mod on
 				}
 			}
 		}
 	}
 
-	modState := state.Mods[targetID]
+	modState := state.Mods[id]
 	modState.Enabled = enabled
 	modState.Quarantined = false // an explicit user choice lifts a per-mod quarantine
 	modState.Source, modState.Digest = "", ""
@@ -1336,7 +1312,7 @@ func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts Compati
 	if enabled && (enabledFrom.drive != "internal" || enabledFrom.forcedHost != "") {
 		modState.Source, modState.Digest = enabledFrom.drive, enabledFrom.digest
 	}
-	state.Mods[targetID] = modState
+	state.Mods[id] = modState
 
 	if err := m.saveStateLocked(state); err != nil {
 		return err
@@ -1555,7 +1531,9 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 
 	if err := atomicSwapDir(stagingDir, overlayDir); err != nil {
-		return err
+		if err := copyDir(stagingDir, overlayDir); err != nil {
+			return err
+		}
 	}
 	if err := m.syncKeyboardOverlay(overlayDir, appliedFiles); err != nil {
 		return err
@@ -1593,6 +1571,8 @@ func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) 
 	slices.Sort(files)
 	return os.WriteFile(filepath.Join(root, "manifest"), []byte(strings.Join(files, "\n")+"\n"), 0644)
 }
+
+const maxOverlayCopyBytes = 512 << 10
 
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
@@ -1878,4 +1858,30 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 
 	manifestPath := filepath.Join(activePackDir, ".mods-manifest.json")
 	return os.WriteFile(manifestPath, manifestData, 0644)
+}
+
+func backupSwapDir(stagingDir, targetDir string) error {
+	backupDir := stagingDir + ".old"
+	hadOld := false
+	if _, err := os.Lstat(targetDir); err == nil {
+		if err := os.Rename(targetDir, backupDir); err != nil {
+			return err
+		}
+		hadOld = true
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		if err2 := copyDir(stagingDir, targetDir); err2 != nil {
+			_ = os.RemoveAll(targetDir)
+			if hadOld {
+				_ = os.Rename(backupDir, targetDir)
+			}
+			return err2
+		}
+	}
+	if hadOld {
+		_ = os.RemoveAll(backupDir)
+	}
+	return nil
 }

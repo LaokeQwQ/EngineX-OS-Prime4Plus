@@ -462,6 +462,10 @@ func normalizeColorFxSlotStyle(raw string) (string, bool) {
 	return s, true
 }
 
+func parseMixstreamFx(val string) ([]string, bool) {
+	return parseChoiceList(val, len(uiMixstreamFxDefaults), uiMixstreamFxChoices)
+}
+
 func parseColorFxSlots(val string) ([]string, bool) {
 	parts := strings.Split(val, ",")
 	if len(parts) != len(uiColorFxSlotStyleDefaults) {
@@ -501,6 +505,8 @@ type usbPrepareStatus struct {
 }
 
 type uiSettings struct {
+	ConsoleDecks           bool              `json:"consoleDecks"`
+	ShareDecks             bool              `json:"shareDecks"`
 	CloudAvailable         []string          `json:"cloudAvailable"`
 	SpotifySource          string            `json:"spotifySource"`
 	EngineLighting         bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
@@ -1065,8 +1071,6 @@ func (s *Server) loadUI() uiSettings {
 			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 8 {
 				v.KeyShiftCue = n
 			}
-		case "restore_bpm_on_unsync":
-			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
 		case "pitch_bend_beat_jump":
 			v.PitchBendBeatJump = val == "1" || strings.EqualFold(val, "true")
 		case "fine_tempo_mode":
@@ -2202,7 +2206,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if len(keyboardLayouts) == 0 {
 		keyboardLayouts = s.availableKeyboardLayouts()
 	}
-	pairedParamSet, pairedParamVal := false, false
+
 	prevFanMode := v.FanMode
 	prevPerfProfile := v.PerfProfile
 	prevAutoSched := v.AutoSched

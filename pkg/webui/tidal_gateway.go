@@ -25,7 +25,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -36,7 +35,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -166,26 +164,28 @@ type playlistSearcher interface {
 	SearchPlaylists(context.Context, string) ([]providers.Playlist, error)
 }
 type tidalGateway struct {
-	authMu           sync.Mutex
-	authLoaded       bool
-	authCache        tidalAuth
-	authInfo         os.FileInfo
-	uncertainGrant   string
-	persistUncertain func(path, digest string) error      // nil except in tests injecting marker write failures
-	persistAuth      func(path string, data []byte) error // optional writer for the login and spent history
-	refreshMu        sync.Mutex                           // serializes rotating-token grants, including Engine requests
-	browse           *browseCache
-	searches         *searchCache
-	s                *Server
-	catalog          *providers.Deezer
-	mux              *http.ServeMux
-	mu               sync.Mutex
-	ids              map[string]int64
-	tracks           map[int64]trackRef
-	lists            map[string]playlistRef
-	albums           map[int64]albumRef
-	albumIDs         map[string]int64
-	next             int64
+	streamingAccMu    sync.Mutex
+	streamingAccCache streamingAccountsCache
+	authMu            sync.Mutex
+	authLoaded        bool
+	authCache         tidalAuth
+	authInfo          os.FileInfo
+	uncertainGrant    string
+	persistUncertain  func(path, digest string) error      // nil except in tests injecting marker write failures
+	persistAuth       func(path string, data []byte) error // optional writer for the login and spent history
+	refreshMu         sync.Mutex                           // serializes rotating-token grants, including Engine requests
+	browse            *browseCache
+	searches          *searchCache
+	s                 *Server
+	catalog           *providers.Deezer
+	mux               *http.ServeMux
+	mu                sync.Mutex
+	ids               map[string]int64
+	tracks            map[int64]trackRef
+	lists             map[string]playlistRef
+	albums            map[int64]albumRef
+	albumIDs          map[string]int64
+	next              int64
 	// ceiling is the highest track ID both copies of the ceiling reserve, under mu: no
 	// ID above it is handed out before they say so (gateway_ids.go, #335).
 	ceiling int64
@@ -227,13 +227,12 @@ type tidalGateway struct {
 	listSeen  map[string]int64
 	albumSeen map[int64]int64
 
-	saving    bool // a save of the track IDs is scheduled
-	closed    bool // gateway is closed; no new save timer may start
-	saveTimer *time.Timer
-	saveMu    sync.Mutex // keeps saves in order
+	saveTimer   *time.Timer // guarded by mu
+	savesClosed bool        // guarded by mu
+	saveMu      sync.Mutex  // keeps saves in order
 
-	streamingAccMu    sync.Mutex
-	streamingAccCache streamingAccountsCache
+	proxyTransport     *http.Transport
+	proxyHeaderTimeout time.Duration
 }
 
 // savedRef is a trackRef on disk. Engine keeps a listing's IDs while stream-sync
@@ -418,30 +417,12 @@ func (g *tidalGateway) scrubTracks(path string, raw []byte, secrets []string) {
 
 // scheduleSave must be called with g.mu held.
 func (g *tidalGateway) scheduleSave() {
-	if !g.saving && !g.closed && g.tracksPath() != "" {
-		g.saving = true
+	if g.saveTimer == nil && !g.savesClosed && g.tracksPath() != "" {
 		g.saveTimer = time.AfterFunc(trackSaveDelay, g.saveTracks)
 	}
 }
 
-// close stops any pending deferred track-ID save timer and flushes once synchronously.
-func (g *tidalGateway) close() {
-	if g == nil {
-		return
-	}
-	g.mu.Lock()
-	g.closed = true
-	t := g.saveTimer
-	g.saveTimer = nil
-	g.saving = false
-	g.mu.Unlock()
-	if t != nil {
-		t.Stop()
-	}
-	g.saveTracks()
-}
-
-// saveTracks writes the track IDs. Run by a timer after changes, and by Close.
+// saveTracks writes the track IDs. Called directly or by a timer after changes.
 func (g *tidalGateway) saveTracks() {
 	if err := g.writeTracks(); err != nil {
 		log.Printf("stream-sync: save gateway track IDs: %v", err)
@@ -463,8 +444,15 @@ func (g *tidalGateway) flushTracks(final bool) error {
 	g.saveMu.Lock()
 	defer g.saveMu.Unlock()
 	g.mu.Lock()
-	g.saving = false
-	g.saveTimer = nil
+	if g.savesClosed {
+		g.mu.Unlock()
+		return nil
+	}
+	g.savesClosed = final
+	if g.saveTimer != nil {
+		g.saveTimer.Stop()
+		g.saveTimer = nil
+	}
 	v := savedTracks{Next: g.next, Root: g.nasRoot, WebDAVGridFix: g.webdavGridFix, Tracks: make([]savedRef, 0, len(g.tracks))}
 	for id, ref := range g.tracks {
 		v.Tracks = append(v.Tracks, savedRef{id, stripTrackAuth(ref.track), ref.session, ref.guest, ref.file, ref.drive})
@@ -632,9 +620,9 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/ui", s.uiStatus)
 	g.mux.HandleFunc("POST /v1/enginex/ui-busy", s.handleUIBusy)
 	g.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
-	g.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
-	g.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
-	g.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
+	g.mux.HandleFunc("POST /v1/enginex/library/analyze", s.handleLibraryAnalyze)
+	g.mux.HandleFunc("GET /v1/enginex/library/analyze/{id}", s.handleLibraryAnalyzeStatus)
+	g.mux.HandleFunc("POST /v1/enginex/analyzer/deck-state", s.serveAnalyzerDeckState)
 	g.mux.HandleFunc("GET /v1/enginex/settings-copy", s.settingsCopyStatus)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy", s.settingsCopyControl)
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy/prestart", s.settingsCopyPrestart)
@@ -1563,58 +1551,9 @@ func (g *tidalGateway) artGenGet(w http.ResponseWriter, r *http.Request) {
 // artClient pools connections: a list opens a dozen covers from one CDN at once. No
 // redirect carries a Referer, and a cover URL that carries a credential (a signed NAS
 // cover, marked by artBytes) follows redirects only within its own origin (#335).
-func disallowedArtIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return true
-	}
-	if addr == netip.MustParseAddr("fd00:ec2::254") {
-		return true
-	}
-	if !testing.Testing() && addr.IsLoopback() {
-		return true
-	}
-	return false
-}
-
-func disallowedArtHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return disallowedArtIP(ip)
-	}
-	return false
-}
-
 var artClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 8
-	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
-	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, errors.New("art: host resolution failed")
-		}
-		for _, ipa := range ips {
-			if disallowedArtIP(ipa.IP) {
-				return nil, errors.New("art: blocked address")
-			}
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-	}
 	return &http.Client{Timeout: 6 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
 }()
 
@@ -1682,18 +1621,15 @@ func credentialContext(ctx context.Context, address string) context.Context {
 }
 
 func fetchArt(ctx context.Context, address string) []byte {
-	u, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || disallowedArtHost(u.Hostname()) {
+	// Bound the whole wait (including admission). Cached art bypasses this
+	// path, and a slow CDN does not hold the Link CPU/decode slot.
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if !networkCovers.take(ctx) {
 		return nil
 	}
-	cleanTarget := (&url.URL{
-		Scheme:   u.Scheme,
-		Host:     u.Host,
-		Path:     u.Path,
-		RawPath:  u.RawPath,
-		RawQuery: u.RawQuery,
-	}).String()
-	req, err := http.NewRequestWithContext(ctx, "GET", cleanTarget, nil)
+	defer networkCovers.release()
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return nil
 	}
@@ -1793,15 +1729,9 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 		if os.MkdirAll(filepath.Dir(file), 0o755) != nil {
 			return false
 		}
-		tf, err := os.CreateTemp(filepath.Dir(file), ".art-*.part")
-		if err != nil {
-			return false
-		}
-		tmp := tf.Name()
-		_, werr := tf.Write(data)
-		cerr := tf.Close()
-		if werr != nil || cerr != nil || os.Chmod(tmp, 0o644) != nil || os.Rename(tmp, file) != nil {
-			_ = os.Remove(tmp)
+		tmp := file + ".part"
+		if os.WriteFile(tmp, data, 0o644) != nil || os.Rename(tmp, file) != nil {
+			os.Remove(tmp)
 			return false
 		}
 	}
@@ -2312,38 +2242,9 @@ func sortStreamingTracks(refs []trackRef, role, order string) {
 // result is reused for a short while. Tests set it to 0.
 var ratingCacheTTL = 30 * time.Second
 
-type ratingDBSig struct {
-	stmPresent    bool
-	stmSig        fileStatSig
-	stmWalPresent bool
-	stmWalSig     fileStatSig
-	mPresent      bool
-	mSig          fileStatSig
-	mWalPresent   bool
-	mWalSig       fileStatSig
-}
-
-func statRatingDBs(libDir string) ratingDBSig {
-	statOne := func(name string) (bool, fileStatSig) {
-		st, err := os.Stat(filepath.Join(libDir, name))
-		if err != nil || !st.Mode().IsRegular() {
-			return false, fileStatSig{}
-		}
-		return true, statSigOf(st)
-	}
-	var s ratingDBSig
-	s.stmPresent, s.stmSig = statOne("stm.db")
-	s.stmWalPresent, s.stmWalSig = statOne("stm.db-wal")
-	s.mPresent, s.mSig = statOne("m.db")
-	s.mWalPresent, s.mWalSig = statOne("m.db-wal")
-	return s
-}
-
 var ratingCache struct {
 	sync.Mutex
 	dir          string
-	loaded       bool
-	sig          ratingDBSig
 	at           time.Time
 	ids, byNames map[string]int
 }
@@ -2424,23 +2325,14 @@ func loadRatings(ctx context.Context, libDir string) (idRatings, nameRatings map
 
 func cachedRatings(ctx context.Context) (map[string]int, map[string]int) {
 	libDir := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
-	sig := statRatingDBs(libDir)
 	ratingCache.Lock()
-	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig && time.Since(ratingCache.at) < ratingCacheTTL {
-		ids, names := ratingCache.ids, ratingCache.byNames
-		ratingCache.Unlock()
-		return ids, names
+	defer ratingCache.Unlock()
+	if ratingCache.dir == libDir && time.Since(ratingCache.at) < ratingCacheTTL {
+		return ratingCache.ids, ratingCache.byNames
 	}
-	ratingCache.Unlock()
-
 	ids, names, ok := loadRatings(ctx, libDir)
 	if ok {
-		afterSig := statRatingDBs(libDir)
-		if afterSig == sig {
-			ratingCache.Lock()
-			ratingCache.dir, ratingCache.loaded, ratingCache.sig, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, true, sig, time.Now(), ids, names
-			ratingCache.Unlock()
-		}
+		ratingCache.dir, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, time.Now(), ids, names
 	}
 	return ids, names
 }
@@ -3292,10 +3184,7 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 		return "", 0, false
 	}
 	n, err := strconv.ParseUint(parts[2], 10, 32)
-	if err != nil || n > 1<<32-1 {
-		return "", 0, false
-	}
-	return parts[1], uint32(n), true
+	return parts[1], uint32(n), err == nil
 }
 
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
@@ -3735,50 +3624,21 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)}), "trackId": ids[p]})
 }
 
-func allowedStemsLookupPath(p string) bool {
-	clean := filepath.Clean(p)
-	if !filepath.IsAbs(clean) || strings.ContainsRune(clean, '\x00') || filepath.Base(clean) == string(filepath.Separator) {
-		return false
-	}
-	roots := []string{
-		filepath.Clean(shadowDataRoot),
-		"/media",
-		"/data",
-	}
-	if testing.Testing() {
-		roots = append(roots, filepath.Clean(os.TempDir()), "/tmp")
-	}
-	for _, r := range roots {
-		if r == "" || r == "." {
-			continue
-		}
-		if rel, err := filepath.Rel(r, clean); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
 // stemsTrackID answers the internal library id of an imported file.
 // The UI cannot resolve it itself: while a streaming collection is open, its
 // collectionController does not see the internal m.db. Read-only (#49); 0 = not imported yet.
 func (g *tidalGateway) stemsTrackID(w http.ResponseWriter, r *http.Request) {
-	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if !filepath.IsAbs(rawPath) || filepath.Base(rawPath) == string(filepath.Separator) {
+	p := r.URL.Query().Get("path")
+	if !filepath.IsAbs(p) || filepath.Base(p) == string(filepath.Separator) {
 		fail(w, 400, errors.New("path required"))
 		return
 	}
-	cleanPath := filepath.Clean(rawPath)
-	if !allowedStemsLookupPath(cleanPath) {
-		respond(w, map[string]any{"trackId": int64(0)})
-		return
-	}
-	ids, err := internalTrackIDs(r.Context(), cleanPath)
+	ids, err := internalTrackIDs(r.Context(), p)
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	respond(w, map[string]any{"trackId": ids[cleanPath]})
+	respond(w, map[string]any{"trackId": ids[p]})
 }
 
 // internalLibrary is Engine's library on the deck's own storage: a file under
@@ -3834,22 +3694,13 @@ func internalTrackIDsSettled(ctx context.Context, paths ...string) (map[string]i
 }
 
 func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, error) {
-	variants := unicodePathVariants(filepath.Base(p))
-	if len(variants) == 0 {
-		return 0, nil
-	}
-	args := make([]any, len(variants))
-	for i, v := range variants {
-		args[i] = v
-	}
-	placeholders := strings.TrimRight(strings.Repeat("?,", len(args)), ",")
-	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (`+placeholders+`) ORDER BY id DESC`, args...)
+	base := filepath.Base(p)
+	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (?,?,?) ORDER BY id DESC`,
+		base, norm.NFC.String(base), norm.NFD.String(base))
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	cleanWant := filepath.Clean(p)
-	cleanWantNFC := norm.NFC.String(cleanWant)
 	want, wantErr := os.Stat(p)
 	clean := filepath.Clean(p)
 	var fallback int64
@@ -3863,8 +3714,7 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(lib, file)
 		}
-		file = filepath.Clean(file)
-		if file == cleanWant || norm.NFC.String(file) == cleanWantNFC {
+		if file == clean {
 			return id, nil
 		}
 		if wantErr != nil {
@@ -3930,7 +3780,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	suffix := path.Ext(file)
 	switch suffix {
-	case ".flac", ".mp3", ".mp4", ".m4a", ".aac", ".ogg", ".wav", ".aif", ".aiff", ".aifc":
+	case ".flac", ".mp3", ".mp4", ".ogg", ".wav", ".aif", ".aiff", ".aifc", ".aac":
 	default:
 		http.NotFound(w, r)
 		return
@@ -4016,25 +3866,24 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		g.failFetch(w, err)
 		return
 	}
-	switch strings.ToLower(filepath.Ext(p)) {
-	case ".mp4", ".m4a", ".aac":
-		w.Header().Set("Content-Type", "audio/mp4")
-	case ".mp3":
-		w.Header().Set("Content-Type", "audio/mpeg")
-	case ".ogg":
-		w.Header().Set("Content-Type", "audio/ogg")
-	case ".wav":
-		w.Header().Set("Content-Type", "audio/wav")
-	case ".aif", ".aiff", ".aifc":
-		w.Header().Set("Content-Type", "audio/aiff")
-	default:
-		w.Header().Set("Content-Type", "audio/flac")
+	w.Header().Set("Content-Type", streamAudioMIME(p))
+	serve := func() { http.ServeFile(w, r, p) }
+	if isCloud(ref.track.Provider) {
+		if !g.s.jobs.cloudAllowed(ref.session, ref.track, ref.guest) {
+			fail(w, 404, providers.ErrCloudSignIn)
+			return
+		}
+		f, st, e := providers.OpenCloudAudio(g.s.jobs.p.Deemix.DownloadDir, filepath.Base(p))
+		if e != nil {
+			fail(w, 404, e)
+			return
+		}
+		defer f.Close()
+		serve = func() { http.ServeContent(w, r, filepath.Base(p), st.ModTime(), f) }
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
-	if r.Header.Get("Range") == "" || !g.s.offlineTrackRecorded(ref.track, p) {
-		g.s.recordOfflineTrack(ref.track, p)
-	}
+	g.s.recordOfflineTrack(ref.track, p)
 	if g.coverStaged(id) {
 		touchCoverLoading()
 	} else {

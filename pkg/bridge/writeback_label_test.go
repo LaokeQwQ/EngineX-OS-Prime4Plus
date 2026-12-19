@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestR2_CleanWriteBackLeftoversUnderBracketMountLabel(t *testing.T) {
+func TestR2_CleanWriteBackLeftoversUnderBracketMountLabelPrimeParity(t *testing.T) {
 	parent := t.TempDir()
 	mount := filepath.Join(parent, "[2026] DJ SET")
 	dbDir := filepath.Join(mount, "Engine Library", "Database2")

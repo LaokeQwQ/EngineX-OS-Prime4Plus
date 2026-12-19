@@ -648,37 +648,6 @@ func (a *AppleMusic) fetchFlight(ctx context.Context, f *appleTokenFlight, helpe
 	close(f.done) // broadcast exactly once, including failure
 }
 
-func (a *AppleMusic) scrapeDeveloperTokenSingleflight(ctx context.Context) (string, error) {
-	a.mu.Lock()
-	if a.web != "" && time.Now().Before(a.webAt) {
-		t := a.web
-		a.mu.Unlock()
-		return t, nil
-	}
-	if f := a.scrapeFlight; f != nil {
-		a.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.token, f.err
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	f := &amScrapeFlight{done: make(chan struct{})}
-	a.scrapeFlight = f
-	a.mu.Unlock()
-
-	token, err := a.scrapeDeveloperToken(ctx)
-	f.token, f.err = token, err
-	a.mu.Lock()
-	if a.scrapeFlight == f {
-		a.scrapeFlight = nil
-	}
-	a.mu.Unlock()
-	close(f.done)
-	return token, err
-}
-
 func (a *AppleMusic) scrapeDeveloperToken(ctx context.Context) (string, error) {
 	page, err := a.fetch(ctx, a.webURL()+"/us/browse", 4<<20)
 	if err != nil {
@@ -698,7 +667,7 @@ func (a *AppleMusic) scrapeDeveloperToken(ctx context.Context) (string, error) {
 		var lastErr error
 		fetchedAny := false
 		for _, scriptURL := range scripts {
-			js, ferr := a.fetch(ctx, scriptURL, 8<<20)
+			js, ferr := a.fetch(ctx, scriptURL, 32<<20)
 			if ferr != nil {
 				lastErr = ferr
 				continue
@@ -950,29 +919,16 @@ func (r amResource) track() (Track, bool) {
 // pages follows "next" links until max items or the end.
 func (a *AppleMusic) pages(ctx context.Context, path string, user bool, max int) ([]amResource, error) {
 	var all []amResource
-	seen := map[string]bool{}
-	const maxPages = 200
-	for page := 0; path != "" && len(all) < max; page++ {
-		if seen[path] || page >= maxPages {
-			return all, errors.New("applemusic: pagination loop or limit exceeded")
-		}
-		seen[path] = true
+	for path != "" && len(all) < max {
 		var p amPage
 		if err := a.get(ctx, path, user, &p); err != nil {
 			return all, err
 		}
 		all = append(all, p.Data...)
-		next := strings.TrimSpace(p.Next)
-		if next == "" {
-			break
+		path = p.Next
+		if path != "" && !strings.Contains(path, "limit=") {
+			path += map[bool]string{true: "&", false: "?"}[strings.Contains(path, "?")] + "limit=100"
 		}
-		if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\r\n") {
-			return all, errors.New("applemusic: invalid pagination link")
-		}
-		if !strings.Contains(next, "limit=") {
-			next += map[bool]string{true: "&", false: "?"}[strings.Contains(next, "?")] + "limit=100"
-		}
-		path = next
 	}
 	return all, nil
 }

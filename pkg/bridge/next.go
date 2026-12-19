@@ -443,6 +443,11 @@ var stickFree = func(dir string) (int64, bool) {
 // data; on-demand loads it directly, so even a large leftover stage costs the
 // stick nothing. In that mode, distinguish not enough room for a second m.db
 // from not even having the working margin for a window (#418).
+func nextRoomFor(dir, uuid string, onDemand bool) error {
+	_, err := nextRoom(dir, uuid, onDemand)
+	return err
+}
+
 func nextRoom(dir, uuid string, onDemand bool) (windowOnly bool, err error) {
 	need := int64(8 << 20)
 	if !onDemand {

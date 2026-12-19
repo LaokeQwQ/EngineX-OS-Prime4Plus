@@ -94,29 +94,23 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 	ro.SetMaxOpenConns(1)
 	db := ro
 
-	missing, restoreAvail, taken, err := findMissing(ctx, db, opts.Root)
+	missing, taken, err := findMissing(ctx, db, opts.Root)
 	if err != nil {
 		return res, err
 	}
-	res.Missing = len(missing) + len(restoreAvail)
-	if res.Missing == 0 {
+	res.Missing = len(missing)
+	if len(missing) == 0 {
 		return res, nil
 	}
-	var matched []Move
-	if len(missing) > 0 {
-		files, err := scanDrive(ctx, opts.Root)
-		if err != nil {
-			return res, err
-		}
-		if relocateScanned != nil {
-			relocateScanned()
-		}
-		matched = match(missing, files, taken)
-	} else if relocateScanned != nil {
+	files, err := scanDrive(ctx, opts.Root)
+	if err != nil {
+		return res, err
+	}
+	if relocateScanned != nil {
 		relocateScanned()
 	}
-	res.Moves = append(restoreAvail, matched...)
-	res.Unresolved = len(missing) - len(matched)
+	res.Moves = match(missing, files, taken)
+	res.Unresolved = len(missing) - len(res.Moves)
 	if opts.DryRun || len(res.Moves) == 0 {
 		return res, nil
 	}
@@ -153,12 +147,7 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 	defer tx.Rollback()
 	for _, m := range res.Moves {
 		// The old path in the WHERE keeps a track Engine changed meanwhile untouched.
-		var r sql.Result
-		if m.NewPath == m.OldPath {
-			r, err = tx.ExecContext(ctx, `UPDATE Track SET isAvailable=1 WHERE id=? AND path=?`, m.ID, m.OldPath)
-		} else {
-			r, err = tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
-		}
+		r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
 		if err != nil {
 			return res, err
 		}
@@ -177,32 +166,15 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 // before the latest relocation (m.db.bak.relocate.last); every run used to add
 // another full copy of m.db in Database2.
 func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, error) {
-	vacuumAtomic := func(dst string) error {
-		tmp := fmt.Sprintf("%s.tmp-%d", dst, time.Now().UnixNano())
-		if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := syncFilePath(tmp); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := os.Rename(tmp, dst); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		_ = syncFilePath(filepath.Dir(dst))
-		return nil
-	}
 	first := dbPath + ".bak.relocate"
 	if _, err := os.Lstat(first); errors.Is(err, os.ErrNotExist) {
-		if err := vacuumAtomic(first); err != nil {
-			return "", err
-		}
-		return first, nil
+		_, err = db.ExecContext(ctx, `VACUUM INTO ?`, first)
+		return first, err
 	}
 	last := first + ".last"
-	if err := vacuumAtomic(last); err != nil {
+	tmp := fmt.Sprintf("%s.tmp-%d", last, time.Now().UnixNano())
+	if _, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
+		os.Remove(tmp)
 		return "", err
 	}
 	if err := os.Rename(tmp, last); err != nil {
@@ -226,48 +198,35 @@ func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, err
 	return last, nil
 }
 
-// findMissing returns the local tracks without a file, local tracks whose file
-// already exists on disk yet are stuck at isAvailable=0, and the lower-cased paths
+// findMissing returns the local tracks without a file, and the lower-cased paths
 // of every track row so that no file is given to a second track.
-func findMissing(ctx context.Context, db *sql.DB, root string) ([]missingTrack, []Move, map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(path,''), COALESCE(filename,''), COALESCE(fileBytes,0), COALESCE(title,''), COALESCE(artist,''), COALESCE(isAvailable,1)
+func findMissing(ctx context.Context, db *sql.DB, root string) ([]missingTrack, map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(path,''), COALESCE(filename,''), COALESCE(fileBytes,0), COALESCE(title,''), COALESCE(artist,'')
 		FROM Track WHERE COALESCE(streamingSource,'')='' ORDER BY id`)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	var missing []missingTrack
-	var restoreAvail []Move
 	taken := map[string]bool{}
 	lib := filepath.Join(root, "Engine Library")
 	for rows.Next() {
 		var t missingTrack
-		var avail int
-		if err = rows.Scan(&t.id, &t.path, &t.name, &t.bytes, &t.title, &t.artist, &avail); err != nil {
-			return nil, nil, nil, err
+		if err = rows.Scan(&t.id, &t.path, &t.name, &t.bytes, &t.title, &t.artist); err != nil {
+			return nil, nil, err
 		}
 		// A missing track's own path stays free, or a file that differs only in case could never match it.
 		file := filepath.Join(lib, filepath.FromSlash(t.path))
 		r, e := filepath.Rel(root, file)
 		if t.path != "" && !filepath.IsAbs(t.path) && e == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			st, err := os.Stat(file)
-			if errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(file); errors.Is(err, fs.ErrNotExist) {
 				missing = append(missing, t)
 				continue
 			}
-			if err == nil && st.Mode().IsRegular() && avail == 0 {
-				restoreAvail = append(restoreAvail, Move{
-					ID:      t.id,
-					Title:   t.title,
-					OldPath: t.path,
-					NewPath: t.path,
-					Tier:    TierExact,
-				})
-			}
 		}
-		taken[strings.ToLower(norm.NFC.String(t.path))] = true
+		taken[strings.ToLower(t.path)] = true
 	}
-	return missing, restoreAvail, taken, rows.Err()
+	return missing, taken, rows.Err()
 }
 
 func scanDrive(ctx context.Context, root string) ([]driveFile, error) {
@@ -317,7 +276,7 @@ func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(nam
 func match(missing []missingTrack, files []driveFile, taken map[string]bool) []Move {
 	byName, byLower, byClean := map[string][]driveFile{}, map[string][]driveFile{}, map[string][]driveFile{}
 	for _, f := range files {
-		if taken["../"+strings.ToLower(norm.NFC.String(f.rel))] {
+		if taken["../"+strings.ToLower(f.rel)] {
 			continue
 		}
 		base := filepath.Base(f.rel)

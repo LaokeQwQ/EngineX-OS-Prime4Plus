@@ -585,28 +585,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 		log.Printf("rb-bridge: track %d (%s): missing sample rate, falling back to 44100 Hz", t.ID, t.Path)
 		sr = 44100
 	}
-	if sr < 1 || sr > 768000 || t.Duration < 0 || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
+	if sr < 1 || t.Duration < 0 || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
 		return Performance{}, fmt.Errorf("invalid track duration/sample rate")
 	}
-	dur := t.Duration
-	if dur > maxTrackDurationSeconds {
-		dur = maxTrackDurationSeconds
-	}
-	maxSamples := uint64(sr) * uint64(maxTrackDurationSeconds)
 	offset := float64(t.StartOffsetSamples)
 	sampleCount := t.SampleCount
-	if sampleCount > maxSamples {
-		sampleCount = maxSamples
-	}
-	if sampleCount == 0 && dur > 0 {
-		est := math.Round(dur * float64(sr))
-		if !math.IsNaN(est) && !math.IsInf(est, 0) && est > 0 {
-			if est >= float64(maxSamples) {
-				sampleCount = maxSamples
-			} else {
-				sampleCount = uint64(est)
-			}
-		}
+	if sampleCount == 0 {
+		sampleCount = uint64(math.Round(t.Duration * float64(sr)))
 	}
 	if sampleCount == 0 {
 		// Short exports may omit duration/sample count but still contain analysis.
@@ -620,19 +605,6 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			if w.EntryBytes > 0 {
 				sampleCount = max(sampleCount, uint64(len(w.Data))/uint64(w.EntryBytes))
 			}
-		}
-		for _, c := range a.Cues {
-			if pos := float64(c.TimeMS)*float64(sr)/1000 - offset; pos >= 0 {
-				sampleCount = max(sampleCount, uint64(math.Ceil(pos))+1)
-			}
-			if c.Loop {
-				if end := float64(c.EndMS)*float64(sr)/1000 - offset; end >= 0 {
-					sampleCount = max(sampleCount, uint64(math.Ceil(end))+1)
-				}
-			}
-		}
-		if sampleCount > maxSamples {
-			sampleCount = maxSamples
 		}
 	}
 	samples := float64(sampleCount)
@@ -845,7 +817,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			return
 		}
 		label(&q, c.Name)
-		put(&q, big, clampCueSample(c.TimeMS, sr, offset, samples))
+		put(&q, big, max(0, float64(c.TimeMS)*float64(sr)/1000-offset))
 		color := cueColor(*c)
 		q.Write(color[:])
 	}
@@ -855,7 +827,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	main := float64(-1)
 	var mainAdjusted byte
 	if len(memory) > 0 {
-		main = clampCueSample(memory[0].TimeMS, sr, offset, samples)
+		main = max(0, float64(memory[0].TimeMS)*float64(sr)/1000-offset)
 		mainAdjusted = 1
 	}
 	put(&q, big, main)
@@ -868,39 +840,25 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	var loops bytes.Buffer
 	loops.WriteByte(8)
 	loops.Write(make([]byte, 7))
-	writeEmptyLoop := func() {
-		label(&loops, "")
-		put(&loops, little, float64(-1))
-		put(&loops, little, float64(-1))
-		loops.Write(make([]byte, 6))
-	}
-	writeLoop := func(c *rekordbox.Cue) bool {
+	writeLoop := func(c *rekordbox.Cue) {
 		if c == nil || !c.Loop {
-			writeEmptyLoop()
-			return false
+			label(&loops, "")
+			put(&loops, little, float64(-1))
+			put(&loops, little, float64(-1))
+			loops.Write(make([]byte, 6))
+			return
 		}
-		start := clampCueSample(c.TimeMS, sr, offset, samples)
+		label(&loops, c.Name)
+		start := max(0, float64(c.TimeMS)*float64(sr)/1000-offset)
 		end := max(0, float64(c.EndMS)*float64(sr)/1000-offset)
-		if math.IsNaN(end) || math.IsInf(end, 0) {
-			end = 0
-		}
-		if samples >= 5*float64(sr) && end > samples {
-			end = samples
-		}
 		if c.EndMS > c.TimeMS && end <= start {
 			end = min(samples, start+max(1, float64(c.EndMS-c.TimeMS)*float64(sr)/1000))
 		}
-		if end <= start {
-			writeEmptyLoop()
-			return false
-		}
-		label(&loops, c.Name)
 		put(&loops, little, start)
 		put(&loops, little, end)
 		loops.Write([]byte{1, 1})
 		color := cueColor(*c)
 		loops.Write(color[:])
-		return true
 	}
 	// Memory loops fill unused loop slots, never the independent Hot Cue slots.
 	loopSlots := hot
@@ -914,7 +872,8 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 		}
 	}
 	for i, c := range loopSlots {
-		if writeLoop(c) && c != nil && c.Loop && c.Active {
+		writeLoop(c)
+		if c != nil && c.Loop && c.Active {
 			p.ActiveLoops |= 1 << uint(i)
 		}
 	}
@@ -1024,3 +983,5 @@ func WaveRGB(w rekordbox.Waveform, i int) [3]byte {
 	v := byte(int(p[0]&31) * 255 / 31)
 	return [3]byte{v, v, v}
 }
+
+const maxTrackDurationSeconds = 86400.0

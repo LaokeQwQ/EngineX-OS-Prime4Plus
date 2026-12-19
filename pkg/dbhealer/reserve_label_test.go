@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestR2_ReserveChecksWorkUnderBracketMountLabel(t *testing.T) {
+func TestR2_ReserveChecksWorkUnderBracketMountLabelPrimeParity(t *testing.T) {
 	ctx := context.Background()
 	for _, label := range []string{"[2026] DJ SET", "[unclosed-bracket"} {
 		t.Run(label, func(t *testing.T) {

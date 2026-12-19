@@ -13358,6 +13358,14 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 		},
 """)
 
+MIXSTREAM_FX_ALL = (
+    "Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo",
+    "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down",
+    "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb",
+    "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter",
+    "Backspin", "Brake", "Crush",
+)
+
 PAD_MODE_SLOT_IDS = (
     "Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP",
 )
@@ -13365,6 +13373,21 @@ PAD_MODE_SLOT_IDS = (
 PAD_MODE_SLOT_LABELS = (
     "Default", "Hot Cue", "Saved Loop", "Auto Loop", "Roll", "Slicer", "Slicer Loop", "Sampler", "Stems", "Beat Jump",
 )
+
+
+def mixstream_fx_entries():
+    defaults = ("Echo", "Flanger", "Delay", "Phaser")
+    vals_js = json.dumps(list(MIXSTREAM_FX_ALL))
+    out = []
+    for i, label in enumerate(("FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4")):
+        out.append(f"""\t\t\tEntryBase.ListEntry {{
+\t\t\t\tvisible: root.scIsMixstream
+\t\t\t\ttext: "{label}"
+\t\t\t\tvalues: {vals_js}
+\t\t\t\tcurrentValue: (root.scMixstreamFx && root.scMixstreamFx[{i}]) || "{defaults[i]}"
+\t\t\t\tonSelected: function(index) {{ root.scCall("mixstreamFx{i + 1}=" + encodeURIComponent(values[index])) }}
+\t\t\t}},""")
+    return "\n".join(out) + "\n"
 
 
 def pad_mode_slot_entries():

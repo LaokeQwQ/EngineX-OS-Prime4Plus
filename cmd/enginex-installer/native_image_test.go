@@ -4,8 +4,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
-	"errors"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
 	"os"

@@ -107,8 +107,6 @@ func parseBeats(blob []byte) (beatGrid, error) {
 		if count > uint64((len(raw)-offset)/24) {
 			return grid, fmt.Errorf("truncated grid")
 		}
-		stopped := false
-		var prevNumBeats uint32
 		for i := uint64(0); i < count; i++ {
 			m := marker{leFloat(raw[offset : offset+8]), float64(int64(binary.LittleEndian.Uint64(raw[offset+8 : offset+16])))}
 			// A grid shifted on Engine 5.3.0 may have one final NaN
@@ -118,33 +116,16 @@ func parseBeats(blob []byte) (beatGrid, error) {
 				continue
 			}
 			offset += 24
-			if stopped {
-				continue
-			}
-			// Engine 5.3.0 can append a trailing NaN sentinel marker after a numBeats==0
-			// terminator when a DJ shifts a grid on the deck; stop cleanly there.
-			if !finite(m.sample) {
-				if len(grids[g]) >= 2 && prevNumBeats == 0 {
-					stopped = true
-					continue
-				}
-				return grid, fmt.Errorf("invalid marker")
-			}
-			if math.Abs(m.sample) > 1e12 || math.Abs(m.beat) > 1e9 {
+			if !finite(m.sample) || math.Abs(m.sample) > 1e12 || math.Abs(m.beat) > 1e9 {
 				return grid, fmt.Errorf("invalid marker")
 			}
 			if len(grids[g]) > 0 {
 				p := grids[g][len(grids[g])-1]
 				if m.sample <= p.sample || m.beat <= p.beat {
-					if len(grids[g]) >= 2 && prevNumBeats == 0 {
-						stopped = true
-						continue
-					}
 					return grid, fmt.Errorf("unordered beatgrid")
 				}
 			}
 			grids[g] = append(grids[g], m)
-			prevNumBeats = nb
 		}
 	}
 	// The adjusted grid takes precedence. Unknown trailing extension bytes remain
@@ -293,44 +274,6 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId NOT IN (SELECT trackId FROM PerformanceData)"); err != nil {
 		return err
 	}
-	var existingQueue int
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM GuardianReanalysis)").Scan(&existingQueue); err != nil {
-		return err
-	}
-	hasQueued := existingQueue != 0
-
-	var (
-		markStmt          *sql.Stmt
-		clearStmt         *sql.Stmt
-		clearOverviewStmt *sql.Stmt
-		updOverviewStmt   *sql.Stmt
-		updCuesStmt       *sql.Stmt
-		updLoopsStmt      *sql.Stmt
-	)
-	defer func() {
-		for _, s := range []*sql.Stmt{markStmt, clearStmt, clearOverviewStmt, updOverviewStmt, updCuesStmt, updLoopsStmt} {
-			if s != nil {
-				_ = s.Close()
-			}
-		}
-	}()
-	prepareOnce := func(dst **sql.Stmt, q string) (*sql.Stmt, error) {
-		if *dst != nil {
-			return *dst, nil
-		}
-		s, err := tx.PrepareContext(ctx, q)
-		if err != nil {
-			return nil, err
-		}
-		*dst = s
-		return s, nil
-	}
-	pageStmt, err := tx.PrepareContext(ctx, "SELECT p.trackId,substr(p.trackData,1,33554433),substr(p.overviewWaveFormData,1,33554433),substr(p.beatData,1,33554433),substr(p.quickCues,1,33554433),substr(p.loops,1,33554433),COALESCE(t.isAnalyzed,1) FROM PerformanceData p LEFT JOIN Track t ON t.id=p.trackId WHERE p.trackId>? ORDER BY p.trackId LIMIT 250")
-	if err != nil {
-		return err
-	}
-	defer pageStmt.Close()
-
 	// Page by primary key to bound memory even for large libraries. Close each
 	// cursor before issuing writes on the same SQLite connection.
 	var last int64 = math.MinInt64
@@ -338,7 +281,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rows, err := pageStmt.QueryContext(ctx, last)
+		rows, err := tx.QueryContext(ctx, "SELECT p.trackId,substr(p.trackData,1,33554433),substr(p.overviewWaveFormData,1,33554433),substr(p.beatData,1,33554433),substr(p.quickCues,1,33554433),substr(p.loops,1,33554433),COALESCE(t.isAnalyzed,1) FROM PerformanceData p LEFT JOIN Track t ON t.id=p.trackId WHERE p.trackId>? ORDER BY p.trackId LIMIT 250", last)
 		if err != nil {
 			return err
 		}
@@ -370,65 +313,22 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 			}
 			last = p.id
 			mark := func(field string, e error) error {
-				s, err := prepareOnce(&markStmt, "INSERT INTO GuardianReanalysis VALUES(?,?,?) ON CONFLICT(trackId,field) DO UPDATE SET reason=excluded.reason")
-				if err != nil {
-					return err
-				}
-				_, err = s.ExecContext(ctx, p.id, field, e.Error())
+				_, err := tx.ExecContext(ctx, "INSERT INTO GuardianReanalysis VALUES(?,?,?) ON CONFLICT(trackId,field) DO UPDATE SET reason=excluded.reason", p.id, field, e.Error())
 				return err
 			}
 			clear := func(field string) error {
-				if !hasQueued {
-					return nil
-				}
-				s, err := prepareOnce(&clearStmt, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field=?")
-				if err != nil {
-					return err
-				}
-				_, err = s.ExecContext(ctx, p.id, field)
+				_, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field=?", p.id, field)
 				return err
 			}
 			var length float64
-			if len(p.track) == 0 && !p.analyzed {
-				// Unanalyzed track (e.g. OnDemand or newly added): trackData stays NULL until analyzed.
-			} else {
-				raw, trackErr := DecodeQCompress(p.track)
-				if trackErr == nil {
-					if (len(raw) != 44 && len(raw) != 68) || !finite(beFloat(raw[:8])) || beFloat(raw[:8]) < 8000 || beFloat(raw[:8]) > 384000 {
-						trackErr = fmt.Errorf("unsupported trackData layout")
-					} else {
-						length = float64(binary.BigEndian.Uint64(raw[8:16]))
-						if length <= 0 || length > 1e12 {
-							trackErr = fmt.Errorf("invalid track sample length")
-						}
-					}
-				}
-				if trackErr != nil {
-					if err = mark("trackData", trackErr); err != nil {
-						return err
-					}
-				} else if err = clear("trackData"); err != nil {
-					return err
-				}
-			}
-			var grid beatGrid
-			hasBeats := false
-			if len(p.beat) == 0 && !p.analyzed {
-				// Unanalyzed track: beatData stays NULL until analyzed.
-			} else {
-				var beatErr error
-				grid, beatErr = parseBeats(p.beat)
-				if beatErr != nil {
-					if err = mark("beatData", beatErr); err != nil {
-						return err
-					}
+			raw, trackErr := DecodeQCompress(p.track)
+			if trackErr == nil {
+				if (len(raw) != 44 && len(raw) != 68) || !finite(beFloat(raw[:8])) || beFloat(raw[:8]) < 8000 || beFloat(raw[:8]) > 384000 {
+					trackErr = fmt.Errorf("unsupported trackData layout")
 				} else {
-					hasBeats = true
-					if err = clear("beatData"); err != nil {
-						return err
-					}
-					if length <= 0 {
-						length = grid.length
+					length = float64(binary.BigEndian.Uint64(raw[8:16]))
+					if length <= 0 || length > 1e12 {
+						trackErr = fmt.Errorf("invalid track sample length")
 					}
 				}
 			}
@@ -460,43 +360,28 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 			if len(p.overview) == 0 && !p.analyzed {
 				// Not analyzed yet: Engine writes the waveform when it analyzes the track. A
 				// placeholder would show a flat waveform and bump lastEditTime (BH-GC1-12).
+			} else if e != nil || !validOverview(overview) {
+				replacement := placeholder(length)
+				if _, err = tx.ExecContext(ctx, "UPDATE PerformanceData SET overviewWaveFormData=? WHERE trackId=?", replacement, p.id); err != nil {
+					return err
+				}
+				if err = mark("overviewWaveFormData", fmt.Errorf("%s", overviewReason(replacement))); err != nil {
+					return err
+				}
+				r.Waveforms++
 			} else {
-				overview, e := DecodeQCompress(p.overview)
-				if e != nil || !validOverview(overview) {
-					replacement := placeholder(length)
-					s, err := prepareOnce(&updOverviewStmt, "UPDATE PerformanceData SET overviewWaveFormData=? WHERE trackId=?")
-					if err != nil {
-						return err
-					}
-					if _, err = s.ExecContext(ctx, replacement, p.id); err != nil {
-						return err
-					}
-					if err = mark("overviewWaveFormData", fmt.Errorf("%s", overviewReason(replacement))); err != nil {
-						return err
-					}
-					r.Waveforms++
-				} else if hasQueued {
-					// A new valid waveform written by Engine completes the request;
-					// our own unchanged placeholder remains queued.
-					s, err := prepareOnce(&clearOverviewStmt, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field='overviewWaveFormData' AND reason<>?")
-					if err != nil {
-						return err
-					}
-					if _, err = s.ExecContext(ctx, p.id, overviewReason(p.overview)); err != nil {
-						return err
-					}
+				// A new valid waveform written by Engine completes the request;
+				// our own unchanged placeholder remains queued.
+				if _, err = tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field='overviewWaveFormData' AND reason<>?", p.id, overviewReason(p.overview)); err != nil {
+					return err
 				}
 			}
 			if cues, ok := healQuickCues(p.cues); ok {
-				s, err := prepareOnce(&updCuesStmt, "UPDATE PerformanceData SET quickCues=? WHERE trackId=?")
-				if err != nil {
-					return err
-				}
-				if _, err = s.ExecContext(ctx, cues, p.id); err != nil {
+				if _, err = tx.ExecContext(ctx, "UPDATE PerformanceData SET quickCues=? WHERE trackId=?", cues, p.id); err != nil {
 					return err
 				}
 			}
-			if hasBeats {
+			if beatErr == nil {
 				loops, n, e := alignLoops(p.loops, grid)
 				if e != nil {
 					if err = mark("loops", e); err != nil {
@@ -507,11 +392,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 						return err
 					}
 					if n > 0 {
-						s, err := prepareOnce(&updLoopsStmt, "UPDATE PerformanceData SET loops=? WHERE trackId=?")
-						if err != nil {
-							return err
-						}
-						if _, err = s.ExecContext(ctx, loops, p.id); err != nil {
+						if _, err = tx.ExecContext(ctx, "UPDATE PerformanceData SET loops=? WHERE trackId=?", loops, p.id); err != nil {
 							return err
 						}
 						r.Loops += n

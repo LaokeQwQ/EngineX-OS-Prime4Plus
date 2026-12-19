@@ -4,6 +4,8 @@ on:
     branches: ["sync/prime4plus-5.4.0.4"]
 permissions:
   contents: read
+env:
+  ENGINEX_LAB: /tmp/enginex-lab
 concurrency:
   group: prime-sync
   cancel-in-progress: true
@@ -27,7 +29,7 @@ jobs:
             go.mod
             go.sum
             /tmp/compile
-      - run: go test -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/cli ./pkg/pinyin
+      - run: go test -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/... ./pkg/pinyin ./pkg/providers ./pkg/enginedb ./pkg/analyzer ./pkg/deemixclient ./pkg/mods ./pkg/resourceguard ./pkg/prolink
   hooks:
     runs-on: ubuntu-24.04
     steps:
@@ -73,3 +75,5 @@ jobs:
       - run: python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
       - if: always()
         run: python3 -m unittest tools/az01-packer/test_data_bundle.py tools/az01-packer/test_round1_rootfs_and_deploy.py tools/az01-packer/test_release_manifest.py tools/az01-packer/test_docs_audit.py tools/az01-packer/test_ui_mod_bh2.py
+      - if: always()
+        run: python3 -c 'import sys;sys.path.insert(0,"tools/ui-mod");import build_packs as bp; bp.edits(False)'

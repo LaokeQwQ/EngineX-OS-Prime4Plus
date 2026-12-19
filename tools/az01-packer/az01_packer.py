@@ -574,14 +574,14 @@ LEGACY_SHELL = _load_migration_shell()
 MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 
 
-MIGRATION_SOURCE = _migration_source()
+
 _LEGACY_SHELL_CACHE = None
 
 
 def load_legacy_shell():
     global _LEGACY_SHELL_CACHE
     if _LEGACY_SHELL_CACHE is None:
-        src = MIGRATION_SOURCE if MIGRATION_SOURCE.is_file() else _migration_source()
+        src = MIGRATION_SOURCE if MIGRATION_SOURCE.is_file() else _find_migration_source()
         require(src.is_file(), f'missing migration helper: {src}')
         _LEGACY_SHELL_CACHE = src.read_text()
     return _LEGACY_SHELL_CACHE

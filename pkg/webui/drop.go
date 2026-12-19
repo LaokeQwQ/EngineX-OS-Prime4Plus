@@ -31,6 +31,7 @@ const (
 	dropDir           = "Wi-Fi Drop"
 	dropReserve       = 256 << 20
 	maxDropFile       = 4<<30 - 1 // FAT32's limit
+	dropCheck         = 64 << 20  // free space is checked again after this many bytes
 	defaultDataRoot   = "/data"
 	internalDriveName = "az01-internal"
 )
@@ -382,15 +383,7 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
-var (
-	errDropFull  = errors.New("not enough free space on the drive (256 MiB stays free)")
-	errDropLarge = errors.New("file larger than 4 GiB")
-)
-
-// saveDrop streams src into dir/name, or "name (2).ext" and so on when the
-// name is taken. Total filename length never exceeds 255 UTF-8 bytes even with
-// the collision suffix. Nothing is left behind on failure.
-func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
+func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
 	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
 	if err != nil {
 		return "", dropStorageError(err)
@@ -416,40 +409,7 @@ func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 1; i < 1000; i++ {
-		final := name
-		if i > 1 {
-			suffix := fmt.Sprintf(" (%d)", i)
-			maxStem := maxFATNameBytes - len(suffix) - len(ext)
-			if maxStem <= 0 {
-				return "", errors.New("filename too long")
-			}
-			s := stem
-			if len(s) > maxStem {
-				s = trimRightDotSpace(truncateUTF8Bytes(s, maxStem))
-				if s == "" {
-					s = "_"
-				}
-			}
-			if isWindowsReservedBase(s) {
-				s = "_" + s
-				if len(s) > maxStem {
-					s = trimRightDotSpace(truncateUTF8Bytes(s, maxStem))
-					if s == "" {
-						s = "_"
-					}
-				}
-			}
-			final = s + suffix + ext
-		}
-		// shortcut: check-then-rename can race a second upload of the same name; FAT has no link(2) to make it atomic.
-		if _, err := os.Lstat(filepath.Join(dir, final)); errors.Is(err, os.ErrNotExist) {
-			return final, os.Rename(tmp.Name(), filepath.Join(dir, final))
-		}
-	}
-	return "", errors.New("too many files with this name")
+	return publishDrop(tmp.Name(), dir, name, renameDropNoReplace, os.Link)
 }
 
 type dropResult struct {
@@ -517,18 +477,14 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name := dropFileName(part.FileName())
-		if !plainNameWithin(name, 255) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
+		if !plainName(name) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
 			part.Close()
 			status, res.Error = 400, "not an audio file: "+name
 			break
 		}
 		final, err := saveDrop(d.Path, dir, name, part)
+		part.Close()
 		if err != nil {
-			// Part.Close drains to the boundary. We close the connection on
-			// errors; do not wait up to the upload deadline for rejected bytes.
-			_ = rc.SetReadDeadline(time.Now())
-			_ = r.Body.Close()
-			_ = part.Close()
 			status, res.Error = 500, name+": "+err.Error()
 			if errors.Is(err, errDropFull) {
 				status = 507
@@ -537,7 +493,6 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
-		part.Close()
 		res.Saved = append(res.Saved, filepath.ToSlash(filepath.Join(dropDir, playlist, final)))
 		if s.jobs != nil {
 			if _, ok, _ := s.jobs.SubmitFile(filepath.Join(dir, final), playlist); ok {
@@ -552,3 +507,8 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(res)
 }
+
+var (
+	errDropFull  = errors.New("not enough free space on the drive (256 MiB stays free)")
+	errDropLarge = errors.New("file larger than 4 GiB")
+)

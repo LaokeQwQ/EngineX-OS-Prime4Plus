@@ -1851,8 +1851,8 @@ func TestUSBUpdateModeFlashesA64MiBDataImage(t *testing.T) {
 	if shim.calls != 1 {
 		t.Fatalf("USB flash calls = %d", shim.calls)
 	}
-	if fi, _ := os.Stat(shim.img); fi == nil || fi.Size() != azDataSize {
-		t.Fatalf("image size = %v, want %d MiB", fi, azDataSize>>20)
+	if fi, _ := os.Stat(shim.img); fi == nil || fi.Size() != 64<<20 {
+		t.Fatalf("image size = %v, want 64 MiB", fi)
 	}
 	sh(t, "e2fsck", "-fn", shim.img)
 	hdr := sh(t, "dumpe2fs", "-h", shim.img)
@@ -1906,8 +1906,8 @@ func TestPrime4G2D014UpdateInterfaceWritesData(t *testing.T) {
 	if d.opens != 1 || d.calls != 1 {
 		t.Fatalf("USB opens=%d write-part calls=%d", d.opens, d.calls)
 	}
-	if fi, err := os.Stat(d.img); err != nil || fi.Size() != azDataSize {
-		t.Fatalf("data image: %v (%v), want %d MiB", fi, err, azDataSize>>20)
+	if fi, err := os.Stat(d.img); err != nil || fi.Size() != 64<<20 {
+		t.Fatalf("data image: %v (%v), want 64 MiB", fi, err)
 	}
 	sh(t, "e2fsck", "-fn", d.img)
 	if out := o.Out.(*bytes.Buffer).String(); !strings.Contains(out, "Firmware Update Mode (15e4:d014) found Denon DJ PRIME 4 G2") {

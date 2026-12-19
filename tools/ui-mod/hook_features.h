@@ -275,6 +275,20 @@ __attribute__((unused)) static void hf_reload(void) {
     __atomic_store_n(&hf_state, 0, __ATOMIC_RELEASE);
 }
 
+static int hf_write_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        long w = syscall(SYS_write, fd, buf + off, len - off);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (w == 0) return 0;
+        off += (size_t)w;
+    }
+    return 1;
+}
+
 static int hf_on(int feature) {
     return feature <= HF_ALWAYS || feature >= HF_COUNT || !(hf_disabled() & (UINT64_C(1) << feature));
 }

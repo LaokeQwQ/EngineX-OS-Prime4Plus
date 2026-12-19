@@ -33,29 +33,12 @@ type Token struct {
 	// (deck share) is known again later.
 	LoginID string `json:"login_id,omitempty"`
 }
-type spotifyCredsCache struct {
-	path     string
-	deviceID string
-	info     os.FileInfo
-	creds    spotifyCredentials
-	valid    bool
-}
-
-type spotifyLinksCache struct {
-	path  string
-	info  os.FileInfo
-	links []spLinked
-	valid bool
-}
-
 type Spotify struct {
 	BaseURL, AccountsURL, ClientID, TokenPath string
 	CredsPath, DeviceID                       string
 	limit                                     spotifyLimit // Web API rate limit (spotify_limit.go)
-	saveMu                                    sync.Mutex
 	nativeMu                                  sync.Mutex
 	native                                    spotifyNative
-	nativeGen                                 uint64
 	nativeClosed                              bool
 	// Candidate generations and cancellation are protected by nativeMu; order: nativeMu -> mu.
 	loginGen            uint64
@@ -167,18 +150,16 @@ func (s *Spotify) HasToken() bool {
 
 // SetToken installs and saves a token obtained elsewhere, such as the cloud relay.
 func (s *Spotify) SetToken(t Token) error {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeClosed {
+		return errors.New("spotify: session closed")
+	}
 	if t.AccessToken == "" {
 		return errors.New("spotify: token missing access token")
 	}
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	s.nativeMu.Lock()
-	closed := s.nativeClosed
-	s.nativeMu.Unlock()
-	if closed {
-		return errors.New("spotify: session closed")
-	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if t.Expiry.IsZero() && t.ExpiresIn > 0 {
 		t.Expiry = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
 	}
@@ -224,37 +205,6 @@ func (s *Spotify) doTokenRequest(ctx context.Context, clientID string, prev Toke
 	t.Expiry = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
 	t.ClientID = clientID
 	return t, nil
-}
-
-// commitRefreshedToken persists and installs refreshed only if the session is
-// still open and s.Token has not been replaced/cleared while the refresh was
-// in flight. Lock order: refreshMu -> saveMu -> nativeMu -> mu.
-func (s *Spotify) commitRefreshedToken(oldAccess string, refreshed Token) (Token, error) {
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
-	s.nativeMu.Lock()
-	closed := s.nativeClosed
-	s.nativeMu.Unlock()
-	if closed {
-		return Token{}, errors.New("spotify: session closed")
-	}
-	s.mu.Lock()
-	cur := s.Token
-	if cur.AccessToken != oldAccess {
-		s.mu.Unlock()
-		if cur.AccessToken == "" {
-			return Token{}, fmt.Errorf("spotify: login required: %w", StatusError(401))
-		}
-		return cur, nil
-	}
-	s.mu.Unlock()
-	if err := SaveJSON(s.TokenPath, refreshed); err != nil {
-		return Token{}, err
-	}
-	s.mu.Lock()
-	s.Token = refreshed
-	s.mu.Unlock()
-	return refreshed, nil
 }
 
 func (s *Spotify) nativeBearer(ctx context.Context) (http.Header, error) {
@@ -317,7 +267,7 @@ func (s *Spotify) authorization(ctx context.Context) (http.Header, error) {
 			if saveErr != nil {
 				return nil, saveErr
 			}
-			return http.Header{"Authorization": {"Bearer " + committed.AccessToken}}, nil
+			return http.Header{"Authorization": {"Bearer " + refreshed.AccessToken}}, nil
 		}
 		s.refreshMu.Unlock()
 		if s.HasStoredCredentials() {
@@ -353,7 +303,7 @@ func (s *Spotify) refreshAfter401(ctx context.Context, failedAuth string) (http.
 			if saveErr != nil {
 				return nil, saveErr
 			}
-			return http.Header{"Authorization": {"Bearer " + committed.AccessToken}}, nil
+			return http.Header{"Authorization": {"Bearer " + refreshed.AccessToken}}, nil
 		}
 		s.refreshMu.Unlock()
 		if s.HasStoredCredentials() {
@@ -400,7 +350,6 @@ func (s *Spotify) CompletePKCE(ctx context.Context, code, verifier, redirect str
 	s.nativeMu.Lock()
 	if s.nativeClosed {
 		s.nativeMu.Unlock()
-		s.saveMu.Unlock()
 		return errors.New("spotify: session closed")
 	}
 	s.invalidateLoginLocked()

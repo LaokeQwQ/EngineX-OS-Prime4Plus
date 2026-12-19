@@ -84,19 +84,20 @@ type BPMStore struct {
 	// PreviewAllowed overrides the accepted clip hosts in tests.
 	PreviewAllowed func(*url.URL) bool
 
-	mu            sync.Mutex
-	loaded        bool
-	known         map[string]BPMInfo
-	tried         map[string]bool // lookups that found nothing, until the next restart
-	queue         chan Track
-	previews      chan Track
-	queueActive   int // running workers of queue / previews; the channel is nil exactly when it is 0
-	previewActive int
-	waitTill      time.Time
-	closed        bool
-	workerCtx     context.Context
-	cancelWorkers context.CancelFunc
-	workers       sync.WaitGroup
+	mu              sync.Mutex
+	loaded          bool
+	known           map[string]BPMInfo
+	tried           map[string]bool // lookups that found nothing, until the next restart
+	queue           chan Track
+	previews        chan Track
+	queueActive     int // running workers of queue / previews; the channel is nil exactly when it is 0
+	previewActive   int
+	waitTill        time.Time
+	getSongWaitTill time.Time
+	closed          bool
+	workerCtx       context.Context
+	cancelWorkers   context.CancelFunc
+	workers         sync.WaitGroup
 	// batchBusy maps a ReccoBeats ID to the done channel of the batch asking for it, so the
 	// page requests of one list share one lookup instead of repeating it.
 	batchBusy   map[string]chan struct{}
@@ -168,68 +169,6 @@ func (b *BPMStore) deezer() *Deezer {
 	return &Deezer{BaseURL: b.DeezerURL, HTTP: hc}
 }
 
-type bpmEntry struct {
-	track Track
-	info  BPMInfo
-}
-
-func validBPM(bpm float64) bool {
-	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm > 0 && bpm < 1000
-}
-
-func rateLimitDuration(err error) (time.Duration, bool) {
-	if err == nil {
-		return 0, false
-	}
-	var rl *RateLimited
-	if errors.As(err, &rl) {
-		if rl.RetryAfter > 0 {
-			return rl.RetryAfter, true
-		}
-		return bpmRateLimitWait, true
-	}
-	var st StatusError
-	if errors.As(err, &st) && st == http.StatusTooManyRequests {
-		return bpmRateLimitWait, true
-	}
-	if strings.Contains(err.Error(), "HTTP 429") {
-		return bpmRateLimitWait, true
-	}
-	return 0, false
-}
-
-func (b *BPMStore) ensureWorkerCtxLocked() context.Context {
-	if b.workerCtx == nil {
-		b.workerCtx, b.workerCancel = context.WithCancel(context.Background())
-	}
-	return b.workerCtx
-}
-
-// Close cancels background BPM/preview workers and waits for them to exit.
-func (b *BPMStore) Close() {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
-	b.closed = true
-	cancel := b.workerCancel
-	if b.queue != nil {
-		close(b.queue)
-	}
-	if b.previews != nil {
-		close(b.previews)
-	}
-	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	b.wg.Wait()
-}
-
 func (b *BPMStore) spotifySlot() chan struct{} {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -249,29 +188,24 @@ func (b *BPMStore) load() {
 	b.known = map[string]BPMInfo{}
 	b.tried = map[string]bool{}
 	if data, err := os.ReadFile(b.Path); err == nil {
-		_ = json.Unmarshal(data, &b.known)
-		for k, v := range b.known {
-			if !validBPM(v.BPM) {
-				delete(b.known, k)
-			}
-		}
+		json.Unmarshal(data, &b.known)
 	}
 }
 
-func (b *BPMStore) putLocked(t Track, info BPMInfo) bool {
-	if !validBPM(info.BPM) {
-		return false
+// Put records a tempo for a track. A measured value replaces a looked-up one, and
+// never the other way round.
+func (b *BPMStore) Put(t Track, info BPMInfo) error {
+	if info.BPM <= 0 {
+		return nil
 	}
 	info.BPM = math.Round(info.BPM*10) / 10
-	if !validBPM(info.BPM) {
-		return false
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.load()
-	key := bpmKey(t)
-	if b.known[key].Measured && !info.Measured {
-		return false
+	if b.known[bpmKey(t)].Measured && !info.Measured {
+		return nil
 	}
-	if _, exists := b.known[key]; !exists && len(b.known) >= maxBPMEntries {
+	if _, exists := b.known[bpmKey(t)]; !exists && len(b.known) >= maxBPMEntries {
 		evicted := false
 		for k, v := range b.known {
 			if !v.Measured {
@@ -287,40 +221,7 @@ func (b *BPMStore) putLocked(t Track, info BPMInfo) bool {
 			}
 		}
 	}
-	b.known[key] = info
-	return true
-}
-
-// Put records a tempo for a track. A measured value replaces a looked-up one, and
-// never the other way round.
-func (b *BPMStore) Put(t Track, info BPMInfo) error {
-	if !validBPM(info.BPM) {
-		return nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.putLocked(t, info) {
-		return nil
-	}
-	return b.saveLocked()
-}
-
-// putBatch records multiple tempos under one lock and flushes bpm-cache.json once.
-func (b *BPMStore) putBatch(entries []bpmEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	changed := false
-	for _, e := range entries {
-		if b.putLocked(e.track, e.info) {
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
+	b.known[bpmKey(t)] = info
 	return b.saveLocked()
 }
 
@@ -517,8 +418,8 @@ func (b *BPMStore) attempt(ctx context.Context, t Track) {
 		return
 	}
 	info := b.lookup(ctx, t)
-	if validBPM(info.BPM) {
-		_ = b.Put(t, info)
+	if info.BPM > 0 {
+		b.Put(t, info)
 		return
 	}
 	if ctx.Err() != nil || b.rateLimited() {
@@ -671,18 +572,12 @@ func (b *BPMStore) rateLimited() bool {
 	return time.Now().Before(b.waitTill)
 }
 
-func (b *BPMStore) getSongRateLimited() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return time.Now().Before(b.getSongWaitTill)
-}
-
-// get decodes a ReccoBeats JSON response. A 429 pauses ReccoBeats rather than retrying.
+// get decodes a JSON response. A 429 pauses ReccoBeats rather than retrying.
 func (b *BPMStore) get(ctx context.Context, address string, headers http.Header, out any) error {
 	err := JSON(ctx, b.HTTP, "GET", address, nil, headers, out)
-	if wait, limited := rateLimitDuration(err); limited {
+	if err != nil && strings.Contains(err.Error(), "HTTP 429") {
 		b.mu.Lock()
-		b.waitTill = time.Now().Add(wait)
+		b.waitTill = time.Now().Add(bpmRateLimitWait)
 		b.mu.Unlock()
 	}
 	return err
@@ -728,14 +623,13 @@ func (b *BPMStore) batch(ctx context.Context, tracks []Track) {
 			ids = append(ids, id)
 		}
 	}
-	var matched []bpmEntry
 	for start := 0; start < len(ids) && ctx.Err() == nil && !b.rateLimited(); start += reccoBatch {
 		var r struct {
 			Content []reccoFeatures `json:"content"`
 		}
 		q := url.Values{"ids": {strings.Join(ids[start:min(start+reccoBatch, len(ids))], ",")}}
 		if b.get(ctx, b.reccoURL()+"/v1/audio-features?"+q.Encode(), nil, &r) != nil {
-			break
+			return
 		}
 		for _, v := range r.Content {
 			t, ok := byID[strings.ToUpper(v.ISRC)]
@@ -743,12 +637,9 @@ func (b *BPMStore) batch(ctx context.Context, tracks []Track) {
 				t, ok = byID[v.Href[strings.LastIndex(v.Href, "/")+1:]]
 			}
 			if ok {
-				matched = append(matched, bpmEntry{track: t, info: v.info()})
+				b.Put(t, v.info())
 			}
 		}
-	}
-	if len(matched) > 0 {
-		_ = b.putBatch(matched)
 	}
 }
 
@@ -780,7 +671,7 @@ func (b *BPMStore) lookup(ctx context.Context, t Track) BPMInfo {
 		steps = append(steps, func() BPMInfo { return b.soundCloud(ctx, t, cfg) })
 	}
 	for _, step := range steps {
-		if info := step(); validBPM(info.BPM) {
+		if info := step(); info.BPM > 0 {
 			return info
 		}
 	}
@@ -838,7 +729,7 @@ func (b *BPMStore) features(ctx context.Context, ids ...string) BPMInfo {
 		return BPMInfo{}
 	}
 	for _, v := range r.Content {
-		if validBPM(v.Tempo) {
+		if v.Tempo > 0 {
 			return v.info()
 		}
 	}
@@ -893,9 +784,9 @@ func (b *BPMStore) spotifySearch(ctx context.Context, t Track) []Track {
 	b.mu.Unlock()
 	found, err := s.Search(ctx, bpmQuery(t))
 	if err != nil {
-		if wait, limited := rateLimitDuration(err); limited {
+		if strings.Contains(err.Error(), "HTTP 429") {
 			b.mu.Lock()
-			b.spotifyWaitTill = time.Now().Add(wait)
+			b.spotifyWaitTill = time.Now().Add(bpmRateLimitWait)
 			b.mu.Unlock()
 		}
 		return nil
@@ -932,13 +823,10 @@ func (b *BPMStore) viaDeezer(ctx context.Context, t Track) BPMInfo {
 	if err != nil {
 		return BPMInfo{}
 	}
-	if info := b.features(ctx, full.ISRC); validBPM(info.BPM) {
+	if info := b.features(ctx, full.ISRC); info.BPM > 0 {
 		return info // ReccoBeats also knows the key
 	}
-	if validBPM(full.BPM) {
-		return BPMInfo{BPM: full.BPM}
-	}
-	return BPMInfo{}
+	return BPMInfo{BPM: full.BPM}
 }
 
 var (
@@ -996,7 +884,7 @@ func sameMainTitle(t Track, title string, artists []string) bool {
 // reccoSearch looks a song up by name: searchText matches track titles only, so
 // adding the artist or a version finds nothing. The artist is checked afterwards.
 func (b *BPMStore) reccoSearch(ctx context.Context, t Track) BPMInfo {
-	if ctx.Err() != nil || b.rateLimited() {
+	if b.rateLimited() {
 		return BPMInfo{}
 	}
 	type result struct {
@@ -1020,24 +908,25 @@ func (b *BPMStore) reccoSearch(ctx context.Context, t Track) BPMInfo {
 		}
 		return out
 	}
-	seen := make(map[string]bool, len(r.Content))
 	// The exact version first, then any version of the song.
 	for _, match := range []func(Track, string, []string) bool{sameSong, sameMainTitle} {
 		for _, c := range r.Content {
-			if ctx.Err() != nil || b.rateLimited() {
-				return BPMInfo{}
-			}
-			if c.ID == "" || seen[c.ID] || !match(t, c.Title, names(c)) {
+			if !match(t, c.Title, names(c)) {
 				continue
 			}
-			seen[c.ID] = true
 			var f reccoFeatures
-			if b.get(ctx, b.reccoURL()+"/v1/track/"+url.PathEscape(c.ID)+"/audio-features", nil, &f) == nil && validBPM(f.Tempo) {
+			if b.get(ctx, b.reccoURL()+"/v1/track/"+url.PathEscape(c.ID)+"/audio-features", nil, &f) == nil && f.Tempo > 0 {
 				return f.info()
 			}
 		}
 	}
 	return BPMInfo{}
+}
+
+func (b *BPMStore) getSongRateLimited() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return time.Now().Before(b.getSongWaitTill)
 }
 
 func (b *BPMStore) getSong(ctx context.Context, t Track, key string) BPMInfo {
@@ -1094,10 +983,10 @@ func (b *BPMStore) soundCloud(ctx context.Context, t Track, cfg BPMConfig) BPMIn
 		if !sameMainTitle(t, soundCloudTitle(v.Title), v.Artists) {
 			continue
 		}
-		if validBPM(v.BPM) {
+		if v.BPM > 0 {
 			return BPMInfo{BPM: v.BPM, Key: v.Key}
 		}
-		if info := b.features(ctx, v.ISRC); validBPM(info.BPM) {
+		if info := b.features(ctx, v.ISRC); info.BPM > 0 {
 			return info
 		}
 	}
@@ -1145,10 +1034,8 @@ func (b *BPMStore) UpdateConfig(fn func(*BPMConfig)) error {
 
 // Indexed by pitch class, C first.
 var (
-	camelotMajor  = [12]int{8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1}
-	camelotMinor  = [12]int{5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10}
-	camelotNameRe = regexp.MustCompile(`^([A-Ga-g])([#b]?)[\s:]*(m|min|minor|maj|major)?$`)
-	camelotPitch  = map[string]int{"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+	camelotMajor = [12]int{8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1}
+	camelotMinor = [12]int{5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10}
 )
 
 // Camelot converts a pitch class and mode (1 major, 0 minor) to e.g. "8A".
@@ -1164,11 +1051,11 @@ func Camelot(pitch, mode int) string {
 
 // camelotFromName reads names such as "Am", "C#", "Bb minor" and SoundCloud's "F:min".
 func camelotFromName(name string) string {
-	m := camelotNameRe.FindStringSubmatch(strings.TrimSpace(name))
+	m := regexp.MustCompile(`^([A-Ga-g])([#b]?)[\s:]*(m|min|minor|maj|major)?$`).FindStringSubmatch(strings.TrimSpace(name))
 	if m == nil {
 		return ""
 	}
-	pitch := camelotPitch[strings.ToUpper(m[1])]
+	pitch := map[string]int{"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[strings.ToUpper(m[1])]
 	switch m[2] {
 	case "#":
 		pitch++
@@ -1180,4 +1067,29 @@ func camelotFromName(name string) string {
 		mode = 0
 	}
 	return Camelot((pitch+12)%12, mode)
+}
+
+func validBPM(bpm float64) bool {
+	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm > 0 && bpm < 1000
+}
+
+func rateLimitDuration(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var rl *RateLimited
+	if errors.As(err, &rl) {
+		if rl.RetryAfter > 0 {
+			return rl.RetryAfter, true
+		}
+		return bpmRateLimitWait, true
+	}
+	var st StatusError
+	if errors.As(err, &st) && st == http.StatusTooManyRequests {
+		return bpmRateLimitWait, true
+	}
+	if strings.Contains(err.Error(), "HTTP 429") {
+		return bpmRateLimitWait, true
+	}
+	return 0, false
 }

@@ -2,7 +2,7 @@ package dbhealer
 
 import "testing"
 
-func TestHealPerformanceSkipsNullBlobsForUnanalyzedTracks(t *testing.T) {
+func TestHealPerformanceSkipsNullBlobsForUnanalyzedTracksPrimeParity(t *testing.T) {
 	db, _ := newLibrary(t)
 	mustExec(t, db, "INSERT INTO Track(id,path,isAnalyzed) VALUES(1,'Music/unanalyzed.mp3',0)")
 	r, err := Heal(db)

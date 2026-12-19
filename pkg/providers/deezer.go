@@ -27,7 +27,6 @@ type DeezerProfile struct {
 
 type Deezer struct {
 	BaseURL string
-	mu      sync.RWMutex
 	UserID  string
 	// ARL is the owner's Deezer login cookie, kept with the linked profile.
 	ARL string
@@ -35,19 +34,6 @@ type Deezer struct {
 	GatewayURL string
 	HTTP       *http.Client
 	mu         sync.Mutex
-}
-
-// SetUserID updates the active Deezer user ID safely under d.mu.
-func (d *Deezer) SetUserID(id string) {
-	d.mu.Lock()
-	d.UserID = id
-	d.mu.Unlock()
-}
-
-func (d *Deezer) userID() string {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.UserID
 }
 
 var (
@@ -138,7 +124,7 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	next, err := url.Parse(raw)
 	for hop := 0; err == nil && hop < 6; hop++ {
-		if next.Scheme != "https" || next.User != nil || !deezerLinkHosts[next.Hostname()] {
+		if next.Scheme != "https" || !deezerLinkHosts[next.Hostname()] {
 			break
 		}
 		req, e := http.NewRequestWithContext(ctx, "GET", next.String(), nil)
@@ -152,9 +138,6 @@ func (d *Deezer) ResolveUser(ctx context.Context, raw string) (string, error) {
 		resp.Body.Close()
 		location, e := resp.Location()
 		if e != nil {
-			break
-		}
-		if location.Scheme != "https" || location.User != nil || !deezerLinkHosts[location.Hostname()] {
 			break
 		}
 		if id := d.deezerRef(ctx, location.String()); id != "" {
@@ -421,17 +404,18 @@ func (d *Deezer) base() string {
 	return "https://api.deezer.com"
 }
 func (d *Deezer) get(ctx context.Context, path string, q url.Values, out any) error {
-	var raw json.RawMessage
+	var raw map[string]any
 	if err := JSON(ctx, d.HTTP, "GET", endpoint(d.base(), path, q), nil, nil, &raw); err != nil {
 		return err
 	}
-	var check struct {
-		Error json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(raw, &check) == nil && len(check.Error) > 0 && string(check.Error) != "null" {
+	if raw["error"] != nil {
 		return errors.New("deezer: API rejected request")
 	}
-	return json.Unmarshal(raw, out)
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, out)
 }
 
 type gwFloat float64

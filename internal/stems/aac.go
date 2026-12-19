@@ -48,14 +48,11 @@ const (
 )
 
 type aacLink struct {
+	closeQueue  sync.Once
 	conn        *net.UnixConn
-	qMu         sync.Mutex
 	q           chan []byte
 	sent        chan struct{} // closed when the sender has returned: the queue is written (or skipped after giveUp)
 	queued      atomic.Int64
-	lastEnd     atomic.Int64 // end of the last packet forwarded, in frames (the first packet starts at -1024)
-	lastSentEnd atomic.Int64 // end of the last 'P' packet actually written to l.conn
-	ended       atomic.Bool  // the renderer's end record came: no more packets follow
 	gone        atomic.Bool
 	verdict     atomic.Value // the hook's answer: "V" (Engine writes the renderer's packets) or "F<reason>"
 	verdictCh   chan struct{}
@@ -64,7 +61,9 @@ type aacLink struct {
 
 	// below: only the response reader and the pipeline (under its lock) touch these
 	session  bool
-	nextWin  int // the next candidate window starts at nextWin seconds
+	ended    bool  // the renderer's end record came: no more packets follow
+	lastEnd  int64 // end of the last packet forwarded, in frames (the first packet starts at -1024)
+	nextWin  int   // the next candidate window starts at nextWin seconds
 	window   bool
 	winEnd   int64
 	chosen   time.Time
@@ -88,24 +87,12 @@ func newLink(c *net.UnixConn) *aacLink {
 	return l
 }
 
-func (l *aacLink) closeQ() {
-	l.qMu.Lock()
-	if !l.qClosed {
-		l.qClosed = true
-		close(l.q)
-	}
-	l.qMu.Unlock()
-}
-
 func (l *aacLink) send() {
 	defer close(l.sent)
 	for m := range l.q {
 		if !l.gone.Load() {
 			if _, err := l.conn.Write(m); err != nil {
 				l.giveUp()
-			} else if len(m) >= 24 && m[0] == 'P' {
-				end := int64(binary.LittleEndian.Uint64(m[8:])) + int64(binary.LittleEndian.Uint64(m[16:]))
-				l.lastSentEnd.Store(end)
 			}
 		}
 		l.queued.Add(-int64(len(m)))
@@ -127,23 +114,6 @@ func (l *aacLink) verified() bool {
 	}
 	v, _ := l.verdict.Load().(string)
 	return v == "V"
-}
-
-// hasVerdict reports whether the hook has already answered (either "V" or "F...") or the link gave up.
-func (l *aacLink) hasVerdict() bool {
-	if l == nil {
-		return true
-	}
-	v, _ := l.verdict.Load().(string)
-	return v != "" || l.gone.Load()
-}
-
-// sentEnd returns the end frame of the last 'P' packet actually written to the hook socket.
-func (l *aacLink) sentEnd() int64 {
-	if l == nil {
-		return -1024
-	}
-	return l.lastSentEnd.Load()
 }
 
 // waitVerified waits up to timeout for the hook's verdict and reports whether it answered "V".
@@ -168,30 +138,11 @@ func (l *aacLink) waitVerified(timeout time.Duration) bool {
 
 // giveUp closes the connection: the hook then lets Engine encode (from the start, or from where packets stop).
 func (l *aacLink) giveUp() {
-	if l == nil {
-		return
-	}
 	l.once.Do(func() {
 		l.gone.Store(true)
-		l.closeQ()
 		l.conn.Close()
 		l.verdictOnce.Do(func() { close(l.verdictCh) })
 	})
-}
-
-// drainForFallback flushes already-queued packets to the hook (with a bounded deadline)
-// before closing the connection on mid-stream fallback, so sentEnd() reflects every
-// packet the hook actually received.
-func (l *aacLink) drainForFallback() {
-	if l == nil {
-		return
-	}
-	if !l.gone.Load() {
-		_ = l.conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
-		l.closeQ()
-		<-l.sendDone
-	}
-	l.giveUp()
 }
 
 // enqueue never blocks the response reader: past the limit the helper gives up instead.
@@ -204,17 +155,9 @@ func (l *aacLink) enqueue(m []byte) {
 		l.giveUp()
 		return
 	}
-	l.qMu.Lock()
-	if l.qClosed {
-		l.qMu.Unlock()
-		l.queued.Add(-int64(len(m)))
-		return
-	}
 	select {
 	case l.q <- m:
-		l.qMu.Unlock()
 	default:
-		l.qMu.Unlock()
 		l.queued.Add(-int64(len(m)))
 		l.giveUp()
 	}
@@ -233,9 +176,9 @@ func (l *aacLink) message(m []byte) {
 			l.giveUp()
 			return
 		}
-		l.lastEnd.Store(int64(binary.LittleEndian.Uint64(m[8:])) + int64(binary.LittleEndian.Uint64(m[16:])))
+		l.lastEnd = int64(binary.LittleEndian.Uint64(m[8:])) + int64(binary.LittleEndian.Uint64(m[16:]))
 	case 'E':
-		l.ended.Store(true)
+		l.ended = true
 	default:
 		l.giveUp()
 		return
@@ -325,7 +268,7 @@ func (l *aacLink) hold(planes [][]byte, queued, rate int, final bool) bool {
 	// no PyAV) or an end record before the window is covered (its encoder stopped) mean no packets are coming, so
 	// Engine encodes at once instead of waiting for them.
 	if l.gone.Load() || len(planes) != 8 || rate <= 0 || !l.session && queued > 0 ||
-		l.ended.Load() && (!l.window || l.lastEnd.Load() < l.winEnd-aacLookahead) {
+		l.ended && (!l.window || l.lastEnd < l.winEnd-aacLookahead) {
 		l.giveUp()
 		return release()
 	}
@@ -351,7 +294,7 @@ func (l *aacLink) hold(planes [][]byte, queued, rate int, final bool) bool {
 			return false
 		}
 	}
-	if l.lastEnd.Load() >= l.winEnd-aacLookahead {
+	if l.lastEnd >= l.winEnd-aacLookahead {
 		return release()
 	}
 	if final || time.Since(l.chosen) > aacWindowWait {
@@ -374,15 +317,13 @@ func (l *aacLink) close() {
 	if l == nil {
 		return
 	}
-	close(l.q)
+	l.closeQueue.Do(func() { close(l.q) })
 	t := time.NewTimer(aacDrainWait)
 	defer t.Stop()
 	select {
 	case <-l.sent:
 	case <-t.C:
 	}
-	l.closeQ()
-	<-l.sendDone
 }
 
 // result is the journal's word for who encodes: the hook's verdict when it gave one.
@@ -399,4 +340,11 @@ func (l *aacLink) result() string {
 		return ", encode=engine (helper gave up)"
 	}
 	return ", encode=engine"
+}
+
+func (l *aacLink) drainForFallback() {
+	if l != nil {
+		l.close()
+		l.giveUp()
+	}
 }

@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestR2_RelocateBackupGlobMetacharMountLabel(t *testing.T) {
+func TestR2_RelocateBackupGlobMetacharMountLabelPrimeParity(t *testing.T) {
 	ctx := context.Background()
 	parent := t.TempDir()
 	root := filepath.Join(parent, "[2026] DJ SET")
