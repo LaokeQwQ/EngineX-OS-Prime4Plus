@@ -111,8 +111,8 @@ type Session struct {
 	AllowNoPCM bool
 }
 
-func count(fields map[string]string, key string, max int64) (int64, error) {
-	n, err := strconv.ParseInt(fields[key], 10, 64)
+func count(fields map[string]string, key string, max int) (int, error) {
+	n, err := strconv.Atoi(fields[key])
 	if err != nil || n < 0 || n > max {
 		return 0, fmt.Errorf("stems protocol: bad %s %q", key, fields[key])
 	}
@@ -136,7 +136,7 @@ func (s *Session) FeedIn(p []byte) {
 			if err != nil {
 				return 0, err
 			}
-			s.init, s.Channels, s.MaxBlock = true, int(c), int(b)
+			s.init, s.Channels, s.MaxBlock = true, c, b
 			s.SampleRate, _ = strconv.ParseFloat(f["sampleRate"], 64)
 			return 0, nil
 		}
@@ -145,13 +145,13 @@ func (s *Session) FeedIn(p []byte) {
 			if s.done {
 				return 0, errors.New("stems protocol: block after done")
 			}
-			n, err := count(f, "numSamples", int64(s.MaxBlock))
+			n, err := count(f, "numSamples", s.MaxBlock)
 			if err != nil {
 				return 0, err
 			}
-			s.FramesIn += n
+			s.FramesIn += int64(n)
 			s.Blocks++
-			return n * int64(s.Channels) * 4, nil
+			return int64(n) * int64(s.Channels) * 4, nil
 		case "done":
 			s.done = true
 			return 0, nil
@@ -185,9 +185,9 @@ func (s *Session) FeedOut(p []byte) {
 		if err != nil {
 			return 0, err
 		}
-		s.FramesOut += n
+		s.FramesOut += int64(n)
 		s.Replies++
-		s.lastReply = n
+		s.lastReply = int64(n)
 		if f["pcm"] == "0" {
 			if !s.AllowNoPCM {
 				return 0, errors.New("stems protocol: unexpected pcm=0")
@@ -196,11 +196,11 @@ func (s *Session) FeedOut(p []byte) {
 		}
 		if s.Packed {
 			if s.PackedStems == 4 {
-				return n * int64(s.ReturnChannels) * 2, nil
+				return int64(n) * int64(s.ReturnChannels) * 2, nil
 			}
-			return n * int64(s.ReturnChannels) * 3 / 4 * 2, nil
+			return int64(n) * int64(s.ReturnChannels) * 3 / 4 * 2, nil
 		}
-		return n * int64(s.ReturnChannels) * 4, nil
+		return int64(n) * int64(s.ReturnChannels) * 4, nil
 	})
 }
 
@@ -286,7 +286,7 @@ func (u *UploadTracker) Feed(p []byte) bool {
 			if err != nil || c == 0 {
 				return 0, errors.New("bad init")
 			}
-			u.init, u.channels = true, int(c)
+			u.init, u.channels = true, c
 			if u.rate, _ = strconv.ParseFloat(f["sampleRate"], 64); !(u.rate >= 8000) {
 				u.rate = 8000 // a lower claim must not lower the floor on progress
 			}
@@ -302,7 +302,7 @@ func (u *UploadTracker) Feed(p []byte) bool {
 			if u.Packed {
 				bps = 2
 			}
-			return n * int64(u.channels) * bps, nil
+			return int64(n) * int64(u.channels) * bps, nil
 		case "done":
 			u.done = true
 			return 0, nil

@@ -36,9 +36,9 @@ func engineReplies(t *testing.T, got []byte, planes, maxBlock int) (streams [][]
 		}
 	}}
 	if err := s.feed(got, func(f map[string]string) (int64, error) {
-		v, err := count(f, "returnFrames", int64(maxBlock))
+		v, err := count(f, "returnFrames", maxBlock)
 		n, payload, replies, last = int(v), payload[:0], replies+1, int(v)
-		return v * int64(planes) * 4, err
+		return int64(v) * int64(planes) * 4, err
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -348,7 +348,7 @@ func TestPipelineCoalescedBlocksAndBlockPlusDone(t *testing.T) {
 		if err := s.feed(out.Bytes()[greeting:], func(f map[string]string) (int64, error) {
 			v, err := count(f, "returnFrames", 4)
 			counts = append(counts, int(v))
-			return v * 4 * 4, err
+			return int64(v) * 4 * 4, err
 		}); err != nil {
 			t.Fatal(err)
 		}

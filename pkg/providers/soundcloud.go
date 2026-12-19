@@ -568,6 +568,7 @@ type scWebIDEntry struct {
 
 var (
 	scWebMu      sync.Mutex
+	scPageLoads  = map[string]chan struct{}{}
 	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
 	scWebStarts  = map[string]uint64{}       // refreshes started per site: the start order decides which scrape is newer
 	scWebPubSeq  = map[string]uint64{}       // start number of the refresh whose ID is cached per site
@@ -589,8 +590,30 @@ func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error
 		return "", err
 	}
 	site := s.site()
+	// Coalesce cold reads only. A forced refresh keeps its own generation
+	// so a later refresh can still supersede an earlier request.
 	scWebMu.Lock()
+	for !renew && scWebIDs[site].id == "" && scPageLoads[site] != nil {
+		done := scPageLoads[site]
+		scWebMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-done:
+		}
+		scWebMu.Lock()
+	}
 	cached := scWebIDs[site]
+	if !renew && cached.id == "" {
+		done := make(chan struct{})
+		scPageLoads[site] = done
+		defer func() {
+			scWebMu.Lock()
+			delete(scPageLoads, site)
+			close(done)
+			scWebMu.Unlock()
+		}()
+	}
 	scWebMu.Unlock()
 	if !renew && cached.id != "" && (time.Since(cached.fetchedAt) < scWebIDTTL || time.Now().Before(cached.retryAfter)) {
 		return cached.id, nil
@@ -641,6 +664,9 @@ func (s *SoundCloud) scrapeWebClientID(ctx context.Context, site string) (string
 	scripts := scScriptRe.FindAllStringSubmatch(page, -1)
 	// Usually in one of the last bundles; walk back to the first.
 	for i := len(scripts) - 1; i >= 0; i-- {
+		if !s.allowScriptURL(scripts[i][1], site) {
+			continue
+		}
 		js, err := s.text(ctx, scripts[i][1])
 		if err != nil {
 			continue
@@ -1609,3 +1635,19 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 }
 
 const soundCloudMaxPlaylistBytes = 4 << 20
+
+func (s *SoundCloud) allowScriptURL(raw, siteRaw string) bool {
+	u, err := url.Parse(raw)
+	base, berr := url.Parse(siteRaw)
+	if err != nil || berr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) {
+		return true
+	}
+	if s.SiteURL != "" || u.Scheme != "https" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "soundcloud.com" || strings.HasSuffix(h, ".soundcloud.com") || h == "sndcdn.com" || strings.HasSuffix(h, ".sndcdn.com")
+}

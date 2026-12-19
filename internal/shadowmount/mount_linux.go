@@ -99,7 +99,7 @@ func miscMinor(name string) (uint32, error) {
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		if f := strings.Fields(line); len(f) == 2 && f[1] == name {
-			n, err := strconv.Atoi(f[0])
+			n, err := strconv.ParseUint(f[0], 10, 32)
 			return uint32(n), err
 		}
 	}

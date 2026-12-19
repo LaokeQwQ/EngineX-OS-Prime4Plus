@@ -653,6 +653,9 @@ func (t tap) Read(p []byte) (int, error) {
 type frameWriter struct{ w io.Writer }
 
 func (f frameWriter) frame(kind byte, p []byte) error {
+	if len(p) > maxFrame {
+		return fmt.Errorf("stems: frame exceeds %d bytes", maxFrame)
+	}
 	b := make([]byte, 5+len(p))
 	b[0] = kind
 	binary.BigEndian.PutUint32(b[1:], uint32(len(p)))

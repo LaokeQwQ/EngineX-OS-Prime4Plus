@@ -1387,7 +1387,13 @@ async function action(fn){try{notice('');await fn()}catch(e){notice(srvText(e.me
 let lastTracklists=[],lastTracklistUnavailable=[];
 function renderTracklists(){const sel=$('tracklistSet'),keep=sel.value;sel.replaceChildren();for(const set of lastTracklists){const o=document.createElement('option');o.value=new URLSearchParams({drive:set.drive,id:set.id}).toString();o.textContent=set.drive+' · '+(set.title||set.id)+(set.startTime?' · '+set.startTime:'');sel.append(o)}if(!lastTracklists.length){const o=document.createElement('option');o.value='';o.dataset.i18n='tlEmpty';o.textContent=t('tlEmpty');sel.append(o)}else if([...sel.options].some(o=>o.value===keep))sel.value=keep;sel.disabled=$('tracklistTxt').disabled=$('tracklistCsv').disabled=!lastTracklists.length;$('tracklistState').textContent=lastTracklistUnavailable.length?t('tlReadError',lastTracklistUnavailable.join(', ')):''}
 async function showTracklists(){const v=await api('tracklists');lastTracklists=v.sets;lastTracklistUnavailable=v.unavailable;renderTracklists()}
-function downloadTracklist(format){if(lastTracklists.length)location.href='/api/tracklists/export?'+$('tracklistSet').value+'&format='+format}
+function downloadTracklist(format){
+ const set=lastTracklists[$('tracklistSet').selectedIndex];
+ if(!set||!['txt','csv'].includes(format))return;
+ const target=new URL('/api/tracklists/export',location.origin);
+ target.search=new URLSearchParams({drive:set.drive,id:set.id,format}).toString();
+ location.assign(target);
+}
 let lastHistory=[],prepareItems=[];
 function renderHistory(){const box=$('historyRows');box.replaceChildren();if(!lastHistory.length){const e=document.createElement('small');e.dataset.i18n='histEmpty';e.textContent=t('histEmpty');box.append(e);return}for(const p of lastHistory.slice().reverse()){const e=document.createElement('div');e.className='row';e.textContent=(p.artist||'')+' - '+p.title+' · '+new Date(p.startedMs).toLocaleString();box.append(e)}}
 async function showHistory(){const v=await api('history');lastHistory=v.plays||[];renderHistory()}
@@ -1409,7 +1415,7 @@ async function beginLogin(id){
  const q=await post('sessions/'+encodeURIComponent(id)+'/login');loginSession=id;clearInterval(qrTimer);
  $('cloudUserCode').textContent=q.userCode||'';
  if(['netease','googledrive','onedrive'].includes(session?.provider))qrTimer=setInterval(()=>action(checkLogin),2500);
- $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').href=safeHref(q.url);
+ $('login').style.display='block';$('qr').src='/api/sessions/'+encodeURIComponent(id)+'/qr';$('auth').href=safeHref(q.url);
  $('check').hidden=session?.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
 }
 const consoleLogin=['netease','spotify','googledrive','onedrive'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};

@@ -103,7 +103,7 @@ el("clip").onchange=async()=>{
     if(id!==revision)return;
     source=decodeWav(bytes);
     el("source").textContent=source.from+" Hz · "+(source.left.length/source.from).toFixed(2)+" s";
-    el("dry").src=URL.createObjectURL(file);
+    el("dry").src=URL.createObjectURL(file.slice(0,file.size,"audio/wav"));
     el("dry").hidden=false;
     syncInputs();
   }catch(e){if(id===revision)el("status").textContent=msg.format}
