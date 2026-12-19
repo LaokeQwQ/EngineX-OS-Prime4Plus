@@ -1259,6 +1259,10 @@ func (s *Server) loadUI() uiSettings {
 	v.PerformanceMode = NormalizePerformanceMode(v.PerformanceMode)
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	if v.ColorFxSlot == "reverb" && (s.board == "PRIME4PLUS" || s.board == "") {
+		v.ColorFxSlot = "all"
+	}
+
 	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 	s.stageLinqRelayOn.Store(v.StageLinqRelay)
 	v.ThemeRev = s.themeRev.Load()
@@ -2260,6 +2264,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
 	}
+	if q.Get("colorFxSlot") == "reverb" && (s.board == "PRIME4PLUS" || s.board == "") {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, errors.New("PRIME 4+ has Filter, Echo, Wash and Noise buttons"))
+		return
+	}
+
 	if q.Get("colorFxSlot") == "per_sweep" && !s.colorFXOnBoard() {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))

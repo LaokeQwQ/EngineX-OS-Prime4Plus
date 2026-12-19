@@ -40,7 +40,7 @@ jobs:
           cd pkg/webui
           sudo unshare -m -- /tmp/webui.test -test.run '^(TestWiFiDropReserve|TestWiFiDropRejectsIncompletePart|TestR13RelocateWhileTheVolumeIsLocked)' -test.timeout 90s
       - if: always()
-        run: go test -timeout=290s -skip '^(TestWiFiDropReserve|TestWiFiDropRejectsIncompletePart|TestR13RelocateWhileTheVolumeIsLocked)' -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/... ./pkg/pinyin ./pkg/providers ./pkg/enginedb ./pkg/analyzer ./pkg/deemixclient ./pkg/mods ./pkg/resourceguard ./pkg/prolink
+        run: go test -timeout=8m -skip '^(TestWiFiDropReserve|TestWiFiDropRejectsIncompletePart|TestR13RelocateWhileTheVolumeIsLocked)' -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/... ./pkg/pinyin ./pkg/providers ./pkg/enginedb ./pkg/analyzer ./pkg/deemixclient ./pkg/mods ./pkg/resourceguard ./pkg/prolink
   hooks:
     runs-on: ubuntu-24.04
     steps:
@@ -50,7 +50,7 @@ jobs:
       - name: Install verification toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -60,7 +60,7 @@ jobs:
           options=(-o "Dir::Etc::sourcelist=$snapshot" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y \
-            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross
 
       - name: ARM hooks

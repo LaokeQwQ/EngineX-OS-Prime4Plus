@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/big"
@@ -194,6 +195,7 @@ func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId,
 					}
 				}
 			}
+			coverURL, thumbURL := spotifyTrackCovers(m.GetAlbum())
 			all = append(all, Track{
 				ID:         spotID.Base62(),
 				Title:      m.GetName(),
@@ -202,9 +204,67 @@ func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId,
 				Album:      m.GetAlbum().GetName(),
 				DurationMS: int64(m.GetDuration()),
 				ISRC:       isrc,
-				Provider:   "spotify",
+				CoverURL:   coverURL, ThumbURL: thumbURL,
+				Provider: "spotify",
 			})
 		}
 	}
 	return all, nil
+}
+
+func spotifyTrackCovers(album *metapb.Album) (coverURL, thumbURL string) {
+	if album == nil {
+		return "", ""
+	}
+	imgs := album.GetCoverGroup().GetImage()
+	if len(imgs) == 0 {
+		imgs = album.GetCover()
+	}
+	var bestCover, bestThumb *metapb.Image
+	coverRank := func(img *metapb.Image) int {
+		switch img.GetSize() {
+		case metapb.Image_LARGE:
+			return 4
+		case metapb.Image_XLARGE:
+			return 3
+		case metapb.Image_DEFAULT:
+			return 2
+		case metapb.Image_SMALL:
+			return 1
+		default:
+			return 0
+		}
+	}
+	thumbRank := func(img *metapb.Image) int {
+		switch img.GetSize() {
+		case metapb.Image_SMALL:
+			return 4
+		case metapb.Image_DEFAULT:
+			return 3
+		case metapb.Image_LARGE:
+			return 2
+		case metapb.Image_XLARGE:
+			return 1
+		default:
+			return 0
+		}
+	}
+	for _, img := range imgs {
+		if img == nil || len(img.GetFileId()) == 0 {
+			continue
+		}
+		if bestCover == nil || coverRank(img) > coverRank(bestCover) || (coverRank(img) == coverRank(bestCover) && img.GetWidth() > bestCover.GetWidth()) {
+			bestCover = img
+		}
+		if bestThumb == nil || thumbRank(img) > thumbRank(bestThumb) || (thumbRank(img) == thumbRank(bestThumb) && img.GetWidth() > 0 && (bestThumb.GetWidth() == 0 || img.GetWidth() < bestThumb.GetWidth())) {
+			bestThumb = img
+		}
+	}
+	if bestCover != nil {
+		coverURL = "https://i.scdn.co/image/" + hex.EncodeToString(bestCover.GetFileId())
+	}
+	if bestThumb != nil {
+		thumbURL = "https://i.scdn.co/image/" + hex.EncodeToString(bestThumb.GetFileId())
+	}
+	return coverURL, thumbURL
 }

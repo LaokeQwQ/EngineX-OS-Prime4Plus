@@ -13,7 +13,7 @@ import (
 )
 
 var copyUIBools = []string{
-	"keyShiftPads", "autoGc", "autoSched",
+	"keyShiftPads", "autoGc", "autoSched", "fourDeckWaveform",
 	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
@@ -65,7 +65,7 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(b, &all)
 	for key := range all {
-		if !copyUIAllowed(key) {
+		if !copyUIAllowed(key) || key == "fourDeckWaveform" && !playerBoards[v.Board] {
 			delete(all, key)
 		}
 	}
@@ -128,7 +128,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	_ = json.Unmarshal(b, &merged)
 	var skipped []string
 	for key, raw := range values {
-		if !copyUIAllowed(key) {
+		if !copyUIAllowed(key) || key == "fourDeckWaveform" && board == "PRIME4PLUS" {
 			return current, nil, fmt.Errorf("setting is not transferable: %s", key)
 		}
 		valid := false
@@ -144,6 +144,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 				choices = current.KeyboardLayouts
 			}
 			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(choices, v)
+			if board == "PRIME4PLUS" && key == "colorFxSlot" && v == "reverb" {
+				valid = false
+			}
 		} else if list, ok := copyUILists[key]; ok {
 			var v []string
 			valid = json.Unmarshal(raw, &v) == nil && len(v) == list.count

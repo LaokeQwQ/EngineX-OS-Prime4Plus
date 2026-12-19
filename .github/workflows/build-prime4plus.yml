@@ -44,7 +44,7 @@ jobs:
       - name: Install verification toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -54,7 +54,7 @@ jobs:
           options=(-o "Dir::Etc::sourcelist=$snapshot" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y \
-            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross
 
       - name: Static checks, ARMv7 build & shellcheck

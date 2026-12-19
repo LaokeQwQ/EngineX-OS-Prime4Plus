@@ -30,6 +30,14 @@
 
 ---
 
+## PRIME 4+ development build · 5.4.0.4
+
+This branch integrates [Cd1s v5.4.0.4](https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.4) for JC11S. The badge and download links describe the stable release. This development build is unpublished.
+
+- Check the current version and available firmware at the top of the Web Console. Confirm installation on the deck under Settings → About / Update. A changed release or repository requires another check.
+- Use this fork’s signed PRIME 4+ images for OTA. Keep a library backup and install between performances.
+- Pinyin input, DreamSkin, custom boot animations, StageLinQ, fan controls and automatic scheduling remain part of this edition.
+
 <a id="showcase"></a>
 
 ## Real-Firmware Visual Showcase (PRIME 4+ · Engine OS 5.4.0)
@@ -137,7 +145,7 @@ Grab the latest PRIME 4+ build from **[Releases](https://github.com/LaokeQwQ/Eng
 1. **Prerequisite**: Ensure your PRIME 4+ is running official **Engine OS 5.4.0**.
 2. **First-time install / migrating from upstream**: Keep your PRIME 4+ on the same LAN as your computer (or connect via USB-B in Firmware Update Mode) and run `EngineX-Installer` from this repository — it automatically verifies the Ed25519 release signature and installs/upgrades EngineX OS (preserves music and libraries).
 3. **Future updates**:
-   - **On-deck OTA**: Check and install directly from `Settings → Device` or the `:8080` Web Console (fetches from this repository, verifies the embedded Ed25519 release signature, and accelerates downloads in China via GH-Proxy).
+   - **On-deck OTA**. Open Settings → About / Update on the PRIME 4+ and confirm the version there. The Web Console shows update status.
    - **USB update**: Copy `PRIME4PLUS-*-Update.img` to the root of a USB drive and trigger update via `Settings → Update → Reboot` or the installer.
 
 ---
