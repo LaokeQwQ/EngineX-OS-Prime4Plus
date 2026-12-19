@@ -38,6 +38,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Cd1s/EngineX-OS/internal/installer/azimg"
+	"github.com/Cd1s/EngineX-OS/internal/installer/proto"
 	"github.com/Cd1s/EngineX-OS/internal/installer/proto/fastboot"
 	"github.com/Cd1s/EngineX-OS/internal/installer/usb"
 )
@@ -214,6 +215,9 @@ var gen1Boards = map[string]model{
 var boardAliases = map[string]string{"prime4plus": "jc11s", "prime4+": "jc11s"}
 
 func boardCode(code string) string {
+	if id := proto.BoardCode(code); id != "" {
+		return id
+	}
 	code = strings.ToLower(strings.TrimSpace(code))
 	code = strings.TrimPrefix(code, "inmusic,")
 	if a, ok := boardAliases[strings.ReplaceAll(code, " ", "")]; ok {
@@ -1324,6 +1328,9 @@ func usbDeck(ctx context.Context, o *options, ids map[string]string) (board, lin
 func isDeckUSB(line string) bool {
 	lower := strings.ToLower(line)
 	id := vidPID.FindString(lower)
+	if id == "15e4:e008" || strings.HasSuffix(strings.TrimSpace(lower), " hub") {
+		return false
+	}
 	return IsRockchipUSBLoader(lower) || gen1USB[id] != "" || gen2USB[id] != "" || id == "2207:0006" || id == "18d1:4ee0" ||
 		strings.Contains(lower, "inmusic") || strings.Contains(lower, "prime 4") || strings.Contains(lower, "sc live") || strings.Contains(lower, "mixstream")
 }
@@ -1838,6 +1845,13 @@ func run(ctx context.Context, o *options) error {
 	o.defaults()
 	if o.Detect {
 		return detectOnly(ctx, o)
+	}
+	if o.Mirror != "" {
+		mode, err := normalizeMirrorMode(o.Mirror)
+		if err != nil {
+			return err
+		}
+		o.Mirror = mode
 	}
 	if o.SetupBackend {
 		return setupBackend(ctx, o)

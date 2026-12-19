@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -53,6 +55,27 @@ func TestPrimeRejectsOutdatedConfirmation(t *testing.T) {
 		var status updateStatus
 		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.Error == "" || status.Updating || s.updateCache.Updating {
 			t.Fatalf("stale approval: %s", w.Body)
+		}
+	}
+}
+
+func TestPrimeAggregateCPUOnly(t *testing.T) {
+	path := t.TempDir() + "/stat"
+	for _, tc := range []struct {
+		line        string
+		busy, total uint64
+		ok          bool
+	}{
+		{"cpu  11 2 7 100 5 3 4 1 0 0\n" + strings.Repeat("cpu0  0 0 0 0\n", 4096), 28, 133, true},
+		{"cpu " + strings.Repeat("0 ", 300), 0, 0, false},
+		{"cpu 1 2 3 4 0 0 0 0", 6, 10, true},
+	} {
+		if err := os.WriteFile(path, []byte(tc.line), 0600); err != nil {
+			t.Fatal(err)
+		}
+		b, total, ok := readProcStatCPUCounters(path)
+		if b != tc.busy || total != tc.total || ok != tc.ok {
+			t.Fatalf("CPU sample %d/%d %v", b, total, ok)
 		}
 	}
 }

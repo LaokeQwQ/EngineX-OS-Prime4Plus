@@ -15,12 +15,16 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const PendingFile = "enginex-pending.json"
+
+var errNoHotCueData = errors.New("no hot cue data")
 
 // PendingCue is one Hot Cue edit: label and colour always, the position only
 // when given (milliseconds).
@@ -42,11 +46,10 @@ type PendingTrackMetadata struct {
 }
 
 type Pending struct {
+	BeatGrids     []PendingBeatgrid      `json:"beatGrids,omitempty"`
 	Relocate      []Move                 `json:"relocate,omitempty"`
 	HotCues       []PendingCue           `json:"hotCues,omitempty"`
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
-	// BeatGrids are AI beatgrid repairs (beatgrid_repair.go): only the adjusted grid changes.
-	BeatGrids []PendingBeatgrid `json:"beatGrids,omitempty"`
 }
 
 var pendingMu sync.Mutex
@@ -200,6 +203,7 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -210,15 +214,45 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 	if !runRelocate {
 		remaining.Relocate = append(remaining.Relocate, p.Relocate...)
 	} else {
+		lib := filepath.Join(root, "Engine Library")
+		evalRoot, evalErr := filepath.EvalSymlinks(root)
+		if evalErr != nil {
+			evalRoot = filepath.Clean(root)
+		}
 		for _, m := range p.Relocate {
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
-			if _, err := os.Stat(filepath.Join(root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+			if m.NewPath == "" || strings.ContainsRune(m.NewPath, 0) || filepath.IsAbs(m.NewPath) || strings.HasPrefix(m.NewPath, "/") {
 				continue
 			}
-			r, err := tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			target := filepath.Clean(filepath.Join(lib, filepath.FromSlash(m.NewPath)))
+			rel, relErr := filepath.Rel(root, target)
+			if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			st, err := os.Stat(target)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			evalTarget, eerr := filepath.EvalSymlinks(target)
+			if eerr != nil {
+				continue
+			}
+			evalRel, rerr := filepath.Rel(evalRoot, evalTarget)
+			if rerr != nil || evalRel == "." || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) {
+				continue
+			}
+			var r sql.Result
+			if m.NewPath == m.OldPath {
+				r, err = tx.ExecContext(ctx, `UPDATE Track SET isAvailable=1 WHERE id=? AND path=?`, m.ID, m.OldPath)
+			} else {
+				r, err = tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			}
 			if err != nil {
+				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+					continue
+				}
 				return 0, err
 			}
 			if k, _ := r.RowsAffected(); k == 1 {
@@ -230,15 +264,10 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS)
-		var invalid invalidQuickCue
-		switch {
-		case err == nil:
+		if err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS); err == nil {
 			n++
-		case errors.Is(err, sql.ErrNoRows), errors.As(err, &invalid):
-			// Missing track or unusable cue, not a failed database operation.
-		default:
-			return 0, err // roll back the batch and leave the queue for a retry
+		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errNoHotCueData) {
+			return 0, err
 		}
 	}
 	for _, m := range p.TrackMetadata {
@@ -275,6 +304,7 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			}
 		}
 	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -297,14 +327,7 @@ type sqlExecQuerier interface {
 // 88.2 and 96 kHz files too. 44100 when it is unknown.
 func QuickCueRate(ctx context.Context, q sqlExecQuerier, trackID int64) float64 {
 	var blob []byte
-	if q.QueryRowContext(ctx, `SELECT trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob) != nil {
-		return 44100
-	}
-	return quickCueRateFromBlob(blob)
-}
-
-func quickCueRateFromBlob(blob []byte) float64 {
-	if len(blob) == 0 {
+	if q.QueryRowContext(ctx, `SELECT trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob) != nil || len(blob) == 0 {
 		return 44100
 	}
 	raw, err := QUncompress(blob, 4096)
@@ -318,54 +341,35 @@ func quickCueRateFromBlob(blob []byte) float64 {
 	return rate
 }
 
-// An invalid edit or a track without a usable cue layout can be skipped
-// during replay. Keep it distinct from read, write and compression errors.
-type invalidQuickCue string
-
-func (e invalidQuickCue) Error() string { return string(e) }
-
 // SetQuickCue sets one of the 8 Hot Cues of a track in PerformanceData.quickCues:
 // label and colour (#RRGGBB), and the position when posMS is not nil.
 func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int, label, color string, posMS *float64) error {
 	if index < 0 || index > 7 {
-		return invalidQuickCue("hot cue index out of range")
+		return errors.New("hot cue index out of range")
 	}
 	if posMS != nil && (math.IsNaN(*posMS) || math.IsInf(*posMS, 0) || *posMS < 0) {
-		return invalidQuickCue("hot cue position must be a finite, non-negative time")
+		return errors.New("hot cue position must be a finite, non-negative time")
 	}
-	var hasColor bool
-	var rgb uint64
-	var err error
-	if color != "" {
-		if len(color) != 7 || color[0] != '#' {
-			return invalidQuickCue("invalid colour")
-		}
-		rgb, err = strconv.ParseUint(color[1:], 16, 32)
-		if err != nil {
-			return invalidQuickCue("invalid colour")
-		}
-		hasColor = true
+	if len(color) != 7 || color[0] != '#' {
+		return errors.New("invalid colour")
 	}
-	var blob, trackData []byte
-	if posMS == nil {
-		err = q.QueryRowContext(ctx, `SELECT quickCues FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob)
-	} else {
-		// Read the rate with the cue so a failed SQL read cannot silently
-		// substitute 44.1 kHz when positioning a cue on another sample rate.
-		err = q.QueryRowContext(ctx, `SELECT quickCues, trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob, &trackData)
-	}
+	rgb, err := strconv.ParseUint(color[1:], 16, 32)
 	if err != nil {
+		return errors.New("invalid colour")
+	}
+	var blob []byte
+	if err := q.QueryRowContext(ctx, `SELECT quickCues FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob); err != nil {
 		return err
 	}
 	raw, err := QUncompress(blob, 64<<10)
 	if err != nil || len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
-		return invalidQuickCue("no hot cue data")
+		return errNoHotCueData
 	}
 	out := append([]byte(nil), raw[:8]...)
 	off := 8
 	for i := 0; i < 8; i++ {
 		if off >= len(raw) || off+1+int(raw[off])+12 > len(raw) {
-			return invalidQuickCue("truncated hot cue data")
+			return errors.New("truncated hot cue data")
 		}
 		end := off + 1 + int(raw[off]) + 12
 		if i != index {
@@ -374,20 +378,26 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 			continue
 		}
 		pos := raw[end-12 : end-4]
-		lbl := cueLabelText(label)
+		lbl := []byte(label)
+		if len(lbl) > 255 {
+			n := 255
+			for n > 0 && !utf8.RuneStart(lbl[n]) {
+				n--
+			}
+			lbl = lbl[:n]
+			for len(lbl) > 0 && !utf8.Valid(lbl) {
+				lbl = lbl[:len(lbl)-1]
+			}
+		}
 		out = append(out, byte(len(lbl)))
 		out = append(out, lbl...)
 		if posMS != nil {
 			var b [8]byte
-			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*quickCueRateFromBlob(trackData)/1000))
+			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*QuickCueRate(ctx, q, trackID)/1000))
 			pos = b[:]
 		}
 		out = append(out, pos...)
-		if hasColor {
-			out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
-		} else {
-			out = append(out, raw[end-4:end]...)
-		}
+		out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
 		off = end
 	}
 	out = append(out, raw[off:]...)
@@ -395,16 +405,6 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	if err != nil {
 		return err
 	}
-	res, err := q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
-	if err != nil {
-		return err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return fmt.Errorf("hot cue update for track %d affected %d rows", trackID, n)
-	}
-	return nil
+	_, err = q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
+	return err
 }

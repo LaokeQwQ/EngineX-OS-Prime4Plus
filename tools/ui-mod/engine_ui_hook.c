@@ -86,7 +86,9 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "colorfx/cfx_all.h" /* the new Color FX engine: the portable processors, glued in below (hook_cfx_process) */
 #if !defined(__aarch64__)
 #include "fx_selector.h"
+#if UINTPTR_MAX == UINT32_MAX
 #include "stems_folder_row.h"
+#endif
 #endif
 #include "stems_encode.h"
 #include "live_stems.h"
@@ -7598,7 +7600,7 @@ struct engine_roll_entry {
     char local_buf[16];
     unsigned char qcolor[16];
 };
-#if defined(__aarch64__)
+#if UINTPTR_MAX == UINT64_MAX
 _Static_assert(sizeof(struct engine_roll_entry) == 0x38, "AArch64 RollEntry size");
 _Static_assert(offsetof(struct engine_roll_entry, str_ptr) == 0x08, "AArch64 RollEntry _M_p");
 _Static_assert(offsetof(struct engine_roll_entry, str_len) == 0x10, "AArch64 RollEntry _M_len");
@@ -12756,6 +12758,7 @@ A32_ONLY static void install_rekordbox_browse(uintptr_t base, size_t page) {
     fprintf(stderr, "engine-ui-hook: rekordbox browse SQLite hooks installed\n");
 }
 
+#if UINTPTR_MAX == UINT32_MAX
 // Engine's own Stems row at the top of each rekordbox folder (stems_folder_row.h): the sidebar
 // item constructor and role setter are wrapped, the getter only called.
 static struct sfr_qt sfr_qt;
@@ -12814,6 +12817,9 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
         return;
     }
 }
+#else
+static void install_stems_folder_row(uintptr_t base, size_t page) { (void)base; (void)page; }
+#endif
 #endif
 
 // The sender's prologue: its first instructions do not depend on the PC, so the trampoline copies them.

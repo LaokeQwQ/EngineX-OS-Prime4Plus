@@ -585,13 +585,28 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 		log.Printf("rb-bridge: track %d (%s): missing sample rate, falling back to 44100 Hz", t.ID, t.Path)
 		sr = 44100
 	}
-	if sr < 1 || t.Duration < 0 || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
+	if sr < 1 || sr > 768000 || t.Duration < 0 || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
 		return Performance{}, fmt.Errorf("invalid track duration/sample rate")
 	}
+	dur := t.Duration
+	if dur > maxTrackDurationSeconds {
+		dur = maxTrackDurationSeconds
+	}
+	maxSamples := uint64(sr) * uint64(maxTrackDurationSeconds)
 	offset := float64(t.StartOffsetSamples)
 	sampleCount := t.SampleCount
-	if sampleCount == 0 {
-		sampleCount = uint64(math.Round(t.Duration * float64(sr)))
+	if sampleCount > maxSamples {
+		sampleCount = maxSamples
+	}
+	if sampleCount == 0 && dur > 0 {
+		est := math.Round(dur * float64(sr))
+		if !math.IsNaN(est) && !math.IsInf(est, 0) && est > 0 {
+			if est >= float64(maxSamples) {
+				sampleCount = maxSamples
+			} else {
+				sampleCount = uint64(est)
+			}
+		}
 	}
 	if sampleCount == 0 {
 		// Short exports may omit duration/sample count but still contain analysis.
@@ -607,6 +622,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			}
 		}
 	}
+	sampleCount = min(sampleCount, maxSamples)
 	samples := float64(sampleCount)
 	p := Performance{}
 	var e error

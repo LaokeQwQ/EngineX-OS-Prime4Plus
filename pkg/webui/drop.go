@@ -478,13 +478,15 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		}
 		name := dropFileName(part.FileName())
 		if !plainName(name) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
-			part.Close()
+			_ = rc.SetReadDeadline(time.Now())
+			_ = r.Body.Close()
 			status, res.Error = 400, "not an audio file: "+name
 			break
 		}
 		final, err := saveDrop(d.Path, dir, name, part)
-		part.Close()
 		if err != nil {
+			_ = rc.SetReadDeadline(time.Now())
+			_ = r.Body.Close()
 			status, res.Error = 500, name+": "+err.Error()
 			if errors.Is(err, errDropFull) {
 				status = 507
@@ -493,6 +495,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		_ = part.Close()
 		res.Saved = append(res.Saved, filepath.ToSlash(filepath.Join(dropDir, playlist, final)))
 		if s.jobs != nil {
 			if _, ok, _ := s.jobs.SubmitFile(filepath.Join(dir, final), playlist); ok {

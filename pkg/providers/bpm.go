@@ -195,6 +195,9 @@ func (b *BPMStore) load() {
 // Put records a tempo for a track. A measured value replaces a looked-up one, and
 // never the other way round.
 func (b *BPMStore) Put(t Track, info BPMInfo) error {
+	if !validBPM(info.BPM) {
+		return nil
+	}
 	if info.BPM <= 0 {
 		return nil
 	}

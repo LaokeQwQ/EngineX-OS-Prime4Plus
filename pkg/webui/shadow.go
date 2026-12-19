@@ -2253,6 +2253,10 @@ func (s *Server) shareDisplayOnly(w http.ResponseWriter) bool {
 }
 
 func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2278,6 +2282,10 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 // its silent copy: Engine takes a local file's cover from its tags, and the copy of a track whose
 // cover lives in the library (a rekordbox export, Engine's Artwork folder) had none (2026-11-29).
 func (s *Server) peerArtGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2336,6 +2344,10 @@ func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
 // peerPerfGet serves the current deck's analysis as EXPF (#49) or as the
 // original compressed blobs for a peer that can fill its shadow row at load.
 func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	if s.shareDisplayOnly(w) {
 		return
 	}

@@ -3716,6 +3716,7 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 	cleanWant := filepath.Clean(p)
 	cleanWantNFC := norm.NFC.String(cleanWant)
 	want, wantErr := os.Stat(p)
+	var fallback int64
 	for rows.Next() {
 		var id int64
 		var rel sql.NullString
@@ -3727,15 +3728,19 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 			file = filepath.Join(lib, file)
 		}
 		file = filepath.Clean(file)
-		if file == cleanWant || norm.NFC.String(file) == cleanWantNFC {
+		if file == cleanWant {
 			return id, nil
 		}
 		// The same file reached through a link in the path.
-		if st, err := os.Stat(file); err == nil && wantErr == nil && os.SameFile(want, st) {
+		st, err := os.Stat(file)
+		if fallback == 0 && errors.Is(err, os.ErrNotExist) && norm.NFC.String(file) == cleanWantNFC {
+			fallback = id
+		}
+		if err == nil && wantErr == nil && os.SameFile(want, st) {
 			return id, nil
 		}
 	}
-	return 0, rows.Err()
+	return fallback, rows.Err()
 }
 
 // stemsPending tells which of the imported files have no Stems yet: Engine has

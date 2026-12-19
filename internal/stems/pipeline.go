@@ -665,6 +665,9 @@ func (p *pipeline) Write(b []byte) (int, error) {
 					}
 					return 0, nil
 				}
+				if p.nplanes != 0 {
+					return 0, fmt.Errorf("stems pipeline: duplicate numReturnChannels")
+				}
 				p.write(p.down.raw)
 				p.nplanes, p.planes = n, make([][]byte, n)
 				for ; p.owed > 0; p.owed-- {

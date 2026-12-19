@@ -116,8 +116,9 @@ func (m *Manager) lifecycle(mod Mod, action string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	// stream-sync runs SCHED_IDLE, nice 19 and pinned to the background CPU; mod daemons must not
-	// inherit that. Reset best-effort inside the child before handing over to the script.
-	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 0-3 $$ >/dev/null 2>&1; exec /bin/sh "$@"`
+	// inherit that, but must stay off CPU0 (real-time ALSA audio core). Reset best-effort inside
+	// the child before handing over to the script.
+	const reset = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; n=$(nproc 2>/dev/null || echo 4); if [ "$n" -gt 1 ] 2>/dev/null; then taskset -pc "1-$((n-1))" $$ >/dev/null 2>&1; fi; exec /bin/sh "$@"`
 	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", reset, "sh", filepath.Join(mod.Dir, mod.Script), action)
 	cmd.Env = append(os.Environ(), "ENGINEX_MOD_ID="+mod.ID, "ENGINEX_MOD_DIR="+mod.Dir, "ENGINEX_MOD_ACTION="+action)
 	// Own process group: a timeout kills the script's children too, not just sh.
@@ -325,11 +326,8 @@ func modDigestBounded(dir string, entryLimit, depthLimit int) (string, error) {
 	}
 	sig := sha256.New()
 	for _, f := range files {
-		var ino uint64
-		if st, ok := f.info.Sys().(*syscall.Stat_t); ok {
-			ino = st.Ino
-		}
-		fmt.Fprintf(sig, "%q %v %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), ino)
+		dev, ino, sec, nsec := statSignature(f.info)
+		fmt.Fprintf(sig, "%q %v %d %d %d:%d:%d:%d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), dev, ino, sec, nsec)
 	}
 	key := hex.EncodeToString(sig.Sum(nil))
 	digestCacheMu.Lock()
@@ -854,6 +852,9 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 		}
 		if err != nil {
 			return nil, err
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
 		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if name == "." && h.Typeflag == tar.TypeDir {

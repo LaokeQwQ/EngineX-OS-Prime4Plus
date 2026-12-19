@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -127,11 +128,22 @@ func readProcStatCPUCounters(path string) (busy, total uint64, ok bool) {
 	if path == "" {
 		return 0, 0, false
 	}
-	b, err := os.ReadFile(path)
+	// On RK3288 the aggregate row is first. Avoid reading and splitting
+	// per-core rows, interrupt counters and softirqs on every sample.
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	defer f.Close()
+	var buf [512]byte
+	n, err := f.Read(buf[:])
+	if err != nil && n == 0 {
+		return 0, 0, false
+	}
+	if n == len(buf) && !bytes.Contains(buf[:], []byte{'\n'}) {
+		return 0, 0, false
+	}
+	for line := range strings.SplitSeq(string(buf[:n]), "\n") {
 		if !strings.HasPrefix(line, "cpu ") {
 			continue
 		}

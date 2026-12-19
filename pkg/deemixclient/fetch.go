@@ -353,6 +353,9 @@ func (c *Client) fetchPart(ctx context.Context, p part, total int64, etag string
 			resp.Body.Close()
 			reqCancel()
 			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429 {
+				return nil, last
+			}
 			continue
 		}
 		limit := int64(maxPartBytes)
@@ -652,7 +655,7 @@ var statfsFreeBytes = func(dir string) (int64, bool) {
 // Trim removes the least recently used downloads while they exceed MaxCache or
 // the volume has less than MinFree left, never evicting open or kept files.
 func (c *Client) Trim(keep ...string) {
-	if c.MaxCache <= 0 {
+	if c.MaxCache <= 0 && c.MinFree <= 0 {
 		return
 	}
 	short := func() bool { return false }
@@ -712,7 +715,7 @@ func (c *Client) Trim(keep ...string) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
 	for _, f := range files {
-		if total <= c.MaxCache && !short() {
+		if (c.MaxCache <= 0 || total <= c.MaxCache) && !short() {
 			return
 		}
 		if os.Remove(f.path) == nil {

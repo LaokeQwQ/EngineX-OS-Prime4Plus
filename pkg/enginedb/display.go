@@ -209,6 +209,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 	out.QuickCuesUnknown = len(cues) == 0
 	out.LoopsUnknown = len(loops) == 0
 
+	maxPos := out.SampleCount + displayDecoderTrim
 	if len(cues) != 0 {
 		qraw, err := QUncompress(cues, 64<<10)
 		if err != nil {
@@ -225,7 +226,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, err
 			}
 			p := displayFloat(qraw[off:], big)
-			if !displayFinite(p) || p > out.SampleCount {
+			if !displayFinite(p) || p > maxPos {
 				return out, fmt.Errorf("display: invalid cue position")
 			}
 			// Treat any negative position (-1 unset, or negative pre-roll/sentinel values
@@ -252,7 +253,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 			return out, fmt.Errorf("display: missing main cue")
 		}
 		p := displayFloat(qraw[off:], big)
-		if !displayFinite(p) || p > out.SampleCount {
+		if !displayFinite(p) || p > maxPos {
 			return out, fmt.Errorf("display: invalid main cue")
 		}
 		if p >= 0 {
@@ -281,7 +282,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, fmt.Errorf("display: invalid loop flags/position")
 			}
 			if loops[off+16] == 1 && loops[off+17] == 1 {
-				if b <= a || b > out.SampleCount {
+				if b <= a || b > maxPos {
 					return out, fmt.Errorf("display: invalid loop range")
 				}
 				if b > 0 {
@@ -309,12 +310,6 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 // 16384 samples (compat), an MP3's delay and padding under 4096 each beside one frame.
 const displayDecoderTrim = 16384
 
-// Engine 5.3.0 can append one NaN after the zero-numBeats marker when
-// a grid is shifted. Never excuse a non-finite sample inside the grid.
-func trailingGridSentinel(raw []byte, off int, i, n uint64, sample float64) bool {
-	return i >= 2 && i+1 == n && math.IsNaN(sample) && little.Uint32(raw[off-24+16:]) == 0
-}
-
 func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error) {
 	raw, err := QUncompress(blob, 8<<20)
 	if err != nil {
@@ -335,8 +330,9 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 		return nil, fmt.Errorf("display: invalid beatData header")
 	}
 	type marker struct {
-		p float64
-		n int64
+		p        float64
+		n        int64
+		numBeats uint32
 	}
 	var grids [2][]marker
 	off := 17
@@ -349,17 +345,34 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 		if n > 65536 || n > uint64((len(raw)-off)/24) {
 			return nil, fmt.Errorf("display: invalid grid count")
 		}
-		for i := range n {
-			m := marker{displayFloat(raw[off:], little), int64(little.Uint64(raw[off+8:]))}
-			if trailingGridSentinel(raw, off, i, n, m.p) {
-				off += 24
-				continue
+		stopped := false
+		for range n {
+			m := marker{
+				p:        displayFloat(raw[off:], little),
+				n:        int64(little.Uint64(raw[off+8:])),
+				numBeats: little.Uint32(raw[off+16:]),
 			}
 			off += 24
-			if !displayFinite(m.p) || math.Abs(m.p) > 1e12 || m.n < -1000000 || m.n > 1000000 {
+			if stopped {
+				continue
+			}
+			// Engine 5.3.0 can append a trailing NaN sentinel marker after a numBeats==0
+			// terminator when a DJ shifts a grid on the deck; stop cleanly there.
+			if !displayFinite(m.p) {
+				if a := grids[g]; len(a) >= 2 && a[len(a)-1].numBeats == 0 {
+					stopped = true
+					continue
+				}
+				return nil, fmt.Errorf("display: invalid grid marker")
+			}
+			if math.Abs(m.p) > 1e12 || m.n < -1000000 || m.n > 1000000 {
 				return nil, fmt.Errorf("display: invalid grid marker")
 			}
 			if a := grids[g]; len(a) != 0 && (a[len(a)-1].p >= m.p || a[len(a)-1].n >= m.n) {
+				if len(a) >= 2 && a[len(a)-1].numBeats == 0 {
+					stopped = true
+					continue
+				}
 				return nil, fmt.Errorf("display: unordered grid")
 			}
 			grids[g] = append(grids[g], m)
@@ -426,15 +439,34 @@ func AnalyzedDurationSeconds(trackBlob, beatBlob []byte) (trackSec, beatSec floa
 		if n > 65536 || n > uint64((len(raw)-off)/24) {
 			return trackSec, 0
 		}
-		for i := range n {
+		var prevValid int
+		var prevNumBeats uint32
+		var lastFinite float64
+		stopped := false
+		for range n {
 			p := displayFloat(raw[off:], little)
-			if trailingGridSentinel(raw, off, i, n, p) {
-				p = displayFloat(raw[off-24:], little)
-			}
+			nb := little.Uint32(raw[off+16:])
 			off += 24
-			if i == n-1 && displayFinite(p) && p > 0 {
-				lastSec[g] = p / bRate
+			if stopped {
+				continue
 			}
+			if !displayFinite(p) {
+				if prevValid >= 2 && prevNumBeats == 0 {
+					stopped = true
+					continue
+				}
+				lastFinite = 0
+				stopped = true
+				continue
+			}
+			if p > 0 {
+				lastFinite = p
+			}
+			prevValid++
+			prevNumBeats = nb
+		}
+		if lastFinite > 0 {
+			lastSec[g] = lastFinite / bRate
 		}
 	}
 	switch {

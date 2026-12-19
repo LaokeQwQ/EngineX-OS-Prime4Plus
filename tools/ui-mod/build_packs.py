@@ -7977,6 +7977,7 @@ SERVICES_MAIN = """
 				const raw = val.split(",").map(s => s.trim().toLowerCase()).map(s => (s === "off" || s === "none" || s === "") ? "stock" : s)
 				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 				if (raw.length === 4 && raw.every(s => ok.indexOf(s) >= 0)) scColorFxSlots = raw
+			}
 			else if (key === "colorFxSlotFilter" || key === "cfxSlot1" || key === "colorFxSlotEcho" || key === "cfxSlot2" || key === "colorFxSlotWash" || key === "cfxSlot3" || key === "colorFxSlotNoise" || key === "cfxSlot4") {
 				const idx = (key === "colorFxSlotFilter" || key === "cfxSlot1") ? 0 : (key === "colorFxSlotEcho" || key === "cfxSlot2") ? 1 : (key === "colorFxSlotWash" || key === "cfxSlot3") ? 2 : 3
 				const norm = (val === "off" || val === "none" || val === "") ? "stock" : String(val).trim().toLowerCase()
@@ -7984,6 +7985,8 @@ SERVICES_MAIN = """
 					const next = (Array.isArray(scColorFxSlots) && scColorFxSlots.length === 4 ? scColorFxSlots : ["stock", "stock", "stock", "stock"]).slice()
 					next[idx] = norm
 					scColorFxSlots = next
+				}
+			}
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
 			else if (key === "fxTimeMs") scFxMsApply(scFxTimeMode, val)
 			else if (key === "fxSelectTimeoutMs") { const t = parseInt(val); if (!isNaN(t) && [0, 1500, 3000, 5000, 8000].indexOf(t) >= 0) scFxSelectTimeoutMs = t }
@@ -8939,6 +8942,7 @@ SERVICES_MAIN = """
 				const ok = ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 				const cs = val.split(",").map(s => { const k = s.trim().toLowerCase(); return (k === "off" || k === "none" || k === "") ? "stock" : k })
 				if (cs.length === 4 && cs.every(s => ok.indexOf(s) >= 0)) root.scColorFxSlots = cs
+			}
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
 			else if (key === "ime_mode" && (val === "native" || val === "zh")) root.scImeMode = val
 			else if (key === "ime_fuzzy") root.scImeFuzzy = val !== "0" && val !== "false"
@@ -15088,8 +15092,23 @@ KEYBOARD_QML_BODY = r"""Item {
             }
         }
 
+        FontLoader {
+            source: (typeof root !== "undefined" && root && root.scKeyboardLayouts && root.scKeyboardLayouts.indexOf("he_IL") >= 0) ? "file:///data/enginex/ui/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" : ""
+        }
         Component.onCompleted: {
             VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"
+            VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]
+            VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"
+        }
+        Connections {
+            target: typeof root !== "undefined" ? root : null
+            function onScKeyboardLayoutChanged() {
+                VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US"
+            }
+            function onScKeyboardLayoutsChanged() {
+                VirtualKeyboardSettings.activeLocales = root.scKeyboardLayouts || ["en_US"]
+                if (root.scKeyboardLayouts.indexOf(root.scKeyboardLayout) < 0) VirtualKeyboardSettings.locale = "en_US"
+            }
         }
     }
 
@@ -20585,31 +20604,6 @@ def edits(dev: bool):
              "                x: control.width - width\n"
              "                width: 48\n"),
         ],
-        # EngineX on-screen keyboard layouts: the stock pack is en_US; enabled
-        # keyboard Mods add locales through the runtime list.
-        ROOT + "Items/Keyboard.qml": [(
-            '    Component.onCompleted: {\n'
-            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
-            '    }\n',
-            '    FontLoader {\n'
-            '        source: (typeof root !== "undefined" && root && root.scKeyboardLayouts && root.scKeyboardLayouts.indexOf("he_IL") >= 0) ? "file:///data/enginex/ui/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" : ""\n'
-            '    }\n'
-            '    Component.onCompleted: {\n'
-            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
-            '        VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]\n'
-            '        VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"\n'
-            '    }\n'
-            '    Connections {\n'
-            '        target: typeof root !== "undefined" ? root : null\n'
-            '        function onScKeyboardLayoutChanged() {\n'
-            '            VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US"\n'
-            '        }\n'
-            '        function onScKeyboardLayoutsChanged() {\n'
-            '            VirtualKeyboardSettings.activeLocales = root.scKeyboardLayouts || ["en_US"]\n'
-            '            if (root.scKeyboardLayouts.indexOf(root.scKeyboardLayout) < 0) VirtualKeyboardSettings.locale = "en_US"\n'
-            '        }\n'
-            '    }\n',
-        )],
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
