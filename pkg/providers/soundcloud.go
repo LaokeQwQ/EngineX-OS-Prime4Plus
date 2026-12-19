@@ -443,7 +443,7 @@ func (a *SoundCloudAuth) UserToken(ctx context.Context, id, secret string) (stri
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.load()
-	if time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
+	if a.saved.UserAccess != "" && time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
 		return a.saved.UserAccess, nil
 	}
 	if a.saved.UserRefresh == "" {
@@ -924,7 +924,11 @@ func (s *SoundCloud) ResolveUser(ctx context.Context, raw string) error {
 }
 
 func (s *SoundCloud) expandShareLink(ctx context.Context, raw string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", raw, nil)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() != "on.soundcloud.com" {
+		return "", errors.New("soundcloud: invalid share link")
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return "", errors.New("soundcloud: invalid share link")
 	}
@@ -936,7 +940,7 @@ func (s *SoundCloud) expandShareLink(ctx context.Context, raw string) (string, e
 	}
 	defer resp.Body.Close()
 	location, err := resp.Location()
-	if err != nil {
+	if err != nil || location.Scheme != "https" || location.User != nil {
 		return "", errors.New("soundcloud: invalid share link")
 	}
 	location.RawQuery = ""
@@ -981,7 +985,12 @@ func (p *scPlaylist) UnmarshalJSON(b []byte) error {
 }
 
 func (s *SoundCloud) playlistPages(ctx context.Context, address, prefix string, out []Playlist) ([]Playlist, error) {
+	seen := make(map[string]struct{})
 	for address != "" && len(out) < soundCloudListLimit {
+		if _, repeated := seen[address]; repeated {
+			break
+		}
+		seen[address] = struct{}{}
 		var r struct {
 			Collection []scPlaylist `json:"collection"`
 			Next       string       `json:"next_href"`
