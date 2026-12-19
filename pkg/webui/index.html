@@ -259,8 +259,6 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="trackGain"></b><span class="sub" data-i18n="trackGainHint"></span></div><select id="trackGain" data-i18n-aria="trackGain"><option value="off" data-i18n="trackGainOff"></option><option value="0">0 dB</option><option value="-3">-3 dB</option><option value="-6">-6 dB</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tgBackfill"></b><span class="sub" data-i18n="tgBackfillHint"></span><progress id="tgBackfillBar" max="1" value="0" hidden></progress><span class="sub" id="tgBackfillState" role="status"></span></div><button class="btn" id="tgBackfillBtn" data-i18n="tgBackfill"></button></div>
   <div class="setting"><div class="txt"><b data-i18n="tAnalysisEngine"></b><span class="sub" data-i18n="sAnalysisEngine"></span></div><select id="analyzer" data-i18n-aria="tAnalysisEngine"><option value="beatgridx" data-i18n="analyzerBGX"></option><option value="engine" data-i18n="analyzerEngine"></option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="1.228v">Line 1.228 V</option><option value="0.316v">Line 0.316 V</option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tPhonoB"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoB" data-i18n-aria="tPhonoB"><option value="line" data-i18n="phonoLine"></option><option value="1.228v">Line 1.228 V</option><option value="0.316v">Line 0.316 V</option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tSrcMode"></b><span class="sub" data-i18n="sSrcMode"></span></div><select id="srcMode" data-i18n-aria="tSrcMode"><option value="sinc" data-i18n="srcSinc"></option><option value="cubic" data-i18n="srcCubic"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tDvsDeck1"></b><span class="sub" data-i18n="sDvs"></span></div><select id="dvsDeck1" data-i18n-aria="tDvsDeck1"><option value="off" data-i18n="dvsOff"></option><option value="auto" data-i18n="dvsAuto"></option><option value="serato">Serato</option><option value="traktor">Traktor</option><option value="pioneer">Pioneer</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tDvsDeck2"></b><span class="sub" data-i18n="sDvs"></span></div><select id="dvsDeck2" data-i18n-aria="tDvsDeck2"><option value="off" data-i18n="dvsOff"></option><option value="auto" data-i18n="dvsAuto"></option><option value="serato">Serato</option><option value="traktor">Traktor</option><option value="pioneer">Pioneer</option></select></div>
@@ -282,18 +280,12 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
   <div class="setting-group-title" data-i18n="groupTempoPads"></div>
-  <div class="setting"><div class="txt"><b data-i18n="tPitchBendBeatJump"></b><span class="sub" data-i18n="sPitchBendBeatJump"></span></div><label class="sw"><input type="checkbox" data-toggle="pitchBendBeatJump"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tReadOnlyMedia"></b><span class="sub" data-i18n="sReadOnlyMedia"></span></div><select id="readOnlyMedia" data-i18n-aria="tReadOnlyMedia"><option value="ask" data-i18n="roAsk"></option><option value="always" data-i18n="roAlways"></option><option value="normal" data-i18n="roNormal"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tProfileLoadMode"></b><span class="sub" data-i18n="sProfileLoadMode"></span></div><select id="profileLoadMode" data-i18n-aria="tProfileLoadMode"><option value="ask" data-i18n="profileAsk"></option><option value="always_yes" data-i18n="profileAlwaysYes"></option><option value="always_no" data-i18n="profileAlwaysNo"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tApfsShadow"></b><span class="sub" data-i18n="sApfsShadow"></span></div><label class="sw"><input type="checkbox" data-toggle="apfsShadow"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoMode"></b><span class="sub" data-i18n="sFineTempoMode"></span></div><label class="sw"><input type="checkbox" data-toggle="fineTempoMode"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx3"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx3" aria-label="FX 3"></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx4"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx4" aria-label="FX 4"></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tDeckBarAction"></b><span class="sub" data-i18n="sDeckBarAction"></span></div><select id="deckBarAction" data-i18n-aria="tDeckBarAction"><option value="slip" data-i18n="deckBarSlip"></option><option value="beatjump" data-i18n="deckBarBeatJump"></option><option value="off" data-i18n="deckBarOff"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tRollHideTriplets"></b><span class="sub" data-i18n="sRollHideTriplets"></span></div><label class="sw"><input type="checkbox" data-toggle="rollHideTriplets"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
@@ -1551,9 +1543,6 @@ function showUI(v){lastUI=v;
  tg('soundSwitchQuickAccess').closest('.setting').hidden=v.board==='SCLIVE2'||v.board==='SCLIVE4';
  tg('upfaderEcho').closest('.setting').hidden=caps.mixer!==undefined?!caps.mixer:!!v.player; // #52: players have no channel faders
  const phonoPlayers=['SC5000','SC5000M','SC6000','SC6000M'];
- const phonoHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('dsp-guards')||off.includes('phono-out');
- $('phonoA').closest('.setting').hidden=phonoHide;$('phonoB').closest('.setting').hidden=phonoHide;
- setVal('phonoA',v.phonoA||'line');setVal('phonoB',v.phonoB||'line');
  const srcModeHide=!(v.player&&phonoPlayers.includes(v.board))||off.includes('src-mode');
  $('srcMode').closest('.setting').hidden=srcModeHide;
  setVal('srcMode',v.srcMode||'sinc');
@@ -1582,13 +1571,9 @@ function showUI(v){lastUI=v;
  jLeftTitle.textContent=hasDualJog?t('tJogInvertLeft'):t('tJogInvert');
  jRight.closest('.setting').hidden=!hasDualJog;
  const isMixstream=!!caps.beatJumpPads;
- tg('pitchBendBeatJump').closest('.setting').hidden=!isMixstream;
  tg('fineTempoMode').closest('.setting').hidden=!isMixstream;
  $('fineTempoRange').closest('.setting').hidden=!isMixstream;
  setVal('fineTempoRange',String(v.fineTempoRange||4));
- const fxList=Array.isArray(v.mixstreamFx)&&v.mixstreamFx.length===4?v.mixstreamFx:['Echo','Flanger','Delay','Phaser'];
- for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.closest('.setting').hidden=!isMixstream;el.value=fxList[i-1]||'Echo'}
- $('deckBarAction').closest('.setting').hidden=!isMixstream;setVal('deckBarAction',v.deckBarAction||'slip');
  setVal('readOnlyMedia',v.readOnlyMedia||'ask');
  setVal('profileLoadMode',v.profileLoadMode||'ask');
  tg('apfsShadow').closest('.setting').hidden=!caps.apfsShadow;
@@ -1642,18 +1627,15 @@ for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
 $('readOnlyMedia').onchange=()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'ask',next=el.value;if(next==='always'&&prev!=='always'&&!confirm(t('sReadOnlyMedia'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
 $('profileLoadMode').onchange=()=>action(async()=>showUI(await post('ui?profileLoadMode='+encodeURIComponent($('profileLoadMode').value))));
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});
-for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
 for(let i=1;i<=4;i++){const el=$('padModeSlot'+i);el.onchange=()=>action(async()=>showUI(await post('ui?padModeSlot'+i+'='+encodeURIComponent(el.value))))}
 for(const id of CFX_IDS)$(id).onchange=()=>action(async()=>showUI(await post('ui?'+id+'='+encodeURIComponent($(id).value))));
 $('reverbOffTail').onchange=()=>action(async()=>showUI(await post('ui?reverbOffTail='+encodeURIComponent($('reverbOffTail').value))));
 $('jogNudgeCurve').onchange=()=>action(async()=>showUI(await post('ui?jogNudgeCurve='+encodeURIComponent($('jogNudgeCurve').value))));
 $('jogNudgeMax').onchange=()=>action(async()=>showUI(await post('ui?jogNudgeMax='+encodeURIComponent($('jogNudgeMax').value))));
 $('srcMode').onchange=()=>action(async()=>{let q='srcMode='+encodeURIComponent($('srcMode').value);if(confirm(t('restartAsk')))q+='&restart=1';showUI(await post('ui?'+q))});
-$('deckBarAction').onchange=()=>action(async()=>showUI(await post('ui?deckBarAction='+encodeURIComponent($('deckBarAction').value))))
 $('fineTempoRange').onchange=()=>action(async()=>showUI(await post('ui?fineTempoRange='+encodeURIComponent($('fineTempoRange').value))))
 for(let i=1;i<=4;i++){const k='dvsDeck'+i;$(k).onchange=()=>action(async()=>showUI(await post('ui?'+k+'='+encodeURIComponent($(k).value))))}
 const isPhonoMode=v=>v==='2mv'||v==='5mv'||v==='10mv'||v==='20mv';
-for(const key of ['phonoA','phonoB']){$(key).onchange=()=>{const el=$(key),prev=(lastUI&&lastUI[key])||'line',next=el.value;if(!isPhonoMode(prev)&&isPhonoMode(next)&&!confirm(t('phonoEnableAsk'))){el.value=prev;return}if(isPhonoMode(prev)&&!isPhonoMode(next)&&!confirm(t('phonoDisableAsk'))){el.value=prev;return}action(async()=>{try{showUI(await post('ui?'+key+'='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})}}
 for(const g of document.querySelectorAll('[data-seg]')){
   const send=()=>action(async()=>{let value=g.matches('select')?g.value:g.querySelector('button.on')?.dataset.v;if(!value)return;let q=g.dataset.seg+'='+value;if(g.dataset.seg==='lang'){if(!confirm(t('restartAsk')))return;q+='&restart=1'}showUI(await post('ui?'+q))});
   if(g.matches('select'))g.onchange=send;else for(const b of g.querySelectorAll('button'))b.onclick=()=>{g.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');send()};

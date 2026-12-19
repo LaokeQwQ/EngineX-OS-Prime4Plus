@@ -68,7 +68,9 @@ func (s *Server) applyShadowFlags(v uiSettings) {
 	s.consoleAskSync(hearLine)
 	// Share Decks takes effect in the Stock layout only: in the 4-deck layout the player beacons and is shown anyway.
 	s.shareAskSync(shareDecks)
-	activeFlags := v.FourDeckWaveform || hearLine || shareDecks || askCon
+	// A console has native layers. An old player layout preference must
+	// not keep its linked-player caches alive after Line In is switched off.
+	activeFlags := v.FourDeckWaveform && !isConsoleModel(sh.model) || hearLine || shareDecks || askCon
 	if sh.shadowFeatureOn.Swap(activeFlags) && !activeFlags {
 		s.releaseShadowMemory()
 	}

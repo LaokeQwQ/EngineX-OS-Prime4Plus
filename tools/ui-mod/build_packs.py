@@ -20984,16 +20984,6 @@ def edits(dev: bool):
     # refuses decks that belong to the other player in the 4-deck layout.
     out[ROOT + "PropertyFilter/LoadToDeckFilter.qml"] = [
         ("        active: songLoading || lockLine\n", "        active: songLoading || lockLine || root.scDeckLocked(deckIndex)\n")]
-    # #49: a networked player's MASTER LED shows the unit's network master, so in
-    # the 4-deck layout it stayed lit while a shadow deck (a CDJ) held master.
-    # There (SC5000/SC6000 boards with isPlayer off, i.e. 4-deck; Config.device.name
-    # is the board, "JP07", and isJP is undefined) it shows the deck's own
-    # master; every other device keeps stock.
-    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"] = [(
-        "            readonly property string isMasterPath: Config.network.hasSyncing\n",
-        "            readonly property string isMasterPath: Config.network.hasSyncing &&\n"
-        "                    !(!Config.device.isPlayer && [\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) >= 0)\n",
-    )]
     # #263: the motorized players (JP08, JP14) turn the platter and mark its layer for decks 1
     # and 2 only, the two layers of a stock player. In the 4-deck layout a player holds 1+3,
     # 2+4, ...: on 2+4 the motor never ran and the platter's touch reached deck 1, on 1+3 deck 3

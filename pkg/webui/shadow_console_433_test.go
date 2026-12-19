@@ -36,8 +36,8 @@ func isolateFourDeckRolePath(t *testing.T) {
 func TestConsole433ThreeUnits(t *testing.T) {
 	c, _ := csConsole(t, true)
 	csPost(t, c, 1)
-	left := clNewUnit(t, "jp07", "192.0.2.13")
-	right := clNewUnit(t, "jp07", "192.0.2.24")
+	left := clNewUnit(t, "jp07", "192.168.72.13")
+	right := clNewUnit(t, "jp07", "192.168.72.24")
 	isolateFourDeckRolePath(t)
 	settings := func(u *clUnit, row bool, mode string) {
 		t.Helper()
@@ -97,7 +97,7 @@ func TestConsole433ThreeUnits(t *testing.T) {
 	}
 	publish(left, []int{1, 3})
 	publish(right, []int{2, 4})
-	const consoleIP = "192.0.2.12"
+	const consoleIP = "192.168.72.12"
 	pull(left, c, consoleIP)
 	pull(right, c, consoleIP)
 	pull(left, right.s, right.ip)
@@ -184,7 +184,7 @@ func TestConsole433OccupiedSibling(t *testing.T) {
 		{"stream URI only", deckState{StreamURI: "streaming://example/track"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			u := clNewUnit(t, "jp07", "192.0.2.13")
+			u := clNewUnit(t, "jp07", "192.168.72.13")
 			sh := u.s.shadow
 			sh.askConsole.Store(true)
 			sh.takeConsole("127.0.0.1", []deckState{{Deck: 1, Model: "PRIME4", Net: "net://console/test.flac", Playing: true}}, now)
@@ -213,7 +213,7 @@ func TestConsole433OccupiedSibling(t *testing.T) {
 // A cached paused console is not an idle Engine lane. A local toggle may leave
 // the peer version unchanged: the old idle client's next request needs the body.
 func TestConsole433PausedConsoleIsNotIdle(t *testing.T) {
-	u := clNewUnit(t, "jp07", "192.0.2.13")
+	u := clNewUnit(t, "jp07", "192.168.72.13")
 	isolateFourDeckRolePath(t)
 	if err := os.WriteFile(fourDeckRolePath, []byte("13"), 0600); err != nil {
 		t.Fatal(err)
@@ -298,8 +298,8 @@ func TestConsole433Roles3And4AllFourDecksLoaded(t *testing.T) {
 	c, _ := csConsole(t, true)
 	// Console owns Decks 1 & 2, both loaded.
 	csPost(t, c, 1, 2)
-	left := clNewUnit(t, "jp07", "192.0.2.33")
-	right := clNewUnit(t, "jp07", "192.0.2.44")
+	left := clNewUnit(t, "jp07", "192.168.72.33")
+	right := clNewUnit(t, "jp07", "192.168.72.44")
 	isolateFourDeckRolePath(t)
 	setMode := func(u *clUnit, role, mode string) {
 		t.Helper()
@@ -342,7 +342,7 @@ func TestConsole433Roles3And4AllFourDecksLoaded(t *testing.T) {
 			e.asset = &shadowDisplayAsset{Title: fmt.Sprintf("PRIME4-%d", p.Deck), Key: displayTrackKey(p)}
 		}
 	}
-	const consoleIP = "192.0.2.10"
+	const consoleIP = "192.168.72.10"
 	pull(left, c, consoleIP)
 	pull(right, c, consoleIP)
 	pull(left, right.s, right.ip)
@@ -440,11 +440,11 @@ func TestConsole433ThirdHostNetDisplayAndZeroDeckDiscovery(t *testing.T) {
 		Playing: false,
 	}
 	prime4.shadow.mu.Lock()
-	prime4.shadow.takePeer("192.0.2.44", []deckState{rightDeck}, now)
+	prime4.shadow.takePeer("192.168.72.44", []deckState{rightDeck}, now)
 	prime4.shadow.mu.Unlock()
 
 	// Left SC5000 (role "3") discovers PRIME 4's UUID -> IP mapping via X-EngineX-Link from 0-deck /peer/decks.
-	left := clNewUnit(t, "jp07", "192.0.2.33")
+	left := clNewUnit(t, "jp07", "192.168.72.33")
 	left.s.shadow.peerPort = p4Port
 	left.s.shadow.mu.Lock()
 	left.s.shadow.peers[p4Host] = now
@@ -457,7 +457,7 @@ func TestConsole433ThirdHostNetDisplayAndZeroDeckDiscovery(t *testing.T) {
 	}
 
 	left.s.shadow.mu.Lock()
-	left.s.shadow.takePeer("192.0.2.44", []deckState{rightDeck}, time.Now())
+	left.s.shadow.takePeer("192.168.72.44", []deckState{rightDeck}, time.Now())
 	left.s.shadow.mu.Unlock()
 
 	isolateFourDeckRolePath(t)

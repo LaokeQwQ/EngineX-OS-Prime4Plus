@@ -1259,6 +1259,16 @@ func (s *Server) loadUI() uiSettings {
 	v.PerformanceMode = NormalizePerformanceMode(v.PerformanceMode)
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	// The PRIME 4+ cannot drive the standalone players' RCA level
+	// controls. Keep native layer and button assignments after migration.
+	if s.board == "PRIME4PLUS" {
+		v.PhonoA, v.PhonoB = "line", "line"
+		v.FourDeckWaveform, v.PairedView, v.ConsoleDecks, v.ShareDecks = false, false, false, false
+		v.FourDeckRole = "auto"
+		v.PitchBendBeatJump = false
+		v.MixstreamFx = slices.Clone(uiMixstreamFxDefaults)
+		v.DeckBarAction = uiDeckBarActionDefault
+	}
 	if v.ColorFxSlot == "reverb" && (s.board == "PRIME4PLUS" || s.board == "") {
 		v.ColorFxSlot = "all"
 	}

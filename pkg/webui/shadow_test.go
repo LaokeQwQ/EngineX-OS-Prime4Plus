@@ -153,7 +153,7 @@ func TestShadowDeckFromPeer(t *testing.T) {
 	}
 	os.WriteFile(fourDeckRolePath, []byte("13\n"), 0o644)
 	os.MkdirAll(filepath.Join(dirB, "ui"), 0o755)
-	uiPost(t, b.URL, "shadowMode=engine")
+	uiPost(t, b.URL, "fourDeckWaveform=1&shadowMode=engine")
 	u, _ := url.Parse(a.URL)
 	// Under the lock: the ui reply above started deck share's background peer refresh, which reads both.
 	bs.shadow.mu.Lock()
@@ -829,6 +829,7 @@ func TestShadowGhostPeerDroppedWithoutGoodbye(t *testing.T) {
 	s.uiMu.Lock()
 	v := s.loadUI()
 	v.ShadowMode = "engine"
+	v.FourDeckWaveform = true
 	if err := s.saveUI(v); err != nil {
 		s.uiMu.Unlock()
 		t.Fatal(err)

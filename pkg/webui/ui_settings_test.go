@@ -2246,6 +2246,7 @@ func TestReverbOffTailSetting(t *testing.T) {
 }
 
 func TestUISettingsUpgradeIgnoresLegacyHifiOutput(t *testing.T) {
+	setBoardForTest(t, "inmusic,jc11s")
 	dir := t.TempDir()
 	confPath := filepath.Join(dir, "settings.conf")
 	legacyConf := strings.Join([]string{
