@@ -628,7 +628,13 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	var e error
 	// Keep PQT2 sub-millisecond positions on the upstream path. The PRIME
 	// import path also handles incomplete grids found in djay exports.
-	lateCue := false
+	lateCue, duplicateTime := false, false
+	for i := 1; i < len(a.Beats); i++ {
+		if sourceBeatMS(a.Beats[i]) == sourceBeatMS(a.Beats[i-1]) {
+			duplicateTime = true
+			break
+		}
+	}
 	if len(a.Beats) > 0 {
 		last := sourceBeatMS(a.Beats[len(a.Beats)-1])
 		for _, cue := range a.Cues {
@@ -638,7 +644,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			}
 		}
 	}
-	if !cuesOnly && len(a.BeatSubUS) == 0 && (len(a.Beats) == 0 && len(a.Cues) > 0 || len(a.Beats) > 0 && (a.Beats[0].Number == 0 || lateCue || len(a.Beats) == 1 && len(a.Cues) > 0)) {
+	if !cuesOnly && len(a.BeatSubUS) == 0 && (len(a.Beats) == 0 && len(a.Cues) > 0 || len(a.Beats) > 0 && (a.Beats[0].Number == 0 || duplicateTime || lateCue || len(a.Beats) == 1 && len(a.Cues) > 0)) {
 		positions, firstBeat := prepareBeatGrid(t, a, sr, samples, offset, cuesOnly)
 		if len(positions) >= 2 {
 			// Engine beatData natively supports negative pre-zero sample_position anchors

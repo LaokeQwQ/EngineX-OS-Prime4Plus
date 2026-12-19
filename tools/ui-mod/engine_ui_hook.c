@@ -3807,6 +3807,7 @@ __attribute__((used)) static uintptr_t shadow_capture_return;
 // Replaces the first two instructions of the waveformPositionItem case in
 // PlanckGUI::qt_static_metacall (r0 = PlanckGUI, r6 = the call's arguments), runs them
 // after the capture and goes back behind them.
+#if defined(__arm__)
 __attribute__((naked, noinline)) static void shadow_capture_waveform_item_stub(void) {
     __asm__ volatile(
         "push {r0-r3,r4-r6,lr}\n"
@@ -3820,6 +3821,12 @@ __attribute__((naked, noinline)) static void shadow_capture_waveform_item_stub(v
         ".align 2\n"
         "1: .word shadow_capture_return\n");
 }
+#elif defined(ENGINE_UI_HOOK_TEST)
+// Host DSP tests run without the Engine process. Never execute an ARM trampoline here.
+static void shadow_capture_waveform_item_stub(void) { abort(); }
+#else
+#error This Engine adapter requires an ARM target
+#endif
 #endif
 
 // The source's position now for deck, from a whole record that is not too old.
@@ -7368,6 +7375,7 @@ static void install_battery_brightness_fix(uintptr_t base, size_t page) {
  * constructor as the BL did, tells track_gain_register about the object, hands back the constructor's return
  * value (an ARM C++ constructor returns this) and runs the displaced `ldr r3, [r11, #-0xac]`. */
 __attribute__((used)) static uintptr_t tg_stub_ctor, tg_stub_return;
+#if defined(__arm__)
 __attribute__((naked, noinline)) static void track_gain_stub(void) {
     __asm__ volatile(
         "push {r4-r6, lr}\n"
@@ -7390,6 +7398,12 @@ __attribute__((naked, noinline)) static void track_gain_stub(void) {
         "1: .word tg_stub_ctor\n"
         "2: .word tg_stub_return\n");
 }
+#elif defined(ENGINE_UI_HOOK_TEST)
+// Host DSP tests run without the Engine process. Never execute an ARM trampoline here.
+static void track_gain_stub(void) { abort(); }
+#else
+#error This Engine adapter requires an ARM target
+#endif
 #else
 typedef void (*tg_ctor_az04_fn)(void *trim, void *mcc, void *sp_arg, uint32_t kind, float trim_db);
 static tg_ctor_az04_fn tg_ctor_az04_original;

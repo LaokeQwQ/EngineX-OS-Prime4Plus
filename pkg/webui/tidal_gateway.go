@@ -2245,9 +2245,38 @@ func sortStreamingTracks(refs []trackRef, role, order string) {
 // result is reused for a short while. Tests set it to 0.
 var ratingCacheTTL = 30 * time.Second
 
+type ratingDBSig struct {
+	stmPresent    bool
+	stmSig        fileStatSig
+	stmWalPresent bool
+	stmWalSig     fileStatSig
+	mPresent      bool
+	mSig          fileStatSig
+	mWalPresent   bool
+	mWalSig       fileStatSig
+}
+
+func statRatingDBs(libDir string) ratingDBSig {
+	statOne := func(name string) (bool, fileStatSig) {
+		st, err := os.Stat(filepath.Join(libDir, name))
+		if err != nil || !st.Mode().IsRegular() {
+			return false, fileStatSig{}
+		}
+		return true, statSigOf(st)
+	}
+	var s ratingDBSig
+	s.stmPresent, s.stmSig = statOne("stm.db")
+	s.stmWalPresent, s.stmWalSig = statOne("stm.db-wal")
+	s.mPresent, s.mSig = statOne("m.db")
+	s.mWalPresent, s.mWalSig = statOne("m.db-wal")
+	return s
+}
+
 var ratingCache struct {
 	sync.Mutex
 	dir          string
+	loaded       bool
+	sig          ratingDBSig
 	at           time.Time
 	ids, byNames map[string]int
 }
@@ -2328,14 +2357,23 @@ func loadRatings(ctx context.Context, libDir string) (idRatings, nameRatings map
 
 func cachedRatings(ctx context.Context) (map[string]int, map[string]int) {
 	libDir := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	sig := statRatingDBs(libDir)
 	ratingCache.Lock()
-	defer ratingCache.Unlock()
-	if ratingCache.dir == libDir && time.Since(ratingCache.at) < ratingCacheTTL {
-		return ratingCache.ids, ratingCache.byNames
+	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig && time.Since(ratingCache.at) < ratingCacheTTL {
+		ids, names := ratingCache.ids, ratingCache.byNames
+		ratingCache.Unlock()
+		return ids, names
 	}
+	ratingCache.Unlock()
+
 	ids, names, ok := loadRatings(ctx, libDir)
 	if ok {
-		ratingCache.dir, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, time.Now(), ids, names
+		afterSig := statRatingDBs(libDir)
+		if afterSig == sig {
+			ratingCache.Lock()
+			ratingCache.dir, ratingCache.loaded, ratingCache.sig, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, true, sig, time.Now(), ids, names
+			ratingCache.Unlock()
+		}
 	}
 	return ids, names
 }
