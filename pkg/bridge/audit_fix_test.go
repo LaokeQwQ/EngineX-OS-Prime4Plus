@@ -71,7 +71,7 @@ func TestMergeANLZSigsPreservesUntouched2EXSibling(t *testing.T) {
 	}
 }
 
-func TestStagedWholeRecognizesExportOneLibraryDB(t *testing.T) {
+func TestStagedWholeRecognizesExportOneLibraryDBPrimeParity(t *testing.T) {
 	dir := t.TempDir()
 	// A PMAI ANLZ payload must NOT validate as exportOneLibrary.db (it would have
 	// passed the default ANLZ branch before exportonelibrary.db was added).

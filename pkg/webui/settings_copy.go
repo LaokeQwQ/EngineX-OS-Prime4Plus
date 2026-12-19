@@ -13,20 +13,25 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
+	"keyShiftPads", "autoGc", "autoSched", "fourDeckWaveform",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
 	"prolinkWaveform", "upfaderEcho",
-	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "keyShiftPads", "sdHighSpeed", "rollHideTriplets", "autoGc", "autoSched",
+	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
+	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
-	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
+	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
+	"language": uiLanguages, "keyboardLayout": []string{"en_US", "ru_RU", "he_IL"}, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
-	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
-	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
+	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
+	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
+	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
+	"trackGain": uiTrackGains,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -34,18 +39,20 @@ var copyUILists = map[string]struct {
 	count   int
 	choices []string
 }{
-	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
+
 	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
+	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
-	"playhead":      validPlayhead,
-	"bpmDecimals":   func(n float64) bool { return n == 1 || n == 2 },
-	"syncGuardPct":  func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
-	"keyShiftCue":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
-	"ledBrightness": func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
-	"uiScale":       func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
-	"fxTimeMs":      func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"keyShiftCue":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
+	"playhead":       validPlayhead,
+	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
+	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
+	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
+	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
 func copyUIAllowed(key string) bool {
@@ -58,7 +65,7 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	var all map[string]json.RawMessage
 	_ = json.Unmarshal(b, &all)
 	for key := range all {
-		if !copyUIAllowed(key) {
+		if !copyUIAllowed(key) || key == "fourDeckWaveform" && !playerBoards[v.Board] {
 			delete(all, key)
 		}
 	}
@@ -68,22 +75,45 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	for key := range copyUIEnums {
+		if string(all[key]) == `""` {
+			delete(all, key)
+		}
+	}
+	if string(all["fineTempoRange"]) == "0" {
+		delete(all, "fineTempoRange")
+	}
+	if string(all["fxTimeMs"]) == "0" {
+		delete(all, "fxTimeMs")
+	}
 	return all
 }
 
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxSlot", "colorFxSlots", "fxTimeMode", "fxTimeMs":
+	case "colorFxSlots", "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
+		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq
+	case "hotCueParameterStems":
+		return c.ParameterButtons
 	case "beatJumpPads":
-		return true
-	case "shadowMode":
+		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
+	case "fineTempoMode", "fineTempoRange":
+		return c.BeatJumpPads
+	case "pairedView", "jogNudgeCurve", "jogNudgeMax", "srcMode":
+		return playerBoards[board]
+	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "trackGain":
+		if board == "" {
+			return deviceCapabilities(deviceCompatible()).TrackGain
+		}
+		return c.TrackGain
 	case "stemsTarget":
 		return c.RemoteStems
 	}
@@ -98,7 +128,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	_ = json.Unmarshal(b, &merged)
 	var skipped []string
 	for key, raw := range values {
-		if !copyUIAllowed(key) {
+		if !copyUIAllowed(key) || key == "fourDeckWaveform" && board == "PRIME4PLUS" {
 			return current, nil, fmt.Errorf("setting is not transferable: %s", key)
 		}
 		valid := false
@@ -109,7 +139,14 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			}
 		} else if enums := copyUIEnums[key]; enums != nil {
 			var v string
-			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(enums, v)
+			choices := enums
+			if key == "keyboardLayout" && len(current.KeyboardLayouts) > 0 {
+				choices = current.KeyboardLayouts
+			}
+			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(choices, v)
+			if board == "PRIME4PLUS" && key == "colorFxSlot" && v == "reverb" {
+				valid = false
+			}
 		} else if list, ok := copyUILists[key]; ok {
 			var v []string
 			valid = json.Unmarshal(raw, &v) == nil && len(v) == list.count
@@ -131,6 +168,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			skipped = append(skipped, key)
 			continue
 		}
+		if key == "colorFxEngine" { // Accept old exports, but never restore the retired switch.
+			continue
+		}
 		merged[key] = raw
 	}
 	b, _ = json.Marshal(merged)
@@ -138,6 +178,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
+	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }

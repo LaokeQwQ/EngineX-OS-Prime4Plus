@@ -137,6 +137,35 @@ func (s *Server) localPeerTrack(p peerDeck, now time.Time) peerDeck {
 	return p
 }
 
+func netTrackHost(np string) string {
+	rest, ok := strings.CutPrefix(np, "net://")
+	if !ok {
+		return ""
+	}
+	host, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return normalizeLinkUUID(host)
+}
+
+func (s *Server) remoteNetPeerTrack(p peerDeck, now time.Time) peerDeck {
+	if p.Key != "" || p.Net == "" {
+		return p
+	}
+	host := netTrackHost(p.Net)
+	if host == "" || host == s.ownLinkUUID() {
+		return p
+	}
+	ip := s.shadow.peerIPForLink(host, now)
+	if ip == "" {
+		return p
+	}
+	p.netHostIP = ip
+	p.Key = fmt.Sprintf("net-%x", fnvSum(p.Net))
+	return p
+}
+
 func displayTrackKey(p peerDeck) string {
 	if p.Key == "" {
 		return ""
@@ -185,6 +214,7 @@ func placeDisplayPeers(peers map[int]peerDeck, role string, now time.Time) map[i
 // peerDisplayDeck is one EngineX peer's deck on the display path, placed on deck, and the entry
 // its picture comes from (nil until that is ready). No file, no copy, nothing for Engine to load.
 func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState, *shadowDisplayEntry) {
+	p = s.remoteNetPeerTrack(p, now)
 	p = s.localPeerTrack(p, now)
 	d := p.deckState
 	d.Deck, d.Key = deck, displayTrackKey(p)
@@ -253,6 +283,7 @@ func (s *Server) shadowComposeDisplay(role string, now time.Time, lines ...[]int
 			continue
 		}
 		d, _ := s.peerDisplayDeck(p, deck, now)
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		out = append(out, d)
 	}
@@ -536,7 +567,11 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			a = &copyAsset
 		}
 	} else {
-		u := fmt.Sprintf("http://%s/peer/decks/%d/display?key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
+		endpoint := fmt.Sprintf("http://%s/peer/decks/%d/display?key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
+		if p.netHostIP != "" {
+			endpoint = fmt.Sprintf("http://%s/peer/net/display?path=%s&key=%s", net.JoinHostPort(p.netHostIP, strconv.Itoa(port)), url.QueryEscape(p.Net), url.QueryEscape(p.Key))
+		}
+		u := endpoint
 		if p.GridGen != "" {
 			u += "&gridGen=" + url.QueryEscape(p.GridGen)
 		}
@@ -574,10 +609,14 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 		w := downsampleDisplayWave(*a.Waveform, 65536)
 		a.Waveform = &w
 	}
-	if err == nil {
+	reusePending := err == nil && slot.asset != nil && a.DetailPending && slot.asset.DetailPending && a.Waveform == nil && len(slot.overview) > 0 && len(slot.wave) > 0
+	if reusePending {
+		overview, wave = slices.Clone(slot.overview), slices.Clone(slot.wave)
+	}
+	if err == nil && !reusePending {
 		overview, err = renderShadowWave(a.Overview, 1024, 64)
 	}
-	if err == nil {
+	if err == nil && !reusePending {
 		w := a.Overview
 		if a.Waveform != nil {
 			w = *a.Waveform
@@ -883,6 +922,88 @@ func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, err := json.Marshal(a)
+	if err != nil || len(b) > shadowDisplayLimit {
+		http.Error(w, "display data too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(b)
+}
+
+const netDisplayActiveWindow = 15 * time.Second
+
+func (s *Server) isActiveNetTrack(np string, now time.Time) bool {
+	if np == "" {
+		return false
+	}
+	sh := s.shadow
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for _, d := range sh.own {
+		if d.Net == np || d.rawNet == np {
+			return true
+		}
+	}
+	for _, d := range sh.peerDecks {
+		if !d.Stale && now.Sub(d.at) < netDisplayActiveWindow && (d.Net == np || d.rawNet == np) {
+			return true
+		}
+	}
+	for _, d := range sh.consoleDecks {
+		if !d.Stale && now.Sub(d.at) < netDisplayActiveWindow && (d.Net == np || d.rawNet == np) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) peerNetDisplayGet(w http.ResponseWriter, r *http.Request) {
+	np := r.URL.Query().Get("path")
+	if np == "" {
+		np = r.URL.Query().Get("net")
+	}
+	host := netTrackHost(np)
+	if !strings.HasPrefix(np, "net://") || strings.Contains(np, "\x00") || host == "" || host != s.ownLinkUUID() {
+		http.Error(w, "invalid network path", http.StatusNotFound)
+		return
+	}
+	now := time.Now()
+	if !s.isActiveNetTrack(np, now) {
+		http.Error(w, "track not active", http.StatusForbidden)
+		return
+	}
+	f := resolveNetPathFile(np, s.shadow.dataRoot, s.shadow.mediaRoot, false)
+	if f == "" {
+		http.Error(w, "track not found", http.StatusNotFound)
+		return
+	}
+	expectedKey := fmt.Sprintf("net-%x", fnvSum(np))
+	key := r.URL.Query().Get("key")
+	if key == "" {
+		key = expectedKey
+	} else if key != expectedKey {
+		http.Error(w, "invalid display key", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
+	defer cancel()
+	a, err := s.sourceDisplayAssetFor(ctx, f, key, r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
+	if err != nil {
+		http.Error(w, "display data not ready", http.StatusNotFound)
+		return
+	}
+	if !s.isActiveNetTrack(np, time.Now()) {
+		http.Error(w, "track changed", http.StatusConflict)
+		return
+	}
+	copyAsset := *a
+	copyAsset.Version, copyAsset.Key = 1, key
+	if validateDisplayAsset(&copyAsset, key) != nil {
+		http.Error(w, "unsupported display data", http.StatusNotFound)
+		return
+	}
+	b, err := json.Marshal(&copyAsset)
 	if err != nil || len(b) > shadowDisplayLimit {
 		http.Error(w, "display data too large", http.StatusRequestEntityTooLarge)
 		return
@@ -1212,18 +1333,23 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 		return nil, deckState{}
 	}
 	s.shadow.mu.Lock()
+	hasConsole := len(s.shadow.consoleDecks) > 0
 	peers := make(map[int]peerDeck, len(s.shadow.peerDecks))
 	for n, p := range s.shadow.peerDecks {
 		peers[n] = p
 	}
 	s.shadow.mu.Unlock()
-	p, ok := placeDisplayPeers(peers, role, time.Now())[deck]
-	if !ok { // a CDJ: only a deck on the display path has assets
+	now := time.Now()
+	p, ok := placeDisplayPeers(peers, role, now)[deck]
+	// A present empty peer is not necessarily the owner. Engine/auto also omit
+	// stale players sooner than display mode; consult the actual composed lane.
+	if !ok || hasConsole && s.shadow.askConsole.Load() && (p.emptyConsoleLane() ||
+		v.ShadowMode != "cdj" && (p.Stale || now.Sub(p.at) >= 2*time.Second)) {
 		// Compose and HTTP use the same placement, including peer priority and
 		// exact current track keys. An old CDJ URL cannot read a different song.
-		for _, d := range s.shadowCompose(role, time.Now(), lines) {
+		for _, d := range s.shadowComposeMode(v.ShadowMode, role, now, lines) {
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly && d.Console > 0 { // a console's deck on this player
-				return s.consoleDeckEntry(d.Console, time.Now()), d
+				return s.consoleDeckEntry(d.Console, key, now), d
 			}
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly {
 				c := &s.shadow.display
@@ -1235,6 +1361,7 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 		}
 		return nil, deckState{}
 	}
+	p = s.remoteNetPeerTrack(p, time.Now())
 	p = s.localPeerTrack(p, time.Now())
 	if displayTrackKey(p) != key {
 		return nil, deckState{}
@@ -1243,7 +1370,7 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 	d.Deck, d.Key = deck, key
 	// A peer that Engine draws: only the head (cover, key) for the deck's cover
 	// while it loads; the source computes no detail waveform for it.
-	p.head = v.ShadowMode != "cdj"
+	p.head = v.ShadowMode != "cdj" && p.netHostIP == ""
 	return s.ensureShadowDisplay(p, time.Now()), d
 }
 

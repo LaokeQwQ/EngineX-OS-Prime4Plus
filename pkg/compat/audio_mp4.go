@@ -134,6 +134,8 @@ func mp4AudioHeader(r io.ReaderAt, start, end int64) (AudioInfo, error) {
 			continue
 		}
 		info := AudioInfo{Format: "aac", SampleRate: int(rate), Channels: channels, Samples: samples, Duration: float64(samples) / float64(rate), StartOffsetSamples: prime}
+		info.Timeline.MP4 = readMP4Timing(r, start, end)
+		info.Timeline.Parsed = info.Timeline.MP4.OK
 		return info, nil
 	}
 	return AudioInfo{}, nil
@@ -244,4 +246,95 @@ func mp4EditListPriming(r io.ReaderAt, trak mp4AudioBox, scale, rate uint64) int
 		return 0
 	}
 	return int(priming)
+}
+
+// MP4Timing is the start-trim evidence of an MP4 audio track, for pkg/offsetengine. Each decoder decides from it on
+// its own: FFmpeg lets the value parsed last win (an iTunSMPB in a udta after the trak overrides the edit list; one
+// before it is overridden by the edit list), EngineX's import has preferred iTunSMPB.
+type MP4Timing struct {
+	OK             bool   // a sound track with a sample entry was found in a complete moov
+	Codec          string // sample entry type, e.g. "mp4a", "alac"
+	SampleRate     int
+	SMPBPriming    int  // iTunSMPB priming, 0 when absent
+	ElstPriming    int  // first non-empty edit's media_time in samples, 0 when absent
+	EmptyEdits     int  // leading empty edits
+	UdtaBeforeTrak bool // moov's udta comes before the sound trak
+}
+
+// ReadMP4Timing reads MP4Timing from container headers only.
+func ReadMP4Timing(r io.ReaderAt, size int64) MP4Timing { return readMP4Timing(r, 0, size) }
+
+func readMP4Timing(r io.ReaderAt, start, end int64) MP4Timing {
+	var t MP4Timing
+	moov := mp4AudioFind(r, mp4AudioBox{data: start, end: end}, "moov")
+	var last [1]byte
+	if moov.name == "" || !mp4AudioRead(r, moov, moov.end-moov.data-1, last[:]) {
+		return t
+	}
+	for next, n := moov.data, 0; next < moov.end && n < 32; n++ {
+		trak := mp4AudioFind(r, mp4AudioBox{data: next, end: moov.end}, "trak")
+		if trak.name == "" {
+			break
+		}
+		next = trak.end
+		mdia := mp4AudioFind(r, trak, "mdia")
+		var typ [4]byte
+		if !mp4AudioRead(r, mp4AudioFind(r, mdia, "hdlr"), 8, typ[:]) || string(typ[:]) != "soun" {
+			continue
+		}
+		header := mp4AudioFind(r, mdia, "mdhd")
+		var h [32]byte
+		if !mp4AudioRead(r, header, 0, h[:20]) {
+			continue
+		}
+		var scale uint64
+		if h[0] == 1 {
+			if !mp4AudioRead(r, header, 0, h[:32]) {
+				continue
+			}
+			scale = uint64(binary.BigEndian.Uint32(h[20:]))
+		} else {
+			scale = uint64(binary.BigEndian.Uint32(h[12:]))
+		}
+		stsd := mp4AudioFind(r, mp4AudioFind(r, mp4AudioFind(r, mdia, "minf"), "stbl"), "stsd")
+		var e [36]byte
+		if !mp4AudioRead(r, mp4AudioBox{data: stsd.data + 8, end: stsd.end}, 0, e[:]) {
+			continue
+		}
+		t.Codec = string(e[4:8])
+		t.SampleRate = int(binary.BigEndian.Uint32(e[32:36]) >> 16)
+		t.OK = true
+		t.SMPBPriming = mp4AudioPriming(r, moov)
+		t.ElstPriming = mp4EditListPriming(r, trak, scale, uint64(t.SampleRate))
+		elst := mp4AudioFind(r, mp4AudioFind(r, trak, "edts"), "elst")
+		var eh [8]byte
+		if mp4AudioRead(r, elst, 0, eh[:]) && (eh[0] == 0 || eh[0] == 1) {
+			size := int64(12)
+			if eh[0] == 1 {
+				size = 20
+			}
+			count := int64(binary.BigEndian.Uint32(eh[4:8]))
+			for i := int64(0); i < count && i <= mp4ElstMaxEmpty; i++ {
+				var en [20]byte
+				if !mp4AudioRead(r, elst, 8+i*size, en[:size]) {
+					break
+				}
+				var mt int64
+				if eh[0] == 0 {
+					mt = int64(int32(binary.BigEndian.Uint32(en[4:8])))
+				} else {
+					mt = int64(binary.BigEndian.Uint64(en[8:16]))
+				}
+				if mt != -1 {
+					break
+				}
+				t.EmptyEdits++
+			}
+		}
+		if udta := mp4AudioFind(r, moov, "udta"); udta.name != "" {
+			t.UdtaBeforeTrak = udta.data < trak.data
+		}
+		return t
+	}
+	return t
 }

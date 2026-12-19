@@ -324,6 +324,7 @@ type fileOp struct {
 	parts []string
 	e     Entry
 	perm  uint16
+	keep  bool // existing regular file has the same mode, size and content
 }
 
 type linkOp struct {
@@ -380,7 +381,7 @@ func (cs ChangeSet) plan() (*plan, error) {
 		if e.Open == nil || e.Size < 0 {
 			return nil, fmt.Errorf("ext4: %s: no content", e.Path)
 		}
-		p.files = append(p.files, fileOp{parts, e, uint16(e.Mode & 0o7777)})
+		p.files = append(p.files, fileOp{parts: parts, e: e, perm: uint16(e.Mode & 0o7777)})
 	}
 	keys := make([]string, 0, len(cs.Links))
 	for k := range cs.Links {
@@ -440,6 +441,9 @@ func (img *Image) Apply(ctx context.Context, cs ChangeSet) error {
 		}
 	}
 	for _, op := range p.files {
+		if op.keep {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -453,6 +457,18 @@ func (img *Image) Apply(ctx context.Context, cs ChangeSet) error {
 		}
 	}
 	return f.flush()
+}
+
+func (img *Image) sameFile(op fileOp) (bool, error) {
+	in, err := img.fs.lstat(strings.Join(op.parts, "/"))
+	if err != nil || in == nil || !in.isReg() || in.mode()&0o7777 != op.perm || int64(in.size()) != op.e.Size {
+		return false, err
+	}
+	got, err := img.fs.hashFile(in)
+	if err != nil {
+		return false, err
+	}
+	return got == op.e.SHA256, nil
 }
 
 func (img *Image) installFile(op fileOp) error {

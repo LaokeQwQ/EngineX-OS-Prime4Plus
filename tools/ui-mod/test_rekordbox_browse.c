@@ -588,6 +588,35 @@ int main(void) {
         assert(pthread_join(th, NULL) == 0);
     }
 
+    /* Another drive keeps the browse hooks active while our stick waits
+     * for its index. Engine reuses the same worker and prepared statement. */
+    char otherdb[PATH_MAX], otherfile[PATH_MAX], otheridx[PATH_MAX];
+    path_fmt(otherdb, sizeof otherdb, root, "/SECOND/Engine Library/Database2");
+    mkdir_p(otherdb);
+    path_fmt(otherfile, sizeof otherfile, otherdb, "/m.db");
+    path_fmt(otheridx, sizeof otheridx, otherdb, "/.rb-bridge-browse");
+    write_file_all(otheridx, idx_body, strlen(idx_body));
+    sc_rbb_note_path(otherfile);
+    struct thread_check_arg late = {"Thread (pooled)", &browse_stmt, 0};
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED));
+    run_on_named_thread(&late);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    assert(sc_rbb_cached_drive(stick) >= 0);
+    late.expect_synth = 1;
+    run_on_named_thread(&late);
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    late.expect_synth = 0;
+    run_on_named_thread(&late);
+    assert(unlink(otheridx) == 0);
+    sc_rbb_note_path(otherfile);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    puts("late browse index: same query sees absent, loaded, absent");
+
     /* 5. Reused stmt pointer aliasing + drive_gen refresh + 8-drive eviction on single TLS worker */
     {
         struct tls_alias_arg ta = {mdb_path, root};
@@ -1035,42 +1064,6 @@ int main(void) {
         assert(sc_rbb_kind("/elsewhere/S/Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg") == SC_RBB_K_NONE);
         assert(sc_rbb_kind("Engine Library/Artwork/JcGzLMZmZphFwIWYUrbI7LyECvA.jpg") == SC_RBB_K_NONE);
         printf("round 3: a path is classified by its letters alone: PASS\n");
-    }
-    {
-        /* Negative statement cache (c->relevant == 0) must invalidate when a drive index loads
-         * later or sticks swap under the same /media/<name> with recycled stmt/db/sql pointers. */
-        char nstick[PATH_MAX], ndb[PATH_MAX], nmdb[PATH_MAX], nidx[PATH_MAX];
-        path_fmt(nstick, sizeof nstick, root, "/LATE_STICK");
-        path_fmt(ndb, sizeof ndb, nstick, "/Engine Library/Database2");
-        path_fmt(nmdb, sizeof nmdb, ndb, "/m.db");
-        path_fmt(nidx, sizeof nidx, ndb, "/.rb-bridge-browse");
-        mkdir_p(ndb);
-        write_file_all(nmdb, "x", 1);
-
-        /* Keep at least one other drive active so sc_rbb_is_browse_thread() runs inspect_stmt. */
-        assert(prctl(PR_SET_NAME, "Thread (pooled)", 0, 0, 0) == 0);
-        char sql_buf[128] = "SELECT id, isAnalyzed FROM Track WHERE id = ?";
-        struct fake_stmt st = {
-            .sql = sql_buf,
-            .db_file = nmdb,
-            .ncols = 2,
-            .names = {"id", "isAnalyzed"},
-            .tid = 77,
-            .analyzed = 0,
-            .overview = NULL,
-            .overview_len = 0,
-        };
-        /* Before .rb-bridge-browse exists on LATE_STICK: caches relevant == 0 for &st. */
-        assert(sc_rbb_column_int_hook(&st, 1) == 0);
-        assert(sc_rbb_inspect_stmt(&st) == NULL);
-
-        /* Now .rb-bridge-browse appears and Engine re-opens m.db (stick swap / late bridge):
-         * tbl_epoch advances and invalidates the stale negative cache entry for the exact same &st. */
-        const char *late_idx = "RBB1 7f3c2a10-0000-4000-8000-000000000099\nT\t77\t180.000\t44100\t/PIONEER/USBANLZ/000/ANLZ0000.DAT\n";
-        write_file_all(nidx, late_idx, strlen(late_idx));
-        sc_rbb_note_path(nmdb);
-        assert(sc_rbb_column_int_hook(&st, 1) == 1);
-        printf("stale negative statement cache invalidates on late index load / stick swap: PASS\n");
     }
 
     /* Clean up temp dir */

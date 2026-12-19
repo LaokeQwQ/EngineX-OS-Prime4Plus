@@ -145,7 +145,16 @@ func (s *Server) relayCollect(session *Session, v relaySession) error {
 		if v.Deezer == nil || !providers.IsDeezerUserID(v.Deezer.UserID) {
 			return errRelayIncomplete
 		}
-		return s.saveDeezerOwner(p, deezerOwner{v.Deezer.UserID, v.Deezer.ARL})
+		arl := strings.TrimSpace(v.Deezer.ARL)
+		if arl == "" {
+			s.mu.Lock()
+			deleted := s.ownerDeleted["deezer"]
+			s.mu.Unlock()
+			if !deleted {
+				arl = strings.TrimSpace(s.savedDeezerOwner().ARL)
+			}
+		}
+		return s.saveDeezerOwner(p, deezerOwner{v.Deezer.UserID, arl})
 	}
 	return errRelayIncomplete
 }

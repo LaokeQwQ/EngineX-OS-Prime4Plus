@@ -1226,7 +1226,7 @@ func TestTidalRealLoginSurvivesScopeSwitch(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/oauth2/device_authorization":
-			io.WriteString(w, `{"deviceCode":"real-device"}`)
+			io.WriteString(w, `{"deviceCode":"real-device","userCode":"ABCDE","verificationUri":"link.tidal.com"}`)
 		case "/v1/oauth2/token":
 			r.ParseForm()
 			if r.Form.Get("grant_type") == "refresh_token" {

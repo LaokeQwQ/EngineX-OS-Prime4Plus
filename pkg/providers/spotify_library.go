@@ -77,9 +77,7 @@ func (n *spotifyProtocol) LibraryPlaylists(ctx context.Context) ([]Playlist, err
 			}
 			p := Playlist{ID: id.Base62(), Title: id.Base62()}
 			if i < len(meta) {
-				if name := strings.TrimSpace(meta[i].GetAttributes().GetName()); name != "" {
-					p.Title = name
-				}
+				p.Title = meta[i].GetAttributes().GetName()
 				p.Count = int(meta[i].GetLength())
 			}
 			all = append(all, p)
@@ -141,13 +139,77 @@ func (n *spotifyProtocol) LibraryTracks(ctx context.Context, id string) ([]Track
 	return resolveSpotifyLibraryTracks(ctx, ids, n.sp.ExtendedMetadata)
 }
 
-func spotifyTrackISRC(m *metapb.Track) string {
-	for _, ext := range m.GetExternalId() {
-		if strings.EqualFold(ext.GetType(), "isrc") && ext.GetId() != "" {
-			return ext.GetId()
+func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId, request spotifyBatchedMetadataFunc) ([]Track, error) {
+	if len(ids) > maxNativeLibraryTracks {
+		ids = ids[:maxNativeLibraryTracks]
+	}
+	all := make([]Track, 0, len(ids))
+	for start := 0; start < len(ids); start += spotifyMetadataBatchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunk := ids[start:min(start+spotifyMetadataBatchSize, len(ids))]
+		req := &extpb.BatchedEntityRequest{EntityRequest: make([]*extpb.EntityRequest, len(chunk))}
+		for i, spotID := range chunk {
+			req.EntityRequest[i] = &extpb.EntityRequest{
+				EntityUri: spotID.Uri(),
+				Query:     []*extpb.ExtensionQuery{{ExtensionKind: extpb.ExtensionKind_TRACK_V4}},
+			}
+		}
+		resp, err := request(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		byURI := make(map[string]*metapb.Track, len(chunk))
+		for _, item := range resp.GetExtendedMetadata() {
+			if item.GetExtensionKind() != extpb.ExtensionKind_TRACK_V4 {
+				continue
+			}
+			for _, extData := range item.GetExtensionData() {
+				if extData.GetHeader().GetStatusCode() != 200 || extData.GetExtensionData() == nil {
+					continue
+				}
+				var m metapb.Track
+				if extData.GetExtensionData().UnmarshalTo(&m) == nil {
+					byURI[extData.GetEntityUri()] = &m
+				}
+			}
+		}
+		for _, spotID := range chunk {
+			m := byURI[spotID.Uri()]
+			if m == nil {
+				continue
+			}
+			artists := make([]string, 0, len(m.Artist))
+			for _, a := range m.Artist {
+				artists = append(artists, a.GetName())
+			}
+			// Keep the track's recording identity for the same ISRC-first
+			// catalog lookup used by Web API rows (not an album UPC).
+			var isrc string
+			for _, external := range m.GetExternalId() {
+				if strings.EqualFold(external.GetType(), "ISRC") {
+					isrc = strings.TrimSpace(external.GetId())
+					if isrc != "" {
+						break
+					}
+				}
+			}
+			coverURL, thumbURL := spotifyTrackCovers(m.GetAlbum())
+			all = append(all, Track{
+				ID:         spotID.Base62(),
+				Title:      m.GetName(),
+				Artist:     strings.Join(artists, ", "),
+				Artists:    artists,
+				Album:      m.GetAlbum().GetName(),
+				DurationMS: int64(m.GetDuration()),
+				ISRC:       isrc,
+				CoverURL:   coverURL, ThumbURL: thumbURL,
+				Provider: "spotify",
+			})
 		}
 	}
-	return ""
+	return all, nil
 }
 
 func spotifyTrackCovers(album *metapb.Album) (coverURL, thumbURL string) {
@@ -205,67 +267,4 @@ func spotifyTrackCovers(album *metapb.Album) (coverURL, thumbURL string) {
 		thumbURL = "https://i.scdn.co/image/" + hex.EncodeToString(bestThumb.GetFileId())
 	}
 	return coverURL, thumbURL
-}
-
-func resolveSpotifyLibraryTracks(ctx context.Context, ids []librespot.SpotifyId, request spotifyBatchedMetadataFunc) ([]Track, error) {
-	if len(ids) > maxNativeLibraryTracks {
-		ids = ids[:maxNativeLibraryTracks]
-	}
-	all := make([]Track, 0, len(ids))
-	for start := 0; start < len(ids); start += spotifyMetadataBatchSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		chunk := ids[start:min(start+spotifyMetadataBatchSize, len(ids))]
-		req := &extpb.BatchedEntityRequest{EntityRequest: make([]*extpb.EntityRequest, len(chunk))}
-		for i, spotID := range chunk {
-			req.EntityRequest[i] = &extpb.EntityRequest{
-				EntityUri: spotID.Uri(),
-				Query:     []*extpb.ExtensionQuery{{ExtensionKind: extpb.ExtensionKind_TRACK_V4}},
-			}
-		}
-		resp, err := request(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		byURI := make(map[string]*metapb.Track, len(chunk))
-		for _, item := range resp.GetExtendedMetadata() {
-			if item.GetExtensionKind() != extpb.ExtensionKind_TRACK_V4 {
-				continue
-			}
-			for _, extData := range item.GetExtensionData() {
-				if extData.GetHeader().GetStatusCode() != 200 || extData.GetExtensionData() == nil {
-					continue
-				}
-				var m metapb.Track
-				if extData.GetExtensionData().UnmarshalTo(&m) == nil {
-					byURI[extData.GetEntityUri()] = &m
-				}
-			}
-		}
-		for _, spotID := range chunk {
-			m := byURI[spotID.Uri()]
-			if m == nil {
-				continue
-			}
-			artists := make([]string, 0, len(m.Artist))
-			for _, a := range m.Artist {
-				artists = append(artists, a.GetName())
-			}
-			coverURL, thumbURL := spotifyTrackCovers(m.GetAlbum())
-			all = append(all, Track{
-				ID:         spotID.Base62(),
-				Title:      m.GetName(),
-				Artist:     strings.Join(artists, ", "),
-				Artists:    artists,
-				Album:      m.GetAlbum().GetName(),
-				ISRC:       spotifyTrackISRC(m),
-				CoverURL:   coverURL,
-				ThumbURL:   thumbURL,
-				DurationMS: int64(m.GetDuration()),
-				Provider:   "spotify",
-			})
-		}
-	}
-	return all, nil
 }

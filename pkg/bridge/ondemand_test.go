@@ -125,8 +125,37 @@ func TestOnDemandMatchesBuildTrackByteForByte(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildTrack: %v", err)
 	}
-	wantRBXA1 := rbstate.EncodePerf(wantStaged.Perf)
-	wantWrittenNoMain := writtenDigestIgnoringMainCueTail(wantStaged.Perf.Beats, wantStaged.Perf.QuickCues, wantStaged.Perf.Loops)
+	// Direct-read deliberately keeps source beat anchors. Build the synchronous
+	// expectation from the same ANLZ files and audio facts without Rules 9 fitting.
+	merged := &rekordbox.Analysis{}
+	for _, sig := range src.Sig.ANLZ {
+		data, rerr := os.ReadFile(resolver.FullPath(sig.Rel))
+		if rerr != nil {
+			t.Fatalf("read ANLZ %s: %v", sig.Rel, rerr)
+		}
+		part, rerr := rekordbox.ParseAnalysis(data)
+		if rerr != nil {
+			t.Fatalf("parse ANLZ %s: %v", sig.Rel, rerr)
+		}
+		merged.Merge(part)
+	}
+	merged.Merge(&rekordbox.Analysis{Cues: expTrack.Cues})
+	directTrack := expTrack
+	directTrack.SampleRate = wantStaged.Facts.SampleRate
+	directTrack.SampleCount = wantStaged.Facts.SampleCount
+	directTrack.Duration = wantStaged.Facts.Duration
+	directTrack.StartOffsetSamples = wantStaged.Facts.StartOffsetSamples
+	directPerf, err := enginedb.EncodePerformanceOnDemand(directTrack, merged)
+	if err != nil {
+		t.Fatalf("EncodePerformanceOnDemand: %v", err)
+	}
+	wantRBXA1 := rbstate.EncodePerf(rbstate.Perf{
+		TrackData: directPerf.TrackData, Overview: directPerf.Overview, Beats: directPerf.Beats,
+		QuickCues: directPerf.QuickCues, Loops: directPerf.Loops,
+		ActiveLoops: directPerf.ActiveLoops, Complete: directPerf.Complete,
+	})
+	wantWritten := enginedb.WrittenDigest(directPerf.Beats, directPerf.QuickCues, directPerf.Loops)
+	wantWrittenNoMain := writtenDigestIgnoringMainCueTail(directPerf.Beats, directPerf.QuickCues, directPerf.Loops)
 
 	engineKey := -1
 	if k, ok := enginedb.EngineKey(expTrack.Key).(int); ok {
@@ -152,11 +181,11 @@ func TestOnDemandMatchesBuildTrackByteForByte(t *testing.T) {
 	if got.Key != tr.Key || got.RowHash != tr.Row || got.Rules != rbstate.Rules {
 		t.Fatalf("metadata mismatch: got key=%q row=%q rules=%d, want %q %q %d", got.Key, got.RowHash, got.Rules, tr.Key, tr.Row, rbstate.Rules)
 	}
-	if got.ActiveLoops != wantStaged.Perf.ActiveLoops {
-		t.Fatalf("ActiveLoops=%d, want %d", got.ActiveLoops, wantStaged.Perf.ActiveLoops)
+	if got.ActiveLoops != directPerf.ActiveLoops {
+		t.Fatalf("ActiveLoops=%d, want %d", got.ActiveLoops, directPerf.ActiveLoops)
 	}
-	if !bytes.Equal(got.Written, wantStaged.Digest) {
-		t.Fatalf("Written digest mismatch: got %x, want %x", got.Written, wantStaged.Digest)
+	if !bytes.Equal(got.Written, wantWritten) {
+		t.Fatalf("Written digest mismatch: got %x, want %x", got.Written, wantWritten)
 	}
 	if !bytes.Equal(got.WrittenNoMain, wantWrittenNoMain) {
 		t.Fatalf("WrittenNoMain mismatch: got %x, want %x", got.WrittenNoMain, wantWrittenNoMain)
@@ -555,7 +584,32 @@ func TestOnDemandSymlinkRootConfinementMetadataKeyMemoryLoopsAndAACSBR(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAACBytes := rbstate.EncodePerf(wantAAC.Perf)
+	// The direct-read path intentionally keeps source beat anchors. BuildTrack's
+	// Rules 9 conversion is background-only, so form the synchronous expectation
+	// with the same facts and merged ANLZ source without reconversion.
+	mergedAAC := &rekordbox.Analysis{}
+	for _, suffix := range []string{".DAT", ".EXT", ".2EX"} {
+		anlz := strings.TrimSuffix(expTrack.AnalysisPath, filepath.Ext(expTrack.AnalysisPath)) + suffix
+		part, rerr := rekordbox.ReadAnalysis(aacResv.FullPath(anlz))
+		if rerr == nil {
+			mergedAAC.Merge(part)
+		}
+	}
+	mergedAAC.Merge(&rekordbox.Analysis{Cues: expTrack.Cues})
+	directTrack := expTrack
+	directTrack.SampleRate = wantAAC.Facts.SampleRate
+	directTrack.SampleCount = wantAAC.Facts.SampleCount
+	directTrack.Duration = wantAAC.Facts.Duration
+	directTrack.StartOffsetSamples = wantAAC.Facts.StartOffsetSamples
+	directPerf, err := enginedb.EncodePerformanceOnDemand(directTrack, mergedAAC)
+	if err != nil {
+		t.Fatalf("EncodePerformanceOnDemand AAC SBR: %v", err)
+	}
+	wantAACBytes := rbstate.EncodePerf(rbstate.Perf{
+		TrackData: directPerf.TrackData, Overview: directPerf.Overview, Beats: directPerf.Beats,
+		QuickCues: directPerf.QuickCues, Loops: directPerf.Loops,
+		ActiveLoops: directPerf.ActiveLoops, Complete: directPerf.Complete,
+	})
 	ek := -1
 	if k, ok := enginedb.EngineKey(expTrack.Key).(int); ok {
 		ek = k
@@ -634,8 +688,8 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	// 1. Last waiter leaving cancels active build context immediately.
 	enteredANLZ := make(chan struct{})
 	canceledANLZ := make(chan struct{})
-	oldHook := onDemandBuildHook
-	onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+	oldHook := loadOnDemandBuildHook()
+	storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 		if stage == "anlz" {
 			close(enteredANLZ)
 			<-hctx.Done()
@@ -643,8 +697,8 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 			return hctx.Err()
 		}
 		return nil
-	}
-	t.Cleanup(func() { onDemandBuildHook = oldHook })
+	})
+	t.Cleanup(func() { storeOnDemandBuildHook(oldHook) })
 
 	b := NewOnDemandBuilder()
 	cctx, ccancel := context.WithCancel(ctx)
@@ -666,7 +720,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	var snapLoads atomic.Int32
 	gate1 := make(chan struct{})
 	releaseGate := make(chan struct{})
-	onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+	storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 		if stage == "snapshot" {
 			snapLoads.Add(1)
 			close(gate1)
@@ -677,7 +731,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 			}
 		}
 		return nil
-	}
+	})
 	bShared := NewOnDemandBuilder()
 	ctx1, cancel1 := context.WithCancel(ctx)
 	var err1, err2 error
@@ -710,7 +764,7 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	cancel1()
 	close(releaseGate)
 	wg.Wait()
-	onDemandBuildHook = nil
+	storeOnDemandBuildHook(nil)
 	if !errors.Is(err1, context.Canceled) {
 		t.Fatalf("canceled caller1 err=%v, want context.Canceled", err1)
 	}
@@ -862,5 +916,74 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 	}
 	if time.Since(tEnc) > 500*time.Millisecond || rekordbox.KeyDerivations() != kdBefore {
 		t.Fatalf("load path unexpectedly touched/decrypted exportLibrary.db: elapsed=%s kd=%d->%d", time.Since(tEnc), kdBefore, rekordbox.KeyDerivations())
+	}
+}
+
+func TestIssue419MergeFastCuesSampleRateCeilingAndARGBColor(t *testing.T) {
+	// 1. Export track had SampleRate=0 (so FastBaseForTrack encoded cues at 44100 Hz),
+	// while probed audio header has 48000 Hz. mergeFastCues must decode at 44100 Hz
+	// and preserve exact ARGB cue/loop colors without RGBA rotation.
+	hotColor := [4]byte{0xff, 0x30, 0x5a, 0xaa}
+	loopColor := [4]byte{0xff, 0x11, 0x22, 0x33}
+	base44 := enginedb.FastBaseForTrack(rekordbox.Track{
+		SampleRate: 0,
+		Duration:   60,
+		Cues: []rekordbox.Cue{
+			{HotCue: 1, TimeMS: 10000, Name: "Drop", Color: hotColor},
+			{HotCue: 0, Loop: true, TimeMS: 20000, EndMS: 24000, Active: true, Name: "Loop", Color: loopColor},
+		},
+	})
+	an := &rekordbox.Analysis{}
+	mergeFastCues(an, &rbstate.Track{
+		SampleRate: 0,
+		FastCues:   base44.Cues,
+		FastLoops:  base44.Loops,
+		FastActive: base44.Active,
+		FastKnown:  true,
+	}, 48000, 48000*60, 60)
+
+	if len(an.Cues) != 2 {
+		t.Fatalf("expected 2 recovered cues, got %+v", an.Cues)
+	}
+	var gotHot, gotLoop *rekordbox.Cue
+	for i := range an.Cues {
+		if an.Cues[i].HotCue == 1 {
+			gotHot = &an.Cues[i]
+		} else if an.Cues[i].Loop {
+			gotLoop = &an.Cues[i]
+		}
+	}
+	if gotHot == nil || gotHot.TimeMS != 10000 {
+		t.Fatalf("HotCue 1 = %+v, want TimeMS=10000", gotHot)
+	}
+	if gotHot.Color != hotColor {
+		t.Fatalf("HotCue 1 Color = %v, want ARGB %v", gotHot.Color, hotColor)
+	}
+	if gotLoop == nil || gotLoop.TimeMS != 20000 || gotLoop.EndMS != 24000 || !gotLoop.Active {
+		t.Fatalf("Saved Loop = %+v, want 20000..24000 Active=true", gotLoop)
+	}
+	if gotLoop.Color != loopColor {
+		t.Fatalf("Saved Loop Color = %v, want ARGB %v", gotLoop.Color, loopColor)
+	}
+
+	// 2. FastCues encoded at 48000 Hz near track end (hc.Samples = 2,856,000) must not be
+	// dropped when decoded audio SampleCount is smaller (e.g. 44100 * 59 = 2,601,900).
+	base48 := enginedb.FastBaseForTrack(rekordbox.Track{
+		SampleRate: 48000,
+		Duration:   60,
+		Cues: []rekordbox.Cue{
+			{HotCue: 2, TimeMS: 59500, Name: "Outro", Color: hotColor},
+		},
+	})
+	an2 := &rekordbox.Analysis{}
+	mergeFastCues(an2, &rbstate.Track{
+		SampleRate: 48000,
+		FastCues:   base48.Cues,
+		FastLoops:  base48.Loops,
+		FastActive: base48.Active,
+		FastKnown:  true,
+	}, 44100, 44100*59, 59)
+	if len(an2.Cues) != 1 || an2.Cues[0].HotCue != 2 || an2.Cues[0].TimeMS != 59500 {
+		t.Fatalf("expected late HotCue 2 at 59500 ms to survive sample ceiling, got %+v", an2.Cues)
 	}
 }

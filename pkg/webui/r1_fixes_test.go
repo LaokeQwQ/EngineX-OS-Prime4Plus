@@ -613,7 +613,7 @@ func TestR1UpdateLockFreeAndCleanup(t *testing.T) {
 		t.Fatal("Server.Close() did not delete tunnelRoutesRegistered entry")
 	}
 	s.tidal.mu.Lock()
-	closed := s.tidal.closed
+	closed := s.tidal.savesClosed
 	timer := s.tidal.saveTimer
 	s.tidal.mu.Unlock()
 	if !closed || timer != nil {

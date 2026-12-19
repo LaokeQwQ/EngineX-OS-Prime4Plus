@@ -37,7 +37,7 @@ func engineReplies(t *testing.T, got []byte, planes, maxBlock int) (streams [][]
 	}}
 	if err := s.feed(got, func(f map[string]string) (int64, error) {
 		v, err := count(f, "returnFrames", maxBlock)
-		n, payload, replies, last = v, payload[:0], replies+1, v
+		n, payload, replies, last = int(v), payload[:0], replies+1, int(v)
 		return int64(v) * int64(planes) * 4, err
 	}); err != nil {
 		t.Fatal(err)
@@ -206,6 +206,28 @@ func TestPipelineWaitsForTheFinalZero(t *testing.T) {
 	}
 }
 
+func TestPipelineDoesNotInventWidthAfterOfficialGreeting(t *testing.T) {
+	var out bytes.Buffer
+	p := newPipeline(&out)
+	p.unpacked()
+	p.Write([]byte("session=x\n\n"))
+	if _, err := p.fromEngine([]byte("numChannels=1\nsampleRate=44100\nmaxBlockSize=4\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.fromEngine(append([]byte("action=block\nnumSamples=4\n\n"), make([]byte, 16)...)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write([]byte("preparing=initialising\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.goLocal(); ok {
+		t.Fatal("switched to the deck separator after an official renderer greeting")
+	}
+	if bytes.Contains(out.Bytes(), []byte("numReturnChannels=")) {
+		t.Fatal("invented numReturnChannels after the official renderer greeting")
+	}
+}
+
 // Packed uploads: Engine's float32 blocks go up as int16 and the renderer's
 // unpackWriter restores them, within one quantization step.
 func TestPackedUploadRoundTrip(t *testing.T) {
@@ -325,7 +347,7 @@ func TestPipelineCoalescedBlocksAndBlockPlusDone(t *testing.T) {
 		s := stream{}
 		if err := s.feed(out.Bytes()[greeting:], func(f map[string]string) (int64, error) {
 			v, err := count(f, "returnFrames", 4)
-			counts = append(counts, v)
+			counts = append(counts, int(v))
 			return int64(v) * 4 * 4, err
 		}); err != nil {
 			t.Fatal(err)

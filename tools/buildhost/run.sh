@@ -5,6 +5,8 @@
 # Privileged: the edisksd-hook --mounts tests, the release gate (unshare + chroot) and FUSE need it.
 # /work is a named volume for firmware, build outputs and caches (never inside the git worktree);
 # /tmp is a tmpfs so 32-bit programs see 32-bit directory offsets (tools/buildhost/README.md).
+# /work/lab is the firmware lab (tools/buildhost/fetch-lab.sh): ENGINEX_LAB, and the legacy default path
+# that Go tests read as a constant (internal/migration), links to it.
 set -eu
 cd "$(dirname "$0")/../.."
 IMAGE=${ENGINEX_BUILDHOST_IMAGE:-enginex-buildhost}
@@ -16,5 +18,5 @@ tty=; [ -t 0 ] && [ -t 1 ] && tty=-it
 exec docker run --rm $tty --privileged \
     --tmpfs /tmp:exec,size=2g \
     -v "$PWD":/src -v "$VOLUME":/work \
-    -e HOME=/work/home -e TMPDIR=/work/tmp -e HFSPLUSX_CACHE=/work/cache/hfsplusx -e APFS_FUSE_CACHE=/work/cache/apfs-fuse -e GOCACHE=/work/cache/go-build -e GOMODCACHE=/work/cache/go-mod \
-    -w /src "$IMAGE" bash -lc "mkdir -p /work/home /work/tmp && $*"
+    -e HOME=/work/home -e TMPDIR=/work/tmp -e ENGINEX_LAB=/work/lab -e ENGINEX_LAB_DIR=/work/lab -e HFSPLUSX_CACHE=/work/cache/hfsplusx -e APFS_FUSE_CACHE=/work/cache/apfs-fuse -e GOCACHE=/work/cache/go-build -e GOMODCACHE=/work/cache/go-mod \
+    -w /src "$IMAGE" bash -lc "mkdir -p /work/home /work/tmp /work/lab && lab_default=\$(cd tools/az01-packer && env -u ENGINEX_LAB python3 -I -c 'import sys; sys.path.insert(0, \".\"); import legacy_names; print(legacy_names.LAB)') && mkdir -p \$(dirname \$lab_default) && ln -sfn /work/lab \$lab_default && $*"

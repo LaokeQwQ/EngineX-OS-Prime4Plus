@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -334,5 +335,85 @@ exec sleep 60
 	}
 	if len(b.Slot) != 0 {
 		t.Fatal("render slot was not released after post-done drain timeout")
+	}
+}
+
+// TestProxyFirstAttemptSilentServerEndsWithinStartupTimeout: the first request's body Read parks on the uploader
+// while Engine sends nothing, and a renderer that accepts but never answers must still end the attempt at
+// startupTimeout (ErrUnavailable), with no goroutine left behind. Before the body ended with its context,
+// RoundTrip waited on that parked Read forever.
+func TestProxyFirstAttemptSilentServerEndsWithinStartupTimeout(t *testing.T) {
+	prev := startupTimeout
+	startupTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { startupTimeout = prev })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select { // accepted, never reads the body, never answers
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	before := runtime.NumGoroutine()
+	inR, inW := io.Pipe() // Engine stays silent: no byte ever reaches the uploader
+	done := make(chan error, 1)
+	go func() { done <- Proxy(context.Background(), srv.URL, secret, inR, io.Discard) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("Proxy err=%v, want ErrUnavailable", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first attempt hung past startupTimeout: request body Read is not bound to its context")
+	}
+	close(release)
+	inW.Close()
+	srv.CloseClientConnections()
+	waitGoroutinesAtMost(t, before)
+}
+
+// TestProxyFirstAttemptCallerCancelEndsPromptly: a caller cancel while the uploader is parked ends the first
+// attempt at once.
+func TestProxyFirstAttemptCallerCancelEndsPromptly(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	before := runtime.NumGoroutine()
+	inR, inW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Proxy(ctx, srv.URL, secret, inR, io.Discard) }()
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Proxy returned nil after the caller cancelled")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("first attempt hung after the caller cancelled: request body Read is not bound to its context")
+	}
+	close(release)
+	inW.Close()
+	srv.CloseClientConnections()
+	waitGoroutinesAtMost(t, before)
+}
+
+// waitGoroutinesAtMost fails when goroutines started by the test are still alive after a grace period.
+func waitGoroutinesAtMost(t *testing.T, want int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for runtime.NumGoroutine() > want && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if n := runtime.NumGoroutine(); n > want {
+		buf := make([]byte, 1<<16)
+		t.Fatalf("goroutine leak: %d now, %d before\n%s", n, want, buf[:runtime.Stack(buf, true)])
 	}
 }

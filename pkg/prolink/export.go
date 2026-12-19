@@ -78,10 +78,10 @@ type ExportDeck struct {
 	// Track, when not 0, is a rekordbox track id loaded from player Source's Slot
 	// (a computer's collection: 4) of Type (1, rekordbox); the status says so as a
 	// CDJ that loaded it over the link does, and rekordbox shows that track.
-	Source, Slot, Type byte
-	Track              uint32
-	Playing, Master    bool
-	BPM, Pitch         float64 // the track's BPM; pitch in percent
+	Source, Slot, Type    byte
+	Track                 uint32
+	Playing, Master, Sync bool
+	BPM, Pitch            float64 // the track's BPM; pitch in percent
 	// Beat is Engine's BeatNumber when read at At: beats into the bar, 0..4
 	// (the integer part is the beat, the fraction the phase). As master and
 	// playing, the export sends a beat packet (0x28) on every beat from it.
@@ -832,7 +832,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck) (*export
 			r.discovery.Close()
 			return nil, err
 		}
-		r.db = &DBServer{Library: lib, Number: r.number}
+		r.db = &DBServer{Library: lib, Root: root, Number: r.number}
 		if err = r.db.Listen(address(cfg.DBAddr, "12523")); err != nil {
 			nfs.Close()
 			r.status.Close()
@@ -1343,12 +1343,53 @@ func (r *exportRun) receiveBeats() {
 			r.mu.Unlock()
 			continue
 		}
+		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x2a && r.network.Contains(addr.IP) {
+			r.mu.Lock()
+			r.applySyncControlLocked(b)
+			r.mu.Unlock()
+			continue
+		}
 		if r.observe != nil {
 			if d, err := ParsePacket(b[:n], 50001, addr.IP); err == nil && d.PacketType == 0x0b && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
 				r.observe(d)
 			}
 		}
 	}
+}
+
+func (r *exportRun) applySyncControlLocked(b []byte) {
+	if len(b) < 0x2c || !r.oursLocked(b[0x27]) {
+		return
+	}
+	target := b[0x27]
+	command := binary.BigEndian.Uint32(b[0x28:0x2c])
+	setSync := func(d *ExportDeck, sync bool) {
+		if d.Number == target {
+			d.Sync = sync
+		}
+	}
+	switch command {
+	case 0x10:
+		setSync(&r.deck, true)
+		for i := range r.decks {
+			setSync(&r.decks[i], true)
+		}
+	case 0x20:
+		setSync(&r.deck, false)
+		for i := range r.decks {
+			setSync(&r.decks[i], false)
+		}
+	case 0x01:
+		r.deck.Master = true
+		for i := range r.decks {
+			if r.decks[i].Number == target {
+				r.decks[i].Master = true
+			}
+		}
+		r.yielded, r.handoff, r.askUntil = false, 0, time.Time{}
+	}
+	r.wakeStatus()
+	r.wakeBeat()
 }
 
 func (r *exportRun) observeLoop() {
@@ -1610,6 +1651,9 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 			if d.BPM <= 0 {
 				b[0x9e] = 2 // master that cannot send tempo and beat (a player's non-rekordbox track): our deck has no beat data
 			}
+		}
+		if d.Sync {
+			b[0x89] |= 0x10
 		}
 		if d.BPM > 0 {
 			binary.BigEndian.PutUint16(b[0x90:], 0x8000)

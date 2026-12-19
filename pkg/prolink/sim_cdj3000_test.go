@@ -269,22 +269,30 @@ type simMessage struct {
 func simRead(t *testing.T, c net.Conn) simMessage {
 	t.Helper()
 	_ = c.SetReadDeadline(time.Now().Add(time.Second))
-	h := make([]byte, 32)
+	h := make([]byte, 20)
 	if _, err := io.ReadFull(c, h); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) || h[14] > 12 || binary.BigEndian.Uint32(h[16:]) != 12 {
+	if !bytes.Equal(h[:5], []byte{0x11, 0x87, 0x23, 0x49, 0xae}) {
 		t.Fatal("invalid db header")
 	}
+	count, tagsLen := int(h[14]), int(binary.BigEndian.Uint32(h[16:]))
+	if count > tagsLen || tagsLen > 32 {
+		t.Fatal("invalid db tags")
+	}
+	tags := make([]byte, tagsLen)
+	if _, err := io.ReadFull(c, tags); err != nil {
+		t.Fatal(err)
+	}
 	m := simMessage{tx: binary.BigEndian.Uint32(h[6:]), kind: binary.BigEndian.Uint16(h[11:]), text: make(map[int]string)}
-	for i := 0; i < int(h[14]); i++ {
+	for i := 0; i < count; i++ {
 		f := make([]byte, 5)
 		if _, err := io.ReadFull(c, f); err != nil {
 			t.Fatal(err)
 		}
 		n := binary.BigEndian.Uint32(f[1:])
 		m.nums = append(m.nums, n)
-		if h[20+i] == 2 {
+		if tags[i] == 2 {
 			if f[0] != 0x26 || n == 0 || n > 65536 {
 				t.Fatal("invalid UTF16")
 			}
@@ -297,7 +305,7 @@ func simRead(t *testing.T, c net.Conn) simMessage {
 				u[j] = binary.BigEndian.Uint16(raw[2*j:])
 			}
 			m.text[i] = string(utf16.Decode(u))
-		} else if h[20+i] != 6 || f[0] != 0x11 {
+		} else if tags[i] != 6 || f[0] != 0x11 {
 			t.Fatal("unexpected response field")
 		}
 	}

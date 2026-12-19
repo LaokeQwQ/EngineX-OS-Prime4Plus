@@ -1,0 +1,12 @@
+{
+  "id": "rmx-lpd8",
+  "name": "EngineX RMX Studio (Akai LPD8)",
+  "version": "1.0.0",
+  "author": "EngineX-OS",
+  "category": "audio",
+  "description": "Opt-in Akai LPD8 Studio and MIDI control daemon with local Web/Qt UI. Engine audio DSP and sample publication are deliberately disabled pending a separate real-time safety review.",
+  "qmlFiles": {
+    "Panel.qml": "EngineXMods/rmx-lpd8/Panel.qml"
+  },
+  "script": "start.sh"
+}

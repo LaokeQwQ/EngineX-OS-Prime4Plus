@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os/exec"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -160,5 +161,71 @@ func TestApplyToProcessHonoursStrictCPU(t *testing.T) {
 	cfg.StrictCPU = true
 	if _, err := New(cfg).ApplyToProcess(child.Process.Pid); err == nil {
 		t.Fatal("StrictCPU accepted a thread off the dedicated CPU")
+	}
+}
+
+func TestMultiCPUExcludesAudioAndHonoursStrictCPU(t *testing.T) {
+	cpu := fallbackCPU(0, -1)
+	if cpu < 0 {
+		t.Skip("needs a non-audio CPU")
+	}
+	// CPU matches the surviving member. A stale single-CPU strict check
+	// would wrongly accept either the partial mask or the fallback.
+	for _, cpus := range [][]int{{0, cpu, -1, maxCPUs}, {0, maxCPUs}} {
+		for _, strict := range []bool{false, true} {
+			g := New(Config{CPU: cpu, CPUs: cpus, StrictCPU: strict})
+			ran := false
+			err := g.Run(context.Background(), func(*Throttle) error {
+				ran = true
+				if mask := currentCPUs(0); !slices.Equal(mask, []int{cpu}) {
+					t.Errorf("request %v: unexpected worker mask %v", cpus, mask)
+				}
+				return nil
+			})
+			rep := g.LastReport()
+			if ran == strict || (err != nil) != strict || !slices.Equal(rep.CPUs, []int{cpu}) || len(rep.Degraded) == 0 {
+				t.Fatalf("request %v strict=%v ran=%v report=%s err=%v", cpus, strict, ran, rep, err)
+			}
+		}
+	}
+}
+
+func TestMultiCPUProcessCanWidenInheritedAffinity(t *testing.T) {
+	hi := fallbackCPU(0, -1)
+	lo := fallbackCPU(0, hi)
+	if lo < 0 {
+		t.Skip("needs two non-audio CPUs")
+	}
+	child := exec.Command("sleep", "10")
+	if err := child.Start(); err != nil {
+		t.Skip(err)
+	}
+	defer child.Wait()
+	defer child.Process.Kill()
+	pid := child.Process.Pid
+	// This fixture narrows initial affinity only. A production cpuset may
+	// separately impose a hard ceiling on the CPUs Linux can grant.
+	if err := setAffinity(pid, hi); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{CPU: hi, CPUs: []int{lo, hi}, StrictCPU: true}
+	reps, err := New(cfg).ApplyToProcess(pid)
+	if err != nil || len(reps) == 0 || !slices.Equal(currentCPUs(pid), cfg.CPUs) {
+		t.Fatalf("expected widened mask %v: reports=%v err=%v", cfg.CPUs, reps, err)
+	}
+	cfg.CPUs = []int{0, hi}
+	if _, err := New(cfg).ApplyToProcess(pid); err == nil || !slices.Equal(currentCPUs(pid), []int{hi}) {
+		t.Fatalf("partial mask must exclude CPU0 and fail strict check: %v", err)
+	}
+
+	// No requested or fallback CPU is safe. Never accept an unchanged
+	// audio-core mask, even if the caller permits a degraded result.
+	if slices.Contains(currentCPUs(0), 0) {
+		if err := setAffinity(pid, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := New(Config{CPUs: []int{maxCPUs}}).ApplyToProcess(pid); err == nil {
+			t.Fatal("accepted an audio-only affinity")
+		}
 	}
 }

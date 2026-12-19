@@ -120,8 +120,8 @@ function make(r) {
         if (covers.has(src)) loaded.add(src)
         else { count.misses++; status = Image.Error }
     }
-    completed()
-    statusChanged(src, status)
+    completed(row)
+    statusChanged(row, src, status)
     return {src, status}
 }
 function refresh() { const states = rows.map(make); flush(); return states }
@@ -164,8 +164,8 @@ def run_rows() -> dict:
     completed = handler(text, "Component.onCompleted")
     js = HARNESS + services()
     js += f"function binding(row) {{ return {binding} }}\n"
-    js += f"function statusChanged(source, status) {{ {status} }}\n"
-    js += f"function completed() {{ {completed} }}\n"
+    js += f"function statusChanged(row, source, status) {{ {status} }}\n"
+    js += f"function completed(row) {{ {completed} }}\n"
     r = subprocess.run(["node", "-e", js + SCRIPT], capture_output=True, text=True, timeout=30)
     if r.returncode:
         raise AssertionError(r.stderr)

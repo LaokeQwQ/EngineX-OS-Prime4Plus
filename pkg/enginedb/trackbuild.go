@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
@@ -239,7 +240,7 @@ func BuildTrack(res *compat.Resolver, t rekordbox.Track, src TrackSources, read 
 	if audio.Format == "aac" && t.SampleRate > 0 && t.SampleRate != audio.SampleRate {
 		// An implicit SBR stream can advertise only its core sample rate. Keep the export's
 		// timing; the priming tag is in decoded samples.
-		t.StartOffsetSamples = audio.RekordboxOffset()
+		t.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	} else if audio.SampleRate > 0 {
 		if t.SampleRate > 0 && t.SampleRate != audio.SampleRate {
 			log.Printf("rb-bridge: track %d (%s): export sample rate %d Hz differs from file header %d Hz; using file header", t.ID, src.Rel, t.SampleRate, audio.SampleRate)
@@ -257,7 +258,7 @@ func BuildTrack(res *compat.Resolver, t rekordbox.Track, src TrackSources, read 
 		if audio.Bitrate > 0 && (audio.Format != "mp3" || t.Bitrate == 0) {
 			t.Bitrate = audio.Bitrate
 		}
-		t.StartOffsetSamples = audio.RekordboxOffset()
+		t.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	}
 	if len(a.Beats) > 0 && a.Beats[0].BPM >= 499.5 {
 		a.Beats = nil

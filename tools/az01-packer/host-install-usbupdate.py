@@ -16,6 +16,7 @@ Usage:
 """
 import argparse
 import os
+import stat
 import struct
 import sys
 
@@ -90,11 +91,15 @@ def open_deck():
     except ImportError:
         raise FlashError('pyusb is missing: pip3 install pyusb (macOS also: brew install libusb)')
     try:
-        dev = usb.core.find(idVendor=VID, idProduct=PID)
+        # A write replaces /data. Never let enumeration order pick the target.
+        decks = list(usb.core.find(find_all=True, idVendor=VID, idProduct=PID))
     except usb.core.NoBackendError:
         raise FlashError('libusb is missing: macOS brew install libusb; Linux apt install libusb-1.0-0; Windows pip install libusb-package')
-    if dev is None:
+    if not decks:
         raise FlashError('no deck in Firmware Update Mode (USB 1cc5:2027) found')
+    if len(decks) != 1:
+        raise FlashError('multiple decks in Firmware Update Mode (USB 1cc5:2027); connect only the intended deck')
+    dev = decks[0]
     try:
         if sys.platform.startswith('linux') and dev.is_kernel_driver_active(0):
             dev.detach_kernel_driver(0)
@@ -108,16 +113,38 @@ def open_deck():
     return ep(usb.util.ENDPOINT_OUT), ep(usb.util.ENDPOINT_IN)
 
 
+def data_image_size(f):
+    """Catch mistaken update bundles and short copies before touching USB. Not fsck."""
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode):
+        raise FlashError('expected a regular data image')
+    head = f.read(2048)
+    f.seek(0)
+    sb = head[1024:]
+    if (head.startswith(b'ENGINEX_DATA_BUNDLE_IMG_V1\n') or len(sb) != 1024 or
+            sb[56:58] != b'\x53\xef'):
+        raise FlashError('expected a raw ext4 data image, not a firmware update or archive')
+    blocks = struct.unpack_from('<I', sb, 4)[0]
+    if struct.unpack_from('<I', sb, 96)[0] & 0x80:  # INCOMPAT_64BIT
+        blocks |= struct.unpack_from('<I', sb, 336)[0] << 32
+    log_size = struct.unpack_from('<I', sb, 24)[0]
+    if log_size > 6 or not 2048 <= blocks * (1024 << log_size) <= st.st_size:
+        raise FlashError('invalid or truncated ext4 data image')
+    return st.st_size
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     p.add_argument('image', help='ext4 /data image (host-install-userdata.py output)')
     a = p.parse_args(argv)
-    total = os.path.getsize(a.image)
     try:
-        ep_out, ep_in = open_deck()
+        if not os.path.isfile(a.image):
+            raise FlashError('expected a regular data image')
         with open(a.image, 'rb') as f:
+            total = data_image_size(f)
+            ep_out, ep_in = open_deck()
             part = flash(ep_out, ep_in, f, total)
-    except FlashError as e:
+    except (FlashError, OSError) as e:
         raise SystemExit(f'host-install-usbupdate: {e}')
     print(f'Wrote {a.image} to the {part} partition. Press the power button to turn the deck off and on again.')
 

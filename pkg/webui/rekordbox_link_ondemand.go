@@ -204,6 +204,9 @@ func (s *Server) ownLinkUUID() string {
 	}
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
+	if id := normalizeLinkUUID(s.shadow.ownLink); id != "" {
+		return id
+	}
 	for _, d := range s.shadow.own {
 		if id := normalizeLinkUUID(d.Link); id != "" {
 			return id

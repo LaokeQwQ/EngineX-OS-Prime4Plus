@@ -33,7 +33,7 @@ func TestMainIsolatesProcessOffAudioCoresAfterListen(t *testing.T) {
 	if err := Main([]string{"-state-dir", t.TempDir(), "-download-dir", t.TempDir()}); err != nil {
 		t.Fatalf("Main: %v", err)
 	}
-	if len(calls) != 1 || calls[0] != resourceguard.DefaultConfig() {
+	if len(calls) != 1 || !calls[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("deemixd resourceguard = %+v, want [%+v]", calls, resourceguard.DefaultConfig())
 	}
 }

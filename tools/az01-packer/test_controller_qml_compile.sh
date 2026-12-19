@@ -1,7 +1,7 @@
 #!/bin/bash
 # Every controller-side QML file the UI pack replaces must compile in the Engine that loads it. A file that does not
 # compile kills that module on every board using it (the stock pads, buttons or LEDs stop), and handler tests that lift
-# functions out of the file cannot see it. This runs each board's own stock Engine natively on the build host (5.3.0 for
+# functions out of the file cannot see it. This runs each board's own stock Engine natively on the build host (CQC_BASE, 5.4.0, for
 # the first-generation boards, the SC LIVE 4 Engine with its own qrc for the second-generation boards), with the real UI
 # hook and the pack built by build_packs.py. A probe loaded as the root QML (so it runs even when the main UI cannot
 # load) compiles with Qt.createComponent, the Engine's QML compiler and type registrations (offscreen, no deck, no MIDI):
@@ -25,17 +25,19 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?new private sandbox directory required}")
 LAB=${ENGINEX_LAB}
+# The stock base the boards run (the lab has fw-<base>/, fw-<base>-gen2/ and <base>/qrc). EngineX targets 5.4.0 only.
+BASE=${CQC_BASE:-5.4.0}
 BUILDER=$(realpath -m "${CQC_BUILDER:-$REPO/tools/ui-mod/build_packs.py}")
 image_of() {
     case "$1" in
-        JP07|JP08|JP11) echo gen1 fw-5.3.0/SC5000 ;;
-        JP13|JP14) echo gen1 fw-5.3.0/SC6000 ;;
-        JC11|JC16|NH08) echo gen1 fw-5.3.0/PRIME4 ;;
-        JP21|JP11S) echo gen2 fw-5.3.0/SCLIVE4 ;;
-        JP20) echo gen2 fw-5.3.0/SCLIVE2 ;;
-        JC11S) echo gen2 fw-5.3.0-gen2/PRIME4PLUS ;;
-        NH08S) echo gen2 fw-5.3.0-gen2/MIXSTREAMPROPLUS ;;
-        NH10) echo gen2 fw-5.3.0-gen2/MIXSTREAMPROGO ;;
+        JP07|JP08|JP11) echo gen1 fw-$BASE/SC5000 ;;
+        JP13|JP14) echo gen1 fw-$BASE/SC6000 ;;
+        JC11|JC16|NH08) echo gen1 fw-$BASE/PRIME4 ;;
+        JP21|JP11S) echo gen2 fw-$BASE/SCLIVE4 ;;
+        JP20) echo gen2 fw-$BASE/SCLIVE2 ;;
+        JC11S) echo gen2 fw-$BASE-gen2/PRIME4PLUS ;;
+        NH08S) echo gen2 fw-$BASE-gen2/MIXSTREAMPROPLUS ;;
+        NH10) echo gen2 fw-$BASE-gen2/MIXSTREAMPROGO ;;
         *) echo "unknown board $1 (the AZ04 Engine does not start in this sandbox; its files are compiled by the others)" >&2; return 1 ;;
     esac
 }
@@ -51,8 +53,8 @@ if [ "${2:-}" != --inner ]; then
         dir=$W/$(basename "$image")
         [ ! -e "$dir" ] || continue
         case "$kind" in
-            gen1) python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$LAB/$image-5.3.0-Update.img" --output "$dir" > "$dir.log" ;;
-            gen2) python3 - "$REPO" "$LAB/$image-5.3.0-Update.img" "$dir" <<'PY'
+            gen1) python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$LAB/$image-$BASE-Update.img" --output "$dir" > "$dir.log" ;;
+            gen2) python3 - "$REPO" "$LAB/$image-$BASE-Update.img" "$dir" <<'PY'
 import gzip, importlib.util, lzma, sys
 from pathlib import Path
 repo, image, out = map(Path, sys.argv[1:])
@@ -66,7 +68,7 @@ PY
             ;;
         esac
     done
-    python3 "$BUILDER" --qrc "$LAB/5.3.0/qrc" --out "$W/packs" > "$W/packs.log"
+    python3 "$BUILDER" --qrc "$LAB/$BASE/qrc" --out "$W/packs" > "$W/packs.log"
     (cd "$W/packs/en" && find ControlSurfaceModules airAssignments -name '*.qml' 2>/dev/null | LC_ALL=C sort) > "$W/controller-files.txt"
     [ -s "$W/controller-files.txt" ] || { echo "the pack replaces no controller-side QML file" >&2; exit 1; }
     # Engine loads one language's pack. The controller side must not differ between languages, or each needs a run.

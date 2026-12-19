@@ -320,7 +320,7 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 	if denVal > 0 && denVal <= math.MaxUint16 {
 		loopDen = uint16(denVal)
 	}
-	hasLoopMeta := activeVal > 0 || (loopNum > 0 && loopDen > 0)
+	markedLoop := activeVal > 0 || (loopNum != 0 && loopDen != 0)
 
 	var timeMS, endMS uint32
 	var loop bool
@@ -334,23 +334,16 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 		}
 		timeMS = uint32(inMS)
 		if outUsec, hasOut := r.sint("outUsec", "out_usec"); hasOut && outUsec > 0 && !isUnsetCueTime(outUsec) && outUsec > inUsec && outUsec <= math.MaxInt64-500 {
-			if !hasLoopMeta && outUsec-inUsec < 1000 {
-				// A sub-millisecond delta (outUsec - inUsec < 1000 us) with no loop metadata
-				// (as emitted by some third-party OneLibrary exporters like djay Pro) is a
-				// regular cue, not a 1 ms loop that would hijack Hot Cue playback, even when
-				// inUsec and outUsec straddle a .500 ms rounding boundary.
-				endMS = 0
-			} else {
-				outMS := (outUsec + 500) / 1000
-				if outMS <= math.MaxUint32 {
-					endMS = uint32(outMS)
-					if endMS <= timeMS {
-						if hasLoopMeta && timeMS < math.MaxUint32 {
-							loop = true
-							endMS = timeMS + 1
-						} else {
-							endMS = 0
-						}
+			outMS := (outUsec + 500) / 1000
+			// Test the original duration, not the rounded positions: a dummy
+			// endpoint near the rounding boundary can otherwise turn a hot cue
+			// into a 1 ms loop. Explicit loop metadata still preserves it.
+			if outMS <= math.MaxUint32 && (outUsec-inUsec >= 1000 || markedLoop) {
+				endMS = uint32(outMS)
+				if endMS <= timeMS {
+					if timeMS < math.MaxUint32 {
+						loop = true
+						endMS = timeMS + 1
 					} else {
 						loop = true
 					}

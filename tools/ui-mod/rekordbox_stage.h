@@ -37,7 +37,7 @@
 #include "sql_match.h"
 
 // What the hook shares with pkg/rbstate. test_rekordbox_stage.py holds them to the Go source.
-#define SC_RBS_RULES 7                         // rbstate.Rules: a line of other rules is another build's
+#define SC_RBS_RULES 9                         // rbstate.Rules: a line of other rules is another build's
 #define SC_RBS_INDEX "index.jsonl"             // the stage's index (rbstate stageIndex)
 #define SC_RBS_SNAPSHOT ".rb-bridge-snapshot"  // beside m.db (rbstate.SnapshotName)
 #define SC_RBS_SNAPSHOT_MAGIC "RBS2 "          // its first line: the magic, then the header's JSON
@@ -51,7 +51,8 @@
 #define SC_RBS_ONDEMAND_ROUTE "/v1/enginex/rekordbox/track-data"
 #define SC_RBS_ONDEMAND_FILLED_ROUTE "/v1/enginex/rekordbox/track-filled"
 #define SC_RBS_ONDEMAND_MAX_BODY (4 << 20)
-#define SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS 1500
+#define SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS 75
+#define SC_RBS_ONDEMAND_TIMEOUT_ENV_MAX_MS 90
 #define SC_RBS_LINK_TIMEOUT_DEFAULT_MS 800
 #define SC_RBS_FILLED_NOTIFY_TIMEOUT_MS 150
 #define SC_RBS_NEG_SLOTS 64
@@ -536,10 +537,7 @@ static int sc_rbs_refresh(struct sc_rbs_stage *s) {
         s->ino = st.st_ino;
     }
     if (st.st_size == s->size && st.st_mtim.tv_sec == s->mtime.tv_sec && st.st_mtim.tv_nsec == s->mtime.tv_nsec) return 1;
-    int fd;
-    do {
-        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
     char *buf = malloc(SC_RBS_LINE_MAX), *key = malloc(2 * SC_RBS_TEXT), *rel = key ? key + SC_RBS_TEXT : NULL;
     int ok = buf && key;
@@ -547,10 +545,7 @@ static int sc_rbs_refresh(struct sc_rbs_stage *s) {
     off_t at = s->parsed, base = s->parsed; // base: the file offset of buf[0]
     int skipping = 0;                       // inside a line longer than the buffer
     while (ok) {
-        ssize_t got;
-        do {
-            got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, base + (off_t)have);
-        } while (got < 0 && errno == EINTR);
+        ssize_t got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, base + (off_t)have);
         if (got < 0) { ok = 0; break; }
         if (got == 0) break;
         have += (size_t)got;
@@ -605,27 +600,12 @@ static struct sc_rbs_stage *sc_rbs_stage_of(const char *uuid) {
 static int sc_rbs_line_at(const char *uuid, off_t off, struct sc_rbs_line *l) {
     char path[PATH_MAX];
     sc_rbs_index_path(path, sizeof path, uuid, SC_RBS_INDEX);
-    int fd;
-    do {
-        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
     char *buf = malloc(SC_RBS_LINE_MAX);
-    size_t have = 0;
-    char *nl = NULL;
-    while (buf && have < SC_RBS_LINE_MAX) {
-        ssize_t got = pread(fd, buf + have, SC_RBS_LINE_MAX - have, off + (off_t)have);
-        if (got < 0) {
-            if (errno == EINTR) continue;
-            nl = NULL;
-            break;
-        }
-        if (got == 0) break;
-        nl = memchr(buf + have, '\n', (size_t)got);
-        have += (size_t)got;
-        if (nl) break;
-    }
+    ssize_t got = buf ? pread(fd, buf, SC_RBS_LINE_MAX, off) : -1;
     close(fd);
+    char *nl = got > 0 ? memchr(buf, '\n', (size_t)got) : NULL;
     int ok = nl && sc_rbs_parse_line(buf, (size_t)(nl - buf), l) && l->put;
     free(buf);
     return ok;
@@ -642,14 +622,19 @@ static int sc_rbs_find(struct sc_rbs_stage *s, const char *key, int by_rel, off_
 
 // --- the library behind Engine's connection ---------------------------------------------------
 
+// Connection retry intervals are elapsed time. Real time may jump when the
+// player first synchronizes its clock; keep it only for the journal below.
 static long long sc_rbs_mono_ns(void);
+static long long sc_rbs_retry_seconds(void) {
+    return sc_rbs_mono_ns() / 1000000000LL;
+}
 
 struct sc_rbs_conn {
     void *db;
     char main[PATH_MAX];
-    int is_net;        // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
-    int known;         // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
-    long long checked; // monotonic seconds (sc_rbs_mono_ns() / 1000000000LL): a -1 is looked at again after sc_rbs_recheck seconds
+    int is_net;     // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
+    int known;      // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
+    long long checked; // a -1 is looked at again after sc_rbs_recheck seconds
     char uuid[SC_RBS_TEXT];
     unsigned long long touched;
 };
@@ -671,28 +656,13 @@ static int sc_rbs_snapshot_uuid(const char *main, char uuid[SC_RBS_TEXT]) {
     const char *slash = strrchr(main, '/');
     uuid[0] = 0;
     if (!slash || snprintf(path, sizeof path, "%.*s/%s", (int)(slash - main), main, SC_RBS_SNAPSHOT) >= (int)sizeof path) return 0;
-    int fd;
-    do {
-        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
-    size_t got = 0;
-    while (got < sizeof head) {
-        ssize_t r = read(fd, head + got, sizeof head - got);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            got = 0;
-            break;
-        }
-        if (r == 0) break;
-        int has_nl = memchr(head + got, '\n', (size_t)r) != NULL;
-        got += (size_t)r;
-        if (has_nl) break;
-    }
+    ssize_t n = read(fd, head, sizeof head);
     close(fd);
     const size_t magic = sizeof SC_RBS_SNAPSHOT_MAGIC - 1;
-    if (got <= magic || memcmp(head, SC_RBS_SNAPSHOT_MAGIC, magic)) return 0;
-    const char *end = head + got, *nl = memchr(head, '\n', got), *p = sc_rbs_space(head + magic, nl ? nl : end);
+    if (n <= (ssize_t)magic || memcmp(head, SC_RBS_SNAPSHOT_MAGIC, magic)) return 0;
+    const char *end = head + n, *nl = memchr(head, '\n', (size_t)n), *p = sc_rbs_space(head + magic, nl ? nl : end);
     if (nl) end = nl;
     if (p >= end || *p++ != '{') return 0;
     for (int member = 0; member < 8; member++) {
@@ -774,7 +744,7 @@ static struct sc_rbs_conn *sc_rbs_conn_of(void *db, const char *main) {
         snprintf(c->main, sizeof c->main, "%s", main);
     }
     c->touched = ++sc_rbs_clock;
-    const long long now = sc_rbs_mono_ns() / 1000000000LL;
+    const long long now = sc_rbs_retry_seconds();
     if (is_net) {
         if (c->known < 0 && now - c->checked >= sc_rbs_recheck) c->known = 0;
     } else if (!c->known || (c->known < 0 && now - c->checked >= sc_rbs_recheck)) {
@@ -797,7 +767,7 @@ static void sc_rbs_conn_mark_bad(void *db, const char *main) {
     pthread_mutex_lock(&sc_rbs_mu);
     struct sc_rbs_conn *c = sc_rbs_conn_of(db, main);
     c->known = -1;
-    c->checked = sc_rbs_mono_ns() / 1000000000LL;
+    c->checked = sc_rbs_retry_seconds();
     pthread_mutex_unlock(&sc_rbs_mu);
 }
 
@@ -896,22 +866,8 @@ static int sc_rbs_changes(void *arg, int n, char **v, char **names) {
 // import mark cleared, and the Track analysed; only while the row is as the insert left it and the
 // library is uuid's. It ends with "SELECT changes()": 1 when the row was filled. NULL when b is
 // not a whole, complete file with trackData and beatData (why says what is wrong).
-static int sc_rbs_valid_uuid(const char *uuid) {
-    if (!uuid || !*uuid) return 0;
-    size_t n = 0;
-    for (const unsigned char *p = (const unsigned char *)uuid; *p; p++, n++) {
-        unsigned char c = *p;
-        int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                 c == '-' || c == '_' || c == '.' || c == ':';
-        if (!ok || n >= 128) return 0;
-    }
-    return 1;
-}
-
 static char *sc_rbs_fill_sql(const unsigned char *b, size_t n, long long track, long long active, const char *uuid, const char **why) {
     static const char *const columns[] = {"trackData", "overviewWaveFormData", "beatData", "quickCues", "loops"};
-    *why = "invalid uuid";
-    if (!sc_rbs_valid_uuid(uuid)) return NULL;
     size_t at = 5, len[5], start[5], total = 1088 + strlen(uuid);
     *why = "not an RBXA1 file";
     if (n < 5 || memcmp(b, "RBXA1", 5)) return NULL;
@@ -985,10 +941,7 @@ static void sc_rbs_journal(const char *uuid, long long track, const struct sc_rb
     if (snprintf(dir, sizeof dir, "%s/%s", sc_rbs_root, uuid) >= (int)sizeof dir) return;
     sc_rbs_mkdir_p(dir);
     sc_rbs_index_path(path, sizeof path, uuid, SC_RBS_JOURNAL);
-    int fd;
-    do {
-        fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
-    } while (fd < 0 && errno == EINTR);
+    int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) return;
     char *line = NULL;
     size_t size = 0;
@@ -1005,18 +958,7 @@ static void sc_rbs_journal(const char *uuid, long long track, const struct sc_rb
         fprintf(f, ",\"al\":%lld,\"v\":%lld,\"w\":", l->active, l->rules);
         sc_rbs_json_text(f, l->row);
         fprintf(f, ",\"at\":%lld}\n", (long long)time(NULL));
-        if (!fclose(f)) {
-            size_t off = 0;
-            while (off < size) {
-                ssize_t w = write(fd, line + off, size - off);
-                if (w < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (w == 0) break;
-                off += (size_t)w;
-            }
-        }
+        if (!fclose(f)) (void)!write(fd, line, size); // one write: a whole line, appended
     }
     free(line);
     close(fd);
@@ -1069,7 +1011,9 @@ static void sc_rbs_ondemand_load_env_locked(void) {
     const char *env_ms = getenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS");
     if (env_ms && env_ms[0]) {
         int v = atoi(env_ms);
-        if (v > 0 && v <= 15000) sc_rbs_ondemand_timeout_ms = v;
+        // Keep the production override inside the UI-safe budget. Unit tests may
+        // set the internal variable directly to exercise slower mock responses.
+        if (v > 0 && v <= SC_RBS_ONDEMAND_TIMEOUT_ENV_MAX_MS) sc_rbs_ondemand_timeout_ms = v;
     }
     const char *env_link_ms = getenv("ENGINEX_RB_LINK_TIMEOUT_MS");
     if (env_link_ms && env_link_ms[0]) {
@@ -1787,18 +1731,11 @@ static int sc_rbs_exec_write(const struct sc_rbx_sqlite *q, void *db, const char
         int rc = q->exec(db, sql, sc_rbs_changes, filled, NULL);
         if (!rc) return 0;
         *filled = 0;
-        int rel_rc = 0;
         if (!q->exec(db, "ROLLBACK TO sc_rbs", NULL, NULL, NULL)) {
-            const long long rel_end = sc_rbs_mono_ns() + 50000000LL;
-            const long long cap = deadline > rel_end ? deadline : rel_end;
-            for (;;) {
-                rel_rc = q->exec(db, "RELEASE sc_rbs", NULL, NULL, NULL);
-                if (!rel_rc || (rel_rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= cap) break;
-                struct timespec rts = {0, 2000000L};
-                nanosleep(&rts, NULL);
-            }
+            if (q->exec(db, "RELEASE sc_rbs", NULL, NULL, NULL))
+                (void)q->exec(db, "ROLLBACK", NULL, NULL, NULL);
         }
-        if (rel_rc || (rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= deadline) return rc;
+        if ((rc & 0xff) != 5 /* SQLITE_BUSY */ || sc_rbs_mono_ns() >= deadline) return rc;
         struct timespec ts = {0, 5000000L};
         nanosleep(&ts, NULL);
     }

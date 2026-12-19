@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -412,4 +413,257 @@ printf 'returnFrames=0\n\n'
 		t.Fatalf("relay timed out open upload after action=done: %v", err)
 	}
 	waitSlotFree(t, f.backend)
+}
+
+func TestRelayForwardsOfficialStemsHeaders(t *testing.T) {
+	var gotPacked, gotHV, gotPV string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPacked = r.Header.Get(stems.PackedStemsHeader)
+		gotHV = r.Header.Get(stems.HostVersionHeader)
+		gotPV = r.Header.Get(stems.ProtocolVersionHeader)
+		w.Header().Set("X-Stems-Protocol", stemsProtocol)
+		w.Header().Set(stems.PackedStemsHeader, "4")
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(testStemsToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	target, err := parseStemsTarget(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.stems = newStemsProxy(target, tokenFile)
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+
+	req, err := http.NewRequest(http.MethodPost, relay.URL+"/v1/engine", strings.NewReader(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	req.Header.Set("X-Stems-Protocol", stemsProtocol)
+	req.Header.Set("X-Stems-Framing", "2")
+	req.Header.Set(stems.PackedStemsHeader, "4")
+	req.Header.Set(stems.HostVersionHeader, "1.0.0")
+	req.Header.Set(stems.ProtocolVersionHeader, "1.6.0")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if gotPacked != "4" || gotHV != "1.0.0" || gotPV != "1.6.0" {
+		t.Fatalf("upstream headers = (packed=%q hv=%q pv=%q), want (4, 1.0.0, 1.6.0)", gotPacked, gotHV, gotPV)
+	}
+	if resp.Header.Get(stems.PackedStemsHeader) != "4" {
+		t.Fatalf("downstream %s = %q, want 4", stems.PackedStemsHeader, resp.Header.Get(stems.PackedStemsHeader))
+	}
+}
+
+// Stub only the renderer: exercise the relay's real routes and HTTP transport.
+func segmentRelay(t *testing.T, render http.HandlerFunc) *server {
+	t.Helper()
+	upstream := httptest.NewServer(render)
+	t.Cleanup(upstream.Close)
+	target, err := parseStemsTarget(upstream.URL + "/render/v1/engine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(testStemsToken+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer(t)
+	s.stems = newStemsProxy(target, file)
+	return s
+}
+
+func TestStemsRelaySegmentAuthAndErrors(t *testing.T) {
+	var calls atomic.Int32
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.RequestURI() != "/render/v1/stems/segment" || r.ContentLength != 4 {
+			t.Errorf("unexpected upstream request: %s length %d", r.URL.RequestURI(), r.ContentLength)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+testStemsToken {
+			http.Error(w, testStemsToken, 401)
+			return
+		}
+		http.Error(w, "busy", 503)
+	})
+	h := s.routes()
+	check := func(headers map[string]string, want int) {
+		t.Helper()
+		w := do(h, "POST", "/v1/stems/segment?key="+url.QueryEscape(defaultPassword), "EXLS", headers)
+		if w.Code != want || strings.Contains(w.Body.String(), testStemsToken) {
+			t.Fatalf("segment status %d, want %d without backend credentials", w.Code, want)
+		}
+	}
+	check(nil, 401)
+	check(map[string]string{"Authorization": "Bearer " + testStemsToken}, 401)
+	auth := map[string]string{"Authorization": "Bearer " + defaultPassword}
+	check(auth, 503)
+	if err := os.WriteFile(s.stems.tokenFile, []byte("rotated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(auth, 502) // internal token rejected, not a bad console password
+	s.stems.tokenFile = t.TempDir()
+	check(auth, 502) // unreadable token: no unauthenticated retry
+	s.stems = nil
+	check(auth, 503)
+	if calls.Load() != 2 {
+		t.Fatalf("backend calls = %d, want 2", calls.Load())
+	}
+}
+
+func TestStemsRelaySegmentStreaming(t *testing.T) {
+	// Neither sender finishes until the far end receives its first bytes.
+	headerSeen, replySeen := make(chan struct{}), make(chan struct{})
+	const pcm, planes = "\x00\x80\x01\xff", "\x7f\x00\xff\x02"
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.RequestURI() != "/render/v1/stems/segment" ||
+			r.Header.Get("Content-Type") != "application/octet-stream" ||
+			r.Header.Get("Authorization") != "Bearer "+testStemsToken ||
+			r.Header.Get("X-Deemix-Password") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("wrong segment destination, content type or credentials")
+		}
+		var magic [4]byte
+		if _, err := io.ReadFull(r.Body, magic[:]); err != nil || string(magic[:]) != "EXLS" {
+			t.Errorf("request prefix: %x, %v", magic, err)
+			return
+		}
+		close(headerSeen)
+		if b, err := io.ReadAll(r.Body); err != nil || string(b) != pcm {
+			t.Errorf("request tail: %x, %v", b, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Set-Cookie", "private")
+		io.WriteString(w, "EXLR")
+		w.(http.Flusher).Flush()
+		select {
+		case <-replySeen:
+			io.WriteString(w, planes)
+		case <-r.Context().Done():
+		}
+	})
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	in, send := io.Pipe()
+	defer in.Close()
+	go func() {
+		defer send.Close()
+		io.WriteString(send, "EXLS")
+		select {
+		case <-headerSeen:
+			io.WriteString(send, pcm)
+		case <-ctx.Done():
+		}
+	}()
+	req, _ := http.NewRequestWithContext(ctx, "POST", relay.URL+"/enginex/v1/stems/segment?target=ignored", in)
+	req.Header.Set("X-Deemix-Password", defaultPassword)
+	req.Header.Set("Cookie", "client=private")
+	resp, err := relay.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/octet-stream" || resp.Header.Get("Set-Cookie") != "" {
+		t.Fatalf("unexpected segment response (status %d)", resp.StatusCode)
+	}
+	var magic [4]byte
+	if _, err := io.ReadFull(resp.Body, magic[:]); err != nil || string(magic[:]) != "EXLR" {
+		t.Fatalf("response prefix: %x, %v", magic, err)
+	}
+	close(replySeen)
+	if b, err := io.ReadAll(resp.Body); err != nil || string(b) != planes {
+		t.Fatalf("response tail: %x, %v", b, err)
+	}
+}
+
+func TestStemsRelaySegmentCancellation(t *testing.T) {
+	// A scrub cancels a queued render before the worker sends any headers.
+	started, canceled := make(chan struct{}), make(chan struct{})
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+		case <-time.After(10 * time.Second):
+			t.Error("backend still waiting after deck canceled")
+		}
+	})
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "POST", relay.URL+"/v1/stems/segment", strings.NewReader("EXLS"))
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	go func() {
+		select {
+		case <-started:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if resp, err := relay.Client().Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("unexpected response %d", resp.StatusCode)
+	} else if ctx.Err() != context.Canceled {
+		t.Fatalf("expected deck cancellation: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("deck cancellation did not reach backend")
+	}
+}
+
+func TestStemsRelaySegmentShortReply(t *testing.T) {
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "EXLR")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // dropped connection, no final chunk
+	})
+	relay := httptest.NewServer(s.routes())
+	defer relay.Close()
+	req, _ := http.NewRequest("POST", relay.URL+"/v1/stems/segment", strings.NewReader("EXLS"))
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	resp, err := relay.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(b) != "EXLR" || err == nil {
+		t.Fatalf("upstream truncation lost: %d, %q, %v", resp.StatusCode, b, err)
+	}
+}
+
+func TestStemsRelaySegmentRejectsOversizedBody(t *testing.T) {
+	var calls atomic.Int32
+	s := segmentRelay(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "should not be reached", 500)
+	})
+	h := s.routes()
+	req := httptest.NewRequest("POST", "/v1/stems/segment", strings.NewReader("EXLS"))
+	req.ContentLength = stemsSegmentMaxBody + 1
+	req.Header.Set("Authorization", "Bearer "+defaultPassword)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusRequestEntityTooLarge || calls.Load() != 0 {
+		t.Fatalf("oversized segment status=%d calls=%d, want 413/0", w.Code, calls.Load())
+	}
 }

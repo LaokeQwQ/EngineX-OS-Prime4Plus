@@ -15,6 +15,7 @@ import (
 	"log"
 	"maps"
 	"math"
+	"math/bits"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 	_ "modernc.org/sqlite"
@@ -83,12 +85,14 @@ type WriteBackTrackDiff struct {
 
 // WriteBackResult summarizes one pass.
 type WriteBackResult struct {
+	LocalMetadataOnly bool                 `json:"localMetadataOnly,omitempty"`
 	TracksChecked     int                  `json:"tracksChecked"`
 	TracksRead        int                  `json:"tracksRead"`
 	TracksChanged     int                  `json:"tracksChanged"`
 	PendingSettle     int                  `json:"pendingSettle,omitempty"`
 	Changes           []WriteBackTrackDiff `json:"changes,omitempty"`
 	FilesUpdated      int                  `json:"filesUpdated"`
+	PendingTargets    int                  `json:"pendingTargets,omitempty"`
 	OneLibraryUpdated bool                 `json:"oneLibraryUpdated"`
 	SkippedReason     string               `json:"skippedReason,omitempty"`
 	BackupDir         string               `json:"backupDir,omitempty"`
@@ -109,14 +113,22 @@ type noted struct {
 	loopColors []byte
 }
 
-type recordHashes map[string]map[rbstate.LibraryKind]string
+type recordUpdate struct {
+	hash string
+	tags bool
+}
+
+type recordHashes map[string]map[rbstate.LibraryKind]recordUpdate
 
 func applyRecordHashes(snap *rbstate.Snapshot, hashes recordHashes) {
 	for key, byKind := range hashes {
 		if t, ok := snap.Tracks[key]; ok {
 			for i := range t.Refs {
-				if hash, ok := byKind[t.Refs[i].Kind]; ok {
-					t.Refs[i].RecordHash = hash
+				if update, ok := byKind[t.Refs[i].Kind]; ok {
+					t.Refs[i].RecordHash = update.hash
+					if t.WriteBackPending != 0 && update.tags {
+						t.Refs[i].PartialTags = true
+					}
 				}
 			}
 		}
@@ -253,7 +265,7 @@ func indexSnapshotTracks(snap *rbstate.Snapshot) (map[int64]*rbstate.Track, []in
 	byID := make(map[int64]*rbstate.Track, len(snap.Tracks))
 	var unsettledIDs []int64
 	for _, tr := range snap.Tracks {
-		if tr == nil || tr.Native || tr.EngineID == 0 {
+		if tr == nil || tr.Native || tr.EngineID == 0 || deferredCoordinates(tr) {
 			continue
 		}
 		if byID[tr.EngineID] == nil {
@@ -627,7 +639,7 @@ func NoteWriteBack(mount string, written map[string][]rbstate.FileSig, rows map[
 	return err
 }
 
-func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rbstate.FileSig, rows map[string]noted, hashes recordHashes, markRepaired bool, nextCursor int64, updateCursor bool) (savedSnapshot, error) {
+func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rbstate.FileSig, rows map[string]noted, hashes recordHashes, markRepaired bool, nextCursor int64, updateCursor bool, pending ...map[string]uint8) (savedSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return savedSnapshot{}, err
 	}
@@ -645,11 +657,16 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 	}
 	for key, sigs := range written {
 		if t, ok := snap.Tracks[rbstate.FoldPath(key)]; ok {
-			t.Built.ANLZ = mergeANLZSigs(t.Built.ANLZ, sigs)
+			t.ANLZDeckOwned = true
+			t.Built.ANLZ = sigs
+			t.Built.ANLZHash = [32]byte{} // Old content proof no longer describes the local export.
 		}
 	}
 	for key, n := range rows {
 		if t, ok := snap.Tracks[key]; ok {
+			if t.Edit != n.edit || len(t.Synced) > 0 && !bytes.Equal(t.Synced, n.digest) || len(n.written) > 0 && len(t.Written) > 0 && !bytes.Equal(t.Written, n.written) {
+				t.ANLZDeckOwned = true
+			}
 			t.Edit, t.Synced = n.edit, n.digest
 			if len(n.metaDigest) > 0 {
 				t.MetaDigest = n.metaDigest
@@ -663,6 +680,18 @@ func noteWriteBackCtx(ctx context.Context, mount string, written map[string][]rb
 				t.SyncedLoopColors = bytes.Clone(n.loopColors)
 			} else if !bytes.Equal(t.SyncedColorTag, n.digest) {
 				t.SyncedColorTag, t.SyncedHotColors, t.SyncedLoopColors = nil, nil, nil
+			}
+		}
+	}
+	for _, updates := range pending {
+		for key, targets := range updates {
+			if t := snap.Tracks[key]; t != nil {
+				t.WriteBackPending = targets
+				if targets == 0 {
+					for i := range t.Refs {
+						t.Refs[i].PartialTags = false
+					}
+				}
 			}
 		}
 	}
@@ -763,6 +792,9 @@ func noteDjayOneLibraryCtx(ctx context.Context, mount string) (savedSnapshot, er
 // WriteBackCues writes changed deck cues, loops, and editable metadata to the ANLZ files and
 // every source library named by the snapshot (design 1.6). It never uses pdbImportKey.
 func WriteBackCues(ctx context.Context, mountPath string, opts WriteBackOptions) (WriteBackResult, error) {
+	if bridgeDisabled(mountPath) {
+		return WriteBackResult{}, nil
+	}
 	start := time.Now()
 	p := &pass{opts: opts, phase: map[string]time.Duration{}}
 	if p.opts.Session == nil {
@@ -918,6 +950,9 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		}
 	}
 	dbDir := filepath.Join(p.mount, "Engine Library", "Database2")
+	if _, e := os.Lstat(filepath.Join(dbDir, rbstate.SnapshotName+".next")); !errors.Is(e, os.ErrNotExist) {
+		return "import transaction awaiting recovery", nil
+	}
 	snap, byID, unsettledIDs, snapIdent, snapIdentOK, err := p.opts.Session.loadSnapshotHeader(dbDir, &st.Header)
 	if err != nil {
 		p.opts.Session.reset()
@@ -981,7 +1016,17 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	var libs map[rbstate.LibraryKind]SourceLibrary
 	var changes []trackChange
 	var matched map[string]bool
+	var pendingTargets map[string]uint8
 	if len(cs.rows) > 0 {
+		// A recovered export may still fail during staging or publication.
+		// Do not cancel an already-persisted retry until its state save succeeds.
+		defer func() {
+			if err != nil && p.res.PendingTargets == 0 {
+				for _, row := range cs.rows {
+					p.res.PendingTargets += bits.OnesCount8(row.track.WriteBackPending)
+				}
+			}
+		}()
 		libs, err = p.readLibraries(ctx, cs.rows, needRepair)
 		if err != nil {
 			return "", err
@@ -995,7 +1040,10 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 			}
 			return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
 		}
-		changes, matched, err = buildChanges(ctx, p.r, libs, cs.rows)
+		pendingTargets = make(map[string]uint8, len(cs.rows))
+		_, companionErr := p.r.ResolveContext(ctx, "PIONEER/rekordbox/exportExt.pdb")
+		protectPair := libs[rbstate.DeviceLibrary].Lib != nil && !errors.Is(companionErr, os.ErrNotExist)
+		changes, matched, err = planChanges(ctx, p.r, libs, cs.rows, protectPair, &p.res.LocalMetadataOnly, pendingTargets)
 		if err != nil {
 			return "", err
 		}
@@ -1014,7 +1062,11 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 			}
 			return "djay OneLibrary write-back is disabled to protect existing djay cues", nil
 		}
-		changes = planANLZLayoutRepairs(p.r, p.mount, snap, libs, changes)
+		if readAllExportKinds(snap.Header.Sources, libs) {
+			changes = planANLZLayoutRepairs(p.r, p.mount, snap, libs, changes)
+		} else {
+			markRepaired = false
+		}
 	}
 	if len(cs.rows) == 0 && len(changes) == 0 {
 		// Nothing to compare with the export and no EngineX-written ANLZ files need repair:
@@ -1047,6 +1099,11 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		return "", err
 	}
 	allResolved := cs.mdbIdentOK
+	for _, pending := range pendingTargets {
+		if pending != 0 {
+			p.res.PendingTargets += bits.OnesCount8(pending)
+		}
+	}
 	// A row compared with every library that holds it is in sync once this pass is done.
 	for _, row := range cs.rows {
 		if matched[row.key] {
@@ -1070,10 +1127,24 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 		return "", nil
 	}
 	if len(changes) == 0 {
+		if (!needRepair || !markRepaired) && !cs.updateCursor && len(cs.insync) == 0 {
+			// An unresolvable target can stay busy for several passes. Keep
+			// retrying without rewriting an already-current snapshot.
+			same := true
+			for _, row := range cs.rows {
+				if row.track.WriteBackPending != pendingTargets[row.key] {
+					same = false
+					break
+				}
+			}
+			if same {
+				return "", nil
+			}
+		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		saved, err := noteWriteBackCtx(ctx, p.mount, nil, p.opts.Session.take(cs.insync), nil, markRepaired, cs.nextCursor, cs.updateCursor)
+		saved, err := noteWriteBackCtx(ctx, p.mount, nil, p.opts.Session.take(cs.insync), nil, markRepaired, cs.nextCursor, cs.updateCursor, pendingTargets)
 		if err != nil {
 			return "", err
 		}
@@ -1087,7 +1158,7 @@ func (p *pass) run(ctx context.Context, mountPath string) (skip string, err erro
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	saved, err := noteWriteBackCtx(ctx, p.mount, written, p.opts.Session.take(cs.insync), hashes, markRepaired, cs.nextCursor, cs.updateCursor)
+	saved, err := noteWriteBackCtx(ctx, p.mount, written, p.opts.Session.take(cs.insync), hashes, markRepaired, cs.nextCursor, cs.updateCursor, pendingTargets)
 	if err != nil {
 		return "", err
 	}
@@ -1386,6 +1457,36 @@ func needsGridRead(row dbCandidate) bool {
 	return beatDataHasAdjustedEdit(row.beatData)
 }
 
+// A kept on-demand row whose old baseline could not be certified is
+// deliberately not settled. Do not convert ANY of its grid/cue positions,
+// clear its pending targets, or advance Edit/Synced past an unexported edit.
+func deferredCoordinates(t *rbstate.Track) bool {
+	return t != nil && t.Perf == rbstate.PerfDeck && t.Built.Rules == previousOffsetRules
+}
+
+func sameCueOffset(ctx context.Context, dbDir, rel string) bool {
+	if !strings.EqualFold(filepath.Ext(rel), ".mp3") && !compat.IsMP4AudioPath(rel) {
+		return true
+	}
+	mount := filepath.Dir(filepath.Dir(dbDir))
+	root, _, err := openPinnedRoot("", mount, false)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	r, err := compat.NewResolver(mount)
+	if err != nil {
+		return false
+	}
+	f, err := openRootRegular(ctx, root, r, rel)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	audio, err := compat.AudioHeaderFile(f, rel)
+	return err == nil && audio.SampleRate > 0 && audio.RekordboxOffset() == offsetengine.RekordboxOffset(audio)
+}
+
 func appendCandidateRow(c dbCandidate, filled map[string]filledStageRow, out *candidateSet) {
 	out.read++
 	c.metaDigest = enginedb.MetadataDigest(c.metadata.Genre, c.metadata.Comment, c.metadata.Label)
@@ -1397,6 +1498,10 @@ func appendCandidateRow(c dbCandidate, filled map[string]filledStageRow, out *ca
 		c.filledWritten, c.filledWrittenNoMain = f.written, f.writtenNoMain
 		c.filledBeats, c.filledCues, c.filledLoops = f.beats, f.cues, f.loops
 		c.hasFilledActiveLoops, c.filledActiveLoops = f.hasActiveLoops, f.activeLoops
+	}
+	if c.track.WriteBackPending != 0 {
+		out.rows = append(out.rows, c)
+		return
 	}
 	if c.track.Synced != nil && bytes.Equal(c.track.Synced, c.now.digest) && !needsGridRead(c) {
 		out.insync[c.key] = c.now
@@ -1447,7 +1552,7 @@ func queryDirtyByIDs(ctx context.Context, db *sql.DB, ids []int64, byID map[int6
 				return err
 			}
 			tr := byID[id]
-			if tr == nil || tr.Native || edit == tr.Edit || sess.has(tr.Key, edit) {
+			if tr == nil || tr.Native || tr.WriteBackPending == 0 && (edit == tr.Edit || sess.has(tr.Key, edit)) {
 				continue
 			}
 			*out = append(*out, dbCandidate{engineID: id, key: tr.Key, track: tr, now: noted{edit: edit}})
@@ -1517,7 +1622,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 				}
 				handled[id] = true
 				tr := byID[id]
-				if tr == nil || tr.Native || edit == tr.Edit || opts.Session.has(tr.Key, edit) {
+				if tr == nil || tr.Native || tr.WriteBackPending == 0 && (edit == tr.Edit || opts.Session.has(tr.Key, edit)) {
 					continue
 				}
 				dirtyReads = append(dirtyReads, dbCandidate{engineID: id, key: tr.Key, track: tr, now: noted{edit: edit}})
@@ -1527,7 +1632,7 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 			}
 			var remainingNonMode []int64
 			for id, tr := range byID {
-				if tr.Edit != modeEdit && !handled[id] {
+				if (tr.Edit != modeEdit || tr.WriteBackPending != 0) && !handled[id] {
 					remainingNonMode = append(remainingNonMode, id)
 				}
 			}
@@ -1655,6 +1760,15 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 			}
 			c.engineID, c.key, c.track = base.engineID, base.key, base.track
 			c.now = noted{edit: edit}
+			// A hook journal is local to a deck. Without it or a durable
+			// Written/Built, a filled row on another deck could still be
+			// using Rules 7 positions. Do not even settle the cursor on an
+			// unresolved MP3/AAC. Never read headers on a clean load.
+			if snap.Mode == rbstate.ModeOnDemand && c.track.Built.Rules == 0 && len(c.track.Written) != 16 && len(c.trackData) > 0 && filled[c.key].id != id {
+				if !sameCueOffset(ctx, dbDir, c.track.Rel) {
+					continue
+				}
+			}
 			appendCandidateRow(c, filled, &out)
 		}
 		if err = qrows.Close(); err != nil {
@@ -1812,12 +1926,50 @@ func (p *pass) readLibraries(ctx context.Context, rows []dbCandidate, needRepair
 	return out, nil
 }
 
+// missingWriteBackTargets requires every writable source to match the original
+// ID, path, and record. A successful sibling is not evidence for a missing one.
+func missingWriteBackTargets(t *rbstate.Track, refs map[rbstate.LibraryKind]rekordbox.Track) uint8 {
+	var mask uint8
+	for _, ref := range t.Refs {
+		if ref.Kind != rbstate.DeviceLibrary && ref.Kind != rbstate.OneLibrary {
+			continue
+		}
+		if _, ok := refs[ref.Kind]; !ok {
+			mask |= 1 << ref.Kind
+		}
+	}
+	return mask
+}
+
+func readAllExportKinds(files []rbstate.FileSig, libs map[rbstate.LibraryKind]SourceLibrary) bool {
+	for _, f := range files {
+		kind := rbstate.OneLibrary
+		if strings.EqualFold(filepath.Ext(f.Rel), ".pdb") {
+			kind = rbstate.DeviceLibrary
+		}
+		if libs[kind].Lib == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // buildChanges compares each row with its references (same ID, same path, same record) and
-// returns the rows whose cues or metadata differ, and the rows that had a reference at all.
-func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstate.LibraryKind]SourceLibrary, rows []dbCandidate) ([]trackChange, map[string]bool, error) {
+// returns rows whose cues or metadata differ and which rows matched all writable references.
+func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstate.LibraryKind]SourceLibrary, rows []dbCandidate, pendingOut ...map[string]uint8) ([]trackChange, map[string]bool, error) {
+	return planChanges(ctx, resolver, libs, rows, false, nil, pendingOut...)
+}
+
+func planChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbstate.LibraryKind]SourceLibrary, rows []dbCandidate, protectPair bool, localOnly *bool, pendingOut ...map[string]uint8) ([]trackChange, map[string]bool, error) {
 	var changes []trackChange
 	matched := make(map[string]bool, len(rows))
 	libIdx := indexSourceLibraries(libs)
+	var unreadable uint8
+	for _, kind := range []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary} {
+		if libs[kind].Lib == nil {
+			unreadable |= 1 << kind
+		}
+	}
 	for i := range rows {
 		row := rows[i]
 		if err := ctx.Err(); err != nil {
@@ -1825,15 +1977,30 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 		}
 		takeOver := row.track.Synced == nil
 		refs, primary, hasRef := lookupLiveTrackRefs(row.track, libIdx)
+		pending := missingWriteBackTargets(row.track, refs)
+		if len(pendingOut) > 0 {
+			// Never acknowledge a mismatched live ID/path/record, but
+			// unlike a temporarily unreadable file it cannot heal on an
+			// idle timer. Let a new import establish ownership instead.
+			pendingOut[0][row.key] = pending & unreadable
+		}
 		if !hasRef {
 			continue
 		}
 		change := trackChange{candidate: row, refs: refs, metadata: map[rbstate.LibraryKind]bool{}}
+		// A retry of cues or grids must not reconcile independent export
+		// tags. If the DJ undid a partially published tag edit, restore only
+		// the record that received it (already ID/path/hash checked above).
+		unchangedMetadata := len(row.track.MetaDigest) > 0 && bytes.Equal(row.track.MetaDigest, row.metaDigest)
 		metaDiff := false
 		matchedAnyMeta := false
-		for _, kind := range []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary, rbstate.LinkLibrary} {
+		for _, ref := range row.track.Refs {
+			kind := ref.Kind
 			tr, ok := change.refs[kind]
-			if !ok {
+			if !ok || tr.ID != ref.ID {
+				continue
+			}
+			if unchangedMetadata && (row.track.WriteBackPending == 0 || !ref.PartialTags || ref.RecordHash == "" || ref.RecordHash != tr.RecordHash) {
 				continue
 			}
 			diff := row.metadata != (rekordbox.Metadata{Genre: tr.Genre, Comment: tr.Comment, Label: tr.Label})
@@ -1842,13 +2009,23 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 			}
 			change.metadata[kind], metaDiff = diff, metaDiff || diff
 		}
-		if takeOver && matchedAnyMeta {
+		// A legacy baseline with no Synced digest is ambiguous, except
+		// for a proved partial undo or a freshly edited metadata digest.
+		knownLocalMetadataEdit := row.track.WriteBackPending != 0 && len(row.track.MetaDigest) > 0 && (unchangedMetadata || row.now.edit != row.track.Edit)
+		// Rebuilding the classic file would renumber pages without
+		// updating its extended companion. Keep those tags in Engine;
+		// cue and grid changes are still planned independently below.
+		skipTags := takeOver && matchedAnyMeta && !knownLocalMetadataEdit
+		if protectPair && metaDiff && !skipTags {
+			*localOnly = true
+		}
+		if protectPair || skipTags {
 			for k := range change.metadata {
 				change.metadata[k] = false
 			}
 			metaDiff = false
 		}
-		matched[row.key] = true
+		matched[row.key] = pending == 0
 		// needsCue: a row that still holds the import's written digest needs no ANLZ read. A
 		// missing baseline, another written digest, or a row noted before and changed now is
 		// compared with the ANLZ, so a deleted cue or a loop no longer active on load is written
@@ -1865,9 +2042,23 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 		hasExplicitCueBase := len(row.track.Written) > 0 || len(row.filledCues) > 0 || len(row.filledWritten) > 0 || len(row.filledWrittenNoMain) > 0 || row.track.Perf == rbstate.PerfDeck
 		needsCue := needsCueRead(row) && !cueStateMatchesSynced(row, change.refs) && (hasExplicitCueBase || !syncedWasUnknownCues(row, change.refs))
 		needsGrid := needsGridRead(row)
-		if (needsCue || needsGrid) && primary.AnalysisPath != "" {
+		// If the expected OneLibrary is unreadable, it might be a legacy
+		// djay export that we have not yet identified. DeviceLibrary metadata
+		// may proceed, but do not touch shared ANLZ or repair it in that pass.
+		if (needsCue || needsGrid) && primary.AnalysisPath != "" && pending&(1<<rbstate.OneLibrary) == 0 {
 			offset, offsetOK := trackRekordboxOffset(resolver, primary.Path)
-			if offsetOK && needsCue {
+			if !offsetOK {
+				// No timebase, no cue/grid comparison. Defer just this row,
+				// including its tags, until the next normal pass or eject.
+				// Do not clear a prior partial write on recovery of the
+				// source alone, or arm an idle timer for missing audio.
+				matched[row.key] = false
+				if pending == 0 && len(pendingOut) > 0 {
+					delete(pendingOut[0], row.key)
+				}
+				continue
+			}
+			if needsCue {
 				if deck, err := enginedb.ParseDeckCuesAndLoops(row.trackData, row.quickCues, row.loops, row.activeLoops); err == nil {
 					parsedDeck, parsedDeckOK = deck, true
 					var anlzExists [3]bool
@@ -1881,6 +2072,15 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 									hasANLZCues = true
 								}
 							}
+						}
+						if missingCueSibling(base, row.track.Built.ANLZ, anlzExists) {
+							// Defer the row, not the whole volume. Keep prior pending
+							// receipts until the edit can actually be compared.
+							matched[row.key] = false
+							if pending == 0 && len(pendingOut) > 0 {
+								delete(pendingOut[0], row.key)
+							}
+							continue
 						}
 					}
 					cuesMatchedLegacy := false
@@ -1910,11 +2110,14 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 					if !cuesMatchedLegacy {
 						legacyMP3 := len(row.track.Written) == 0 && strings.HasSuffix(strings.ToLower(primary.Path), ".mp3")
 						colorEdits := buildCueColorEdits(row, deck, offset, change.refs, anlzOrig, oneOrig)
+						// An empty/downgraded target may omit the typed records present
+						// on its siblings. Consult their kinds, never copy their payload.
+						cueSources := [][]rekordbox.Cue{anlzOrig[0], anlzOrig[1], anlzOrig[2], oneOrig}
 						for i := 0; i < 3; i++ {
 							if !anlzExists[i] {
 								continue
 							}
-							merged := mergeEngineCuesWithBaseline(anlzOrig[i], deck, offset, legacyMP3, colorEdits)
+							merged := mergeEngineCuesWithBaseline(anlzOrig[i], deck, offset, legacyMP3, colorEdits, cueSources...)
 							var changed bool
 							if i == 0 {
 								changed = !cuesEquivalent(projectDATCues(anlzOrig[i]), projectDATCues(merged))
@@ -1922,7 +2125,7 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 								changed = !cuesEquivalentExactColor(anlzOrig[i], merged)
 							}
 							if takeOver && changed {
-								mergedZero := mergeEngineCuesWithBaseline(anlzOrig[i], deck, 0, true, colorEdits)
+								mergedZero := mergeEngineCuesWithBaseline(anlzOrig[i], deck, 0, true, colorEdits, cueSources...)
 								if i == 0 && cuesEquivalent(projectDATCues(anlzOrig[i]), projectDATCues(mergedZero)) {
 									changed = false
 								} else if i > 0 && cuesEquivalentExactColor(anlzOrig[i], mergedZero) {
@@ -1936,9 +2139,9 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 							}
 						}
 						if _, hasOne := change.refs[rbstate.OneLibrary]; hasOne {
-							oneMerged := mergeEngineCuesWithBaseline(oneOrig, deck, offset, legacyMP3, colorEdits)
+							oneMerged := mergeEngineCuesWithBaseline(oneOrig, deck, offset, legacyMP3, colorEdits, cueSources...)
 							oneChanged := !cuesEquivalent(oneOrig, oneMerged)
-							if takeOver && oneChanged && cuesEquivalent(oneOrig, mergeEngineCuesWithBaseline(oneOrig, deck, 0, true, colorEdits)) {
+							if takeOver && oneChanged && cuesEquivalent(oneOrig, mergeEngineCuesWithBaseline(oneOrig, deck, 0, true, colorEdits, cueSources...)) {
 								oneChanged = false
 							}
 							if oneChanged && (anlzDiff || !hasANLZCues || (!takeOver && len(oneOrig) > 0 && !cuesValuesMatchIgnoringMinimalMissing(oneOrig, oneMerged))) {
@@ -1955,21 +2158,44 @@ func buildChanges(ctx context.Context, resolver *compat.Resolver, libs map[rbsta
 					}
 				}
 			}
-			if offsetOK && needsGrid {
+			if needsGrid {
 				if deckBeats, adjDiff, err := decodeEngineBeatGrid(row.beatData, offset); err == nil && len(deckBeats) > 0 {
 					origPair := readANLZPair(resolver, primary.AnalysisPath)
 					if origPair != nil {
 						origBeats = origPair.Beats
 					}
 					hasSubUS := origPair != nil && len(origPair.BeatSubUS) == len(origBeats) && len(origBeats) > 0
-					var gridChanged bool
-					if adjDiff {
-						gridChanged = !beatsEquivalentAdjusted(origBeats, deckBeats, hasSubUS)
-					} else {
-						gridChanged = !beatsEquivalent(origBeats, deckBeats, 2.5, 0.05)
+					baselineBeats := origBeats
+					haveConvertedBaseline := false
+					if converted, berr := decodeEngineBeatGridDefault(row.beatData, offset); berr == nil && len(converted) > 0 {
+						baselineBeats = converted
+						haveConvertedBaseline = true
 					}
-					if takeOver && gridChanged && !adjDiff {
-						if deckZero, _, zerr := decodeEngineBeatGrid(row.beatData, 0); zerr == nil && beatsEquivalent(origBeats, deckZero, 2.5, 0.05) {
+					var gridChanged bool
+					// Once an adjusted grid has been written back, the export itself
+					// becomes the new baseline. Keep the saved-again path quiet before
+					// consulting the converted default grid used for a fresh import.
+					sameExportGrid := len(origBeats) > 0
+					if sameExportGrid {
+						if adjDiff {
+							sameExportGrid = beatsEquivalentAdjusted(origBeats, deckBeats, hasSubUS)
+						} else {
+							sameExportGrid = beatsEquivalent(origBeats, deckBeats, 2.5, 0.05)
+						}
+					}
+					if sameExportGrid {
+						gridChanged = false
+					} else if adjDiff {
+						gridChanged = !beatsEquivalentAdjusted(baselineBeats, deckBeats, hasSubUS)
+					} else {
+						gridChanged = !beatsEquivalent(baselineBeats, deckBeats, 2.5, 0.05)
+					}
+					if takeOver && gridChanged && !adjDiff && !haveConvertedBaseline {
+						baselineZero := origBeats
+						if converted, berr := decodeEngineBeatGridDefault(row.beatData, 0); berr == nil && len(converted) > 0 {
+							baselineZero = converted
+						}
+						if deckZero, zerr := decodeEngineBeatGridDefault(row.beatData, 0); zerr == nil && beatsEquivalent(baselineZero, deckZero, 2.5, 0.05) {
 							gridChanged = false
 						}
 					}
@@ -2073,7 +2299,7 @@ func trackRekordboxOffset(r *compat.Resolver, trackPath string) (float64, bool) 
 	if (strings.HasSuffix(lower, ".mp3") || compat.IsMP4AudioPath(lower)) && info.SampleRate <= 0 {
 		return 0, false
 	}
-	return float64(info.RekordboxOffset()), true
+	return float64(offsetengine.RekordboxOffset(info)), true
 }
 
 // anlzBase is an analysis path without its extension, if it is a relative path in USBANLZ.
@@ -2125,6 +2351,23 @@ func anlzHasCueSection(raw []byte) bool {
 			return true
 		}
 		off += sn
+	}
+	return false
+}
+
+// A DAT or EXT that was actually present at this analysis path must
+// participate before settling the edit. A missing optional format is not
+// evidence of a failure; in particular a 2EX need not carry cue sections.
+func missingCueSibling(base string, prior []rbstate.FileSig, have [3]bool) bool {
+	if have[0] && have[1] || len(prior) == 0 {
+		return false
+	}
+	key := strings.TrimPrefix(rbstate.FoldPath(base), ".")
+	for _, sig := range prior {
+		rel := strings.TrimPrefix(rbstate.FoldPath(sig.Rel), ".")
+		if !have[0] && rel == key+".dat" || !have[1] && rel == key+".ext" {
+			return true
+		}
 	}
 	return false
 }
@@ -2367,6 +2610,9 @@ func planANLZLayoutRepairs(r *compat.Resolver, mount string, snap *rbstate.Snaps
 
 	for _, k := range keys {
 		tr := snap.Tracks[k]
+		if deferredCoordinates(tr) {
+			continue
+		}
 		analysisPath, trackPath, matchedRefs, ok := resolveOwnedTrackAnalysis(tr, libIdx)
 		if !ok {
 			continue
@@ -2675,10 +2921,25 @@ func decodeEngineBeatGrid(blob []byte, offsetSamples float64) ([]rekordbox.Beat,
 		return nil, false, err
 	}
 	adjustedDiffers := len(adj) >= 2 && !engineBeatMarkersEqual(def, adj)
-	m := adj
-	if len(m) < 2 {
-		m = def
+	if adjustedDiffers {
+		return decodeEngineBeatGridMarkers(sr, adj, offsetSamples, adjustedDiffers)
 	}
+	return decodeEngineBeatGridMarkers(sr, def, offsetSamples, false)
+}
+
+// decodeEngineBeatGridDefault expands the bridge's converted baseline even
+// when the adjusted grid differs. Write-back compares deck edits with this
+// baseline, so a new conversion rule cannot make an untouched track look dirty.
+func decodeEngineBeatGridDefault(blob []byte, offsetSamples float64) ([]rekordbox.Beat, error) {
+	sr, _, def, _, err := parseEngineBeatDataMarkers(blob)
+	if err != nil {
+		return nil, err
+	}
+	beats, _, err := decodeEngineBeatGridMarkers(sr, def, offsetSamples, false)
+	return beats, err
+}
+
+func decodeEngineBeatGridMarkers(sr float64, m []engineBeatMarker, offsetSamples float64, adjustedDiffers bool) ([]rekordbox.Beat, bool, error) {
 	if len(m) < 2 {
 		return nil, adjustedDiffers, nil
 	}
@@ -3192,7 +3453,7 @@ func mergeEngineCues(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float6
 	return mergeEngineCuesWithBaseline(orig, deck, offset, legacy, cueColorEdits{})
 }
 
-func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits) []rekordbox.Cue {
+func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, offset float64, legacy bool, colorEdits cueColorEdits, cueSources ...[]rekordbox.Cue) []rekordbox.Cue {
 	if deck.QuickCuesUnknown && deck.LoopsUnknown {
 		return append([]rekordbox.Cue(nil), orig...)
 	}
@@ -3222,6 +3483,50 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 		}
 		return start, near(oc.TimeMS, start) && near(oc.EndMS, end)
 	}
+	// Engine serializes a true hot loop as a point plus a saved loop, but
+	// independent pads use the very same two blobs. A coincident start isn't
+	// proof of ownership. Prefer typed export evidence; retain the existing
+	// pairing for newly programmed hot loops with no contrary source record.
+	if len(cueSources) == 0 {
+		cueSources = [][]rekordbox.Cue{orig}
+	}
+	ownsHotLoop := func(pad uint32, lp *enginedb.DeckLoop) bool {
+		start, end := toMS(lp.StartSamples), toMS(lp.EndSamples)
+		// Preserve a real hot loop when both exports have the same bounds.
+		// If ms rounding makes two nearby ends match, prefer the closer one.
+		endDelta := func(c rekordbox.Cue) uint32 { return max(c.EndMS, end) - min(c.EndMS, end) }
+		const noMatch = uint32(math.MaxUint32)
+		bestHot, bestMemory := noMatch, noMatch
+		plainAtStart := false
+		considerPad := func(c rekordbox.Cue) {
+			if !c.Loop {
+				// Resizing the independent loop does not change the cue's type.
+				plainAtStart = plainAtStart || near(c.TimeMS, start) || atZero(lp.StartSamples, c)
+			} else if _, match := sameLoop(lp.StartSamples, c, start, end); match {
+				bestHot = min(bestHot, endDelta(c))
+			}
+		}
+		oc, localPad := origHot[pad]
+		if localPad {
+			considerPad(oc)
+		}
+		for _, src := range cueSources {
+			for _, c := range src {
+				switch {
+				case c.HotCue == pad && !localPad:
+					considerPad(c)
+				case c.HotCue == 0 && c.Loop:
+					if _, match := sameLoop(lp.StartSamples, c, start, end); match {
+						bestMemory = min(bestMemory, endDelta(c))
+					}
+				}
+			}
+		}
+		if bestMemory < bestHot {
+			return false
+		}
+		return bestHot != noMatch || !plainAtStart
+	}
 	var out []rekordbox.Cue
 	var consumed [8]bool
 	if deck.QuickCuesUnknown {
@@ -3232,7 +3537,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 				continue
 			}
 			if oc.Loop && !deck.LoopsUnknown {
-				if lp := deck.Loops[s]; lp != nil && near(oc.TimeMS, toMS(lp.StartSamples)) {
+				if lp := deck.Loops[s]; lp != nil && near(oc.TimeMS, toMS(lp.StartSamples)) && ownsHotLoop(pad, lp) {
 					consumed[s] = true
 					start, end := oc.TimeMS, max(toMS(lp.EndSamples), oc.TimeMS+1)
 					name := lp.Name
@@ -3266,7 +3571,7 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			pad := uint32(s + 1)
 			start := toMS(hc.Samples)
 			oc, hasOrig := origHot[pad]
-			if lp := deck.Loops[s]; lp != nil && near(start, toMS(lp.StartSamples)) {
+			if lp := deck.Loops[s]; lp != nil && near(start, toMS(lp.StartSamples)) && ownsHotLoop(pad, lp) {
 				consumed[s] = true
 				end := max(toMS(lp.EndSamples), start+1)
 				name, deckRGB := cmp.Or(lp.Name, hc.Name), cmp.Or(lp.Color, hc.Color)
@@ -3337,10 +3642,15 @@ func mergeEngineCuesWithBaseline(orig []rekordbox.Cue, deck enginedb.DeckCues, o
 			}
 		}
 		if !seenMain {
-			for _, ml := range memLoops {
-				if near(ml.TimeMS, mainMS) || atZero(deck.MainCue, ml) {
-					seenMain = true
-					break
+			// The first imported memory loop can also supply Engine's main
+			// cue. Don't invent an extra memory point for a sparse target.
+		findMainLoop:
+			for _, src := range cueSources {
+				for _, ml := range src {
+					if ml.HotCue == 0 && ml.Loop && (near(ml.TimeMS, mainMS) || atZero(deck.MainCue, ml)) {
+						seenMain = true
+						break findMainLoop
+					}
 				}
 			}
 		}

@@ -2,11 +2,24 @@
 # Install or upgrade the renderer, preserving its existing token.
 set -eu
 staging=${1:?path to staged release}
-mode=${2:-hpss}
+shift || true
+mode=hpss
+engine_bin=
+engine_pkg=
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+  --stems) mode=${2:?missing --stems value}; shift 2 ;;
+  --engine-stems-bin|--official-bin) engine_bin=${2:?missing $1 value}; shift 2 ;;
+  --engine-stems-sqsh|--engine-stems-package|--from-engine-img|--engine-url) engine_pkg=${2:?missing $1 value}; shift 2 ;;
+  hpss|demucs|auto|engine|official) mode=$1; shift ;;
+  *) echo "Unknown install-backend argument: $1" >&2; exit 2 ;;
+ esac
+done
+[ "$mode" = official ] && mode=engine
 requested_mode=$mode
 case "$mode" in
- hpss|demucs|auto) ;;
- *) echo "Invalid Stems backend '$mode'; expected hpss, demucs or auto" >&2; exit 2 ;;
+ hpss|demucs|auto|engine) ;;
+ *) echo "Invalid Stems backend '$mode'; expected hpss, demucs, auto, engine or official" >&2; exit 2 ;;
 esac
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=deploy/relay-host/migrate.sh
@@ -14,13 +27,14 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 test -f "$staging/enginex-stemsd"
 test -f "$staging/worker.py"
 test -f "$staging/enginex-stemsd.service"
-/usr/bin/python3 -c 'import numpy, scipy; assert numpy.__version__; assert scipy.__version__'
+/usr/bin/python3 -c 'import numpy; assert numpy.__version__'
 migrate_stems
 install -d -m 755 /opt/enginex-stems
 install -m 755 "$staging/enginex-stemsd" /opt/enginex-stems/enginex-stemsd
 install -m 644 "$staging/worker.py" /opt/enginex-stems/worker.py
 # #197: Engine's stems encode on this host when a deck asks; without it (or PyAV) the deck encodes as before.
 [ ! -f "$staging/engine_aac.py" ] || install -m 644 "$staging/engine_aac.py" /opt/enginex-stems/engine_aac.py
+[ ! -f "$staging/official.py" ] || install -m 644 "$staging/official.py" /opt/enginex-stems/official.py
 install -d -m 700 /etc/enginex-stems
 /usr/bin/python3 - <<'PY'
 import os,secrets
@@ -33,10 +47,46 @@ install -m 644 "$staging/enginex-stemsd.service" /etc/systemd/system/enginex-ste
 
 # The base unit and system Python are sufficient for HPSS on small hosts.
 dropin=/etc/systemd/system/enginex-stemsd.service.d/50-demucs.conf
+engine_dropin=/etc/systemd/system/enginex-stemsd.service.d/50-engine.conf
 venv=/opt/enginex-stems/venv
 worker=/opt/enginex-stems/worker.py
 gpu=no
-if [ "$mode" != hpss ]; then
+if [ "$mode" = engine ]; then
+ test -f /opt/enginex-stems/official.py || { echo 'Engine mode requires official.py in staging directory' >&2; exit 1; }
+ rm -f "$dropin"
+ mkdir -p /opt/enginex-stems/engine-native/bin
+ if [ -n "$engine_pkg" ]; then
+  /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_pkg" --dest /opt/enginex-stems/engine-native/bin >/dev/null
+ elif [ -n "$engine_bin" ]; then
+  /usr/bin/python3 /opt/enginex-stems/official.py --extract "$engine_bin" --dest /opt/enginex-stems/engine-native/bin >/dev/null
+ else
+  [ -x /opt/enginex-stems/engine-native/bin/stems-processor ] || { echo 'Engine mode requires --engine-stems-bin, --engine-stems-sqsh / --engine-stems-package, or an existing /opt/enginex-stems/engine-native installation' >&2; exit 1; }
+ fi
+ chmod -R a+rX /opt/enginex-stems/engine-native
+ apt-get install -y -qq python3-venv
+ [ -x "$venv/bin/python3" ] || python3 -m venv "$venv"
+ "$venv/bin/python3" -m pip install -q numpy
+ "$venv/bin/python3" -m pip install -q av || echo 'PyAV unavailable; decks encode stems themselves' >&2
+fi
+if [ "$mode" = engine ]; then
+ mkdir -p "$(dirname "$engine_dropin")"
+ cpu_threads=${ENGINEX_ENGINE_STEMS_THREADS:-1}
+ case "$cpu_threads" in ''|*[!0-9]*) cpu_threads=1 ;; esac
+ [ "$cpu_threads" -lt 1 ] && cpu_threads=1
+ [ "$cpu_threads" -gt 8 ] && cpu_threads=8
+ {
+  cat <<UNIT
+[Service]
+ExecStart=
+ExecStart=/opt/enginex-stems/enginex-stemsd -listen 127.0.0.1:6596 -token-file %d/token -worker /opt/enginex-stems/worker.py -python /opt/enginex-stems/venv/bin/python3 -backend engine -engine-stems-bin /opt/enginex-stems/engine-native/bin/stems-processor
+Environment=ENGINEX_ENGINE_STEMS_BIN=/opt/enginex-stems/engine-native/bin/stems-processor
+Environment=ENGINEX_ENGINE_STEMS_THREADS=$cpu_threads
+TimeoutStartSec=5min
+TasksMax=128
+UNIT
+ } > "$staging/50-engine.conf"
+ install -m 644 "$staging/50-engine.conf" "$engine_dropin"
+elif [ "$mode" != hpss ]; then
  if command -v nvidia-smi >/dev/null && devices=$(nvidia-smi -L 2>/dev/null) &&
     printf '%s\n' "$devices" | grep -q '^GPU [0-9]'; then
   gpu=yes
@@ -96,6 +146,7 @@ if [ "$mode" = demucs ]; then
  fi
 fi
 if [ "$mode" = demucs ]; then
+ rm -f "$engine_dropin"
  mkdir -p "$(dirname "$dropin")"
  cpu_threads=1
  if command -v getconf >/dev/null 2>&1; then
@@ -138,8 +189,8 @@ UNIT
   fi
  } > "$staging/50-demucs.conf"
  install -m 644 "$staging/50-demucs.conf" "$dropin"
-elif [ -e "$dropin" ] || [ -L "$dropin" ]; then
- rm "$dropin"
+elif [ "$mode" != engine ]; then
+ rm -f "$dropin" "$engine_dropin"
  rmdir "$(dirname "$dropin")" 2>/dev/null || :
 fi
 
@@ -166,12 +217,16 @@ print(body)
 backend=json.loads(body).get('backend', 'unknown')
 if sys.argv[1] == 'demucs' and backend != 'htdemucs':
  raise SystemExit('Expected the htdemucs backend, but /healthz reported '+backend)
+if sys.argv[1] == 'engine' and backend != 'engine':
+ raise SystemExit('Expected the engine backend, but /healthz reported '+backend)
 print('Stems backend: '+backend)
 PY
 if [ "$mode" = demucs ]; then
  invocation=$(systemctl show -p InvocationID --value enginex-stemsd.service)
  cuda=$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$invocation" | awk '/^Stems CUDA: / {line=$0} END {print line}')
  echo "${cuda:-Stems CUDA: service did not report a result}"
+elif [ "$mode" = engine ]; then
+ echo 'Stems CUDA: not used by Official Engine'
 else
  echo 'Stems CUDA: not used by HPSS'
 fi

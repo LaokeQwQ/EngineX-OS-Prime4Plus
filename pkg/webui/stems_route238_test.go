@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -113,8 +114,7 @@ func extractConsoleTable(page string) (string, error) {
 // unnamed backend is reported as unused with on-deck basic quality; an
 // unavailable (busy or unreachable) named renderer uses neutral unavailable
 // wording instead of "offline"; a standalone deck states on-deck basic
-// quality and recommends LAN htdemucs; AZ04 units (capabilities.remoteStems
-// === false) omit the suffix; and the Relay card refreshes live while open
+// quality and recommends LAN htdemucs; and the Relay card refreshes live while open
 // without clobbering unsaved inputs.
 func TestConsoleStemsStatusMatchesIssue238(t *testing.T) {
 	for _, bad := range []string{"no translation table here", "const T = {\nmissing terminator"} {
@@ -202,7 +202,10 @@ for (const [l, unavailWord] of [
   assert.ok(stemsLine({online: true, endpoint: 'http://192.168.1.9:17890'}, true).includes('http://192.168.1.9:17890'));
 }
 `
-		if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
+		// The script goes in through stdin: the translation table alone is above the 128 KiB limit of one argument.
+		cmd := exec.Command(node, "-")
+		cmd.Stdin = strings.NewReader(script)
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("node stemsLine check failed: %v\n%s", err, out)
 		}
 	})
@@ -247,7 +250,7 @@ func TestReviewBusyRendererIsReachable(t *testing.T) {
 	}
 	js := tTable + "\nconst LANGS=['en','zh-Hans','zh-Hant','es'];let lang='en';\n" +
 		tFn + "\n" + stemsFn + `
-const st = JSON.parse(process.argv[1]);
+const st = JSON.parse(process.env.STEMS_STATE);
 const out = {};
 for (const l of LANGS) {
   lang = l;
@@ -255,7 +258,12 @@ for (const l of LANGS) {
 }
 console.log(JSON.stringify(out));
 `
-	raw, err := exec.Command(node, "-e", js, string(state)).CombinedOutput()
+	// The script goes in through stdin and the state through the environment: the translation table alone is about the
+	// 128 KiB limit of one argument, and the Track Gain strings pushed it over.
+	cmd := exec.Command(node, "-")
+	cmd.Stdin = strings.NewReader(js)
+	cmd.Env = append(os.Environ(), "STEMS_STATE="+string(state))
+	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node failed: %v\n%s", err, raw)
 	}

@@ -43,6 +43,7 @@
       title: L("快速开始与机型判断", "快速開始與機型判斷", "Quick start & your model"),
       nav: L("快速开始与下载", "快速開始與下載", "Quick start & downloads"),
       blocks: [
+        { k: "note", tone: "new", x: L("PRIME 4+ 专机开发版 5.4.0.4 尚未发布。网页控制台顶部可检查版本，安装请在设备的“设置 → 关于 / 更新”确认。请使用 LaokeQwQ/EngineX-OS-Prime4Plus 的签名镜像。", "PRIME 4+ 專機開發版 5.4.0.4 尚未發佈。網頁控制台頂部可檢查版本，安裝請於裝置的「設定 → 關於 / 更新」確認。請使用 LaokeQwQ/EngineX-OS-Prime4Plus 的簽章映像。", "PRIME 4+ 5.4.0.4 is in development. Check for updates at the top of the Web Console. Confirm installation on the deck under Settings → About / Update. Use signed images from LaokeQwQ/EngineX-OS-Prime4Plus.") },
         { k: "p", x: L(`EngineX OS ${VL} 基于官方 Engine OS 5.4.0 构建，支持 Denon DJ、Numark 与 Rane 16 款独立设备，界面与操控方式保持原厂一致。全系精简为 20 个统一发布工件（16 个 \`*-Update.img\` + 4 个 \`EngineX-Installer\`；legacy \`*-Data-Bundle.tar.gz\` 已在 5.4.0.1 退役，#215）。`, `EngineX OS ${VL} 基於官方 Engine OS 5.4.0 打造，支援 Denon DJ、Numark 與 Rane 16 款獨立設備，介面與操控方式維持原廠一致。全系精簡為 20 個統一發佈工件（16 個 \`*-Update.img\` + 4 個 \`EngineX-Installer\`；legacy \`*-Data-Bundle.tar.gz\` 已於 5.4.0.1 退役，#215）。`, `EngineX OS ${VL} is built on official Engine OS 5.4.0 for all 16 Denon DJ, Numark and Rane standalone units while keeping the stock UI and controls. Releases are streamlined to 20 unified artifacts (16 \`*-Update.img\` + 4 \`EngineX-Installer\`; legacy \`*-Data-Bundle.tar.gz\` archives were retired in 5.4.0.1, #215).`) },
         { k: "h", id: "which", x: L("按机型选择安装包", "依機型選擇安裝包", "Choose your download"), nav: L("选择安装包", "選擇安裝包", "Choose download") },
         { k: "ul", x: [

@@ -36,7 +36,260 @@ const (
 )
 
 // ErrNoFullStream means the API only offers a preview of the track.
-var ErrNoFullStream = errors.New("soundcloud: no full-length stream for this track")
+var (
+	ErrNoFullStream              = errors.New("soundcloud: no full-length stream for this track")
+	ErrSoundCloudTokenExpired    = errors.New("soundcloud: oauth token expired or rejected")
+	ErrSoundCloudEncryptedStream = errors.New("soundcloud: full stream is DRM-encrypted on the web API")
+)
+
+// NormalizeSoundCloudToken trims whitespace, optional surrounding quotes, and an
+// accidental "OAuth " or "Bearer " prefix from a pasted SoundCloud oauth_token.
+func NormalizeSoundCloudToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.Trim(s, `"'`)
+	s = strings.TrimSpace(s)
+	for _, pfx := range []string{"OAuth ", "oauth ", "Bearer ", "bearer "} {
+		if strings.HasPrefix(s, pfx) {
+			s = strings.TrimSpace(s[len(pfx):])
+			break
+		}
+	}
+	return s
+}
+
+// SoundCloudJWTExpiry inspects a pasted JWT oauth_token's payload exp claim
+// without signature verification. Non-JWT tokens (such as legacy "2-123456-...")
+// return (time.Time{}, false).
+func SoundCloudJWTExpiry(token string) (time.Time, bool) {
+	tok := NormalizeSoundCloudToken(token)
+	parts := strings.Split(tok, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp float64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return time.Time{}, false
+	}
+	if claims.Exp <= 0 {
+		return time.Time{}, true
+	}
+	return time.Unix(int64(claims.Exp), 0), true
+}
+
+// SoundCloudTokenExpired reports whether token is a JWT whose exp claim is at or
+// before now. Non-JWT tokens return false.
+func SoundCloudTokenExpired(token string, now time.Time) bool {
+	exp, isJWT := SoundCloudJWTExpiry(token)
+	return isJWT && !exp.IsZero() && !now.Before(exp)
+}
+
+var (
+	scRedactURLRe   = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	scRedactJWTRe   = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	scRedactTokenRe = regexp.MustCompile(`(?i)\b(oauth|bearer)\s+[^\s"',}]+`)
+	scRedactParamRe = regexp.MustCompile(`(?i)\b(oauth_token|access_token|refresh_token|client_id|track_authorization|token|signature|policy)\s*[:=]\s*[^\s&"',}]+`)
+)
+
+// SanitizeSoundCloudLog scrubs URLs, JWTs, OAuth/Bearer tokens, and secret
+// query parameters from error or diagnostic text before logging.
+func SanitizeSoundCloudLog(s string) string {
+	s = scRedactURLRe.ReplaceAllString(s, "<redacted-url>")
+	s = scRedactJWTRe.ReplaceAllString(s, "<redacted-jwt>")
+	s = scRedactTokenRe.ReplaceAllString(s, "$1 <redacted>")
+	s = scRedactParamRe.ReplaceAllString(s, "$1=<redacted>")
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > 160 {
+		s = s[:160] + "..."
+	}
+	return s
+}
+
+type scStatusError struct {
+	status   StatusError
+	upstream string
+}
+
+func (e *scStatusError) Error() string {
+	if e.upstream != "" {
+		return fmt.Sprintf("%s (%s)", e.status.Error(), e.upstream)
+	}
+	return e.status.Error()
+}
+
+func (e *scStatusError) Unwrap() error { return e.status }
+
+type scTokenExpiredError struct {
+	err error
+}
+
+func (e *scTokenExpiredError) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("%s: %v", ErrSoundCloudTokenExpired.Error(), e.err)
+	}
+	return ErrSoundCloudTokenExpired.Error()
+}
+
+func (e *scTokenExpiredError) Unwrap() []error {
+	if e.err != nil {
+		return []error{ErrSoundCloudTokenExpired, e.err}
+	}
+	return []error{ErrSoundCloudTokenExpired}
+}
+
+// SoundCloudMediaError records the safe upstream reason a track manifest failed
+// (HTTP status, SoundCloud policy/error, transcoding kinds offered, encrypted
+// HLS or expired JWT flags) without tokens or signed URLs.
+type SoundCloudMediaError struct {
+	TrackID       string
+	HTTPStatus    int
+	UpstreamError string
+	Policy        string
+	Access        string
+	Transcodings  []string
+	EncryptedHLS  bool
+	TokenExpired  bool
+	HasToken      bool
+	Err           error
+}
+
+func (e *SoundCloudMediaError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return ErrNoFullStream.Error()
+}
+
+func (e *SoundCloudMediaError) Unwrap() []error {
+	var out []error
+	if e.Err != nil {
+		out = append(out, e.Err)
+	}
+	if errors.Is(e.Err, ErrSoundCloudEncryptedStream) && !errors.Is(e.Err, ErrNoFullStream) {
+		out = append(out, ErrNoFullStream)
+	}
+	if e.HTTPStatus >= 400 && !errors.Is(e.Err, StatusError(e.HTTPStatus)) {
+		out = append(out, StatusError(e.HTTPStatus))
+	}
+	return out
+}
+
+// LogSummary returns a single-line, secret-free summary suitable for stream-sync logs.
+func (e *SoundCloudMediaError) LogSummary() string {
+	var parts []string
+	if e.HTTPStatus > 0 {
+		parts = append(parts, "http_status="+strconv.Itoa(e.HTTPStatus))
+	}
+	if e.Policy != "" {
+		parts = append(parts, "policy="+SanitizeSoundCloudLog(e.Policy))
+	}
+	if e.Access != "" {
+		parts = append(parts, "access="+SanitizeSoundCloudLog(e.Access))
+	}
+	if e.UpstreamError != "" {
+		parts = append(parts, fmt.Sprintf("upstream_error=%q", SanitizeSoundCloudLog(e.UpstreamError)))
+	}
+	parts = append(parts, fmt.Sprintf("encrypted_hls=%t", e.EncryptedHLS))
+	parts = append(parts, fmt.Sprintf("has_token=%t", e.HasToken))
+	parts = append(parts, fmt.Sprintf("jwt_expired=%t", e.TokenExpired))
+	if len(e.Transcodings) > 0 {
+		parts = append(parts, "transcodings=["+strings.Join(e.Transcodings, ",")+"]")
+	}
+	if e.Err != nil {
+		parts = append(parts, fmt.Sprintf("reason=%q", SanitizeSoundCloudLog(e.Err.Error())))
+	}
+	return strings.Join(parts, " ")
+}
+
+func scExtractUpstreamError(body []byte) string {
+	var v struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+		Message          string `json:"message"`
+		Errors           []struct {
+			ErrorMessage string `json:"error_message"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &v) != nil {
+		return ""
+	}
+	var msg string
+	switch {
+	case v.Error != "" && v.ErrorDescription != "":
+		msg = v.Error + ": " + v.ErrorDescription
+	case v.Error != "":
+		msg = v.Error
+	case v.ErrorDescription != "":
+		msg = v.ErrorDescription
+	case v.Message != "":
+		msg = v.Message
+	case len(v.Errors) > 0 && v.Errors[0].ErrorMessage != "":
+		msg = v.Errors[0].ErrorMessage
+	}
+	return SanitizeSoundCloudLog(msg)
+}
+
+func scJSON(ctx context.Context, c *http.Client, endpoint string, headers http.Header, out any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header = headers.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	resp, err := client(c).Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("provider: HTTP transport failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return &RateLimited{RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if detail := scExtractUpstreamError(errBody); detail != "" {
+			return &scStatusError{status: StatusError(resp.StatusCode), upstream: detail}
+		}
+		return StatusError(resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > 8<<20 {
+		return errors.New("provider: response too large")
+	}
+	if err = json.Unmarshal(data, out); err != nil {
+		return errors.New("provider: invalid JSON response")
+	}
+	return nil
+}
+
+func scStatusAndDetail(err error) (int, string) {
+	if err == nil {
+		return 0, ""
+	}
+	var detail string
+	var se *scStatusError
+	if errors.As(err, &se) {
+		detail = se.upstream
+	}
+	var st StatusError
+	if errors.As(err, &st) {
+		return int(st), detail
+	}
+	return 0, detail
+}
 
 // SoundCloudAuth exchanges an app's credentials for an access token. SoundCloud
 // limits how often that may happen, so the token is shared and kept in a file.
@@ -45,10 +298,9 @@ type SoundCloudAuth struct {
 	Path     string
 	HTTP     *http.Client
 
-	refreshMu sync.Mutex
-	mu        sync.Mutex
-	loaded    bool
-	saved     soundCloudToken
+	mu     sync.Mutex
+	loaded bool
+	saved  soundCloudToken
 }
 
 type soundCloudToken struct {
@@ -66,34 +318,15 @@ type soundCloudToken struct {
 // Token returns a valid access token for the app.
 func (a *SoundCloudAuth) Token(ctx context.Context, id, secret string) (string, error) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.load()
 	if a.saved.ClientID == id && a.saved.Access != "" && time.Now().Add(soundCloudTokenMargin).Before(a.saved.Expiry) {
-		tok := a.saved.Access
-		a.mu.Unlock()
-		return tok, nil
+		return a.saved.Access, nil
 	}
-	a.mu.Unlock()
-
-	a.refreshMu.Lock()
-	defer a.refreshMu.Unlock()
-
-	a.mu.Lock()
-	a.load()
-	if a.saved.ClientID == id && a.saved.Access != "" && time.Now().Add(soundCloudTokenMargin).Before(a.saved.Expiry) {
-		tok := a.saved.Access
-		a.mu.Unlock()
-		return tok, nil
-	}
-	oldRefresh := ""
-	if a.saved.ClientID == id {
-		oldRefresh = a.saved.Refresh
-	}
-	a.mu.Unlock()
-
 	form := url.Values{"grant_type": {"client_credentials"}}
-	if oldRefresh != "" {
+	if a.saved.ClientID == id && a.saved.Refresh != "" {
 		form.Set("grant_type", "refresh_token")
-		form.Set("refresh_token", oldRefresh)
+		form.Set("refresh_token", a.saved.Refresh)
 	}
 	var r soundCloudTokenResponse
 	err := a.post(ctx, form, id, secret, &r)
@@ -109,8 +342,6 @@ func (a *SoundCloudAuth) Token(ctx context.Context, id, secret string) (string, 
 		}
 		return "", err
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.saved.ClientID, a.saved.Access, a.saved.Refresh, a.saved.Expiry = id, r.Access, r.Refresh, r.expiry()
 	if err := SaveJSON(a.Path, a.saved); err != nil {
 		return "", err
@@ -206,59 +437,30 @@ func (a *SoundCloudAuth) HasUser() bool {
 	return a.saved.UserAccess != ""
 }
 
-// UserToken returns the owner's token, renewing it when it is about to expire.
-// refreshMu serializes rotating refresh tokens while releasing a.mu across HTTP.
+// UserToken returns the owner's token, renewing it when it is about to expire. The
+// lock also keeps two callers from spending the same rotating refresh token.
 func (a *SoundCloudAuth) UserToken(ctx context.Context, id, secret string) (string, error) {
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.load()
 	if a.saved.UserAccess != "" && time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
-		tok := a.saved.UserAccess
-		a.mu.Unlock()
-		return tok, nil
-	}
-	a.mu.Unlock()
-
-	a.refreshMu.Lock()
-	defer a.refreshMu.Unlock()
-
-	a.mu.Lock()
-	a.load()
-	if a.saved.UserAccess != "" && time.Now().Add(soundCloudTokenMargin).Before(a.saved.UserExpiry) {
-		tok := a.saved.UserAccess
-		a.mu.Unlock()
-		return tok, nil
+		return a.saved.UserAccess, nil
 	}
 	if a.saved.UserRefresh == "" {
 		a.dropUser()
-		a.mu.Unlock()
 		return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
 	}
-	oldAccess, oldRefresh := a.saved.UserAccess, a.saved.UserRefresh
-	a.mu.Unlock()
-
 	var r soundCloudTokenResponse
-	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {oldRefresh}}
+	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {a.saved.UserRefresh}}
 	if err := a.post(ctx, form, id, secret, &r); err != nil {
 		// A refresh token is single-use: once refused it never works again, and
 		// keeping it would make HasUser() true and every request fail with it.
 		var st StatusError
 		if errors.As(err, &st) && (st == 400 || st == 401) {
-			a.mu.Lock()
-			if a.saved.UserRefresh == oldRefresh {
-				a.dropUser()
-			}
-			a.mu.Unlock()
+			a.dropUser()
 			return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
 		}
 		return "", err
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.saved.UserAccess != oldAccess || a.saved.UserRefresh != oldRefresh {
-		if a.saved.UserAccess == "" {
-			return "", fmt.Errorf("soundcloud: login expired: %w", StatusError(401))
-		}
-		return a.saved.UserAccess, nil
 	}
 	a.saved.UserAccess, a.saved.UserExpiry = r.Access, r.expiry()
 	if r.Refresh != "" {
@@ -312,8 +514,9 @@ func (s *SoundCloud) HasGoPlus(ctx context.Context) bool {
 	}
 	scGoPlusMu.Unlock()
 	var me struct {
-		Sub  *scSubscription  `json:"consumer_subscription"`
-		Subs []scSubscription `json:"consumer_subscriptions"`
+		Sub   *scSubscription  `json:"consumer_subscription"`
+		Subs  []scSubscription `json:"consumer_subscriptions"`
+		Subs2 []scSubscription `json:"subscriptions"`
 	}
 	if err := s.get(ctx, s.base()+"/me", &me); err != nil {
 		return false
@@ -321,6 +524,9 @@ func (s *SoundCloud) HasGoPlus(ctx context.Context) bool {
 	ok := me.Sub.goPlus()
 	for i := range me.Subs {
 		ok = ok || me.Subs[i].goPlus()
+	}
+	for i := range me.Subs2 {
+		ok = ok || me.Subs2[i].goPlus()
 	}
 	scGoPlusMu.Lock()
 	s.goPlus, s.goPlusAt = ok, time.Now()
@@ -339,7 +545,7 @@ func (c *scSubscription) goPlus() bool {
 		return false
 	}
 	id := strings.ToLower(c.Product.ID)
-	return strings.Contains(id, "high_tier") || strings.Contains(id, "high-tier") || strings.HasPrefix(id, "go")
+	return strings.Contains(id, "high_tier") || strings.Contains(id, "high-tier") || strings.HasPrefix(id, "go") || strings.Contains(id, "dj")
 }
 
 // web reports whether the deck has no app of its own. Public profiles, likes and
@@ -349,16 +555,23 @@ func (s *SoundCloud) web() bool {
 	return s.ClientID == "" || s.Secret == ""
 }
 
-type scWebFlight struct {
-	done chan struct{}
-	id   string
-	err  error
+const (
+	scWebIDTTL   = 24 * time.Hour
+	scWebIDRetry = 5 * time.Minute
+)
+
+type scWebIDEntry struct {
+	id         string
+	fetchedAt  time.Time
+	retryAfter time.Time
 }
 
 var (
 	scWebMu      sync.Mutex
-	scWebIDs     = map[string]string{} // by site, shared by every instance
-	scWebFlights = map[string]*scWebFlight{}
+	scPageLoads  = map[string]chan struct{}{}
+	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
+	scWebStarts  = map[string]uint64{}       // refreshes started per site: the start order decides which scrape is newer
+	scWebPubSeq  = map[string]uint64{}       // start number of the refresh whose ID is cached per site
 	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
 	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
@@ -370,61 +583,81 @@ func (s *SoundCloud) site() string {
 	return defaultSoundCloudSite
 }
 
-func (s *SoundCloud) allowScriptURL(raw, siteRaw string) bool {
-	u, err := url.Parse(raw)
-	base, berr := url.Parse(siteRaw)
-	if err != nil || berr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return false
-	}
-	if strings.EqualFold(u.Host, base.Host) {
-		return true
-	}
-	if s.SiteURL != "" {
-		return false
-	}
-	h := strings.ToLower(u.Hostname())
-	return h == "soundcloud.com" || strings.HasSuffix(h, ".soundcloud.com") || h == "sndcdn.com" || strings.HasSuffix(h, ".sndcdn.com")
-}
-
 // webClientID finds the public client ID in soundcloud.com's scripts. SoundCloud
-// changes it now and then, so a refused one is looked up again under per-site singleflight.
-func (s *SoundCloud) webClientID(ctx context.Context, stale string) (string, error) {
-	site := s.site()
-	scWebMu.Lock()
-	if id := scWebIDs[site]; id != "" && id != stale {
-		scWebMu.Unlock()
-		return id, nil
+// changes it now and then, so a refused one is looked up again.
+func (s *SoundCloud) webClientID(ctx context.Context, renew bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	if f := scWebFlights[site]; f != nil {
+	site := s.site()
+	// Coalesce cold reads only. A forced refresh keeps its own generation
+	// so a later refresh can still supersede an earlier request.
+	scWebMu.Lock()
+	for !renew && scWebIDs[site].id == "" && scPageLoads[site] != nil {
+		done := scPageLoads[site]
 		scWebMu.Unlock()
 		select {
-		case <-f.done:
-			return f.id, f.err
 		case <-ctx.Done():
 			return "", ctx.Err()
+		case <-done:
 		}
-	}
-	f := &scWebFlight{done: make(chan struct{})}
-	scWebFlights[site] = f
-	scWebMu.Unlock()
-
-	var found string
-	var err error
-	defer func() {
-		f.id, f.err = found, err
 		scWebMu.Lock()
-		if err == nil && found != "" {
-			scWebIDs[site] = found
+	}
+	cached := scWebIDs[site]
+	if !renew && cached.id == "" {
+		done := make(chan struct{})
+		scPageLoads[site] = done
+		defer func() {
+			scWebMu.Lock()
+			delete(scPageLoads, site)
+			close(done)
+			scWebMu.Unlock()
+		}()
+	}
+	scWebMu.Unlock()
+	if !renew && cached.id != "" && (time.Since(cached.fetchedAt) < scWebIDTTL || time.Now().Before(cached.retryAfter)) {
+		return cached.id, nil
+	}
+	scWebMu.Lock()
+	scWebStarts[site]++
+	mySeq := scWebStarts[site]
+	scWebMu.Unlock()
+	id, err := s.scrapeWebClientID(ctx, site)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
+	if err == nil {
+		scWebMu.Lock()
+		defer scWebMu.Unlock()
+		if mySeq < scWebPubSeq[site] {
+			// A refresh that STARTED later already published: this one is older, keep the newer ID.
+			if cur := scWebIDs[site]; cur.id != "" {
+				return cur.id, nil
+			}
 		}
-		if scWebFlights[site] == f {
-			delete(scWebFlights, site)
+		scWebPubSeq[site] = mySeq
+		scWebIDs[site] = scWebIDEntry{id: id, fetchedAt: time.Now()}
+		return id, nil
+	}
+	// Age alone doesn't invalidate an ID. The API may remain reachable when the
+	// site's HTML or JS is unavailable. Never hide a failed explicit renewal.
+	if !renew && cached.id != "" {
+		scWebMu.Lock()
+		current := scWebIDs[site]
+		if current == cached {
+			current.retryAfter = time.Now().Add(scWebIDRetry)
+			scWebIDs[site] = current
 		}
 		scWebMu.Unlock()
-		close(f.done)
-	}()
+		if current.id != "" {
+			return current.id, nil
+		}
+	}
+	return "", err
+}
 
-	var page string
-	page, err = s.text(ctx, site+"/")
+func (s *SoundCloud) scrapeWebClientID(ctx context.Context, site string) (string, error) {
+	page, err := s.text(ctx, site+"/")
 	if err != nil {
 		return "", err
 	}
@@ -434,17 +667,15 @@ func (s *SoundCloud) webClientID(ctx context.Context, stale string) (string, err
 		if !s.allowScriptURL(scripts[i][1], site) {
 			continue
 		}
-		js, jerr := s.text(ctx, scripts[i][1])
-		if jerr != nil {
+		js, err := s.text(ctx, scripts[i][1])
+		if err != nil {
 			continue
 		}
 		if m := scClientIDRe.FindStringSubmatch(js); m != nil {
-			found = m[1]
-			return found, nil
+			return m[1], nil
 		}
 	}
-	err = errors.New("soundcloud: public client ID not found")
-	return "", err
+	return "", errors.New("soundcloud: public client ID not found")
 }
 
 func (s *SoundCloud) text(ctx context.Context, address string) (string, error) {
@@ -461,7 +692,7 @@ func (s *SoundCloud) text(ctx context.Context, address string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", StatusError(resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	return string(b), err
 }
 
@@ -472,26 +703,28 @@ func (s *SoundCloud) webGet(ctx context.Context, address string, out any) error 
 		return errors.New("soundcloud: invalid address")
 	}
 	h := http.Header{"Accept": {"application/json; charset=utf-8"}}
-	if s.Token != "" {
-		h.Set("Authorization", "OAuth "+s.Token)
+	tok := NormalizeSoundCloudToken(s.Token)
+	if tok != "" {
+		h.Set("Authorization", "OAuth "+tok)
 	}
-	stale := ""
-	for attempt := 0; attempt < 2; attempt++ {
-		id, err := s.webClientID(ctx, stale)
+	tokExpired := tok != "" && SoundCloudTokenExpired(tok, time.Now())
+	for renew := false; ; renew = true {
+		id, err := s.webClientID(ctx, renew)
 		if err != nil {
 			return err
 		}
 		q := u.Query()
 		q.Set("client_id", id)
 		u.RawQuery = q.Encode()
-		err = JSON(ctx, s.HTTP, "GET", u.String(), nil, h, out)
+		err = scJSON(ctx, s.HTTP, u.String(), h, out)
 		var status StatusError
-		if attempt > 0 || !errors.As(err, &status) || (status != 401 && status != 403) {
+		if errors.As(err, &status) && status == 401 && tok != "" && (tokExpired || renew) {
+			return &scTokenExpiredError{err: err}
+		}
+		if renew || !errors.As(err, &status) || (status != 401 && status != 403) {
 			return err
 		}
-		stale = id
 	}
-	return nil
 }
 
 type scTrack struct {
@@ -562,7 +795,7 @@ func (s *SoundCloud) headers(ctx context.Context) (http.Header, error) {
 	case appKeys && s.Auth.HasUser():
 		token, err = s.Auth.UserToken(ctx, s.ClientID, s.Secret)
 	case s.Token != "":
-		token = s.Token
+		token = NormalizeSoundCloudToken(s.Token)
 	case appKeys:
 		token, err = s.Auth.Token(ctx, s.ClientID, s.Secret)
 	default:
@@ -602,12 +835,12 @@ func (s *SoundCloud) get(ctx context.Context, address string, out any) error {
 	if err != nil {
 		return err
 	}
-	err = JSON(ctx, s.HTTP, "GET", address, nil, h, out)
+	err = scJSON(ctx, s.HTTP, address, h, out)
 	var st StatusError
 	if hadUser && errors.As(err, &st) && st == 401 && s.ClientID != "" && s.Secret != "" {
 		s.Auth.invalidateUser(strings.TrimPrefix(h.Get("Authorization"), "OAuth "))
 		if h2, rerr := s.headers(ctx); rerr == nil {
-			return JSON(ctx, s.HTTP, "GET", address, nil, h2, out)
+			return scJSON(ctx, s.HTTP, address, h2, out)
 		}
 	}
 	return err
@@ -650,16 +883,13 @@ func (s *SoundCloud) ResolveUser(ctx context.Context, raw string) error {
 	if err != nil {
 		return errors.New("soundcloud: not a SoundCloud profile link")
 	}
-	if u.Scheme == "https" && u.User == nil && u.Hostname() == "on.soundcloud.com" {
+	if u.Hostname() == "on.soundcloud.com" {
 		if raw, err = s.expandShareLink(ctx, raw); err != nil {
 			return err
 		}
 		if u, err = url.Parse(raw); err != nil {
 			return errors.New("soundcloud: not a SoundCloud profile link")
 		}
-	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return errors.New("soundcloud: not a SoundCloud profile link")
 	}
 	if h := u.Hostname(); h != "soundcloud.com" && h != "www.soundcloud.com" && h != "m.soundcloud.com" {
 		return errors.New("soundcloud: not a SoundCloud profile link")
@@ -754,15 +984,13 @@ func (p *scPlaylist) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, (*plain)(p))
 }
 
-const soundCloudMaxPages = 100
-
 func (s *SoundCloud) playlistPages(ctx context.Context, address, prefix string, out []Playlist) ([]Playlist, error) {
-	seen := map[string]bool{}
-	for pages := 0; address != "" && len(out) < soundCloudListLimit && pages < soundCloudMaxPages; pages++ {
-		if seen[address] {
+	seen := make(map[string]struct{})
+	for address != "" && len(out) < soundCloudListLimit {
+		if _, repeated := seen[address]; repeated {
 			break
 		}
-		seen[address] = true
+		seen[address] = struct{}{}
 		var r struct {
 			Collection []scPlaylist `json:"collection"`
 			Next       string       `json:"next_href"`
@@ -826,12 +1054,7 @@ func (s *SoundCloud) Playlists(ctx context.Context) ([]Playlist, error) {
 
 func (s *SoundCloud) trackPages(ctx context.Context, address string) ([]Track, error) {
 	var out []Track
-	seen := map[string]bool{}
-	for pages := 0; address != "" && len(out) < soundCloudListLimit && pages < soundCloudMaxPages; pages++ {
-		if seen[address] {
-			break
-		}
-		seen[address] = true
+	for address != "" && len(out) < soundCloudListLimit {
 		var r struct {
 			Collection []scTrack `json:"collection"`
 			Next       string    `json:"next_href"`
@@ -990,12 +1213,40 @@ func (s *SoundCloud) Media(ctx context.Context, id string, lossless bool) (Sound
 	if s.web() {
 		return s.webMedia(ctx, id, lossless)
 	}
+	hasToken := NormalizeSoundCloudToken(s.Token) != "" || s.Auth.HasUser()
+	tokExpired := NormalizeSoundCloudToken(s.Token) != "" && SoundCloudTokenExpired(s.Token, time.Now())
 	var t scTrack
 	if err := s.get(ctx, s.base()+"/tracks/"+id, &t); err != nil {
-		return SoundCloudMedia{}, err
+		st, detail := scStatusAndDetail(err)
+		if st == http.StatusUnauthorized && hasToken {
+			tokExpired = true
+			if !errors.Is(err, ErrSoundCloudTokenExpired) {
+				err = &scTokenExpiredError{err: err}
+			}
+		}
+		return SoundCloudMedia{}, &SoundCloudMediaError{
+			TrackID:       id,
+			HTTPStatus:    st,
+			UpstreamError: detail,
+			TokenExpired:  tokExpired,
+			HasToken:      hasToken,
+			Err:           err,
+		}
 	}
 	if t.Access != "" && t.Access != "playable" {
-		return SoundCloudMedia{}, ErrNoFullStream
+		err := ErrNoFullStream
+		if tokExpired {
+			err = ErrSoundCloudTokenExpired
+		}
+		return SoundCloudMedia{}, &SoundCloudMediaError{
+			TrackID:      id,
+			HTTPStatus:   http.StatusOK,
+			Policy:       t.Policy,
+			Access:       t.Access,
+			TokenExpired: tokExpired,
+			HasToken:     hasToken,
+			Err:          err,
+		}
 	}
 	var m SoundCloudMedia
 	if lossless && t.Downloadable && t.DownloadURL != "" {
@@ -1017,16 +1268,38 @@ func (s *SoundCloud) Media(ctx context.Context, id string, lossless bool) (Sound
 		if m.Original != "" {
 			return m, nil
 		}
-		return SoundCloudMedia{}, err
+		st, detail := scStatusAndDetail(err)
+		if st == http.StatusUnauthorized && hasToken {
+			tokExpired = true
+			if !errors.Is(err, ErrSoundCloudTokenExpired) {
+				err = &scTokenExpiredError{err: err}
+			}
+		}
+		return SoundCloudMedia{}, &SoundCloudMediaError{
+			TrackID:       id,
+			HTTPStatus:    st,
+			UpstreamError: detail,
+			Policy:        t.Policy,
+			Access:        t.Access,
+			TokenExpired:  tokExpired,
+			HasToken:      hasToken,
+			Err:           err,
+		}
 	}
 	// Best first: 256 and 160 kbps AAC, then the 128 kbps MP3 (plain, then HLS).
+	var offered []string
 	var lastErr error
-	for _, c := range []struct{ address, ext string }{
-		{streams.HLSAAC256, "mp4"}, {streams.HLSAAC, "mp4"}, {streams.HTTPMP3, "mp3"}, {streams.HLSMP3, "mp3"},
+	var sawEncrypted bool
+	for _, c := range []struct{ address, ext, label string }{
+		{streams.HLSAAC256, "mp4", "hls/audio/mp4(hq)"},
+		{streams.HLSAAC, "mp4", "hls/audio/mp4(sq)"},
+		{streams.HTTPMP3, "mp3", "progressive/audio/mpeg(sq)"},
+		{streams.HLSMP3, "mp3", "hls/audio/mpeg(sq)"},
 	} {
 		if c.address == "" {
 			continue
 		}
+		offered = append(offered, c.label)
 		location, err := s.signedAddress(ctx, c.address)
 		var urls []string
 		if err == nil {
@@ -1037,6 +1310,9 @@ func (s *SoundCloud) Media(ctx context.Context, id string, lossless bool) (Sound
 			}
 		}
 		if err != nil {
+			if errors.Is(err, ErrSoundCloudEncryptedStream) {
+				sawEncrypted = true
+			}
 			lastErr = err
 			continue
 		}
@@ -1046,18 +1322,67 @@ func (s *SoundCloud) Media(ctx context.Context, id string, lossless bool) (Sound
 	if m.Original != "" {
 		return m, nil
 	}
-	if lastErr != nil {
-		return SoundCloudMedia{}, lastErr
+	st, detail := scStatusAndDetail(lastErr)
+	if st == http.StatusUnauthorized && hasToken {
+		tokExpired = true
 	}
-	return SoundCloudMedia{}, ErrNoFullStream
+	reason := lastErr
+	switch {
+	case tokExpired:
+		reason = ErrSoundCloudTokenExpired
+	case sawEncrypted:
+		reason = ErrSoundCloudEncryptedStream
+	case reason == nil:
+		reason = ErrNoFullStream
+	}
+	return SoundCloudMedia{}, &SoundCloudMediaError{
+		TrackID:       id,
+		HTTPStatus:    st,
+		UpstreamError: detail,
+		Policy:        t.Policy,
+		Access:        t.Access,
+		Transcodings:  offered,
+		EncryptedHLS:  sawEncrypted,
+		TokenExpired:  tokExpired,
+		HasToken:      hasToken,
+		Err:           reason,
+	}
+}
+
+func scSummarizeTranscoding(protocol, mimeType, quality string, snipped bool) string {
+	proto := strings.TrimSpace(protocol)
+	if proto == "" {
+		proto = "unknown"
+	}
+	mime, _, _ := strings.Cut(strings.TrimSpace(mimeType), ";")
+	mime = strings.TrimSpace(mime)
+	if mime == "" {
+		mime = "unknown"
+	}
+	var tags []string
+	if q := strings.TrimSpace(quality); q != "" {
+		tags = append(tags, q)
+	}
+	if snipped {
+		tags = append(tags, "snipped")
+	}
+	if len(tags) > 0 {
+		return proto + "/" + mime + "(" + strings.Join(tags, ",") + ")"
+	}
+	return proto + "/" + mime
 }
 
 // webMedia picks the best full-length stream from the web API: 256 kbps AAC (hq), 160 kbps
 // AAC, then 128 kbps MP3 (plain, then HLS). Encrypted streams are refused. Lossless also
 // asks for the uploader's original when the track allows downloads.
 func (s *SoundCloud) webMedia(ctx context.Context, id string, lossless bool) (SoundCloudMedia, error) {
+	tok := NormalizeSoundCloudToken(s.Token)
+	hasToken := tok != ""
+	tokExpired := hasToken && SoundCloudTokenExpired(tok, time.Now())
+
 	var t struct {
 		Policy           string `json:"policy"`
+		Access           string `json:"access"`
 		Auth             string `json:"track_authorization"`
 		Downloadable     bool   `json:"downloadable"`
 		HasDownloadsLeft bool   `json:"has_downloads_left"`
@@ -1075,10 +1400,48 @@ func (s *SoundCloud) webMedia(ctx context.Context, id string, lossless bool) (So
 		} `json:"media"`
 	}
 	if err := s.get(ctx, s.base()+"/tracks/"+id, &t); err != nil {
-		return SoundCloudMedia{}, err
+		st, detail := scStatusAndDetail(err)
+		if errors.Is(err, ErrSoundCloudTokenExpired) || (st == http.StatusUnauthorized && hasToken) {
+			tokExpired = true
+			if !errors.Is(err, ErrSoundCloudTokenExpired) {
+				err = &scTokenExpiredError{err: err}
+			}
+		}
+		return SoundCloudMedia{}, &SoundCloudMediaError{
+			TrackID:       id,
+			HTTPStatus:    st,
+			UpstreamError: detail,
+			TokenExpired:  tokExpired,
+			HasToken:      hasToken,
+			Err:           err,
+		}
 	}
-	if t.Policy == "SNIP" || t.Policy == "BLOCK" {
-		return SoundCloudMedia{}, ErrNoFullStream
+
+	var transcodings []string
+	var sawEncrypted bool
+	for _, c := range t.Media.Transcodings {
+		transcodings = append(transcodings, scSummarizeTranscoding(c.Format.Protocol, c.Format.MimeType, c.Quality, c.Snipped))
+		if !c.Snipped && strings.Contains(strings.ToLower(c.Format.Protocol), "encrypted") {
+			sawEncrypted = true
+		}
+	}
+
+	if t.Policy == "SNIP" || t.Policy == "BLOCK" || t.Access == "preview" || t.Access == "blocked" {
+		err := ErrNoFullStream
+		if tokExpired {
+			err = ErrSoundCloudTokenExpired
+		}
+		return SoundCloudMedia{}, &SoundCloudMediaError{
+			TrackID:      id,
+			HTTPStatus:   http.StatusOK,
+			Policy:       t.Policy,
+			Access:       t.Access,
+			Transcodings: transcodings,
+			EncryptedHLS: sawEncrypted,
+			TokenExpired: tokExpired,
+			HasToken:     hasToken,
+			Err:          err,
+		}
 	}
 	var m SoundCloudMedia
 	if lossless && t.Downloadable && t.HasDownloadsLeft {
@@ -1089,6 +1452,9 @@ func (s *SoundCloud) webMedia(ctx context.Context, id string, lossless bool) (So
 			m.Original = dl.RedirectURI
 		}
 	}
+	var lastErr error
+	var lastHTTP int
+	var lastDetail string
 	for _, want := range []struct {
 		protocol, mime, ext string
 		hq                  bool
@@ -1114,21 +1480,65 @@ func (s *SoundCloud) webMedia(ctx context.Context, id string, lossless bool) (So
 				}
 				address += sep + url.Values{"track_authorization": {t.Auth}}.Encode()
 			}
-			if s.get(ctx, address, &stream) != nil || stream.URL == "" {
+			if err := s.get(ctx, address, &stream); err != nil {
+				st, detail := scStatusAndDetail(err)
+				if st > 0 {
+					lastHTTP, lastDetail = st, detail
+				}
+				if errors.Is(err, ErrSoundCloudTokenExpired) || (st == http.StatusUnauthorized && hasToken) {
+					tokExpired = true
+				}
+				lastErr = err
+				continue
+			}
+			if stream.URL == "" {
 				continue
 			}
 			if want.protocol == "progressive" {
 				return SoundCloudMedia{Ext: want.ext, URLs: []string{stream.URL}, Original: m.Original}, nil
 			}
-			if urls, err := s.segments(ctx, stream.URL); err == nil {
+			urls, err := s.segments(ctx, stream.URL)
+			if err == nil {
 				return SoundCloudMedia{Ext: want.ext, URLs: urls, Original: m.Original}, nil
+			}
+			if errors.Is(err, ErrSoundCloudEncryptedStream) {
+				sawEncrypted = true
+			} else {
+				if st, detail := scStatusAndDetail(err); st > 0 {
+					lastHTTP, lastDetail = st, detail
+				}
+				lastErr = err
 			}
 		}
 	}
 	if m.Original != "" {
 		return m, nil
 	}
-	return SoundCloudMedia{}, ErrNoFullStream
+	httpStatus := lastHTTP
+	if httpStatus == 0 {
+		httpStatus = http.StatusOK
+	}
+	reason := ErrNoFullStream
+	switch {
+	case tokExpired:
+		reason = ErrSoundCloudTokenExpired
+	case sawEncrypted:
+		reason = ErrSoundCloudEncryptedStream
+	case lastErr != nil:
+		reason = lastErr
+	}
+	return SoundCloudMedia{}, &SoundCloudMediaError{
+		TrackID:       id,
+		HTTPStatus:    httpStatus,
+		UpstreamError: lastDetail,
+		Policy:        t.Policy,
+		Access:        t.Access,
+		Transcodings:  transcodings,
+		EncryptedHLS:  sawEncrypted,
+		TokenExpired:  tokExpired,
+		HasToken:      hasToken,
+		Err:           reason,
+	}
 }
 
 // signedAddress follows the API's redirect by hand, keeping credentials off the CDN.
@@ -1165,8 +1575,6 @@ func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string,
 	}
 	return "", errors.New("soundcloud: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
 }
-
-const soundCloudMaxPlaylistBytes = 4 << 20
 
 // segments reads an HLS playlist. An encrypted one is refused, not decrypted.
 func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, error) {
@@ -1233,4 +1641,22 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 		return nil, errors.New("soundcloud: empty playlist")
 	}
 	return urls, nil
+}
+
+const soundCloudMaxPlaylistBytes = 4 << 20
+
+func (s *SoundCloud) allowScriptURL(raw, siteRaw string) bool {
+	u, err := url.Parse(raw)
+	base, berr := url.Parse(siteRaw)
+	if err != nil || berr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return false
+	}
+	if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) {
+		return true
+	}
+	if s.SiteURL != "" || u.Scheme != "https" {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "soundcloud.com" || strings.HasSuffix(h, ".soundcloud.com") || h == "sndcdn.com" || strings.HasSuffix(h, ".sndcdn.com")
 }

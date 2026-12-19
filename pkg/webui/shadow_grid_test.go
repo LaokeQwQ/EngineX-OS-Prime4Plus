@@ -136,7 +136,9 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	u, _ := url.Parse(srcHTTP.URL)
 	srcPort, _ := strconv.Atoi(u.Port())
 
+	curBPM := 0.0
 	postSource := func(bpm float64) {
+		curBPM = bpm
 		body := fmt.Sprintf(`[{"deck":1,"net":"net://src-uuid/(Unknown)/Music/track.wav","bpm":%v,"playing":false,"positionMs":1000}]`, bpm)
 		resp, err := http.Post(srcHTTP.URL+"/v1/enginex/decks", "application/json", strings.NewReader(body))
 		if err != nil || resp.StatusCode != 200 {
@@ -219,8 +221,20 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	defer dispSrv.Close()
 	uiPost(t, dispSrv.URL, "fourDeckWaveform=1&shadowMode=cdj")
 
+	// The source's own decks go stale 2 s after its last post or heartbeat (a
+	// real deck heartbeats every few hundred ms), and a placed peer deck drops
+	// out 2 s after the last update. Both are fed from every polling loop below
+	// so a slow host cannot starve the retry the test waits for.
 	feedPeers := func() {
-		resp, err := http.Get(srcHTTP.URL + "/peer/decks")
+		resp, err := http.Post(srcHTTP.URL+"/v1/enginex/decks/alive", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusConflict {
+			postSource(curBPM)
+		}
+		resp, err = http.Get(srcHTTP.URL + "/peer/decks")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,6 +257,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	// Wait for initial Engine shadow copy and Display-only metadata.
 	var copyPath string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		for _, d := range recv.shadowComposeLegacy("24", time.Now()) {
 			if d.Deck == 1 && d.Path != "" {
 				copyPath = d.Path
@@ -299,6 +314,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	}
 	var dispKey1 string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		k, bpm, b0, ready := readDisp()
 		if ready {
 			if math.Abs(bpm-128) > 0.01 || math.Abs(b0-250) > 2 {
@@ -327,6 +343,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	// stage .perf.regrid, and retry notifying the native hook socket once m.db commits Track 42.
 	var got deckState
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		for _, d := range recv.shadowComposeLegacy("24", time.Now()) {
 			if d.Deck == 1 && d.GridGen == gen2 {
 				got = d
@@ -382,6 +399,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	wantDgram := fmt.Sprintf("42\t%s", copyPath)
 	var gotDgram string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		recv.shadowComposeLegacy("24", time.Now())
 		select {
 		case gotDgram = <-regridCh:
@@ -396,6 +414,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	}
 	// Steady polls with same gridGen must not send duplicate datagrams.
 	for i := 0; i < 3; i++ {
+		feedPeers()
 		recv.shadowComposeLegacy("24", time.Now())
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -408,6 +427,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	// Display-only receiver must pick up the shifted beat0=380ms.
 	var dispKey2 string
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		k, bpm, b0, ready := readDisp()
 		if ready && k != dispKey1 && math.Abs(bpm-128) < 0.01 && math.Abs(b0-380) < 2 {
 			dispKey2 = k
@@ -430,6 +450,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 
 	var got3 deckState
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		for _, d := range recv.shadowComposeLegacy("24", time.Now()) {
 			if d.Deck == 1 && d.GridGen == gen3 {
 				got3 = d
@@ -464,6 +485,7 @@ func TestShadowGridEditUpdatesPeerInPlace(t *testing.T) {
 	// Display-only receiver must also pick up 64 BPM and beat0=600ms.
 	var dispUpdated bool
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		feedPeers() // keeps the source and the placed peer deck fresh on a slow host
 		k, bpm, b0, ready := readDisp()
 		if ready && k != dispKey2 && math.Abs(bpm-64) < 0.01 && math.Abs(b0-600) < 2 {
 			dispUpdated = true

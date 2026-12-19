@@ -46,6 +46,7 @@ type PendingTrackMetadata struct {
 }
 
 type Pending struct {
+	BeatGrids     []PendingBeatgrid      `json:"beatGrids,omitempty"`
 	Relocate      []Move                 `json:"relocate,omitempty"`
 	HotCues       []PendingCue           `json:"hotCues,omitempty"`
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
@@ -192,6 +193,17 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			return 0, fmt.Errorf("backup failed, nothing changed: %w", err)
 		}
 	}
+	runGrids := len(p.BeatGrids) > 0
+	if runGrids {
+		if _, err := os.Lstat(dbPath + BeatgridRepairBackupSuffix); errors.Is(err, os.ErrNotExist) {
+			if dl, ok := ctx.Deadline(); ok && time.Until(dl) < 5*time.Second {
+				runGrids = false // the first grid repair needs its snapshot: not inside a short mount window
+			} else if _, err := beatgridBackup(ctx, db, dbPath); err != nil {
+				return 0, fmt.Errorf("backup failed, nothing changed: %w", err)
+			}
+		}
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -272,10 +284,31 @@ func ApplyPending(ctx context.Context, root string) (int, error) {
 			remaining.TrackMetadata = append(remaining.TrackMetadata, m)
 		}
 	}
+	if !runGrids {
+		remaining.BeatGrids = append(remaining.BeatGrids, p.BeatGrids...)
+	} else {
+		for _, g := range p.BeatGrids {
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			sha := g.AuditedSHA256
+			// A stale, locked, edited or imported row drops its repair; only a database error aborts.
+			_, err := repairBeatgridTx(ctx, tx, g.TrackID, func(b []byte) bool { return BeatDataSHA256(b) == sha }, g.Anchors)
+			switch {
+			case err == nil:
+				n++
+			case errors.Is(err, sql.ErrNoRows), errors.Is(err, ErrGridLocked), errors.Is(err, ErrGridImported), errors.Is(err, ErrGridChanged),
+				errors.Is(err, ErrGridEdited), errors.Is(err, ErrGridUnreadable), errors.Is(err, ErrGridAnchors):
+			default:
+				return 0, err
+			}
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 {
+	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 && len(remaining.BeatGrids) == 0 {
 		return n, os.Remove(path)
 	}
 	if err := writePending(path, remaining); err != nil {
@@ -372,6 +405,16 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	if err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
-	return err
+	res, err := q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("hot cue update for track %d affected %d rows", trackID, n)
+	}
+	return nil
 }

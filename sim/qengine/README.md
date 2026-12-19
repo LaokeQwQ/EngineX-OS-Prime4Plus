@@ -6,6 +6,7 @@ Automated full-system emulation test tier for Engine OS and EngineX firmware ima
 
 Unlike chroot and unshare container sandboxes, the QEngine tier boots the complete Linux kernel and systemd (PID 1) in QEMU to verify:
 - live systemd unit startup ordering, dependencies, and critical chains (`enginex-prepare`, `engine-guardian`, `stream-sync`, `engine`);
+- on current 3-in-1 images, the embedded queue health response and absence of duplicate bridge/downloader daemons; on older images, both standalone services;
 - UI hook injection and QML pack replacement under live `engine.service`;
 - HTTP API health (`stream-sync` UI endpoint at `127.0.0.1:8080/v1/enginex/ui`);
 - absence of failed systemd units and unit journal errors.

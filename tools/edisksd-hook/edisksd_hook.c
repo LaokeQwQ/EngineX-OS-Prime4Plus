@@ -73,6 +73,7 @@
 #define KILL_REAP_MS INT64_C(1000)
 #endif
 #define HFSPLUS_MAGIC 0x482b
+#define EXT4_SUPER_MAGIC_VALUE 0xef53
 #define FUSE_SUPER_MAGIC 0x65735546
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
 #define APFS_FUSE_FSTYPE "fuse.apfs"
@@ -474,66 +475,40 @@ static int newer(const struct stat *a,const struct stat *b) {
     return a->st_mtim.tv_sec!=b->st_mtim.tv_sec?a->st_mtim.tv_sec>b->st_mtim.tv_sec:a->st_mtim.tv_nsec>b->st_mtim.tv_nsec;
 }
 static struct owned_view *find_view(const char *,const char *);
-static int dir_bytes_bounded(int dirfd,int64_t deadline,unsigned depth,uint64_t stop_at,uint64_t *bytes) {
-    if(depth>64)return 0;
-    int copyfd=openat(dirfd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(copyfd<0)return -1;
-    DIR *dir=fdopendir(copyfd);if(!dir){close(copyfd);return -1;}
-    int rc=0;struct dirent *e;
-    for(;;) {
-        errno=0;e=HOOK_READDIR(dir);if(!e){if(errno)rc=-1;break;}
-        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
-        if(budget(deadline)){rc=-1;break;}
-        if(stop_at&&*bytes>=stop_at)break;
-        struct stat st;
-        if(fstatat(dirfd,e->d_name,&st,AT_SYMLINK_NOFOLLOW))continue;
-        if(S_ISREG(st.st_mode)) {
-            uint64_t sz=(uint64_t)st.st_size;
-            *bytes=(*bytes>UINT64_MAX-sz)?UINT64_MAX:(*bytes+sz);
-            if(stop_at&&*bytes>=stop_at)break;
-        } else if(S_ISDIR(st.st_mode)) {
-            int sub=openat(dirfd,e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-            if(sub<0)continue;
-            rc=dir_bytes_bounded(sub,deadline,depth+1,stop_at,bytes);
-            close(sub);
-            if(rc)break;
-        }
-    }
-    int saved=errno;closedir(dir);errno=saved;return rc;
-}
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
-// stick whose view is up. *total (when asked): bytes of all that may go, stopping
-// once stop_at (if non-zero) is reached or deadline expires.
-static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t stop_at,char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
+// stick whose view is up. Count whole generations only until we cover the
+// deficit. Continue comparing dates for the LRU, within the same seed budget.
+static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
+                             char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
-    struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;int timed_out=0;
+    struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;
     while((e=readdir(d))) {
-        if(budget(deadline)){timed_out=1;break;}
+        if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
         struct owned_view *live=find_view(NULL,e->d_name);if(live){free(live);continue;}
         int id=openat(dirfd(d),e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(id<0)continue;
         DIR *g=fdopendir(id);if(!g){close(id);continue;}struct dirent *l;
         while((l=readdir(g))) {
-            if(budget(deadline)){timed_out=1;break;}
+            if(budget(deadline))break;
             struct stat st;char path[PATH_MAX];
             if(!seeded_ok(l->d_name)||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
             if(snprintf(path,sizeof path,"%s/%s/%s",cache,e->d_name,l->d_name)>=(int)sizeof path)continue;
-            if(total&&(!stop_at||*total<stop_at)) {
+            if(total&&*total<deficit) {
                 int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
                 if(fd>=0) {
-                    if(dir_bytes_bounded(fd,deadline,0,stop_at,total)&&errno==ETIMEDOUT){close(fd);timed_out=1;break;}
+                    uint64_t n=0;
+                    if(!copy_tree(fd,-1,deadline,0,&n))
+                        *total = n >= deficit - *total ? deficit : *total + n;
                     close(fd);
                 }
             }
             if(!*name_out||newer(&best_st,&st)){best_st=st;snprintf(id_out,NAME_MAX+1,"%s",e->d_name);snprintf(name_out,NAME_MAX+1,"%s",l->d_name);}
         }
         closedir(g);
-        if(timed_out)break;
     }
-    closedir(d);
-    if(timed_out){errno=ETIMEDOUT;return -1;}
-    return *name_out?0:-1;
+    closedir(d);return *name_out&&!budget(deadline)?0:-1;
 }
 // /data keeps HFS_CACHE_RESERVE free after a seed of `bytes`: Engine's own
 // settings, EngineX state and OTA downloads live there too (BH-G1-6). Unused
@@ -547,18 +522,14 @@ static int have_room(const char *cache,const char *identity,uint64_t bytes,int64
         if(need<bytes)break;
         if(avail>=need)return 0;
         if(private_ns)break;
-        if(!checked) {
-            uint64_t total=0,deficit=need-avail;
-            errno=0;
-            if(oldest_generation(cache,identity,&total,deficit,id,name,deadline)){if(errno==ETIMEDOUT)return -1;break;}
-            if(total<deficit)break;
-            checked=1;
-        } else {
-            errno=0;
-            if(oldest_generation(cache,identity,NULL,0,id,name,deadline)){if(errno==ETIMEDOUT)return -1;break;}
-        }
+        uint64_t total=0,deficit=need-avail;
+        int rc=oldest_generation(cache,identity,checked?NULL:&total,deficit,id,name,deadline);
+        if(budget(deadline))return -1; // never begin an eviction on a timed-out scan
+        if(rc||(!checked&&total<deficit))break;
+        checked=1;
         int fd=open(cache,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)break;
         int g=openat(fd,id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(g>=0&&budget(deadline)){close(g);close(fd);errno=ETIMEDOUT;return -1;}
         if(g>=0){remove_tree(g,name);close(g);unlinkat(fd,id,AT_REMOVEDIR);note("reclaimed an unused HFS library of",id,0);}
         close(fd);if(g<0)break;
     }
@@ -649,11 +620,11 @@ static int seed_library(const char *target,const char *identity,char library[PAT
         if(src>=0)close(src);
         if(safe_path(library,0)||!S_ISDIR(st.st_mode)){errno=ELOOP;return -1;}
         int fd=open(library,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return -1;
-        int rc=validate_library_shallow(fd,deadline);int saved=errno;close(fd);errno=saved;
+        int rc=copy_tree(fd,-1,deadline,0,NULL);close(fd);
         if(!rc){snprintf(seeded_as,sizeof seeded_as,"%s",name);touch_library(library);}
         return rc;
     }
-    if(errno!=ENOENT||have_room(cache,identity,bytes,deadline)){if(src>=0)close(src);return -1;}
+    if(errno!=ENOENT||have_room(cache,identity,bytes,deadline)){int saved=errno;if(src>=0)close(src);errno=saved;return -1;}
     if(snprintf(stage,sizeof stage,"%s/.seed-XXXXXX",root)>=(int)sizeof stage){if(src>=0)close(src);errno=ENAMETOOLONG;return -1;}
     if(!mkdtemp(stage)){if(src>=0)close(src);return -1;}
     int dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),rc=dst<0?-1:0;
@@ -793,21 +764,22 @@ static int mirror_artwork(int lib,const char *library,const char *source,int64_t
         unlinkat(dst,e->d_name,0);
         int linked=0;
         for(int i=0;!linked&&i<nsib;i++)linked=same_size(sib[i],e->d_name,st.st_size)&&!linkat(sib[i],e->d_name,dst,e->d_name,0);
-        if(linked)continue;
+        if(linked){copied=1;continue;}
         struct statvfs v;
         if(!private_ns||fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<HFS_CACHE_RESERVE+(uint64_t)st.st_size){complete=0;break;}
         int in=openat(src,e->d_name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         unlinkat(dst,".mirror.tmp",0);
         int out=in<0?-1:openat(dst,".mirror.tmp",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         int rc=out<0?-1:mirror_copy(in,out,deadline);
-        if(!rc&&out>=0&&fdatasync(out))rc=-1;
+        // A delayed write error must not publish a full-size but incomplete cover.
+        if(!rc&&fdatasync(out))rc=-1;
         if(out>=0&&close(out))rc=-1;
         if(in>=0)close(in);
         if(rc||renameat(dst,".mirror.tmp",dst,e->d_name)){unlinkat(dst,".mirror.tmp",0);complete=0;break;}
         copied=1;
     }
     if(d){if(errno&&complete)complete=0;closedir(d);}
-    if(copied)fsync(dst);
+    if(copied&&fsync(dst))complete=0;
     for(int i=0;i<nsib;i++)close(sib[i]);
     close(src);close(dst);return complete?0:1;
 }
@@ -1116,19 +1088,10 @@ static int kill_and_reap_bounded(pid_t pid,int pgrp,const char *what,const char 
     record_abandoned(pid,starttime);
     return 0;
 }
-static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remaining_ms) {
+static int run(char *const argv[],int64_t deadline) {
     if(budget(deadline))return -1;
-    char rem_buf[32]="";
-    if(remaining_ms>0)snprintf(rem_buf,sizeof rem_buf,"%lld",(long long)remaining_ms);
     pid_t pid=fork();if(pid<0)return -1;
-    if(!pid){
-        setpgid(0,0);
-        unsetenv("LD_PRELOAD");
-        setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
-        if(rem_buf[0])setenv("ENGINEX_HOOK_REMAINING_MS",rem_buf,1);
-        execv(argv[0],argv);
-        _exit(127);
-    }
+    if(!pid){setpgid(0,0);unsetenv("LD_PRELOAD");setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);execv(argv[0],argv);_exit(127);}
     setpgid(pid,pid);
     for(;;){int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid){
@@ -1140,7 +1103,6 @@ static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remain
         if(budget(deadline)){(void)kill_and_reap_bounded(pid,1,"helper process did not exit after SIGKILL, abandoning wait on",argv[0]);errno=ETIMEDOUT;return -1;}usleep(20000);
     }
 }
-static int run(char *const argv[],int64_t deadline) { return run_with_remaining(argv,deadline,0); }
 #ifndef SYSTEMCTL_PATH
 #define SYSTEMCTL_PATH "/bin/systemctl"
 #endif
@@ -1259,9 +1221,6 @@ static const char *lklfuse_path(void) {
 #ifndef LKLFUSE_WAIT_EXIT_MS
 #define LKLFUSE_WAIT_EXIT_MS INT64_C(15000)
 #endif
-#ifndef LKLFUSE_UNMOUNT_TIMEOUT_MS
-#define LKLFUSE_UNMOUNT_TIMEOUT_MS LKLFUSE_WAIT_EXIT_MS
-#endif
 // Read-only APFS through apfs-fuse (no APFS in the deck kernel; FUSE is built in).
 #ifndef APFS_FUSE_SYSTEM
 #define APFS_FUSE_SYSTEM "/usr/bin/apfs-fuse"
@@ -1283,6 +1242,68 @@ static const char *apfs_fuse_path(void) {
 #ifndef APFS_FUSE_MOUNT_TIMEOUT_MS
 #define APFS_FUSE_MOUNT_TIMEOUT_MS INT64_C(10000)
 #endif
+// Read-only APFS where the kernel has no FUSE (AZ04: PRIME 4 G2, SYSTEM ONE). apfs-shadow
+// (cmd/apfs-shadow) serves the volume through the kernel's own ext4: a metadata image on /data whose
+// file extents point at the APFS blocks, glued to the stick with dm-linear. It is a lab prototype:
+// it runs only from the data bundle and only when the opt-in file exists, and never when apfs-fuse
+// is there. Like apfs-fuse it mounts on the stage and stays until the volume is unmounted, so the
+// rest of the APFS flow (record, library view, Eject, pull) is shared.
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifndef APFS_SHADOW_BUNDLE
+#define APFS_SHADOW_BUNDLE "/data/enginex/bundle/bin/apfs-shadow"
+#endif
+#ifndef APFS_SHADOW_OPT_IN
+#define APFS_SHADOW_OPT_IN "/data/enginex/apfs-shadow.enable"
+#endif
+#ifndef APFS_SHADOW_META_DIR
+#define APFS_SHADOW_META_DIR "/data/enginex/apfs-shadow"
+#endif
+// The mapper name apfs-shadow gives every device it creates (internal/shadowmount MapperPrefix).
+#define APFS_SHADOW_MAPPER_PREFIX "enginex-apfs-"
+// Opt-in policy for AZ04 shadow APFS (off by default):
+// 1. If settings.conf has apfs_shadow=<val>, that setting is authoritative (1/true = on, else off).
+// 2. Otherwise fall back to the lab marker file /data/enginex/apfs-shadow.enable.
+// Fails closed (off) on read error or missing executable binary.
+static const char *apfs_shadow_enabled_cfg(const char *settings_path,const char *opt_in,const char *bin) {
+    if(!bin||access(bin,X_OK)!=0)return NULL;
+    if(settings_path&&*settings_path) {
+        FILE *f=fopen(settings_path,"re");
+        if(f) {
+            char *line=NULL;size_t cap=0;int found=0,on=0;
+            while(getline(&line,&cap,f)>=0) {
+                line[strcspn(line,"\r\n")]=0;
+                if(strncmp(line,"apfs_shadow=",12))continue;
+                const char *val=line+12;
+                found=1;
+                on=(!strcmp(val,"1")||!strcasecmp(val,"true"));
+            }
+            if(!feof(f)){found=1;on=0;}
+            free(line);fclose(f);
+            if(found)return on?bin:NULL;
+        } else if(errno!=ENOENT) {
+            return NULL;
+        }
+    }
+    return (opt_in&&!access(opt_in,F_OK))?bin:NULL;
+}
+#ifndef APFS_SHADOW_PATH
+static const char *apfs_shadow_path(void){return apfs_shadow_enabled_cfg(MEDIA_SETTINGS,APFS_SHADOW_OPT_IN,APFS_SHADOW_BUNDLE);}
+#define APFS_SHADOW_PATH apfs_shadow_path
+#endif
+// A Go runtime reserves several hundred MiB of address space before it allocates anything; its heap
+// is bounded inside the program (memory limit, and limits on what it reads from the volume).
+#ifndef APFS_SHADOW_AS_LIMIT_BYTES
+#define APFS_SHADOW_AS_LIMIT_BYTES (1024ULL * 1024ULL * 1024ULL)
+#endif
+// The driver for this deck: apfs-fuse where it exists, else apfs-shadow when opted in.
+static const char *apfs_driver(int *shadow) {
+    const char *drv=APFS_FUSE_PATH();
+    *shadow=0;
+    if(!drv&&(drv=APFS_SHADOW_PATH()))*shadow=1;
+    return drv;
+}
 #ifndef GEN1_ROOTFS_MARKER
 #define GEN1_ROOTFS_MARKER "/etc/enginex/release-tag"
 #endif
@@ -1297,6 +1318,9 @@ static const char *apfs_fuse_path(void) {
 #endif
 #ifndef SYS_DEV_BLOCK_DIR
 #define SYS_DEV_BLOCK_DIR "/sys/dev/block"
+#endif
+#ifndef SYS_BLOCK_DIR
+#define SYS_BLOCK_DIR "/sys/block"
 #endif
 #ifndef HOOK_UNAME
 #define HOOK_UNAME uname
@@ -1334,12 +1358,6 @@ static const char *apfs_fuse_path(void) {
 #endif
 #ifndef REAL_MNT_CONTEXT_SET_OPTIONS
 #define REAL_MNT_CONTEXT_SET_OPTIONS() ((int (*)(struct libmnt_context *,const char *))dlsym(RTLD_NEXT,"mnt_context_set_options"))
-#endif
-#ifndef REAL_MNT_CONTEXT_GET_OPTIONS
-#define REAL_MNT_CONTEXT_GET_OPTIONS() ((const char *(*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_get_options"))
-#endif
-#ifndef REAL_MNT_CONTEXT_APPEND_OPTIONS
-#define REAL_MNT_CONTEXT_APPEND_OPTIONS() ((int (*)(struct libmnt_context *,const char *))dlsym(RTLD_NEXT,"mnt_context_append_options"))
 #endif
 #ifndef REAL_MNT_CONTEXT_ENABLE_LAZY
 #define REAL_MNT_CONTEXT_ENABLE_LAZY() ((int (*)(struct libmnt_context *,int))dlsym(RTLD_NEXT,"mnt_context_enable_lazy"))
@@ -1516,36 +1534,6 @@ int mnt_context_set_options(struct libmnt_context *ctx,const char *optstr) {
     pthread_mutex_unlock(&ctx_lock);
     return real(ctx,optstr);
 }
-int mnt_context_append_options(struct libmnt_context *ctx,const char *optstr) {
-    int (*real)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_APPEND_OPTIONS();
-    if(!real)return -ENOSYS;
-    int rc=real(ctx,optstr);
-    if(!rc) {
-        const char *(*get_opt)(struct libmnt_context *)=REAL_MNT_CONTEXT_GET_OPTIONS();
-        const char *cur=get_opt?get_opt(ctx):NULL;
-        pthread_mutex_lock(&ctx_lock);
-        struct hfs_ctx_state *s=ctx_slot(ctx,1);
-        if(s) {
-            if(cur) {
-                s->has_opts=1;
-                snprintf(s->opts,sizeof s->opts,"%s",cur);
-            } else if(optstr&&*optstr) {
-                if(s->has_opts&&s->opts[0]) {
-                    size_t len=strlen(s->opts);
-                    if(len+1+strlen(optstr)<sizeof s->opts) {
-                        s->opts[len]=',';
-                        snprintf(s->opts+len+1,sizeof s->opts-len-1,"%s",optstr);
-                    }
-                } else {
-                    s->has_opts=1;
-                    snprintf(s->opts,sizeof s->opts,"%s",optstr);
-                }
-            }
-        }
-        pthread_mutex_unlock(&ctx_lock);
-    }
-    return rc;
-}
 void mnt_free_context(struct libmnt_context *ctx) {
     void (*real)(struct libmnt_context *)=REAL_MNT_FREE_CONTEXT();
     pthread_mutex_lock(&ctx_lock);
@@ -1628,12 +1616,26 @@ static int hfs_dev_present_probe(const char *target,const char *ctx_source) {
 #ifndef HFS_DEV_PRESENT
 #define HFS_DEV_PRESENT hfs_dev_present_probe
 #endif
+// A shadow APFS mount is ext4 on a mapper that apfs-shadow named.
+static int apfs_shadow_mapper_name(const char *name){return name&&!strncmp(name,APFS_SHADOW_MAPPER_PREFIX,sizeof APFS_SHADOW_MAPPER_PREFIX-1);}
+static int apfs_shadow_mount(const char *target) {
+    char majmin[32]="",path[96],name[160];
+    if(mountinfo_lookup(target,NULL,0,majmin,sizeof majmin,NULL,0)||!*majmin)return 0;
+    if(snprintf(path,sizeof path,"/sys/dev/block/%s/dm/name",majmin)>=(int)sizeof path)return 0;
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return 0;
+    ssize_t n=read(fd,name,sizeof name-1);close(fd);
+    if(n<=0)return 0;
+    name[n]=0;
+    return apfs_shadow_mapper_name(name);
+}
 // The mount tests replace these; a bind mount is never HFS+ nor a block device.
 #ifndef HFS_READONLY
-// Also an APFS volume mounted read-only through apfs-fuse: it gets the same writable library view.
+// Also an APFS volume mounted read-only through apfs-fuse or apfs-shadow: it gets the same writable
+// library view. A shadow mount is ext4 on a mapper that apfs-shadow named.
 static int hfs_readonly(const char *target) {
     struct statfs f;struct statvfs v;char ft[64]="";
     if(!statfs(target,&f)&&f.f_type==FUSE_SUPER_MAGIC)return !mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,APFS_FUSE_FSTYPE);
+    if(!statfs(target,&f)&&f.f_type==EXT4_SUPER_MAGIC_VALUE)return !statvfs(target,&v)&&(v.f_flag&ST_RDONLY)&&apfs_shadow_mount(target);
     if(statfs(target,&f)||f.f_type!=HFSPLUS_MAGIC||statvfs(target,&v)||!(v.f_flag&ST_RDONLY))return 0;
     if(!mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,"ufsd"))return 0;
     return 1;
@@ -1922,116 +1924,6 @@ static int has_opt_token(const char *opts,const char *tok) {
         if(!comma)break;
         p=comma+1;
     }
-    return 0;
-}
-static int has_opt_prefix(const char *opts,const char *pfx) {
-    if(!opts)return 0;
-    size_t plen=strlen(pfx);const char *p=opts;
-    while(*p) {
-        const char *comma=strchr(p,',');size_t len=comma?(size_t)(comma-p):strlen(p);
-        if(len>=plen&&!strncmp(p,pfx,plen))return 1;
-        if(!comma)break;
-        p=comma+1;
-    }
-    return 0;
-}
-struct utf8_ctx_backup {
-    int active;
-    int has_fstype,set_by_fstype,has_opts,has_disable_helpers,disable_helpers,has_lazy,lazy,asked_lazy,has_mflags;
-    unsigned long orig_mflags;
-    char orig_source[PATH_MAX],orig_target[PATH_MAX],orig_fstype[64],orig_opts[512];
-};
-// Ensure UTF-8 filename decoding on removable FAT/exFAT/NTFS volumes without breaking VFAT
-// case-insensitivity (vfat uses utf8=1, never iocharset=utf8; exfat/ntfs3 use iocharset=utf8).
-static int ensure_utf8_mount_opts(struct libmnt_context *ctx,struct utf8_ctx_backup *bk) {
-    memset(bk,0,sizeof *bk);
-    char ft[64]="",orig[512]="";
-    int has_ft=0,set_by_ft=0,has_opts=0,has_dis=0,dis=0,has_lazy=0,lazy=0,asked_lazy=0;
-    pthread_mutex_lock(&ctx_lock);
-    struct hfs_ctx_state *s=ctx_slot(ctx,0);
-    if(s) {
-        has_ft=s->has_fstype;set_by_ft=s->set_by_fstype;
-        snprintf(ft,sizeof ft,"%s",s->fstype);
-        has_opts=s->has_opts;
-        if(s->has_opts)snprintf(orig,sizeof orig,"%s",s->opts);
-        has_dis=s->has_disable_helpers;dis=s->disable_helpers;
-        has_lazy=s->has_lazy;lazy=s->lazy;asked_lazy=s->asked_lazy;
-    }
-    pthread_mutex_unlock(&ctx_lock);
-    if(!has_ft||!*ft)return 0;
-    const char *(*get_opt)(struct libmnt_context *)=REAL_MNT_CONTEXT_GET_OPTIONS();
-    const char *live_opts=get_opt?get_opt(ctx):NULL;
-    if(live_opts) {
-        if(strlen(live_opts)>=sizeof orig)return 0;
-        snprintf(orig,sizeof orig,"%s",live_opts);
-        has_opts=1;
-    }
-    const char *add=NULL;
-    if(!strcmp(ft,"exfat")||!strcmp(ft,"ntfs3")) {
-        if(!has_opt_prefix(orig,"iocharset="))add="iocharset=utf8";
-    } else if(!strcmp(ft,"vfat")) {
-        if(!has_opt_token(orig,"utf8")&&!has_opt_prefix(orig,"utf8=")&&!has_opt_token(orig,"iocharset=utf8"))add="utf8=1";
-    }
-    if(!add)return 0;
-    const char *src=mnt_context_get_source(ctx),*tgt=mnt_context_get_target(ctx);
-    if(src&&snprintf(bk->orig_source,sizeof bk->orig_source,"%s",src)>=(int)sizeof bk->orig_source)return 0;
-    if(tgt&&snprintf(bk->orig_target,sizeof bk->orig_target,"%s",tgt)>=(int)sizeof bk->orig_target)return 0;
-    unsigned long orig_mf=0;
-    int (*get_mf)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
-    if(get_mf&&!get_mf(ctx,&orig_mf)){bk->has_mflags=1;bk->orig_mflags=orig_mf;}
-    char next[512];
-    int n=*orig?snprintf(next,sizeof next,"%s,%s",orig,add):snprintf(next,sizeof next,"%s",add);
-    if(n<0||(size_t)n>=sizeof next)return 0;
-    int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
-    if(!set_opt||set_opt(ctx,next))return 0;
-    bk->active=1;
-    bk->has_fstype=has_ft;bk->set_by_fstype=set_by_ft;
-    snprintf(bk->orig_fstype,sizeof bk->orig_fstype,"%s",ft);
-    bk->has_opts=has_opts;
-    snprintf(bk->orig_opts,sizeof bk->orig_opts,"%s",orig);
-    bk->has_disable_helpers=has_dis;bk->disable_helpers=dis;
-    bk->has_lazy=has_lazy;bk->lazy=lazy;bk->asked_lazy=asked_lazy;
-    pthread_mutex_lock(&ctx_lock);
-    s=ctx_slot(ctx,1);
-    if(s){s->has_opts=1;snprintf(s->opts,sizeof s->opts,"%s",next);}
-    pthread_mutex_unlock(&ctx_lock);
-    return 1;
-}
-static int utf8_restore_ctx(struct libmnt_context *ctx,const struct utf8_ctx_backup *bk) {
-    if(!bk||!bk->active)return -1;
-    int (*reset_ctx)(struct libmnt_context *)=REAL_MNT_RESET_CONTEXT();
-    int (*set_src)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_SOURCE();
-    int (*set_tgt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_TARGET();
-    int (*dis_hlp)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_DISABLE_HELPERS();
-    int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
-    int (*set_mf)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
-    int (*set_pat)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_FSTYPE_PATTERN();
-    int (*set_ft)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_FSTYPE();
-    int (*set_opt)(struct libmnt_context *,const char *)=REAL_MNT_CONTEXT_SET_OPTIONS();
-    if(!reset_ctx||!set_src||!set_tgt||reset_ctx(ctx))return -1;
-    if(*bk->orig_source&&set_src(ctx,bk->orig_source))return -1;
-    if(*bk->orig_target&&set_tgt(ctx,bk->orig_target))return -1;
-    if(bk->has_disable_helpers&&dis_hlp&&dis_hlp(ctx,bk->disable_helpers))return -1;
-    if(bk->has_lazy&&set_lazy&&set_lazy(ctx,bk->lazy))return -1;
-    if(bk->has_mflags&&bk->orig_mflags&&set_mf&&set_mf(ctx,bk->orig_mflags))return -1;
-    if(bk->has_fstype&&*bk->orig_fstype) {
-        if(bk->set_by_fstype){if(set_ft&&set_ft(ctx,bk->orig_fstype))return -1;}
-        else{if(set_pat&&set_pat(ctx,bk->orig_fstype))return -1;}
-    }
-    if(bk->has_opts&&set_opt&&set_opt(ctx,*bk->orig_opts?bk->orig_opts:NULL))return -1;
-    pthread_mutex_lock(&ctx_lock);
-    struct hfs_ctx_state *cs=ctx_slot(ctx,1);
-    if(cs) {
-        memset(cs,0,sizeof *cs);
-        cs->ctx=ctx;
-        cs->has_fstype=bk->has_fstype;cs->set_by_fstype=bk->set_by_fstype;
-        snprintf(cs->fstype,sizeof cs->fstype,"%s",bk->orig_fstype);
-        cs->has_opts=bk->has_opts;
-        snprintf(cs->opts,sizeof cs->opts,"%s",bk->orig_opts);
-        cs->has_disable_helpers=bk->has_disable_helpers;cs->disable_helpers=bk->disable_helpers;
-        cs->has_lazy=bk->has_lazy;cs->lazy=bk->lazy;cs->asked_lazy=bk->asked_lazy;
-    }
-    pthread_mutex_unlock(&ctx_lock);
     return 0;
 }
 static int build_hfs_opts(char *out,size_t outsz,const char *orig,int rw,int force) {
@@ -2486,7 +2378,7 @@ static int after_mount_at(const char *mount_path,const char *label_target,const 
     }
     release_post(); // the visible tree is final; a bridge or guardian run below must not hold edisksd's monitor
     int done=0;
-    if(pioneer&&mode!=MOUNT_POST){const char *rb=RB_BRIDGE_PATH();int64_t left=deadline-now_ms();char *const a[]={(char *)rb,"--mount-path",(char *)mount_path,NULL};int bridge_rc=run_with_remaining(a,deadline,left>0?left:1);if(!bridge_rc)done=CONVERTED;else{int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));if(errno==ETIMEDOUT){done=TIMED_OUT;set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");note("bridge timed out on",label_target,errno);if(mode!=MOUNT_PRE)start_import(label_target);}else{set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");note("bridge failed on",label_target,errno);}}}
+    if(pioneer&&mode!=MOUNT_POST){const char *rb=RB_BRIDGE_PATH();char remaining[32];int64_t left=deadline-now_ms();snprintf(remaining,sizeof remaining,"%lld",(long long)(left>0?left:1));setenv("ENGINEX_HOOK_REMAINING_MS",remaining,1);char *const a[]={(char *)rb,"--mount-path",(char *)mount_path,NULL};int bridge_rc=run(a,deadline);unsetenv("ENGINEX_HOOK_REMAINING_MS");if(!bridge_rc)done=CONVERTED;else{int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));if(errno==ETIMEDOUT){done=TIMED_OUT;set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");note("bridge timed out on",label_target,errno);if(mode!=MOUNT_PRE)start_import(label_target);}else{set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");note("bridge failed on",label_target,errno);}}}
     if(heal) {
 		char timeout[32];
 		int64_t left=deadline-now_ms();
@@ -2558,9 +2450,8 @@ static int private_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_co
     // mount ends without libmount. Its record goes to a utab of its own.
     mkdir(UTAB_DIR,0755);
     if(mount("edisksd-hook",UTAB_DIR,"tmpfs",MS_NODEV|MS_NOSUID|MS_NOEXEC,"mode=0755,size=64k"))note("no private utab for the pre-mount of",target,errno);
-    return real(ctx)||mnt_context_get_status(ctx)!=1?-2:0;
+    return real(ctx)||mnt_context_get_status(ctx)!=1?-1:0;
 }
-#define PREMOUNT_MOUNT_FAILED 5
 // Mount the volume in a private namespace and convert (or heal) it there.
 // Returns 1 when the stick held a rekordbox export and rb-bridge finished, 2
 // when it held one but the conversion did not finish (or is known not to) or no
@@ -2712,8 +2603,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
     if(!pid) {
         private_ns=1;seeded_as[0]=0;
-        int pm=private_mount(ctx,real,target);
-        if(pm)_exit(pm==-2?PREMOUNT_MOUNT_FAILED:0);
+        if(private_mount(ctx,real,target))_exit(0);
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
         // the visible mount would repeat on a cold cache inside the same budget.
@@ -3134,13 +3024,9 @@ static int hfs_gen2_wait_exit(pid_t pid,uint64_t starttime,int64_t wait_ms) {
     return 0;
 }
 static void hfs_gen2_kill_and_reap(pid_t pid,uint64_t starttime) {
-    reap_abandoned();
     if(pid<=0||!hfs_gen2_pid_alive(pid,starttime))return;
-    uint64_t st_time=starttime?starttime:(private_ns?0:pid_starttime_any_state(pid,NULL));
-    (void)HOOK_KILL(pid,SIGKILL);
-    if(hfs_gen2_wait_exit(pid,starttime,KILL_REAP_MS)) {
-        record_abandoned(pid,st_time);
-    }
+    (void)kill(pid,SIGKILL);
+    (void)hfs_gen2_wait_exit(pid,starttime,1000);
 }
 static void hfs_gen2_teardown_stage(const char *anchor,const char *stage,pid_t pid) {
     int stage_err=stage&&safe_path(stage,0)?errno:0;
@@ -3161,9 +3047,6 @@ static int hfs_gen2_source_pulled(const struct hfs_gen2_mount *rec) {
     struct stat st;
     if(stat(rec->source,&st))return 1;
     if(rec->dev_maj||rec->dev_min) {
-        char sysblk[PATH_MAX];struct stat sst;
-        if(snprintf(sysblk,sizeof sysblk,"%s/%u:%u",SYS_DEV_BLOCK_DIR,rec->dev_maj,rec->dev_min)<(int)sizeof sysblk&&
-           lstat(sysblk,&sst)&&errno==ENOENT)return 1;
         if(!S_ISBLK(st.st_mode)||st.st_rdev!=makedev(rec->dev_maj,rec->dev_min))return 1;
     }
     int fd=open(rec->source,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
@@ -3184,8 +3067,6 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
     uint32_t dev_min=S_ISBLK(st.st_mode)?(uint32_t)minor(st.st_rdev):0;
     char lkl_opts[1024];
     if(hfs_gen2_build_opts(lkl_opts,sizeof lkl_opts,source,bk->orig_opts,bk->orig_mflags,bk->is_journaled))return -1;
-    int64_t pre_cap=deadline-POST_RESERVE_MS;
-    if(pre_cap<=now_ms()){errno=ETIMEDOUT;return -1;}
     if(secure_runtime())return -1;
     char anchor[PATH_MAX],stage[PATH_MAX];
     if(snprintf(anchor,sizeof anchor,"%s/lkl-XXXXXX",RUN_ROOT)>=(int)sizeof anchor||!mkdtemp(anchor))return -1;
@@ -3206,7 +3087,7 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
     }
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-LKLFUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+LKLFUSE_MOUNT_TIMEOUT_MS);
-    if(pre_cap<m_dl)m_dl=pre_cap;
+    if(deadline-POST_RESERVE_MS<m_dl&&deadline-POST_RESERVE_MS>m_now)m_dl=deadline-POST_RESERVE_MS;
     uint32_t fuse_maj=0,fuse_min=0;int mounted=0;uint64_t pid_starttime=0;char majmin[32]="";
     for(;;) {
         if(!mountinfo_lookup(stage,NULL,0,majmin,sizeof majmin,NULL,0)) {
@@ -3222,7 +3103,7 @@ static int hfs_gen2_mount_flow(struct libmnt_context *ctx,const struct hfs_ctx_b
     if(!mounted) {
         if(pid>0)hfs_gen2_kill_and_reap(pid,0);
         hfs_gen2_cleanup_anchor(anchor,stage);
-        errno=pid>0?ETIMEDOUT:EIO;return -1;
+        return -1;
     }
     if(!hfs_gen2_pid_alive(pid,pid_starttime)) {
         hfs_gen2_teardown_stage(anchor,stage,pid);
@@ -3287,11 +3168,13 @@ static int apfs_requested(struct libmnt_context *ctx,const char *source) {
     if(has&&*ft)return has_opt_token(ft,"apfs");
     return apfs_probe_signature(source);
 }
-static void apfs_apply_limits(void) {
+static void apfs_apply_limits(int shadow) {
     setenv("MALLOC_ARENA_MAX","1",1);
     hfs_gen2_cap_rlimit(RLIMIT_STACK,LKLFUSE_STACK_LIMIT_BYTES);
 #if APFS_FUSE_AS_LIMIT_BYTES > 0
-    hfs_gen2_cap_rlimit(RLIMIT_AS,APFS_FUSE_AS_LIMIT_BYTES);
+    hfs_gen2_cap_rlimit(RLIMIT_AS,shadow?APFS_SHADOW_AS_LIMIT_BYTES:APFS_FUSE_AS_LIMIT_BYTES);
+#else
+    (void)shadow;
 #endif
     struct sched_param sp={.sched_priority=0};
     (void)sched_setscheduler(0,SCHED_OTHER,&sp);
@@ -3305,9 +3188,10 @@ static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned
     return 0;
 }
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
-// 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
-static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window) {
-    const char *drv=APFS_FUSE_PATH();
+// 0: the APFS volume is mounted on target, pre-vis + view setup completed (unless pure_ro), and post_lock has been released.
+static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window,int pure_ro) {
+    int shadow=0;
+    const char *drv=apfs_driver(&shadow);
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
     if(!drv){errno=ENOENT;return -1;}
     if(!source||!target||!volume(target)||safe_path(target,0)||source[0]!='/'||strchr(source,',')||strchr(source,'\\')){errno=EINVAL;return -1;}
@@ -3325,8 +3209,6 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     if(get_mf&&get_mf(ctx,&orig_mflags))orig_mflags=0;
     char apfs_opts[128];
     if(apfs_build_opts(apfs_opts,sizeof apfs_opts,orig_opts,orig_mflags))return -1;
-    int64_t pre_cap=deadline-POST_RESERVE_MS;
-    if(pre_cap<=now_ms()){errno=ETIMEDOUT;return -1;}
     if(secure_runtime())return -1;
     char anchor[PATH_MAX],stage[PATH_MAX];
     if(snprintf(anchor,sizeof anchor,"%s/apfs-XXXXXX",RUN_ROOT)>=(int)sizeof anchor||!mkdtemp(anchor))return -1;
@@ -3339,18 +3221,22 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     if(!pid) {
         setpgid(0,0);unsetenv("LD_PRELOAD");
         setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
-        apfs_apply_limits();
+        apfs_apply_limits(shadow);
         int dn=open("/dev/null",O_RDWR|O_CLOEXEC);
         if(dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);if(dn>2)close(dn);}
         if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))_exit(126);
         // -d 1: errors only, and apfs-fuse stays in the foreground (it daemonizes only at -d 0),
         // so this pid is the driver.
         char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,"--",(char *)source,stage,NULL};
-        execv(argv[0],argv);_exit(127);
+        // apfs-shadow reads only noexec from the options; its mount is always ro,nosuid,nodev.
+        char *const shadow_argv[]={(char *)drv,"mount","--meta-dir",APFS_SHADOW_META_DIR,"-o",apfs_opts,"--",(char *)source,stage,NULL};
+        if(shadow)execv(shadow_argv[0],shadow_argv);
+        else execv(argv[0],argv);
+        _exit(127);
     }
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-APFS_FUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+APFS_FUSE_MOUNT_TIMEOUT_MS);
-    if(pre_cap<m_dl)m_dl=pre_cap;
+    if(deadline-POST_RESERVE_MS<m_dl&&deadline-POST_RESERVE_MS>m_now)m_dl=deadline-POST_RESERVE_MS;
     uint32_t fuse_maj=0,fuse_min=0;int mounted=0;uint64_t pid_starttime=0;char majmin[32]="";
     for(;;) {
         if(!mountinfo_lookup(stage,NULL,0,majmin,sizeof majmin,NULL,0)) {
@@ -3375,7 +3261,10 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     int64_t pre_dl=deadline-POST_RESERVE_MS;
     int pre=0;
     seeded_hint[0]=0;
-    if(budget(pre_dl)) {
+    if(pure_ro) {
+        // #466/#477: DJ asked for pure read-only; skip rekordbox conversion and writable /data overlay.
+        pre=0;
+    } else if(budget(pre_dl)) {
         note("no time left to convert before the mount on",target,0);
         pre=2;
     } else {
@@ -3440,21 +3329,24 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     (void)umount2(anchor,UMOUNT_NOFOLLOW);
     rmdir(anchor);
     mnt_context_set_syscall_status(ctx,0);
-    note("APFS volume mounted read-only through apfs-fuse on",target,0);
+    note(shadow?"APFS volume mounted read-only through apfs-shadow on":"APFS volume mounted read-only through apfs-fuse on",target,0);
     clear_eject(EJECTED,target);clear_eject(EJECTING,target);
-    after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
-    if(pre==4)start_import(target);
+    if(!pure_ro) {
+        after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
+        if(pre==4)start_import(target);
+    } else {
+        release_post();
+    }
     return 0;
 }
-static void pending_mount_add(const char *path,int delta);
 static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *rec,int (*real)(struct libmnt_context *)) {
     int lazy=0;
     pthread_mutex_lock(&ctx_lock);
     struct hfs_ctx_state *s=ctx_slot(ctx,0);
     if(s&&s->has_lazy)lazy=s->lazy;
     pthread_mutex_unlock(&ctx_lock);
-    int dev_gone=hfs_gen2_source_pulled(rec)||!hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime);
-    if(dev_gone) {
+    int pulled=lazy||hfs_gen2_source_pulled(rec)||!hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime);
+    if(pulled) {
         int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
         if(set_lazy)set_lazy(ctx,1);
         (void)real(ctx);
@@ -3462,33 +3354,6 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
             note("Gen-2 lazy detach failed on",rec->target,errno);
         }
         hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
-        hfs_gen2_remove_record(rec->target);
-        mnt_context_set_syscall_status(ctx,0);
-        return 0;
-    }
-    if(lazy) {
-        int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
-        if(set_lazy)set_lazy(ctx,1);
-        (void)real(ctx);
-        if(umount2(rec->target,MNT_DETACH|UMOUNT_NOFOLLOW)&&errno!=EINVAL&&errno!=ENOENT) {
-            note("Gen-2 lazy detach failed on",rec->target,errno);
-        }
-        // Block device is still present: wait for lklfuse to flush dirty HFS+ buffers and
-        // clear the unclean bit via stop_lkl() before escalating to SIGTERM/SIGKILL.
-        int64_t wait_ms=LKLFUSE_UNMOUNT_TIMEOUT_MS;
-        int64_t t0=now_ms(),dl=(wait_ms>0&&t0<=INT64_MAX-wait_ms)?(t0+wait_ms):INT64_MAX;
-        while(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime)) {
-            if(hfs_gen2_source_pulled(rec)||now_ms()>=dl)break;
-            usleep(20000);
-        }
-        if(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime)) {
-            if(!hfs_gen2_source_pulled(rec)) {
-                note("lklfuse did not exit after lazy detach within wait budget, terminating on",rec->target,ETIMEDOUT);
-                (void)kill((pid_t)rec->pid,SIGTERM);
-                (void)hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,1000);
-            }
-            hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
-        }
         hfs_gen2_remove_record(rec->target);
         mnt_context_set_syscall_status(ctx,0);
         return 0;
@@ -3511,32 +3376,218 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
     hfs_gen2_remove_record(rec->target);
     return 0;
 }
+// Bound per-device dirty writeback on hot-plugged removable USB/SD drives (strict_limit=1,
+// max_ratio=15 -> ~2.4 MiB of the 16 MiB global vm.dirty_bytes cap) so slow FAT USB sticks
+// cannot accumulate tens/hundreds of MiB of recording writeback that starves track reads and
+// stalls Stop Recording. Best-effort and never alters mount return status.
+static void write_sysfs_str(const char *path,const char *val) {
+    int fd=open(path,O_WRONLY|O_TRUNC|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)return;
+    size_t n=strlen(val);
+    ssize_t w=write(fd,val,n);
+    (void)w;
+    close(fd);
+}
+static int media_disk(const char *source,char disk[64]) {
+    if(!source||strncmp(source,"/dev/",5))return 0;
+    const char *dev=source+5;
+    if(!*dev||strchr(dev,'/')||strstr(dev,".."))return 0;
+    int is_sd_mmc=0;
+    if(dev[0]=='s'&&dev[1]=='d'&&dev[2]>='a'&&dev[2]<='z') {
+        size_t i=2;
+        while(dev[i]>='a'&&dev[i]<='z'&&i<64-1)i++;
+        for(size_t j=i;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
+        memcpy(disk,dev,i);disk[i]=0;
+    } else if(!strncmp(dev,"mmcblk",6)&&dev[6]>='0'&&dev[6]<='9') {
+        size_t i=6;
+        while(dev[i]>='0'&&dev[i]<='9'&&i<64-1)i++;
+        if(dev[i]&&dev[i]!='p')return 0;
+        if(dev[i]=='p'){
+            if(!dev[i+1])return 0;
+            for(size_t j=i+1;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
+        }
+        memcpy(disk,dev,i);disk[i]=0;
+        is_sd_mmc=1;
+    } else {
+        return 0;
+    }
+    if(is_sd_mmc) {
+        char tp[PATH_MAX],buf[16];
+        if(snprintf(tp,sizeof tp,"%s/%s/device/type",SYS_BLOCK_DIR,disk)>=(int)sizeof tp)return 0;
+        int fd=open(tp,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0)return 0;
+        ssize_t n=read(fd,buf,sizeof(buf)-1);
+        close(fd);
+        if(n<2||strncmp(buf,"SD",2)||(n>2&&buf[2]!='\n'&&buf[2]!='\r'&&buf[2]!=0))return 0;
+    }
+    return 1;
+}
+#ifndef WRITEBACK_GATEWAY_PORT
+#define WRITEBACK_GATEWAY_PORT 8080
+#endif
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifndef MEDIA_PROMPT_PORT
+#define MEDIA_PROMPT_PORT WRITEBACK_GATEWAY_PORT
+#endif
+#ifndef MEDIA_PROMPT_TIMEOUT_MS
+#define MEDIA_PROMPT_TIMEOUT_MS 12000
+#endif
+static int wait_fd(int fd,short events,int64_t deadline);
+enum media_ro_mode { MEDIA_RO_NONE=0, MEDIA_RO_NORMAL=1, MEDIA_RO_ASK=2, MEDIA_RO_ALWAYS=3 };
+static enum media_ro_mode media_ro_policy(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return MEDIA_RO_NONE;
+    FILE *f=fopen(MEDIA_SETTINGS,"re");
+    if(!f)return errno==ENOENT?MEDIA_RO_ASK:MEDIA_RO_ALWAYS;
+    char *line=NULL;
+    size_t cap=0;
+    enum media_ro_mode mode=MEDIA_RO_ASK;
+    while(getline(&line,&cap,f)>=0) {
+        line[strcspn(line,"\r\n")]=0;
+        if(strncmp(line,"read_only_media=",16))continue;
+        const char *val=line+16;
+        if(!strcmp(val,"1")||!strcasecmp(val,"true")||!strcasecmp(val,"always"))mode=MEDIA_RO_ALWAYS;
+        else if(!strcasecmp(val,"normal"))mode=MEDIA_RO_NORMAL;
+        else if(!strcmp(val,"0")||!strcasecmp(val,"false")||!strcasecmp(val,"ask"))mode=MEDIA_RO_ASK;
+    }
+    if(!feof(f))mode=MEDIA_RO_ALWAYS;
+    free(line);
+    fclose(f);
+    return mode;
+}
+__attribute__((unused)) static int media_read_only(const char *source) {
+    return media_ro_policy(source)==MEDIA_RO_ALWAYS;
+}
+// #466 follow-up: in "ask" mode, ask the deck UI (via stream-sync's loopback gateway)
+// before the filesystem is mounted or opened by Engine. Returns 1 for read-only, 0 for normal.
+static int prompt_media_ro(const char *target,const char *source) {
+    const char *name=volume(target);int port=MEDIA_PROMPT_PORT;
+    if(!name||port<=0||port>65535)return 0;
+    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/media/prompt?drive=");
+    for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
+        if(len+4>=sizeof req)return 0;
+        if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
+        else len+=(size_t)snprintf(req+len,sizeof req-len,"%%%02X",*c);
+    }
+    int w=snprintf(req+len,sizeof req-len," HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",port);
+    if(w<0||(size_t)w>=sizeof req-len)return 0;
+    len+=(size_t)w;
+    int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(fd<0)return 0;
+    struct sockaddr_in a;memset(&a,0,sizeof a);
+    a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int64_t deadline=now_ms()+MEDIA_PROMPT_TIMEOUT_MS,sent_by=now_ms()+1000;
+    if(sent_by>deadline)sent_by=deadline;
+    int soerr=0,ro=0;socklen_t sl=sizeof soerr;
+    if((connect(fd,(struct sockaddr *)&a,sizeof a)&&errno!=EINPROGRESS)||wait_fd(fd,POLLOUT,sent_by)||
+       getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)||soerr)goto out;
+    for(size_t off=0;off<len;) {
+        ssize_t r=send(fd,req+off,len-off,MSG_NOSIGNAL);
+        if(r>0){off+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR)&&!wait_fd(fd,POLLOUT,sent_by))continue;
+        goto out;
+    }
+    char disk[64],sys_disk[PATH_MAX];
+    int watch_sysfs=0;
+    if(media_disk(source,disk)&&snprintf(sys_disk,sizeof sys_disk,"%s/%s",SYS_BLOCK_DIR,disk)<(int)sizeof sys_disk) {
+        struct stat st;
+        watch_sysfs=!lstat(sys_disk,&st);
+    }
+    char resp[2048];size_t got=0;
+    while(got<sizeof resp-1) {
+        int64_t step=now_ms()+500;
+        if(step>deadline)step=deadline;
+        if(wait_fd(fd,POLLIN,step)) {
+            if(errno==ETIMEDOUT&&now_ms()<deadline) {
+                if(watch_sysfs){struct stat st;if(lstat(sys_disk,&st)&&errno==ENOENT)goto out;}
+                continue;
+            }
+            goto out;
+        }
+        ssize_t r=recv(fd,resp+got,sizeof resp-1-got,0);
+        if(r>0){got+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        break;
+    }
+    resp[got]=0;
+    int code=0;
+    if(sscanf(resp,"HTTP/1.%*d %d",&code)==1&&code==200) {
+        const char *body=strstr(resp,"\r\n\r\n");
+        if(body&&strstr(body+4,"\"choice\":\"ro\""))ro=1;
+    }
+out:
+    close(fd);return ro;
+}
+static int force_media_ro(struct libmnt_context *ctx) {
+    int (*get)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
+    int (*set)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
+    unsigned long flags=0;
+    if(!get||!set||get(ctx,&flags)||set(ctx,flags|MS_RDONLY)||
+       get(ctx,&flags)||!(flags&MS_RDONLY))return -EROFS;
+    return 0;
+}
+static void tune_removable_bdi(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return;
+    char p[PATH_MAX];
+    if(snprintf(p,sizeof p,"%s/%s/bdi/strict_limit",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"1\n");
+    if(snprintf(p,sizeof p,"%s/%s/bdi/max_ratio",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"15\n");
+}
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    const char *vt=mnt_context_get_target(ctx);
+    const char *src=mnt_context_get_source(ctx);
+    // #466: decide read-only policy before taking view_lock or touching the stick
+    // (no HFS repair, private mount, library import or conversion before the DJ answers).
+    int want_ro=0;
+    if(vt&&volume(vt)) {
+        enum media_ro_mode pol=media_ro_policy(src);
+        if(pol==MEDIA_RO_ALWAYS)want_ro=1;
+        else if(pol==MEDIA_RO_ASK)want_ro=prompt_media_ro(vt,src);
+    }
     int64_t start=now_ms(),deadline=deadline_from(start);
-    char pending_target[PATH_MAX]="";
-    const char *pt=mnt_context_get_target(ctx);
-    if(pt&&volume(pt)&&snprintf(pending_target,sizeof pending_target,"%s",pt)<(int)sizeof pending_target)
-        pending_mount_add(pending_target,1);
-    else pending_target[0]=0;
     pthread_mutex_lock(&view_lock);
     reap_abandoned();
     seeded_hint[0]=0;carry_from[0]=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
-    const char *vt=mnt_context_get_target(ctx);
-    if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
-        if(!apfs_mount_flow(ctx,deadline,whole_window)) {
+    int apfs_shadow=0;
+    if(vt&&volume(vt)&&apfs_driver(&apfs_shadow)&&apfs_requested(ctx,src)) {
+        if(!apfs_mount_flow(ctx,deadline,whole_window,want_ro)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             reap_abandoned();
-            pthread_mutex_unlock(&view_lock);
-            if(*pending_target)pending_mount_add(pending_target,-1);
-            return 0;
+            pthread_mutex_unlock(&view_lock);return 0;
         }
-        // Without apfs-fuse the kernel has no apfs: the stock mount fails as before (ENODEV).
-        note("apfs-fuse mount failed on",vt,errno);
+        // Without a driver the kernel has no apfs: the stock mount fails as before (ENODEV).
+        note(apfs_shadow?"apfs-shadow mount failed on":"apfs-fuse mount failed on",vt,errno);
     }
+    if(want_ro) {
+        int rc=force_media_ro(ctx);
+        if(!rc)rc=real(ctx);
+        int saved=errno;
+        if(!rc&&mnt_context_get_status(ctx)==1) {
+            struct statvfs st;
+            if(statvfs(vt,&st)||!(st.f_flag&ST_RDONLY)) {
+                umount2(vt,MNT_DETACH|UMOUNT_NOFOLLOW);
+                mnt_context_set_syscall_status(ctx,-EROFS);
+                rc=-EROFS;
+            } else {
+                clear_eject(EJECTED,vt);
+                clear_eject(EJECTING,vt);
+            }
+        }
+        in_hook=0;
+        pthread_mutex_unlock(&view_lock);
+        errno=rc==-EROFS?EROFS:saved;
+        return rc;
+    }
+    if(vt&&volume(vt))tune_removable_bdi(src);
     hfs_rw_approved=hfs_prepare_mount(ctx,&hfs_bk,deadline-POST_RESERVE_MS);
     // After the volume check: a full check of a pulled stick can use most of the window, which says no
     // more about the library's size than a wait for view_lock does (review D).
@@ -3548,9 +3599,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             reap_abandoned();
-            pthread_mutex_unlock(&view_lock);
-            if(*pending_target)pending_mount_add(pending_target,-1);
-            return 0;
+            pthread_mutex_unlock(&view_lock);return 0;
         }
         note("Gen-2 lklfuse mount failed, falling back to ro on",mnt_context_get_target(ctx),errno);
         hfs_rw_approved=HFS_RW_NONE;
@@ -3561,24 +3610,9 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         note("HFS+ library carry-over failed, keeping read-only view on",mnt_context_get_target(ctx),0);
         hfs_rw_approved=HFS_RW_NONE;hfs_restore_ro(ctx,&hfs_bk);hfs_bk.tried_rw=0;
     }
-    struct utf8_ctx_backup utf8_bk={0};
-    int utf8_opt_added=(vt&&volume(vt)&&!hfs_bk.tried_rw)?ensure_utf8_mount_opts(ctx,&utf8_bk):0;
     int pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
-    if(pre==PREMOUNT_MOUNT_FAILED&&utf8_opt_added) {
-        if(!utf8_restore_ctx(ctx,&utf8_bk)) {
-            utf8_opt_added=0;
-            pre=premount(ctx,real,deadline-POST_RESERVE_MS,now_ms()-start<LOCK_WAIT_SLACK_MS);
-        }
-    }
-    if(pre==PREMOUNT_MOUNT_FAILED)pre=0;
     pthread_mutex_lock(&post_lock);holding_post=1; // after_mount releases it once the visible tree is final
     int rc=real(ctx),saved=errno;
-    if((rc||mnt_context_get_status(ctx)!=1)&&utf8_opt_added) {
-        if(!utf8_restore_ctx(ctx,&utf8_bk)) {
-            utf8_opt_added=0;
-            rc=real(ctx);saved=errno;
-        }
-    }
     if((rc||mnt_context_get_status(ctx)!=1)&&hfs_bk.tried_rw) {
         note("HFS+ rw mount failed, falling back to ro on",mnt_context_get_target(ctx),saved);
         hfs_rw_approved=HFS_RW_NONE;
@@ -3590,9 +3624,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     release_post();clear_preparing();in_hook=0;
     seeded_hint[0]=0;
     reap_abandoned();
-    pthread_mutex_unlock(&view_lock);
-    if(*pending_target)pending_mount_add(pending_target,-1);
-    return rc;
+    pthread_mutex_unlock(&view_lock);return rc;
 }
 // edisksd mounts a stick at /media/<label> and takes <label>1 when that folder is there (its
 // filesystem.c name loop). A pulled stick's folder stayed behind on the decks ("/media/KDATA
@@ -3605,55 +3637,28 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
 #define LEFTOVER_DIR_AGE_S (HOOK_BUDGET_MS/1000+5)
 #endif
 #define FRESH_DIRS 16
-#define PENDING_MOUNTS 32
 static struct { char path[PATH_MAX]; double at; } fresh_dirs[FRESH_DIRS];
-static struct { char path[PATH_MAX]; unsigned count; } pending_mounts[PENDING_MOUNTS];
 static unsigned fresh_next;
 static pthread_mutex_t fresh_lock=PTHREAD_MUTEX_INITIALIZER;
 static double mono_seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (double)t.tv_sec+t.tv_nsec/1e9; }
-static void pending_mount_add(const char *path,int delta) {
-    if(!path||!*path)return;
-    int saved=errno;
+static void note_fresh_dir(const char *path) {
     pthread_mutex_lock(&fresh_lock);
-    if(delta>0) {
-        int empty=-1;
-        for(unsigned i=0;i<PENDING_MOUNTS;i++) {
-            if(pending_mounts[i].count&&!strcmp(pending_mounts[i].path,path)){pending_mounts[i].count++;pthread_mutex_unlock(&fresh_lock);errno=saved;return;}
-            if(empty<0&&!pending_mounts[i].count)empty=(int)i;
-        }
-        if(empty>=0){snprintf(pending_mounts[empty].path,sizeof pending_mounts[empty].path,"%s",path);pending_mounts[empty].count=1;}
-    } else if(delta<0) {
-        for(unsigned i=0;i<PENDING_MOUNTS;i++) {
-            if(pending_mounts[i].count&&!strcmp(pending_mounts[i].path,path)) {
-                if(--pending_mounts[i].count==0)pending_mounts[i].path[0]=0;
-                break;
-            }
-        }
-    }
-    pthread_mutex_unlock(&fresh_lock);
-    errno=saved;
-}
-static void note_fresh_dir_locked(const char *path) {
-    double now=mono_seconds();
-    for(unsigned i=0;i<FRESH_DIRS;i++) {
-        if(fresh_dirs[i].path[0]&&!strcmp(fresh_dirs[i].path,path)){fresh_dirs[i].at=now;return;}
-    }
     unsigned i=fresh_next++%FRESH_DIRS;
-    snprintf(fresh_dirs[i].path,sizeof fresh_dirs[i].path,"%s",path);fresh_dirs[i].at=now;
+    snprintf(fresh_dirs[i].path,sizeof fresh_dirs[i].path,"%s",path);fresh_dirs[i].at=mono_seconds();
+    pthread_mutex_unlock(&fresh_lock);
 }
-static int fresh_dir_locked(const char *path) {
-    for(unsigned i=0;i<PENDING_MOUNTS;i++)
-        if(pending_mounts[i].count&&!strcmp(pending_mounts[i].path,path))return 1;
-    double now=mono_seconds();
-    for(unsigned i=0;i<FRESH_DIRS;i++)
-        if(fresh_dirs[i].path[0]&&!strcmp(fresh_dirs[i].path,path)&&now-fresh_dirs[i].at<LEFTOVER_DIR_AGE_S)return 1;
-    return 0;
+static int fresh_dir(const char *path) {
+    int fresh=0;double now=mono_seconds();
+    pthread_mutex_lock(&fresh_lock);
+    for(unsigned i=0;i<FRESH_DIRS&&!fresh;i++)fresh=fresh_dirs[i].path[0]&&!strcmp(fresh_dirs[i].path,path)&&now-fresh_dirs[i].at<LEFTOVER_DIR_AGE_S;
+    pthread_mutex_unlock(&fresh_lock);
+    return fresh;
 }
-static int leftover_mount_dir_locked(const char *path) {
+static int leftover_mount_dir(const char *path) {
     struct stat st;
     uint64_t id=mount_id(path),media=mount_id(MEDIA_ROOT);
     // Its own mount ID tells a mount point, a bind mount from the same device too.
-    if(lstat(path,&st)||!S_ISDIR(st.st_mode)||!id||id!=media||fresh_dir_locked(path))return 0;
+    if(lstat(path,&st)||!S_ISDIR(st.st_mode)||!id||id!=media||fresh_dir(path))return 0;
     DIR *d=opendir(path);if(!d)return 0;
     struct dirent *e;char first[PATH_MAX]="";
     while((e=readdir(d)))if(strcmp(e->d_name,".")&&strcmp(e->d_name,"..")){if(path_join(first,sizeof first,path,e->d_name))snprintf(first,sizeof first,"%s",path);break;}
@@ -3666,18 +3671,14 @@ int mkdir(const char *path,mode_t mode) {
     int (*real)(const char *,mode_t)=(int (*)(const char *,mode_t))__atomic_load_n(&real_mkdir_fn,__ATOMIC_ACQUIRE);
     if(!real){real=(int (*)(const char *,mode_t))dlsym(RTLD_NEXT,"mkdir");__atomic_store_n(&real_mkdir_fn,(void *)real,__ATOMIC_RELEASE);}
     if(!real){errno=ENOSYS;return -1;}
-    if(!volume(path))return real(path,mode);
-    pthread_mutex_lock(&fresh_lock);
-    int rc=real(path,mode),saved=errno;
-    if(rc==0){note_fresh_dir_locked(path);pthread_mutex_unlock(&fresh_lock);return 0;}
-    if(saved==EEXIST&&leftover_mount_dir_locked(path)&&!rmdir(path)) {
+    int rc=real(path,mode);
+    if(rc==0){if(volume(path))note_fresh_dir(path);return rc;}
+    if(errno!=EEXIST||!volume(path))return rc;
+    if(leftover_mount_dir(path)&&!rmdir(path)){
         note("removed the leftover folder of a pulled stick:",path,0);
-        rc=real(path,mode);saved=errno;
-        if(rc==0)note_fresh_dir_locked(path);
-        pthread_mutex_unlock(&fresh_lock);errno=saved;return rc;
+        rc=real(path,mode);if(rc==0)note_fresh_dir(path);return rc;
     }
-    pthread_mutex_unlock(&fresh_lock);
-    errno=saved;return rc;
+    errno=EEXIST;return rc;
 }
 #ifndef REAL_MNT_CONTEXT_MOUNT
 #define REAL_MNT_CONTEXT_MOUNT() ((int (*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_mount"))
@@ -3819,9 +3820,6 @@ static int cues_in_sync(const char *target) {
 // the pass starts at once and not after rb-bridge's start (259-469 ms on a deck). 1: stream-sync
 // took the pass (done; failed; or still running when the budget ran out, so no time is left for
 // another); 0: nothing took it, and rb-bridge runs it as before.
-#ifndef WRITEBACK_GATEWAY_PORT
-#define WRITEBACK_GATEWAY_PORT 8080
-#endif
 static int wait_fd(int fd,short events,int64_t deadline) {
     for(;;) {
         int64_t left=deadline-now_ms();
@@ -3959,7 +3957,7 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     if(rc){errno=saved;return rc;}
     if(gone)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     else if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,LKLFUSE_WAIT_EXIT_MS)) {
-        note("apfs-fuse did not exit within wait budget, terminating on",target,ETIMEDOUT);
+        note("APFS driver did not exit within wait budget, terminating on",target,ETIMEDOUT);
         if(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime))
             (void)kill((pid_t)rec->pid,SIGTERM);
         if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,1000))hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
@@ -3967,6 +3965,26 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     hfs_gen2_remove_record(target);
     errno=saved;return 0;
 }
+// A successful eject must not hide a delayed FAT write error. Flush
+// only this volume, after cue write-back and before the final unmount.
+#ifndef FAT_EJECT_SYNC
+#define FAT_EJECT_SYNC syncfs
+#endif
+#ifndef FAT_EJECT_TYPE
+#define FAT_EJECT_TYPE(t) ((t)==0x4d44)
+#endif
+static int flush_fat_eject(const char *target) {
+    struct statfs info;
+    if(statfs(target,&info)||!FAT_EJECT_TYPE(info.f_type))return 0;
+    int fd=open(target,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return errno;
+    int rc;
+    do rc=FAT_EJECT_SYNC(fd);while(rc<0&&errno==EINTR);
+    int err=rc<0?errno:0;
+    close(fd);
+    return err;
+}
+
 static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
     const char *target=mnt_context_get_target(ctx);
     if(!volume(target))return real(ctx);
@@ -4025,6 +4043,12 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
             }
         } else if(eager) {
             writeback_cues_on_eject(target);
+            int err=flush_fat_eject(target);
+            if(err) {
+                note("cannot flush FAT volume before eject",target,err);
+                clear_eject(EJECTED,target);clear_eject(EJECTING,target);
+                errno=err;return -err;
+            }
         }
         in_hook=1;int rc=real(ctx),saved=errno;if(eager&&(rc||mnt_context_get_status(ctx)!=1))clear_eject(EJECTED,target);in_hook=0;errno=saved;return rc;
     }

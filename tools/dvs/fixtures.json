@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "cache_env_var": "DVS_FIXTURE_CACHE",
+  "default_cache_dir": "/var/cache/enginex-dvs-fixtures",
+  "note": "Official vendor-distributed free control signals are downloaded into the build-host cache only and are never committed to this repository.",
+  "fixtures": [
+    {
+      "id": "pioneer_cd",
+      "vendor": "Pioneer DJ / AlphaTheta",
+      "product": "rekordbox DVS Control Signal CD",
+      "xwax_profile": "pioneer_cd",
+      "dvs_mode": "pioneer",
+      "url": "https://cdn.rekordbox.com/files/20200213120750/rekordbox_Control_Signal.zip",
+      "archive_filename": "rekordbox_Control_Signal.zip",
+      "archive_sha256": "abf5dadbe752987b27b33e928b976d3ad1d19e0908e42c8e934233e2a6942c86",
+      "audio_filename": "rekordbox_Control_Signal.wav",
+      "audio_sha256": "84adb6616fa273adbd197d984b16bc3ae78309a00a38561c5656043ef833d917",
+      "format": "wav",
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 1020.0
+    },
+    {
+      "id": "virtualdj_cd",
+      "vendor": "Atomix Productions",
+      "product": "VirtualDJ 8 Timecode CD",
+      "xwax_profile": "virtualdj_cd",
+      "dvs_mode": "auto",
+      "url": "https://www.virtualdj.com/files/timecode_vdj8cd.flac",
+      "archive_filename": null,
+      "archive_sha256": null,
+      "audio_filename": "timecode_vdj8cd.flac",
+      "audio_sha256": "9b1a19a61f498e4fede104907b7192ad167c92cdf30e3542b435e4f95f95dd38",
+      "format": "flac",
+      "sample_rate": 44100,
+      "channels": 2,
+      "duration_sec": 1048.575
+    }
+  ],
+  "unavailable_direct_downloads": [
+    {
+      "id": "serato_cd",
+      "vendor": "Serato",
+      "product": "Serato Control CD",
+      "url": "https://serato.com/dj/pro/downloads/control-cd",
+      "reason": "Official free download requires signing in to a Serato account (/auth/start redirect). Covered by bit-exact xwax LFSR synthesis for serato_2a, serato_2b, and serato_cd in test_dvs_decoder.c; users with a local copy can place SeratoControlCD.wav in DVS_FIXTURE_CACHE."
+    },
+    {
+      "id": "traktor_scratch",
+      "vendor": "Native Instruments",
+      "product": "Traktor Scratch MK1 / MK2 Control Vinyl & CD",
+      "url": "https://www.native-instruments.com/",
+      "reason": "Distributed on physical media only (no official free digital download). Covered by bit-exact synthesis for traktor_a, traktor_b, traktor_mk2_a, and traktor_mk2_cd in test_dvs_decoder.c."
+    },
+    {
+      "id": "pioneer_vinyl",
+      "vendor": "Pioneer DJ / AlphaTheta",
+      "product": "rekordbox Control Vinyl RB-VS1-K (sides A/B)",
+      "url": "https://rekordbox.com/",
+      "reason": "Vinyl pressings are physical media; CD signal is downloaded above as pioneer_cd. Vinyl sides A/B (pioneer_a, pioneer_b) are additionally verified by bit-exact LFSR synthesis."
+    },
+    {
+      "id": "mixvibes_algoriddim",
+      "vendor": "MixVibes / Algoriddim",
+      "product": "MixVibes V2 / 7-inch and Algoriddim djay PRO AI Control Vinyl",
+      "url": "https://xwax.org/",
+      "reason": "Physical media; covered by bit-exact xwax LFSR synthesis in test_dvs_decoder.c."
+    }
+  ]
+}

@@ -232,7 +232,8 @@ func TestLogDownloadRequiresAccessCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := string(b)
-	for _, arg := range []string{"--boot", "--lines=5000", "--unit=engine.service", "--unit=stream-sync.service", "--unit=enginex-stream-sync.service", "--reverse"} {
+	// #451: the Engine read is still bounded, now by logEngineLines over small entries (logExportFields).
+	for _, arg := range []string{"--boot", logEngineLines, logExportFields, "--unit=engine.service", "--unit=stream-sync.service", "--unit=enginex-stream-sync.service", "--reverse"} {
 		if !strings.Contains(args, arg+"\n") {
 			t.Errorf("missing bound %s", arg)
 		}

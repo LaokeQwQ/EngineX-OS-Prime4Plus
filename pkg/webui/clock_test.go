@@ -513,3 +513,92 @@ func TestSongLoadingAndImmediateDeckClockRefresh(t *testing.T) {
 		t.Fatalf("GET /v1/enginex/ui did not immediately refresh playing deck activity on USB prepare: code=%d active=%v", rec.Code, bridge.IsDeckActive())
 	}
 }
+
+func TestDeckClockExposesObservedProvenanceAndAge(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+
+	sampleAt := time.Now().Add(-120 * time.Millisecond)
+	s.shadow.mu.Lock()
+	s.shadow.clockAt = sampleAt
+	s.shadow.clockDecks = []deckState{{
+		Deck: 1, Playing: true, BPM: 128, CurrentBPM: 128, Beat: 1.0, PositionMS: 5000, At: sampleAt.UnixMilli(),
+	}}
+	s.shadow.mu.Unlock()
+
+	get := func() struct {
+		Decks []clockDeck `json:"decks"`
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/v1/enginex/clock", nil)
+		req.RemoteAddr = "127.0.0.1:4301"
+		s.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET /v1/enginex/clock = %d", rec.Code)
+		}
+		var out struct {
+			Decks []clockDeck `json:"decks"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode clock: %v", err)
+		}
+		return out
+	}
+
+	first := get()
+	if len(first.Decks) != 1 {
+		t.Fatalf("got %d decks, want 1", len(first.Decks))
+	}
+	d1 := first.Decks[0]
+	if d1.ObservedAt != sampleAt.UnixMilli() {
+		t.Fatalf("observedAt = %d, want %d", d1.ObservedAt, sampleAt.UnixMilli())
+	}
+	if d1.ObservedAgeMs == nil || *d1.ObservedAgeMs < 100 || *d1.ObservedAgeMs > 1000 {
+		t.Fatalf("observedAgeMs = %v, want ~120ms", d1.ObservedAgeMs)
+	}
+	time.Sleep(25 * time.Millisecond)
+	second := get()
+	d2 := second.Decks[0]
+	if d2.ObservedAt != d1.ObservedAt {
+		t.Fatalf("repeated GET changed observedAt: %d -> %d", d1.ObservedAt, d2.ObservedAt)
+	}
+	if d2.ObservedAgeMs == nil || *d2.ObservedAgeMs <= *d1.ObservedAgeMs {
+		t.Fatalf("repeated GET did not increase observedAgeMs: first=%v second=%v", d1.ObservedAgeMs, d2.ObservedAgeMs)
+	}
+
+	// A pre-aged sample posted just now (d.At 320 ms in the past, lastSeen == now) must report
+	// observedAgeMs >= 300 ms from capture time rather than 0 ms from HTTP receipt time.
+	s2 := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s2.Close()
+	agedAt := time.Now().Add(-320 * time.Millisecond).UnixMilli()
+	postBody := fmt.Sprintf(`[{"deck":1,"playing":true,"master":true,"bpm":128,"currentBpm":128,"beat":1.0,"positionMs":5000,"at":%d}]`, agedAt)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/enginex/clock", strings.NewReader(postBody))
+	req.RemoteAddr = "127.0.0.1:4302"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("POST aged /v1/enginex/clock = %d", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/v1/enginex/clock", nil)
+	req.RemoteAddr = "127.0.0.1:4303"
+	s2.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("GET aged /v1/enginex/clock = %d", rec.Code)
+	}
+	var aged struct {
+		Decks []clockDeck `json:"decks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &aged); err != nil {
+		t.Fatalf("decode aged clock: %v", err)
+	}
+	if len(aged.Decks) != 1 {
+		t.Fatalf("got %d aged decks, want 1", len(aged.Decks))
+	}
+	if aged.Decks[0].ObservedAt != agedAt {
+		t.Fatalf("aged observedAt = %d, want %d", aged.Decks[0].ObservedAt, agedAt)
+	}
+	if aged.Decks[0].ObservedAgeMs == nil || *aged.Decks[0].ObservedAgeMs < 300 {
+		t.Fatalf("aged observedAgeMs = %v, want >= 300ms", aged.Decks[0].ObservedAgeMs)
+	}
+}

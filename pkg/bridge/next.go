@@ -155,6 +155,8 @@ func takeLive(s, base *rbstate.Snapshot, ch enginedb.MirrorChange) {
 				current.SyncedHotColors = bytes.Clone(old.SyncedHotColors)
 				current.SyncedLoopColors = bytes.Clone(old.SyncedLoopColors)
 				current.ExportRefresh = old.ExportRefresh
+				current.ANLZDeckOwned = current.ANLZDeckOwned || old.ANLZDeckOwned
+				current.WriteBackPending = old.WriteBackPending
 				current.Edit = old.Edit
 				current.Native = old.Native
 			}
@@ -377,7 +379,7 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		discardNext(n.dir, uuid)
 		discardNext(n.dir, liveUUID)
 		m = enginedb.Mirror{}
-		if err := nextRoomFor(n.dir, liveUUID, n.onDemand); err != nil {
+		if _, err := nextRoom(n.dir, liveUUID, n.onDemand); err != nil {
 			return err
 		}
 	}
@@ -399,7 +401,7 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		// No snapshot on the stick: an earlier build's library (adopted from the copy, once) or Engine's own.
 		if base, err = rbstate.Load(filepath.Join(sdir, "base")); err != nil {
 			base = rbstate.New(liveUUID)
-			if _, e := os.Stat(filepath.Join(n.dir, oldStateName)); e == nil {
+			if legacyOwned(n.ctx, next, n.dir) {
 				if base, err = adopt(n.ctx, next, n.dir, liveUUID); err != nil {
 					return err
 				}
@@ -437,20 +439,19 @@ var stickFree = func(dir string) (int64, bool) {
 	return int64(fs.Bavail) * int64(fs.Bsize), true
 }
 
-// nextRoom is errNoNext when the stick lacks the room for a next library beside its library: a
-// second copy, what the stage of the library holds as files, and 64 MiB.
-func nextRoom(dir, uuid string) error {
-	return nextRoomFor(dir, uuid, false)
+// nextRoom budgets a second m.db. A full import also copies staged performance
+// data; on-demand loads it directly, so even a large leftover stage costs the
+// stick nothing. In that mode, distinguish not enough room for a second m.db
+// from not even having the working margin for a window (#418).
+func nextRoomFor(dir, uuid string, onDemand bool) error {
+	_, err := nextRoom(dir, uuid, onDemand)
+	return err
 }
 
-// nextRoomFor checks free space for building .rb-next.db. In OnDemand mode (no staged performance
-// files written onto the stick), 8 MiB headroom suffices so a USB stick also carrying a large
-// firmware .img file does not fail OneLibrary recognition when 8..64 MiB remains free.
-func nextRoomFor(dir, uuid string, onDemand bool) error {
-	need := int64(64 << 20)
-	if onDemand {
-		need = 8 << 20
-	} else {
+func nextRoom(dir, uuid string, onDemand bool) (windowOnly bool, err error) {
+	need := int64(8 << 20)
+	if !onDemand {
+		need = 64 << 20
 		root, _ := rbstate.StageRoot()
 		entries, _ := os.ReadDir(filepath.Join(root, uuid))
 		for _, e := range entries {
@@ -460,10 +461,10 @@ func nextRoomFor(dir, uuid string, onDemand bool) error {
 		}
 	}
 	st, err := os.Stat(filepath.Join(dir, "m.db"))
-	if free, ok := stickFree(dir); err == nil && ok && free < st.Size()+need {
-		return fmt.Errorf("%w: the stick has %d MiB free, the library is %d MiB", errNoNext, free>>20, st.Size()>>20)
+	if free, ok := stickFree(dir); err == nil && ok && free-need < st.Size() {
+		return onDemand && free >= need, fmt.Errorf("%w: the stick has %d MiB free, the library is %d MiB", errNoNext, free>>20, st.Size()>>20)
 	}
-	return nil
+	return false, nil
 }
 
 // liveIdentityRO reads m.db's commit ID and UUID read-only (safe even while Engine holds m.db open).
@@ -838,30 +839,28 @@ func carryOverChecked(ctx context.Context, dir string, h *rbstate.Header, st *st
 				return false, ctx.Err() != nil, err
 			}
 		}
-		curState := enginedb.LibraryState(live)
-		_, content, err := liveLibrary(ctx, live)
+		// Engine may have created an empty skeleton after the first build.
+		// Never rebase over user rows, a reused UUID, or a changing file.
+		state := enginedb.LibraryState(live)
+		uuid, content, err := liveLibrary(ctx, live)
 		if err != nil {
 			return false, ctx.Err() != nil, err
 		}
-		if content || enginedb.LibraryState(live) != curState {
+		if state == "" || uuid == "" || content || (h.Base != "" && uuid != h.LibraryUUID) || enginedb.LibraryState(live) != state {
 			return false, false, nil
 		}
 		if pace != nil {
+			// The helper leaves the checked version for the remount window.
 			s, err := rbstate.LoadFile(swap)
 			if err != nil {
 				return false, false, err
 			}
-			s.Base = curState
-			if ctx.Err() != nil {
-				return false, true, ctx.Err()
-			}
+			s.Base = state
 			if err = s.SaveAsCtx(ctx, swap); err != nil {
-				return false, false, err
+				return false, ctx.Err() != nil, err
 			}
-			*h = s.Header
-		} else {
-			h.Base = curState
 		}
+		h.Base = state
 		return true, false, nil
 	}
 	// Every row of every table is read again to find the few Engine wrote (KDATA scattered:
@@ -888,6 +887,17 @@ func carryOverChecked(ctx context.Context, dir string, h *rbstate.Header, st *st
 	if pace == nil {
 		st.done("carry", "%d rows the deck wrote taken into the next library (%d read, lists %v)", len(ch.Tracks), ch.Rows, ch.Lists)
 		if len(ch.Tracks) == 0 && !ch.Lists {
+			// Keep fingerprints in step with the copy. A late write can
+			// abort the swap and undo a change (e.g. to Prepare) before a
+			// retry, restoring the old hash but not the old pending rows.
+			if err := writeGob(filepath.Join(sdir, "mirror"), &m); err != nil {
+				return false, false, err
+			}
+			if ctx.Err() != nil || !st.fits(work{commits: 1}) {
+				return false, true, ctx.Err()
+			}
+			// The exclusive hold must validate the version read before
+			// mirroring, not a fresh stamp that might include later writes.
 			h.Base = m.State
 			return true, false, nil
 		}
@@ -977,7 +987,7 @@ func TakeDeckRowsChecked(ctx context.Context, mount string) (bool, error) {
 	if _, err = os.Stat(filepath.Join(dir, nextDB)); err != nil {
 		return false, err
 	}
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, filepath.Dir(filepath.Dir(dir)))
 	looked, _, err := carryOverChecked(ctx, dir, &h, newSteps(MountOptions{Full: true}), func(took time.Duration) error { return pace.afterStat(pace.active(), took) })
 	if err != nil {
 		log.Printf("rb-bridge: taking deck rows failed: %v", err)

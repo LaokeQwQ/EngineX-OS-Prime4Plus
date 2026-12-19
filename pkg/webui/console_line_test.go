@@ -48,6 +48,18 @@ func clSetBoard(t *testing.T, board string) {
 	}
 }
 
+// clServe starts a web server for cfg and stops both it and its background goroutines
+// (retryExport reads deviceCompatiblePath) when the test ends. The cleanup runs before the
+// one clSetBoard registered, so the global is only restored once nothing reads it.
+func clServe(t *testing.T, cfg Config) *httptest.Server {
+	t.Helper()
+	s := New(cfg, nil)
+	t.Cleanup(s.Close)
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // clUI POSTs settings and returns the served JSON as a map: the key is looked up by name,
 // so a build without the setting fails on the value, not on a missing field.
 func clUI(t *testing.T, base, query string) map[string]any {
@@ -70,10 +82,7 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			clSetBoard(t, board)
 			dir := t.TempDir()
 			cfg := Config{UIDir: dir, StateDir: t.TempDir()}
-			s := New(cfg, nil)
-			defer s.Close()
-			srv := httptest.NewServer(s)
-			defer srv.Close()
+			srv := clServe(t, cfg)
 			if v := clUI(t, srv.URL, ""); v["consoleLineView"] != false {
 				t.Fatalf("default must be off and served: %v", v["consoleLineView"])
 			}
@@ -81,13 +90,13 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			if v["consoleLineView"] != true {
 				t.Fatalf("consoleLineView=1 not served: %v", v["consoleLineView"])
 			}
+			if v["fourDeckWaveform"] != false || v["pairedView"] != false {
+				t.Fatalf("the console switch must not turn the 4-deck layout on: %v %v", v["fourDeckWaveform"], v["pairedView"])
+			}
 			if b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); !slices.Contains(splitLines(b), "console_line_view=1") {
 				t.Fatalf("not stored: %q", b)
 			}
-			s2 := New(cfg, nil)
-			defer s2.Close()
-			srv2 := httptest.NewServer(s2)
-			defer srv2.Close()
+			srv2 := clServe(t, cfg)
 			if v := clUI(t, srv2.URL, ""); v["consoleLineView"] != true {
 				t.Fatalf("not reloaded: %v", v["consoleLineView"])
 			}
@@ -109,10 +118,7 @@ func TestConsoleLineSettingIsConsoleOnlyAndDefaultsOff(t *testing.T) {
 			clSetBoard(t, board)
 			dir := t.TempDir()
 			os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("console_line_view=1\n"), 0o600)
-			s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
-			defer s.Close()
-			srv := httptest.NewServer(s)
-			defer srv.Close()
+			srv := clServe(t, Config{UIDir: dir, StateDir: t.TempDir()})
 			if v := clUI(t, srv.URL, ""); v["consoleLineView"] != false {
 				t.Fatalf("a stored value must not be honoured here: %v", v["consoleLineView"])
 			}
@@ -131,14 +137,16 @@ func TestConsoleLineSettingIsNotCopied(t *testing.T) {
 			t.Fatalf("%s is on the settings-copy allow-list", key)
 		}
 	}
-	all := copyUIExport(uiSettings{ConsoleLineView: true, ShadowMode: "cdj"})
+	all := copyUIExport(uiSettings{FourDeckWaveform: true})
 	for k := range all {
 		if strings.Contains(strings.ToLower(k), "consoleline") {
 			t.Fatalf("settings copy exports %q", k)
 		}
 	}
-	if !copyUIAllowed("shadowMode") {
-		t.Fatalf("the rest of the settings copy was changed: shadowMode")
+	for _, key := range []string{"fourDeckWaveform", "shadowMode"} {
+		if !copyUIAllowed(key) {
+			t.Fatalf("the rest of the settings copy was changed: %s", key)
+		}
 	}
 }
 

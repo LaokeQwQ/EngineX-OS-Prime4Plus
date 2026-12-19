@@ -2,7 +2,9 @@ package providers
 
 // Tempo and key for browsed tracks, from free public sources, kept in a file so a
 // track is only looked up once. Lists never wait long for this: ReccoBeats' batch
-// lookup gets a short deadline and everything else fills in behind the scenes.
+// lookup gets a short wait (it keeps running behind the list, so a slow first
+// connection still fills the cache) and everything else is looked up by a few
+// background workers.
 
 import (
 	"context"
@@ -25,13 +27,29 @@ const (
 	DefaultReccoURL   = "https://api.reccobeats.com"
 	defaultGetSongURL = "https://api.getsong.co"
 
-	reccoBatch       = 40
-	bpmListWait      = 400 * time.Millisecond
+	reccoBatch = 40
+	// The batch itself is not tied to the list that started it: it finishes in the background.
+	bpmBatchTimeout  = 30 * time.Second
 	spotifyLookupGap = 2 * time.Second
 	bpmRateLimitWait = 5 * time.Minute
 	bpmQueueLimit    = 2000
 	maxBPMEntries    = 20000
+	// Per-track catalog lookups are network waits, so a few at a time cost no CPU. Spotify keeps
+	// its own one-at-a-time gate, and Deezer calls are spaced by deezerGap.
+	bpmLookupWorkers = 3
+	// A list or a search typed letter by letter starts a batch each. Only this many run at once; a batch that
+	// finds them all busy is not started, and its tracks take the per-track lookups instead (Enrich).
+	maxBatchWorkers = 2
+	// Preview analysis decodes audio on stream-sync's single background CPU: one at a time.
+	bpmPreviewWorkers = 1
+	// Deezer allows 50 requests per 5 seconds; this keeps the lookup workers well under it.
+	deezerGap = 120 * time.Millisecond
 )
+
+// bpmListWait is how long a list waits for the batch lookup. 400 ms was less than a cold TCP and TLS
+// connection to ReccoBeats over a deck's Wi-Fi, so the request was cancelled before its answer
+// arrived, every time the list opened (#438). A variable only so that tests can shorten it.
+var bpmListWait = 2 * time.Second
 
 type BPMInfo struct {
 	BPM float64 `json:"bpm"`
@@ -68,82 +86,87 @@ type BPMStore struct {
 
 	mu              sync.Mutex
 	loaded          bool
-	closed          bool
 	known           map[string]BPMInfo
 	tried           map[string]bool // lookups that found nothing, until the next restart
 	queue           chan Track
 	previews        chan Track
-	workerCtx       context.Context
-	workerCancel    context.CancelFunc
-	wg              sync.WaitGroup
+	queueActive     int // running workers of queue / previews; the channel is nil exactly when it is 0
+	previewActive   int
 	waitTill        time.Time
 	getSongWaitTill time.Time
+	closed          bool
+	workerCtx       context.Context
+	cancelWorkers   context.CancelFunc
+	workers         sync.WaitGroup
+	// batchBusy maps a ReccoBeats ID to the done channel of the batch asking for it, so the
+	// page requests of one list share one lookup instead of repeating it.
+	batchBusy   map[string]chan struct{}
+	batchActive int // running batch goroutines, at most maxBatchWorkers
 	// Spotify's own rate limit, separate from ReccoBeats'.
 	spotifyWaitTill time.Time
 	spotifyNext     time.Time
 	spotifyGate     chan struct{}
+	// Deezer's request spacing (deezerGap).
+	deezerNext time.Time
 }
 
-type bpmEntry struct {
-	track Track
-	info  BPMInfo
-}
-
-func validBPM(bpm float64) bool {
-	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm > 0 && bpm < 1000
-}
-
-func rateLimitDuration(err error) (time.Duration, bool) {
-	if err == nil {
-		return 0, false
-	}
-	var rl *RateLimited
-	if errors.As(err, &rl) {
-		if rl.RetryAfter > 0 {
-			return rl.RetryAfter, true
-		}
-		return bpmRateLimitWait, true
-	}
-	var st StatusError
-	if errors.As(err, &st) && st == http.StatusTooManyRequests {
-		return bpmRateLimitWait, true
-	}
-	if strings.Contains(err.Error(), "HTTP 429") {
-		return bpmRateLimitWait, true
-	}
-	return 0, false
-}
-
-func (b *BPMStore) ensureWorkerCtxLocked() context.Context {
+// workerContextLocked is the context every background lookup runs under; Close cancels it.
+func (b *BPMStore) workerContextLocked() context.Context {
 	if b.workerCtx == nil {
-		b.workerCtx, b.workerCancel = context.WithCancel(context.Background())
+		b.workerCtx, b.cancelWorkers = context.WithCancel(context.Background())
 	}
 	return b.workerCtx
 }
 
-// Close cancels background BPM/preview workers and waits for them to exit.
-func (b *BPMStore) Close() {
-	if b == nil {
-		return
+// deezerWait spaces the store's Deezer requests by deezerGap, however many workers ask.
+func (b *BPMStore) deezerWait(ctx context.Context) error {
+	// A cancelled lookup must not take a slot from the ones still running.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
+	now := time.Now()
+	at := b.deezerNext
+	if at.Before(now) {
+		at = now
 	}
-	b.closed = true
-	cancel := b.workerCancel
-	if b.queue != nil {
-		close(b.queue)
-	}
-	if b.previews != nil {
-		close(b.previews)
-	}
+	b.deezerNext = at.Add(deezerGap)
 	b.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if wait := at.Sub(now); wait > 0 {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	b.wg.Wait()
+	return ctx.Err()
+}
+
+// pacedTransport makes every request wait for the store's Deezer slot.
+type pacedTransport struct {
+	base http.RoundTripper
+	wait func(context.Context) error
+}
+
+func (p pacedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := p.wait(r.Context()); err != nil {
+		return nil, err
+	}
+	return p.base.RoundTrip(r)
+}
+
+// deezer is the Deezer client of the store's lookups, paced so that several workers cannot trip
+// Deezer's quota (a quota error would look like a track nobody knows).
+func (b *BPMStore) deezer() *Deezer {
+	hc := client(b.HTTP)
+	base := hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	hc.Transport = pacedTransport{base: base, wait: b.deezerWait}
+	return &Deezer{BaseURL: b.DeezerURL, HTTP: hc}
 }
 
 func (b *BPMStore) spotifySlot() chan struct{} {
@@ -165,29 +188,27 @@ func (b *BPMStore) load() {
 	b.known = map[string]BPMInfo{}
 	b.tried = map[string]bool{}
 	if data, err := os.ReadFile(b.Path); err == nil {
-		_ = json.Unmarshal(data, &b.known)
-		for k, v := range b.known {
-			if !validBPM(v.BPM) {
-				delete(b.known, k)
-			}
-		}
+		json.Unmarshal(data, &b.known)
 	}
 }
 
-func (b *BPMStore) putLocked(t Track, info BPMInfo) bool {
+// Put records a tempo for a track. A measured value replaces a looked-up one, and
+// never the other way round.
+func (b *BPMStore) Put(t Track, info BPMInfo) error {
 	if !validBPM(info.BPM) {
-		return false
+		return nil
+	}
+	if info.BPM <= 0 {
+		return nil
 	}
 	info.BPM = math.Round(info.BPM*10) / 10
-	if !validBPM(info.BPM) {
-		return false
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.load()
-	key := bpmKey(t)
-	if b.known[key].Measured && !info.Measured {
-		return false
+	if b.known[bpmKey(t)].Measured && !info.Measured {
+		return nil
 	}
-	if _, exists := b.known[key]; !exists && len(b.known) >= maxBPMEntries {
+	if _, exists := b.known[bpmKey(t)]; !exists && len(b.known) >= maxBPMEntries {
 		evicted := false
 		for k, v := range b.known {
 			if !v.Measured {
@@ -203,40 +224,7 @@ func (b *BPMStore) putLocked(t Track, info BPMInfo) bool {
 			}
 		}
 	}
-	b.known[key] = info
-	return true
-}
-
-// Put records a tempo for a track. A measured value replaces a looked-up one, and
-// never the other way round.
-func (b *BPMStore) Put(t Track, info BPMInfo) error {
-	if !validBPM(info.BPM) {
-		return nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !b.putLocked(t, info) {
-		return nil
-	}
-	return b.saveLocked()
-}
-
-// putBatch records multiple tempos under one lock and flushes bpm-cache.json once.
-func (b *BPMStore) putBatch(entries []bpmEntry) error {
-	if len(entries) == 0 {
-		return nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	changed := false
-	for _, e := range entries {
-		if b.putLocked(e.track, e.info) {
-			changed = true
-		}
-	}
-	if !changed {
-		return nil
-	}
+	b.known[bpmKey(t)] = info
 	return b.saveLocked()
 }
 
@@ -255,22 +243,156 @@ func (b *BPMStore) Apply(tracks []Track) {
 }
 
 // Enrich fills a list in place from the cache and one quick batch lookup. Lists must
-// open at once, so everything else is looked up behind the scenes and shows the next
+// open at once, so the batch gets bpmListWait and keeps running behind the list when
+// it is slower, and everything else is looked up behind the scenes and shows the next
 // time the list opens.
 func (b *BPMStore) Enrich(ctx context.Context, tracks []Track) {
 	if b == nil {
 		return
 	}
 	b.Apply(tracks)
-	ctx, cancel := context.WithTimeout(ctx, bpmListWait)
-	defer cancel()
-	b.batch(ctx, tracks)
+	awaitBatches(ctx, b.startBatch(tracks), bpmListWait)
 	b.Apply(tracks)
 	for _, t := range tracks {
-		if t.BPM == 0 {
+		// A track a batch is still asking about is left to it: when the batch ends, it hands over the ones it
+		// could not answer (startBatch), so a slow answer is not looked up twice at the same time.
+		if t.BPM == 0 && !b.batching(t) {
 			b.enqueue(t)
 		}
 	}
+}
+
+// batching reports whether a batch lookup that has not ended is asking about the track.
+func (b *BPMStore) batching(t Track) bool {
+	id := reccoID(t)
+	if id == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, busy := b.batchBusy[id]
+	return busy
+}
+
+// awaitBatches waits for the batch lookups, but never longer than limit or the caller.
+func awaitBatches(ctx context.Context, waits []chan struct{}, limit time.Duration) {
+	if len(waits) == 0 {
+		return
+	}
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// reccoID is how ReccoBeats names a track: by Spotify ID, or by ISRC for the others.
+func reccoID(t Track) string {
+	if t.Provider == "spotify" {
+		return t.ID
+	}
+	return strings.ToUpper(strings.ReplaceAll(t.ISRC, "-", ""))
+}
+
+// startBatch asks ReccoBeats about the list's tracks without a tempo, in the background and
+// under the store's own context: the list's request may end before a slow answer arrives, and
+// the answer is cached all the same. A track an earlier request already asked about is not
+// asked again; the returned channels close when the batches covering the list are done. At most
+// maxBatchWorkers batches run: when they are all busy a new one is not started, its tracks are
+// not marked busy, and the caller looks them up one by one.
+func (b *BPMStore) startBatch(tracks []Track) []chan struct{} {
+	var want []Track
+	for _, t := range tracks {
+		if t.BPM == 0 && reccoID(t) != "" {
+			want = append(want, t)
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	if b.closed || time.Now().Before(b.waitTill) {
+		return nil
+	}
+	if b.batchBusy == nil {
+		b.batchBusy = map[string]chan struct{}{}
+	}
+	var waits []chan struct{}
+	var fresh []Track
+	seen := map[chan struct{}]bool{}
+	for _, t := range want {
+		// The copy in the caller's list may be older than the cache: a batch that ended since answered it.
+		if b.known[bpmKey(t)].BPM > 0 {
+			continue
+		}
+		if done, busy := b.batchBusy[reccoID(t)]; busy {
+			if !seen[done] {
+				seen[done] = true
+				waits = append(waits, done)
+			}
+			continue
+		}
+		fresh = append(fresh, t)
+	}
+	if len(fresh) == 0 || b.batchActive >= maxBatchWorkers {
+		return waits
+	}
+	done := make(chan struct{})
+	for _, t := range fresh {
+		b.batchBusy[reccoID(t)] = done
+	}
+	b.batchActive++
+	parent := b.workerContextLocked()
+	b.workers.Add(1)
+	go func() {
+		defer b.workers.Done()
+		ctx, cancel := context.WithTimeout(parent, bpmBatchTimeout)
+		// Whatever ends the batch (an answer, the timeout, Close, a fault in decoding what a catalog sent) has
+		// to free its tracks and its waiters, and a best-effort lookup must never stop the program.
+		defer func() {
+			_ = recover()
+			cancel()
+			b.mu.Lock()
+			for _, t := range fresh {
+				delete(b.batchBusy, reccoID(t))
+			}
+			b.batchActive--
+			b.mu.Unlock()
+			close(done)
+			b.enqueueUnresolved(parent, fresh)
+		}()
+		b.batch(ctx, fresh)
+	}()
+	return append(waits, done)
+}
+
+// enqueueUnresolved hands the tracks a finished batch did not answer to the per-track lookups.
+// Nothing is queued once the store is closing.
+func (b *BPMStore) enqueueUnresolved(parent context.Context, tracks []Track) {
+	if parent.Err() != nil {
+		return
+	}
+	for _, t := range tracks {
+		if !b.cached(t) {
+			b.enqueue(t)
+		}
+	}
+}
+
+// cached reports whether the track's tempo is already known.
+func (b *BPMStore) cached(t Track) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.load()
+	return b.known[bpmKey(t)].BPM > 0
 }
 
 // claim reserves a track's lookup, reporting false if it was already tried.
@@ -278,7 +400,7 @@ func (b *BPMStore) claim(t Track) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.load()
-	if b.tried[bpmKey(t)] {
+	if b.closed || b.tried[bpmKey(t)] {
 		return false
 	}
 	if len(b.tried) >= maxBPMEntries {
@@ -292,11 +414,15 @@ func (b *BPMStore) claim(t Track) bool {
 }
 
 // attempt looks a claimed track up. A lookup cut short says nothing about the
-// track, so it stays eligible for the next listing.
+// track, so it stays eligible for the next listing. A batch that finished while the
+// track waited in the queue has already answered.
 func (b *BPMStore) attempt(ctx context.Context, t Track) {
+	if b.cached(t) {
+		return
+	}
 	info := b.lookup(ctx, t)
-	if validBPM(info.BPM) {
-		_ = b.Put(t, info)
+	if info.BPM > 0 {
+		b.Put(t, info)
 		return
 	}
 	if ctx.Err() != nil || b.rateLimited() {
@@ -317,36 +443,77 @@ func (b *BPMStore) enqueuePreview(t Track) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.queueLocked(t, &b.previews, &b.previewActive, bpmPreviewWorkers, true)
+}
+
+// Close rejects new background work, cancels the workers and joins them.
+// Producers never close a work channel; queue operations and retirement share mu.
+func (b *BPMStore) Close() {
+	b.mu.Lock()
+	b.closed = true
+	if b.cancelWorkers != nil {
+		b.cancelWorkers()
+	}
+	b.mu.Unlock()
+	b.workers.Wait()
+}
+
+// queueLocked adds a track to a work channel and starts another worker for it, up to limit.
+// The channel exists exactly while a worker runs (*active > 0), and the last worker to retire removes it.
+func (b *BPMStore) queueLocked(t Track, slot *chan Track, active *int, limit int, preview bool) {
 	if b.closed {
 		return
 	}
-	if b.previews == nil {
-		b.previews = make(chan Track, bpmQueueLimit)
-		wctx := b.ensureWorkerCtxLocked()
-		b.wg.Add(1)
-		go b.previewWorker(wctx, b.previews)
+	if *slot == nil {
+		*slot = make(chan Track, bpmQueueLimit)
 	}
 	select {
-	case b.previews <- t:
+	case *slot <- t:
 	default:
-		delete(b.tried, bpmKey(t)) // full: try again on a later listing
+		delete(b.tried, bpmKey(t))
+		return
+	}
+	// A worker that finds nothing left retires at once; one that is not started would leave a track waiting
+	// behind a long lookup while a worker is still free.
+	if *active < limit {
+		parent := b.workerContextLocked()
+		*active++
+		b.workers.Add(1)
+		go b.runQueue(parent, slot, active, preview)
 	}
 }
 
-func (b *BPMStore) previewWorker(parent context.Context, previews chan Track) {
-	defer b.wg.Done()
+func (b *BPMStore) runQueue(parent context.Context, slot *chan Track, active *int, preview bool) {
+	defer b.workers.Done()
 	for {
-		select {
-		case <-parent.Done():
+		b.mu.Lock()
+		if b.closed || len(*slot) == 0 {
+			// Retired under the producer lock; the last worker out removes the channel, and
+			// a later enqueue can start a new worker.
+			*active--
+			if *active == 0 {
+				*slot = nil
+			}
+			b.mu.Unlock()
 			return
-		case t, ok := <-previews:
-			if !ok {
-				return
+		}
+		t := <-*slot
+		b.mu.Unlock()
+		if preview {
+			if b.cached(t) {
+				continue
 			}
 			ctx, cancel := context.WithTimeout(parent, time.Minute)
-			if address := b.previewFor(ctx, t); address != "" {
-				_ = b.Put(t, b.PreviewBPM(ctx, address))
+			if addr := b.previewFor(ctx, t); addr != "" && ctx.Err() == nil {
+				info := b.PreviewBPM(ctx, addr)
+				if ctx.Err() == nil {
+					_ = b.Put(t, info)
+				}
 			}
+			cancel()
+		} else {
+			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+			b.attempt(ctx, t)
 			cancel()
 		}
 	}
@@ -360,7 +527,7 @@ func isDeezerPreview(u *url.URL) bool {
 // previewFor finds the track's Deezer preview clip: by ID, ISRC or name, and last by
 // the ISRC that the owner's Spotify knows for it.
 func (b *BPMStore) previewFor(ctx context.Context, t Track) string {
-	d := &Deezer{BaseURL: b.DeezerURL, HTTP: b.HTTP}
+	d := b.deezer()
 	var found Track
 	if t.Provider == "deezer" {
 		found, _ = d.ByID(ctx, t.ID)
@@ -399,38 +566,7 @@ func (b *BPMStore) enqueue(t Track) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.closed {
-		delete(b.tried, bpmKey(t))
-		return
-	}
-	if b.queue == nil {
-		b.queue = make(chan Track, bpmQueueLimit)
-		wctx := b.ensureWorkerCtxLocked()
-		b.wg.Add(1)
-		go b.worker(wctx, b.queue)
-	}
-	select {
-	case b.queue <- t:
-	default:
-		delete(b.tried, bpmKey(t)) // full: try again on a later listing
-	}
-}
-
-func (b *BPMStore) worker(parent context.Context, queue chan Track) {
-	defer b.wg.Done()
-	for {
-		select {
-		case <-parent.Done():
-			return
-		case t, ok := <-queue:
-			if !ok {
-				return
-			}
-			ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-			b.attempt(ctx, t)
-			cancel()
-		}
-	}
+	b.queueLocked(t, &b.queue, &b.queueActive, bpmLookupWorkers, false)
 }
 
 func (b *BPMStore) rateLimited() bool {
@@ -439,18 +575,12 @@ func (b *BPMStore) rateLimited() bool {
 	return time.Now().Before(b.waitTill)
 }
 
-func (b *BPMStore) getSongRateLimited() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return time.Now().Before(b.getSongWaitTill)
-}
-
-// get decodes a ReccoBeats JSON response. A 429 pauses ReccoBeats rather than retrying.
+// get decodes a JSON response. A 429 pauses ReccoBeats rather than retrying.
 func (b *BPMStore) get(ctx context.Context, address string, headers http.Header, out any) error {
 	err := JSON(ctx, b.HTTP, "GET", address, nil, headers, out)
-	if wait, limited := rateLimitDuration(err); limited {
+	if err != nil && strings.Contains(err.Error(), "HTTP 429") {
 		b.mu.Lock()
-		b.waitTill = time.Now().Add(wait)
+		b.waitTill = time.Now().Add(bpmRateLimitWait)
 		b.mu.Unlock()
 	}
 	return err
@@ -487,30 +617,22 @@ func (b *BPMStore) batch(ctx context.Context, tracks []Track) {
 		if t.BPM != 0 {
 			continue
 		}
-		id := t.ISRC
-		if t.Provider == "spotify" {
-			id = t.ID
-		}
+		id := reccoID(t)
 		if id == "" {
 			continue
-		}
-		id = strings.ToUpper(strings.ReplaceAll(id, "-", ""))
-		if t.Provider == "spotify" {
-			id = t.ID
 		}
 		if _, seen := byID[id]; !seen {
 			byID[id] = t
 			ids = append(ids, id)
 		}
 	}
-	var matched []bpmEntry
 	for start := 0; start < len(ids) && ctx.Err() == nil && !b.rateLimited(); start += reccoBatch {
 		var r struct {
 			Content []reccoFeatures `json:"content"`
 		}
 		q := url.Values{"ids": {strings.Join(ids[start:min(start+reccoBatch, len(ids))], ",")}}
 		if b.get(ctx, b.reccoURL()+"/v1/audio-features?"+q.Encode(), nil, &r) != nil {
-			break
+			return
 		}
 		for _, v := range r.Content {
 			t, ok := byID[strings.ToUpper(v.ISRC)]
@@ -518,12 +640,9 @@ func (b *BPMStore) batch(ctx context.Context, tracks []Track) {
 				t, ok = byID[v.Href[strings.LastIndex(v.Href, "/")+1:]]
 			}
 			if ok {
-				matched = append(matched, bpmEntry{track: t, info: v.info()})
+				b.Put(t, v.info())
 			}
 		}
-	}
-	if len(matched) > 0 {
-		_ = b.putBatch(matched)
 	}
 }
 
@@ -531,9 +650,15 @@ func (b *BPMStore) batch(ctx context.Context, tracks []Track) {
 // or Spotify ID, which a NetEase track lacks, so the first steps find those by name.
 func (b *BPMStore) lookup(ctx context.Context, t Track) BPMInfo {
 	if t.Provider == "deezer" {
-		d := &Deezer{BaseURL: b.DeezerURL, HTTP: b.HTTP}
-		if full, err := d.ByID(ctx, t.ID); err == nil && validBPM(full.BPM) {
-			return BPMInfo{BPM: full.BPM}
+		// A Deezer playlist row carries neither tempo nor ISRC; the track's own page has both.
+		if full, err := b.deezer().ByID(ctx, t.ID); err == nil {
+			// ReccoBeats also knows the key, which a Deezer tempo lacks.
+			if info := b.features(ctx, strings.ToUpper(strings.ReplaceAll(full.ISRC, "-", ""))); info.BPM > 0 {
+				return info
+			}
+			if full.BPM > 0 {
+				return BPMInfo{BPM: full.BPM}
+			}
 		}
 	}
 	steps := []func() BPMInfo{
@@ -549,7 +674,7 @@ func (b *BPMStore) lookup(ctx context.Context, t Track) BPMInfo {
 		steps = append(steps, func() BPMInfo { return b.soundCloud(ctx, t, cfg) })
 	}
 	for _, step := range steps {
-		if info := step(); validBPM(info.BPM) {
+		if info := step(); info.BPM > 0 {
 			return info
 		}
 	}
@@ -607,7 +732,7 @@ func (b *BPMStore) features(ctx context.Context, ids ...string) BPMInfo {
 		return BPMInfo{}
 	}
 	for _, v := range r.Content {
-		if validBPM(v.Tempo) {
+		if v.Tempo > 0 {
 			return v.info()
 		}
 	}
@@ -662,9 +787,9 @@ func (b *BPMStore) spotifySearch(ctx context.Context, t Track) []Track {
 	b.mu.Unlock()
 	found, err := s.Search(ctx, bpmQuery(t))
 	if err != nil {
-		if wait, limited := rateLimitDuration(err); limited {
+		if strings.Contains(err.Error(), "HTTP 429") {
 			b.mu.Lock()
-			b.spotifyWaitTill = time.Now().Add(wait)
+			b.spotifyWaitTill = time.Now().Add(bpmRateLimitWait)
 			b.mu.Unlock()
 		}
 		return nil
@@ -688,7 +813,7 @@ func (b *BPMStore) viaDeezer(ctx context.Context, t Track) BPMInfo {
 	if t.Provider == "deezer" {
 		return BPMInfo{}
 	}
-	d := &Deezer{BaseURL: b.DeezerURL, HTTP: b.HTTP}
+	d := b.deezer()
 	found, err := d.Search(ctx, bpmQuery(t))
 	if err != nil {
 		return BPMInfo{}
@@ -701,13 +826,10 @@ func (b *BPMStore) viaDeezer(ctx context.Context, t Track) BPMInfo {
 	if err != nil {
 		return BPMInfo{}
 	}
-	if info := b.features(ctx, full.ISRC); validBPM(info.BPM) {
+	if info := b.features(ctx, full.ISRC); info.BPM > 0 {
 		return info // ReccoBeats also knows the key
 	}
-	if validBPM(full.BPM) {
-		return BPMInfo{BPM: full.BPM}
-	}
-	return BPMInfo{}
+	return BPMInfo{BPM: full.BPM}
 }
 
 var (
@@ -765,7 +887,7 @@ func sameMainTitle(t Track, title string, artists []string) bool {
 // reccoSearch looks a song up by name: searchText matches track titles only, so
 // adding the artist or a version finds nothing. The artist is checked afterwards.
 func (b *BPMStore) reccoSearch(ctx context.Context, t Track) BPMInfo {
-	if ctx.Err() != nil || b.rateLimited() {
+	if b.rateLimited() {
 		return BPMInfo{}
 	}
 	type result struct {
@@ -789,24 +911,27 @@ func (b *BPMStore) reccoSearch(ctx context.Context, t Track) BPMInfo {
 		}
 		return out
 	}
-	seen := make(map[string]bool, len(r.Content))
+	tried := make(map[string]bool)
 	// The exact version first, then any version of the song.
 	for _, match := range []func(Track, string, []string) bool{sameSong, sameMainTitle} {
 		for _, c := range r.Content {
-			if ctx.Err() != nil || b.rateLimited() {
-				return BPMInfo{}
-			}
-			if c.ID == "" || seen[c.ID] || !match(t, c.Title, names(c)) {
+			if c.ID == "" || tried[c.ID] || !match(t, c.Title, names(c)) {
 				continue
 			}
-			seen[c.ID] = true
+			tried[c.ID] = true
 			var f reccoFeatures
-			if b.get(ctx, b.reccoURL()+"/v1/track/"+url.PathEscape(c.ID)+"/audio-features", nil, &f) == nil && validBPM(f.Tempo) {
+			if b.get(ctx, b.reccoURL()+"/v1/track/"+url.PathEscape(c.ID)+"/audio-features", nil, &f) == nil && f.Tempo > 0 {
 				return f.info()
 			}
 		}
 	}
 	return BPMInfo{}
+}
+
+func (b *BPMStore) getSongRateLimited() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return time.Now().Before(b.getSongWaitTill)
 }
 
 func (b *BPMStore) getSong(ctx context.Context, t Track, key string) BPMInfo {
@@ -863,10 +988,10 @@ func (b *BPMStore) soundCloud(ctx context.Context, t Track, cfg BPMConfig) BPMIn
 		if !sameMainTitle(t, soundCloudTitle(v.Title), v.Artists) {
 			continue
 		}
-		if validBPM(v.BPM) {
+		if v.BPM > 0 {
 			return BPMInfo{BPM: v.BPM, Key: v.Key}
 		}
-		if info := b.features(ctx, v.ISRC); validBPM(info.BPM) {
+		if info := b.features(ctx, v.ISRC); info.BPM > 0 {
 			return info
 		}
 	}
@@ -914,10 +1039,8 @@ func (b *BPMStore) UpdateConfig(fn func(*BPMConfig)) error {
 
 // Indexed by pitch class, C first.
 var (
-	camelotMajor  = [12]int{8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1}
-	camelotMinor  = [12]int{5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10}
-	camelotNameRe = regexp.MustCompile(`^([A-Ga-g])([#b]?)[\s:]*(m|min|minor|maj|major)?$`)
-	camelotPitch  = map[string]int{"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+	camelotMajor = [12]int{8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1}
+	camelotMinor = [12]int{5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10}
 )
 
 // Camelot converts a pitch class and mode (1 major, 0 minor) to e.g. "8A".
@@ -933,11 +1056,11 @@ func Camelot(pitch, mode int) string {
 
 // camelotFromName reads names such as "Am", "C#", "Bb minor" and SoundCloud's "F:min".
 func camelotFromName(name string) string {
-	m := camelotNameRe.FindStringSubmatch(strings.TrimSpace(name))
+	m := regexp.MustCompile(`^([A-Ga-g])([#b]?)[\s:]*(m|min|minor|maj|major)?$`).FindStringSubmatch(strings.TrimSpace(name))
 	if m == nil {
 		return ""
 	}
-	pitch := camelotPitch[strings.ToUpper(m[1])]
+	pitch := map[string]int{"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[strings.ToUpper(m[1])]
 	switch m[2] {
 	case "#":
 		pitch++
@@ -949,4 +1072,29 @@ func camelotFromName(name string) string {
 		mode = 0
 	}
 	return Camelot((pitch+12)%12, mode)
+}
+
+func validBPM(bpm float64) bool {
+	return !math.IsNaN(bpm) && !math.IsInf(bpm, 0) && bpm > 0 && bpm < 1000
+}
+
+func rateLimitDuration(err error) (time.Duration, bool) {
+	if err == nil {
+		return 0, false
+	}
+	var rl *RateLimited
+	if errors.As(err, &rl) {
+		if rl.RetryAfter > 0 {
+			return rl.RetryAfter, true
+		}
+		return bpmRateLimitWait, true
+	}
+	var st StatusError
+	if errors.As(err, &st) && st == http.StatusTooManyRequests {
+		return bpmRateLimitWait, true
+	}
+	if strings.Contains(err.Error(), "HTTP 429") {
+		return bpmRateLimitWait, true
+	}
+	return 0, false
 }

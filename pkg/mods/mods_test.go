@@ -123,11 +123,12 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 9 {
+	if err != nil || len(paths) != 16 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
-	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
-	mgr.runScript = func(Mod, string) error { return nil }
+	deck := testCompatibilityDeck(t)
+	deck.host = modHost{"5.4.0", "jc11"}
+	mgr := deck.manager
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -152,13 +153,41 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(name, "xdj-az-ui-theme-") {
+			player := testCompatibilityDeck(t)
+			player.host = modHost{"5.4.0", "jp07"}
+			_, err := player.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+		}
+		if strings.HasPrefix(name, "settings-polish-") {
+			oldDeck := testCompatibilityDeck(t)
+			oldDeck.host = modHost{"5.3.0", "jp20"}
+			_, err := oldDeck.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+
+			jp20 := testCompatibilityDeck(t)
+			jp20.host = modHost{"5.4.0", "jp20"}
+			spMod, err := jp20.manager.InstallArchive(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("%s on 5.4.0 jp20: %v", name, err)
+			}
+			if err := jp20.manager.SetModEnabled(spMod.ID, true); err != nil {
+				t.Fatalf("%s enable on 5.4.0 jp20: %v", name, err)
+			}
+		}
 		mod, err := mgr.InstallArchive(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		// settings-polish is a community Mod (#219): its own manifest is not marked official.
-		if !mod.Valid || mod.Official != !strings.HasPrefix(name, "settings-polish-") || mod.Enabled || mod.Drive != "internal" || mod.QMLCount < 1 || mod.Category == "" ||
-			name != mod.ID+"-"+mod.Version+".tar.gz" {
+		// Community Mods, including the XDJ-AZ theme (#457), are never official.
+		isCommunity := strings.HasPrefix(name, "settings-polish-") ||
+			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
+			strings.HasPrefix(name, "prime4-steady-leds-") ||
+			strings.HasPrefix(name, "splash-manager-")
+		isSplashManager := strings.HasPrefix(name, "splash-manager-")
+		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
+			name != mod.ID+"-"+mod.Version+".tar.gz" ||
+			(isSplashManager && mod.Script != "start.sh") || (!isSplashManager && mod.QMLCount < 1) {
 			t.Fatalf("%s: unexpected mod %+v", name, mod)
 		}
 		if err := mgr.SetModEnabled(mod.ID, true); err != nil {
@@ -166,7 +195,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 8 {
+	if err != nil || len(list) != 15 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {
@@ -327,6 +356,53 @@ func TestMods_EnableDisableAndOverlay(t *testing.T) {
 	}
 	if _, err := os.Stat(activeFile); !os.IsNotExist(err) {
 		t.Fatalf("expected active pack file to be cleaned up when mod disabled")
+	}
+}
+
+func TestKeyboardModAssetsAndAvailabilitySurvivePackReplacement(t *testing.T) {
+	mediaRoot, uiDir, active := t.TempDir(), t.TempDir(), t.TempDir()
+	modDir := filepath.Join(mediaRoot, "DRIVE", "mods", "keyboard-hebrew")
+	if err := os.MkdirAll(filepath.Join(modDir, "keyboard_layouts", "he_IL"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{
+		ID: "keyboard-hebrew", Name: "Hebrew", Version: "1.0.0", Official: true,
+		QMLFiles: map[string]string{"keyboard_layouts/he_IL/main.qml": "keyboard_layouts/he_IL/main.qml"},
+		Assets:   map[string]string{"font.ttf": "keyboard_layouts/he_IL/font.ttf"},
+	}
+	data, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "keyboard_layouts", "he_IL", "main.qml"), []byte("KeyboardLayout {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "font.ttf"), []byte("font"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(mediaRoot, uiDir)
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("default layouts: %v", got)
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 2 || got[1] != "he_IL" {
+		t.Fatalf("enabled layouts: %v", got)
+	}
+	if err := mgr.ApplyActiveOverlay(active); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"keyboard_layouts/he_IL/main.qml", "keyboard_layouts/he_IL/font.ttf"} {
+		if _, err := os.Stat(filepath.Join(uiDir, "mods-overlay", p)); err != nil {
+			t.Fatalf("overlay %s: %v", p, err)
+		}
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("disabled layouts: %v", got)
 	}
 }
 
@@ -719,6 +795,45 @@ func TestInstallArchiveUpgradesNewerVersionInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "mods", "dmx-studio.old")); !os.IsNotExist(err) {
 		t.Fatalf("backup left behind: %v", err)
+	}
+}
+
+func TestSplashManagerUpgradesOver102InPlace(t *testing.T) {
+	base := t.TempDir()
+	mgr := NewManager("", filepath.Join(base, "ui"))
+	var actions []string
+	mgr.runScript = func(mod Mod, action string) error {
+		actions = append(actions, mod.ID+":"+mod.Version+":"+action)
+		return nil
+	}
+	v102 := testArchive(t, map[string]string{
+		"mod.json": `{"id":"splash-manager","version":"1.0.2","author":"DJ MR. BROWN","category":"ui","script":"start.sh"}`,
+		"start.sh": "#!/bin/sh\necho old\n",
+	}, "")
+	if _, err := mgr.InstallArchive(bytes.NewReader(v102)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetModEnabled("splash-manager", true); err != nil {
+		t.Fatal(err)
+	}
+	actions = nil
+	v103, err := os.ReadFile("../../docs/mods/packages/splash-manager-1.0.3.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod, err := mgr.InstallArchive(bytes.NewReader(v103))
+	if err != nil {
+		t.Fatalf("upgrade 1.0.3 over 1.0.2: %v", err)
+	}
+	if mod.Version != "1.0.3" || !mod.Enabled || !mod.Valid || mod.Official || mod.Script != "start.sh" {
+		t.Fatalf("upgraded mod: %+v", mod)
+	}
+	if strings.Join(actions, ",") != "splash-manager:1.0.2:stop,splash-manager:1.0.3:start" {
+		t.Fatalf("upgrade actions: %v", actions)
+	}
+	list, err := mgr.Discover()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("mods after upgrade: %+v %v", list, err)
 	}
 }
 

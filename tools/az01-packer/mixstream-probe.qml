@@ -12,8 +12,8 @@ Item {
     property var testPads: []
     // Verified against the native popup's current index, rather than the
     // analysis report's unverified enum/name table.
-    readonly property var types: [1, 2, 3, 4, 5]
-    readonly property var names: ["Filter", "Wash", "Dub Echo", "Filter Roll", "Noise"]
+    readonly property var types: [1, 2, 3, 4, 5, 6]
+    readonly property var names: ["Filter", "Wash", "Dub Echo", "Filter Roll", "Noise", "Reverb"]
     function check(ok, message) {
         if (!ok) throw new Error(message)
         console.warn("X166 PASS|" + message + "|")
@@ -114,6 +114,8 @@ Item {
             probe.readyAt = Date.now() + 500
             try {
                 if (probe.stage === 0) {
+                    // The battery-powered Go requires the startup hold before the carousel walk.
+                    if (Config.device.name === "NH10") PlanckGUI.views.splashScreenController.unlockPressed()
                     console.warn("X166 CONFIG|" + Config.device.name + "|beatJump=" + Config.audio.deck.hasBeatJump
                                  + "|NH=" + Config.audio.fx.hasNHFx + "|noise=" + Config.audio.fx.sweepFx.hasNoiseSweep
                                  + "|roll=" + Config.audio.fx.sweepFx.hasFilterRoll + "|popup=" + Config.ui.hasSweepFxSelectionPopup + "|")
@@ -161,6 +163,7 @@ Item {
                     probe.find("MixstreamSweepFx1").clicked()
                     probe.stage++
                 } else if (probe.stage === 2) {
+                    if (Config.device.name === "NH10") PlanckGUI.views.splashScreenController.unlockReleased()
                     const wheel = probe.find("SweepFx_Select_Carousel")
                     probe.check(!!wheel && wheel.visible && wheel.hasCloseButton, "native Sweep FX carousel opens from deck 1")
                     console.warn("X166 CAROUSEL|" + JSON.stringify(PlanckGUI.views.sweepFxSettings.popup.entries) + "|")
@@ -183,9 +186,22 @@ Item {
                         console.warn("X166 SELECTED|channel=" + deck + "|type=" + raw + "|")
                         probe.check(raw === 3, "native selection applies Dub Echo to channel " + deck)
                     }
-                    probe.tr("/Engine/Mixer/Channel1/SweepFx/Type").unnormalized = probe.types[0]
+                    // #462: a visible entry can close the carousel without changing either channel.
+                    probe.find("MixstreamSweepFx1").clicked()
                     probe.stage++
                 } else if (probe.stage === 5) {
+                    const popup = PlanckGUI.views.sweepFxSettings.popup
+                    const index = popup.entries.indexOf("Reverb")
+                    probe.check(index >= 0, "Reverb offered")
+                    probe.find("SweepFx_Select_Carousel").accepted(index)
+                    probe.stage++
+                } else if (probe.stage === 6) {
+                    for (let deck = 1; deck <= 2; deck++)
+                        probe.check(probe.tr("/Engine/Mixer/Channel" + deck + "/SweepFx/Type").unnormalized === 6,
+                                    "Reverb selection applies to channel " + deck)
+                    probe.tr("/Engine/Mixer/Channel1/SweepFx/Type").unnormalized = probe.types[0]
+                    probe.stage++
+                } else if (probe.stage === 7) {
                     const type = probe.types[probe.effect]
                     const raw = probe.tr("/Engine/Mixer/Channel1/SweepFx/Type").unnormalized
                     const popup = PlanckGUI.views.sweepFxSettings.popup

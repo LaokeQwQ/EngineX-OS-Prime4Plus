@@ -135,7 +135,7 @@ func (s *Server) consoleLineLanes(now time.Time, lines []int) []consoleLane {
 		var l consoleLane
 		if u.cdj {
 			why := ""
-			if u.dev.TrackID != 0 && !s.ProlinkShareEnabled() {
+			if u.dev.TrackID != 0 && !s.loadUI().ProlinkShare {
 				why = cdjProlinkOff // nothing to explain on a CDJ with no track
 			}
 			l.d, l.e = s.cdjDisplayDeck(u.dev, lines[i], true, why, devices, now)
@@ -164,6 +164,7 @@ func (s *Server) shadowComposeConsoleLine(now time.Time, lines []int) []deckStat
 // it gets an empty answer and the deck loop is not woken (it ends 10 s after the last poll,
 // which closes UDP 50199 and stops the beacon). The answer is always display only.
 func (s *Server) consoleLineGet(w http.ResponseWriter, r *http.Request, debug bool) {
+	s.observeLinkHeader(r)
 	sh := s.shadow
 	query := r.URL.Query()
 	seen, seenErr := strconv.ParseUint(query.Get("ver"), 10, 64)
@@ -194,6 +195,9 @@ func (s *Server) consoleLineGet(w http.ResponseWriter, r *http.Request, debug bo
 	// CDJ positions do not advance the peer version: those answers must always reach the QML.
 	if !metaOnly {
 		w.Header().Set("X-Shadow-State", fmt.Sprintf("%d:%t:%s:%t:%t:%x", ver, true, role, stale, debug, h.Sum64()))
+	}
+	if id := s.ownLinkUUID(); id != "" {
+		w.Header().Set("X-EngineX-Link", id)
 	}
 	respond(w, map[string]any{"role": role, "decks": out, "ver": ver, "debug": debug, "displayOnly": true})
 }

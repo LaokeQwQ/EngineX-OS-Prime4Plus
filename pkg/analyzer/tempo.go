@@ -59,6 +59,10 @@ func onsetEnvelope(x []float32, sr int, tick func(int) error) ([]float64, float6
 	return env, fps, nil
 }
 
+// ErrNoOnsets is detectTempo's answer for audio with no onset energy at all (silence, a held tone): the track has
+// no beat grid to find.
+var ErrNoOnsets = errors.New("analyzer: no rhythmic onsets detected")
+
 // detectTempo 返回 BPM 与第一拍位置（秒）。
 //
 //  1. 在 [minBPM, maxBPM] 内对 onset 包络做自相关，取峰值（含 2 倍滞后谐波加权）；
@@ -74,7 +78,7 @@ func detectTempo(x []float32, sr int, minBPM, maxBPM float64, tick func(int) err
 		energy += v
 	}
 	if energy < 1e-9 {
-		return 0, 0, errors.New("analyzer: no rhythmic onsets detected")
+		return 0, 0, ErrNoOnsets
 	}
 	minLag := int(math.Floor(60 * fps / maxBPM))
 	maxLag := int(math.Ceil(60 * fps / minBPM))

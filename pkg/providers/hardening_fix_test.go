@@ -461,7 +461,7 @@ func TestSoundCloudHardeningOriginScriptHostSingleflightPaginationAndAuth(t *tes
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			id, err := webSC.webClientID(context.Background(), "")
+			id, err := webSC.webClientID(context.Background(), false)
 			if err != nil || id != validCID {
 				t.Errorf("webClientID = %q, %v", id, err)
 			}

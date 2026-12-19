@@ -2,6 +2,10 @@
 
 Thanks for helping. EngineX OS runs on decks that people play live on, so the bar is: never break audio, never lose a DJ's library, never brick a deck.
 
+## Licensing contributions
+
+New contributions are accepted under GPL-3.0-or-later with the `LICENSE-EXCEPTION` where its covered paths apply. Do not add code from another project to a covered path unless that project grants the same permission. Preserve the separate licences of the components listed in `LICENSING.md`.
+
 ## Issues
 
 - Use the **Bug report** or **Feature request** form. Blank issues are disabled.
@@ -17,7 +21,7 @@ Thanks for helping. EngineX OS runs on decks that people play live on, so the ba
 
 ### Ground rules
 
-- **Real-time audio** (#237): everything that runs in Engine's audio callback or on its `SCHED_RR 49` render threads must finish in a bounded time and wait for nothing. That is every `hook_*` DSP function in `tools/ui-mod/engine_ui_hook.c` and the headers they call (`dsp_smooth.h`, `master_limiter.h`, `echo_out.h`, `pioneer_*.h`, `fx_selector.h`, `sc_tap_push` in `live_tap.h`). In that code:
+- **Real-time audio** (#237): everything that runs in Engine's audio callback or on its `SCHED_RR 49` render threads must finish in a bounded time and wait for nothing. That is every `hook_*` DSP function in `tools/ui-mod/engine_ui_hook.c` and the headers they call (`dsp_smooth.h`, `master_limiter.h`, `echo_out.h`, `pioneer_*.h`, `color_fx_route.h`, `fx_selector.h`, `sc_tap_push` in `live_tap.h`). In that code:
   - no allocation, no lock, no wait and no call that can block or enter the kernel: `malloc` / `free`, mutexes and condition variables, file, socket and log output, `usleep`, `dlsym`. The one such call in the tree is `clock_gettime(CLOCK_MONOTONIC)`, once per master block;
   - a loop runs once per frame of the block, or a small fixed number of times. Nothing whose size does not come from the block is cleared, copied or searched there: prepare and clear state on the polling worker and hand it over with one atomic word (`sc_pfx_instance_prepare`, `sc_ms_prepare`);
   - other threads are reached through atomics only, and a slot that is taken is skipped, never waited for (`sc_dsp_chain_enter`, `sc_pfx_enter_input`);
@@ -69,9 +73,9 @@ Maintainers follow the checklist in [`.claude/rules/release-workflow.md`](./.cla
 2. **Three READMEs** (`README.md`, `README.zh-CN.md`, `README.zh-TW.md`) and **`docs/site/content.js`** (+ `?v=N` in `docs/index.html`): the hero image `alt`, the version in the intro and the performance table, and all **20** primary download links in "How to Install & Update" (4 `EngineX-Installer-<VERSION>-*` + 8 first-gen `*-Update.img` + 8 second-gen `*-Update.img`; `*-Data-Bundle.tar.gz` is also published alongside them in `5.3.0.4`/`5.3.0.5` for legacy Gen-2 OTA before retiring in `5.3.0.6+`, #215):
    `https://github.com/Cd1s/EngineX-OS/releases/latest/download/<PREFIX>-<VERSION>-EngineX-OS-<Model>-Update.img`
 3. **Hero banners** `docs/assets/hero-banner*.svg`: only if they show a version (they do not today).
-4. **Build** all 16 `*-Update.img` images (8 Gen-1 + 8 Gen-2), 8 compatibility `*-Data-Bundle.tar.gz` archives, 4 `EngineX-Installer-<VERSION>-*` archives, and `SHA256SUMS.txt` (28 artifacts total in `5.3.0.4`/`5.3.0.5`) with `tools/az01-packer/build-release.sh <VERSION> <fw> none ...` and `tools/az01-packer/build-installer.sh <VERSION> <out>` from a clean checkout, then spot-check one image per group. Public images never carry an SSH key (`none`).
-5. **Release gate** (mandatory, also for a new vendor base and for same-version re-releases): run `tools/az01-packer/release-gate.sh <previous release .img> <new .img> <VERSION> <new work dir>` as root on the build host, once per image group (JP07, JP13, JC11). It audits the new rootfs (unit dependencies, commands, tool paths, shared libraries), runs the previous release's online update to the new image, and then boots the new rootfs on the same `/data` and checks every core feature: services, UI hook counts, DSP guards, streaming gateway, Stems, Rekordbox, storage and the next online update. No release unless it exits 0.
-6. **Tag and Release** `v<VERSION>`: upload all 28 release artifacts (16 `*-Update.img` + 8 `*-Data-Bundle.tar.gz` + 4 `EngineX-Installer-*`) and `SHA256SUMS.txt` (29 files), and put the SHA-256 table of all 28 artifacts in the release notes.
+4. **Build** all 16 `*-Update.img` images (8 Gen-1 + 8 Gen-2), 4 `EngineX-Installer-<VERSION>-*` archives and the signed manifest (20 artifacts; legacy data bundles retired) with `tools/az01-packer/build-release.sh <VERSION> <fw> none ...` and `tools/az01-packer/build-installer.sh <VERSION> <out>` from a clean checkout, then spot-check one image per group. Public images never carry an SSH key (`none`).
+5. **Release gate** (mandatory, also for a new vendor base and for same-version re-releases): run `tools/az01-packer/release-gate.sh <previous release .img> <new .img> <VERSION> <new work dir>` as root on the build host, once per image group (JP07, JP13, JC11). Also run `release-gate-gen2.sh` on SC LIVE 4 and SYSTEM ONE. Each gate must exit 0 with no failed checks. The Gen-1 gate audits the new rootfs (unit dependencies, commands, tool paths, shared libraries), runs the previous release's online update to the new image, and then boots the new rootfs on the same `/data` and checks every core feature: services, UI hook counts, DSP guards, streaming gateway, Stems, Rekordbox, storage and the next online update. No release unless it exits 0.
+6. **Tag and Release** `v<VERSION>`: upload all 20 release artifacts (16 `*-Update.img` + 4 `EngineX-Installer-*`), `RELEASE-TAG.txt`, `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` (23 files). Include all signed SHA-256 entries in the release notes.
 
 | Image / arch group | Models (prefix, board) |
 | --- | --- |

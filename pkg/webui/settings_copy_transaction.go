@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -504,12 +503,9 @@ func (s *Server) settingsCopyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settingsCopyControl(w http.ResponseWriter, r *http.Request) {
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "null" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host != r.Host {
-			fail(w, 403, errors.New("same-origin request required"))
-			return
-		}
+	if !localControlOriginOK(r) {
+		fail(w, http.StatusForbidden, errors.New("same-origin request required"))
+		return
 	}
 	var in copyControl
 	if err := decodeCopyRequest(w, r, &in); err != nil {

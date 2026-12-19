@@ -36,7 +36,7 @@ func seedMissingNoCandidateMount(t *testing.T, totalTracks, dirs int, isMissing 
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt, err := tx.Prepare(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(?,?,?,?,0)`)
+	stmt, err := tx.Prepare(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(?,?,?,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,13 @@ func seedMissingNoCandidateMount(t *testing.T, totalTracks, dirs int, isMissing 
 			}
 		}
 		rel := fmt.Sprintf("../Music/d%02d/%s", d, base)
-		if _, eerr := stmt.Exec(id, rel, base, 1); eerr != nil {
+		// Mark one sentinel track analyzed with missing blobs so ReanalysisPending
+		// signals when the base heal runs (unanalyzed rows with empty blobs are skipped).
+		analyzed := 0
+		if id == totalTracks {
+			analyzed = 1
+		}
+		if _, eerr := stmt.Exec(id, rel, base, 1, analyzed); eerr != nil {
 			t.Fatal(eerr)
 		}
 	}

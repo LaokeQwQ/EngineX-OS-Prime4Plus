@@ -252,7 +252,7 @@ func TestFetchPartSkipsNonRetryable4xx(t *testing.T) {
 			w.WriteHeader(code)
 		}))
 		c := &Client{DownloadDir: t.TempDir()}
-		_, err := c.fetchPart(context.Background(), part{url: srv.URL, from: -1, to: -1})
+		_, err := c.fetchPart(context.Background(), part{url: srv.URL, from: -1, to: -1}, -1, "")
 		srv.Close()
 		if err == nil {
 			t.Fatalf("HTTP %d unexpectedly succeeded", code)

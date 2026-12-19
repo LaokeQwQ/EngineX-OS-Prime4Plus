@@ -50,6 +50,47 @@ func WAV(samples []int32) []byte {
 	}
 	return b.Bytes()
 }
+
+// AIFF encodes mono 16-bit samples as an AIFF file (big-endian PCM). With sowt it writes an AIFC
+// file with the "sowt" compression type, which is little-endian PCM, as macOS tools do.
+func AIFF(samples []int32, rate int, sowt bool) []byte {
+	exp := 0
+	for 1<<(exp+1) <= rate {
+		exp++
+	}
+	comm := make([]byte, 18)
+	binary.BigEndian.PutUint16(comm[0:], 1)
+	binary.BigEndian.PutUint32(comm[2:], uint32(len(samples)))
+	binary.BigEndian.PutUint16(comm[6:], 16)
+	binary.BigEndian.PutUint16(comm[8:], uint16(exp+16383))
+	binary.BigEndian.PutUint64(comm[10:], uint64(rate)<<(63-exp))
+	form := "AIFF"
+	if sowt {
+		form = "AIFC"
+		comm = append(comm, 's', 'o', 'w', 't', 4, 'n', 'o', 'n', 'e', 0)
+	}
+	data := make([]byte, 0, 2*len(samples))
+	for _, v := range samples {
+		if sowt {
+			data = binary.LittleEndian.AppendUint16(data, uint16(int16(v)))
+		} else {
+			data = binary.BigEndian.AppendUint16(data, uint16(int16(v)))
+		}
+	}
+	var b bytes.Buffer
+	chunk := func(id string, body []byte) {
+		b.WriteString(id)
+		binary.Write(&b, binary.BigEndian, uint32(len(body)))
+		b.Write(body)
+	}
+	b.WriteString("FORM\x00\x00\x00\x00" + form)
+	chunk("COMM", comm)
+	chunk("SSND", append(make([]byte, 8), data...))
+	out := b.Bytes()
+	binary.BigEndian.PutUint32(out[4:], uint32(len(out)-8))
+	return out
+}
+
 func FLAC(w io.Writer, samples []int32) error {
 	enc, err := flac.NewEncoder(w, &meta.StreamInfo{BlockSizeMin: 4096, BlockSizeMax: 4096, SampleRate: Rate, NChannels: 1, BitsPerSample: 16, NSamples: uint64(len(samples))})
 	if err != nil {

@@ -11,14 +11,10 @@ package webui
 //   - else the deck says the computer does not share its files.
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"io"
 	"log"
 	"net"
@@ -95,6 +91,7 @@ var (
 // rbxTexts are the deck's words for this source, by uiLanguages order: en, zh-Hans, zh-Hant, es.
 var rbxTexts = map[string][4]string{
 	"tracks":     {"Tracks", "曲目", "曲目", "Pistas"},
+	"back":       {"Back", "返回上一级", "返回上一層", "Atrás"},
 	"none":       {"No computer with rekordbox found on Pro DJ Link", "Pro DJ Link 上没有找到运行 rekordbox 的电脑", "Pro DJ Link 上沒有找到執行 rekordbox 的電腦", "No se encontró ningún ordenador con rekordbox en Pro DJ Link"},
 	"unreadable": {"Could not read the rekordbox library", "无法读取 rekordbox 资料库", "無法讀取 rekordbox 資料庫", "No se pudo leer la biblioteca de rekordbox"},
 	"noshare":    {"This computer does not share files with EngineX; set up a network share of your music folder", "这台电脑没有向 EngineX 共享文件；请把音乐文件夹设为网络共享", "這台電腦沒有向 EngineX 分享檔案；請把音樂資料夾設為網路共用", "Este ordenador no comparte archivos con EngineX; configura una carpeta de red compartida con tu música"},
@@ -207,11 +204,20 @@ func rbxName(ip string) string {
 
 func rbxListID(ip, list string) string { return "rbx\x00" + ip + "\x00" + list }
 
-// rbxPlaylistsPage answers a playlists request while the deck shows rekordbox.
+// rbxPlaylistsPage answers a playlists request while the deck shows rekordbox: the level the
+// browse is at (rbxLocation), never the folders below it. A row that moves the browse (a folder
+// or the one that goes back up) is marked "enginexFolder" for clients that read the page.
 func (g *tidalGateway) rbxPlaylistsPage(w http.ResponseWriter, r *http.Request) {
 	favorites := strings.HasSuffix(r.URL.Path, "/favorites/playlists")
 	items := []any{}
-	g.rbxPlaylists(r.Context(), func(v map[string]any) {
+	var rows []rbxNavRow
+	here, gen := g.rbxPlace()
+	loc := g.rbxPlaylists(r.Context(), here, func(v map[string]any, leads *rbxLocation) {
+		if leads != nil {
+			title, _ := v["title"].(string)
+			rows = append(rows, rbxNavRow{index: len(items), title: title, target: *leads})
+			v["enginexFolder"] = true
+		}
 		if favorites { // as for the services: the playlist wrapped in "item", its fields repeated flat
 			flat := map[string]any{"item": v}
 			for k, f := range v {
@@ -221,67 +227,138 @@ func (g *tidalGateway) rbxPlaylistsPage(w http.ResponseWriter, r *http.Request) 
 		}
 		items = append(items, v)
 	})
+	// A client that went away leaves a page that may be cut short (the dial failed with it), and
+	// one the browse has moved on from is out of date: neither may change where the browse is.
+	if r.Context().Err() == nil {
+		g.setRbxPage(loc, rows, gen)
+	}
 	respond(w, page(r, 100, items))
 }
 
-// rbxPlaylists lists the computer's tracks and playlists. Folders are flattened:
-// "Folder / Playlist".
-func (g *tidalGateway) rbxPlaylists(ctx context.Context, add func(map[string]any)) {
+// rbxLib is a library on the link: the computer's, or a player's medium. Its top level shows
+// with prefix before each title, so the libraries stay apart on one page.
+type rbxLib struct {
+	key, prefix string
+	medium      bool
+}
+
+// rbxPlaylists lists one level: at the top, the first level of every library on the link (its
+// tracks, its folders and its playlists); inside a folder, that folder's own, below a row that
+// goes back up. Folders are read when a DJ opens them, so the page never waits for the tree.
+// leads is given the place a row moves the browse to. It returns the place the page is for.
+func (g *tidalGateway) rbxPlaylists(ctx context.Context, loc rbxLocation, add func(v map[string]any, leads *rbxLocation)) rbxLocation {
+	row := func(id, title string) {
+		ref := playlistRef{provider: rekordboxScope, list: providers.Playlist{ID: id, Title: title}}
+		add(g.refJSON(g.addPlaylist(ref), ref), nil)
+	}
+	leading := func(id, title string, leads rbxLocation) {
+		ref := playlistRef{provider: rekordboxScope, list: providers.Playlist{ID: id, Title: title}}
+		add(g.refJSON(g.addPlaylist(ref), ref), &leads)
+	}
 	notice := func(key string) {
 		ref := playlistRef{provider: listNoticeProvider, list: providers.Playlist{ID: rekordboxScope, Title: g.s.rbxText(key)}}
-		add(g.refJSON(g.addPlaylist(ref), ref))
+		add(g.refJSON(g.addPlaylist(ref), ref), nil)
 	}
 	host, players := g.s.rekordboxHost(), g.s.rbxPlayers()
 	if host == nil && len(players) == 0 {
 		notice("none")
-		return
+		return rbxLocation{}
 	}
 	defer rbxClaim()()
 	rbxSession.Lock()
 	defer rbxSession.Unlock()
-	library := func(key, prefix string, link rbxLink) {
-		list := func(id, title string) {
-			ref := playlistRef{provider: rekordboxScope, list: providers.Playlist{ID: rbxListID(key, id), Title: title}}
-			add(g.refJSON(g.addPlaylist(ref), ref))
-		}
-		list("all", prefix+g.s.rbxText("tracks"))
-		var walk func(folder uint32, prefix string, depth int)
-		walk = func(folder uint32, prefix string, depth int) {
-			items, err := link.Playlists(folder)
-			for _, it := range items {
-				switch {
-				case it.Kind == prolink.RekordboxPlaylist:
-					list(strconv.FormatUint(uint64(it.ID), 10), prefix+it.Label)
-				case it.Kind == prolink.RekordboxFolder && depth < 4:
-					walk(it.ID, prefix+it.Label+" / ", depth+1)
-				}
-			}
-			if err != nil {
-				notice("unreadable")
-			}
-		}
-		walk(0, prefix, 0)
-	}
+	var libs []rbxLib
 	if host != nil {
-		link, err := g.s.rbxDial(ctx, host.IP)
-		if err != nil {
-			notice("unreadable")
-		} else {
-			library(host.IP, "", link)
-			link.Close()
-		}
+		libs = append(libs, rbxLib{key: host.IP})
 	}
 	// The players' media: what a CDJ would browse over Pro DJ Link.
 	for _, d := range players {
 		for _, slot := range []byte{3, 2} {
-			probe, cancel := context.WithTimeout(ctx, rbxProbeTime)
-			key := rbxMediaKey(d.Address, slot)
-			if link, err := g.s.rbxDial(probe, key); err == nil {
-				library(key, rbxMediaName(d, slot)+" / ", link)
-			}
-			cancel()
+			libs = append(libs, rbxLib{key: rbxMediaKey(d.Address, slot), prefix: rbxMediaName(d, slot) + " / ", medium: true})
 		}
 	}
+	open := func(lib rbxLib) (rbxLink, func()) {
+		dial, cancel := ctx, func() {}
+		if lib.medium {
+			dial, cancel = context.WithTimeout(ctx, rbxProbeTime)
+		}
+		link, err := g.s.rbxDial(dial, lib.key)
+		if err != nil {
+			cancel()
+			return nil, nil
+		}
+		return link, func() { link.Close(); cancel() }
+	}
+	// level lists the folders and playlists inside the folders of path, outermost first (none:
+	// the library's top).
+	level := func(lib rbxLib, link rbxLink, path []uint32) {
+		var folder uint32
+		if len(path) > 0 {
+			folder = path[len(path)-1]
+		}
+		here := rbxLocation{key: lib.key, path: path}
+		prefix := lib.prefix
+		if len(path) == 0 {
+			row(rbxListID(lib.key, "all"), prefix+g.s.rbxText("tracks"))
+		} else {
+			prefix = "" // inside a folder the page is of one library
+			up := here.up()
+			var parent uint32
+			if len(up.path) > 0 {
+				parent = up.path[len(up.path)-1]
+			}
+			leading(rbxNavUpList(lib.key, parent), rbxUpMark+g.s.rbxText("back"), up)
+		}
+		items, err := link.Playlists(folder)
+		for _, it := range items {
+			switch it.Kind {
+			case prolink.RekordboxPlaylist:
+				row(rbxListID(lib.key, strconv.FormatUint(uint64(it.ID), 10)), rbxPlaylistTitle(prefix, it.Label))
+			case prolink.RekordboxFolder:
+				if len(path) < rbxNavDepth && !slices.Contains(path, it.ID) {
+					leading(rbxNavFolderList(lib.key, it.ID), rbxFolderMark+prefix+it.Label, here.in(it.ID))
+				}
+			}
+		}
+		if err != nil {
+			notice("unreadable")
+		}
+	}
+	if loc.key != "" {
+		for _, lib := range libs {
+			if lib.key != loc.key {
+				continue
+			}
+			if link, closeLink := open(lib); link != nil {
+				level(lib, link, loc.path)
+				closeLink()
+			} else {
+				leading(rbxNavUpList(lib.key, 0), rbxUpMark+g.s.rbxText("back"), rbxLocation{})
+				notice("unreadable")
+			}
+			return loc
+		}
+		// The library left the link since the page the DJ opened it from: the top it is.
+	}
+	for _, lib := range libs {
+		if link, closeLink := open(lib); link != nil {
+			level(lib, link, nil)
+			closeLink()
+		} else if !lib.medium {
+			notice("unreadable")
+		}
+	}
+	return rbxLocation{}
+}
+
+// rbxPlaylistTitle is a playlist's title as the page shows it. A name that starts like a row
+// that moves the browse gets a space first, so a playlist is never taken for one.
+func rbxPlaylistTitle(prefix, label string) string {
+	title := prefix + label
+	if strings.HasPrefix(title, rbxFolderMark) || strings.HasPrefix(title, rbxUpMark) {
+		title = " " + title
+	}
+	return title
 }
 
 // rbxRows reads a list of the computer's tracks, and where the first one's file is.
@@ -297,10 +374,7 @@ func (g *tidalGateway) rbxRows(ctx context.Context, ip, list string) ([]prolink.
 	if list == "all" {
 		rows, err = link.Tracks()
 	} else {
-		id, perr := strconv.ParseUint(list, 10, 32)
-		if perr != nil || id > 1<<32-1 {
-			return nil, "", errors.New("rekordbox: invalid playlist id")
-		}
+		id, _ := strconv.ParseUint(list, 10, 32)
 		rows, err = link.PlaylistTracks(uint32(id))
 	}
 	if len(rows) == 0 {
@@ -367,9 +441,13 @@ func (g *tidalGateway) rbxRegisterRows(ip string, slot byte, rows []prolink.Reko
 // rbxTracks answers a rekordbox list's tracks. When none of the computer's files can be
 // reached, the first row says so: better than a load that fails.
 func (g *tidalGateway) rbxTracks(w http.ResponseWriter, r *http.Request, ref playlistRef) {
-	defer rbxClaim()() // the rows, the file check and the analysis prefetch go before covers
 	_, rest, _ := strings.Cut(ref.list.ID, "\x00")
 	ip, list, _ := strings.Cut(rest, "\x00")
+	if rbxNavList(list) { // a row that opens a folder or goes back up holds no tracks
+		respond(w, page(r, 500, []any{}))
+		return
+	}
+	defer rbxClaim()() // the rows, the file check and the analysis prefetch go before covers
 	prefetch := g.rbxBrowse.begin()
 	rows, first, err := g.rbxRows(r.Context(), ip, list)
 	if err != nil && len(rows) == 0 {
@@ -497,11 +575,17 @@ const rbxArtPixels = 1600 * 1600
 func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 	ip, n, _ := strings.Cut(strings.TrimPrefix(address, rbxCoverScheme), "/")
 	art, err := strconv.ParseUint(n, 10, 32)
-	if host := g.s.rekordboxHost(); err != nil || art == 0 || art > 1<<32-1 || host == nil || host.IP != ip {
+	if host := g.s.rekordboxHost(); err != nil || art == 0 || host == nil || host.IP != ip {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, rbxArtTime)
 	defer cancel()
+	// Reserve before reading any payload, not after: slow decodes must not
+	// accumulate a separate full cover for every waiting HTTP request.
+	if !rekordboxCovers.take(ctx) {
+		return nil
+	}
+	defer rekordboxCovers.release()
 	for !rbxArtTake(cancel) {
 		select {
 		case <-ctx.Done():
@@ -518,90 +602,10 @@ func (g *tidalGateway) rbxArt(ctx context.Context, address string) []byte {
 		link.Close()
 	}
 	rbxArtRelease()
-	if err != nil || len(data) > maxArtBytes {
-		return nil
-	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width*cfg.Height > rbxArtPixels || format != "jpeg" && format != "png" {
-		return nil
-	}
-	if format == "jpeg" {
-		if !validCompleteJPEG(data) {
-			return nil
-		}
-		return data
-	}
-	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil
 	}
-	var b bytes.Buffer
-	if jpeg.Encode(&b, img, &jpeg.Options{Quality: 90}) != nil || b.Len() > maxArtBytes {
-		return nil
-	}
-	return b.Bytes()
-}
-
-// validCompleteJPEG verifies a JPEG stream's segment framing and trailing EOI
-// marker (FF D9) without decoding a full RGBA pixel buffer in RAM.
-func validCompleteJPEG(data []byte) bool {
-	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
-		return false
-	}
-	i := 2
-	sawSOS := false
-	for i < len(data) {
-		if data[i] != 0xff {
-			return false
-		}
-		for i < len(data) && data[i] == 0xff {
-			i++
-		}
-		if i >= len(data) {
-			return false
-		}
-		marker := data[i]
-		i++
-		if marker == 0xd9 { // EOI
-			return sawSOS
-		}
-		if marker == 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker == 0x01 {
-			continue
-		}
-		if i+2 > len(data) {
-			return false
-		}
-		segLen := int(data[i])<<8 | int(data[i+1])
-		if segLen < 2 || i+segLen > len(data) {
-			return false
-		}
-		i += segLen
-		if marker == 0xda { // SOS: scan entropy-coded data until next non-stuffed, non-RST marker
-			sawSOS = true
-			for i < len(data) {
-				if data[i] != 0xff {
-					i++
-					continue
-				}
-				j := i + 1
-				for j < len(data) && data[j] == 0xff {
-					j++
-				}
-				if j >= len(data) {
-					return false
-				}
-				next := data[j]
-				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
-					i = j + 1
-					continue
-				}
-				// Reached a real marker (EOI or next segment header).
-				i = j - 1
-				break
-			}
-		}
-	}
-	return false
+	return decodeLinkCover(ctx, data)
 }
 
 // rbxPath is a path of the computer as one slash-separated absolute path, whichever its system.
@@ -715,11 +719,15 @@ func (g *tidalGateway) rbxFindSMB(ctx context.Context, rbPath string) *rbxRemote
 // rbxPrepare gives a rekordbox row the audio file it plays from, as a drive row has one.
 func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (trackRef, error) {
 	if st, err := os.Stat(ref.file); err == nil && st.Mode().IsRegular() {
-		return ref, nil
+		if !g.rbxOwnerKindStale(ctx, id, ref) {
+			return ref, nil
+		}
+		// The owner's library row changed grid kind since this track was analysed: prepare again
+		// (the copy is reused) so this load gets the row's grid (rekordbox_owner_grid.go).
 	}
 	parts := strings.Split(ref.track.ID, "\x00")
 	tid, err := strconv.ParseUint(parts[len(parts)-1], 10, 32)
-	if err != nil || tid > 1<<32-1 || len(parts) != 3 {
+	if err != nil || len(parts) != 3 {
 		return ref, errors.New("rekordbox: bad track")
 	}
 	rbxMarkLoading()
@@ -781,9 +789,10 @@ func (g *tidalGateway) rbxPrepare(ctx context.Context, id int64, ref trackRef) (
 	// ready for most tracks; a load it did not reach waits for its own, within bounds.
 	rbxAnalysisJobs.Add(1)
 	written := make(chan struct{})
+	overNFS := via == "nfs" // decided here: the job never reads the share and mount state
 	go func() {
 		defer close(written)
-		g.rbxWriteAnalysis(id, parts[1], uint32(tid), rbPath, file)
+		g.rbxWriteAnalysis(id, parts[1], uint32(tid), rbPath, file, overNFS)
 	}()
 	select {
 	case <-written:
@@ -1026,4 +1035,64 @@ func dropOldest(cache string) bool {
 		}
 	}
 	return oldest != "" && os.Remove(oldest) == nil
+}
+
+func validCompleteJPEG(data []byte) bool {
+	if len(data) < 4 || data[0] != 0xff || data[1] != 0xd8 {
+		return false
+	}
+	i := 2
+	sawSOS := false
+	for i < len(data) {
+		if data[i] != 0xff {
+			return false
+		}
+		for i < len(data) && data[i] == 0xff {
+			i++
+		}
+		if i >= len(data) {
+			return false
+		}
+		marker := data[i]
+		i++
+		if marker == 0xd9 { // EOI
+			return sawSOS
+		}
+		if marker == 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker == 0x01 {
+			continue
+		}
+		if i+2 > len(data) {
+			return false
+		}
+		segLen := int(data[i])<<8 | int(data[i+1])
+		if segLen < 2 || i+segLen > len(data) {
+			return false
+		}
+		i += segLen
+		if marker == 0xda { // SOS: scan entropy-coded data until next non-stuffed, non-RST marker
+			sawSOS = true
+			for i < len(data) {
+				if data[i] != 0xff {
+					i++
+					continue
+				}
+				j := i + 1
+				for j < len(data) && data[j] == 0xff {
+					j++
+				}
+				if j >= len(data) {
+					return false
+				}
+				next := data[j]
+				if next == 0x00 || (next >= 0xd0 && next <= 0xd7) {
+					i = j + 1
+					continue
+				}
+				// Reached a real marker (EOI or next segment header).
+				i = j - 1
+				break
+			}
+		}
+	}
+	return false
 }

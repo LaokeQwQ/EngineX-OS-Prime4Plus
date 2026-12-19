@@ -32,8 +32,9 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORK = Path(os.environ.get("SHADOW_TWIN_WORK", "/var/tmp/shadow-twin"))
 LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
-FW_IMG = LAB / "fw-5.3.0/SC5000-5.3.0-Update.img"
-QRC_DIR = LAB / "5.3.0/qrc"
+# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (the 5.4.0 image and qrc dir); 5.3.0 stays the default.
+FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / "fw-5.3.0/SC5000-5.3.0-Update.img")))
+QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.3.0/qrc")))
 
 DEFAULT_REF = "origin/agent/sandbox-main-20261110"
 HW_REF = "origin/agent/shadow-grid-halfwave-20261110"

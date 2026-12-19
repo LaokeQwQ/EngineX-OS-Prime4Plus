@@ -111,3 +111,56 @@ func TestConsoleNavReachesEverySection(t *testing.T) {
 		}
 	}
 }
+
+func TestConsoleSettingsUseShortDescriptionsAndCompactLanguagePicker(t *testing.T) {
+	b, err := assets.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	if strings.Contains(page, `<div class="seg" data-seg="lang">`) {
+		t.Fatal("deck language still uses a flat button row")
+	}
+	if !strings.Contains(page, `<select id="deckLang" data-seg="lang"`) {
+		t.Fatal("deck language picker is not a compact select")
+	}
+	keys := []string{
+		"spotifySourceHint", "spHow", "guestSub", "cloudOneHint", "cloudGoogleHint", "qualitySub", "trackGainHint", "tgBackfillHint",
+		"stemsTargetHint", "deckLangSub", "sEcho", "sLimiter", "sGain", "sAnalysisEngine", "sPhono",
+		"sRestoreBpm", "sJogInvert", "sFxTimeMode", "sColorFxSlot", "sColorFx", "sColorFxSweep",
+		"sPitchBendBeatJump", "sFxOffOnLoad", "sReadOnlyMedia", "sFineTempoMode", "sFineTempoRange",
+		"sMixstreamFx", "sDeckBarAction", "sRollHideTriplets", "sPadModeSlot", "sBtOut", "sOmni",
+		"sRbLibraryView", "sShare", "sRbxShare", "sHttps", "sSdHighSpeed", "sDriveProtect",
+		"sStagelinqTimeout", "verboseLogSub", "audioXrunsSub",
+	}
+	start, end := strings.Index(page, "const T={"), strings.Index(page, "\n};\n")
+	if start < 0 || end < start {
+		t.Fatal("no translation table")
+	}
+	table := page[start:end]
+	if regexp.MustCompile(`(?m)^[A-Za-z0-9_]+:\[[^\n]*#[0-9]+`).MatchString(table) {
+		t.Fatal("issue number remains in a console string")
+	}
+	valuesOnly := regexp.MustCompile(`(?m)^[A-Za-z0-9_]+:`).ReplaceAllString(table, "")
+	for _, term := range []string{"ALSA", "hook active", "hook inactive", "inverse-RIAA", "developer.spotify.com", "settings.conf"} {
+		if strings.Contains(strings.ToLower(valuesOnly), strings.ToLower(term)) {
+			t.Fatalf("developer wording remains in console strings: %q", term)
+		}
+	}
+	for _, key := range keys {
+		m := regexp.MustCompile(`(?m)` + regexp.QuoteMeta(key) + `:\[('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*'),('(?:[^'\\]|\\.)*')\]`).FindStringSubmatch(table)
+		if len(m) != 5 {
+			t.Fatalf("%s is missing a four-language description", key)
+		}
+		for i, raw := range m[1:] {
+			value := strings.TrimSuffix(strings.TrimPrefix(raw, "'"), "'")
+			value = strings.ReplaceAll(value, `\'`, `'`)
+			if i == 0 && len(strings.Fields(value)) > 12 {
+				t.Errorf("%s English description has %d words: %q", key, len(strings.Fields(value)), value)
+			}
+			if strings.TrimSpace(value) == "" {
+				t.Errorf("%s language %d is empty", key, i+1)
+			}
+		}
+	}
+}

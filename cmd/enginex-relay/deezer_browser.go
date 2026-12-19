@@ -328,17 +328,18 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	lang := requestLang(r)
 	release := func() {}
 	respond := func(code int, value any) { release(); writeJSON(w, code, value) }
-	fail := func(code int, msg string) { respond(code, map[string]any{"ok": false, "error": msg}) }
+	fail := func(code int, key string) { respond(code, map[string]any{"ok": false, "error": tr(lang, key)}) }
 	token := r.URL.Query().Get("t")
 	sess, ok := s.sessions.get(token)
 	if !validToken(token) || !ok || sess.Provider != "deezer" {
-		fail(400, "二维码无效或已过期，请重新扫码")
+		fail(400, "err.qrExpired")
 		return
 	}
 	if s.browser == nil {
-		fail(503, "云端登录暂不可用")
+		fail(503, "err.dzBrowserUnavail")
 		return
 	}
 	var action deezerBrowserAction
@@ -350,12 +351,12 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 		if err := dec.Decode(&action); err != nil || !action.valid() {
-			fail(400, "无效的浏览器操作")
+			fail(400, "err.dzBadAction")
 			return
 		}
 		var extra any
 		if dec.Decode(&extra) != io.EOF {
-			fail(400, "无效的浏览器操作")
+			fail(400, "err.dzBadAction")
 			return
 		}
 	}
@@ -370,7 +371,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	}
 	defer release()
 	if b.closed {
-		fail(503, "云端登录暂不可用")
+		fail(503, "err.dzBrowserUnavail")
 		return
 	}
 	// Re-read after waiting for another request and retire invalid owners.
@@ -382,7 +383,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	}
 	sess, ok = s.sessions.get(token)
 	if !ok || sess.Provider != "deezer" {
-		fail(400, "二维码已过期，请重新扫码")
+		fail(400, "err.dzQRExpired")
 		return
 	}
 	if sess.Status == "done" {
@@ -390,7 +391,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 		return
 	}
 	if b.active != nil && b.active.token != token {
-		fail(409, "已有其他登录窗口正在使用，请稍后再试")
+		fail(409, "err.dzBusy")
 		return
 	}
 	if !frame && action.Type == "stop" {
@@ -404,15 +405,15 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 		// Direct frame requests can start a session; polling an expired window
 		// receives 410, so it cannot silently keep recreating browser contexts.
 		if frame && r.URL.Query().Get("poll") == "1" {
-			fail(410, "登录窗口已关闭或五分钟无操作，请重新启动")
+			fail(410, "err.dzClosed")
 			return
 		}
 		if !frame && action.Type != "start" {
-			fail(410, "请先启动云端登录窗口")
+			fail(410, "err.dzNotStarted")
 			return
 		}
 		if err := b.startLocked(ctx, sess); err != nil {
-			fail(502, "无法启动云端登录窗口，请稍后重试")
+			fail(502, "err.dzLaunchFail")
 			return
 		}
 	}
@@ -420,7 +421,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	if !frame {
 		if err := a.act(ctx, action); err != nil {
 			b.disposeLocked()
-			fail(502, "浏览器操作失败，请重新启动窗口")
+			fail(502, "err.dzActionFail")
 			return
 		}
 		b.touchLocked(sess.Expires)
@@ -428,7 +429,7 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	done, err := s.checkBrowserLogin(ctx, token, a)
 	if err != nil {
 		b.disposeLocked()
-		fail(502, "登录检查失败，请重试")
+		fail(502, "err.dzCheckFail")
 		return
 	}
 	if done {
@@ -444,13 +445,13 @@ func (s *server) handleDeezerBrowser(w http.ResponseWriter, r *http.Request, fra
 	}
 	if err := a.rpc.call(ctx, a.sessionID, "Page.captureScreenshot", map[string]any{"format": "jpeg", "quality": 75, "captureBeyondViewport": false}, &shot); err != nil {
 		b.disposeLocked()
-		fail(502, "获取登录画面失败，请重新启动窗口")
+		fail(502, "err.dzFrameFail")
 		return
 	}
 	data, err := base64.StdEncoding.DecodeString(shot.Data)
 	if err != nil || len(data) < 3 || data[0] != 0xff || data[1] != 0xd8 {
 		b.disposeLocked()
-		fail(502, "登录画面无效，请重新启动窗口")
+		fail(502, "err.dzFrameInvalid")
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")

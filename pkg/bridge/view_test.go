@@ -64,6 +64,10 @@ func twoLibraries() (pdb, one *rekordbox.Library) {
 // #327: a stick with both libraries shows every track once and three top folders, each with that
 // view's whole tree: merged, Device Library, OneLibrary.
 func TestViewOfTwoLibrariesHasThreeFoldersAndEveryTrackOnce(t *testing.T) {
+	// This test checks library merging. The armhf Engine hook's intentional Stems
+	// sentinel rows are covered by stems_row_test.go and are disabled here so the
+	// expected tree is architecture-independent.
+	withFolderStemsRow(t, false)
 	pdb, one := twoLibraries()
 	v := mustView(t, rbstate.LayoutFolders, pdbLib(pdb), oneLib(one))
 	if len(v.Tracks) != 3 {

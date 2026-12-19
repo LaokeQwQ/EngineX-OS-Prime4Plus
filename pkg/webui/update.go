@@ -95,37 +95,58 @@ func currentVersion(path string) string {
 
 // update answers GET /v1/enginex/update with the newest release of the repo.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
+	// One deck and multiple consoles share a single request. Progress writers
+	// use updateMu alone, so a slow release host cannot stall an install.
+	s.releaseCheckMu.Lock()
+	cached := s.primeUpdateStatus(r)
+	s.releaseCheckMu.Unlock()
+	respond(w, cached)
+}
+
+func (s *Server) primeUpdateStatus(r *http.Request) updateStatus {
 	s.uiMu.Lock()
 	repo := s.loadUI().GitHubRepo
 	s.uiMu.Unlock()
 	s.updateMu.Lock()
-	needCheck := !s.updateCache.Updating && (s.updateCache.Repo != repo || time.Since(s.updateCache.checked) > updateCacheFor)
 	cached := s.updateCache
 	s.updateMu.Unlock()
-
-	if needCheck {
-		// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
-		fresh := s.checkRelease(context.WithoutCancel(r.Context()), repo)
-		s.updateMu.Lock()
-		if !s.updateCache.Updating {
-			s.updateCache = fresh
-		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
+	if cached.Updating {
+		return cached
 	}
-
-	if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" {
-		s.updateMu.Lock()
-		if !s.updateCache.Updating && s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
+	if cached.Repo == repo && time.Since(cached.checked) <= updateCacheFor && r.URL.Query().Get("apply") != "1" {
+		return cached
+	}
+	if cached.Repo != repo || time.Since(cached.checked) > updateCacheFor {
+		cached = s.checkRelease(context.WithoutCancel(r.Context()), repo)
+	}
+	// Re-read after network I/O. A settings change invalidates the user's
+	// previous choice even when both sources publish the same version.
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	if s.loadUI().GitHubRepo != repo {
+		return updateStatus{Current: cached.Current, Error: "Update source changed. Check again."}
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if s.updateCache.Updating {
+		return s.updateCache
+	}
+	s.updateCache = cached
+	q := r.URL.Query()
+	if r.URL.Path == "/v1/enginex/update" && q.Get("apply") == "1" {
+		if (q.Has("target") && q.Get("target") != cached.Latest) ||
+			(q.Has("source") && q.Get("source") != cached.Repo) {
+			cached.Error = "Release changed. Check again."
+			return cached
+		}
+		if cached.UpdateAvailable && cached.DownloadURL != "" {
 			s.updateCache.Updating = true
 			s.updateCache.Progress = 0.05
 			s.updateCache.Error = ""
-			go s.applyOnlineUpdate(s.updateCache.DownloadURL, s.updateCache.Latest)
+			go s.applyOnlineUpdate(cached.DownloadURL, cached.Latest)
 		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
 	}
-	respond(w, cached)
+	return s.updateCache
 }
 
 func hasValidAZ01Image(path string) bool {
@@ -150,6 +171,13 @@ func hasValidAZ01Image(path string) bool {
 }
 
 func (s *Server) setUpdateProgress(p float64, errMsg string, done bool) {
+	// #451: an update that failed or rolled back was only on the screen; the log download
+	// (and the copy the next boot shows) now says so as well.
+	if errMsg != "" {
+		log.Printf("stream-sync: update: %s (at %.0f%%)", errMsg, p*100)
+	} else if done && p >= 1 {
+		log.Printf("stream-sync: update: installed")
+	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.updateCache.Progress = p
@@ -769,6 +797,13 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 		}
 	}
 
+	// A successful JSON response without a tag is not evidence that
+	// the installed version is current. Retry it like other failures.
+	if strings.TrimSpace(rel.Tag) == "" {
+		v.Error = "missing release tag"
+		v.checked = time.Now().Add(time.Minute - updateCacheFor)
+		return v
+	}
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
 	if prefix != "" {
@@ -854,6 +889,16 @@ var consoleLineBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "SCL
 
 // mixstreamBoards are the compact 4-pad Numark Mixstream consoles (hasNHFx, no AutoLoop knob; #166).
 var mixstreamBoards = map[string]bool{"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true}
+
+// parameterButtonBoards have physical Parameter arrows and the controller's Parameter module.
+var parameterButtonBoards = map[string]bool{
+	"JP07": true, "JP08": true, "JP13": true, "JP14": true,
+	"JC11": true, "JC11S": true, "JC16": true, "JC20": true,
+	"JP20": true, "JP21": true, "JP24": true, "RMZ2": true,
+	"SC5000": true, "SC5000M": true, "SC6000": true, "SC6000M": true,
+	"PRIME4": true, "PRIME2": true, "SCLIVE4": true, "SCLIVE2": true,
+	"PRIME4PLUS": true, "PRIME4G2": true, "SYSTEMONE": true,
+}
 
 // noTrackSkipKeyBoards lack physical Previous/Next Track keys (#146).
 var noTrackSkipKeyBoards = map[string]bool{

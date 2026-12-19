@@ -38,18 +38,32 @@ var lanFinder = defaultFindLAN
 
 const (
 	defaultUISettingsPath = "/data/enginex/ui/settings.conf"
+	defaultStateDir       = "/data/enginex/state"
+	stemsTargetOfficial   = "official"
 	stemsTargetAuto       = "auto"
 	stemsTargetLAN        = "lan"
 	stemsTargetServer     = "server"
 	stemsTargetLocal      = "local"
 )
 
+func stemsStateDir(getenv func(string) string) string {
+	if getenv != nil {
+		if v := strings.TrimSpace(getenv("ENGINEX_STEMS_STATE_DIR")); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(getenv("ENGINEX_STATE_DIR")); v != "" {
+			return v
+		}
+	}
+	return defaultStateDir
+}
+
 func normalizeStemsTarget(val string) string {
 	switch strings.TrimSpace(val) {
-	case stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
+	case stemsTargetOfficial, stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
 		return strings.TrimSpace(val)
 	default:
-		return stemsTargetAuto
+		return stemsTargetOfficial
 	}
 }
 
@@ -60,9 +74,9 @@ func readStemsTarget(getenv func(string) string) string {
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return stemsTargetAuto
+		return stemsTargetOfficial
 	}
-	target := stemsTargetAuto
+	target := stemsTargetOfficial
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
 		if !ok || strings.TrimSpace(key) != "stems_target" {
@@ -73,13 +87,33 @@ func readStemsTarget(getenv func(string) string) string {
 	return target
 }
 
-// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; none is
-// needed, and no secret is ever taken from argv.
+func parseChildVersions(args []string) (hv, pv string) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-hv" && i+1 < len(args):
+			hv = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-hv="):
+			hv = strings.TrimPrefix(a, "-hv=")
+		case a == "-pv" && i+1 < len(args):
+			pv = args[i+1]
+			i++
+		case strings.HasPrefix(a, "-pv="):
+			pv = strings.TrimPrefix(a, "-pv=")
+		}
+	}
+	return hv, pv
+}
+
+// Main is stems-processor. Engine passes -s -hv 1.0.0 -pv <version>; -hv and
+// -pv are forwarded as HTTP headers for official Engine renderers, and no
+// secret is ever taken from argv.
 func Main(args []string) int {
-	_ = args
+	hv, pv := parseChildVersions(args)
 	target := readStemsTarget(os.Getenv)
 	var client stems.Client
-	if target == stemsTargetAuto || target == stemsTargetServer {
+	if target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer {
 		var err error
 		client, err = stems.ResolveClient(os.Getenv)
 		if err != nil {
@@ -89,6 +123,7 @@ func Main(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx = stems.WithVersions(ctx, hv, pv)
 	local := func(in io.Reader, out io.Writer) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -104,7 +139,12 @@ func Main(args []string) int {
 		}
 		return stems.LocalRenderContext(ctx, in, out)
 	}
-	if err := runTarget(ctx, target, client, lanFinder, local, os.Stdin, os.Stdout); err != nil {
+	record := func(r stems.RenderReceipt) {
+		if err := stems.AppendRenderReceipt(stemsStateDir(os.Getenv), r); err != nil {
+			fmt.Fprintln(os.Stderr, "stems receipt:", err)
+		}
+	}
+	if err := runTargetWithReceipt(ctx, target, client, lanFinder, local, os.Stdin, os.Stdout, record); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -121,16 +161,26 @@ func Main(args []string) int {
 // separator finishes the same render (a Stems job must never vanish). It then runs as a render that never left
 // the deck: on the background core at the lowest priority, on this one thread (the separator uses one).
 func proxyStems(ctx context.Context, endpoint, secret string, aac2 bool, in io.Reader, out io.Writer) error {
+	_, err := proxyStemsTracked(ctx, endpoint, secret, aac2, in, out)
+	return err
+}
+
+func proxyStemsTracked(ctx context.Context, endpoint, secret string, aac2 bool, in io.Reader, out io.Writer) (bool, error) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	fellBack := false
 	stems.Fallback = func() {
+		fellBack = true
 		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
 			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
 		}
 	}
+	var err error
 	if aac2 {
-		return stems.ProxyAAC2(ctx, endpoint, secret, in, out)
+		err = stems.ProxyAAC2(ctx, endpoint, secret, in, out)
+	} else {
+		err = stems.Proxy(ctx, endpoint, secret, in, out)
 	}
-	return stems.Proxy(ctx, endpoint, secret, in, out)
+	return fellBack, err
 }
 
 // lanDiscoveryTimeout accommodates 802.11 Wi-Fi DTIM multicast buffering and
@@ -157,17 +207,43 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 }
 
 // runTarget runs stems separation using the selected target policy:
-// auto (Server -> LAN -> On Deck), lan (LAN -> On Deck), server (Server -> On Deck),
-// or local (On Deck directly without probing Server or LAN).
+// official and auto (Server -> LAN -> On Deck), lan (LAN -> On Deck),
+// server (Server -> On Deck), or local (On Deck directly without probing Server or LAN).
 func runTarget(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	return runTargetWithReceipt(ctx, target, client, findLAN, local, in, out, nil)
+}
+
+func runTargetWithReceipt(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer, onDone func(stems.RenderReceipt)) error {
+	startedAt := time.Now().UTC().Unix()
+	emit := func(engine, backend, model, usedTarget, host string, fallback bool) {
+		if onDone == nil {
+			return
+		}
+		reqBackend := ""
+		if fallback {
+			reqBackend = stems.SanitizeProvenanceTag(backend)
+			engine = stems.EngineHPSS
+			backend = stems.BackendLocalFallback
+			model = "local-stft"
+		}
+		onDone(stems.RenderReceipt{
+			Engine:           stems.NormalizeEngine(engine),
+			Backend:          stems.SanitizeProvenanceTag(backend),
+			RequestedBackend: reqBackend,
+			Model:            stems.SanitizeProvenanceTag(model),
+			Target:           stems.SanitizeProvenanceTag(usedTarget),
+			Host:             stems.RedactHost(host),
+			Fallback:         fallback,
+			StartedAt:        startedAt,
+			CompletedAt:      time.Now().UTC().Unix(),
+		})
 	}
 	target = normalizeStemsTarget(target)
 	if target == stemsTargetLocal {
 		if err := local(in, out); err != nil {
 			return fmt.Errorf("local stems: %w", err)
 		}
+		emit(stems.EngineHPSS, stems.EngineHPSS, "local-stft", stemsTargetLocal, "deck", false)
 		return nil
 	}
 	src := newStdinMux(in)
@@ -185,13 +261,16 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 		return errors.Is(err, stems.ErrUnavailable) || strings.HasPrefix(err.Error(), "backend status ") || err.Error() == "backend protocol mismatch"
 	}
 	basic := func(backend string) error {
-		if backend == stems.Neural {
+		if stems.IsNeural(backend) {
 			return nil
 		}
 		return fmt.Errorf("it only offers %s, the deck's own separator is better", cmp.Or(backend, "hpss"))
 	}
-	tryServer := target == stemsTargetAuto || target == stemsTargetServer
+	tryServer := target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer
 	tryLAN := target == stemsTargetAuto || target == stemsTargetLAN
+	if target == stemsTargetOfficial {
+		tryLAN = true
+	}
 	if tryServer && client.Endpoint != "" {
 		offer, err := client.Probe(ctx)
 		if err == nil {
@@ -201,10 +280,13 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 		}
 		if err == nil {
 			v := src.view()
-			if err = proxyStems(ctx, client.Endpoint, client.Secret, offer.AAC2, v, out); !next(err, v) {
+			var fellBack bool
+			fellBack, err = proxyStemsTracked(ctx, client.Endpoint, client.Secret, offer.AAC2, v, out)
+			if !next(err, v) {
 				if err != nil {
 					return fmt.Errorf("remote stems (%s): %w", client.Source, err)
 				}
+				emit(offer.Backend, offer.Backend, offer.Backend, stemsTargetServer, client.Endpoint, fellBack)
 				return nil
 			}
 		}
@@ -228,10 +310,13 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 			err := basic(st.Backend)
 			if err == nil {
 				v := src.view()
-				if err = proxyStems(ctx, st.Endpoint, "", st.AAC2, v, out); !next(err, v) {
+				var fellBack bool
+				fellBack, err = proxyStemsTracked(ctx, st.Endpoint, "", st.AAC2, v, out)
+				if !next(err, v) {
 					if err != nil {
 						return fmt.Errorf("LAN stems (%s): %w", st.Endpoint, err)
 					}
+					emit(st.Backend, st.Backend, st.Backend, stemsTargetLAN, cmp.Or(st.Hostname, st.Endpoint), fellBack)
 					return nil
 				}
 			}
@@ -247,6 +332,7 @@ func runTarget(ctx context.Context, target string, client stems.Client, findLAN 
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)
 	}
+	emit(stems.EngineHPSS, stems.EngineHPSS, "local-stft", stemsTargetLocal, "deck", false)
 	return nil
 }
 

@@ -91,7 +91,47 @@ func TestHookFeatureOffKeepsStockStreamingAccounts(t *testing.T) {
 			if end < 0 {
 				t.Fatal("missing startup seed end")
 			}
-			script := src[h:h+hEnd+2] + "\nUI=$ENGINEX_CUSTOM/ui\ndest=$ENGINEX_CUSTOM\n" + src[start:start+end]
+			body := src[start : start+end]
+			extra := ""
+			if kind == "bundle" {
+				// Expand the generated script helpers (safe_mode and @EDIT_TIDAL@)
+				// just as build-data-bundle.py emits boot-activate.sh.
+				sm := strings.Index(src, "safe_mode() {")
+				if sm < 0 {
+					t.Fatal("missing safe_mode helper")
+				}
+				smEnd := strings.Index(src[sm:], "\n}")
+				if smEnd < 0 {
+					t.Fatal("missing safe_mode helper end")
+				}
+				extra = "\n" + src[sm:sm+smEnd+2]
+				const tidalStart = "EDIT_TIDAL = r'''"
+				ts := strings.Index(src, tidalStart)
+				if ts < 0 {
+					t.Fatal("missing EDIT_TIDAL definition")
+				}
+				ts += len(tidalStart)
+				te := strings.Index(src[ts:], "'''")
+				if te < 0 {
+					t.Fatal("missing EDIT_TIDAL end")
+				}
+				body = strings.ReplaceAll(body, "@EDIT_TIDAL@", src[ts:ts+te])
+				if strings.Contains(body, "@EDIT_TIDAL@") {
+					t.Fatal("unexpanded @EDIT_TIDAL@ in bundle startup block")
+				}
+			}
+			if kind == "guard" {
+				// #451: the guard's StreamingAccounts helpers sit at the top level (its stop parks the
+				// stand-in too); run the actual definitions with the block.
+				const helpersStart, helpersEnd = "\n# Engine's saved streaming sign-ins.", "\ncase ${1:-} in"
+				hs := strings.Index(src, helpersStart)
+				he := strings.Index(src, helpersEnd)
+				if hs < 0 || he < hs {
+					t.Fatal("missing StreamingAccounts helpers")
+				}
+				extra = "\n" + src[hs:he]
+			}
+			script := src[h:h+hEnd+2] + extra + "\nUI=$ENGINEX_CUSTOM/ui\ndest=$ENGINEX_CUSTOM\n" + body
 			for _, off := range []string{"absent", "", "gateway", "sso", "# gateway\n# sso"} {
 				t.Run(off, func(t *testing.T) {
 					root := t.TempDir()
@@ -109,7 +149,7 @@ func TestHookFeatureOffKeepsStockStreamingAccounts(t *testing.T) {
 						t.Fatal(err)
 					}
 					cmd := exec.Command("sh", "-c", script)
-					cmd.Env = append(os.Environ(), "ENGINEX_CUSTOM="+root, "ENGINEX_STREAMING_ACCOUNTS="+accounts)
+					cmd.Env = append(os.Environ(), "ENGINEX_CUSTOM="+root, "ENGINEX_STREAMING_ACCOUNTS="+accounts, "ENGINEX_GUARD_RUN_DIR="+filepath.Join(root, "guard-run"))
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("startup block: %v %s", err, out)
 					}

@@ -318,17 +318,17 @@ func TestReadStemsTarget(t *testing.T) {
 			return ""
 		}
 	}
-	if got := readStemsTarget(envFor(missing)); got != stemsTargetAuto {
-		t.Fatalf("missing file = %q, want auto", got)
+	if got := readStemsTarget(envFor(missing)); got != stemsTargetOfficial {
+		t.Fatalf("missing file = %q, want official", got)
 	}
 	conf := filepath.Join(dir, "settings.conf")
 	if err := os.WriteFile(conf, []byte("lang=en\nwaveform=denon\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readStemsTarget(envFor(conf)); got != stemsTargetAuto {
-		t.Fatalf("missing key = %q, want auto", got)
+	if got := readStemsTarget(envFor(conf)); got != stemsTargetOfficial {
+		t.Fatalf("missing key = %q, want official", got)
 	}
-	for _, want := range []string{"auto", "lan", "server", "local"} {
+	for _, want := range []string{"official", "auto", "lan", "server", "local"} {
 		if err := os.WriteFile(conf, []byte("lang=en\nstems_target="+want+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +341,7 @@ func TestReadStemsTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := readStemsTarget(envFor(conf))
-		want := stemsTargetAuto
+		want := stemsTargetOfficial
 		if invalid == "lan " {
 			want = stemsTargetLAN
 		}
@@ -400,6 +400,7 @@ func TestRunTargetSelection(t *testing.T) {
 		wantLocal      bool
 	}
 	cases := []testCase{
+		{name: "official uses server then lan", target: "official", serverMode: "htdemucs", lanMode: "htdemucs", wantServerHits: true, wantServerSess: 1, wantLANFound: false, wantLANSess: 0, wantLocal: false},
 		{name: "auto prefers server over lan", target: "auto", serverMode: "htdemucs", lanMode: "htdemucs", wantServerHits: true, wantServerSess: 1, wantLANFound: false, wantLANSess: 0, wantLocal: false},
 		{name: "auto falls back from unreachable server to lan", target: "auto", serverMode: "dead", lanMode: "htdemucs", wantServerHits: false, wantServerSess: 0, wantLANFound: true, wantLANSess: 1, wantLocal: false},
 		{name: "auto falls back to local when both unavailable", target: "auto", serverMode: "dead", lanMode: "none", wantServerHits: false, wantServerSess: 0, wantLANFound: true, wantLANSess: 0, wantLocal: true},
@@ -516,7 +517,7 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 	if serverHits.Load() != 0 || lanCalls.Load() != 0 || lanHits.Load() != 0 {
 		t.Fatalf("local mode touched remotes: serverHits=%d lanCalls=%d lanHits=%d", serverHits.Load(), lanCalls.Load(), lanHits.Load())
 	}
-	if len(guards) != 1 || guards[0] != resourceguard.DefaultConfig() {
+	if len(guards) != 1 || !guards[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("local mode resource guard = %+v, want [%+v]", guards, resourceguard.DefaultConfig())
 	}
 
@@ -534,5 +535,26 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 	}
 	if len(guards) != 0 {
 		t.Fatalf("lan mode unexpectedly applied resource guard: %+v", guards)
+	}
+}
+
+func TestOfficialEngineIsAcceptedAsNeuralRenderer(t *testing.T) {
+	if !stems.IsNeural(stems.OfficialEngine) {
+		t.Fatal("official Engine renderer must be accepted as high quality")
+	}
+}
+
+func TestParseChildVersions(t *testing.T) {
+	hv, pv := parseChildVersions([]string{"-s", "-hv", "1.0.0", "-pv", "1.6.0"})
+	if hv != "1.0.0" || pv != "1.6.0" {
+		t.Fatalf("parseChildVersions space form = (%q, %q), want (1.0.0, 1.6.0)", hv, pv)
+	}
+	hv, pv = parseChildVersions([]string{"-hv=2.1", "-pv=1.7.0"})
+	if hv != "2.1" || pv != "1.7.0" {
+		t.Fatalf("parseChildVersions eq form = (%q, %q), want (2.1, 1.7.0)", hv, pv)
+	}
+	hv, pv = parseChildVersions([]string{"-s"})
+	if hv != "" || pv != "" {
+		t.Fatalf("parseChildVersions absent = (%q, %q), want empty", hv, pv)
 	}
 }

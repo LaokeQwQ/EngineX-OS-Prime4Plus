@@ -747,6 +747,7 @@ func FixMP3Grids(ctx context.Context, root string, opts MP3GridOptions) (MP3Grid
 		Unchanged:  cursor.unchanged + r.Unchanged,
 		Skipped:    cursor.skipped + r.Skipped,
 	}
+	// A completed scan is final even when no pre-5.3.0.4 grids were found.
 	if err := writeMP3GridStamp(stampPath, total); err != nil {
 		return r, err
 	}

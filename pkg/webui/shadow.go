@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/text/unicode/norm"
 	"hash/fnv"
 	"io"
 	"log"
@@ -41,14 +42,15 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
-	"golang.org/x/text/unicode/norm"
 )
 
 const shadowBeaconPort = 50199 // EngineX players find each other here
@@ -58,6 +60,9 @@ var shadowDataRoot, shadowMediaRoot, shadowBeaconOn = "/data", "/media", true
 
 // deckState is one deck as a shadow deck follows it.
 type deckState struct {
+	// Receiver-only: this composed lane is an empty player layer, not an idle CDJ
+	// or a loaded player whose renderer stripped the source path/key.
+	emptyPeer    bool
 	baseKey      string  // source-only file identity; Key also identifies the loaded session
 	Deck         int     `json:"deck"`
 	Src          int     `json:"src,omitempty"`  // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
@@ -82,6 +87,9 @@ type deckState struct {
 	Fallback     string  `json:"fallback,omitempty"`     // a CDJ on the display renderer: why Engine cannot have its file (cdjFallback, auto mode), or on a console's Line In lane why it has no waveform (cdjProlinkOff); the QML says so on the lane
 	Playing      bool    `json:"playing"`
 	PositionMS   float64 `json:"positionMs"`
+	SampleRate   int     `json:"sampleRate,omitempty"`
+	TotalFrames  int64   `json:"totalFrames,omitempty"`
+	Frame        int64   `json:"frame,omitempty"`
 	Pitch        float64 `json:"pitch"` // percent
 	// Rate is how fast PositionMS runs on the receiver's clock, track ms per ms,
 	// measured (peerDeck.skew). Absent: 1 + Pitch/100.
@@ -175,8 +183,9 @@ type deckState struct {
 	Link string `json:"link,omitempty"`
 	// Seq orders one sender's updates (its Unix ns at the post): UDP and the
 	// HTTP fallback can arrive out of order.
-	Seq int64  `json:"seq,omitempty"`
-	Dbg string `json:"dbg,omitempty"` // shortcut: Engine's raw master state, until verified on hardware
+	Seq    int64    `json:"seq,omitempty"`
+	Dbg    string   `json:"dbg,omitempty"`    // shortcut: Engine's raw master state, until verified on hardware
+	ExtVol *float64 `json:"extVol,omitempty"` // standalone player: /Engine/DeckN/ExternalMixerVolume when Engine Connect is active (#199)
 	// CuePos and Cues are the sender's CUE point and hot cues in track samples;
 	// the receiver's QML sets them through Engine's own deck properties. Cues is
 	// null when the sender does not say (a CDJ), [] when the track has none.
@@ -223,8 +232,9 @@ type shadowCue struct {
 
 type peerDeck struct {
 	deckState
-	ip string
-	at time.Time
+	ip        string
+	at        time.Time
+	gridSince time.Time // receipt-clock time of this load and grid generation
 	// The playhead line as of the last version bump: what the QML extrapolates
 	// from until the next bump. Updates on this line do not bump (see takePeer).
 	anchorPos float64
@@ -234,11 +244,12 @@ type peerDeck struct {
 	// fraction: the peer's audio clock against our system clock (-165 ppm on two
 	// SC5000) and its pitch, which is rounded to 0.01 %. Measured from ref, the
 	// present line once it has settled, and kept across tracks and pitches.
-	skew   float64
-	refPos float64
-	refAt  time.Time
-	local  string // this deck's own copy of the track, see localPeerTrack
-	head   bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
+	skew      float64
+	refPos    float64
+	refAt     time.Time
+	local     string // this deck's own copy of the track, see localPeerTrack
+	netHostIP string // receiver address for a third-host net:// display source
+	head      bool   // Engine mode: only the head of the display data (cover, key); the source computes no detail waveform for it
 }
 
 // speed is how fast the deck's position runs on this machine's clock.
@@ -257,6 +268,11 @@ func (p peerDeck) carried(d time.Duration) (pos, rate float64) {
 type peerLocalFile struct {
 	file, key string
 	at        time.Time
+}
+
+type peerLink struct {
+	ip string
+	at time.Time
 }
 
 // Tolerances of samePeerPicture: a playing deck's position may run this far off
@@ -422,6 +438,8 @@ type shadowState struct {
 	clockPolled    time.Time
 	peers          map[string]time.Time // EngineX players heard on the beacon
 	peerDecks      map[int]peerDeck
+	peerLinks      map[string]peerLink      // Engine Link UUID to freshest peer address
+	ownLink        string                   // this unit's Engine Link UUID, learned from QML posts
 	peerLocal      map[string]peerLocalFile // by TrackNetworkPath
 	peerSeq        map[string]int64         // newest Seq per peer (Engine Link id, else address)
 	ver            uint64                   // bumped on every new peer update
@@ -432,6 +450,7 @@ type shadowState struct {
 	copies         map[string]*shadowCopy // track key -> the copy on its way, or how it failed
 	copyRetry      time.Duration          // after a copy's first failure; doubles up to 15 times this
 	copyTimeout    time.Duration
+	copyWorkers    shadowCopyWorkers
 	used           map[string]time.Time // when a shadow deck last wanted a copy
 	polled         time.Time
 	running        bool
@@ -488,6 +507,9 @@ type shadowState struct {
 	consoleDecks    map[int]peerDeck
 	consoleLane     map[int]int // console deck -> the lane it holds on this player
 	consoleIP       string
+	consoleLink     string
+	consoleSeq      int64
+	consoleAt       time.Time
 
 	// The last analysis read for each streamed track (rememberStreamPerf).
 	streamPerfMu sync.Mutex
@@ -502,7 +524,7 @@ type shadowState struct {
 }
 
 func newShadowState() *shadowState {
-	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
+	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerLinks: map[string]peerLink{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
 }
 
 func (sh *shadowState) clearCDJ() {
@@ -592,11 +614,13 @@ func (s *Server) releaseShadowMemory() {
 	}
 	clear(sh.peerDecks)
 	clear(sh.consoleDecks)
+	sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	clear(sh.peers)
 	clear(sh.peerLocal)
 	clear(sh.peerSeq)
 	clear(sh.peerTaken)
 	clear(sh.peerClock)
+	clear(sh.peerLinks)
 	clear(sh.cdj)
 	clear(sh.precise)
 	sh.echoPeers.Store(nil)
@@ -611,17 +635,26 @@ func (s *Server) releaseShadowMemory() {
 // and Engine keeps a path's analysis; new paths get the source's (#49).
 func (s *Server) shadowDir() string { return filepath.Join(filepath.Dir(s.uiDir()), "shadow-v3") }
 
-var shadowValidRoles = []string{"13", "24", "12", "34", "1", "2"}
-
-// activeRole reads fourDeckRolePath when present (PRIME 4+ uses Stage 1
-// ConsoleLineView instead and never writes fourDeckRolePath).
-func (s *Server) activeRole(uiSettings) string {
-	b, err := os.ReadFile(fourDeckRolePath)
-	if err != nil {
+// activeRole is the role engine-ui-guard applied ("13", "24", "12", "34", "1", "2"),
+// or "" without the 4-deck layout.
+func (s *Server) activeRole(v uiSettings) string {
+	if !v.FourDeckWaveform {
 		return ""
 	}
-	if role := strings.TrimSpace(string(b)); slices.Contains(shadowValidRoles, role) {
+	b, err := os.ReadFile(fourDeckRolePath)
+	if role := strings.TrimSpace(string(b)); slices.Contains(uiFourDeckRoles[1:], role) {
 		return role
+	}
+	// #160: on an all-in-one console (PRIME 4 / PRIME 4+ / PRIME 4 G2 / SC LIVE 4)
+	// Engine already has its decks and needs no player assignment bind-mount; when
+	// engine-ui-guard has not written fourDeckRolePath yet, resolve the role directly.
+	if err != nil && os.IsNotExist(err) {
+		if p := imagePrefix(deviceCompatible()); p != "" && !playerBoards[p] {
+			if slices.Contains(uiFourDeckRoles[1:], v.FourDeckRole) {
+				return v.FourDeckRole
+			}
+			return "12"
+		}
 	}
 	return ""
 }
@@ -653,6 +686,20 @@ func (s *Server) role() string {
 	return s.activeRole(v)
 }
 
+func (s *Server) observeLinkHeader(r *http.Request) string {
+	if s == nil || s.shadow == nil || r == nil {
+		return ""
+	}
+	id := normalizeLinkUUID(r.Header.Get("X-EngineX-Link"))
+	if id == "" {
+		return ""
+	}
+	s.shadow.mu.Lock()
+	s.shadow.ownLink = id
+	s.shadow.mu.Unlock()
+	return id
+}
+
 // netPathFile maps Engine's TrackNetworkPath ("net://<uuid>/<volume>/<path>")
 // to the file on this deck: "(Unknown)" is /data, other volumes are /media/<volume>.
 func netPathFile(np, dataRoot, mediaRoot string) string {
@@ -664,26 +711,15 @@ func netPathFile(np, dataRoot, mediaRoot string) string {
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
 		return ""
 	}
-	cleanMedia := filepath.Clean(mediaRoot)
-	cleanData := filepath.Clean(dataRoot)
-	if strings.Contains(parts[1], "..") || strings.ContainsAny(parts[1], `/\`) {
-		return ""
-	}
-	base := filepath.Clean(filepath.Join(cleanMedia, parts[1]))
+	base := filepath.Join(mediaRoot, parts[1])
 	if parts[1] == "(Unknown)" {
-		base = cleanData
-	} else if !strings.HasPrefix(base, cleanMedia+string(filepath.Separator)) {
-		return ""
+		base = dataRoot
 	}
 	rel, ok := prolink.SafeRel(parts[2])
-	if !ok {
+	if !ok || strings.Contains(parts[1], "..") {
 		return ""
 	}
-	out := filepath.Clean(filepath.Join(base, rel))
-	if !strings.HasPrefix(out, base+string(filepath.Separator)) {
-		return ""
-	}
-	return out
+	return filepath.Join(base, rel)
 }
 
 var shadowAudioExt = []string{".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".mp4", ".aac", ".ogg", ".alac"}
@@ -716,13 +752,9 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 		return ""
 	}
 	if i := strings.LastIndex(parts[1], " ("); i > 0 && strings.HasSuffix(parts[1], ")") {
-		cleanMedia := filepath.Clean(mediaRoot)
-		vol := parts[1][:i]
-		if !strings.Contains(vol, "..") && !strings.ContainsAny(vol, `/\`) {
-			candidate := filepath.Clean(filepath.Join(cleanMedia, vol, rel))
-			if strings.HasPrefix(candidate, cleanMedia+string(filepath.Separator)) && regularAudioFile(candidate) {
-				return candidate
-			}
+		candidate := filepath.Join(mediaRoot, parts[1][:i], rel)
+		if regularAudioFile(candidate) {
+			return candidate
 		}
 	}
 	entries, _ := os.ReadDir(mediaRoot)
@@ -757,7 +789,7 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 // stableTrackKey removes the per-load session suffix from a source file key.
 func stableTrackKey(key string) string {
 	base, seq, ok := strings.Cut(key, "-")
-	if ok && base != "local" && len(seq) >= 8 {
+	if ok && base != "local" && base != "net" && len(seq) >= 8 {
 		return base
 	}
 	return key
@@ -819,12 +851,29 @@ func resolveInMusicTempPath(ctx context.Context, orig string, size int64, dataRo
 	return match
 }
 
+func (s *Server) respondDeckOK(w http.ResponseWriter) {
+	respond(w, map[string]any{"ok": true, "liveStemsMask": s.liveStemsActiveMask()})
+}
+
 // decksPost takes this deck's own decks from its QML (loopback only: /v1/).
 func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	var decks []deckState
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&decks); err != nil {
 		fail(w, 400, err)
 		return
+	}
+	link := normalizeLinkUUID(r.Header.Get("X-EngineX-Link"))
+	if link == "" {
+		for _, d := range decks {
+			if link = normalizeLinkUUID(d.Link); link != "" {
+				break
+			}
+		}
+	}
+	if link != "" {
+		s.shadow.mu.Lock()
+		s.shadow.ownLink = link
+		s.shadow.mu.Unlock()
 	}
 	var prevByDeck [5]deckState
 	s.shadow.mu.Lock()
@@ -842,6 +891,9 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		d.Seq = seq
+		if link != "" && d.Link == "" {
+			d.Link = link
+		}
 		if d.At > nowMS || d.At < nowMS-2000 {
 			d.At = nowMS // missing or a clock we cannot trust
 		}
@@ -1028,7 +1080,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		// late. A previous baseline now in the future belongs to the old clock:
 		// the first current-clock post replaces it instead of waiting to catch up.
 		s.shadow.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	// Share Decks (#329): the row is read once, under the lock its switch takes, so decks posted for sharing never
@@ -1037,7 +1089,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	sharing := s.shadow.shares.Load()
 	if tag := r.URL.Query().Get("share"); sharing && !s.shadow.shareAccepts(tag, time.Now()) || !sharing && tag != "" {
 		s.shadow.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	s.shadow.ownPostAt = postAt
@@ -1074,7 +1126,6 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	hadOwn := !s.shadow.ownAt.IsZero()
 	s.shadow.own, s.shadow.ownAt, s.shadow.ownExport, s.shadow.ownDecks = own, time.Now(), ex, players
 	s.shadow.dbg.event("post", map[string]any{"decks": slimDecks(own)})
 	// Master on another of our decks is a claim too (#217): a console's Line In
@@ -1086,7 +1137,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	// A paused deck that became Engine's master without MASTER pressed (Engine started,
 	// a track loaded) does not take the link's master: a CDJ would not either.
 	// The first post after we started only sets where the presses stand.
-	pressed := masterPress > s.shadow.ownMasterPress && hadOwn
+	pressed := masterPress > s.shadow.ownMasterPress && !s.shadow.ownAt.IsZero()
 	claimed := ex.Master && (!s.shadow.ownMaster || masterDeck != s.shadow.ownMasterDeck || pressed) && (masterPlaying || pressed)
 	s.shadow.ownMaster, s.shadow.ownMasterDeck, s.shadow.ownMasterPress = ex.Master, masterDeck, masterPress
 	s.shadow.mu.Unlock()
@@ -1103,14 +1154,17 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.shadow.perfMu.Unlock()
-	s.noteDeckPriority(own, time.Now())
+	now := time.Now()
+	s.recordHistory(own, now, "local", true)
+	s.noteDeckPriority(own, now)
+	s.feedLiveStemsDecks(own)
 	if consoleLineBoards[s.shadow.model] {
-		respond(w, map[string]any{"ok": true}) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
+		s.respondDeckOK(w) // a console's decks are a picture for the players that ask: no Pro DJ Link status, no MASTER claim, no loop, no push
 		return
 	}
 	if sharing {
 		s.sharePush() // Share Decks: a picture for the Line In consoles that ask, as a console's: no Pro DJ Link status, no MASTER claim, no loop
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	if s.prolinkExport != nil {
@@ -1130,7 +1184,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
-	respond(w, map[string]any{"ok": true})
+	s.respondDeckOK(w)
 }
 
 const (
@@ -1149,6 +1203,7 @@ var (
 // Engine's GUI-thread heap). Its decks stay fresh for the peer, which extrapolates
 // them; 409 asks the QML for a full post (we restarted, or never had one).
 func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
+	s.observeLinkHeader(r)
 	now := time.Now()
 	sh := s.shadow
 	sh.mu.Lock()
@@ -1180,6 +1235,7 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	ownCopy := append([]deckState(nil), sh.own...)
 	sh.mu.Unlock()
 	s.refreshOwnGridGens(r.Context(), ownCopy)
+	s.recordHistory(ownCopy, now, "local", true)
 	s.noteDeckPriority(ownCopy, now)
 	if consoleLineBoards[sh.model] {
 		w.WriteHeader(http.StatusNoContent)
@@ -1250,19 +1306,21 @@ func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 }
 
 type clockDeck struct {
-	Deck       int     `json:"deck"`
-	Source     string  `json:"source"`
-	SourceID   string  `json:"sourceId,omitempty"`
-	Master     bool    `json:"master,omitempty"`
-	Lead       bool    `json:"lead,omitempty"`
-	Playing    bool    `json:"playing"`
-	Cue        bool    `json:"cue,omitempty"`
-	BPM        float64 `json:"bpm,omitempty"`
-	CurrentBPM float64 `json:"currentBpm,omitempty"`
-	Pitch      float64 `json:"pitch,omitempty"`
-	Beat       float64 `json:"beat"`
-	PositionMS float64 `json:"positionMs,omitempty"`
-	At         int64   `json:"at"`
+	Deck          int     `json:"deck"`
+	Source        string  `json:"source"`
+	SourceID      string  `json:"sourceId,omitempty"`
+	Master        bool    `json:"master,omitempty"`
+	Lead          bool    `json:"lead,omitempty"`
+	Playing       bool    `json:"playing"`
+	Cue           bool    `json:"cue,omitempty"`
+	BPM           float64 `json:"bpm,omitempty"`
+	CurrentBPM    float64 `json:"currentBpm,omitempty"`
+	Pitch         float64 `json:"pitch,omitempty"`
+	Beat          float64 `json:"beat"`
+	PositionMS    float64 `json:"positionMs,omitempty"`
+	At            int64   `json:"at"`
+	ObservedAt    int64   `json:"observedAt,omitempty"`
+	ObservedAgeMs *int64  `json:"observedAgeMs,omitempty"`
 }
 
 // deckClockPost takes lightweight local deck beat samples from Engine's UI pack
@@ -1305,7 +1363,7 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	nowMS = time.Now().UnixMilli()
 	if postAt > nowMS || (postAt != 0 && postAt < sh.clockPostAt && sh.clockPostAt <= nowMS) {
 		sh.mu.Unlock()
-		respond(w, map[string]any{"ok": true})
+		s.respondDeckOK(w)
 		return
 	}
 	sh.clockPostAt = postAt
@@ -1313,7 +1371,8 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	sh.clockAt = now
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
-	respond(w, map[string]any{"ok": true})
+	s.feedLiveStemsDecks(clean)
+	s.respondDeckOK(w)
 }
 
 func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, now time.Time) clockDeck {
@@ -1337,20 +1396,23 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 	}
 	master := d.Master != nil && *d.Master
 	lead := d.Lead != nil && *d.Lead
+	ageMS := max(int64(0), max(now.UnixMilli()-at, now.Sub(lastSeen).Milliseconds()))
 	return clockDeck{
-		Deck:       d.Deck,
-		Source:     source,
-		SourceID:   sourceID,
-		Master:     master,
-		Lead:       lead,
-		Playing:    d.Playing || d.Cue,
-		Cue:        d.Cue,
-		BPM:        d.BPM,
-		CurrentBPM: d.CurrentBPM,
-		Pitch:      d.Pitch,
-		Beat:       beat,
-		PositionMS: pos,
-		At:         now.UnixMilli(),
+		Deck:          d.Deck,
+		Source:        source,
+		SourceID:      sourceID,
+		Master:        master,
+		Lead:          lead,
+		Playing:       d.Playing || d.Cue,
+		Cue:           d.Cue,
+		BPM:           d.BPM,
+		CurrentBPM:    d.CurrentBPM,
+		Pitch:         d.Pitch,
+		Beat:          beat,
+		PositionMS:    pos,
+		At:            now.UnixMilli(),
+		ObservedAt:    at,
+		ObservedAgeMs: &ageMS,
 	}
 }
 
@@ -1416,20 +1478,23 @@ func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 		} else {
 			beat = wrapBarBeat(beat)
 		}
+		devAgeMS := max(int64(0), now.Sub(dev.LastSeen).Milliseconds())
 		out = append(out, clockDeck{
-			Deck:       int(dev.Number),
-			Source:     "prolink",
-			SourceID:   fmt.Sprintf("prolink:%d", dev.Number),
-			Master:     dev.Master,
-			Lead:       dev.Master,
-			Playing:    playing,
-			Cue:        cue,
-			BPM:        dev.BPM,
-			CurrentBPM: tempo,
-			Pitch:      dev.Pitch,
-			Beat:       beat,
-			PositionMS: float64(dev.PlayPositionMS),
-			At:         nowMS,
+			Deck:          int(dev.Number),
+			Source:        "prolink",
+			SourceID:      fmt.Sprintf("prolink:%d", dev.Number),
+			Master:        dev.Master,
+			Lead:          dev.Master,
+			Playing:       playing,
+			Cue:           cue,
+			BPM:           dev.BPM,
+			CurrentBPM:    tempo,
+			Pitch:         dev.Pitch,
+			Beat:          beat,
+			PositionMS:    float64(dev.PlayPositionMS),
+			At:            nowMS,
+			ObservedAt:    dev.LastSeen.UnixMilli(),
+			ObservedAgeMs: &devAgeMS,
 		})
 	}
 	respond(w, map[string]any{"clockApi": true, "now": nowMS, "decks": out})
@@ -1890,6 +1955,37 @@ func (sh *shadowState) peerLate(id string, sent int64, now time.Time) float64 {
 	return off - c.off
 }
 
+// rememberPeerLinkLocked records a peer's Link UUID -> IP mapping while
+// preferring wired 169.254.* link-local addresses until expiry. Called with sh.mu held.
+func (sh *shadowState) rememberPeerLinkLocked(id, ip string, now time.Time) string {
+	id = normalizeLinkUUID(id)
+	if len(id) < 8 || ip == "" {
+		return ip
+	}
+	if sh.peerLinks == nil {
+		sh.peerLinks = map[string]peerLink{}
+	}
+	old := sh.peerLinks[id]
+	if old.ip == "" || now.Sub(old.at) >= shadowPeerSeenTimeout || (strings.HasPrefix(ip, "169.254.") && !strings.HasPrefix(old.ip, "169.254.")) {
+		sh.peerLinks[id] = peerLink{ip: ip, at: now}
+	} else if old.ip == ip && old.at.Before(now) {
+		old.at = now
+		sh.peerLinks[id] = old
+	}
+	return sh.peerLinks[id].ip
+}
+
+func samePeerLink(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	na, nb := normalizeLinkUUID(a), normalizeLinkUUID(b)
+	return len(na) >= 8 && na == nb
+}
+
 // takePeer stores a peer's decks unless an update with a newer Seq came first,
 // and wakes the long polls. Called with sh.mu held.
 func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
@@ -1902,6 +1998,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	id := ip
 	if len(decks) > 0 && decks[0].Link != "" {
 		id = decks[0].Link
+		if normalized := normalizeLinkUUID(id); len(normalized) >= 8 {
+			id = normalized
+		}
+	}
+	if link := normalizeLinkUUID(id); len(link) >= 8 {
+		id = link
+		if preferred := sh.rememberPeerLinkLocked(id, ip, now); preferred != "" {
+			ip = preferred
+		}
 	}
 	// A peer silent for over 2 s may have restarted with a clock behind its old Seq.
 	if t, ok := sh.peerTaken[id]; !ok || now.Sub(t) > 2*time.Second {
@@ -1922,7 +2027,7 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 	sh.peerSeq[id] = seq
 	changed := false
 	for slot, v := range sh.peerDecks {
-		if (v.ip == ip || v.Link != "" && v.Link == id) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
+		if (v.ip == ip || samePeerLink(v.Link, id)) && !slices.ContainsFunc(decks, func(d deckState) bool { return d.Deck == v.Deck }) {
 			delete(sh.peerDecks, slot) // the peer ejected it, or restarted empty
 			changed = true
 		}
@@ -1935,15 +2040,15 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		}
 		slot := d.Deck
 		for s, v := range sh.peerDecks {
-			if (v.ip == ip || v.Link != "" && v.Link == id) && v.Deck == d.Deck {
+			if (v.ip == ip || samePeerLink(v.Link, id)) && v.Deck == d.Deck {
 				slot = s
 				break
 			}
 		}
-		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || cur.Link != "" && cur.Link == id)) {
+		if cur, ok := sh.peerDecks[slot]; ok && !(cur.Deck == d.Deck && (cur.ip == ip || samePeerLink(cur.Link, id))) {
 			slot = 0
 			for s := 1; s <= 4; s++ {
-				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || c.Link != "" && c.Link == id) {
+				if c, taken := sh.peerDecks[s]; !taken || c.Deck == d.Deck && (c.ip == ip || samePeerLink(c.Link, id)) {
 					slot = s
 					break
 				}
@@ -1965,13 +2070,23 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		d.Sent, d.Rate, d.PhaseAgeMS = 0, 0, 0
 		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now, phaseAt: phaseAt}
 		old, ok := sh.peerDecks[slot]
-		if ok = ok && (old.ip == ip || old.Link != "" && old.Link == d.Link); ok {
+		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
+		}
+		// A heartbeat must not restart the stability window. A new load,
+		// stale peer, or generation starts a new window.
+		if d.GridGen != "" && d.Key != "" && !d.Stale {
+			p.gridSince = now
+			if ok && old.Key == d.Key && old.GridGen == d.GridGen &&
+				!old.Stale && now.Sub(old.at) < 2*time.Second && !old.gridSince.IsZero() {
+				p.gridSince = old.gridSince
+			}
 		}
 		if d.Scratch {
 			p.refAt = time.Time{}
 		}
-		if ok && samePeerPictureWithDrift(old, d, now, driftMS) {
+		if ok && samePeerPictureWithDrift(old, d, now, driftMS) &&
+			(!sh.askConsole.Load() || old.emptyConsoleLane() == p.emptyConsoleLane()) {
 			p.anchorPos, p.anchorAt, p.refPos, p.refAt = old.anchorPos, old.anchorAt, old.refPos, old.refAt
 			if d.Phase != nil && rawPhaseAge == 0 && !old.phaseAt.IsZero() {
 				p.phaseAt = old.phaseAt
@@ -2010,6 +2125,20 @@ func (sh *shadowState) bump() {
 	sh.ver++
 	close(sh.notify)
 	sh.notify = make(chan struct{})
+}
+
+func (sh *shadowState) peerIPForLink(id string, now time.Time) string {
+	id = normalizeLinkUUID(id)
+	if id == "" {
+		return ""
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	p := sh.peerLinks[id]
+	if p.ip == "" || now.Sub(p.at) >= shadowPeerSeenTimeout {
+		return ""
+	}
+	return p.ip
 }
 
 // shadowQuietPoll bounds a long poll whose answer cannot change by itself.
@@ -2085,6 +2214,9 @@ func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
 	}
 	sh.mu.Unlock()
 	w.Header().Set("X-EngineX-Peer", "1")
+	if id := s.ownLinkUUID(); id != "" {
+		w.Header().Set("X-EngineX-Link", id)
+	}
 	if s.board != "" {
 		w.Header().Set("X-EngineX-Board", s.board)
 	}
@@ -3313,12 +3445,8 @@ func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, e
 	return fp, nil
 }
 
-const shadowSidecarMaxSuffix = ".perf.regrid.run"
-
 // displayFileName is "Artist - Title<ext>" without the characters a file name
-// cannot carry; "" when there is no usable title. Normalizes to NFC, guards
-// empty stems / leading dots / Windows reserved names, and caps UTF-8 byte
-// length to 255 - len(ext) - len(".perf.regrid.run") on a rune boundary.
+// cannot carry; "" when there is no title.
 func displayFileName(artist, title, ext string) string {
 	clean := func(v string) string {
 		v = norm.NFC.String(v)
@@ -3370,46 +3498,22 @@ func displayFileName(artist, title, ext string) string {
 	return stem + outExt
 }
 
-// sanitizeShadowPeerFileName enforces the same NFC, dot/space, reserved-name,
-// and 255-byte (including ".perf.regrid.run") safety cap on peer-provided names.
-func sanitizeShadowPeerFileName(rawName, ext string) string {
-	base := filepath.Base(strings.ReplaceAll(rawName, `\`, "/"))
-	base = norm.NFC.String(base)
-	base = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
-			return -1
-		}
-		return r
-	}, base)
-	base = strings.TrimSpace(base)
-	if base == "" || base == "." || base == ".." || !strings.EqualFold(filepath.Ext(base), ext) {
-		return "track" + ext
+// Reserve room for the longest sibling marker. A rune count alone does
+// not bound the byte length of CJK or emoji titles on the local volume.
+func shadowAudioName(name string) string {
+	const limit = 255 - len(".perf.regrid.run")
+	if len(name) <= limit {
+		return name
 	}
-	outExt := filepath.Ext(base)
-	stem := trimDotSpace(strings.TrimSuffix(base, outExt))
-	if stem == "" {
-		return "track" + ext
+	ext := filepath.Ext(name)
+	budget := limit - len(ext)
+	if budget <= 0 {
+		return ""
 	}
-	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
-	if maxStem <= 0 {
-		return "track" + ext
+	for !utf8.RuneStart(name[budget]) {
+		budget--
 	}
-	if len(stem) > maxStem {
-		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-		if stem == "" {
-			return "track" + ext
-		}
-	}
-	if isWindowsReservedBase(stem) {
-		stem = "_" + stem
-		if len(stem) > maxStem {
-			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
-			if stem == "" {
-				return "track" + ext
-			}
-		}
-	}
-	return stem + outExt
+	return strings.TrimRight(name[:budget], ". ") + ext
 }
 
 // engineLibrary is the "Engine Library" folder whose m.db lists f: the
@@ -3600,6 +3704,7 @@ func parseLineChannels(s string) []int {
 // past N, else as soon as it does, at the latest after pollWait (120 ms while
 // CDJ decks refresh their positions, else up to a second).
 func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
+	s.observeLinkHeader(r)
 	s.uiMu.Lock()
 	v := s.loadUI()
 	s.uiMu.Unlock()
@@ -3643,7 +3748,7 @@ func (s *Server) shadowGet(w http.ResponseWriter, r *http.Request) {
 	// The peer version alone says nothing about copy readiness, retries, or
 	// extrapolation. Skip only empty Engine slots after the client applied one.
 	if role != "" && v.ShadowMode != "cdj" && !debug && !metaOnly && !slices.ContainsFunc(out, func(d deckState) bool {
-		return d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
+		return d.Console > 0 || d.DisplayOnly || d.Link == "" || d.Path != "" || d.ID != "" || d.Loading || d.Playing ||
 			d.ShadowMaster != 0 || d.Master != nil && *d.Master || d.LineIn
 	}) {
 		if seenErr == nil && seen > 0 && ver == seen && query.Get("idle") == "1" {
@@ -3698,10 +3803,28 @@ func (s *Server) shadowComposeMode(mode, role string, now time.Time, lines ...[]
 	out := s.shadowComposeModeBase(mode, role, now, lines...)
 	if lanes := s.consoleLanes(role, out, now); len(lanes) > 0 { // the row Show Console: after everyone else is placed
 		for _, l := range lanes {
-			out = append(out, l.d)
+			if i := slices.IndexFunc(out, func(d deckState) bool { return d.Deck == l.d.Deck }); i >= 0 {
+				out[i] = l.d // the layout lends this empty player layer; never emit two owners
+			} else {
+				out = append(out, l.d)
+			}
 		}
 		slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
 	}
+	return out
+}
+
+func (s *Server) appendNetDisplay(out []deckState, netDisplay map[int]peerDeck, now time.Time) []deckState {
+	if len(netDisplay) == 0 {
+		return out
+	}
+	for deck, p := range netDisplay {
+		d, _ := s.peerDisplayDeck(p, deck, now)
+		d.emptyPeer = p.emptyConsoleLane()
+		d.Player, d.Model = 0, ""
+		out = append(out, d)
+	}
+	slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
 	return out
 }
 
@@ -3712,7 +3835,8 @@ func (s *Server) shadowComposeModeBase(mode, role string, now time.Time, lines .
 	case "engine":
 		return s.shadowComposeLegacy(role, now, lines...)
 	}
-	out, free, lineIn, display := s.shadowLegacy(role, now, false, lines...)
+	out, free, lineIn, display, netDisplay := s.shadowLegacy(role, now, false, lines...)
+	out = s.appendNetDisplay(out, netDisplay, now)
 	if len(display) > 0 {
 		out = append(out, s.shadowDisplayCDJs(free, lineIn, now, display)...)
 		slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
@@ -3721,8 +3845,8 @@ func (s *Server) shadowComposeModeBase(mode, role string, now time.Time, lines .
 }
 
 func (s *Server) shadowComposeLegacy(role string, now time.Time, lines ...[]int) []deckState {
-	out, _, _, _ := s.shadowLegacy(role, now, true, lines...)
-	return out
+	out, _, _, _, netDisplay := s.shadowLegacy(role, now, true, lines...)
+	return s.appendNetDisplay(out, netDisplay, now)
 }
 
 // CDJ status packet, the slot a track was loaded from (Deep Symmetry's
@@ -3760,7 +3884,22 @@ func cdjFallback(dev prolink.Device, host net.IP, failed string) string {
 // and why (cdjFallback; no reason on a console's Line In channel, lineIn, where
 // only that renderer draws; its one reason, cdjProlinkOff, is set by consoleLineLanes),
 // out of the decks free for CDJs.
-func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]int) (out []deckState, free []int, lineIn bool, display map[int]string) {
+func (sh *shadowState) ownLinkLocked(cfgLinkUUID string) string {
+	if id := normalizeLinkUUID(cfgLinkUUID); id != "" {
+		return id
+	}
+	if id := normalizeLinkUUID(sh.ownLink); id != "" {
+		return id
+	}
+	for _, d := range sh.own {
+		if id := normalizeLinkUUID(d.Link); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]int) (out []deckState, free []int, lineIn bool, display map[int]string, netDisplay map[int]peerDeck) {
 	devices := s.mergedDevices()
 	// The exporter's lock is taken before ours, never under it: closing the
 	// exporter waits for its observer, which takes ours.
@@ -3830,6 +3969,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			continue
 		}
 		d := p.deckState
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		d.Src = 0
 		if d.Deck != deck {
@@ -3863,6 +4003,21 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		// (the net path names the peer itself): the same path here is another
 		// library's track with its own analysis, whose waveform peaks drew the low
 		// band at half the source's height. That one is copied with the source's.
+		if p.Key == "" && p.Net != "" {
+			host := netTrackHost(p.Net)
+			ownID := sh.ownLinkLocked(s.cfg.LinkUUID)
+			if host != "" && host != ownID {
+				if link := sh.peerLinks[host]; link.ip != "" && now.Sub(link.at) < shadowPeerSeenTimeout {
+					p.netHostIP = link.ip
+					p.Key = fmt.Sprintf("net-%x", fnvSum(p.Net))
+					if netDisplay == nil {
+						netDisplay = map[int]peerDeck{}
+					}
+					netDisplay[deck] = p
+					continue
+				}
+			}
+		}
 		d.Path = ""
 		if host, _, _ := strings.Cut(strings.TrimPrefix(d.Net, "net://"), "/"); d.Link == "" || !strings.EqualFold(host, strings.Trim(d.Link, "{}")) {
 			d.Path = resolveNetPathFile(d.Net, sh.dataRoot, sh.mediaRoot, false)
@@ -3882,7 +4037,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 				s.shadowFetchPeer(key, p)
 				d.Progress, d.Error = sh.copyShown(key)
 			} else if p.GridGen != "" {
-				if p.GridGen != sh.copyGridGens[key] {
+				if p.GridGen != sh.copyGridGens[key] && now.Sub(p.gridSince) >= shadowGridSettle {
 					// The source edited this track's beat grid. Refresh sidecars
 					// in place without changing d.Path so Engine updates the loaded
 					// shadow deck without reloading it.
@@ -3968,7 +4123,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		out = append(out, d)
 	}
 	slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
-	return out, free, lineIn, display
+	return out, free, lineIn, display, netDisplay
 }
 
 // liveCDJs are the CDJs that stand for a player now, by player number.
@@ -3999,6 +4154,12 @@ func liveCDJs(devices []prolink.Device, now time.Time) []prolink.Device {
 
 func peerDeckLoaded(p peerDeck) bool {
 	return p.Net != "" || p.Key != "" || p.Playing || p.Title != "" || p.Loading
+}
+
+// Classify the raw advertised deck, before either renderer rewrites its fields.
+func (p peerDeck) emptyConsoleLane() bool {
+	return !peerDeckLoaded(p) && !p.SongLoading && !p.MetadataOnly && !p.Cue && !p.Scratch &&
+		p.DurationMS == 0 && p.Name == "" && p.Artist == "" && p.StreamURI == ""
 }
 
 func cdjLoaded(dev prolink.Device) bool {
@@ -4172,7 +4333,7 @@ func (s *Server) shadowFetchCDJ(key string, host net.IP, slot byte, id uint32) {
 				if info.Samples > 0 {
 					t.SampleCount = info.Samples
 				}
-				t.StartOffsetSamples = info.RekordboxOffset()
+				t.StartOffsetSamples = offsetengine.RekordboxOffset(info)
 			}
 			if p, err := enginedb.EncodePerformance(t, a); err == nil && p.Complete {
 				perf, _ = perfFromBlobs(t.BPM, p.TrackData, p.Beats, p.Overview)
@@ -4211,9 +4372,11 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 	if slices.Contains(shadowAudioExt, p.Ext) {
 		ext = p.Ext
 	}
-	// The copy keeps the peer's file name (Engine shows it for a file without tags),
-	// re-enforcing NFC normalization and the 255-byte cap (including ".perf.regrid.run").
-	name := sanitizeShadowPeerFileName(p.Name, ext)
+	// The copy keeps the peer's file name (Engine shows it for a file without tags).
+	name := sanitizeShadowPeerFileName(filepath.Base(p.Name), ext)
+	if name == "." || name == ".." || strings.ToLower(filepath.Ext(name)) != ext {
+		name = "track" + ext
+	}
 	dir := filepath.Join(s.shadowDir(), fmt.Sprintf("peer-%x", fnvSum(key)))
 	// The UI stretches a rekordbox export's low overview by its Contents/ path
 	// (scOverviewScale): a copy of such a track keeps it, so it draws as it does there.
@@ -4342,6 +4505,10 @@ func (s *Server) shadowCopyGridGen(key, gen string) {
 	s.shadow.copyGridGens[key] = gen
 }
 
+// The existing native shadow poll checks this deadline; no timer or
+// goroutine is needed to track an unsettled edit.
+const shadowGridSettle = 350 * time.Millisecond
+
 const shadowRegridSockPath = "/run/enginex/shadow-regrid.sock"
 const shadowRegridMaxTries = 12
 
@@ -4366,6 +4533,9 @@ func sendShadowRegrid(sockPath string, trackID int64, localPath string) bool {
 // Called with sh.mu held.
 func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyGridBusy == nil {
 		sh.copyGridBusy = map[string]bool{}
 	}
@@ -4384,9 +4554,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 	sock := sh.regridSockPath
 	cachedID := sh.copyTrackIDs[local]
 	sh.copyGridBusy[key] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
+	sh.runCopyWorker(10*time.Second, func(ctx context.Context) {
 		pair, err := fetchShadowAnalysisPair(ctx, perfURL)
 		if err != nil || !validPerf(pair.expf) {
 			sh.mu.Lock()
@@ -4471,7 +4639,7 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 			sh.bump()
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // shadowNotifyPendingRegrid retries resolving the copy's m.db Track.id and
@@ -4481,6 +4649,9 @@ func (s *Server) shadowRefreshPeerGrid(key string, p peerDeck, local string) {
 // Called with sh.mu held.
 func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	if sh.copyTrackIDBusy == nil {
 		sh.copyTrackIDBusy = map[string]bool{}
 	}
@@ -4503,9 +4674,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 	cachedID := sh.copyTrackIDs[local]
 	sock := sh.regridSockPath
 	sh.copyTrackIDBusy[local] = true
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+	sh.runCopyWorker(2*time.Second, func(ctx context.Context) {
 		if _, err := os.Stat(local + ".perf.regrid"); os.IsNotExist(err) {
 			sh.mu.Lock()
 			delete(sh.copyTrackIDBusy, local)
@@ -4541,7 +4710,7 @@ func (s *Server) shadowNotifyPendingRegrid(key, local string) {
 			}
 		}
 		sh.mu.Unlock()
-	}()
+	})
 }
 
 // Refresh a cached shadow audio path's analysis without downloading the audio
@@ -4726,6 +4895,45 @@ func (sh *shadowState) copyShown(key string) (float64, string) {
 	return min(1, max(0.01, math.Round(float64(done)/float64(total)*100)/100)), ""
 }
 
+// These workers own files (or their regrid notification) in the shadow cache.
+// Admission and closing are serialized by shadowState.mu. The wait is outside
+// that lock: workers take it to publish results and release their busy keys.
+type shadowCopyWorkers struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	closing bool
+}
+
+// Called with sh.mu held, after checking !sh.copyWorkers.closing.
+func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Context)) {
+	w := &sh.copyWorkers
+	if w.ctx == nil {
+		w.ctx, w.cancel = context.WithCancel(context.Background())
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, timeout)
+	w.wg.Go(func() {
+		defer cancel()
+		work(ctx)
+	})
+}
+
+// beginCopyWorkersClose stops admission: once it returns, every admission check under sh.mu sees closing.
+func (sh *shadowState) beginCopyWorkersClose() {
+	sh.mu.Lock()
+	w := &sh.copyWorkers
+	w.closing = true
+	if w.cancel != nil {
+		w.cancel()
+	}
+	sh.mu.Unlock()
+}
+
+func (sh *shadowState) stopCopyWorkers() {
+	sh.beginCopyWorkersClose()
+	sh.copyWorkers.wg.Wait()
+}
+
 func (s *Server) shadowFetch(key string, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadowFetchFor(key, "", "", "", fetch)
 }
@@ -4774,6 +4982,9 @@ func (s *Server) shadowFetchFor(key, sourceKey, sourceGen, streamURI string, fet
 func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI string, streamed bool, fetch func(context.Context, *shadowCopy) (string, error)) {
 	s.shadow.fetchCalls.Add(1)
 	sh := s.shadow
+	if sh.copyWorkers.closing {
+		return
+	}
 	c := sh.copies[key]
 	if sh.busy[key] {
 		return
@@ -4827,9 +5038,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 	c.total.Store(0)
 	sh.busy[key] = true
 	s.shadowCleanCopies(key)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), sh.copyTimeout)
-		defer cancel()
+	sh.runCopyWorker(sh.copyTimeout, func(ctx context.Context) {
 		path, err := fetch(ctx, c)
 		sh.mu.Lock()
 		defer sh.mu.Unlock()
@@ -4883,7 +5092,7 @@ func (s *Server) shadowFetchForStreamed(key, sourceKey, sourceGen, streamURI str
 		delete(sh.copies, key)
 		sh.files[key] = path
 		s.shadowCleanCopies(key)
-	}()
+	})
 }
 
 // Called with sh.mu held, before a download too: ENOSPC must not prevent cleanup.
@@ -4954,7 +5163,7 @@ func (s *Server) shadowLoop() {
 				if err != nil {
 					return
 				}
-				if addr != nil && addr.IP != nil && !isLocalIP(addr.IP) && s.isLocalSubnetIP(addr.IP.String()) {
+				if !isLocalIP(addr.IP) {
 					sh.handleUDP(conn, b[:n], addr, time.Now())
 				}
 			}
@@ -5154,7 +5363,7 @@ func (sh *shadowState) prunePeers(now time.Time) {
 		}
 	}
 	if len(sh.consoleDecks) == 0 {
-		sh.consoleIP = ""
+		sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	}
 	var dropped map[string]bool
 	for ip, seen := range sh.peers {
@@ -5174,6 +5383,11 @@ func (sh *shadowState) prunePeers(now time.Time) {
 			delete(sh.peerTaken, id)
 			delete(sh.peerSeq, id)
 			delete(sh.peerClock, id)
+		}
+	}
+	for id, link := range sh.peerLinks {
+		if now.Sub(link.at) >= shadowPeerSeenTimeout {
+			delete(sh.peerLinks, id)
 		}
 	}
 	sh.pruneEchoPeersLocked(now, dropped)
@@ -5214,6 +5428,7 @@ func (s *Server) shadowPollPeers() {
 		if err != nil {
 			continue
 		}
+		respLink := normalizeLinkUUID(resp.Header.Get("X-EngineX-Link"))
 		var body struct{ Decks []deckState }
 		err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
 		resp.Body.Close()
@@ -5224,6 +5439,9 @@ func (s *Server) shadowPollPeers() {
 		sh.mu.Lock()
 		sh.peers[ip] = now
 		sh.ensureEchoPeerLocked(ip)
+		if len(respLink) >= 8 {
+			sh.rememberPeerLinkLocked(respLink, ip, now)
+		}
 		if console, others := splitConsole(body.Decks); len(console) > 0 {
 			if ask {
 				sh.takeConsole(ip, console, now)
@@ -5234,4 +5452,46 @@ func (s *Server) shadowPollPeers() {
 		}
 		sh.mu.Unlock()
 	}
+}
+
+const shadowSidecarMaxSuffix = ".perf.regrid.run"
+
+func sanitizeShadowPeerFileName(rawName, ext string) string {
+	base := filepath.Base(strings.ReplaceAll(rawName, `\`, "/"))
+	base = norm.NFC.String(base)
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." || !strings.EqualFold(filepath.Ext(base), ext) {
+		return "track" + ext
+	}
+	outExt := filepath.Ext(base)
+	stem := trimDotSpace(strings.TrimSuffix(base, outExt))
+	if stem == "" {
+		return "track" + ext
+	}
+	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
+	if maxStem <= 0 {
+		return "track" + ext
+	}
+	if len(stem) > maxStem {
+		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+		if stem == "" {
+			return "track" + ext
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return "track" + ext
+			}
+		}
+	}
+	return stem + outExt
 }

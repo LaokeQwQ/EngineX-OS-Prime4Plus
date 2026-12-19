@@ -45,13 +45,7 @@ static double render(int mode, float time, float param, float wet) {
 
 static void test_modes(void) {
     const float values[] = {0, 0.3f, 1};
-    static const int beat_modes[] = {
-        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
-        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
-        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
-    };
-    for (unsigned mi = 0; mi < sizeof beat_modes / sizeof *beat_modes; ++mi) {
-        int mode = beat_modes[mi];
+    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
         for (unsigned t = 0; t < 3; ++t)
             for (unsigned p = 0; p < 3; ++p)
                 for (unsigned w = 0; w < 3; ++w)
@@ -103,26 +97,15 @@ static void test_roll_time_increase(void) {
 
 static void *independent(void *arg) {
     struct sc_pfx_instance *s = arg;
-    static const int beat_modes[] = {
-        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
-        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
-        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
-    };
     for (unsigned n = 0; n < 1000; ++n) {
         float l[64] = {0.1f}, r[64] = {0.2f};
-        prepared_process(s, l, r, 64, beat_modes[n % 10], 0.5f, 0.5f, 0.5f);
+        prepared_process(s, l, r, 64, 1 + n % SC_PFX_FLANGER, 0.5f, 0.5f, 0.5f);
     }
     return NULL;
 }
 
 static void test_wet_zero_fade(void) {
-    static const int beat_modes[] = {
-        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
-        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
-        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
-    };
-    for (unsigned mi = 0; mi < sizeof beat_modes / sizeof *beat_modes; ++mi) {
-        int mode = beat_modes[mi];
+    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
         memset(&fx[0], 0, sizeof fx[0]);
         float previous = 0;
         for (unsigned n = 0; n < 120000; n += 128) {
@@ -132,9 +115,7 @@ static void test_wet_zero_fade(void) {
             CHECK(prepared_process(&fx[0], l, r, 128, mode, 0.5f, 0.5f, wet));
             if (n >= 96000 && n < 100096) {
                 for (unsigned i = 0; i < 128; ++i) {
-                    /* Mobius Saw / Crush can have slightly higher normal sample slew at 48 kHz */
-                    float limit = (mode == SC_PFX_MOBIUS_SAW || mode == SC_PFX_CRUSH) ? 0.15f : 0.025f;
-                    CHECK(fabsf(l[i] - previous) < limit);
+                    CHECK(fabsf(l[i] - previous) < 0.025f);
                     previous = l[i];
                 }
             } else previous = l[127];
@@ -344,15 +325,12 @@ static void test_concurrent_routes(void) {
     sc_pfx_forget_owner(&concurrent_owner);
 }
 
-static struct sc_pfx_ms fx_ms;
 static void test_dub_echo_ms_preserves_dry(void) {
     static const float wets[] = {0.0f, 0.5f, 1.0f};
     for (unsigned wi = 0; wi < 3; ++wi) {
         memset(&fx[0], 0, sizeof fx[0]);
-        memset(&fx_ms, 0, sizeof fx_ms);
-        fx[0].ms = &fx_ms;
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx_ms);
+        sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x12345678u;
         double dot = 0.0, norm = 0.0, out_e = 0.0;
         for (unsigned n = 0; n < 25600; ++n) {
@@ -376,10 +354,8 @@ static void test_dub_echo_ms_preserves_dry(void) {
     static const float params[2] = {0.2f, 0.8f};
     for (unsigned pi = 0; pi < 2; ++pi) {
         memset(&fx[0], 0, sizeof fx[0]);
-        memset(&fx_ms, 0, sizeof fx_ms);
-        fx[0].ms = &fx_ms;
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx_ms);
+        sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x9e3779b9u;
         double dot = 0.0, norm = 0.0, diff_e = 0.0;
         for (unsigned n = 0; n < 144000; ++n) {
@@ -402,10 +378,8 @@ static void test_dub_echo_ms_preserves_dry(void) {
     CHECK(tail_e[1] > tail_e[0] + 0.001);
 
     memset(&fx[0], 0, sizeof fx[0]);
-    memset(&fx_ms, 0, sizeof fx_ms);
-    fx[0].ms = &fx_ms;
     fx[0].time_ms = 0;
-    sc_ms_prepare(&fx_ms);
+    sc_ms_prepare(&fx[0].ms);
     unsigned rng = 0x55aa33ccu;
     float prev = 0.0f, max_step = 0.0f;
     double dot = 0.0, norm = 0.0;
@@ -435,7 +409,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
             norm += (double)dl * dl;
         }
     }
-    CHECK(fx_ms.blend == 0.0f && (dot / norm) > 0.60);
+    CHECK(fx[0].ms.blend == 0.0f && (dot / norm) > 0.60);
     puts("test_dub_echo_ms_preserves_dry PASS");
 }
 

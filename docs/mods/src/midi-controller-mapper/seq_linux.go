@@ -292,6 +292,31 @@ func decodeSeqMIDI(e inputEvent) []int {
 	channel := int(data[0] & 15)
 	param := int(event.Data[1])
 	value := int(int32(event.Data[2]))
+	if event.Type >= 6 && event.Type <= 16 && data[0] > 15 {
+		return nil
+	}
+	switch event.Type {
+	case 6, 7, 8:
+		if data[1] > 127 || data[2] > 127 {
+			return nil
+		}
+	case 10:
+		if event.Data[1] > 127 || value < 0 || value > 127 {
+			return nil
+		}
+	case 11, 12:
+		if value < 0 || value > 127 {
+			return nil
+		}
+	case 13:
+		if value < -8192 || value > 8191 {
+			return nil
+		}
+	case 14:
+		if event.Data[1] > 127 || value < 0 || value > 16383 || (param >= 32 && value > 127) {
+			return nil
+		}
+	}
 	switch event.Type {
 	case 6:
 		return []int{0x90 | channel, int(data[1] & 127), int(data[2] & 127)}
@@ -543,30 +568,51 @@ func (f *mapper) alsaLoop(backend sequencer, stop <-chan struct{}, done chan<- s
 		}
 		now := f.now()
 		for _, event := range events {
+			src := event.Event.Source
 			switch event.Event.Type {
 			case 61:
+				if src != (seqAddr{0, 1}) {
+					continue
+				}
 				f.simulateDisconnectLocked(int(event.Event.Data[0]&255), -1)
 				continue
 			case 64:
+				if src != (seqAddr{0, 1}) {
+					continue
+				}
 				f.simulateDisconnectLocked(int(event.Event.Data[0]&255), int(event.Event.Data[0]>>8&255))
 				continue
 			}
-			if !f.enabled {
+			if !f.enabled || !f.connected || int(src.Client) != f.connectedClient || int(src.Port) != f.connectedPort {
 				continue
 			}
-			if raw := decodeSeqMIDI(event); len(raw) > 0 {
-				f.processMIDILocked(raw, now)
-			} else {
-				switch event.Event.Type {
-				case 60, 62, 63, 65, 66, 67:
-				default:
-					f.recordMalformedLocked("unrecognized ALSA event payload", now)
-				}
-			}
+			f.dispatchSeqLocked(event, now)
 		}
 		if f.enabled && f.jogVelocity != 0 {
 			f.integrateJogLocked(nil, f.now())
 		}
 		f.mu.Unlock()
+	}
+}
+
+// One ALSA CONTROL14 can contain two channel messages. System/announce and
+// NRPN/RPN events are not mapped controls; do not reinterpret their payloads.
+func (f *mapper) dispatchSeqLocked(event inputEvent, now float64) {
+	switch event.Event.Type {
+	case 6, 7, 8, 10, 11, 12, 13, 14:
+	default:
+		return
+	}
+	raw := decodeSeqMIDI(event)
+	if event.Event.Type == 14 && len(raw) == 6 {
+		// A typed 14-bit value is one control, not two arbitrary 7-bit bindings.
+		ts := obj(f.currentPreset()["tempoSlider"])
+		if ts["encoding"] != "cc14" || raw[1] != integer(ts, "cc", 29) {
+			return
+		}
+		f.processMIDILocked(raw[:3], now)
+		f.processMIDILocked(raw[3:], now)
+	} else {
+		f.processMIDILocked(raw, now)
 	}
 }

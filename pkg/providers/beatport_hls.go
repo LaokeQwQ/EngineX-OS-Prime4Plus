@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -56,7 +57,14 @@ func (b *Beatport) SaveStream(ctx context.Context, id string, w io.WriteSeeker) 
 		URL string `json:"stream_url"`
 	}
 	if err := b.get(ctx, "/catalog/tracks/"+id+"/stream/", nil, &r); err != nil {
+		var status StatusError
+		if errors.As(err, &status) && status == http.StatusForbidden {
+			return fmt.Errorf("%w: %w", ErrBeatportSubscriptionRequired, err)
+		}
 		return err
+	}
+	if r.URL == "" {
+		return ErrBeatportSubscriptionRequired
 	}
 	text, err := hlsGet(ctx, b.HTTP, r.URL, 1<<20)
 	if err != nil {

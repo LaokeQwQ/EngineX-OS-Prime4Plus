@@ -3,30 +3,17 @@ package releasesig
 import (
 	"regexp"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/internal/release"
 )
 
 // The deck's version comparison, shared with the installer so both decide "older" the same way.
 
 var versionNumberRE = regexp.MustCompile(`\d+`)
 
-// NewerVersion compares the numbers in two tags in order, so v5.0.4-custom.10 is
-// newer than v5.0.4-custom.9 and an older tag is never offered. A current
-// version without numbers ("dev", no version.txt) is unknown: never claim an update.
+// NewerVersion uses the same update order as the leave/rollback path.
 func NewerVersion(latest, current string) bool {
-	l, c := versionNumberRE.FindAllString(latest, -1), versionNumberRE.FindAllString(current, -1)
-	if len(l) == 0 || len(c) == 0 {
-		return false
-	}
-	for i := 0; i < len(l) && i < len(c); i++ {
-		a, b := strings.TrimLeft(l[i], "0"), strings.TrimLeft(c[i], "0")
-		if len(a) != len(b) {
-			return len(a) > len(b)
-		}
-		if a != b {
-			return a > b
-		}
-	}
-	return len(l) > len(c)
+	return release.Newer(latest, current)
 }
 
 // TagOfVersion reports whether tag starts with the numbers of version.
@@ -48,11 +35,16 @@ func TagOfVersion(tag, version string) bool {
 // (v5.3.0.4-r2) is newer than version 5.3.0.4 and must not be offered to itself. A tag of another
 // version (a bundle downgraded by hand) is ignored.
 func InstalledRelease(version string, tags []string) string {
-	release := version
+	var best string
 	for _, tag := range tags {
-		if TagOfVersion(tag, version) && NewerVersion(tag, release) {
-			release = tag
+		if TagOfVersion(tag, version) && (best == "" || NewerVersion(tag, best)) {
+			best = tag
 		}
 	}
-	return release
+	// A release tag is more precise than its plain version.txt. Consider all
+	// matching tags first so an explicit stable tag wins over a stale preview.
+	if NewerVersion(best, version) || release.PreviewOf(best, version) {
+		return best
+	}
+	return version
 }

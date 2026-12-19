@@ -10,7 +10,7 @@
   - 新建 Release，tag 为 `v<VERSION>-rN`（N 从 2 开始，每次重发加 1），标题 `EngineX OS <VERSION> rN`，`--target` 为这次构建的提交，设为 `--latest`，上传 `SHA256SUMS.txt` 列出的全部产物和 `SHA256SUMS.txt`。碟机读 `releases/latest`，按 tag 里的数字逐段比较，段数多者更新，所以 `<VERSION>` 及更早版本的碟机都会收到；
   - 原来的 `v<VERSION>` Release 保留，tag 不移动：新 Release 建好之后，用 `gh release upload v<VERSION> ... --clobber` 把同名文件换成这次构建的产物，在它的说明开头写明「文件已于 <日期> 换成 <VERSION> rN 的构建，见 `v<VERSION>-rN`」并换上新的 SHA-256 表。它不能再是 Latest：改说明时带 `gh release edit v<VERSION> --latest=false`，最后用 `gh api repos/Cd1s/EngineX-OS/releases/latest -q .tag_name` 确认输出是 `v<VERSION>-rN`；
   - 构建时把 `RELEASE_TAG=v<VERSION>-rN` 写在第 3 步 `remote-build` 单引号里的远端脚本内，紧贴 `build-release.sh`：`RELEASE_TAG=v<VERSION>-rN sh tools/az01-packer/build-release.sh ...`。写在 `remote-build` 命令前面不会传到编译机，产物会不报错地写成默认的 `v<VERSION>`。`build-release.sh` 把它写进镜像的 `/etc/enginex/release-tag` 和二代数据包的 `release-tag`，装上这次构建的碟机用它和 Release 的 tag 比较，不会反复提示同一个重发；不设时默认 `v<VERSION>`；
-  - 门禁的旧镜像用同一版本的上一次构建（`release-<VERSION>/`），并加 `GATE_RELEASE_TAG=v<VERSION>-rN`：门禁会验证旧构建收到这个 tag、新镜像不再被提示同一个 tag、以及下一个版本仍会被提示；
+  - 门禁的旧镜像用同一版本的上一次构建（`release-<VERSION>/`），并加 `GATE_RELEASE_TAG=v<VERSION>-rN`（Gen-2 门禁 `release-gate-gen2.sh` 同样读它）：门禁会验证旧构建收到这个 tag、新镜像不再被提示同一个 tag、以及下一个版本仍会被提示；
   - `-rN` 和热修复的第五段（`<VERSION>.1`）占用同一段数字，同一个 `<VERSION>` 只用其中一种。
 - **新版本**：只有维护者明确要求才升版本号。按全部步骤做，新建 `v<VERSION>` tag 与 Release。
 - **热修复版本**：在已发布版本后加第五段（`5.3.0.1` → `5.3.0.1.1`，tag `v5.3.0.1.1`，标题 `EngineX OS <VERSION> (Hotfix)`），按「新版本」全部步骤做。碟机的 `newerVersion` 逐段比较，前四段相同时段数多者更新，所以已刷 `5.3.0.1` 的机器能收到推送，也不占用 `5.3.0.2`。`az01_packer.py` 的 `VERSION_RE` 最多接受五段，门禁的 `BASE` 取前三段作为官方底包号。
@@ -56,9 +56,9 @@ python3 -m unittest discover -s tools/az01-packer
 python3 -m unittest discover -s tools/stems
 # C 单测：编译命令写在各文件头部
 #   tools/ui-mod/test_dsp_smooth.c（另跑 ASan/UBSan 与 TSan 各一次）
-#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给 5.0.4、5.3.0 与 5.3.0-sclive4 三个底包的 Engine）
+#   tools/ui-mod/test_stems_feature.c（arm-linux-gnueabihf-gcc 编译，编译机上原生运行；参数给三个 32 位 5.4.0 底包的 Engine（SC5000、SC LIVE 4 与 PRIME 4+）；64 位 AZ04 的 Engine 不能给它（armhf 测试按 ELF32 读取会 abort），AZ04 由 test_az04_hook.c 覆盖；5.0.4 与 5.3.0 的 Engine 会被当前 hook 按设计拒绝并 abort，不要再用）
 #   tools/edisksd-hook/test_edisksd_hook.c（--mounts 只在 unshare -m 里跑）
-#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 AZ04 的 Engine）
+#   tools/ui-mod/test_az04_hook.c（AZ04 64 位 hook：编译机原生 gcc 编译，参数给 5.4.0-az04 的 Engine；三个 32 位 5.4.0 的 Engine 用于 test_stems_feature.c）
 #   tools/ui-mod/test_rt_budget.c（#237 音频回调实时预算：编译机原生 gcc 与 arm-linux-gnueabihf-gcc 各编译运行一次，退出码须为 0）
 #   tools/ui-mod/test_rt_callback.c（#237 钩子真实音频函数：不得调用分配、加锁、等待、I/O，且每块在预算内；原生与 armhf 各跑一次，再跑 `selftest`，两者退出码均须为 0）
 ```
@@ -68,18 +68,18 @@ JC11S fixture 是独立的官方 PRIME4PLUS rootfs，不能用 SC LIVE 4 或 PRI
 自建的目录后设置 `JC11S_ROOTFS`；不要写入只读的固定实验材料目录。普通 SC LIVE 4
 单独检查不设置此变量时会明确 WARN 跳过 JC11S，**发版不得跳过**。若要同时回归真实
 发布包的安装器回读，设置 `JC11S_RELEASE_BUNDLE` 为已校验 SHA-256 的 PRIME4PLUS
-`*-Update.img`（或旧版 `Data-Bundle.tar.gz` 夹具）后运行 Go 测试；该 fixture 测试覆盖新目录与旧数据目录。
+`*-Update.img`（二代数据包 `Data-Bundle.tar.gz` 自 5.4.0.1 起已退役，仅旧 fixture 可能仍用到）后运行 Go 测试；该 fixture 测试覆盖新目录与旧数据目录。
 
 涉及 Factory Reset、`az01-update --erase-data`、空白 `/data` 首次启动的改动，只在编译机的 `unshare -m` + chroot 沙箱里用解包出的 rootfs 测，**绝不在实机触发**。
 
-## 3. 提交与构建（16 款机型 `*-Update.img` + 8 款二代兼容 `*-Data-Bundle.tar.gz` + 4 平台一键安装器，共 28 个产物）
+## 3. 提交与构建（16 款机型 `*-Update.img` + 4 平台一键安装器，共 20 个产物；`*-Data-Bundle.tar.gz` 自 5.4.0.1 起已退役）
 
 Deck-push comes first, or use `ONLY_GROUP=SC5000` for one image when an image is required; the full package and gates are for a release candidate.
 
 > **二代机分阶段统一迁移规则（#215，维护者确认）**：
-> - **`5.3.0.4`（当前版本）**：同时发布 8 款二代 `*-Update.img` 与 8 款二代 `*-Data-Bundle.tar.gz`（共 **28 个产物**：16 个 `*-Update.img` + 8 个 `*-Data-Bundle.tar.gz` + 4 个 `EngineX-Installer`，连同 `SHA256SUMS.txt` 共上传 29 个文件）。`5.3.0.4` 的 `pkg/webui/update.go` 同时识别两者（优先 `-Update.img`，回退 `-Data-Bundle.tar.gz`），`EngineX-Installer` 默认执行 `[1/2] 一键解锁` + `[2/2] 刷入 *-Update.img`（仍兼容 `.tar.gz`），而仍运行 `5.3.0.2` / 未解锁 `5.3.0.3` 的二代机也能直接通过 Release 中的 `*-Data-Bundle.tar.gz` 在屏幕上无感一键 OTA 升级并自动获得 `.img` 解锁。
-> - **`5.3.0.5`（下一版过渡桥接版本）**：Release 资产最后一次同时保留 `*-Data-Bundle.tar.gz`（供 `5.3.0.2` / `5.3.0.3` / 早期 `5.3.0.4` 二代机一键 OTA 升到 `5.3.0.5`），但 **`5.3.0.5` 自身的 `pkg/webui/update.go` 将切换为仅检测 `*-Update.img`**。
-> - **`5.3.0.6+`（最终完全统一状态）**：从 `build-release.sh` 与 GitHub Release 中彻底退役 `*-Data-Bundle.tar.gz`，全系 16 款机型在 U 盘、屏幕 OTA 与 `EngineX-Installer` 中统一仅使用 `*-Update.img`（届时恢复为 20 个产物）。
+> - **`5.3.0.4`**：同时发布 8 款二代 `*-Update.img` 与 8 款二代 `*-Data-Bundle.tar.gz`（共 28 个产物，连同 `SHA256SUMS.txt` 共上传 29 个文件），`pkg/webui/update.go` 同时识别两者。
+> - **`5.3.0.5`（过渡桥接版本）**：Release 资产最后一次同时保留 `*-Data-Bundle.tar.gz`（供 `5.3.0.2` / `5.3.0.3` / 早期 `5.3.0.4` 二代机一键 OTA 升到 `5.3.0.5`），`5.3.0.5` 自身的 `pkg/webui/update.go` 仅检测 `*-Update.img`。
+> - **`5.4.0.1` 起（当前状态）**：`build-release.sh` 与 GitHub Release 已彻底退役 `*-Data-Bundle.tar.gz`（#215），全系 16 款机型在 U 盘、屏幕 OTA 与 `EngineX-Installer` 中统一仅使用 `*-Update.img`：**20 个产物**（16 个 `*-Update.img` + 4 个 `EngineX-Installer`），连同 `RELEASE-TAG.txt`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig` 共上传 **23 个文件**（`check-release-manifest.sh` 默认 16 + 0 + 4，v5.4.0.2 Release 即如此）。
 
 1. 改动先提交并推送到 `origin/main`，构建必须对应一个已推送的提交。
 2. 用干净目录构建（`remote-build` 同步不会删除远端已删除的文件，旧目录会带上残留）：
@@ -112,7 +112,7 @@ REMOTE_BUILD_HOST=<build host> remote-build --name enginex-release-<短说明> -
 
 第 3 个参数在公开发布时**必须是 `none`**：公开镜像不能内置任何人的 SSH 公钥（#46）。只有维护者自用的私有镜像才传公钥文件，且私有镜像不能上传到 Release。
 
-输出目录必须不存在、且不在任何 git 工作区里。`5.3.0.4` / `5.3.0.5` 产出 **8 个一代 `*-Update.img`、8 个二代 `*-Update.img`、8 个二代兼容 `*-Data-Bundle.tar.gz`、4 个平台 `EngineX-Installer-<VERSION>-*`、汇总全部 28 个产物的 `SHA256SUMS.txt`，以及它的签名 `SHA256SUMS.txt.sig`**，加上 `RELEASE-TAG.txt`（也在清单里）。上传共 31 个文件：28 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`。
+输出目录必须不存在、且不在任何 git 工作区里。当前版本产出 **8 个一代 `*-Update.img`、8 个二代 `*-Update.img`、4 个平台 `EngineX-Installer-<VERSION>-*`、汇总全部 20 个产物的 `SHA256SUMS.txt`，以及它的签名 `SHA256SUMS.txt.sig`**，加上 `RELEASE-TAG.txt`（也在清单里）。上传共 23 个文件：20 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`。
 
 For 5.3.0.5, run all three build steps in that order: firmware, installer archives, then signing. `sign-release.sh` pins the root-only key path itself; callers do not select another key. `RELEASE-TAG.txt` is written by `build-release.sh` and included in the final signed manifest.
 
@@ -152,6 +152,26 @@ bash tools/az01-packer/release-gate.sh \
 
 退出码为 0、`results.txt` 里没有 `FAIL`，才能进第 5 步。
 
+- **Second-generation gate (`tools/az01-packer/release-gate-gen2.sh`, required, same pass rule: exit 0 and no `FAIL`)**. The Gen-1 gate above unpacks the image's own rootfs; a Gen-2 deck keeps the official read-only rootfs and its `*-Update.img` is a 128-byte header plus a `/data` bundle, so it has its own script (a `GEN2=1` mode of `release-gate.sh` would have put a conditional into every phase). Run it for one armhf model (SC LIVE 4, `SCLIVE4` JP21; add PRIME 4+, `PRIME4PLUS` JC11S, when it is cheap) and one AZ04 model (`SYSTEMONE` RMZ2 or `PRIME4G2` JP24), every release and every same-version re-release, after step 4 and next to the three Gen-1 runs:
+
+```sh
+# On the build host as root, from the repo root (needs the firmware lab: ENGINEX_LAB, default <firmware-lab>)
+flock /var/lock/enginex-heavy.lock bash tools/az01-packer/release-gate-gen2.sh \
+  <lab>/release-<OLD>/SCLIVE4-<OLD>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img \
+  <new output dir>/SCLIVE4-<VERSION>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img <VERSION> /var/tmp/enginex-gate2-<short name>
+# SYSTEMONE (RMZ2) or PRIME4G2 (JP24) for AZ04, PRIME4PLUS (JC11S) as the second armhf model; a new work directory each time
+```
+
+  - **Stock base**: the model's official 5.4.0 rootfs is cut out of the lab's stock image (`<lab>/fw-<BASE>-gen2/<PREFIX>-<BASE>-Update.img`, else `<lab>/fw-<BASE>/`; override with `GATE_STOCK_IMG`), mounted read-only, with a real ext4 `/data`. The lab is never written to.
+  - **Baselines**: `<lab>/release-<OLD>/` holds the previous release's Gen-2 images `SCLIVE4`, `PRIME4PLUS`, `PRIME4G2` and `SYSTEMONE` next to the three Gen-1 images. They are the public Release assets, downloaded with `gh release download v<OLD> --repo Cd1s/EngineX-OS -p '<PREFIX>-*'`, checked against that Release's `SHA256SUMS.txt`; the checked lines are kept in `<lab>/release-<OLD>/SHA256SUMS.gen2.txt`.
+  - **Phases**: (0) static: image header, payload digest, `SHA256SUMS`, model, version, release tag and ELF machine of every program of both images; the new bundle is installed on a scratch `/data` and activated, and the units it generates are audited with `rootfs_audit.py`'s rules (no hard `Requires=`/`BindsTo=` on a stock unit, `Wants`/`After` targets and `Exec*` commands exist, script tools exist), `systemd-analyze verify --root` is empty, every dynamic program resolves its libraries in the stock rootfs, `sh -n` of the scripts and of the activated engine script. (1) old: the previous release's `install.sh` on a blank `/data`, activation, boot (stream-sync, guardian, Engine plus hook); a local TLS GitHub mock offers the new release signed by a throwaway key; the previous deck verifies the signature, downloads the image, compares the signed SHA-256 and installs the bundle itself (Gen-2 never hands the file to the stock updater), keeping the SSH key, settings, state and music. (2) new: reboot on the same `/data`, activation, a stock Engine run that plants the stale QML cache, Engine plus hook under the `5.4.0-sclive4` (armhf family) or `5.4.0-az04` table, patch and DSP counts, the QML probe's rendered nodes (About version, Streaming rows, Control Center tiles), daemons, WebUI endpoints, Stems, rb-bridge, the next online update (version +1) offered, then the unsigned, wrong-key, edited-list, tampered-image and old-list-under-new-tag releases (#239), each refused with `install.sh` never run and the bundle unchanged, then a hard power cut. (3) boot2: second boot after the power cut (dirty QML cache purged, no false safe mode, settings and library persist, hooks, daemons, clean stop).
+  - **Expected values**: `GATE_EXPECT_APPLIED` defaults per model in `release-gate-gen2.sh` (measured on `v5.4.0.3-r5`: 35 for SC LIVE 4, 27 for AZ04; PRIME 4+ 32), with `GATE_EXPECT_DSP` at 21. Change them only when the base or the hook site table changes, and record why.
+  - **Limits, not bugs**: the AZ04 Engine needs the deck's OP-TEE secure element and stops before its UI in a sandbox, so on AZ04 the rendered-screen, Engine-liveness, QML-bytecode and safe-mode checks are reported as not covered, but only for that exact outcome: the Engine quit with the `TestApp` reason and the render probe printed no `SCPROBE` line at all (`engine_ui_reached`). A crash, a probe that started and stopped, an `SCPROBE error|` line or no `TestApp` quit still FAILs on AZ04, and the armhf models never get the exemption. Hook, patches, daemons and endpoints are always checked; the ALSA one-shot activation hook itself stays in `test_sclive4_bootstrap.sh` stage 1 (the gate runs `boot-activate.sh` directly); eMMC flashing, the stock USB/installer flow, a real reboot and the stock updater's own verification are never exercised (real-deck pass, step 8).
+  - **Identity fixture (armhf models, sandbox only)**: the stock armhf Engine exits with `TestApp` before its UI when it cannot read a deck's SoC identity, and the device-tree values the gate writes are not enough for it. The gate builds `tools/az01-packer/cc-fit-identity.c` on the host, preloads it for the armhf models and never ships it: it turns that one predicate into "true" at a per-build site (5.3.0-sclive4 `0x3a6794`, 5.4.0 `0x3d6df4`), only when the Build ID and the original first two instructions both match; any other Engine exits 127. A new base Engine needs its own site (match the predicate's prologue and its single caller against the previous build) and a row in `IdentityFixtureTests`; `GATE_ENGINE_BINARIES=<5.3.0 Engine>:<5.4.0 Engine> python3 -m unittest tools/az01-packer/test_gen2_gate_tool.py` checks the bytes against the real files.
+  - **Same-version `-rN` dry run**: `python3 tools/az01-packer/gen2_gate_tool.py retag-image <img> <out> v<VERSION>-rN` makes a well-formed copy of an image whose bundle `release-tag` is the `-rN` tag (same version, same programs). Feed it as `<new .img>` with the original image as `<previous .img>` and `GATE_RELEASE_TAG=v<VERSION>-rN` (SYSTEM ONE is the quick model, about 6 minutes). The online-update step waits for the new version, the new release tag and a changed `SHA256SUMS`, not for the version alone, which both images already carry.
+  - **Guard tests**: `python3 -m unittest tools/az01-packer/test_gen2_gate_guards.py` cuts the gate's guard functions out of the script and runs them with the situation each exists for, applies a table of mutants (guard inverted, deleted, commented out) that must each fail a scenario, and runs the identity fixture natively on a test PIE (needs gcc; checks the unknown-build exit, the original-instruction check, the page restored to read+execute and that other executables are left alone). Run it after every change to the gate.
+  - **Broken-input control**: `python3 tools/az01-packer/gen2_gate_tool.py break-image <img> <out> requires|corrupt` makes a well-formed image whose generated unit hard-requires `var.mount` (the 5.3.0.1 failure) or an image with one payload byte flipped. Feeding either as `<new .img>` must end in `FAIL`; run it after changing the gate itself.
+
 运行位置：门禁在编译机上原生跑（armhf 直接执行，不经 `qemu-arm`）。旧的 x86 编译机上 Engine 每次启动要 60–90 秒，ARM 编译机上约 2 秒。`release-gate.sh` 在没有注册 `qemu-arm` binfmt 且 `uname -m` 是 `aarch64`/`arm*` 时原生执行；在 x86 上仍要求带 F 标志的 `qemu-arm` binfmt。门禁全部在 `unshare -m -n -p` + chroot 里运行，挂载的是两个镜像解包出的**真实 `rootfs.ext2`**，宿主的 `/proc`、`/sys` 不会被写到：
 
 | 阶段 | 检查 |
@@ -162,28 +182,28 @@ bash tools/az01-packer/release-gate.sh \
 | 签名（#239） | 门禁按上一版镜像是否带验签（二进制里有 `SHA256SUMS.txt.sig`）选择它的更新方式：5.3.0.4 及更早走原厂更新器，5.3.0.5 及以后走签名路径并在沙箱里换上一次性公钥。镜像里的 `enginex-suite` 内嵌了仓库里的发布公钥（门禁在沙箱的二进制副本里把它换成一次性公钥，其余字节不变，所以测的是真实发布的二进制）；`build-release.sh` 后的清单由 `enginex-sign` 用一次性私钥签名，模拟发布的 Release 带 `SHA256SUMS.txt` 和 `.sig`：上一版（不验签）照旧装得上带签名文件的 Release；新版下一次在线更新验签通过、下载并按签名清单核对后进入 `az01-update --file`；无签名、他人签名、签名后改过的清单、镜像被改一个字节、真实签名的 r1 清单放在 r3 标签下，这五种发布各自被拒绝，屏幕给出对应提示，`az01-update` 一次也没被调用 |
 | 新版功能 | QML 替换数等于 UI 包文件数 + 1（门禁探针）；探针 `tools/az01-packer/gate-ui-probe.qml`（只在沙箱里替换原厂 `QmlWarnings.qml`，不进镜像）读取 Engine 实际渲染的节点：Settings → Services → Streaming 显示包里的 Deezer、SoundCloud 和 Beatport 各一行、原厂 Tidal 隐藏，About 显示 `EngineX OS <VERSION>`，控制中心有波形磁贴；Engine 补丁 16 处（TidalAPI 网关、Stems 等），21 个 DSP guard（含 Flanger 补偿 #54、主输出软限幅 #58），SQLite hook 已装，无 QML 加载错误、无崩溃，各守护进程存活；`/v1/enginex/ui`、`POST /au/oauth2/token`、deemixd `/healthz` 正常；stems-probe 与 `stems-processor` 完成握手和分轨；rb-bridge 转换 Rekordbox 导出；fsck.hfsplus 可执行；下一次在线升级（mock 发布 `<VERSION>` 末位 +1）同样走通 |
 
-- 预期值随底包变：`GATE_EXPECT_APPLIED`（默认：独立播放器 20、一体机 29，后者多 8 处 #206 录音补丁和 1 处 #207 Reverb 衰减补丁）、`GATE_EXPECT_DSP`（默认 21）、`GATE_LANG`（默认 `zh-Hans`）。一代 5.3.0 的常驻 hook 站点表增加到 20 项，因此同步更新补丁数默认值。只有底包或 hook 站点表变了才改，并写进变更记录。
+- 预期值随底包变：`GATE_EXPECT_APPLIED`（默认见 `release-gate.sh`：独立播放器 JP07/JP08/JP13/JP14 为 23，一体机为 30，NH08 Mixstream Pro 为 32；一体机多出的是 #206 录音补丁和 #207 Reverb 衰减补丁等。`v5.4.0.3-r5` 三组门禁实测 23/23/30（r4 为 22/22/31，#480 换掉了旧的只读站点，并加入了播放器专用的 jog 与输出重采样站点））、`GATE_EXPECT_DSP`（默认 21）、`GATE_LANG`（默认 `zh-Hans`）。一代 5.3.0 的常驻 hook 站点表增加到 20 项，因此同步更新补丁数默认值。只有底包或 hook 站点表变了才改，并写进变更记录。
 - 沙箱里不真正执行、而是由记录 shim 代替的命令：`kexec`、`systemctl`、`reboot`、`encrypt-fs.sh`（对 `/data` 做 fscrypt，失败时会触发 Factory Reset）、`az01-update --erase-data`。`planck-remote-screen` 在沙箱里没有显示，它的 shim 改调 `az01-update --net`，两者用的是同一个 libaz01-prog 下载与校验代码。沙箱里没有 eMMC，`Applying` 之后会报 `unsupported operation`，这是预期结果，记为 INFO。真实刷写和重启仍需按第 8 步在实机上抽查。
 - 另外两处是沙箱本身的限制，不是 bug：qemu-user 下 `/proc/PID/cmdline` 前面多出解释器路径，所以门禁在 `/usr/local/sbin` 放了一个去掉这个前缀的 `pkill`（原生运行时没有前缀，shim 原样匹配）；Engine 会把伪造的 ttyS0（IRQ 41）绑到 CPU 0，门禁用 tmpfs 盖住沙箱里的 `/proc/irq`，否则会改到宿主的 IRQ，宿主没有这个 IRQ 时 Engine 直接 abort；没有 udev 时 edisksd 会自行退出，所以门禁只验证 hook 能在 `LD_BIND_NOW=1` 下预加载，挂载流程由 `test_edisksd_hook.c --mounts` 覆盖。
-- 证据在工作目录：`results.txt`、`audit.txt`、`old-*.log` / `new-*.log`、`*-shim.log`。摘要写进 `docs/ISSUE-FIXES-*.md`。
-- **无回归检查（必做）**：三组门禁通过后、进入第 5 步发布前，必须逐项对照 [`docs/REGRESSION-CHECKLIST.md`](../../docs/REGRESSION-CHECKLIST.md) 核验全部自动化项与沙箱/实机项，并把结果写入 `docs/ISSUE-FIXES-<VERSION>.md`。任何新修复不得破坏旧修复或弱化既有单测；在实机上新发现的 bug 必须在同一轮向 `docs/REGRESSION-CHECKLIST.md` 追加一行。
+- 证据在工作目录：`results.txt`、`audit.txt`、`old-*.log` / `new-*.log`、`*-shim.log`。二代门禁的证据同名（另有 `*-image.json`、`systemd-verify.txt`）。摘要写进 `docs/ISSUE-FIXES-*.md`。
+- **无回归检查（必做）**：三组一代门禁和二代门禁（`release-gate-gen2.sh`）通过后、进入第 5 步发布前，必须逐项对照 [`docs/REGRESSION-CHECKLIST.md`](../../docs/REGRESSION-CHECKLIST.md) 核验全部自动化项与沙箱/实机项，并把结果写入 `docs/ISSUE-FIXES-<VERSION>.md`。任何新修复不得破坏旧修复或弱化既有单测；在实机上新发现的 bug 必须在同一轮向 `docs/REGRESSION-CHECKLIST.md` 追加一行。
 
 ## 5. Tag 与 GitHub Release
 
-在编译机上直接上传全部 31 个文件（28 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`；那边 `gh` 已登录 `Cd1s`，不用把镜像拉回本机）：
+在编译机上直接上传全部 23 个文件（20 个产物 + `RELEASE-TAG.txt` + `SHA256SUMS.txt` + `SHA256SUMS.txt.sig`；那边 `gh` 已登录 `Cd1s`，不用把镜像拉回本机）：
 
 ```sh
-# 资产清单以 SHA256SUMS.txt 为准（5.3.0.4 / 5.3.0.5 共 28 个：16 个 *-Update.img + 8 个 *-Data-Bundle.tar.gz + 4 个 EngineX-Installer-*）
+# 资产清单以 SHA256SUMS.txt 为准（5.4.0.1 起共 20 个：16 个 *-Update.img + 4 个 EngineX-Installer-*）
 # 新版本
 gh release create v<VERSION> --repo Cd1s/EngineX-OS --title "EngineX OS <VERSION>" \
   --notes-file notes.md --target <提交> --latest \
   $(awk '{print $2}' SHA256SUMS.txt) SHA256SUMS.txt SHA256SUMS.txt.sig
-# 同一版本修复重发（注意：--clobber 只覆盖同名文件；5.3.0.6+ 退役 *-Data-Bundle.tar.gz 时若覆盖旧同版本需用 gh release delete-asset 清理残留资产）
+# 同一版本修复重发（注意：--clobber 只覆盖同名文件；清单里已没有 *-Data-Bundle.tar.gz，若覆盖的旧 Release 仍带它们，需用 gh release delete-asset 清理残留资产）
 gh release upload v<VERSION> --repo Cd1s/EngineX-OS \
   $(awk '{print $2}' SHA256SUMS.txt) SHA256SUMS.txt SHA256SUMS.txt.sig --clobber
 ```
 
-- Release Notes 必须包含完整的 **28 个产物 SHA-256 对照表**（8 款一代 `*-Update.img`、8 款二代 `*-Update.img`、8 款二代过渡兼容 `*-Data-Bundle.tar.gz`、4 平台 `EngineX-Installer`；`5.3.0.6+` 退役 `.tar.gz` 后为 20 个），每次重发都要换成新值。
+- Release Notes 必须包含完整的 **20 个产物 SHA-256 对照表**（8 款一代 `*-Update.img`、8 款二代 `*-Update.img`、4 平台 `EngineX-Installer`；`*-Data-Bundle.tar.gz` 自 5.4.0.1 起退役），每次重发都要换成新值。
 - tag 指向记录这次发布的提交：`git tag -f v<VERSION> <提交> && git push -f origin v<VERSION>`（同一版本重发时移动 tag）。
 - 新版本要设为 `--latest`，README 与官网 `enginexdj.com` 的 `releases/latest/download/...` 链接才会指向它。
 
@@ -194,9 +214,9 @@ gh release view v<VERSION> --repo Cd1s/EngineX-OS --json assets -q '.assets[] | 
 ```
 
 - 上传后在别处下载 `SHA256SUMS.txt` 和 `.sig`，用 `go run ./cmd/enginex-sign --verify SHA256SUMS.txt` 验一遍（`5.3.0.5` 起）。
-- 每个资产的 digest 与 `SHA256SUMS.txt`、Release Notes 表格、`docs/ISSUE-FIXES-<VERSION>.md` 完全一致（`5.3.0.4` 共 29 个资产；`5.3.0.5` 起 31 个，多出 `RELEASE-TAG.txt` 和 `SHA256SUMS.txt.sig`）。
+- 每个资产的 digest 与 `SHA256SUMS.txt`、Release Notes 表格、`docs/ISSUE-FIXES-<VERSION>.md` 完全一致（`5.4.0.1` 起共 23 个资产：20 个产物 + `RELEASE-TAG.txt`、`SHA256SUMS.txt`、`SHA256SUMS.txt.sig`）。
 - 新版本时，抽查 README 与官网 `enginexdj.com` 里的下载链接：`curl -sIL <链接> | grep -i "^HTTP"` 最终是 200。
-- 在 `docs/ISSUE-FIXES-<VERSION>.md` 记录：日期、范围、原因、验证、构建提交、全部 28 个产物 sha256、门禁结果、回滚点（上一次构建的提交）、实机影响。
+- 在 `docs/ISSUE-FIXES-<VERSION>.md` 记录：日期、范围、原因、验证、构建提交、全部 20 个产物 sha256、门禁结果、回滚点（上一次构建的提交）、实机影响。
 - 在本次发布解决或包含的所有关联 GitHub Issues 下逐条留言告知 `v<VERSION>` 已发布、修复点摘要与下载/升级方式。
 
 ## 7. 隐私与版权
@@ -224,6 +244,13 @@ cp -f <新输出目录>/SC5000-<VERSION>-EngineX-OS-Denon-SC5000-Prime-JP07-Upda
       <新输出目录>/PRIME4-<VERSION>-EngineX-OS-Denon-PRIME-4-JC11-Update.img \
       <新输出目录>/SHA256SUMS.txt \
       <firmware-lab>/release-<VERSION>/
+# The Gen-2 gate baselines (SCLIVE4, PRIME4PLUS, PRIME4G2, SYSTEMONE) are kept the same way, with their own checksum file.
+cp -f <新输出目录>/SCLIVE4-<VERSION>-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img \
+      <新输出目录>/PRIME4PLUS-<VERSION>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img \
+      <新输出目录>/PRIME4G2-<VERSION>-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img \
+      <新输出目录>/SYSTEMONE-<VERSION>-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img \
+      <firmware-lab>/release-<VERSION>/
+grep -E ' (SCLIVE4|PRIME4PLUS|PRIME4G2|SYSTEMONE)-' <新输出目录>/SHA256SUMS.txt > <firmware-lab>/release-<VERSION>/SHA256SUMS.gen2.txt
 for r in <firmware-lab>/release-* <firmware-lab>/databundle-*; do
   [ "$r" = "<firmware-lab>/release-<VERSION>" ] && continue
   rm -rf "$r"

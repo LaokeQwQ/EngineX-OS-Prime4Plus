@@ -27,10 +27,11 @@ import (
 // OverviewData (never over a valid one). It never opens m.db and writes nothing else on the stick.
 
 type FillOptions struct {
-	Progress func(done, total int) // tracks compared so far; never goes down (#328)
-	Stage    *rbstate.Stage        // nil: the stage of the snapshot's library
-	Settings string                // the deck's settings file (layout, language), "" for the defaults
-	OnDemand bool                  // CDJ direct-read mode: publish deferred rows/lists only, skip 24-min background perf pass
+	VerifyANLZOnly bool                  // A settled reinsert is read-only until a validated publication exists.
+	Progress       func(done, total int) // tracks compared so far; never goes down (#328)
+	Stage          *rbstate.Stage        // nil: the stage of the snapshot's library
+	Settings       string                // the deck's settings file (layout, language), "" for the defaults
+	OnDemand       bool                  // CDJ direct-read mode: publish deferred rows/lists only, skip 24-min background perf pass
 }
 
 type FillResult struct {
@@ -103,11 +104,11 @@ func readJobViewPaced(ctx context.Context, r *compat.Resolver, mount, layout, la
 // FillInBackground is `rb-bridge --import-path`: the priority queue first, then the view's
 // tracks by path. Each is stat'ed and built into the stage unless the snapshot or the stage has
 // its signature; once the stage verified the stamp, built and staged tracks are not stat'ed
-// again. All compared: MarkVerified. It yields to a playing or loading deck (pace.go).
+// again. All compared: MarkVerified. It yields to a playing, loading, or recording deck (pace.go).
 func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillResult, error) {
 	var res FillResult
 	start := time.Now()
-	pace := newPacer(ctx)
+	pace := newPacer(ctx, mount)
 	if err := pace.waitNotLoading(); err != nil {
 		return res, err
 	}
@@ -122,10 +123,22 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	if err != nil {
 		return res, fmt.Errorf("volume lock: %w", err)
 	}
+	// An explicit stage is a snapshot-only job: it must not even open m.db.
+	allowed := !bridgeDisabled(mount)
+	if allowed && o.Stage == nil {
+		allowed, err = allowBridgeImport(ctx, mount, dbDir, false)
+	}
+	if err != nil || !allowed {
+		unlock()
+		if err == nil {
+			err = rbstate.ErrNoSnapshot
+		}
+		return res, err
+	}
 	if _, rerr := reconcileOrphanSwap(ctx, dbDir); rerr != nil {
 		log.Printf("rb-bridge: orphan swap check deferred: %v", rerr)
 	}
-	snap, err := rbstate.Load(dbDir)
+	snap, origin, err := generation(ctx, dbDir)
 	unlock()
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return res, fmt.Errorf("snapshot: %w", err)
@@ -144,6 +157,16 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 	}
 	if err != nil {
 		return res, err
+	}
+	if o.Stage == nil && snap != nil && ((snap.Mode == rbstate.ModeOnDemand) == o.OnDemand) {
+		changed, pub, e := planANLZ(ctx, mount, dbDir, r, snap, origin, view.view, pace)
+		if e != nil || changed || o.VerifyANLZOnly {
+			res.Publish = pub
+			return res, e
+		}
+	}
+	if o.VerifyANLZOnly {
+		return res, nil
 	}
 	read := time.Now()
 	next := &nextBuild{ctx: ctx, mount: mount, dir: dbDir, view: view.view, live: snap,
@@ -588,6 +611,9 @@ func (f *filler) fill(i int) (ok bool, err error) {
 		return f.unread(vt, err)
 	}
 	src.Sig.Row = vt.hash
+	if f.snap.Pending.None() && f.snap.Stamp == f.view.stamp && snapTrack != nil && snapTrack.Perf != rbstate.PerfNone && snapTrack.Built.Row == vt.hash && snapTrack.Built.Rules == rbstate.Rules && snapTrack.Built.Audio == src.Sig.Audio && snapTrack.Built.Artwork == src.Sig.Artwork && len(snapTrack.Built.ANLZ) > 0 && !anlzSigsMatch(src.Sig.ANLZ, snapTrack.Built.ANLZ) {
+		return true, nil
+	}
 	if snapTrack != nil && snapTrack.Perf != rbstate.PerfNone && snapTrack.Built.Equal(src.Sig) {
 		return true, nil
 	}
@@ -602,9 +628,20 @@ func (f *filler) fill(i int) (ok bool, err error) {
 	if err := f.pace.waitNotLoading(); err != nil {
 		return false, err
 	}
+	var witnessed [32]byte
+	if len(src.Sig.ANLZ) > 0 && !src.Missing && src.Broken == nil {
+		witnessed, _ = anlzHash(f.ctx, f.mount, src.Sig.ANLZ, func(t time.Duration) error { return f.pace.chunkPause(64<<10, t) })
+	}
 	rec, err := enginedb.BuildTrack(f.r, vt.track, src, opts)
 	if err != nil {
 		return f.unread(vt, err)
+	}
+	if witnessed != ([32]byte{}) && !rec.Missing && rec.Degraded == "" {
+		after, e := anlzHash(f.ctx, f.mount, src.Sig.ANLZ, func(t time.Duration) error { return f.pace.chunkPause(64<<10, t) })
+		if e != nil || after != witnessed {
+			return f.unread(vt, errRevision)
+		}
+		rec.Sig.ANLZHash = witnessed
 	}
 	rec.Key, rec.Sig.Row = vt.key, vt.hash
 	if snapTrack != nil {

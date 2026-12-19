@@ -2,6 +2,7 @@
 24 Hour Clock	24 小时制	24 小時制	Reloj de 24 horas
 4-Deck Waveform	四轨波形显示	四軌波形顯示	Forma de onda de 4 decks
 About / Update	关于 / 更新	關於 / 更新	Acerca de / Actualizar
+Calculating	计算中	計算中	Calculando
 Account	账号	帳號	Cuenta
 Added	添加日期	新增日期	Añadido
 Album	专辑	專輯	Álbum
@@ -16,6 +17,8 @@ Battery level is low	电池电量低	電池電量低	Nivel de batería bajo
 Beat Grid Edit	节拍网格编辑	節拍網格編輯	Editar Beat Grid
 Bluetooth	蓝牙	藍牙	Bluetooth
 Bluetooth Device Volume	蓝牙设备音量	藍牙裝置音量	Volumen Bluetooth
+FX Off on Track Load	载入时关闭效果	載入時關閉效果	Apagar FX al cargar
+Hot Cue Parameter Arrows	Hot Cue 参数箭头	Hot Cue 參數箭頭	Flechas de parámetros de Hot Cue
 BPM Decimals	BPM 小数位数	BPM 小數位數	Decimales de BPM
 BPM Filter Tolerance	BPM 筛选容差	BPM 篩選容差	Tolerancia de filtro BPM
 BPM Range	BPM 范围	BPM 範圍	Rango de BPM
@@ -92,11 +95,12 @@ Import	导入	匯入	Importar
 Increase BPM	提高 BPM	提高 BPM	Aumentar BPM
 Info	信息	資訊	Info
 Join	加入	加入	Conectar
-Key	Key	Key	Tonalidad
-Key Adjust	Key 调整	Key 調整	Ajuste de tonalidad
-Key Filter	Key 筛选	Key 篩選	Filtro de tonalidad
-Key Notation	Key 记法	Key 記法	Notación de tonalidad
-Key Sync Mode	Key Sync 模式	Key Sync 模式	Modo Key Sync
+Key	调性	調性	Tonalidad
+Key Adjust	调性调整	調性調整	Ajuste de tonalidad
+Key Filter	调性筛选	調性篩選	Filtro de tonalidad
+Key Notation	调性记法	調性記法	Notación de tonalidad
+Key Sync Mode	调性同步模式	調性同步模式	Modo Key Sync
+Keyboard Layout	键盘布局	鍵盤佈局	Disposición del teclado
 LOG IN	登录	登入	INICIAR SESIÓN
 LOG OUT	退出登录	登出	CERRAR SESIÓN
 Label	厂牌	廠牌	Sello
@@ -135,7 +139,7 @@ Ok	确定	確定	Aceptar
 On Air Mode	On Air 模式	On Air 模式	Modo On Air
 Open	打开	開啟	Abrir
 Other	其他	其他	Otros
-Output Equalizer	Output EQ	Output EQ	Ecualizador de salida
+Output Equalizer	输出均衡器	輸出等化器	Ecualizador de salida
 Pad Lock	打击垫锁定	打擊墊鎖定	Bloqueo de pads
 Pairing Failed	配对失败	配對失敗	Error de emparejamiento
 Password	密码	密碼	Contraseña
@@ -146,6 +150,8 @@ Performance Pads	演奏打击垫	演奏打擊墊	Pads de actuación
 Pitch Bend Behavior	变速微调行为	變速微調行為	Comportamiento de Pitch Bend
 Pitch Control Type	变速键功能	變速鍵功能	Tipo de control de pitch
 Pitch Range	变速范围	變速範圍	Rango de pitch
+Fine Tempo Mode	精细调速模式	精細調速模式	Modo de tempo fino
+Fine Tempo Range	精细调速范围	精細調速範圍	Rango de tempo fino
 Platter Touch Sensitivity	转盘触摸灵敏度	轉盤觸控靈敏度	Sensibilidad táctil del plato
 Player #	碟机编号 #	碟機編號 #	Reproductor #
 Playhead Position	播放头位置	播放頭位置	Posición del cabezal
@@ -206,6 +212,8 @@ Track Download Failed	曲目下载失败	曲目下載失敗	Error al descargar l
 Track End Warning	曲目结束提醒	曲目結束提醒	Aviso de fin de pista
 Track Not Available	曲目不可用	曲目無法使用	Pista no disponible
 Track Preview	曲目预览	曲目預覽	Preescucha de pista
+Tap waveform to preview	点击波形预览	點擊波形預覽	Toca la forma de onda para preescuchar
+SoundSwitch Quick Access	SoundSwitch 快速访问	SoundSwitch 快速存取	Acceso rápido a SoundSwitch
 Track Speed	曲目速度	曲目速度	Velocidad de pista
 Track Start Position	曲目起始位置	曲目起始位置	Posición de inicio de pista
 Track Title	曲目标题	曲目標題	Título de pista
@@ -267,10 +275,12 @@ Official	官方直下	官方直下	Oficial
 Deemix First	Deemix 优先	Deemix 優先	Deemix primero
 Spotify Audio Source	Spotify 音源	Spotify 音源	Fuente de audio de Spotify
 NetEase	网易云	網易雲	NetEase
-Stems Processing	Stems 处理方式	Stems 處理方式	Procesamiento de Stems
+Official (Engine)	官方引擎	官方引擎	Oficial (Engine)
+Stems Processing	Stems 分轨方式	Stems 分軌方式	Procesamiento de Stems
+Instant Stems	即时 Stems	即時 Stems	Stems instantáneos
 LAN Computer	局域网电脑	區域網路電腦	Ordenador LAN
 Server	服务器	伺服器	Servidor
-On Deck	本机 Stems	本機 Stems	En reproductor
+On Deck	本机分轨	本機分軌	En reproductor
 Scan with your phone camera.	用手机相机扫码	用手機相機掃碼	Escanea con la cámara de tu teléfono.
 Low	低	低	Baja
 High	高	高	Alta
@@ -278,10 +288,11 @@ Max	最高	最高	Máxima
 OmniSource (Drives in Streaming)	OmniSource（在流媒体中显示 U 盘/SD）	OmniSource（在串流中顯示 USB/SD）	OmniSource (unidades en streaming)
 Master Soft Clipper	0dB 防破音软限幅	0dB 防破音軟限幅	Soft Clipper master
 Auto-Gain	自动增益	自動增益	Ganancia automática
+Track Gain on Load	载入曲目增益	載入曲目增益	Ganancia de pista al cargar
 Pro DJ Link	Pro DJ Link	Pro DJ Link	Pro DJ Link
 Remote Load (LAN API)	远程加载（局域网 API）	遠端載入（區域網路 API）	Carga remota (API LAN)
 Lossless	无损	無損	Sin pérdidas
-Stems	Stems	Stems	Stems
+Stems	分轨 Stems	分軌 Stems	Stems
 Checking GitHub…	正在检查 GitHub…	正在檢查 GitHub…	Comprobando GitHub…
 Updating…	正在更新…	正在更新…	Actualizando…
 GitHub unreachable	无法连接 GitHub	無法連線 GitHub	No se puede conectar con GitHub
@@ -314,6 +325,7 @@ Version: ${version}	版本：${version}	版本：${version}	Versión: ${version}
 Prepare	准备	準備	Preparar
 The QR code expired.	二维码已过期。	QR Code 已過期。	El código QR ha caducado.
 Tap for a new QR code	点这里换一个新二维码	點這裡換一個新 QR Code	Toca para obtener un nuevo código QR
+Deck Role	碟轨角色	碟軌角色	Rol de deck
 Auto	自动	自動	Automático
 Turn Off	关机	關機	Apagar
 Power	电源	電源	Energía
@@ -337,36 +349,35 @@ Dual-Column Browser	双栏浏览	雙欄瀏覽	Navegador de dos columnas
 Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it	曲目列表在任何排序下都显示流派；按年份、添加日期或备注排序时显示该项	曲目列表在任何排序下都顯示曲風；依年份、新增日期或備註排序時顯示該項	Las listas de pistas muestran el género con cualquier orden, o el año, la fecha de adición o el comentario al ordenar por ellos
 Beat Jump Pad Bank	节拍跳跃打击垫	節拍跳躍打擊墊	Banco de pads Beat Jump
 Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward	Shift + LOOP：打击垫 1 向后跳拍，打击垫 2 向前跳拍	Shift + LOOP：打擊墊 1 向後跳拍，打擊墊 2 向前跳拍	Shift + LOOP: el pad 1 salta hacia atrás, el pad 2 hacia delante
-Swap Loop / Beat Jump	互换 Loop / Beat Jump	互換 Loop / Beat Jump	Intercambiar Loop / Beat Jump
+On-screen pads: Jump −, Jump +, ½ and ×2	屏幕打击垫：跳拍 −、跳拍 +、½ 和 ×2	螢幕打擊墊：跳拍 −、跳拍 +、½ 和 ×2	Pads en pantalla: Salto −, Salto +, ½ y ×2
+Swap Loop / Beat Jump	互换循环 / 节拍跳跃	互換循環 / 節拍跳躍	Intercambiar Loop / Beat Jump
+Reverse Jog Wheel	反转转盘方向	反轉轉盤方向	Invertir rueda jog
 Reverse Left Jog Wheel	反转左侧转盘方向	反轉左側轉盤方向	Invertir rueda jog izquierda
 Reverse Right Jog Wheel	反转右侧转盘方向	反轉右側轉盤方向	Invertir rueda jog derecha
 Sync Guard Tolerance	同步保护容差	同步保護容差	Tolerancia de Sync Guard
 Restore BPM on Sync Off	关闭 Sync 时恢复原 BPM	關閉 Sync 時還原原 BPM	Restaurar BPM al apagar Sync
-Stems EQ	Stems EQ	Stems EQ	Stems EQ
-Stems EQ Mode	Stems EQ 模式	Stems EQ 模式	Modo Stems EQ
+Stems EQ	分轨 EQ	分軌 EQ	Stems EQ
+Stems EQ Mode	分轨 EQ 模式	分軌 EQ 模式	Modo Stems EQ
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
+Color FX Engine	Color FX 引擎	Color FX 引擎	Motor Color FX
+New	新引擎	新引擎	Nuevo
 Spiral	Spiral	Spiral	Spiral
 Pitch Echo	Pitch Echo	Pitch Echo	Pitch Echo
 Slip Roll	Slip Roll	Slip Roll	Slip Roll
 Dub Echo	Dub Echo	Dub Echo	Dub Echo
 Space	Space	Space	Space
-Jet	Jet	Jet	Jet
-Crush	Crush	Crush	Crush
-Low Cut Echo	Low Cut Echo	Low Cut Echo	Low Cut Echo
-Mobius Saw	Mobius Saw	Mobius Saw	Mobius Saw
-Pitch	Pitch	Pitch	Pitch
 ENGINEX VIEW PRESET	ENGINEX 视图预设	ENGINEX 視圖預設	PREAJUSTE DE VISTA ENGINEX
-Stems LAN renderer online:	局域网 Stems 主机在线：	區域網路 Stems 主機在線：	Renderizador LAN de Stems en línea:
-Stems LAN renderer offline:	局域网 Stems 主机离线：	區域網路 Stems 主機離線：	Renderizador LAN de Stems desconectado:
-On-deck stems (basic quality). For high-quality stems, run the EngineX Stems service on a computer on the same network.	本机 Stems（基础音质）。如需高音质 Stems，请在同一局域网电脑运行 EngineX Stems 服务。	本機 Stems（基礎音質）。如需高音質 Stems，請在同一區域網路電腦執行 EngineX Stems 服務。	Stems en el deck (calidad básica). Para mayor calidad, ejecuta EngineX Stems en un ordenador de la misma red.
-High-quality stems:	高音质 Stems：	高音質 Stems：	Stems de alta calidad:
-On-deck stems (basic quality): %1 only offers hpss, which is not used.	本机 Stems（基础音质）：%1 仅提供 hpss，不会使用。	本機 Stems（基礎音質）：%1 僅提供 hpss，不會使用。	Stems en el deck (calidad básica): %1 solo ofrece hpss, que no se utiliza.
-For high-quality stems, that computer needs the htdemucs model.	如需高音质 Stems，该电脑需要安装 htdemucs 模型。	如需高音質 Stems，該電腦需要安裝 htdemucs 模型。	Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.
+Stems LAN renderer online:	局域网分轨主机在线：	區域網路分軌主機在線：	Renderizador LAN de Stems en línea:
+Stems LAN renderer offline:	局域网分轨主机离线：	區域網路分軌主機離線：	Renderizador LAN de Stems desconectado:
+On-deck stems (basic quality). For high-quality stems, run the EngineX Stems service on a computer on the same network.	本机分轨（基础音质）。如需高音质分轨，请在同一局域网的电脑上运行 EngineX Stems 服务。	本機分軌（基礎音質）。如需高音質分軌，請在同一區域網路的電腦上執行 EngineX Stems 服務。	Stems en el deck (calidad básica). Para mayor calidad, ejecuta EngineX Stems en un ordenador de la misma red.
+High-quality stems:	高音质分轨：	高音質分軌：	Stems de alta calidad:
+On-deck stems (basic quality): %1 only offers hpss, which is not used.	本机分轨（基础音质）：%1 只提供 hpss，不会使用。	本機分軌（基礎音質）：%1 只提供 hpss，不會使用。	Stems en el deck (calidad básica): %1 solo ofrece hpss, que no se utiliza.
+For high-quality stems, that computer needs the htdemucs model.	如需高音质分轨，该电脑需要安装 htdemucs 模型。	如需高音質分軌，該電腦需要安裝 htdemucs 模型。	Para stems de alta calidad, ese ordenador necesita el modelo htdemucs.
 ~%1 min	约 %1 分钟	約 %1 分鐘	~%1 min
 <1 min	不到 1 分钟	不到 1 分鐘	<1 min
 Download failed	下载失败	下載失敗	Descarga fallida
-Stem	Stem	Stem	Separar
-Cue Countdown	Cue 拍数倒数	Cue 拍數倒數	Cuenta atrás de Cue
+Stem	分轨 Stems	分軌 Stems	Separar
+Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue
 Mixer Menu	混音台菜单	混音器選單	Menú del mezclador
 Mixer Settings	混音台设置	混音器設定	Ajustes del mezclador
 Channels	通道	通道	Canales
@@ -374,9 +385,19 @@ Input	输入	輸入	Entrada
 Player	碟机	碟機	Reproductor
 Line In	线路输入	線路輸入	Entrada de línea
 Engine	Engine	Engine	Engine
+Shadow Deck Mode	影子轨模式	影子軌模式	Modo Shadow Deck
+Auto: copyable tracks load locally like a local deck; uncopyable CDJ tracks show CDJ waveforms	自动：对端曲目可拷贝时由本机加载（同本机显示）；无法拷贝时显示 CDJ 波形	自動：對端曲目可複製時由本機載入（同本機顯示）；無法複製時顯示 CDJ 波形	Auto: las pistas que se pueden copiar se cargan como en un deck local; las de CDJ que no se pueden copiar muestran la forma de onda del CDJ
+All Engine Mode: Engine loads every source and shows it exactly like a local deck	全部 Engine 模式：所有对端曲目均由本机加载，与本机显示一模一样	全部 Engine 模式：所有對端曲目均由本機載入，與本機顯示一模一樣	Modo todo Engine: Engine carga todas las fuentes y las muestra igual que un deck local
+All CDJ Mode: no track is loaded for any source (CDJ / Pro DJ Link view)	全部 CDJ 模式：不加载对端音频，一律显示 CDJ 式波形	全部 CDJ 模式：不載入對端音訊，一律顯示 CDJ 式波形	Modo todo CDJ: no se carga ninguna pista de ninguna fuente (vista CDJ / Pro DJ Link)
+All Engine Mode	全部 Engine 模式	全部 Engine 模式	Modo todo Engine
+All CDJ Mode	全部 CDJ 模式	全部 CDJ 模式	Modo todo CDJ
 All Engine Mode: no CDJ waveform on Line In	全部 Engine 模式下 Line In 不显示 CDJ 波形	全部 Engine 模式下 Line In 不顯示 CDJ 波形	Modo todo Engine: sin forma de onda de CDJ en la entrada de línea
 Pro DJ Link is off: no CDJ waveform	Pro DJ Link 未开启：不显示 CDJ 波形	Pro DJ Link 未開啟：不顯示 CDJ 波形	Pro DJ Link desactivado: sin forma de onda de CDJ
+Show Console	显示一体机	顯示一體機	Mostrar consola
+Show Console: the loaded decks of a linked console appear in this player's free lanes; display only	显示一体机：联机一体机已载入曲目的碟轨，会显示在本机空闲的波形区；仅显示，不会载入	顯示一體機：聯機一體機已載入曲目的碟軌，會顯示在本機空閒的波形區；僅顯示，不會載入	Mostrar consola: los decks cargados de una consola vinculada aparecen en los carriles libres de este reproductor; solo visualización
 Console deck	一体机碟轨	一體機碟軌	Deck de consola
+Share Decks	共享碟轨	共享碟軌	Compartir decks
+Share Decks: a linked console set to Line In shows this player's deck on a channel whose input is Line or AUX; display only, sent only while it asks	共享碟轨：联机视图设为线路输入的联机一体机，会在输入为 Line 或 AUX 的通道上显示本机的碟轨；仅显示，仅在一体机请求时发送	共享碟軌：聯機視圖設為線路輸入的聯機一體機，會在輸入為 Line 或 AUX 的通道上顯示本機的碟軌；僅顯示，僅在一體機請求時傳送	Compartir decks: una consola vinculada en Entrada de línea muestra el deck de este reproductor en un canal con entrada Line o AUX; solo visualización, se envía solo cuando lo pide
 Downloading	正在下载	正在下載	Descargando
 Loading	正在加载	正在載入	Cargando
 Waiting for source analysis	等待源碟机分析波形	等待來源碟機分析波形	Esperando el análisis de la fuente
@@ -393,7 +414,12 @@ DECK BEHAVIOR	碟机行为	碟機行為	COMPORTAMIENTO DEL DECK
 Deck Type	碟机视图	碟機視圖	Tipo de deck
 Deck Layout	碟机排列	碟機排列	Disposición de decks
 Performance Library	同屏曲库	同屏曲庫	Biblioteca de actuación
-Main FX	Main FX	Main FX	FX principales
+Main FX	主效果栏	主效果欄	FX principales
+Pitch Bend → Beat Jump	Pitch Bend 按键改为 Beat Jump	Pitch Bend 按鍵改為 Beat Jump	Pitch Bend → Beat Jump
+FX Slot 1	FX 槽位 1	FX 槽位 1	Ranura FX 1
+FX Slot 2	FX 槽位 2	FX 槽位 2	Ranura FX 2
+FX Slot 3	FX 槽位 3	FX 槽位 3	Ranura FX 3
+FX Slot 4	FX 槽位 4	FX 槽位 4	Ranura FX 4
 Enable for Dual Deck	启用双层播放	啟用雙層播放	Activar para doble deck
 Deck Swap	左右层互换	左右層互換	Intercambio de decks
 X Fader	交叉推子	交叉推桿	X-Fader
@@ -410,19 +436,19 @@ Cue/Loop Quantization	Cue/Loop 量化精度	Cue/Loop 量化精度	Cuantización 
 Link Beat Jump / Loop Size Controls	联动节拍跳跃与 Loop 长度	連動節拍跳躍與 Loop 長度	Vincular controles de Beat Jump / tamaño de loop
 Smart Loops	智能 Loop	智慧 Loop	Loops inteligentes
 Move Cue to Loop In	Cue 移至 Loop 起点	Cue 移至 Loop 起點	Mover Cue al Loop In
-Hot Cue Countdown	Hot Cue 拍数倒数	Hot Cue 拍數倒數	Cuenta atrás de Hot Cue
+Hot Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Hot Cue
 Collection Browse Behavior	曲库浏览方式	曲庫瀏覽方式	Comportamiento al explorar la colección
 Track Overview Style	曲目概览样式	曲目概覽樣式	Estilo del resumen de pista
-Stems List	Stems 列表	Stems 列表	Lista de Stems
+Stems List	Stems 分轨列表	Stems 分軌列表	Lista de Stems
 Contour	交叉推子曲线	交叉推桿曲線	Curva
 X-Fader Cut In Length Left	交叉推子左侧切入行程	交叉推桿左側切入行程	Corte del crossfader izquierdo
 X-Fader Cut In Length Right	交叉推子右侧切入行程	交叉推桿右側切入行程	Corte del crossfader derecho
-EQ Type	EQ 类型	EQ 類型	Tipo de EQ
+EQ Type	均衡器类型	等化器類型	Tipo de EQ
 ISO EQ Low Xover	ISO 低频分频点	ISO 低頻分頻點	Corte bajo del EQ ISO
 ISO EQ High Xover	ISO 高频分频点	ISO 高頻分頻點	Corte alto del EQ ISO
 Filter Resonance	滤波器谐振	濾波器諧振	Resonancia del filtro
 Filter Extreme Type	滤波极值行为	濾波極值行為	Tipo de extremo del filtro
-Aux EQ	Aux EQ	Aux EQ	EQ de Aux
+Aux EQ	Aux 均衡器	Aux 等化器	EQ de Aux
 Smart Headphone Cue	智能耳机监听	智慧耳機監聽	Cue de auriculares inteligente
 Split Cue Output	分离监听输出	分離監聽輸出	Salida de Cue dividido
 Sum Main Out to Mono	主输出合并单声道	主輸出合併單聲道	Salida master en mono
@@ -430,7 +456,7 @@ BPM Effects	节拍效果 (BPM FX)	節拍效果 (BPM FX)	Efectos BPM
 Effect Select Behavior	效果切换行为	效果切換行為	Comportamiento al elegir efecto
 Mirror Favorite FX Banks	镜像常用效果组	鏡像常用效果組	Reflejar bancos de FX favoritos
 Sweep Effects	滤波效果 (Sweep FX)	濾波效果 (Sweep FX)	Efectos de barrido
-FX Noise Volume	Noise FX 音量	Noise FX 音量	Volumen del ruido de FX
+FX Noise Volume	Noise 效果音量	Noise 效果音量	Volumen del ruido de FX
 Fader Effects	推子效果 (Fader FX)	推桿效果 (Fader FX)	Efectos de fader
 Disarm After Trigger	触发后自动解除	觸發後自動解除	Desarmar tras disparar
 Reset Effects to Default Settings	恢复效果默认设置	恢復效果預設設定	Restablecer efectos a valores predeterminados
@@ -440,7 +466,7 @@ Sweep FX	滤波效果	濾波效果	FX de barrido
 Resonance	谐振	諧振	Resonancia
 PX Delay Time Mode	先锋效果延时模式 (PX)	先鋒效果延遲模式 (PX)	Modo de tiempo de delay PX
 PX Delay Time (ms)	先锋效果延时 (ms)	先鋒效果延遲 (ms)	Tiempo de delay PX (ms)
-Spiral / Pitch Echo / Dub Echo / Low Cut Echo only; stock Beat FX stay in beats	仅作用于 Spiral / Pitch Echo / Dub Echo / Low Cut Echo；原厂效果仍按节拍同步	僅作用於 Spiral / Pitch Echo / Dub Echo / Low Cut Echo；原廠效果仍依節拍同步	Solo Spiral / Pitch Echo / Dub Echo / Low Cut Echo; los Beat FX originales siguen en beats
+Spiral / Pitch Echo / Dub Echo only; stock Beat FX stay in beats	仅作用于 Spiral / Pitch Echo / Dub Echo；原厂效果仍按节拍同步	僅作用於 Spiral / Pitch Echo / Dub Echo；原廠效果仍依節拍同步	Solo Spiral / Pitch Echo / Dub Echo; los Beat FX originales siguen en beats
 Default (Off)	默认（关闭）	預設（關閉）	Predeterminado (desactivado)
 Milliseconds (ms)	毫秒（ms）	毫秒（ms）	Milisegundos
 Time (ms)	时间（ms）	時間（ms）	Tiempo (ms)
@@ -466,7 +492,7 @@ Microphone	麦克风	麥克風	Micrófono
 Output	输出	輸出	Salida
 Computer	电脑	電腦	Ordenador
 Crossfader Assign	交叉推子分配	交叉推桿分配	Asignación al crossfader
-FX Assign	FX 分配	FX 分配	Asignación de FX
+FX Assign	效果器分配	效果器分配	Asignación de FX
 X-Fader Contour	交叉推子曲线	交叉推桿曲線	Curva del crossfader
 Fader Start Left	左侧推子启动	左側推桿啟動	Fader Start izquierdo
 Fader Start Right	右侧推子启动	右側推桿啟動	Fader Start derecho
@@ -474,17 +500,17 @@ General	常规	一般	General
 Routing	输出路由	輸出路由	Enrutamiento
 Main VU Meter	主输出电平表	主輸出電平表	Vúmetro master
 Main Output Boost	主输出增益	主輸出增益	Refuerzo de la salida master
-Send to Zone Out	发送至 Zone Out	傳送至 Zone Out	Enviar a salida de zona
+Send to Zone Out	发送至副区输出	傳送至副區輸出	Enviar a salida de zona
 Anti-Feedback	啸叫抑制	回授抑制	Antirrealimentación
 Feedback Suppressor	啸叫抑制	回授抑制	Supresor de realimentación
 Talkover Level	Talkover 衰减量	Talkover 衰減量	Nivel de Talkover
 Talkover Resume	Talkover 恢复速度	Talkover 恢復速度	Recuperación de Talkover
 Send to	发送至	傳送至	Enviar a
 Send to Speakers	发送至主音箱	傳送至主喇叭	Enviar a altavoces
-Send to Booth	发送至 Booth	傳送至 Booth	Enviar a cabina
+Send to Booth	发送至监听音箱	傳送至監聽喇叭	Enviar a cabina
 Send to Booth & Speakers	发送至监听与主音箱	傳送至監聽與主喇叭	Enviar a cabina y altavoces
 Send to Headphones	发送至耳机	傳送至耳機	Enviar a auriculares
-Send to Zone	发送至 Zone	傳送至 Zone	Enviar a zona
+Send to Zone	发送至副区	傳送至副區	Enviar a zona
 View %1	视图 %1	視圖 %1	Vista %1
 Dismiss	关闭	關閉	Descartar
 Authorize	授权	授權	Autorizar
@@ -546,7 +572,7 @@ Strict	严格	嚴格	Estricto
 Fuzzy	宽松	寬鬆	Aproximado
 Momentary	按住播放	按住播放	Momentáneo
 Trigger	触发	觸發	Disparo
-Reloop	Reloop	Reloop	Reloop
+Reloop	重新循环	重新循環	Reloop
 Disable	停用	停用	Desactivar
 Enable	仅激活	僅啟用	Activar
 Filename	文件名	檔案名稱	Nombre de archivo
@@ -571,7 +597,7 @@ Remove Stems Support	移除 Stems 分轨组件	移除 Stems 分軌組件	Quitar 
 Download Stems Support	下载 Stems 分轨组件	下載 Stems 分軌組件	Descargar soporte de Stems
 Remove	移除	移除	Quitar
 Download	下载	下載	Descargar
-Main	Main	Main	Master
+Main	主输出	主輸出	Master
 Channel	通道	通道	Canal
 Playlist Deck Crossfade Time	歌单混音过渡时间	歌單混音過渡時間	Tiempo de crossfade del Playlist Deck
 Isolate	隔离 (ISO)	隔離 (ISO)	Aislar
@@ -592,9 +618,9 @@ Mic 2 Gate Threshold	麦克风 2 噪声门阈值	麥克風 2 噪音門閾值	Umb
 Talkover Threshold	Talkover 触发阈值	Talkover 觸發閾值	Umbral de Talkover
 Mic 1 Talkover Threshold	麦克风 1 Talkover 阈值	麥克風 1 Talkover 閾值	Umbral de Talkover del mic 1
 Mic 2 Talkover Threshold	麦克风 2 Talkover 阈值	麥克風 2 Talkover 閾值	Umbral de Talkover del mic 2
-Mic 1 EQ	Mic 1 EQ	Mic 1 EQ	EQ del mic 1
-Mic 2 EQ	Mic 2 EQ	Mic 2 EQ	EQ del mic 2
-EQ	EQ	EQ	EQ
+Mic 1 EQ	麦克风 1 均衡器	麥克風 1 等化器	EQ del mic 1
+Mic 2 EQ	麦克风 2 均衡器	麥克風 2 等化器	EQ del mic 2
+EQ	均衡器 (EQ)	等化器 (EQ)	EQ
 Mic Effects	麦克风效果组	麥克風效果組	Efectos de micrófono
 Mic FX	麦克风效果	麥克風效果	FX de micrófono
 Mic FX Amount	麦克风效果量	麥克風效果量	Cantidad de FX de micrófono
@@ -602,9 +628,9 @@ Mic FX Select	麦克风效果选择	麥克風效果選擇	Selección de FX de mi
 Echo Feedback	Echo 反馈	Echo 回授	Realimentación del eco
 Echo Speed	Echo 速度	Echo 速度	Velocidad del eco
 Speakers	主音箱	主喇叭	Altavoces
-Booth	Booth	Booth	Cabina
+Booth	监听音箱	監聽喇叭	Cabina
 Headphones	耳机	耳機	Auriculares
-Zone	Zone	Zone	Zona
+Zone	副区	副區	Zona
 Thru	直通	直通	Thru
 Left	左	左	Izquierda
 Right	右	右	Derecha
@@ -627,7 +653,12 @@ Ensure you are connected to Wi-Fi to receive the latest updates and features	请
 Failed to connect to Wi-Fi network.	连接 Wi-Fi 网络失败。	連線至 Wi-Fi 網路失敗。	No se pudo conectar a la red Wi-Fi.
 Password was not accepted.	密码不正确。	密碼不正確。	La contraseña no es correcta.
 Lost connection to Wi-Fi network.	Wi-Fi 网络连接已断开。	Wi-Fi 網路連線已中斷。	Se ha perdido la conexión con la red Wi-Fi.
+Paired Player	双碟机配对	雙碟機配對	Reproductor emparejado
+Paired Player: this player's active layer and the other player's active deck, one lane each	双碟机配对：本机当前 Layer 与另一台碟机的当前轨各占一条波形	雙碟機配對：本機目前 Layer 與另一台碟機的目前軌各佔一條波形	Reproductor emparejado: la capa activa de este reproductor y el deck activo del otro, una franja cada uno
+Paired Player needs 4-Deck Role Auto, 1+3, 2+4, 1 or 2	双碟机配对需要四轨角色为自动、1+3、2+4、1 或 2	雙碟機配對需要四軌角色為自動、1+3、2+4、1 或 2	Reproductor emparejado necesita Rol de 4 decks en Automático, 1+3, 2+4, 1 o 2
+No paired player	未连接配对碟机	未連接配對碟機	Sin reproductor emparejado
 Linked View	联机视图	聯機視圖	Vista vinculada
+Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout	单层 / 双层：Shift + Layer，或 布局 > 演出布局 > 碟机排列	單層 / 雙層：Shift + Layer，或 版面 > 演出配置 > 碟機排列	Simple / Doble: Shift + Layer, o Disposición > DISPOSICIÓN DE ACTUACIÓN > Disposición de decks
 Stock	原厂	原廠	Original
 Linked player	联机碟机	聯機碟機	Reproductor vinculado
 Line In: a linked player is shown on a channel while its input is Line or AUX; nothing is loaded and no deck is taken	线路输入：通道输入为 Line 或 AUX 时，该通道显示联机的碟机；不载入任何曲目，也不占用碟机	線路輸入：通道輸入為 Line 或 AUX 時，該通道顯示聯機的碟機；不載入任何曲目，也不佔用碟機	Entrada de línea: un reproductor vinculado se muestra en un canal mientras su entrada es Line o AUX; no se carga nada ni se ocupa ningún deck
@@ -795,6 +826,11 @@ Device Library	Device Library	Device Library	Device Library
 OneLibrary	OneLibrary	OneLibrary	OneLibrary
 Merged Library	合并曲库	合併曲庫	Biblioteca combinada
 Applies at next insert	将在下次插入时生效	將在下次插入時生效	Se aplicará al volver a insertar
+Analysis Engine	分析引擎	分析引擎	Motor de análisis
+BeatGridX	BeatGridX	BeatGridX	BeatGridX
+Applies to tracks without an analysis. Nothing is re-analyzed	适用于尚未分析的曲目，不会重新分析任何曲目	適用於尚未分析的曲目，不會重新分析任何曲目	Se aplica a pistas sin análisis. No se reanaliza nada
+skipped	已跳过	已略過	omitidas
+Analyze Playlist	分析歌单	分析歌單	Analizar lista
 WebDAV Servers	WebDAV 服务器	WebDAV 伺服器	Servidores WebDAV
 Edit	编辑	編輯	Editar
 Tap again to remove	再点一次移除	再點一次移除	Toca otra vez para quitar
@@ -824,14 +860,50 @@ Previous logins restored	已恢复之前的登录信息	已還原先前的登入
 Copied	已复制	已複製	Copiados
 Skipped	已跳过	已略過	Omitidos
 Nothing copied	未复制任何内容	未複製任何內容	No se copió nada
+Show Linked Player	显示联机碟机	顯示聯機碟機	Mostrar reproductor vinculado
+4 waveforms: all four decks	4 条波形：显示全部四个碟轨	4 條波形：顯示全部四個碟軌	4 ondas: los cuatro decks
+2 decks: your deck and the other player's deck	2 轨：本机当前层与另一台碟机的当前轨	2 軌：本機目前層與另一台碟機的目前軌	2 decks: tu deck y el deck del otro reproductor
+4 decks, 2 waveforms	4 轨、2 条波形	4 軌、2 條波形	4 decks, 2 ondas
+2 decks: needs Deck Role Auto, 1, 2, 3 or 4	2 轨需要碟轨角色为自动、1、2、3 或 4	2 軌需要碟軌角色為自動、1、2、3 或 4	2 decks necesita Rol de deck en Automático, 1, 2, 3 o 4
 Drive Removal Protection	设备拔出保护	儲存裝置拔除保護	Protección al extraer unidad
-FX Select Popup	FX 选择弹窗停留	FX 選擇彈窗停留	Ventana de selección FX
+This player: Deck %1	本机：碟轨 %1	本機：碟軌 %1	Este reproductor: Deck %1
+Both players are on Deck %1 — change Deck Role on one player	两台碟机同为碟轨 %1 — 请在其中一台更换碟轨角色	兩台碟機同為碟軌 %1 — 請在其中一台更換碟軌角色	Ambos reproductores están en Deck %1 — cambia Rol de deck en uno
+Layer A Output	Layer A 输出模式	Layer A 輸出模式	Salida Layer A
+Layer B Output	Layer B 输出模式	Layer B 輸出模式	Salida Layer B
+Line	Line 线性	Line 線性	Línea
+Line 1.228 V	Line 1.228 V	Line 1.228 V	Línea 1.228 V
+Line 0.316 V	Line 0.316 V	Line 0.316 V	Línea 0.316 V
+Phono 2 mV	Phono 2 mV	Phono 2 mV	Phono 2 mV
+Phono 5 mV	Phono 5 mV	Phono 5 mV	Phono 5 mV
+Phono 10 mV	Phono 10 mV	Phono 10 mV	Phono 10 mV
+Phono 20 mV	Phono 20 mV	Phono 20 mV	Phono 20 mV
+Enable PHONO Output	启用 PHONO 唱放输出	啟用 PHONO 唱放輸出	Activar salida PHONO
+Enable PHONO	启用 PHONO	啟用 PHONO	Activar PHONO
+Switch to LINE Output	切回 LINE 全电平输出	切回 LINE 全電平輸出	Cambiar a salida LINE
+Switch to Line	切回 Line	切回 Line	Cambiar a Line
+Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!	请先关闭功放再将 RCA 接入混音台 PHONO 输入；安全模式或恢复原厂固件将恢复 2 Vrms Line 全电平输出！	請先關閉功放再將 RCA 接入混音台 PHONO 輸入；安全模式或恢復原廠韌體將恢復 2 Vrms Line 全電平輸出！	Conecta primero el RCA a una entrada PHONO con el amplificador silenciado; ¡el Modo Seguro o el firmware original restauran el nivel Line de 2 Vrms!
+Switch back to full 2 Vrms LINE level? Mute the amplifier or switch to a LINE input first so the mixer PHONO preamp is not overloaded!	切回全电平 2 Vrms LINE 输出？请先静音功放或将 RCA 换回混音台 LINE 输入，避免过载混音台 PHONO 唱放前级！	切回全電平 2 Vrms LINE 輸出？請先靜音功放或將 RCA 換回混音台 LINE 輸入，避免過載混音台 PHONO 唱放前級！	¿Volver a nivel LINE completo de 2 Vrms? ¡Silencia el amplificador o cambia el cable a entrada LINE antes para no sobrecargar el previo PHONO!
+FX Select Popup	效果选择弹窗停留	效果選擇彈窗停留	Ventana de selección FX
 Manual	手动	手動	Manual
-FX Knob Sensitivity	FX 旋钮灵敏度	FX 旋鈕靈敏度	Sensibilidad perilla FX
+FX Knob Sensitivity	效果旋钮灵敏度	效果旋鈕靈敏度	Sensibilidad perilla FX
+Reverb Off Tail	混响关闭尾音	混響關閉尾音	Cola de Reverb al apagar
+5-8 s	5-8 秒	5-8 秒	5-8 s
+8-12 s	8-12 秒	8-12 秒	8-12 s
+Follow Knob	跟随旋钮	跟隨旋鈕	Seguir perilla
 Slowest	极慢	極慢	Muy lento
 Slow	慢	慢	Lento
 Fastest	最快	最快	Muy rápido
 Color FX Button	Color FX 触发按键	Color FX 觸發按鍵	Botón Color FX
+Color FX plays on the chosen Sweep FX button only; All = any button	Color FX 只在所选的滤波效果按键上生效；全部 = 任意按键	Color FX 只在所選的濾波效果按鍵上生效；全部 = 任意按鍵	Color FX solo suena en el botón FX de barrido elegido; Todos = cualquier botón
+Global Color FX Style	全局 Color FX 风格	全域 Color FX 風格	Estilo Color FX global
+Per Sweep FX	按效果键	按效果鍵	Por botón FX
+Sweep FX Button	滤波效果按键	濾波效果按鍵	Botón Sweep FX
+Style for %1	%1 键的风格	%1 鍵的風格	Estilo para %1
+Filter Button	Filter 键	Filter 鍵	Botón Filter
+Noise Button	Noise 键	Noise 鍵	Botón Noise
+Echo Button	Echo 键	Echo 鍵	Botón Echo
+Wash Button	Wash 键	Wash 鍵	Botón Wash
+Reverb Button	Reverb 键	Reverb 鍵	Botón Reverb
 Offline Library	离线曲库	離線曲庫	Biblioteca sin conexión
 All Cached Tracks	全部已缓存曲目	全部已快取曲目	Todas las pistas en caché
 Refresh	刷新	重新整理	Actualizar
@@ -843,54 +915,135 @@ EngineX Offline	EngineX 离线曲库	EngineX 離線曲庫	EngineX sin conexión
 Back to EngineX Offline	返回 EngineX 离线曲库	返回 EngineX 離線曲庫	Volver a EngineX sin conexión
 Downloading…	正在下载…	正在下載…	Descargando…
 Offline cache unavailable	离线缓存不可用	離線快取無法使用	Caché sin conexión no disponible
+Deck Bar Quick Action	碟轨栏快捷按钮	碟軌列快捷按鈕	Acción rápida de barra
+Slip	Slip 滑移	Slip 滑移	Slip
+Beat Jump ×1/2 ×2	节拍跳跃 ×1/2 ×2	節拍跳躍 ×1/2 ×2	Beat Jump ×1/2 ×2
 Hide Roll Triplets (1/4T, 1/2T)	隐藏 Roll 三连音（1/4T、1/2T）	隱藏 Roll 三連音（1/4T、1/2T）	Ocultar tresillos de Roll (1/4T, 1/2T)
 Roll pads show straight 1/32 to 4 beats after restart	重启后 Roll 打击垫仅显示 1/32 至 4 拍的常规节拍	重新啟動後 Roll 打擊墊僅顯示 1/32 至 4 拍的常規節拍	Tras reiniciar, los pads de Roll muestran 1/32 a 4 tiempos rectos
 Pad Mode Button 1	打击垫模式按键 1	打擊墊模式按鍵 1	Botón de modo de pad 1
 Pad Mode Button 2	打击垫模式按键 2	打擊墊模式按鍵 2	Botón de modo de pad 2
 Pad Mode Button 3	打击垫模式按键 3	打擊墊模式按鍵 3	Botón de modo de pad 3
 Pad Mode Button 4	打击垫模式按键 4	打擊墊模式按鍵 4	Botón de modo de pad 4
-Hot Cue	Hot Cue	Hot Cue	Hot Cue
-Saved Loop	Saved Loop	Saved Loop	Loop guardado
-Auto Loop	Auto Loop	Auto Loop	Auto Loop
-Roll	Roll	Roll	Roll
-Slicer	Slicer	Slicer	Slicer
-Slicer Loop	Slicer Loop	Slicer Loop	Slicer Loop
-Sampler	Sampler	Sampler	Sampler
-Beat Jump	Beat Jump	Beat Jump	Beat Jump
-Fan Mode	风扇模式	風扇模式	Modo de ventilador
-Cool	低温	低溫	Frío
-Quiet	静音	靜音	Silencioso
-Full Speed	全速	全速	Máximo
-Performance Mode	性能调度	效能調度	Modo de rendimiento
-Balanced	均衡	均衡	Equilibrado
-High Performance	高性能	高效能	Alto rendimiento
-Auto Memory Cleanup	自动内存回收	自動記憶體回收	Limpieza automática de memoria
-Memory Cleanup	内存回收	記憶體回收	Limpieza de memoria
-Free RAM	立即释放内存	立即釋放記憶體	Liberar RAM
-Reclaiming…	正在释放…	正在釋放…	Liberando…
-Freed %1 MB · %2 MB free	已释放 %1 MB · 可用 %2 MB	已釋放 %1 MB · 可用 %2 MB	Liberados %1 MB · %2 MB libres
-Memory optimized · %1 MB free	内存已整理 · 可用 %1 MB	記憶體已整理 · 可用 %1 MB	Memoria optimizada · %1 MB libres
-Memory cleaned	内存已释放	記憶體已釋放	Memoria liberada
-Cleanup failed	内存释放失败	記憶體釋放失敗	Error al liberar memoria
-GitHub Mirror	GitHub 加速镜像	GitHub 加速鏡像	Espejo de GitHub
-Auto (CN Proxy)	自动 (国内加速)	自動 (中國加速)	Auto (Proxy CN)
-GH-Proxy	GH-Proxy	GH-Proxy	GH-Proxy
-Direct	直连	直連	Directo
-Reset to Stock	恢复原厂	恢復原廠	Restaurar original
-Per-Button Color FX	独立 Color FX 映射	獨立 Color FX 映射	Color FX por botón
-Filter Button FX	Filter 键效果	Filter 鍵效果	FX botón Filter
-Echo Button FX	Echo 键效果	Echo 鍵效果	FX botón Echo
-Wash Button FX	Wash 键效果	Wash 鍵效果	FX botón Wash
-Noise Button FX	Noise 键效果	Noise 鍵效果	FX botón Noise
-4-Button	独立映射	獨立映射	4 botones
-Hold SHIFT + Sweep FX button to cycle its effect	按住 SHIFT + Sweep FX 键可快速切换该键效果	按住 SHIFT + Sweep FX 鍵可快速切換該鍵效果	Mantén SHIFT + botón Sweep FX para cambiar su efecto
-4-BTN	四键自定义	四鍵自訂	4 BOTONES
-Update installed. Restarting Engine…	更新已安装，正在重启 Engine…	更新已安裝，正在重新啟動 Engine…	Actualización instalada. Reiniciando Engine…
-Auto Dynamic Scheduling	自动动态调度	自動動態調度	Programación dinámica automática
-Key Shift (Shift + HOT CUE)	Shift + HOT CUE 键位变调	Shift + HOT CUE 鍵位變調	Key Shift (Shift + HOT CUE)
-Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue	Shift + HOT CUE 开启 1–8 打击垫升降调；可在屏幕上修改指定 Hot Cue	Shift + HOT CUE 開啟 1–8 打擊墊升降調；可在螢幕上修改指定 Hot Cue	Shift + HOT CUE: cambio de tono en pads 1–8; edita el Hot Cue en pantalla
-Key Shift Target Cue	Key Shift 指定 Hot Cue	Key Shift 指定 Hot Cue	Hot Cue de Key Shift
-Off (Key Only)	关闭（仅变调）	關閉（僅變調）	Desactivado (solo tono)
-Key Shift	键位变调	鍵位變調	Cambio de tono
-Key Only	仅变调	僅變調	Solo tono
-Key 0	原调	原調	Tono 0
+Hot Cue	Hot Cue 热标	Hot Cue 熱標	Hot Cue
+Saved Loop	Saved Loop 循环	Saved Loop 循環	Loop guardado
+Auto Loop	Auto Loop 自动循环	Auto Loop 自動循環	Auto Loop
+Roll	Roll 滚奏	Roll 滾奏	Roll
+Slicer	Slicer 切片	Slicer 切片	Slicer
+Slicer Loop	Slicer Loop 切片循环	Slicer Loop 切片循環	Slicer Loop
+Sampler	采样器 Sampler	取樣器 Sampler	Sampler
+Beat Jump	节拍跳跃 Beat Jump	節拍跳躍 Beat Jump	Beat Jump
+Slot %1	槽位 %1	槽位 %1	Ranura %1
+Hot Cue Comments	Hot Cue 备注	Hot Cue 備註	Comentarios de Hot Cue
+Hot Cue %1	Hot Cue %1	Hot Cue %1	Hot Cue %1
+Empty	空	空	Vacío
+Hot cue comment was not saved	Hot Cue 备注未保存	Hot Cue 備註未儲存	No se guardó el comentario de Hot Cue
+Read-only media: hot cue comments cannot be saved	只读媒体：无法保存 Hot Cue 备注	唯讀媒體：無法儲存 Hot Cue 備註	Medios de solo lectura: no se pueden guardar comentarios de Hot Cue
+Beat FX	节拍效果 Beat FX	節拍效果 Beat FX	Beat FX
+Google Drive	Google 云端硬盘	Google 雲端硬碟	Google Drive
+OneDrive	OneDrive	OneDrive	OneDrive
+Google Drive account	Google 云端硬盘账号	Google 雲端硬碟帳號	Cuenta de Google Drive
+OneDrive account	OneDrive 账号	OneDrive 帳號	Cuenta de OneDrive
+Sign in	登录	登入	Iniciar sesión
+StageLinQ Timeout	StageLinQ 超时	StageLinQ 逾時	Tiempo de espera de StageLinQ
+Transition Hints	过渡提示	過渡提示	Avisos de transición
+Hint Duration	提示显示时长	提示顯示時長	Duración del aviso
+Until dismissed	直到手动关闭	直到手動關閉	Hasta cerrarlo
+Hint Text Size	提示文字大小	提示文字大小	Tamaño del texto del aviso
+Small	小	小	Pequeño
+Medium	中	中	Mediano
+Extra Large	特大	特大	Extra grande
+Analyze	分析	分析	Analizar
+Queued	已排队	已排隊	En cola
+In queue	排队中	排隊中	En espera
+Checking…	检查中…	檢查中…	Revisando…
+Deck loading	载入曲目中	載入曲目中	Cargando pista
+Waiting to save	等待保存	等待儲存	Esperando guardar
+Library busy	曲库忙碌	曲庫忙碌	Biblioteca ocupada
+Busy: retry	忙碌，请重试	忙碌，請重試	Ocupada: reintenta
+No new tracks	无需分析	無需分析	Sin pistas nuevas
+No local tracks	无本地曲目	無本機曲目	Sin pistas locales
+No tracks	没有曲目	沒有曲目	Sin pistas
+On load	载入时分析	載入時分析	Al cargar
+Errors	出错	出錯	Errores
+done	首已完成	首已完成	listas
+Canceled	已取消	已取消	Cancelado
+Check drive	请检查存储设备	請檢查儲存裝置	Revisa la unidad
+Check folder	请检查文件夹	請檢查資料夾	Revisa la carpeta
+Check playlist	请检查歌单	請檢查歌單	Revisa la lista
+Queue full	队列已满	佇列已滿	Cola llena
+Status lost	状态不可用	狀態無法取得	Sin conexión
+Waiting	等待中	等待中	Esperando
+Analyzing	分析中	分析中	Analizando
+Failed	失败	失敗	Fallido
+Analyze Again?	再次分析？	再次分析？	¿Analizar de nuevo?
+Analyze Again	再次分析	再次分析	Analizar de nuevo
+Re-analyze	重新分析	重新分析	Volver a analizar
+This track is loaded on a deck. Eject it from every deck before changing its Stems.	这首曲目已载入。请先从所有播放台弹出曲目，再更改其分轨。	這首曲目已載入。請先從所有播放台退出曲目，再更改其分軌。	Esta pista está cargada. Expúlsala de todos los decks antes de modificar sus Stems.
+This track already has Stems. Delete them and analyze the track again?	此曲目已有 Stems。删除后重新分析该曲目？	此曲目已有 Stems。刪除後重新分析該曲目？	Esta pista ya tiene Stems. ¿Borrarlos y analizar la pista de nuevo?
+This track is loaded on a deck. Eject it from every deck before analyzing it again.	此曲目已载入碟轨。请先从所有碟轨弹出，再重新分析。	此曲目已載入碟軌。請先從所有碟軌彈出，再重新分析。	La pista está cargada en un deck. Expúlsala de todos los decks antes de analizarla de nuevo.
+A deck's state is unknown. Try again in a moment.	无法确认碟轨状态。请稍后再试。	無法確認碟軌狀態。請稍後再試。	No se conoce el estado de un deck. Inténtalo de nuevo en un momento.
+Analyze again is already running. Wait for it to finish.	正在重新分析，请等待其完成。	正在重新分析，請等待其完成。	Ya se está analizando de nuevo. Espera a que termine.
+Analyze again is not available.	无法使用重新分析。	無法使用重新分析。	Analizar de nuevo no está disponible.
+Analyze again did not finish. If the track shows no Stems, tap Stems to analyze it.	重新分析未完成。若曲目没有 Stems，请点按 Stems 进行分析。	重新分析未完成。若曲目沒有 Stems，請點按 Stems 進行分析。	El nuevo análisis no terminó. Si la pista no muestra Stems, toca Stems para analizarla.
+The Stems were removed but the new analysis could not start. Tap Stems to analyze the track.	Stems 已删除，但无法开始新的分析。请点按 Stems 分析该曲目。	Stems 已刪除，但無法開始新的分析。請點按 Stems 分析該曲目。	Se quitaron los Stems pero no se pudo iniciar el nuevo análisis. Toca Stems para analizar la pista.
+Delete Stems	删除 Stems	刪除 Stems	Borrar Stems
+Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
+Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.
+The Stems were deleted.	Stems 已删除。	Stems 已刪除。	Se borraron los Stems.
+Deleting the Stems did not finish. Check the track in the Stems list.	删除 Stems 未完成。请在 Stems 分轨列表中检查该曲目。	刪除 Stems 未完成。請在 Stems 分軌列表中檢查該曲目。	No terminó el borrado de los Stems. Revisa la pista en la lista de Stems.
+This track is loaded on a deck. Eject it from every deck before deleting its Stems.	此曲目已载入碟轨。请先从所有碟轨弹出，再删除其 Stems。	此曲目已載入碟軌。請先從所有碟軌彈出，再刪除其 Stems。	La pista está cargada en un deck. Expúlsala de todos los decks antes de borrar sus Stems.
+Delete Stems is already running. Wait for it to finish.	正在删除 Stems，请等待其完成。	正在刪除 Stems，請等待其完成。	Ya se están borrando los Stems. Espera a que termine.
+Delete Stems is not available.	无法使用删除 Stems。	無法使用刪除 Stems。	Borrar Stems no está disponible.
+HTDemucs	HTDemucs	HTDemucs	HTDemucs
+HPSS	HPSS	HPSS	HPSS
+Deck	本机	本機	Deck
+Desktop	桌面版	桌面版	Desktop
+This track changed or could not be checked. Open it again from the list and try again.	此曲目已变化或无法确认。请从列表重新打开该曲目后再试。	此曲目已變化或無法確認。請從列表重新開啟該曲目後再試。	La pista cambió o no se pudo comprobar. Ábrela de nuevo desde la lista e inténtalo otra vez.
+This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.
+Pending	待写入	待寫入	Por guardar
+Playing	播放中	播放中	En reproducción
+Analyze loudness	分析响度	分析響度	Analizar volumen
+Scanning	正在扫描	正在掃描	Buscando
+Read-only media	只读媒体	唯讀媒體	Medios de solo lectura
+Ask when inserted	插入时询问	插入時詢問	Preguntar al insertar
+Always read-only	始终只读	始終唯讀	Siempre solo lectura
+Always normal	始终正常	始終正常	Siempre normal
+Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?
+APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APFS 磁碟（唯讀，實驗性）	Unidades APFS (solo lectura, experimental)
+Jog Nudge Curve	转盘微调曲线	轉盤微調曲線	Curva de nudge del jog
+Jog Max Bend	转盘最大弯音	轉盤最大彎音	Bend máximo del jog
+CDJ	CDJ	CDJ	CDJ
+Output Resampler	输出重采样器	輸出重取樣器	Remuestreador de salida
+5.4 Sinc	5.4 Sinc	5.4 Sinc	5.4 Sinc
+5.3 Cubic	5.3 Cubic	5.3 Cubic	5.3 Cúbico
+Performance Mode	性能模式	效能模式	Modo de rendimiento
+Club	俱乐部	俱樂部	Club
+Minimal	精简	精簡	Mínimo
+Ultra	极速	極速	Ultra
+DVS Deck 1	DVS 碟轨 1	DVS 碟軌 1	DVS Deck 1
+DVS Deck 2	DVS 碟轨 2	DVS 碟軌 2	DVS Deck 2
+DVS Deck 3	DVS 碟轨 3	DVS 碟軌 3	DVS Deck 3
+DVS Deck 4	DVS 碟轨 4	DVS 碟軌 4	DVS Deck 4
+Serato	Serato	Serato	Serato
+Traktor	Traktor	Traktor	Traktor
+Pioneer	Pioneer	Pioneer	Pioneer
+Set Tracklist	歌单记录	歌單記錄	Lista de pistas del set
+Auto Tracklist on Record	录音时自动生成歌单	錄音時自動產生歌單	Lista de pistas automática al grabar
+No internal mixer: records shared set tracklist across linked players (:8080)	独立碟机无内置混音台：开启后自动记录双机合并歌单（在 :8080 查看与导出）	獨立碟機無內建混音器：開啟後自動記錄雙機合併歌單（於 :8080 檢視與匯出）	Sin mezclador interno: registra una lista de pistas del set compartida entre los reproductores enlazados (:8080)
+Load Profile Prompt	加载配置提示	載入設定檔提示	Aviso de carga de perfil
+Ask Every Time	每次询问	每次詢問	Preguntar siempre
+Always Yes	始终确认	始終確認	Siempre sí
+Always No	始终拒绝	始終拒絕	Siempre no
+Switch to Club?	切换到俱乐部模式？	切換到俱樂部模式？	¿Cambiar a Club?
+Switch to Minimal?	切换到精简模式？	切換到精簡模式？	¿Cambiar a Mínimo?
+Switch to Ultra?	切换到极速模式？	切換到極速模式？	¿Cambiar a Ultra?
+Downloads, Stems, Live Stream, EngineX streaming and sign-ins, library analysis and Mods pause.	下载、Stems、直播推流、EngineX 串流及登录、曲库分析和 Mod 将暂停。	下載、Stems、直播推流、EngineX 串流及登入、曲庫分析和 Mod 將暫停。	Se pausan descargas, Stems, transmisión en vivo, streaming y cuentas de EngineX, análisis de la biblioteca y Mods.
+Same as Club, and the EngineX extras on screen are hidden.	与俱乐部模式相同，并隐藏屏幕上的 EngineX 附加内容。	與俱樂部模式相同，並隱藏螢幕上的 EngineX 附加內容。	Igual que Club, y se ocultan los extras de EngineX en pantalla.
+The stock Engine screen. Bluetooth and SoundSwitch are off.	使用原厂 Engine 界面，蓝牙和 SoundSwitch 关闭。	使用原廠 Engine 介面，藍牙和 SoundSwitch 關閉。	Pantalla original de Engine. Bluetooth y SoundSwitch quedan desactivados.
+Engine restarts.	Engine 会重启。	Engine 會重新啟動。	Engine se reinicia.
+USB/SD, rekordbox, Pro DJ Link and Engine Link keep working.	USB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常工作。	USB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常運作。	USB/SD, rekordbox, Pro DJ Link y Engine Link siguen funcionando.
+Switch back any time in Settings → Device → Performance Mode.	随时可在 设置 → 设备 → 性能模式 中切换回来。	隨時可在 設定 → 裝置 → 效能模式 中切換回來。	Puedes volver en cualquier momento en Ajustes → Dispositivo → Modo de rendimiento.
+Switch	切换	切換	Cambiar
+Paused by Performance Mode (Club)	已被性能模式（俱乐部）暂停	已被效能模式（俱樂部）暫停	Pausado por el Modo de rendimiento (Club)
+Paused by Performance Mode (Minimal)	已被性能模式（精简）暂停	已被效能模式（精簡）暫停	Pausado por el Modo de rendimiento (Mínimo)
+Paused by Performance Mode (Ultra)	已被性能模式（极速）暂停	已被效能模式（極速）暫停	Pausado por el Modo de rendimiento (Ultra)

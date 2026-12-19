@@ -2,6 +2,7 @@ package prolink
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
@@ -92,7 +93,11 @@ func SyncEngineToPioneerExport(root string) error {
 	if err != nil {
 		return err
 	}
-	stopEngineExportWorker(root)
+	if active, ok := engineExportWorkers.Load(root); ok {
+		worker := active.(*engineExportWorker)
+		worker.cancel()
+		<-worker.done
+	}
 	started := time.Now()
 	mdbPath := filepath.Join(root, "Engine Library", "Database2", "m.db")
 	fi, err := os.Stat(mdbPath)
@@ -105,7 +110,11 @@ func SyncEngineToPioneerExport(root string) error {
 	pdbPath := filepath.Join(root, "PIONEER", "rekordbox", "export.pdb")
 	stampPath := filepath.Join(root, "PIONEER", "rekordbox", ".enginex-stamp")
 	sourceStamp := engineSourceStamp(mdbPath)
-	currentStamp := "analysis-v3|" + sourceStamp + "|" + streamStamp(streams)
+	currentStamp := "analysis-v4|" + sourceStamp + "|" + streamStamp(streams)
+	if hasMDB {
+		// Rebuild generated PDBs that matched playlist members by trackId alone.
+		currentStamp += "|playlist-source-v1"
+	}
 	progressPath := filepath.Join(root, "PIONEER", "rekordbox", ".enginex-progress")
 	progress := engineExportProgress{IDs: make(map[uint32]uint32)}
 	if b, err := os.ReadFile(progressPath); err == nil {
@@ -114,7 +123,8 @@ func SyncEngineToPioneerExport(root string) error {
 			progress = saved
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "PIONEER/rekordbox/.enginex-cursor")); err == nil {
+	cursorPath := filepath.Join(root, "PIONEER/rekordbox/.enginex-cursor")
+	if b, err := os.ReadFile(cursorPath); err == nil {
 		var cursor engineExportProgress
 		if json.Unmarshal(b, &cursor) == nil && cursor.Stamp == progress.Stamp && cursor.LastID > progress.LastID {
 			progress.LastID = cursor.LastID
@@ -137,9 +147,30 @@ func SyncEngineToPioneerExport(root string) error {
 		return nil
 	}
 
+	// Reserve IDs before walking Track: a new row can reuse a moved song's
+	// old path, even before the owner appears in SELECT ... ORDER BY id.
+	// Zero denotes an old PDB ID with no known Engine owner.
+	owners := make(map[uint32]uint32, len(progress.IDs))
+	repair := false
+	if hasMDB {
+		for id, out := range progress.IDs {
+			if prev := owners[out]; prev != 0 {
+				// Old exports could map two songs to one ID. Prefer the
+				// identity mapping, then the lower ID, regardless of map order.
+				repair = true
+				if prev == out || (id != out && prev < id) {
+					continue
+				}
+			}
+			owners[out] = id
+		}
+		if repair {
+			progress.LastID = 0 // the shared ANLZ may belong to either song
+		}
+	}
 	var existingLib *rekordbox.Library
 	if pdbFi, err := os.Stat(pdbPath); err == nil && pdbFi.Mode().IsRegular() {
-		if stampBytes, err := os.ReadFile(stampPath); err == nil && string(stampBytes) == currentStamp {
+		if stampBytes, err := os.ReadFile(stampPath); err == nil && string(stampBytes) == currentStamp && !repair {
 			return nil
 		}
 		if el, err := rekordbox.ReadPDB(pdbPath); err == nil && el != nil {
@@ -148,7 +179,7 @@ func SyncEngineToPioneerExport(root string) error {
 		}
 	}
 
-	existingPaths := make(map[string]rekordbox.Track)
+	existingPaths := make(map[string]uint32)
 	maxTrackID := uint32(0)
 	if existingLib != nil {
 		for _, t := range existingLib.Tracks {
@@ -156,7 +187,10 @@ func SyncEngineToPioneerExport(root string) error {
 				maxTrackID = t.ID
 			}
 			norm := "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Clean(t.Path)), "/")
-			existingPaths[norm] = t
+			existingPaths[norm] = t.ID
+			if _, reserved := owners[t.ID]; !reserved || strings.HasPrefix(norm, "/"+StreamPrefix+"/") {
+				owners[t.ID] = 0
+			}
 		}
 	}
 
@@ -174,10 +208,12 @@ func SyncEngineToPioneerExport(root string) error {
 	}
 
 	trackIDMap := progress.IDs
-	trackMap := make(map[uint32]bool)
-	if existingLib != nil {
-		for _, t := range existingLib.Tracks {
-			trackMap[t.ID] = true
+	nextTrackID := func() uint32 {
+		for {
+			maxTrackID++
+			if _, used := owners[maxTrackID]; maxTrackID != 0 && !used {
+				return maxTrackID
+			}
 		}
 	}
 	claimedPlaylistIDs := make(map[uint32]bool)
@@ -233,40 +269,34 @@ func SyncEngineToPioneerExport(root string) error {
 		defer db.Close()
 
 		// Older hand-built/test databases may not contain the optional analysis columns.
-		trackCols := engineColumns(db, "Track")
-		hasPerfBeat := engineColumn(db, "PerformanceData", "beatData")
-		keyColumn, artColumn, bytesColumn := "NULL", "0", "0"
+		keyColumn, artColumn, bytesColumn, beatHeaderColumn := "NULL", "0", "0", "NULL"
 		genreColumn, commentColumn, labelColumn := "''", "''", "''"
-		if trackCols["key"] {
+		if engineColumn(db, "Track", "key") {
 			keyColumn = "key"
 		}
-		if trackCols["albumArtId"] {
+		if engineColumn(db, "Track", "albumArtId") {
 			artColumn = "COALESCE(albumArtId, 0)"
 		}
-		if trackCols["fileBytes"] {
+		if engineColumn(db, "Track", "fileBytes") {
 			bytesColumn = "COALESCE(fileBytes, 0)"
 		}
-		if trackCols["genre"] {
+		if engineColumn(db, "Track", "genre") {
 			genreColumn = "COALESCE(genre, '')"
 		}
-		if trackCols["comment"] {
+		if engineColumn(db, "Track", "comment") {
 			commentColumn = "COALESCE(comment, '')"
 		}
-		if trackCols["label"] {
+		if engineColumn(db, "Track", "label") {
 			labelColumn = "COALESCE(label, '')"
 		}
-		var beatStmt *sql.Stmt
-		if hasPerfBeat {
-			if stmt, err := db.Prepare(`SELECT substr(beatData,1,2097153) FROM PerformanceData WHERE trackId=?`); err == nil {
-				beatStmt = stmt
-				defer beatStmt.Close()
-			}
+		if engineColumn(db, "PerformanceData", "beatData") {
+			beatHeaderColumn = "substr((SELECT beatData FROM PerformanceData WHERE trackId=Track.id),1,2097153)"
 		}
 		whereClause := ` WHERE TRIM(COALESCE(path, '')) != ''`
-		if trackCols["streamingSource"] {
+		if engineColumn(db, "Track", "streamingSource") {
 			whereClause += ` AND COALESCE(streamingSource, '') = ''`
 		}
-		trackRows, err := db.Query(`SELECT id, COALESCE(title, ''), COALESCE(artist, ''), COALESCE(bpm, 0), COALESCE(bpmAnalyzed, 0), COALESCE(length, 0), COALESCE(path, ''), COALESCE(filename, ''), ` + keyColumn + `, ` + artColumn + `, ` + bytesColumn + `, ` + genreColumn + `, ` + commentColumn + `, ` + labelColumn + ` FROM Track` + whereClause + ` ORDER BY id`)
+		trackRows, err := db.Query(`SELECT id, COALESCE(title, ''), COALESCE(artist, ''), COALESCE(bpm, 0), COALESCE(bpmAnalyzed, 0), COALESCE(length, 0), COALESCE(path, ''), COALESCE(filename, ''), ` + keyColumn + `, ` + artColumn + `, ` + bytesColumn + `, ` + beatHeaderColumn + `, ` + genreColumn + `, ` + commentColumn + `, ` + labelColumn + ` FROM Track` + whereClause + ` ORDER BY id`)
 		if err != nil {
 			return fmt.Errorf("query engine tracks: %w", err)
 		}
@@ -286,11 +316,12 @@ func SyncEngineToPioneerExport(root string) error {
 				key         sql.NullInt64
 				artID       int64
 				fileSize    int64
+				beatHeader  []byte
 				genre       string
 				comment     string
 				label       string
 			)
-			if err := trackRows.Scan(&id, &title, &artist, &bpmInt, &bpmAnalyzed, &length, &rawPath, &filename, &key, &artID, &fileSize, &genre, &comment, &label); err != nil {
+			if err := trackRows.Scan(&id, &title, &artist, &bpmInt, &bpmAnalyzed, &length, &rawPath, &filename, &key, &artID, &fileSize, &beatHeader, &genre, &comment, &label); err != nil {
 				return fmt.Errorf("scan engine track: %w", err)
 			}
 			if id == 0 || strings.TrimSpace(rawPath) == "" {
@@ -323,27 +354,25 @@ func SyncEngineToPioneerExport(root string) error {
 			}
 
 			newID := id
-			exist, hasExist := existingPaths[cleanPath]
-			if mapped := trackIDMap[id]; mapped != 0 {
+			if mapped := trackIDMap[id]; mapped != 0 && owners[mapped] == id {
 				newID = mapped
-			} else if hasExist {
-				newID = exist.ID
-			} else if trackMap[newID] {
-				maxTrackID++
-				newID = maxTrackID
+			} else if old := existingPaths[cleanPath]; old != 0 && owners[old] == 0 && !strings.HasPrefix(cleanPath, "/"+StreamPrefix+"/") {
+				newID = old
+			} else if _, used := owners[newID]; used {
+				newID = nextTrackID()
 			}
 			if newID > maxTrackID {
 				maxTrackID = newID
 			}
 			trackIDMap[id] = newID
-			trackMap[newID] = true
+			owners[newID] = id
 
 			analysisPath := engineAnalysisPath(newID)
 			var analysis *engineExportAnalysis
 			job := engineExportJob{id, newID, cleanPath, length, artID}
 			if id > progress.LastID {
 				if len(jobs) == 0 && processed < engineExportBatch && (processed == 0 || time.Since(started) < 750*time.Millisecond) {
-					analysis, err = readEngineAnalysisWithBeat(db, root, id, cleanPath, length, hasPerfBeat)
+					analysis, err = readEngineAnalysis(db, root, id, cleanPath, length)
 					if err != nil {
 						return fmt.Errorf("engine analysis %d: %w", id, err)
 					}
@@ -385,19 +414,11 @@ func SyncEngineToPioneerExport(root string) error {
 				if t.Duration <= 0 {
 					t.Duration = analysis.duration
 				}
-			} else if id <= progress.LastID && hasExist && exist.SampleRate > 0 && (t.Duration > 0 || exist.Duration > 0) {
-				t.SampleRate = exist.SampleRate
+			} else {
+				rate, duration := engineAudioMetadata(beatHeader)
+				t.SampleRate = int(rate)
 				if t.Duration <= 0 {
-					t.Duration = exist.Duration
-				}
-			} else if beatStmt != nil {
-				var beatHeader []byte
-				if beatStmt.QueryRow(id).Scan(&beatHeader) == nil && len(beatHeader) > 0 {
-					rate, duration := engineAudioMetadata(beatHeader)
-					t.SampleRate = int(rate)
-					if t.Duration <= 0 {
-						t.Duration = duration
-					}
+					t.Duration = duration
 				}
 			}
 			if artID > 0 {
@@ -500,8 +521,11 @@ func SyncEngineToPioneerExport(root string) error {
 		}
 
 		entitiesByList := make(map[uint32][]uint32)
-		entityRows, err := db.Query(`SELECT id, listId, trackId, COALESCE(nextEntityId, 0) FROM PlaylistEntity ORDER BY id`)
-		if err == nil {
+		entityRows, err := enginePlaylistRows(db)
+		if err != nil {
+			return fmt.Errorf("query engine playlist members: %w", err)
+		}
+		if entityRows != nil {
 			listEnts := make(map[uint32][]enginePlaylistEntity)
 			for entityRows.Next() {
 				var id, listID, trackID, nextID uint32
@@ -509,7 +533,7 @@ func SyncEngineToPioneerExport(root string) error {
 					entityRows.Close()
 					return err
 				}
-				// Keep missing tracks in the chain: their successors still have an order.
+				// Keep missing and foreign tracks in the chain: their successors still have an order.
 				listEnts[listID] = append(listEnts[listID], enginePlaylistEntity{id, trackIDMap[trackID], nextID})
 			}
 			if err := entityRows.Err(); err != nil {
@@ -576,11 +600,11 @@ func SyncEngineToPioneerExport(root string) error {
 		var all []uint32
 		for _, st := range streams {
 			path := "/" + StreamPrefix + "/" + st.name
-			id := existingPaths[path].ID
+			id := existingPaths[path]
 			if id == 0 {
 				m := streamMeta(st, meta[strings.ToLower(st.name)])
-				maxTrackID++
-				id = maxTrackID
+				id = nextTrackID()
+				owners[id] = 0
 				analysisPath := engineAnalysisPath(id)
 				if processed < engineExportBatch && (processed == 0 || time.Since(started) < 750*time.Millisecond) {
 					if _, err := writeANLZ(root, id, path, &rekordbox.Analysis{}); err != nil {
@@ -593,7 +617,7 @@ func SyncEngineToPioneerExport(root string) error {
 				m.ID, m.Path, m.AnalysisPath = id, path, analysisPath
 				newTracks = append(newTracks, m)
 			}
-			if existingPaths[path].ID != 0 {
+			if existingPaths[path] != 0 {
 				if _, err := os.Stat(filepath.Join(root, engineAnalysisPath(id))); os.IsNotExist(err) {
 					jobs = append(jobs, engineExportJob{exportID: id, path: path})
 				}
@@ -671,19 +695,38 @@ func SyncEngineToPioneerExport(root string) error {
 		return fmt.Errorf("mkdir pioneer dir: %w", err)
 	}
 
-	if err := writeEngineExportFile(pdbPath, pdbData, 0644); err != nil {
-		return fmt.Errorf("write export.pdb: %w", err)
-	}
-	if st, err := os.Stat(pdbPath); err != nil || writeEngineExportFile(filepath.Join(root, generatedMarker), []byte(pdbStamp(st)), 0644) != nil {
-		return fmt.Errorf("mark generated export.pdb: %v", err)
-	}
-
-	lib, err := rekordbox.ReadPDB(pdbPath)
+	lib, err := rekordbox.ParsePDB(bytes.NewReader(pdbData), int64(len(pdbData)))
 	if err != nil {
 		return fmt.Errorf("validate generated export.pdb: %w", err)
 	}
 	if err := lib.Validate(); err != nil {
 		return fmt.Errorf("validate library: %w", err)
+	}
+	if hasNativeRekordboxExport(root) {
+		return nil
+	}
+	if repair {
+		// An interrupted repair must not resume at the old cursor or
+		// treat the original completion stamp as proof of fresh ANLZ.
+		for _, path := range []string{stampPath, cursorPath} {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	if err := writeEngineExportFile(pdbPath, pdbData, 0644); err != nil {
+		return err
+	}
+	st, err := os.Stat(pdbPath)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(pdbData)
+	if err := writeEngineExportFile(filepath.Join(root, generatedMarker+".sha256"), sum[:], 0644); err != nil {
+		return err
+	}
+	if err := writeEngineExportFile(filepath.Join(root, generatedMarker), []byte(pdbStamp(st)), 0644); err != nil {
+		return err
 	}
 
 	progressBytes, err := json.Marshal(progress)
@@ -697,7 +740,7 @@ func SyncEngineToPioneerExport(root string) error {
 		if engineSourceStamp(mdbPath) == sourceStamp {
 			return writeEngineExportFile(stampPath, []byte(currentStamp), 0644)
 		}
-	} else if _, err := os.Lstat(EjectingMark(root)); err != nil {
+	} else {
 		startEngineExportWorker(root, mdbPath, sourceStamp, currentStamp, progress, jobs)
 	}
 	return nil
@@ -741,9 +784,6 @@ func startEngineExportWorker(root, mdbPath, sourceStamp, stamp string, progress 
 				return false
 			default:
 			}
-			if _, err := os.Lstat(EjectingMark(root)); err == nil {
-				return false
-			}
 			b, err := os.ReadFile(filepath.Join(root, generatedMarker))
 			if err != nil || !bytes.Equal(b, marker) {
 				return false
@@ -751,11 +791,7 @@ func startEngineExportWorker(root, mdbPath, sourceStamp, stamp string, progress 
 			st, err := os.Stat(filepath.Join(root, "PIONEER/rekordbox/export.pdb"))
 			return err == nil && pdbStamp(st) == string(marker)
 		}
-		if !current() {
-			return
-		}
 		var db *sql.DB
-		hasPerfBeat := false
 		for _, job := range jobs {
 			if job.engineID != 0 {
 				db, err = sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdbPath, RawQuery: "mode=ro&_pragma=busy_timeout(500)"}).String())
@@ -764,7 +800,6 @@ func startEngineExportWorker(root, mdbPath, sourceStamp, stamp string, progress 
 					return
 				}
 				defer db.Close()
-				hasPerfBeat = engineColumn(db, "PerformanceData", "beatData")
 				break
 			}
 		}
@@ -786,7 +821,7 @@ func startEngineExportWorker(root, mdbPath, sourceStamp, stamp string, progress 
 			}
 			analysis := &rekordbox.Analysis{}
 			if job.engineID != 0 {
-				data, err := readEngineAnalysisWithBeat(db, root, job.engineID, job.path, job.length, hasPerfBeat)
+				data, err := readEngineAnalysis(db, root, job.engineID, job.path, job.length)
 				if err != nil {
 					log.Printf("prolink: background Engine track %d: %v", job.engineID, err)
 					return
@@ -873,17 +908,63 @@ func hasExportPDB(root string) bool {
 // database (PIONEER or .PIONEER; export.pdb, exportLibrary.db, or exportOneLibrary.db)
 // not generated by EngineX.
 func hasNativeRekordboxExport(root string) bool {
-	if GeneratedExport(root) {
-		return false
+	// Only a byte-identical EngineX export may be replaced. Legacy size/time
+	// markers remain readable but cannot authorize writes on coarse FAT clocks.
+	dirs, err := os.ReadDir(root)
+	if err != nil {
+		return true
 	}
-	for _, pdir := range []string{"PIONEER", ".PIONEER"} {
-		for _, dbName := range []string{"export.pdb", "exportLibrary.db", "exportOneLibrary.db"} {
-			if hasRegularFile(filepath.Join(root, pdir, "rekordbox", dbName)) {
+	for _, d := range dirs {
+		if !strings.EqualFold(d.Name(), "PIONEER") && !strings.EqualFold(d.Name(), ".PIONEER") {
+			continue
+		}
+		if !d.IsDir() {
+			return true
+		}
+		parent := filepath.Join(root, d.Name())
+		children, err := os.ReadDir(parent)
+		if err != nil {
+			return true
+		}
+		for _, sub := range children {
+			if !strings.EqualFold(sub.Name(), "rekordbox") {
+				continue
+			}
+			if !sub.IsDir() {
 				return true
+			}
+			files, err := os.ReadDir(filepath.Join(parent, sub.Name()))
+			if err != nil {
+				return true
+			}
+			for _, file := range files {
+				switch strings.ToLower(file.Name()) {
+				case "exportlibrary.db", "exportonelibrary.db", "exportext.pdb", "exportlibrary.db-wal", "exportonelibrary.db-wal":
+					return true
+				case "export.pdb":
+					if d.Name() != "PIONEER" || sub.Name() != "rekordbox" || file.Name() != "export.pdb" || !file.Type().IsRegular() || !GeneratedExport(root) || !generatedContentMatches(root) {
+						return true
+					}
+				}
 			}
 		}
 	}
 	return false
+}
+
+func generatedContentMatches(root string) bool {
+	want, err := os.ReadFile(filepath.Join(root, generatedMarker+".sha256"))
+	if err != nil || len(want) != sha256.Size {
+		return false
+	}
+	f, err := os.Open(filepath.Join(root, "PIONEER/rekordbox/export.pdb"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return err == nil && bytes.Equal(want, h.Sum(nil))
 }
 
 func pdbStamp(st os.FileInfo) string { return fmt.Sprintf("%d:%d", st.Size(), st.ModTime().UnixNano()) }
@@ -917,6 +998,7 @@ func ppthSection(trackPath string) []byte {
 	return section("PPTH", 16, b)
 }
 
+// Write through a fresh file, never through an existing output symlink.
 var engineExportChmod = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
 
 func isIgnorableFATChmodErr(err error) bool {
@@ -947,48 +1029,64 @@ func writeEngineExportFile(path string, data []byte, mode os.FileMode) (err erro
 	return os.Rename(temp, path)
 }
 
-// Engine key IDs interleave relative major/minor keys; build the reverse table
-// once from the forward mapping rather than scanning per track.
-var engineExportKeyTable = func() [24]string {
-	var table [24]string
+// Engine key IDs interleave relative major/minor keys; reuse the forward
+// mapping rather than maintaining a second, potentially divergent key table.
+func engineExportKey(key sql.NullInt64) string {
+	if !key.Valid {
+		return ""
+	}
 	for n := 1; n <= 12; n++ {
 		for _, mode := range []byte{'A', 'B'} {
 			name := fmt.Sprintf("%d%c", n, mode)
-			if id, ok := enginedb.EngineKey(name).(int); ok && id >= 0 && id < len(table) {
-				table[id] = name
+			if enginedb.EngineKey(name) == int(key.Int64) {
+				return name
 			}
 		}
 	}
-	return table
-}()
-
-func engineExportKey(key sql.NullInt64) string {
-	if !key.Valid || key.Int64 < 0 || key.Int64 >= int64(len(engineExportKeyTable)) {
-		return ""
-	}
-	return engineExportKeyTable[key.Int64]
+	return ""
 }
 
-func engineColumns(db *sql.DB, table string) map[string]bool {
-	cols := make(map[string]bool)
+func engineColumn(db *sql.DB, table, column string) bool {
 	rows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
-		return cols
+		return false
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var cid, notnull, pk int
 		var name, typ string
 		var dflt any
-		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil {
-			cols[name] = true
+		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil && name == column {
+			return true
 		}
 	}
-	return cols
+	return false
 }
 
-func engineColumn(db *sql.DB, table, column string) bool {
-	return engineColumns(db, table)[column]
+// Only this drive's tracks are in the export. A foreign track can share a
+// numeric ID with a local one; project it as missing, not as a different song.
+func enginePlaylistRows(db *sql.DB) (*sql.Rows, error) {
+	// Legacy fixtures can omit the table or the source column. A schema read
+	// error must not turn a source-aware library into a legacy one.
+	var entities, sources, owner bool
+	err := db.QueryRow(`SELECT count(*) > 0,
+		count(*) FILTER (WHERE name='databaseUuid' COLLATE NOCASE) > 0,
+		EXISTS(SELECT 1 FROM pragma_table_info('Information') WHERE name='uuid' COLLATE NOCASE)
+		FROM pragma_table_info('PlaylistEntity')`).Scan(&entities, &sources, &owner)
+	if err != nil || !entities {
+		return nil, err
+	}
+	track := "trackId"
+	if sources {
+		// Keep NULL/blank legacy references. Explicit sources need a unique
+		// local owner; trim the same ASCII whitespace as dbhealer.
+		local := "NULL"
+		if owner {
+			local = `(SELECT trim(max(uuid), ' ' || char(9,10,11,12,13)) FROM Information HAVING count(*)=1)`
+		}
+		track = `CASE WHEN trim(coalesce(databaseUuid,''), ' ' || char(9,10,11,12,13)) IN ('', ` + local + `) THEN trackId ELSE 0 END`
+	}
+	return db.Query(`SELECT id, listId, ` + track + `, COALESCE(nextEntityId, 0) FROM PlaylistEntity ORDER BY id`)
 }
 
 type enginePlaylistEntity struct{ id, track, next uint32 }
@@ -1062,12 +1160,8 @@ type engineExportAnalysis struct {
 }
 
 func readEngineAnalysis(db *sql.DB, root string, id uint32, path string, length int) (*engineExportAnalysis, error) {
-	return readEngineAnalysisWithBeat(db, root, id, path, length, engineColumn(db, "PerformanceData", "beatData"))
-}
-
-func readEngineAnalysisWithBeat(db *sql.DB, root string, id uint32, path string, length int, hasPerfBeat bool) (*engineExportAnalysis, error) {
 	a := &engineExportAnalysis{Analysis: &rekordbox.Analysis{}, duration: float64(length)}
-	if !hasPerfBeat {
+	if !engineColumn(db, "PerformanceData", "beatData") {
 		return a, nil
 	}
 	var beat, quick, loops, overview []byte
@@ -1133,6 +1227,12 @@ func readEngineAnalysisWithBeat(db *sql.DB, root string, id uint32, path string,
 		raw, err := enginedb.QUncompress(overview, 64<<10)
 		if err == nil {
 			a.Waveforms, err = engineWaveforms(raw, duration)
+			if err == nil && len(a.Waveforms) > 0 {
+				// Use the measured bins, not the expanded 150-Hz detail. The
+				// final triplet holds the maxima, not a column.
+				bins := raw[24 : len(raw)-3]
+				a.Waveforms = append(a.Waveforms, rekordbox.Waveform{Tag: "PWV6", EntryBytes: 3, Data: previewBands(rekordbox.Waveform{Tag: "PWV7", EntryBytes: 3, Data: bins})})
+			}
 		}
 		if err != nil {
 			warn("overview", err)
@@ -1388,6 +1488,62 @@ func engineWaveforms(raw []byte, duration float64) ([]rekordbox.Waveform, error)
 		binary.BigEndian.PutUint16(rgb[2*i:], word)
 	}
 	return []rekordbox.Waveform{{Tag: "PWV5", EntryBytes: 2, Data: rgb}, {Tag: "PWV7", EntryBytes: 3, Data: bands}}, nil
+}
+
+// previewBands peak-pools independently in each frequency band; for short
+// input, hold the source bin rather than inserting artificial silence.
+func previewBands(w rekordbox.Waveform) []byte {
+	if len(w.Data) == 0 || w.EntryBytes == 0 || uint64(len(w.Data))%uint64(w.EntryBytes) != 0 {
+		return nil
+	}
+	n := uint64(len(w.Data)) / uint64(w.EntryBytes)
+	const cols = 1200
+	out := make([]byte, cols*3)
+	for i := uint64(0); i < cols; i++ {
+		lo, hi := i*n/cols, (i+1)*n/cols
+		for j := lo; j < max(lo+1, hi); j++ {
+			b := enginedb.WaveRGB(w, int(j))
+			for k, v := range b {
+				x := int(i)*3 + k
+				out[x] = max(out[x], v)
+			}
+		}
+	}
+	return out
+}
+
+// previewSections builds each wire header separately. PWAV has no width
+// field, PWV6 has no trailing reserved word, and PWV4 has both.
+func previewSections(bands []byte) (mono, rgb, three []byte) {
+	if len(bands) != 1200*3 {
+		return nil, nil, nil
+	}
+	m, c, t := make([]byte, 8+400), make([]byte, 12+7200), make([]byte, 8+3600)
+	be := binary.BigEndian
+	be.PutUint32(m, 400)
+	be.PutUint32(m[4:], 0x00010000)
+	be.PutUint32(c, 6)
+	be.PutUint32(c[4:], 1200)
+	be.PutUint32(t, 3)
+	be.PutUint32(t[4:], 1200)
+	copy(t[8:], bands)
+	for i := 0; i < 400; i++ {
+		var height, treble byte
+		for k := 0; k < 3; k++ {
+			x := i*3 + k
+			v := bands[x*3 : x*3+3]
+			color := c[12+x*6:][:6]
+			peak := max(v[0], v[1], v[2])
+			height = max(height, peak)
+			treble = max(treble, v[2])
+			// Engine has no separate monochrome envelope or whiteness. Model
+			// the two brightness channels from height and high-band energy.
+			color[0], color[1], color[2] = peak, v[2], max(v[0], v[1])
+			copy(color[3:], v)
+		}
+		m[8+i] = byte((int(height)*31+127)/255) | byte((int(treble)*7+127)/255)<<5
+	}
+	return section("PWAV", 20, m), section("PWV4", 24, c), section("PWV6", 20, t)
 }
 
 func pqtzSection(beats []rekordbox.Beat) []byte {
@@ -1694,12 +1850,13 @@ func buildArtistRow(id uint32, name string) []byte {
 	encoded := rekordbox.EncodeDeviceSQLString(name)
 	if len(encoded)+10 <= 255 {
 		b := make([]byte, 10)
+		binary.LittleEndian.PutUint16(b, 0x60)
 		binary.LittleEndian.PutUint32(b[4:], id)
 		b[9] = 10
 		return append(b, encoded...)
 	}
 	b := make([]byte, 12)
-	binary.LittleEndian.PutUint16(b, 4)
+	binary.LittleEndian.PutUint16(b, 0x64)
 	binary.LittleEndian.PutUint32(b[4:], id)
 	binary.LittleEndian.PutUint16(b[10:], uint16(len(b)))
 	return append(b, encoded...)
@@ -1715,6 +1872,7 @@ func buildAlbumRow(id uint32, name string) []byte {
 	encoded := rekordbox.EncodeDeviceSQLString(name)
 	if len(encoded)+22 <= 255 {
 		b := make([]byte, 22)
+		binary.LittleEndian.PutUint16(b, 0x80)
 		binary.LittleEndian.PutUint32(b[12:], id)
 		b[21] = byte(len(b))
 		return append(b, encoded...)
@@ -1752,8 +1910,19 @@ func buildPlaylistEntryRow(order, trackID, playlistID uint32) []byte {
 	return b
 }
 
-func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, genreID, labelID, keyID uint32) ([]byte, error) {
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, genreID, labelID, keyID uint32) []byte {
 	b := make([]byte, 136)
+	binary.LittleEndian.PutUint16(b[0:], 0x24)
+	binary.LittleEndian.PutUint32(b[4:], 0x000c0700)
 	sampleRate := t.SampleRate
 	if sampleRate < 0 {
 		sampleRate = 0
@@ -1809,16 +1978,10 @@ func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, 
 		case 20:
 			s = t.Path
 		}
-		if len(b) > 65535 {
-			return nil, fmt.Errorf("track %d row offset %d exceeds uint16 limit", t.ID, len(b))
-		}
 		binary.LittleEndian.PutUint16(b[94+2*i:], uint16(len(b)))
 		b = append(b, rekordbox.EncodeDeviceSQLString(s)...)
 	}
-	if len(b) > 65535 {
-		return nil, fmt.Errorf("track %d row size %d exceeds uint16 limit", t.ID, len(b))
-	}
-	return b, nil
+	return b
 }
 
 func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte, error) {
@@ -1854,11 +2017,7 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 		m := make(map[string]uint32)
 		unique := make([]string, 0, len(values))
 		for _, value := range values {
-			if value == "" {
-				continue
-			}
-			if _, exists := m[value]; !exists {
-				m[value] = 0
+			if value != "" && !containsString(unique, value) {
 				unique = append(unique, value)
 			}
 		}
@@ -1927,11 +2086,7 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 		remixer := t.Remixer
 		composerID := artistMap[composer]
 		remixerID := artistMap[remixer]
-		row, err := buildTrackRow(t, aID, composerID, remixerID, albumMap[t.Album], genreMap[t.Genre], labelMap[t.Label], kID)
-		if err != nil {
-			return nil, err
-		}
-		trackRows = append(trackRows, row)
+		trackRows = append(trackRows, buildTrackRow(t, aID, composerID, remixerID, albumMap[t.Album], genreMap[t.Genre], labelMap[t.Label], kID))
 	}
 
 	var playlistRows [][]byte
@@ -1970,7 +2125,6 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 	}
 
 	const pageSize = 4096
-	const maxRowSize = pageSize - 40 - 6 // page header (40) + 1-row index footer (4 + 2)
 	pages := [][]byte{make([]byte, pageSize)}
 	type tablePageInfo struct {
 		first, last uint32
@@ -1982,6 +2136,24 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 		var curPageNum, firstPageNum uint32
 		var curRowCount int
 		var curOff int
+
+		strangePageNum := uint32(len(pages))
+		strange := make([]byte, pageSize)
+		binary.LittleEndian.PutUint32(strange[4:], strangePageNum)
+		binary.LittleEndian.PutUint32(strange[8:], t.typ)
+		binary.LittleEndian.PutUint32(strange[12:], strangePageNum+1)
+		binary.LittleEndian.PutUint32(strange[16:], 31)
+		strange[27] = 0x64
+		binary.LittleEndian.PutUint16(strange[36:], 1004)
+		binary.LittleEndian.PutUint16(strange[38:], 1)
+		binary.LittleEndian.PutUint32(strange[40:], strangePageNum)
+		binary.LittleEndian.PutUint32(strange[44:], strangePageNum+1)
+		binary.LittleEndian.PutUint32(strange[48:], 0x03ffffff)
+		for off := 52; off < pageSize-20; off += 4 {
+			binary.LittleEndian.PutUint32(strange[off:], 0x1ffffff8)
+		}
+		pages = append(pages, strange)
+		firstPageNum = strangePageNum
 
 		startNewPage := func() {
 			curPageNum = uint32(len(pages))
@@ -2004,9 +2176,6 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 		} else {
 			startNewPage()
 			for _, row := range t.rows {
-				if len(row) > maxRowSize {
-					return nil, fmt.Errorf("pdb table %d row size %d exceeds page capacity %d", t.typ, len(row), maxRowSize)
-				}
 				nextCount := curRowCount + 1
 				indexBytes := (nextCount / 16) * 36
 				if rem := nextCount % 16; rem != 0 {
@@ -2063,6 +2232,11 @@ func buildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte,
 // format. It is shared by the deck write-back path and the generated Link
 // export path so metadata encoding stays identical.
 func BuildPDB(tracks []rekordbox.Track, playlists []rekordbox.Playlist) ([]byte, error) {
+	for _, t := range tracks {
+		if len(t.Comment) > 4096 {
+			return nil, fmt.Errorf("rekordbox: track %d comment exceeds page size", t.ID)
+		}
+	}
 	return buildPDB(tracks, playlists)
 }
 
@@ -2279,13 +2453,39 @@ func writeANLZ(root string, id uint32, trackPath string, a *rekordbox.Analysis) 
 	ext := [][]byte{ppthSection(trackPath)}
 	ext = append(ext, cueSections(a.Cues, true)...)
 	two := [][]byte{ppthSection(trackPath)}
+	var bands []byte
+	var detail rekordbox.Waveform
 	for _, w := range a.Waveforms {
-		if w.Tag == "PWV5" {
+		switch w.Tag {
+		case "PWV5":
+			if w.EntryBytes != 2 || len(w.Data)%2 != 0 {
+				return "", fmt.Errorf("invalid PWV5 detail")
+			}
 			ext = append(ext, waveformSection(w))
-		}
-		if w.Tag == "PWV7" {
+			if detail.Tag == "" && len(w.Data) > 0 {
+				detail = w
+			}
+		case "PWV7":
+			if w.EntryBytes != 3 || len(w.Data)%3 != 0 {
+				return "", fmt.Errorf("invalid PWV7 detail")
+			}
 			two = append(two, waveformSection(w))
+			if len(w.Data) > 0 {
+				detail = w
+			}
+		case "PWV6":
+			if w.EntryBytes == 3 && len(w.Data) == 3600 {
+				bands = w.Data
+			}
 		}
+	}
+	if bands == nil {
+		bands = previewBands(detail)
+	}
+	if mono, color, three := previewSections(bands); mono != nil {
+		dat = append(dat, mono)
+		ext = append(ext, color)
+		two = append(two, three)
 	}
 	for name, body := range map[string][]byte{"ANLZ0000.DAT": pmai(dat...), "ANLZ0000.EXT": pmai(ext...), "ANLZ0000.2EX": pmai(two...)} {
 		if err := writeEngineExportFile(filepath.Join(dir, name), body, 0644); err != nil {

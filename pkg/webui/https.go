@@ -240,6 +240,13 @@ func (s *Server) applyHTTPS(on bool) error {
 func (s *Server) startHTTPS() error {
 	s.httpsMu.Lock()
 	defer s.httpsMu.Unlock()
+	// Close drains the listener under this lock before waiting. A settings
+	// request still in flight must not start another listener behind it.
+	select {
+	case <-s.closed:
+		return http.ErrServerClosed
+	default:
+	}
 	if s.httpsSrv != nil {
 		return nil
 	}
@@ -289,6 +296,10 @@ func (s *Server) stopHTTPS(wait bool) {
 	s.httpsSrv = nil
 	s.httpsLn = nil
 	s.httpsPort = 0
+	if srv != nil && !wait {
+		// Count the drain before Close can observe the empty slot and Wait.
+		s.httpsWG.Add(1)
+	}
 	s.httpsMu.Unlock()
 	if ln != nil {
 		_ = ln.Close()
@@ -305,7 +316,6 @@ func (s *Server) stopHTTPS(wait bool) {
 		shutdown()
 		return
 	}
-	s.httpsWG.Add(1)
 	go func() {
 		defer s.httpsWG.Done()
 		shutdown()

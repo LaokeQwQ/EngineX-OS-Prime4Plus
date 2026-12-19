@@ -130,18 +130,16 @@ func TestRekordboxSourceNamesTheComputerAndListsItsLibrary(t *testing.T) {
 	if ui.RekordboxName != "dj-macbook" || !strings.Contains(strings.Join(ui.Sources, ","), "rekordbox") || !strings.Contains(strings.Join(ui.LoggedIn, ","), "rekordbox") {
 		t.Fatalf("status: %+v", ui)
 	}
-	var lists tidalList
-	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
-	var got []string
-	for _, raw := range lists.Items {
-		var p tidalPlaylist
-		json.Unmarshal(raw, &p)
-		got = append(got, p.Title)
-	}
-	if strings.Join(got, "|") != "Tracks|Sets / Warm up" {
+	// The top is one level: the folder is a row that opens, and its playlist is not listed
+	// until the DJ is inside it, under its own name.
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "Tracks|▸ Sets" {
 		t.Fatalf("lists: %v", got)
 	}
-	if _, names := e.trackIDs(t, "Sets / Warm up"); strings.Join(names, "|") != "Second" {
+	e.open(t, "▸ Sets")
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up" {
+		t.Fatalf("inside the folder: %v", got)
+	}
+	if _, names := e.trackIDs(t, "Warm up"); strings.Join(names, "|") != "Second" {
 		t.Fatalf("playlist tracks: %v", names)
 	}
 

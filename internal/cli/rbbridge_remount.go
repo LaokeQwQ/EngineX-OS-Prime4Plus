@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/engineproc"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
@@ -665,7 +666,7 @@ func engines() []string {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		if isEngineProc(filepath.Join(procDir, e.Name())) {
+		if engineproc.IsEngine(filepath.Join(procDir, e.Name())) {
 			pids = append(pids, e.Name())
 		}
 	}

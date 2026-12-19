@@ -26,15 +26,83 @@ decompress() {
 # Keyed on full archive SHA-256 (never mtime or partial byte slices), so rebuilt
 # or patched archives of any size are always verified; a hand-deployed binary keeps running
 # until the archive's own content changes.
-ID=$(sha256sum < "$ARCHIVE" | cut -d' ' -f1)
+#
+# Within one boot the full SHA-256 is computed once, not once per service: stream-sync, rb-bridge,
+# deemixd and engine-guardian all start here at the same moment, and each used to hash the whole
+# 8 MiB archive. The first caller hashes under a lock and leaves "<identity> <sha256>" in tmpfs
+# (/run/enginex, empty at every boot); the others wait for the lock and read it. The identity is
+# device:inode:size:mtime:ctime (nanoseconds) of the archive on the read-only rootfs, taken before and after the hash and
+# cached only when both agree, so a different archive can never be given the old digest. Nothing on /data
+# is trusted; without a writable tmpfs, or under any ENGINEX_SUITE_* test override (unless
+# ENGINEX_SUITE_VERIFY_DIR names one), every caller hashes as before.
+if [ -n "${ENGINEX_SUITE_VERIFY_DIR+x}" ]; then
+    VERIFY_DIR=$ENGINEX_SUITE_VERIFY_DIR
+elif [ -z "${ENGINEX_SUITE_SHARE:-}" ] && [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+    VERIFY_DIR=/run/enginex
+else
+    VERIFY_DIR=
+fi
+VERIFIED=$VERIFY_DIR/suite-verified
+archive_key=
+cached_id() { # set ID from the cache when it names this archive
+    _cv=
+    { IFS= read -r _cv < "$VERIFIED" || [ -n "$_cv" ]; } 2>/dev/null || return 1
+    case $_cv in "$archive_key "*) _cv=${_cv#"$archive_key "} ;; *) return 1 ;; esac
+    [ "${#_cv}" -eq 64 ] || return 1
+    case $_cv in *[!0-9a-f]*) return 1 ;; esac
+    ID=$_cv
+}
+ID=
+if [ -n "$VERIFY_DIR" ] && [ ! -L "$VERIFY_DIR" ] && { [ -d "$VERIFY_DIR" ] || mkdir -p "$VERIFY_DIR" 2>/dev/null; } && [ -w "$VERIFY_DIR" ]; then
+    archive_key=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || archive_key=
+fi
+if [ -n "$archive_key" ] && ! cached_id; then
+    ID=$(
+        { exec 8> "$VERIFY_DIR/suite-verified.lock"; } 2>/dev/null || exit 1
+        flock 8 || exit 1
+        if cached_id; then printf '%s' "$ID"; exit 0; fi
+        _h=$(sha256sum < "$ARCHIVE") || _h=
+        _h=${_h%% *}
+        _k=$(stat -L -c '%d:%i:%s:%y:%z' "$ARCHIVE" 2>/dev/null) || _k=
+        if [ "$_k" = "$archive_key" ] && [ "${#_h}" -eq 64 ]; then
+            case $_h in
+                *[!0-9a-f]*) ;;
+                *) _t="$VERIFIED.$$.tmp"
+                   if printf '%s %s\n' "$archive_key" "$_h" > "$_t" 2>/dev/null; then mv -f "$_t" "$VERIFIED" 2>/dev/null || rm -f "$_t"; else rm -f "$_t"; fi ;;
+            esac
+        fi
+        printf '%s' "$_h"
+    ) || ID=
+fi
+if [ -z "$ID" ]; then
+    ID=$(sha256sum < "$ARCHIVE") || ID=
+    ID=${ID%% *}
+fi
 stale() {
     cur_id=
     [ -x "$BIN" ] && [ -f "$BIN.id" ] && { IFS= read -r cur_id < "$BIN.id" || [ -n "$cur_id" ]; } 2>/dev/null && [ "$cur_id" = "$ID" ] && return 1
     return 0
 }
-# unpack <dir> [say]: put the archive's suite into <dir> under its lock, or fail without touching what is installed
-# there (no lock, no room): the temporary is removed, the old binary and its id stay. When /data refuses, the marker in
-# memory tells every later start of this boot not to try again; /tmp is memory, so the next boot tries /data.
+# The suite and its id survive a firmware change on /data. Never let a rollback
+# see the new executable with the previous image's id, even if this process is
+# stopped between renames. Old launchers already re-extract on a missing id.
+publish_suite() {
+    [ ! -d "$BIN" ] && [ ! -d "$BIN.id" ] || return 1
+    printf '%s\n' "$ID" > "$new_id" || return 1
+    saved=
+    if [ -f "$BIN.id" ]; then
+        mv -f "$BIN.id" "$old_id" || return 1
+        saved=1
+    fi
+    if ! mv -f "$tmp" "$BIN"; then
+        if [ -n "$saved" ] && [ -f "$tmp" ]; then mv -f "$old_id" "$BIN.id" || :; fi
+        return 1
+    fi
+    # If this rename fails, leave the binary unstamped so it cannot be reused.
+    mv -f "$new_id" "$BIN.id"
+}
+# unpack <dir> [say]: keep the old pair on staging failure and use RAM on error.
+# When /data refuses, a marker in /tmp suppresses retries until the next boot.
 no_room=$RAM_DIR/.no-room
 unpack() (
     exec 9>"$1/.unpack.lock" || exit 1
@@ -43,8 +111,10 @@ unpack() (
     stale || exit 0
     [ "$1" = "$RAM_DIR" ] || [ ! -e "$no_room" ] || exit 1
     tmp="$BIN.$$.tmp"
-    trap 'rm -f "$tmp"' EXIT
-    if ! { decompress "$ARCHIVE" > "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$BIN" && printf '%s\n' "$ID" > "$BIN.id"; }; then
+    new_id="$BIN.id.$$.tmp"
+    old_id="$BIN.old-id.$$.tmp"
+    trap 'rm -f "$tmp" "$new_id" "$old_id"' EXIT
+    if ! { decompress "$ARCHIVE" > "$tmp" && chmod 0755 "$tmp" && publish_suite; }; then
         [ "$1" = "$RAM_DIR" ] || { mkdir -p "$RAM_DIR" && : > "$no_room"; }
         exit 1
     fi
@@ -69,11 +139,31 @@ if stale; then
         exit 1
     fi
     if [ -n "$fallback" ]; then
-        # /data has no room: the installed programs stay as they are, this image's suite runs from memory. The one
+        # /data refused publication: this image's suite runs from memory. The one
         # start that unpacks it says so; the services that start next find it current and stay quiet.
         TARGET_DIR=$RAM_DIR BIN="$RAM_DIR/enginex-suite"
         mkdir -p "$TARGET_DIR"
         unpack "$TARGET_DIR" say
+    fi
+fi
+# Record the verified suite binary path for this boot (including /data-full RAM fallback)
+# so engine-ui-guard pre can invoke it without re-hashing the archive or hitting a stale /data binary.
+if [ -n "${ENGINEX_SUITE_BIN_MARKER+x}" ]; then
+    MARKER=$ENGINEX_SUITE_BIN_MARKER
+elif [ -z "${ENGINEX_SUITE_SHARE:-}" ] && [ -z "${ENGINEX_SUITE_DIR:-}" ] && [ -z "${ENGINEX_SUITE_RAM_DIR:-}" ]; then
+    MARKER=/run/enginex/suite-bin
+else
+    MARKER=
+fi
+if [ -n "$MARKER" ]; then
+    _mdir=${MARKER%/*}
+    if mkdir -p "$_mdir" 2>/dev/null && [ -w "$_mdir" ]; then
+        _mtmp="$MARKER.$$.tmp"
+        if printf '%s\n' "$BIN" > "$_mtmp" 2>/dev/null; then
+            mv -f "$_mtmp" "$MARKER" 2>/dev/null || rm -f "$_mtmp" 2>/dev/null || :
+        else
+            rm -f "$_mtmp" 2>/dev/null || :
+        fi
     fi
 fi
 exec "$BIN" "$APPLET" "$@"

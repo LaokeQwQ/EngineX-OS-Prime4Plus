@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/Cd1s/EngineX-OS/pkg/dbhealer"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -63,12 +64,15 @@ type hotCuesResponse struct {
 }
 
 type hotCuePostReq struct {
-	Drive      string          `json:"drive"`
-	TrackIDRaw json.RawMessage `json:"trackId"`
-	Index      int             `json:"index"`
-	Label      string          `json:"label"`
-	Color      string          `json:"color"`
-	PositionMS *float64        `json:"positionMs,omitempty"`
+	Drive       string          `json:"drive"`
+	TrackIDRaw  json.RawMessage `json:"trackId"`
+	TrackURI    string          `json:"trackUri,omitempty"`
+	NetworkPath string          `json:"trackNetworkPath,omitempty"`
+	StockEdit   bool            `json:"stockEdit,omitempty"`
+	Index       int             `json:"index"`
+	Label       string          `json:"label"`
+	Color       string          `json:"color"`
+	PositionMS  *float64        `json:"positionMs,omitempty"`
 }
 
 func isValidHexColor(s string) bool {
@@ -191,27 +195,32 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 // The caller holds the volume's lock in ctx.
 func (s *Server) syncHotCueToDB(ctx context.Context, driveDir string, trackID int64, slotIndex int, label, colorHex string, posMS *float64) (bool, error) {
 	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
-	if st, err := os.Stat(dbPath); err != nil || st.Size() == 0 {
-		return false, nil
+	st, err := os.Stat(dbPath)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && st.Size() == 0) {
+		return false, nil // sidecar-only drive
+	}
+	if err != nil {
+		return false, err
 	}
 	if enginedb.LibraryInUse(driveDir) {
 		err := enginedb.QueuePending(ctx, driveDir, func(p *enginedb.Pending) {
 			p.HotCues = append(p.HotCues, enginedb.PendingCue{TrackID: trackID, Index: slotIndex, Label: label, Color: colorHex, PositionMS: posMS})
 		})
-		if err != nil {
-			return false, err
-		}
-		return true, nil
+		return err == nil, err
 	}
 	db, err := enginedb.OpenLibraryRW(ctx, driveDir, "_pragma=busy_timeout(1000)")
 	if err != nil {
 		return false, err
 	}
 	defer db.Close()
+	var hasCues bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)").Scan(&hasCues); err != nil {
+		return false, err
+	}
+	if !hasCues {
+		return false, nil // sidecar-only library
+	}
 	if err := enginedb.SetQuickCue(ctx, db, trackID, slotIndex, label, colorHex, posMS); err != nil {
-		if strings.Contains(err.Error(), "no such table") {
-			return false, nil
-		}
 		return false, err
 	}
 	return false, nil
@@ -281,21 +290,53 @@ func (s *Server) handleHotCuesGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) readOnlyMediaAlways() bool {
+	s.uiMu.Lock()
+	mode := s.loadUI().ReadOnlyMedia
+	s.uiMu.Unlock()
+	return mode == "always"
+}
+
+func isDriveReadOnly(driveDir string) bool {
+	if driveDir == "" {
+		return false
+	}
+	// Mirror #477: an HFS+/APFS volume may be mounted read-only while carrying a
+	// writable Engine Library overlay view; inspect Engine Library first when present.
+	checkDir := driveDir
+	elDir := filepath.Join(driveDir, "Engine Library")
+	if st, err := os.Stat(elDir); err == nil && st.IsDir() {
+		checkDir = elDir
+	}
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(checkDir, &fs); err == nil && fs.Flags&1 != 0 {
+		return true
+	}
+	if st, err := os.Stat(checkDir); err == nil && st.Mode().Perm()&0o222 == 0 {
+		return true
+	}
+	dbDir := filepath.Join(elDir, "Database2")
+	if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
+		if st.Mode().Perm()&0o222 == 0 {
+			return true
+		}
+		var dbfs syscall.Statfs_t
+		if err := syscall.Statfs(dbDir, &dbfs); err == nil && dbfs.Flags&1 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isReadOnlyFSError(err error) bool {
+	return errors.Is(err, syscall.EROFS) || errors.Is(err, os.ErrPermission)
+}
+
 func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	var req hotCuePostReq
 	r.Body = http.MaxBytesReader(w, r.Body, jsonBodyLimit)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		fail(w, 400, errors.New("invalid json payload"))
-		return
-	}
-
-	driveDir, err := validateDrive(s.mediaRoot(), req.Drive)
-	if err != nil {
-		fail(w, 400, err)
-		return
-	}
-	if st, err := os.Stat(driveDir); err != nil || !st.IsDir() {
-		fail(w, 400, errors.New("drive not found"))
 		return
 	}
 
@@ -308,7 +349,7 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_ = json.Unmarshal(req.TrackIDRaw, &trackID)
 	}
-	if trackID <= 0 {
+	if trackID <= 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
 		fail(w, 400, errors.New("invalid trackId"))
 		return
 	}
@@ -317,10 +358,36 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("index must be between 0 and 7"))
 		return
 	}
+	if len(req.Label) > 255 {
+		fail(w, 400, errors.New("label is too long"))
+		return
+	}
 
-	if !isValidHexColor(req.Color) {
+	if req.Color != "" && !isValidHexColor(req.Color) {
 		fail(w, 400, errors.New("invalid color: must be #RRGGBB"))
 		return
+	}
+
+	if s.readOnlyMediaAlways() {
+		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+		return
+	}
+
+	driveDir, drive, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if isDriveReadOnly(driveDir) {
+		fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+		return
+	}
+	if trackID <= 0 {
+		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
+		if err != nil {
+			fail(w, http.StatusConflict, err)
+			return
+		}
 	}
 
 	// The cue file and the library are written under the volume's lock. Busy: nothing is
@@ -336,6 +403,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	dbDir := filepath.Join(driveDir, "Engine Library", "Database2")
 	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		if isReadOnlyFSError(err) {
+			fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+			return
+		}
 		fail(w, 500, err)
 		return
 	}
@@ -357,9 +428,13 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	color := strings.ToUpper(req.Color)
+	if color == "" {
+		color = slots[req.Index].Color
+	}
 	slots[req.Index].Index = req.Index
 	slots[req.Index].Label = req.Label
-	slots[req.Index].Color = strings.ToUpper(req.Color)
+	slots[req.Index].Color = color
 	if req.PositionMS != nil {
 		slots[req.Index].PositionMS = *req.PositionMS
 	}
@@ -374,6 +449,10 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	tmp, err := os.CreateTemp(dbDir, ".enginex_hotcues-*")
 	if err != nil {
+		if isReadOnlyFSError(err) {
+			fail(w, http.StatusForbidden, errors.New("read-only media: hot cue comments cannot be saved"))
+			return
+		}
 		fail(w, 500, err)
 		return
 	}
@@ -384,25 +463,28 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	_ = tmp.Sync()
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		fail(w, 500, err)
+		return
+	}
 	if err := tmp.Close(); err != nil {
 		fail(w, 500, err)
 		return
 	}
 	_ = os.Chmod(tmp.Name(), 0o644)
+	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, color, req.PositionMS)
+	if err != nil {
+		fail(w, http.StatusConflict, err)
+		return
+	}
 	if err := os.Rename(tmp.Name(), jsonPath); err != nil {
 		fail(w, 500, err)
 		return
 	}
 
-	pending, err := s.syncHotCueToDB(ctx, driveDir, trackID, req.Index, req.Label, req.Color, req.PositionMS)
-	if err != nil {
-		fail(w, http.StatusConflict, err)
-		return
-	}
-
 	respond(w, hotCuesResponse{
-		Drive:   req.Drive,
+		Drive:   drive,
 		TrackID: trackID,
 		Cues:    slots,
 		Slots:   slots,

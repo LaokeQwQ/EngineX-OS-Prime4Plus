@@ -31,6 +31,7 @@ import Planck 1.0
     MainViewResponsiveWaveforms {
         id: mainViewLayoutResponsiveWaveforms
         visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1
+        control: PlanckGUI.views.performanceViewController
     }
 """,
     "airAssignments/InputAssignment/IncDecValueOutput.qml": (
@@ -88,8 +89,7 @@ class PerfTelemetryPatchTest(unittest.TestCase):
         self.assertIn("id: scPerfTelemetry\n        active: typeof root !== \"undefined\" && !!root && !!root.scShadowDebug\n", ev)
         self.assertIn("ignoreUnknownSignals: true", ev)
         self.assertIn('Object.assign({}, ev, {mode: ev.act, act: "perf-grid"})', ev)
-        # Ensure we did NOT alter beatGridEditView or mainViewLayoutResponsiveWaveforms visibility (problem must remain unfixed).
-        self.assertIn("visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1\n", ev)
+        self.assertIn("sourceComponent: BeatGridEditView {}", ev)
         for btn in ("ShiftGridLeft.qml", "ShiftGridRight.qml", "ShiftDownbeatLeft.qml", "ShiftDownbeatRight.qml", "IncreaseBpm.qml", "DecreaseBpm.qml"):
             out = patched(ED + btn)
             self.assertIn("root.scShadowDebug", out, btn)
@@ -97,6 +97,26 @@ class PerfTelemetryPatchTest(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
 class PerfTelemetryRuntimeTest(unittest.TestCase):
+    def test_background_waveforms_only_hidden_for_visible_grid_editor(self):
+        qml = patched("Skins/Embedded/Views/EmbeddedView.qml")
+        block = qml.split("id: mainViewLayoutResponsiveWaveforms", 1)[1]
+        binding = re.search(r"^\s*visible: (.+)$", block, re.MULTILINE).group(1)
+        out = node(f"""
+            function shown(canToggleBrowseView, playerViewVisible, dragPosition, item) {{
+                const PlanckGUI = {{views: {{controlCenter: {{dragPosition}}}}}};
+                const beatGridEditView = {{item}};
+                return {binding};
+            }}
+            const rows = [];
+            for (const toggle of [false, true]) for (const player of [false, true])
+                for (const drag of [0, 0.5, 1]) for (const item of [null, {{visible:false}}, {{visible:true}}])
+                    rows.push(shown(toggle, player, drag, item));
+            console.log(JSON.stringify(rows));
+        """)
+        self.assertEqual(out, [toggle and player and drag != 1 and editor != "shown"
+                               for toggle in (False, True) for player in (False, True)
+                               for drag in (0, 0.5, 1) for editor in ("unloaded", "hidden", "shown")])
+
     def test_silent_when_off_and_bounded_when_on(self):
         fns = "\n".join(service_function(n) for n in ("scPerfEmit", "scPerfPressAge", "scPerfCopyCount", "scPerfLayerLine", "scPerfGridLine"))
         out = node(f"""
@@ -105,6 +125,7 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             console.warn = l => lines.push(l)
             const root = {{
                 scShadowDebug: false,
+                scFourDeckOn: false,
                 scShadowEngineMask: 12, // bits 2 & 3 -> 2 copies
                 scShadowVisible: d => false,
                 scShadowDbg: o => posted.push(o),
@@ -118,9 +139,10 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             const rOff2 = scPerfEmit(scPerfGridLine(gridEv), Object.assign({{act: "perf-grid"}}, gridEv))
             const offCount = [lines.length, posted.length, flushes, rOff1, rOff2]
 
-            // On: logs <=110 chars and flushes immediately on PRIME 4+.
+            // On (2-deck): logs <=110 chars and flushes immediately.
             root.scShadowDebug = true
             scPerfEmit(scPerfLayerLine(layerEv), Object.assign({{act: "perf-layer"}}, layerEv))
+            root.scFourDeckOn = true // On (4-deck): relies on 4-deck tick flush
             scPerfEmit(scPerfGridLine(gridEv), Object.assign({{}}, gridEv, {{mode: gridEv.act, act: "perf-grid"}}))
             scPerfEmit("EngineX perf long " + "x".repeat(200), {{act: "perf-long"}})
 
@@ -131,7 +153,7 @@ class PerfTelemetryRuntimeTest(unittest.TestCase):
             console.log(JSON.stringify({{offCount, lines, posted, flushes, ages: [a1, a2, a3]}}))
         """)
         self.assertEqual(out["offCount"], [0, 0, 0, "", ""])
-        self.assertEqual(out["flushes"], 3)
+        self.assertEqual(out["flushes"], 1)
         self.assertEqual(len(out["lines"]), 3)
         self.assertEqual(out["lines"][0], "EngineX perf layer side=L 0->1 ms=9999 set=8888 src=btn d4=1 copy=2 pads=1 prx=0")
         self.assertEqual(out["lines"][1], "EngineX perf grid d=1 act=shift max=9999 o33=999 fps=120 bg=1 d4=1 copy=2 j=9999")

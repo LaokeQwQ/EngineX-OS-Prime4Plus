@@ -53,7 +53,7 @@ type ListRow struct {
 type Outcome uint8
 
 const (
-	PerfWritten Outcome = iota + 1 // the row is the staged data
+	PerfWritten Outcome = iota + 1 // the staged data, except an existing import grid locked in place
 	PerfSame                       // it already was
 	PerfMerged                     // staged data with what the DJ did on a row the export alone had filled
 	PerfKept                       // the deck's grid, cues and loops stay; waveforms and track data were written
@@ -496,6 +496,37 @@ func (l *Library) ListIDs(ctx context.Context) (map[int64]bool, error) {
 		out[id] = true
 	}
 	return out, rows.Err()
+}
+
+// NativeReferences returns tracks used outside the bridge, including Prepare.
+// The listId index keeps a large rekordbox export out of the scan. Engine's
+// delete triggers key on trackId, so even an ambiguous reference must count.
+func (l *Library) NativeReferences(ctx context.Context, lists map[int64]bool) (map[int64]bool, error) {
+	refs := make(map[int64]bool)
+	read := func(query string, args ...any) error {
+		rows, err := l.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			refs[id] = true
+		}
+		return rows.Err()
+	}
+	if err := read("SELECT trackId FROM PreparelistEntity WHERE trackId>0"); err != nil {
+		return nil, err
+	}
+	for id := range lists {
+		if err := read("SELECT trackId FROM PlaylistEntity WHERE listId=? AND trackId>0", id); err != nil {
+			return nil, err
+		}
+	}
+	return refs, nil
 }
 
 // Begin starts a transaction. In a bulk build it drops Engine's secondary indexes on Track and
@@ -1277,7 +1308,7 @@ type PerfPrev struct {
 // wrote it, and returns the digest of the grid, cues and loops the bridge wrote (nil: the row is
 // the deck's from now on) and what it did. Four cases:
 //   - the row holds the staged data already (a window cut after its commit): nothing is written;
-//   - the row holds what the bridge wrote before: all of it is replaced;
+//   - the row holds what the bridge wrote before: replace it except for a grid the DJ has locked and its BPM;
 //   - the export alone filled the row and the deck worked on it since: an unedited stock-Engine
 //     overwrite (verified by IsRepairableStockOverwritten) is cleanly replaced with rekordbox's
 //     data, while any DJ hot cues, loops, adjusted main cue, locked or adjusted grid stay (#328, mergeFast);
@@ -1330,6 +1361,9 @@ func (b *Batch) ApplyPerformance(ctx context.Context, id int64, p Performance, f
 			int(f.Duration+0.5), f.Bitrate, f.FileBytes, keepGrid, int(bpm+0.5), bpm, p.Complete, id)
 		return e
 	}
+	// WrittenDigest covers the blobs, not the lock on Track. A DJ can
+	// lock a grid without changing a single byte of PerformanceData.
+	lockedGrid := row.locked && len(row.beats) > 0
 	switch {
 	case same && prev.State != rbstate.PerfDeck:
 		if !bytes.Equal(trackData, p.TrackData) || !bytes.Equal(overview, p.Overview) || row.mark.Valid {
@@ -1337,7 +1371,7 @@ func (b *Batch) ApplyPerformance(ctx context.Context, id int64, p Performance, f
 				return nil, 0, err
 			}
 		}
-		return staged, PerfSame, facts(false)
+		return staged, PerfSame, facts(lockedGrid)
 	case prev.State == rbstate.PerfDeck || (prev.Written != nil && !matchesPrev):
 		// The deck's since the bridge wrote it (realignKept, #178).
 		beats, cues, loops, _ := realignKept(row.beats, row.cues, row.loops, p, row.locked)
@@ -1348,12 +1382,18 @@ func (b *Batch) ApplyPerformance(ctx context.Context, id int64, p Performance, f
 		}
 		return nil, PerfKept, facts(true)
 	case prev.Written != nil:
+		if lockedGrid && !bytes.Equal(row.beats, p.Beats) {
+			// The grid still matches our prior import. Record the actual
+			// combination so a later unlock can refresh it normally.
+			p.Beats = row.beats
+			staged = WrittenDigest(p.Beats, p.QuickCues, p.Loops)
+		}
 		_, err = b.exec(ctx, `UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=?,activeOnLoadLoops=?,thirdPartySourceId=NULL WHERE trackId=?`,
 			p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops, p.ActiveLoops, id)
 		if err != nil {
 			return nil, 0, err
 		}
-		return staged, PerfWritten, facts(false)
+		return staged, PerfWritten, facts(lockedGrid)
 	}
 	// A row the export alone filled: rekordbox's analysis, with what the DJ did on it meanwhile.
 	base := fastBaseOf(export)

@@ -13,6 +13,8 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -144,7 +146,7 @@ func (m dbMessage) bytes() []byte {
 	b = dbNumber(m.tx).appendTo(b)
 	b = (dbField{tag: 0x10, n: uint32(m.kind)}).appendTo(b)
 	b = (dbField{tag: 0x0f, n: uint32(len(m.args))}).appendTo(b)
-	tags := make([]byte, 12)
+	tags := make([]byte, max(12, len(m.args)))
 	for i, f := range m.args {
 		tags[i] = f.argumentTag()
 	}
@@ -197,12 +199,19 @@ func readDBMessageMax(r io.Reader, maxBlob uint32) (dbMessage, error) {
 
 type dbItem struct {
 	parent, id, kind, position, art uint32
-	label, secondary                string
+	flags, keyID, bpm               uint32
+	label, secondary, keyName       string
+	cdj3000                         bool
 }
 
 func (i dbItem) fields() []dbField {
 	a, b := dbString(i.label), dbString(i.secondary)
-	return []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(0), dbNumber(i.art), dbNumber(i.position), dbNumber(0), dbNumber(0)}
+	fields := []dbField{dbNumber(i.parent), dbNumber(i.id), dbNumber(uint32(len(a.data))), a, dbNumber(uint32(len(b.data))), b, dbNumber(i.kind), dbNumber(i.flags), dbNumber(i.art), dbNumber(i.position), dbNumber(0), dbNumber(0)}
+	if i.cdj3000 {
+		key := dbString(i.keyName)
+		fields = append(fields, dbNumber(i.keyID), dbNumber(uint32(len(key.data))), key, dbNumber(i.bpm))
+	}
+	return fields
 }
 
 // DBServer implements the TCP 12523 port query and dbserver on the same port.
@@ -210,6 +219,7 @@ func (i dbItem) fields() []dbField {
 // tells a CDJ where to connect. Library is immutable while listening.
 type DBServer struct {
 	Library    *rekordbox.Library
+	Root       string
 	Number     func() byte // zero means probing, collision, or unavailable media
 	mu         sync.Mutex
 	listener   net.Listener
@@ -217,6 +227,72 @@ type DBServer struct {
 	tracks     map[uint32]rekordbox.Track
 	trackItems []dbItem
 	wg         sync.WaitGroup
+}
+
+func (s *DBServer) analysisReply(m dbMessage) (dbMessage, bool) {
+	want := map[uint16]uint16{0x2003: 0x4002, 0x2004: 0x4402, 0x2104: 0x4702, 0x2204: 0x4602, 0x2904: 0x4a02, 0x2b04: 0x4e02, 0x2c04: 0x4f02}
+	replyKind, ok := want[m.kind]
+	if !ok || s.Library == nil || s.Root == "" || len(m.args) < 2 {
+		return dbMessage{}, false
+	}
+	id := m.args[1].n
+	if m.kind == 0x2004 && len(m.args) > 2 {
+		id = m.args[2].n
+	}
+	var blob []byte
+	if m.kind == 0x2003 {
+		for _, t := range s.Library.Tracks {
+			item := s.trackItem(t, 0)
+			if item.art == id && t.ArtworkPath != "" {
+				blob, _ = os.ReadFile(filepath.Join(s.Root, filepath.FromSlash(strings.TrimPrefix(t.ArtworkPath, "/"))))
+				break
+			}
+		}
+	} else if t, found := s.tracks[id]; found {
+		blob = s.analysisBlob(t, m.kind)
+	}
+	args := []dbField{dbNumber(uint32(m.kind)), dbNumber(0), dbNumber(uint32(len(blob))), {tag: 0x14, data: blob}}
+	if m.kind == 0x2104 || m.kind == 0x2204 || m.kind == 0x2904 || m.kind == 0x2b04 || m.kind == 0x2c04 {
+		args = append(args, dbNumber(0))
+	}
+	return dbMessage{tx: m.tx, kind: replyKind, args: args}, true
+}
+
+func (s *DBServer) analysisBlob(t rekordbox.Track, kind uint16) []byte {
+	path := filepath.Join(s.Root, filepath.FromSlash(strings.TrimPrefix(t.AnalysisPath, "/")))
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	a, err := rekordbox.ParseAnalysis(b)
+	if err != nil {
+		return nil
+	}
+	if kind == 0x2204 {
+		out := make([]byte, 20)
+		binary.LittleEndian.PutUint32(out[4:], uint32(len(a.Beats)))
+		for _, beat := range a.Beats {
+			entry := make([]byte, 16)
+			entry[0] = byte(beat.Number)
+			binary.LittleEndian.PutUint16(entry[2:], uint16(math.Round(beat.BPM*100)))
+			binary.LittleEndian.PutUint32(entry[4:], beat.TimeMS)
+			for i := 8; i < len(entry); i++ {
+				entry[i] = 0xff
+			}
+			out = append(out, entry...)
+		}
+		return out
+	}
+	want := map[uint16]string{0x2004: "PWV4", 0x2904: "PWV7"}[kind]
+	for _, w := range a.Waveforms {
+		if want == "" || w.Tag == want {
+			return append([]byte(nil), w.Data...)
+		}
+	}
+	if kind == 0x2104 {
+		return make([]byte, 0)
+	}
+	return nil
 }
 
 func (s *DBServer) Listen(address string) error {
@@ -235,7 +311,7 @@ func (s *DBServer) Listen(address string) error {
 	}
 	trackItems := make([]dbItem, 0, len(s.Library.Tracks))
 	for _, t := range s.Library.Tracks {
-		trackItems = append(trackItems, dbItem{id: t.ID, kind: 0x0704, label: t.Title, secondary: t.Artist})
+		trackItems = append(trackItems, s.trackItem(t, 0))
 	}
 	sort.SliceStable(trackItems, func(i, j int) bool {
 		return strings.ToUpper(trackItems[i].label) < strings.ToUpper(trackItems[j].label)
@@ -375,6 +451,12 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 		if !introduced {
 			return
 		}
+		if m.kind == 0x3007 {
+			if reply(0x4000) != nil {
+				return
+			}
+			continue
+		}
 		valid := len(m.args) > 0
 		for _, f := range m.args {
 			valid = valid && f.tag == 0x11
@@ -411,6 +493,12 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 			}
 			continue
 		}
+		if reply, ok := s.analysisReply(m); ok {
+			if err := func() error { _, err := c.Write(reply.bytes()); return err }(); err != nil {
+				return
+			}
+			continue
+		}
 		items, err := s.query(m)
 		if err != nil {
 			if unavailable() != nil {
@@ -438,10 +526,28 @@ func (s *DBServer) serve(c net.Conn, port uint16) {
 		}
 	}
 }
+
+func (s *DBServer) trackItem(t rekordbox.Track, position uint32) dbItem {
+	item := dbItem{id: t.ID, kind: 0x0001_0004, label: t.Title, secondary: t.Artist, position: position, flags: 0x0100_0000, bpm: uint32(math.Round(t.BPM * 100)), cdj3000: true}
+	for id, name := range s.Library.Keys {
+		if name == t.Key {
+			item.keyID, item.keyName = id, name
+			break
+		}
+	}
+	for id, path := range s.Library.Artwork {
+		if path == t.ArtworkPath {
+			item.art = id
+			break
+		}
+	}
+	return item
+}
+
 func (s *DBServer) query(m dbMessage) ([]dbItem, error) {
 	items := make([]dbItem, 0)
 	track := func(t rekordbox.Track, position uint32) dbItem {
-		return dbItem{id: t.ID, kind: 0x0704, label: t.Title, secondary: t.Artist, position: position}
+		return s.trackItem(t, position)
 	}
 	switch m.kind {
 	case 0x1000:

@@ -28,6 +28,17 @@ func (img *Image) preflight(p *plan) error {
 				ErrUnsupported, strings.Join(op.parts, "/"), op.e.Size)
 		}
 	}
+	// A bundle commonly carries the same suite, hooks and UI members as the
+	// installed generation.  Hash those members before simulating the write and
+	// leave them in place when mode, size and content already match.  This keeps
+	// the peak at the real delta while preserving the all-or-nothing preflight.
+	for i := range p.files {
+		keep, err := img.sameFile(p.files[i])
+		if err != nil {
+			return err
+		}
+		p.files[i].keep = keep
+	}
 
 	for _, parts := range p.removes {
 		k := strings.Join(parts, "/")
@@ -69,6 +80,9 @@ func (img *Image) preflight(p *plan) error {
 		}
 	}
 	for _, op := range p.files {
+		if op.keep {
+			continue
+		}
 		if err := sim.ensureDir(op.parts[:len(op.parts)-1]); err != nil {
 			return err
 		}

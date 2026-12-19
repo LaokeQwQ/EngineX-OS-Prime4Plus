@@ -58,7 +58,11 @@ func (c *engineTempCleaner) cleanAt(dir, proc string, budget, minFree int64, now
 	if err != nil {
 		return 0, 0
 	}
-	running, runID, btime, start, open, openSourceBase := engineState(dir, proc)
+	pids, err := os.ReadDir(proc)
+	if err != nil {
+		return 0, 0
+	}
+	running, runID, btime, start, open, openSourceBase := engineState(dir, proc, pids)
 	var forwardShift time.Duration
 	if !running {
 		c.lastID = engineRunID{}
@@ -105,7 +109,7 @@ func (c *engineTempCleaner) cleanAt(dir, proc string, budget, minFree int64, now
 		// known start time, copies older than start belong to an earlier run — unless Engine still
 		// holds a matching source media fd open (guards against forward NTP/wall-clock jumps on
 		// RTC-less decks even before the first sweep observed the pre-jump clock).
-		if !running || (!sourceOpen && !start.IsZero() && info.ModTime().Before(start)) {
+		if !running || (!sourceOpen && now.Sub(info.ModTime()) >= engineTempGrace && !start.IsZero() && info.ModTime().Before(start)) {
 			if os.Remove(path) == nil {
 				removed++
 				freed += info.Size()
@@ -175,7 +179,7 @@ func isEngineSourceFD(dir, link string) bool {
 // /proc/stat btime, when the running Engine started (zero if none runs or its start time could
 // not be read), which files in dir any process holds open, and basenames of source files Engine
 // currently keeps open outside dir.
-func engineState(dir, proc string) (bool, engineRunID, int64, time.Time, map[string]bool, map[string]bool) {
+func engineState(dir, proc string, pids []os.DirEntry) (bool, engineRunID, int64, time.Time, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	openSourceBase := map[string]bool{}
 	running := false
@@ -183,7 +187,7 @@ func engineState(dir, proc string) (bool, engineRunID, int64, time.Time, map[str
 	var runID engineRunID
 	var btime int64
 	var start time.Time
-	pids, _ := os.ReadDir(proc)
+
 	for _, p := range pids {
 		if _, err := strconv.Atoi(p.Name()); err != nil {
 			continue

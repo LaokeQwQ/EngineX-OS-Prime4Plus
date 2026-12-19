@@ -669,3 +669,112 @@ func TestMultiID3NoHugeAllocAndPaddedID3Decode(t *testing.T) {
 		t.Fatalf("ShadowWaveformFile failed on dual-ID3 padded MP3: env=%v err=%v", env, err)
 	}
 }
+
+func TestDecodeAndScrubSIMDFastPaths(t *testing.T) {
+	for _, n := range []int{0, 1, 3, 4, 7, 11, 16, 1025} {
+		raw16 := make([]byte, n*4)
+		for i := 0; i < n; i++ {
+			l := int16((i*317)%30000 - 15000)
+			r := int16((i*911)%30000 - 14000)
+			binary.LittleEndian.PutUint16(raw16[i*4:], uint16(l))
+			binary.LittleEndian.PutUint16(raw16[i*4+2:], uint16(r))
+		}
+		got16 := make([]float32, n)
+		want16 := make([]float32, n)
+		decodeStereo16Fast(raw16, got16, n)
+		decodeStereo16Scalar(raw16, want16, n)
+		for i := range got16 {
+			if got16[i] != want16[i] {
+				t.Fatalf("decodeStereo16Fast n=%d i=%d: got=%v want=%v", n, i, got16[i], want16[i])
+			}
+		}
+
+		// scrubF32MonoFast / scrubF32StereoFast with NaN, +/-Inf, normal, negative, zero
+		vals := []float32{0.5, float32(math.NaN()), -0.25, float32(math.Inf(1)), 0.0, float32(math.Inf(-1)), 1.25, -1e-6}
+		rawM := make([]byte, n*4)
+		rawS := make([]byte, n*8)
+		for i := 0; i < n; i++ {
+			v0 := vals[i%len(vals)]
+			v1 := vals[(i+3)%len(vals)]
+			binary.LittleEndian.PutUint32(rawM[i*4:], math.Float32bits(v0))
+			binary.LittleEndian.PutUint32(rawS[i*8:], math.Float32bits(v0))
+			binary.LittleEndian.PutUint32(rawS[i*8+4:], math.Float32bits(v1))
+		}
+		gotM, wantM := make([]float32, n), make([]float32, n)
+		scrubF32MonoFast(rawM, gotM, n)
+		scrubF32MonoScalar(rawM, wantM, n)
+		for i := range gotM {
+			if math.Float32bits(gotM[i]) != math.Float32bits(wantM[i]) {
+				t.Fatalf("scrubMono n=%d i=%d: got=%x want=%x", n, i, math.Float32bits(gotM[i]), math.Float32bits(wantM[i]))
+			}
+		}
+		gotL, gotR := make([]float32, n), make([]float32, n)
+		wantL, wantR := make([]float32, n), make([]float32, n)
+		scrubF32StereoFast(rawS, gotL, gotR, n)
+		scrubF32StereoScalar(rawS, wantL, wantR, n)
+		for i := range gotL {
+			if math.Float32bits(gotL[i]) != math.Float32bits(wantL[i]) || math.Float32bits(gotR[i]) != math.Float32bits(wantR[i]) {
+				t.Fatalf("scrubStereo n=%d i=%d: got=(%x,%x) want=(%x,%x)", n, i,
+					math.Float32bits(gotL[i]), math.Float32bits(gotR[i]),
+					math.Float32bits(wantL[i]), math.Float32bits(wantR[i]))
+			}
+		}
+
+		// sumSqF32Fast vs sumSqF32Scalar
+		xs := make([]float32, n)
+		for i := range xs {
+			xs[i] = float32(math.Sin(float64(i+1)*0.17) * 0.8)
+		}
+		gotSq := sumSqF32Fast(xs)
+		wantSq := sumSqF32Scalar(xs)
+		if math.Abs(gotSq-wantSq) > 1e-5*(1.0+wantSq) {
+			t.Fatalf("sumSqF32Fast n=%d: got=%v want=%v", n, gotSq, wantSq)
+		}
+	}
+
+	// 24-bit stereo PCM WAV stream check across 11 frames (2x4 unrolled + 3 tail)
+	const n24 = 11
+	wav := make([]byte, 44+n24*6)
+	copy(wav, "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:], uint32(36+n24*6))
+	copy(wav[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:], 16)
+	binary.LittleEndian.PutUint16(wav[20:], 1)
+	binary.LittleEndian.PutUint16(wav[22:], 2)
+	binary.LittleEndian.PutUint32(wav[24:], 48000)
+	binary.LittleEndian.PutUint32(wav[28:], 48000*6)
+	binary.LittleEndian.PutUint16(wav[32:], 6)
+	binary.LittleEndian.PutUint16(wav[34:], 24)
+	copy(wav[36:], "data")
+	binary.LittleEndian.PutUint32(wav[40:], uint32(n24*6))
+	var want24 [n24]float32
+	for i := 0; i < n24; i++ {
+		lv := int32((i*700001)%8000000 - 4000000)
+		rv := int32((i*510007)%8000000 - 3900000)
+		ul := uint32(lv)
+		ur := uint32(rv)
+		off := 44 + i*6
+		wav[off], wav[off+1], wav[off+2] = byte(ul), byte(ul>>8), byte(ul>>16)
+		wav[off+3], wav[off+4], wav[off+5] = byte(ur), byte(ur>>8), byte(ur>>16)
+		want24[i] = float32((float64(lv)/8388608.0 + float64(rv)/8388608.0) * 0.5)
+	}
+	wPath := filepath.Join(t.TempDir(), "s24.wav")
+	if err := os.WriteFile(wPath, wav, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := OpenWAVStream(wPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	buf24 := make([]float32, 32)
+	nRead, err := st.ReadMono(buf24)
+	if (err != nil && !errors.Is(err, io.EOF)) || nRead != n24 {
+		t.Fatalf("24-bit WAV ReadMono nRead=%d err=%v", nRead, err)
+	}
+	for i := 0; i < n24; i++ {
+		if math.Abs(float64(buf24[i]-want24[i])) > 1e-6 {
+			t.Fatalf("24-bit WAV frame %d: got=%v want=%v", i, buf24[i], want24[i])
+		}
+	}
+}

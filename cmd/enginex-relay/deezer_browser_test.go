@@ -130,7 +130,7 @@ func openBrowserQR(t *testing.T, s *server, token string, trusted bool) {
 		t.Fatal("register failed")
 	}
 	w := do(s.routes(), "GET", "/m/deezer?t="+token, "", nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "启动云端登录窗口") || !strings.Contains(w.Body.String(), "方式二") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Launch Browser Sign-In") || !strings.Contains(w.Body.String(), "Option 2") {
 		t.Fatal("missing mobile login choices")
 	}
 }
@@ -275,7 +275,7 @@ func TestDeezerBrowserVerifiedCompletion(t *testing.T) {
 					t.Fatal("login not persisted")
 				}
 				page := do(s.routes(), "GET", "/m/deezer?t="+browserTestToken, "", nil)
-				if !strings.Contains(page.Body.String(), "碟机已自动登录 Deezer 与 Deemix") || strings.Contains(page.Body.String(), "启动云端登录窗口") {
+				if !strings.Contains(page.Body.String(), "Your deck has automatically signed in to Deezer and Deemix") || strings.Contains(page.Body.String(), "Launch Browser Sign-In") {
 					t.Fatal("wrong completion page")
 				}
 				do(s.routes(), "GET", "/m/deezer/frame?t="+browserTestToken, "", nil)

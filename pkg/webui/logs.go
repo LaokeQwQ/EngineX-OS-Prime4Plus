@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,9 +52,12 @@ func writeVerboseLog(enabled bool) error {
 }
 
 const (
-	logDownloadLimit = 2 << 20
-	logReadLimit     = 4 << 20
-	logTruncated     = "[Log truncated at export limit]\n"
+	// A download stays small enough for a phone (#451); logs_export.go decides what fills it.
+	logDownloadLimit   = 3 << 20
+	logReadLimit       = 4 << 20
+	logTruncated       = "[Log truncated at export limit]\n"
+	logDownloadTimeout = 25 * time.Second
+	logSummaryReserve  = 8 << 10
 )
 
 var (
@@ -61,18 +65,50 @@ var (
 	// it carries a credential key-value/header or Bearer token. Non-secret prose
 	// ("early", "token refresh failed", "session expired") is preserved.
 	sensitiveLog = regexp.MustCompile(`(?i)(?:(?:[a-z0-9_-]*(?:token|password|passwd|passphrase|pwd|cookie|authorization|credential|signature|jwt|secret|api[ _-]?key|access[ _-]?code|psk|email)[a-z0-9_-]*|\b(?:[a-z0-9]+[_-])*(?:deezer)?arl(?:[_-][a-z0-9]+)*|\b(?:[a-z0-9]+[_-])*(?:music_u|session|sid)(?:[_-]?id)?)\b\\?["']?\s*[:=]\s*\S|\bbearer\s+\S+)`)
-	emailLog     = regexp.MustCompile(`(?i)\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
-	encodedLog   = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
-	logQuery     = regexp.MustCompile(`([?&][a-zA-Z0-9_.%~-]+=)[^&\s<>"']*`)
-	logURL       = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s<>"']+`)
+	// OAuth device grants and our relay header can carry secrets without a
+	// "token" key. Match specific field names, not generic code= or state=:
+	// those appear in ordinary error and Engine state diagnostics.
+	authFieldLog = regexp.MustCompile(`(?i)\b(?:(?:device|user|auth(?:orization)?|pairing|x-enginex-deck)[ _-]?code|code[ _-]?verifier|(?:console[ _-]?)?pin)\b\\?["']?\s*[:=]\s*\S`)
+	// Some libraries print an opaque credential without its field/header.
+	// Classify by vendor prefix; do not depend on a particular token length.
+	providerTokenLog = regexp.MustCompile(`(?i)\b(?:xox[abprs]-|xapp-|gh[pousr]_|github_pat_)[a-z0-9]`)
+	basicLog         = regexp.MustCompile(`(?i:\bbasic)\s+([A-Za-z0-9+/]+={0,2})`)
+	emailLog         = regexp.MustCompile(`(?i)\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
+	encodedLog       = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+	logQuery         = regexp.MustCompile(`([?&][a-zA-Z0-9_.%~-]+=)[^&\s<>"']*`)
+	// Relative request targets can carry an opaque query (no key=value) or
+	// just a fragment. Only retain field names for conventional query forms.
+	logRelativeSuffix = regexp.MustCompile(`/[^\s<>"'?#]*[?#][^\s<>"']*`)
+	logFormQuery      = regexp.MustCompile(`^(?:[a-zA-Z0-9_.%~-]+=[^&]*&)*[a-zA-Z0-9_.%~-]+=[^&]*$`)
+	logURL            = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>"']+`)
 )
+
+// Unlike "Bearer", "Basic" occurs in non-secret diagnostic prose. A bare
+// Basic credential encodes user:password; the header form is already handled
+// by sensitiveLog regardless of encoding. Inputs are bounded by the exporters.
+func hasBasicLogCredential(message string) bool {
+	for {
+		match := basicLog.FindStringSubmatchIndex(message)
+		if match == nil {
+			return false
+		}
+		raw := strings.TrimRight(message[match[2]:match[3]], "=")
+		decoded, _ := base64.RawStdEncoding.DecodeString(raw)
+		if bytes.IndexByte(decoded, ':') >= 0 {
+			return true
+		}
+		message = message[match[1]:]
+	}
+}
 
 func redactLog(message, accessCode string) string {
 	message = strings.ReplaceAll(message, `\/`, `/`)
 	// Hide encoded messages in full: malformed or repeated escapes must not
 	// bypass credential checks or turn encoded spaces into partial URL leaks.
 	// stdout continuations can be separate journal entries, so hide indentation too.
-	if sensitiveLog.MatchString(message) || emailLog.MatchString(message) || encodedLog.MatchString(message) || strings.HasPrefix(message, " ") || strings.HasPrefix(message, "\t") || accessCode != "" && strings.Contains(normalizeAccessCode(message), normalizeAccessCode(accessCode)) {
+	if sensitiveLog.MatchString(message) || authFieldLog.MatchString(message) || providerTokenLog.MatchString(message) || hasBasicLogCredential(message) ||
+		emailLog.MatchString(message) || encodedLog.MatchString(message) || strings.HasPrefix(message, " ") || strings.HasPrefix(message, "\t") ||
+		accessCode != "" && bootCodeText(accessCode) != "" && strings.Contains(bootCodeText(message), bootCodeText(accessCode)) {
 		return "[REDACTED: credential-related message]"
 	}
 	message = logURL.ReplaceAllStringFunc(message, func(raw string) string {
@@ -91,6 +127,16 @@ func redactLog(message, accessCode string) string {
 			u.Fragment = "REDACTED"
 		}
 		return u.String()
+	})
+	message = logRelativeSuffix.ReplaceAllStringFunc(message, func(raw string) string {
+		target, _, fragment := strings.Cut(raw, "#")
+		if path, query, found := strings.Cut(target, "?"); found && query != "" && !logFormQuery.MatchString(query) {
+			target = path + "?REDACTED"
+		}
+		if fragment {
+			target += "#REDACTED"
+		}
+		return target
 	})
 	return logQuery.ReplaceAllString(message, "${1}REDACTED")
 }
@@ -167,7 +213,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.logsMu.Unlock()
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), logDownloadTimeout)
 	defer cancel()
 	header := []byte(formatAudioXrunsHeader(readAudioXruns()))
 	storageLimit := logStorageLimit
@@ -182,19 +228,38 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	if storageLimited && len(storage) > 0 {
 		storage = append(storage, logTruncated...)
 	}
-	engineLimit := logDownloadLimit - len(header) - len(storage)
-	body, limited, err := readJournal(ctx, s.cfg.AccessToken, logEngineUnits, "--lines=5000", engineLimit)
-	if err != nil {
+	// The boot before this one, from the copy stream-sync saved (the journal is in RAM).
+	var previous []byte
+	if prev, saved := s.previousBootLog(); len(prev) > 0 {
+		if len(prev) > logPreviousLimit {
+			prev = prev[:logPreviousLimit]
+			if i := bytes.LastIndexByte(prev, '\n'); i >= 0 {
+				prev = prev[:i+1]
+			}
+		}
+		previous = append([]byte("== Previous boot (saved "+orNone(saved)+"; newest first) ==\n"), prev...)
+	}
+	recentLimit := logDownloadLimit - len(header) - logSummaryReserve - logEventsLimit - len(storage) - len(previous) - len(logTruncated)
+	x := newLogExport(s.cfg.AccessToken, logEventsLimit, max(recentLimit, 0))
+	if err := x.collect(ctx, logEngineLines, logEngineReadLimit); err != nil {
 		fail(w, 500, errors.New("could not read logs"))
 		return
 	}
-	if limited {
-		body = append(body, logTruncated...)
-	}
-	out := make([]byte, 0, len(header)+len(storage)+len(body))
+	out := make([]byte, 0, logDownloadLimit)
 	out = append(out, header...)
-	out = append(out, storage...)
-	out = append(out, body...)
+	out = append(out, x.summary(s.installedVersion(), currentBootID())...)
+	out = append(out, "== Events this boot (Engine starts and exits, errors, sign-in, Stems, analysis; newest first) ==\n"...)
+	out = append(out, x.events.bytes()...)
+	out = append(out, previous...)
+	if len(storage) > 0 {
+		out = append(out, "== Storage (newest first) ==\n"...)
+		out = append(out, storage...)
+	}
+	out = append(out, "== Recent log (newest first) ==\n"...)
+	out = append(out, x.recent.bytes()...)
+	if x.limited || x.recent.dropped > 0 || len(x.collapsed) > 0 {
+		out = append(out, logTruncated...)
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="enginex-logs.txt"`)
 	w.Write(out)

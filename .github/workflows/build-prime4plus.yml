@@ -54,7 +54,7 @@ jobs:
           options=(-o "Dir::Etc::sourcelist=$snapshot" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
           sudo apt-get "${options[@]}" update
           sudo apt-get "${options[@]}" install -y \
-            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross
 
       - name: Static checks, ARMv7 build & shellcheck

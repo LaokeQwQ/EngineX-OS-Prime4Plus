@@ -1168,8 +1168,10 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	// that fails is reported (the settings are kept) instead of answering 200 with mounted: true.
 	if existingIdx >= 0 && mountedAt(list[existingIdx].MountPoint) {
 		old := list[existingIdx]
-		if err := s.unmountRemote(r.Context(), &old); err != nil && !enabled {
-			log.Printf("webui: unmount %s: %v", old.MountPoint, err)
+		if err := s.unmountRemote(r.Context(), &old); err != nil {
+			// Never stack another share on a busy mount or switch its NAS record.
+			fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+			return
 		}
 	}
 	var mountErr error
@@ -1246,7 +1248,12 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, errNASFile) // its NAS source cannot be dropped: nothing changes
 		return
 	}
-	_ = s.unmountRemote(r.Context(), &target)
+	// Keep the entry for retry on a busy mount. A userspace-only share
+	// or one already gone after a reboot can still be forgotten.
+	if err := s.unmountRemote(r.Context(), &target); err != nil && mountedAt(target.MountPoint) {
+		fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+		return
+	}
 	list = append(list[:found], list[found+1:]...)
 
 	if err := s.saveMountsLocked(list); err != nil {
@@ -1273,7 +1280,6 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"ok": true, "deleted": target.ID})
 }
 
-// --------------------------------------------------------------------------
 // Automix State Machine (#114)
 // --------------------------------------------------------------------------
 

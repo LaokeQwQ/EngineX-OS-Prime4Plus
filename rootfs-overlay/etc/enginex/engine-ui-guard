@@ -302,10 +302,17 @@ launch)
     begin_attempt
     LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so} "$@" &
     child=$!
-    trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 143' TERM INT HUP
+    # #451: one line per Engine exit, so a log download tells a crash from a restart.
+    trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; echo "engine-ui-guard: Engine stopped by its service (restart or shutdown)" >&2; exit 143' TERM INT HUP
     wait "$child"; result=$?
     trap - TERM INT HUP
     reason=$(cat "${ENGINEX_QUIT_REASON_FILE:-/tmp/engine-quit-reason}" 2>/dev/null)
+    case $result in
+    0) how="status 0" ;;
+    7) how="status 7 (USB mode)" ;;
+    *) if [ "$result" -gt 128 ]; then how="signal $((result - 128))"; else how="status $result"; fi ;;
+    esac
+    echo "engine-ui-guard: Engine exited with $how${reason:+, quit reason $reason}" >&2
     intentional=
     case $reason in Poweroff|Reboot|UpdateFromLoader|UpdateFromFile|UpdateFromUrl|TestApp|ControllerMode|UpdateFirmware|FactoryReset|AnalyticsChange) intentional=1 ;; esac
     if [ "$result" -ne 0 ] && [ "$result" -ne 7 ] && [ -z "$intentional" ]; then

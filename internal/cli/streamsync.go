@@ -183,6 +183,10 @@ func StreamSync(args []string) error {
 		dl.HTTP = deemixclient.UnixHTTP(*socket)
 	}
 	bpm := &providers.BPMStore{Path: filepath.Join(*state, "bpm-cache.json"), ConfigPath: filepath.Join(*state, "bpm-config.json"), PreviewBPM: webui.PreviewAnalyzer(guard)}
+	defer bpm.Close()
+	if *state != "" {
+		providers.SetCloudConfigPath(filepath.Join(*state, "cloud-config.json"))
+	}
 	jobs := webui.NewJobs(webui.Pipeline{Guard: guard, Catalog: &providers.Deezer{BaseURL: *deezerURL, GatewayURL: *deezerGatewayURL}, Deemix: dl, Library: importer})
 	defer jobs.Close()
 	newToken, explicitToken := false, *token != ""
@@ -194,11 +198,17 @@ func StreamSync(args []string) error {
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN"), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true}}, jobs)
 	defer ui.Close()
 
-	// 3-into-1 single resident daemon: manage embedded deemixd and feature-gated
-	// Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
+	// 3-into-1 single resident daemon: manage embedded deemixd (start-on-first-use by default)
+	// and feature-gated Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
 	useEmbeddedDeemix := *embedDeemixd && *socket == "" && sameDeemixd(*base)
-	deemixMgr := newEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads)
+	deemixMgr := newLazyEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads, func() bool {
+		return webui.PerfModeBlocksOptionalServices(ui.PerformanceMode())
+	})
 	defer deemixMgr.Stop()
+	if useEmbeddedDeemix {
+		ui.SetEnsureDeemixd(deemixMgr.EnsureStarted)
+		dl.BeforeDownload = ui.EnsureDeemixdOnFirstUse
+	}
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
 	defer prolinkMgr.Stop()
 	// Cancel ctx and drain all background workers BEFORE LIFO defers tear down
@@ -220,9 +230,10 @@ func StreamSync(args []string) error {
 	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
 	ui.SetOnHookFeaturesChange(triggerReconcile)
 	ui.SetOnModsChange(triggerReconcile)
-	runRecovered("deemix-reconcile", deemixMgr.Reconcile)
-	runRecovered("prolink-reconcile", prolinkMgr.Reconcile)
-	goBG("reconcile-loop", func() {
+	ui.SetOnPerfModeChange(func(string) { triggerReconcile() })
+	deemixMgr.Reconcile()
+	prolinkMgr.Reconcile()
+	goBG("reconcile", func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -270,9 +281,13 @@ func StreamSync(args []string) error {
 	}
 	webui.DropStaleRekordboxAnalysis(build)
 	webui.DropStaleStreamOverviews(build)
-	goBG("watch-engine-temp", func() { watchEngineTemp(ctx) })
-	goBG("watch-clock", func() { watchPersistentClock(ctx) })
-	goBG("watch-cues", func() { ui.WatchCues(ctx) }) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go watchEngineTemp(ctx)
+	go watchPersistentClock(ctx)
+	go ui.WatchCues(ctx) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	// #451: the journal is in RAM, so a compressed copy of this boot's log is saved to /data
+	// now and then and when stream-sync stops; the next boot's log download includes it.
+	logCopy := make(chan struct{})
+	go func() { ui.KeepLogSnapshots(ctx); close(logCopy) }()
 	// Tunnels and Tailscale forward to a loopback console listener of their own,
 	// which has no route to the deck-local streaming gateway.
 	forward := &http.Server{Addr: webui.ForwardAddr, Handler: ui.ForwardHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
@@ -292,15 +307,15 @@ func StreamSync(args []string) error {
 	case <-ctx.Done():
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
-		fwdDone := make(chan struct{})
-		go func() {
-			defer close(fwdDone)
-			_ = forward.Shutdown(shutdown)
-		}()
-		srvErr := server.Shutdown(shutdown)
-		<-fwdDone
-		if srvErr != nil {
-			return srvErr
+		go forward.Shutdown(shutdown)
+		err = server.Shutdown(shutdown)
+		// The last copy of the log is bounded by its own deadline (a few seconds).
+		select {
+		case <-logCopy:
+		case <-time.After(8 * time.Second):
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

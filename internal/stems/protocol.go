@@ -104,18 +104,19 @@ type Session struct {
 	Blocks, Replies          int
 	done                     bool
 	lastReply                int64
-	// Packed replies carry three stems as int16 (see pack.go).
-	Packed bool
+	// Packed replies carry three stems as int16 by default, or all four when PackedStems == 4 (see pack.go).
+	Packed      bool
+	PackedStems int
 	// AllowNoPCM permits post-window returnFrames headers with pcm=0 (aac2).
 	AllowNoPCM bool
 }
 
 func count(fields map[string]string, key string, max int) (int, error) {
-	n, err := strconv.ParseInt(fields[key], 10, 32)
-	if err != nil || n < 0 || int(n) > max {
+	n, err := strconv.Atoi(fields[key])
+	if err != nil || n < 0 || n > max {
 		return 0, fmt.Errorf("stems protocol: bad %s %q", key, fields[key])
 	}
-	return int(n), nil
+	return n, nil
 }
 
 // FeedIn observes bytes Engine sends to the renderer.
@@ -194,6 +195,9 @@ func (s *Session) FeedOut(p []byte) {
 			return 0, nil
 		}
 		if s.Packed {
+			if s.PackedStems == 4 {
+				return int64(n) * int64(s.ReturnChannels) * 2, nil
+			}
 			return int64(n) * int64(s.ReturnChannels) * 3 / 4 * 2, nil
 		}
 		return int64(n) * int64(s.ReturnChannels) * 4, nil

@@ -34,7 +34,14 @@ const defaultWorkerPath = "/opt/enginex-stems/worker.py"
 const legacyWorkerPath = migration.WorkerPath
 
 func defaultBackend() string {
-	return cmp.Or(os.Getenv("ENGINEX_STEMS_BACKEND"), "htdemucs")
+	return normalizeBackend(cmp.Or(os.Getenv("ENGINEX_STEMS_BACKEND"), "htdemucs"))
+}
+
+func normalizeBackend(backend string) string {
+	if strings.TrimSpace(backend) == "official" {
+		return "engine"
+	}
+	return strings.TrimSpace(backend)
 }
 
 // Main runs the daemon; both cmd/enginex-stemsd and the legacy-stemsd alias call it.
@@ -43,13 +50,15 @@ func Main() {
 	token := flag.String("token-file", defaultToken(), `internal credential file; "" serves LAN callers without one`)
 	worker := flag.String("worker", defaultWorkerPath, "protocol worker")
 	python := flag.String("python", "/usr/bin/python3", "Python interpreter for the worker")
-	backend := flag.String("backend", defaultBackend(), "separator: htdemucs, demucs, auto or hpss")
+	backend := flag.String("backend", defaultBackend(), "separator: engine, htdemucs, demucs, auto or hpss")
+	engineBin := flag.String("engine-stems-bin", cmp.Or(os.Getenv("ENGINEX_ENGINE_STEMS_BIN"), os.Getenv("ENGINEX_STEMS_OFFICIAL_BIN"), os.Getenv("ENGINEX_NATIVE_STEMS_BIN")), "official stems-processor binary or directory")
 	sessions := flag.Int("sessions", 1, "concurrent Stems sessions")
 	announce := flag.Bool("lan-announce", true, "answer LAN discovery probes on UDP 17891 (never when listening on loopback)")
 	minFree := flag.Int("min-free-mb", -1, "free memory a render needs to start, in MB (default off on macOS; 2048 for htdemucs and 512 for hpss on other OSes; 0: off)")
 	flag.Parse()
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	*backend = normalizeBackend(*backend)
 	*listen, *token = resolveListenAndToken(*listen, *token, set, os.Stderr)
 	secret := ""
 	if *token != "" {
@@ -62,7 +71,7 @@ func Main() {
 	}
 	*worker = resolveWorkerPath(*worker, set["worker"], os.Executable, legacyWorkerPath)
 	*python = resolvePythonPath(*python, set["python"], runtime.GOOS, os.Getenv("ENGINEX_STEMS_HOME"), os.UserHomeDir, exec.LookPath)
-	name, args, err := resolveWorkerWithLog(*python, *worker, *backend, os.Stderr)
+	name, args, err := resolveWorkerWithBin(*python, *worker, *backend, *engineBin, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -100,6 +109,7 @@ func Main() {
 		if err := server.Shutdown(c); err != nil {
 			server.Close()
 		}
+		_ = b.Close()
 		close(shutdownDone)
 	}()
 	fmt.Fprintln(os.Stderr, "enginex-stemsd listening on", *listen, "backend", name)
@@ -185,7 +195,16 @@ func resolvePythonPath(flagVal string, flagSet bool, goos, stemsHomeEnv string, 
 }
 
 func probeBackend(ctx context.Context, python, worker, backend string) (string, string, error) {
-	cmd := exec.CommandContext(ctx, python, worker, "--backend", backend, "--print-backend")
+	return probeBackendWithBin(ctx, python, worker, backend, "")
+}
+
+func probeBackendWithBin(ctx context.Context, python, worker, backend, engineBin string) (string, string, error) {
+	args := []string{worker, "--backend", normalizeBackend(backend)}
+	if normalizeBackend(backend) == "engine" && engineBin != "" {
+		args = append(args, "--engine-stems-bin", engineBin)
+	}
+	args = append(args, "--print-backend")
+	cmd := exec.CommandContext(ctx, python, args...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -215,20 +234,29 @@ func launcherHint(goos string) string {
 }
 
 func resolveWorkerWithLog(python, worker, backend string, log io.Writer) (string, []string, error) {
+	return resolveWorkerWithBin(python, worker, backend, "", log)
+}
+
+func resolveWorkerWithBin(python, worker, backend, engineBin string, log io.Writer) (string, []string, error) {
+	backend = normalizeBackend(backend)
 	if info, err := os.Stat(worker); err != nil || info.IsDir() {
 		return "", nil, fmt.Errorf("enginex-stemsd: worker script %q not found (%v); %s", worker, cmp.Or(err, fmt.Errorf("is a directory")), launcherHint(runtime.GOOS))
 	}
 	probe, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	name, stderr, e := probeBackend(probe, python, worker, backend)
-	if e == nil && (name == "hpss" || name == "htdemucs") {
+	name, stderr, e := probeBackendWithBin(probe, python, worker, backend, engineBin)
+	if e == nil && (name == "hpss" || name == "htdemucs" || name == "engine") {
 		if backend != "hpss" && name == "hpss" {
 			fmt.Fprintln(log, "enginex-stemsd: neural backend (htdemucs) Python dependencies unavailable; falling back to hpss")
 		}
-		return name, []string{python, "-u", worker, "--backend", name}, nil
+		args := []string{python, "-u", worker, "--backend", name}
+		if name == "engine" && engineBin != "" {
+			args = append(args, "--engine-stems-bin", engineBin)
+		}
+		return name, args, nil
 	}
 	var stderr2 string
-	if backend != "hpss" {
+	if backend != "hpss" && backend != "engine" {
 		if gotFallback, s2, e2 := probeBackend(probe, python, worker, "hpss"); e2 == nil && gotFallback == "hpss" {
 			fmt.Fprintln(log, "enginex-stemsd: neural backend (htdemucs) Python dependencies unavailable; falling back to hpss")
 			return "hpss", []string{python, "-u", worker, "--backend", "hpss"}, nil
@@ -278,6 +306,8 @@ func minFreeBytes(mb int, backend, goos string) uint64 {
 			return 0
 		}
 		if backend == "hpss" {
+			mb = 512
+		} else if backend == "engine" {
 			mb = 512
 		} else {
 			mb = 2048

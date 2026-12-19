@@ -23,6 +23,41 @@ type bundleInfo struct {
 	bundle             *azimg.Bundle
 }
 
+const azDataSafetyMargin = 16 << 20
+const az04DataPartitionBytes = 21812719 << 10
+
+// azDataImageSize returns a fresh transfer image size from the verified
+// payload.  The old 64 MiB profile left only about 14,287 free 4 KiB blocks
+// before injection; r5 could need 14,328 on that profile.  Keep the proven
+// 96 MiB minimum, and grow in 4 KiB units if a later bundle exceeds it.
+func azDataImageSize(ctx context.Context, b *bundleInfo) (int64, error) {
+	var bytes int64
+	add := func(n int64) { bytes += (n + 4095) &^ 4095 }
+	err := b.bundle.Walk(ctx, func(e azimg.Entry) error {
+		if strings.HasPrefix(e.Path, "bin/") || strings.HasPrefix(e.Path, "lib/") ||
+			e.Path == "boot-activate.sh" || e.Path == "install.sh" || e.Path == "uninstall.sh" ||
+			e.Path == "version.txt" || e.Path == "release-tag" || e.Path == "model" ||
+			e.Path == "alsa-dir" || e.Path == "SHA256SUMS" || e.Path == "99-enginex.conf" {
+			add(e.Size)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := b.bundle.WalkUI(ctx, func(e azimg.Entry) error { add(e.Size); return nil }); err != nil {
+		return 0, err
+	}
+	// Data blocks plus directory/inode metadata.  The Mode-C build gate uses
+	// the same 4 KiB accounting; this extra margin covers ext4 metadata and
+	// leaves room for the install markers and ALSA copies.
+	bytes += int64(96*4096) + azDataSafetyMargin
+	if bytes < azDataSize {
+		return azDataSize, nil
+	}
+	return (bytes + 4095) &^ 4095, nil
+}
+
 var verifyImage = ext4.VerifyFile
 
 func readBundle(ctx context.Context, path string) (*bundleInfo, error) {

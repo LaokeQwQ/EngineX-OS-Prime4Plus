@@ -50,6 +50,105 @@ def fake_stock(bg):
     return W, H, px
 
 
+_REAL_GLYPHS = dict(getattr(st, "STOCK_GLYPHS", {}))
+
+
+def setUpModule():
+    # The official digest table cannot match synthetic art: reference the fake stock's own slots.
+    px = fake_stock(10)
+    st.STOCK_GLYPHS = {c: (a, b, st.slot_digest(px, a, b)) for c, (a, b, _) in _REAL_GLYPHS.items()}
+
+
+def tearDownModule():
+    st.STOCK_GLYPHS = _REAL_GLYPHS
+
+
+SHADE = {"5": 200, ".": 210, "3": 220, "0": 230, "4": 171}
+
+
+def layout_stock(slots):
+    """Synthetic splash whose bottom-right text slots hold distinct flat shades.
+    slots: [(char, first col, end col)]; the shade says which glyph the slot holds."""
+    px = bytearray([10, 10, 10, 255] * (W * H))
+    for c, a, b in slots:
+        for y in range(727, 775):
+            px[(y * W + a) * 4:(y * W + b) * 4] = bytes((SHADE[c],) * 3 + (255,)) * (b - a)
+    return W, H, px
+
+
+# 5.3.0 art reads "5.3.0"; 5.4.0 art reads "5.4.0" and its third glyph (a 4) is wider.
+ART_530 = [("5", 1122, 1151), (".", 1158, 1166), ("3", 1174, 1204), (".", 1212, 1220), ("0", 1228, 1258)]
+ART_540 = [("5", 1122, 1151), (".", 1158, 1166), ("4", 1173, 1206), (".", 1212, 1220), ("0", 1228, 1258)]
+
+
+def flat_art(r=10, g=10, b=10):
+    return W, H, bytearray([r, g, b, 255] * (W * H))
+
+
+class StockSlotsNeverReusedForAnotherDigit(unittest.TestCase):
+    def setUp(self):
+        ref = layout_stock(ART_530)
+        self.saved = st.STOCK_GLYPHS
+        st.STOCK_GLYPHS = {c: (a, b, st.slot_digest(ref, a, b))
+                           for c, a, b in ART_530 if c != "." or a == 1158}
+
+    def tearDown(self):
+        st.STOCK_GLYPHS = self.saved
+
+    def test_540_art_does_not_print_its_4_as_a_3(self):
+        stock = layout_stock(ART_540)
+        slots = st.resolve_version_glyphs(stock, "5.4.0.3")
+        self.assertIsNone(slots["3"])  # 5.4.0 holds a 4 at slot 3, so never reuse it
+        self.assertIsNone(slots["4"])
+        c = st.render_splash(stock, "5.4.0.3", art=flat_art(10, 10, 10))
+        at = lambda x, y: c[(y * W + x) * 4]  # noqa: E731
+        # Drawn '3' at right edge (1228..1258) is open on the left upper/lower, unlike a solid stock block
+        self.assertGreater(at(1243, 751), 220)  # middle bar of drawn '3' (light v2.1 cream glyph)
+        self.assertLessEqual(at(1232, 741), 10) # open left upper (dark halo/bg)
+        self.assertLessEqual(at(1232, 762), 10) # open left lower
+
+    def test_540_art_still_uses_stock_5_dot_0(self):
+        slots = st.resolve_version_glyphs(layout_stock(ART_540), "5.4.0.3")
+        self.assertEqual(slots["5"], (1122, 1151))
+        self.assertEqual(slots["."], (1158, 1166))
+        self.assertEqual(slots["0"], (1228, 1258))
+        self.assertIsNone(slots["3"])
+
+    def test_530_art_still_reuses_its_real_3(self):
+        slots = st.resolve_version_glyphs(layout_stock(ART_530), "5.4.0.3")
+        self.assertEqual(slots["3"], (1174, 1204))
+        c = st.render_splash(layout_stock(ART_530), "5.3.0", art=flat_art(10, 10, 10))
+        self.assertGreater(c[(750 * W + 1243) * 4], 220)
+
+    def test_wrong_slot_content_fails_loudly(self):
+        bad = [("4" if t == "5" else t, a, b) for t, a, b in ART_540]  # a 4 where the 5 belongs
+        with self.assertRaises(ValueError) as cm:
+            st.render_splash(layout_stock(bad), "5.4.0.3")
+        self.assertIn("'5'", str(cm.exception))
+
+    def test_cli_exits_non_zero_with_message(self):
+        with tempfile.TemporaryDirectory() as d:
+            stock = os.path.join(d, "stock.bin")
+            st._write(stock, st.encode_bin(W, H, layout_stock(ART_540)[2]))
+            with self.assertRaises(SystemExit) as cm:
+                st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.6",
+                         "--bin", os.path.join(d, "o.bin")])
+            self.assertIn("'6'", str(cm.exception.code))
+            self.assertFalse(os.path.exists(os.path.join(d, "o.bin")))
+
+    def test_drawn_3_is_a_3(self):
+        c = st.render_splash(layout_stock(ART_540), "3", art=flat_art(10, 10, 10))
+        at = lambda x, y: c[(y * W + x) * 4]  # noqa: E731
+        x0 = 1258 - 30
+        self.assertGreater(at(x0 + 15, 730), 160)       # top arc
+        self.assertGreater(at(x0 + 12, 751), 220)       # middle bar
+        self.assertGreater(at(x0 + 15, 772), 180)       # bottom arc
+        self.assertLessEqual(at(x0 + 4, 741), 10)       # open on the left, upper
+        self.assertLessEqual(at(x0 + 4, 762), 10)       # open on the left, lower
+        self.assertGreater(at(x0 + 27, 740), 180)       # right side, upper
+        self.assertGreater(at(x0 + 27, 763), 180)       # right side, lower
+
+
 class Codec(unittest.TestCase):
     def test_bin_layout(self):
         px = pattern()
@@ -88,20 +187,54 @@ class Codec(unittest.TestCase):
 
 
 class Presets(unittest.TestCase):
-    def test_splash(self):
+    def test_splash_uses_zito_art_and_composites_version_cleanly(self):
+        base_w, base_h, base_px = st.load_art()
+        self.assertEqual((base_w, base_h), (W, H))
         c = st.render_splash(fake_stock(10), "5.3.0.3")
-        at = lambda x, y: tuple(c[(y * W + x) * 4:(y * W + x) * 4 + 4])  # noqa: E731
-        self.assertEqual(at(0, 0), (10, 10, 10, 255))
-        self.assertEqual(at(640, 200), (10, 10, 10, 255))
-        self.assertEqual(at(1031, 396), (255, 255, 255, 255))  # x crossing (shifted right by 28)
-        self.assertEqual(at(1031, 370), (10, 10, 10, 255))     # open between the x arms
-        self.assertEqual(at(1100, 445), (10, 10, 10, 255))     # stock "dj" descender not copied
-        self.assertGreater(at(260, 440)[0], 60)                # icon kept
-        # "5.3.0.3" right-aligned from stock glyphs: 7 blocks, last ends at x=1257
-        lit = [at(x, 750)[0] > 60 for x in range(1000, 1280)]
+        at = lambda buf, x, y: tuple(buf[(y * W + x) * 4:(y * W + x) * 4 + 4])  # noqa: E731
+        # Center wheat field comes from ŽITO v2.1 art (golden wheat, not flat #0a0a0a black).
+        self.assertEqual(at(c, 640, 200), at(base_px, 640, 200))
+        self.assertGreater(at(c, 640, 200)[0], 120)
+        self.assertGreater(at(c, 640, 200)[1], 90)
+        # No dark corner patch: bottom-right is road/picture right up to the corner (luma > 30).
+        self.assertGreater(at(base_px, 1200, 750)[0], 30)
+        # Light digits sit straight over the picture with soft dark shadow/halo around them.
+        c_bright = st.render_splash(fake_stock(10), "5.3.0.3", art=flat_art(180, 180, 180))
+        self.assertGreater(at(c_bright, 1243, 750)[0], 235)  # warm cream glyph over bright bg
+        self.assertLess(at(c_bright, 1243, 777)[0], 170)     # soft dark drop shadow below glyph
+        # "5.3.0.3" rendered bottom-right: 7 glyph blocks, last ends at x=1257.
+        c_flat = st.render_splash(fake_stock(10), "5.3.0.3", art=flat_art(10, 10, 10))
+        lit = [c_flat[(750 * W + x) * 4] > 120 for x in range(1000, 1280)]
         self.assertEqual(sum(a and not b for a, b in zip(lit, [False] + lit)), 7)
         self.assertEqual(max(i for i, v in enumerate(lit) if v) + 1000, 1257)
         self.assertEqual(len(st.encode_bin(W, H, c)), 4096000)
+
+    def test_portrait_splash_renders_800x1280_with_bottom_right_digits(self):
+        pw, ph, pbase = st.load_art(portrait=True)
+        self.assertEqual((pw, ph), (800, 1280))
+        pc = st.render_splash(fake_stock(10), "5.4.0.5", portrait=True)
+        self.assertEqual(len(pc), 800 * 1280 * 4)
+        # Digits shifted by (-480, +480) to bottom-right of 800x1280 (right edge x=777, y~1230).
+        lit = [pc[(1230 * pw + x) * 4] > 180 for x in range(520, 800)]
+        self.assertEqual(max(i for i, v in enumerate(lit) if v) + 520, 777)
+
+    def test_version_overlay_png_is_transparent_outside_glyphs(self):
+        vw, vh, vpx = st.render_version_overlay(fake_stock(10), "5.4.0.5")
+        self.assertEqual((vw, vh), (280, 140))
+        # Top-left corner of the 280x140 box is fully transparent; glyph stroke has high alpha.
+        self.assertEqual(vpx[3], 0)
+        self.assertGreaterEqual(max(vpx[3::4]), 240)
+        with tempfile.TemporaryDirectory() as d:
+            stock = os.path.join(d, "stock.bin")
+            ver_png = os.path.join(d, "ver.png")
+            por_png = os.path.join(d, "portrait.png")
+            st._write(stock, st.encode_bin(W, H, fake_stock(10)[2]))
+            st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.5",
+                     "--version-png", ver_png, "--portrait-png", por_png])
+            rw, rh, rpx = st.read_png(ver_png)
+            self.assertEqual((rw, rh), (280, 140))
+            self.assertEqual(rpx, vpx)
+            self.assertEqual(st.read_png(por_png)[:2], (800, 1280))
 
     def test_recovery(self):
         stock = fake_stock(0)
@@ -109,47 +242,29 @@ class Presets(unittest.TestCase):
 
     def test_drawn_digits(self):
         # 5.3.0.4 shipped a splash reading "5.3.0.3": the stock art has no "4".
-        c = st.render_splash(fake_stock(10), "5.3.0.4")
+        c = st.render_splash(fake_stock(10), "5.3.0.4", art=flat_art(10, 10, 10))
         at = lambda x, y: c[(y * W + x) * 4]  # noqa: E731
-        lit = [at(x, 762) > 60 for x in range(1000, 1280)]  # the 4's bar row
+        lit = [at(x, 762) > 120 for x in range(1000, 1280)]  # the 4's bar row
         self.assertEqual(sum(a and not b for a, b in zip(lit, [False] + lit)), 7)
         self.assertEqual(max(i for i, v in enumerate(lit) if v) + 1000, 1257)
-        self.assertGreater(at(1249, 740), 100)              # 4: stem
-        self.assertEqual(at(1238, 735), 10)                 # 4: open left of the diagonal
-        self.assertLessEqual(max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(720, 780)), 126)
-        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7", "5.4.0.2", "5.4.0.3", "5.4.6.8", "5.4.9.0"):
+        self.assertGreater(at(1249, 740), 200)              # 4: stem
+        self.assertLessEqual(at(1238, 735), 10)             # 4: open left of the diagonal
+        self.assertLessEqual(max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(720, 780)), 246)
+        for v in ("5.3.0.1", "5.3.0.7", "5.4.1.7", "5.4.0.1", "5.4.0.2", "5.4.0.5"):
             st.render_splash(fake_stock(10), v)
 
-    def test_all_digits_and_540_stock_versions(self):
-        # 5.4.0 stock splash places "4" (not "3") at columns 1172..1207. Put a bright
-        # sentinel value (240) there to prove rendering "3" never blits from stock 5.4.0 "4".
-        w, h, px = fake_stock(10)
-        for y in range(727, 775):
-            for x in range(1172, 1207):
-                px[(y * W + x) * 4:(y * W + x) * 4 + 4] = bytes((240, 240, 240, 255))
-        stock_540 = (w, h, px)
-
-        # Render 5.4.0.2 and 5.4.0.3 cleanly on 5.4.0 stock art.
-        for ver in ("5.4.0.2", "5.4.0.3", "5.4.0.6", "5.4.0.8", "5.4.0.9"):
-            c = st.render_splash(stock_540, ver)
-            self.assertEqual(len(st.encode_bin(W, H, c)), 4096000)
-            # Last digit sits in x=1228..1258 and must be drawn with <= DIGIT_GREY (never the 240 sentinel).
-            last_max = max(c[(y * W + x) * 4] for x in range(1228, 1258) for y in range(727, 775))
-            self.assertGreater(last_max, 100, ver)
-            self.assertLessEqual(last_max, st.DIGIT_GREY, ver)
-
-        # Every single digit 0-9 and '.' renders without error and paints distinct pixels.
-        rendered = {}
-        for d in "0123456789":
-            c = st.render_splash(stock_540, d)
-            patch = bytes(c[(y * W + x) * 4] for y in range(727, 775) for x in range(1228, 1258))
-            self.assertTrue(any(v > 60 for v in patch), d)
-            rendered[d] = patch
-        self.assertEqual(len(set(rendered.values())), 10)
+        c2 = st.render_splash(fake_stock(10), "5.4.0.2", art=flat_art(10, 10, 10))
+        at2 = lambda x, y: c2[(y * W + x) * 4]  # noqa: E731
+        self.assertGreater(at2(1243, 730), 200)             # 2: top arc
+        self.assertLessEqual(at2(1243, 742), 10)            # 2: hollow bowl
+        self.assertGreater(at2(1243, 771), 200)             # 2: bottom bar
+        self.assertLessEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(727, 775)), 246)
+        self.assertLessEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(700, 725)), 10)
+        self.assertLessEqual(max(at2(x, y) for x in range(1228, 1258) for y in range(777, 799)), 10)
 
     def test_unknown_version_glyph(self):
         with self.assertRaises(ValueError):
-            st.render_splash(fake_stock(10), "5.3.x")
+            st.render_splash(fake_stock(10), "5.3.6")
         with self.assertRaises(SystemExit):  # no stale default version
             st.main(["render", "--preset", "enginex", "--stock", "x.bin", "--bin", "y.bin"])
 
@@ -211,13 +326,50 @@ class Presets(unittest.TestCase):
             self.assertEqual(st._read(p("out-rec.bin")), bytes(cw_rec))
             self.assertEqual(st.read_png(p("rec.png"))[2], rec_px)
 
-        # build-release.sh must render splash.bin per official image group rather than reusing SC5000's.
+        # build-release.sh renders each official group's own EngineX lockup splash.bin (from that group's
+        # stock splash, so its panel orientation is kept) and repacks it; the recovery splash stays stock.
+        # 5.4.0.4: the maintainer reverted 8a2bd3cf4 so the deck shows EngineX from power-on.
         repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         with open(os.path.join(repo, "tools", "az01-packer", "build-release.sh"), encoding="utf-8") as f:
             script = f.read()
         self.assertIn("$FW/$base-$BASE-Update.img", script)
         self.assertIn("$WORK/$base-splash.bin", script)
         self.assertNotIn('--splash "$WORK/splash.bin"', script)
+        build_fn = script.split("build()", 1)[1]
+        self.assertIn('render --preset enginex-logo --stock "$WORK/$base-stock-splash.bin"', build_fn)
+        self.assertIn('--splash "$WORK/$base-splash.bin"', build_fn)
+        self.assertNotIn("--recoverysplash", build_fn)
+        self.assertIn("tools/splash/splash_tool.py render --preset enginex-logo", script.split("build()", 1)[0])
+
+    def test_logo_preset_is_the_start_animation_first_frame(self):
+        # The firmware splash, Engine's SplashScreen.png and the animation's first frame are one picture:
+        # the prologue logo.png with this version's grey digits (5.4.0.4: the animation opens on it).
+        stock = fake_stock(10)
+        for portrait, art, (x0, y0, bg) in ((False, st.LOGO_ART, (1060, 700, (10, 10, 10))),
+                                            (True, st.LOGO_PORTRAIT_ART, (580, 1180, (0, 0, 0)))):
+            aw, ah, apx = st.read_png(art)
+            got = st.render_logo_splash(stock, "5.4.0.4", portrait=portrait)
+            self.assertEqual(len(got), aw * ah * 4)
+            # outside the version strip it is the logo art, byte for byte
+            for y in (0, y0 - 1, ah - 1):
+                for x in (0, x0 - 1, aw // 2):
+                    o = (y * aw + x) * 4
+                    self.assertEqual(got[o:o + 4], apx[o:o + 4], (portrait, x, y))
+            # the strip carries grey digits over the stage colour
+            strip = st.render_prologue_version(stock, "5.4.0.4")
+            ref = st.stamp_prologue_strip(bytearray(apx), aw, ah, strip, x0, y0, bg)
+            self.assertEqual(bytes(got), bytes(ref))
+            lit = sum(1 for y in range(y0, ah) for x in range(x0, aw) if got[(y * aw + x) * 4] > 60)
+            self.assertGreater(lit, 300, "version digits missing")
+        with tempfile.TemporaryDirectory() as d:
+            st._write(os.path.join(d, "stock.bin"), st.encode_bin(W, H, stock[2]))
+            st.main(["render", "--preset", "enginex-logo", "--stock", os.path.join(d, "stock.bin"), "--version", "5.4.0.4",
+                     "--png", os.path.join(d, "l.png"), "--portrait-png", os.path.join(d, "p.png"), "--bin", os.path.join(d, "l.bin")])
+            lw, lh, lpx = st.read_png(os.path.join(d, "l.png"))
+            self.assertEqual((lw, lh), (W, H))
+            self.assertEqual(bytes(lpx), bytes(st.render_logo_splash(stock, "5.4.0.4")))
+            self.assertEqual(st.read_png(os.path.join(d, "p.png"))[:2], (st.PORTRAIT_W, st.PORTRAIT_H))
+            self.assertEqual(st._read(os.path.join(d, "l.bin")), bytes(st.encode_bin(W, H, lpx)))
 
 
 

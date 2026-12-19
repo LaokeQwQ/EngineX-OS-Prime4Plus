@@ -25,13 +25,26 @@ func (s *Server) fxSelectorReadyFile() string {
 	return "/run/enginex-fx-selector.ready"
 }
 
+func fxSelectorValidReady(body string) bool {
+	fields := strings.Fields(body)
+	if len(fields) != 2 || fields[0] != "armhf-px-v2" {
+		return false
+	}
+	switch fields[1] {
+	case "JC11", "JC16", "JP11", "JC11S", "JP11S", "JP20", "JP21":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) fxSelectorAvailable() bool {
 	i, err := os.Stat(s.fxSelectorReadyFile())
 	if err != nil || time.Since(i.ModTime()) >= 2*time.Second {
 		return false
 	}
 	b, err := os.ReadFile(s.fxSelectorReadyFile())
-	return err == nil && strings.TrimSpace(string(b)) == "armhf-px-v2 JC11"
+	return err == nil && fxSelectorValidReady(string(b))
 }
 
 // The hook writes this heartbeat once a second while each channel's filter knob can play

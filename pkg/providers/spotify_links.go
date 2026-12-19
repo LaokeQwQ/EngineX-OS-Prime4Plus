@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -16,8 +15,7 @@ import (
 // page carries the track list. They are fetched once and kept in LinksPath.
 
 var (
-	spURLPathRe  = regexp.MustCompile(`^/(?:intl-[a-z-]+/)?(?:embed/)?(playlist|album)/([0-9A-Za-z]{22})(?:/|$)`)
-	spURIRe      = regexp.MustCompile(`^spotify:(playlist|album):([0-9A-Za-z]{22})$`)
+	spLinkRe     = regexp.MustCompile(`(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[/:]([0-9A-Za-z]{22})`)
 	spNextDataRe = regexp.MustCompile(`(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
 )
 
@@ -31,32 +29,10 @@ type spLinked struct {
 func ParseSpotifyLinks(text string) [][2]string {
 	var out [][2]string
 	seen := map[string]bool{}
-	tokens := strings.FieldsFunc(text, func(r rune) bool {
-		return r <= ' ' || r == '"' || r == '\'' || r == '<' || r == '>' || r == '(' || r == ')' || r == '[' || r == ']' || r == ',' || r == ';'
-	})
-	for _, tok := range tokens {
-		tok = strings.TrimRight(tok, ".,!?)")
-		var kind, id string
-		if m := spURIRe.FindStringSubmatch(tok); m != nil {
-			kind, id = m[1], m[2]
-		} else {
-			cand := tok
-			if strings.HasPrefix(strings.ToLower(cand), "open.spotify.com/") {
-				cand = "https://" + cand
-			}
-			u, err := url.Parse(cand)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !strings.EqualFold(u.Hostname(), "open.spotify.com") {
-				continue
-			}
-			m := spURLPathRe.FindStringSubmatch(u.Path)
-			if m == nil {
-				continue
-			}
-			kind, id = m[1], m[2]
-		}
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, [2]string{kind, id})
+	for _, m := range spLinkRe.FindAllStringSubmatch(text, -1) {
+		if !seen[m[2]] {
+			seen[m[2]] = true
+			out = append(out, [2]string{m[1], m[2]})
 		}
 	}
 	return out
@@ -66,34 +42,10 @@ func (s *Spotify) linked() []spLinked {
 	if s.LinksPath == "" {
 		return nil
 	}
-	st, err := os.Stat(s.LinksPath)
-	if err != nil {
-		s.mu.Lock()
-		s.linksCache = spotifyLinksCache{}
-		s.mu.Unlock()
-		return nil
-	}
-	s.mu.Lock()
-	lc := s.linksCache
-	if lc.valid && lc.path == s.LinksPath && lc.info != nil &&
-		os.SameFile(lc.info, st) && lc.info.Size() == st.Size() && lc.info.ModTime().Equal(st.ModTime()) {
-		cached := lc.links
-		s.mu.Unlock()
-		return cached
-	}
-	s.mu.Unlock()
 	var v []spLinked
 	if b, err := os.ReadFile(s.LinksPath); err == nil {
-		_ = json.Unmarshal(b, &v)
+		json.Unmarshal(b, &v)
 	}
-	s.mu.Lock()
-	s.linksCache = spotifyLinksCache{
-		path:  s.LinksPath,
-		info:  st,
-		links: v,
-		valid: true,
-	}
-	s.mu.Unlock()
 	return v
 }
 
@@ -191,24 +143,7 @@ func (s *Spotify) SetLinks(ctx context.Context, text string) (int, error) {
 	if s.LinksPath == "" {
 		return 0, errors.New("spotify: no place to save links")
 	}
-	if err := SaveJSON(s.LinksPath, all); err != nil {
-		return 0, err
-	}
-	if st, err := os.Stat(s.LinksPath); err == nil {
-		s.mu.Lock()
-		s.linksCache = spotifyLinksCache{
-			path:  s.LinksPath,
-			info:  st,
-			links: all,
-			valid: true,
-		}
-		s.mu.Unlock()
-	} else {
-		s.mu.Lock()
-		s.linksCache = spotifyLinksCache{}
-		s.mu.Unlock()
-	}
-	return len(all), nil
+	return len(all), SaveJSON(s.LinksPath, all)
 }
 
 func (s *Spotify) linkedPlaylists() []Playlist {
@@ -222,7 +157,7 @@ func (s *Spotify) linkedPlaylists() []Playlist {
 func (s *Spotify) linkedTracks(id string) ([]Track, bool) {
 	for _, v := range s.linked() {
 		if v.ID == id {
-			return append([]Track(nil), v.Tracks...), true
+			return v.Tracks, true
 		}
 	}
 	return nil, false

@@ -557,16 +557,19 @@ func TestCDJMediaListsAndLoadsWithItsAnalysis(t *testing.T) {
 	if !strings.Contains(strings.Join(ui.Sources, ","), rekordboxScope) || ui.RekordboxName != "CDJ-3000" {
 		t.Fatalf("source for the CDJ's media: %+v", ui)
 	}
-	var lists tidalList
-	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
-	var got []string
-	for _, raw := range lists.Items {
-		var p tidalPlaylist
-		json.Unmarshal(raw, &p)
-		got = append(got, p.Title)
-	}
-	if !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|CDJ-3000 #2 USB / Folder / Nested / 同名") {
+	// The medium shows its top level next to its name, and its folders open one at a time.
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|▸ CDJ-3000 #2 USB / Folder") {
 		t.Fatalf("lists: %v", got)
+	}
+	e.open(t, "▸ CDJ-3000 #2 USB / Folder")
+	e.open(t, "▸ Nested")
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|同名" {
+		t.Fatalf("inside the folders: %v", got)
+	}
+	e.open(t, "← Back")
+	e.open(t, "← Back")
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks") {
+		t.Fatalf("back at the top: %v", got)
 	}
 	// The fixture's CDJ analysed only its WAV; its FLAC gets the same analysis files.
 	key := rbxMediaKey("127.63.0.7", 3)
@@ -608,7 +611,9 @@ func TestCDJMediaListsAndLoadsWithItsAnalysis(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "two.flac")
 	os.WriteFile(src, testfixture.FLAC(), 0o644)
 	rbxHeader(src, &want)
-	p, _ := enginedb.EncodePerformance(want, a)
+	// A CDJ's track is read on demand while the deck waits for it: the exact source grid
+	// (Rules 9 fitting belongs to rb-bridge's background import of a stick in this deck).
+	p, _ := enginedb.EncodePerformanceOnDemand(want, a)
 	if len(blobs) != 5 || len(p.Beats) == 0 || len(p.QuickCues) == 0 || !bytes.Equal(blobs[2], p.Beats) || !bytes.Equal(blobs[3], p.QuickCues) || !bytes.Equal(blobs[1], p.Overview) {
 		t.Fatalf("the CDJ's analysis is not what its ANLZ files give: %d blobs", len(blobs))
 	}
@@ -948,7 +953,7 @@ func TestRekordboxAnalysisCacheEnforcesBudgetAcrossDisjointPlaylists(t *testing.
 	rbxCacheMu.Unlock()
 
 	writeBundle := func(id int64, hexAlias string, age time.Time) {
-		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true)
+		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true, false)
 		out := rbxAnalysisPath(id)
 		_ = os.Link(out+".perf", filepath.Join(rbxAnalysisDir, hexAlias+".perf"))
 		_ = rbxWriteCache(filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover"), []byte("cover-bytes"))
@@ -1183,5 +1188,61 @@ func TestRekordboxPublishFailsWhenPerfWriteFails(t *testing.T) {
 				t.Fatalf("partial %s left behind", tmp)
 			}
 		}
+	}
+}
+
+func TestIssue395RetainsChargesForReplacedHardlinkedPerf(t *testing.T) {
+	oldDir, oldBudget, oldMinFree := rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree
+	rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = t.TempDir(), 700, 0
+	t.Cleanup(func() {
+		rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = oldDir, oldBudget, oldMinFree
+	})
+	payload := bytes.Repeat([]byte("a"), 250)
+	path := rbxAnalysisPath(11) + ".perf"
+	if !rbxWriteCache(path, payload) {
+		t.Fatal("first perf publish")
+	}
+	alias := filepath.Join(rbxAnalysisDir, strings.Repeat("1", 40)+".perf")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(100, 0)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if !rbxWriteCache(path, bytes.Repeat([]byte("b"), len(payload))) {
+		t.Fatal("replacement perf publish")
+	}
+	out := filepath.Join(rbxAnalysisDir, "22.cover")
+	if !rbxWriteCache(out, payload) {
+		t.Fatal("cover publish under pressure")
+	}
+	if _, err := os.Stat(alias); !os.IsNotExist(err) {
+		t.Fatalf("old detached .perf alias was not reclaimed: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("new .perf was wrongly evicted: %v", err)
+	}
+	if got := testRbxDirBytes(t, rbxAnalysisDir); got > rbxAnalysisCacheBudget {
+		t.Fatalf("cache bytes=%d > budget=%d", got, rbxAnalysisCacheBudget)
+	}
+}
+
+func TestIssue395UnknownFreeSpaceRejectsWriteWithoutEviction(t *testing.T) {
+	oldDir, oldBudget, oldMinFree, oldFree := rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree, rbxAnalysisFreeBytes
+	rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = t.TempDir(), 20, 10
+	rbxAnalysisFreeBytes = func(string) (int64, bool) { return 0, false }
+	t.Cleanup(func() {
+		rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree, rbxAnalysisFreeBytes = oldDir, oldBudget, oldMinFree, oldFree
+	})
+	kept := filepath.Join(rbxAnalysisDir, "11.cover")
+	if err := os.WriteFile(kept, bytes.Repeat([]byte("a"), 20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rbxWriteCache(filepath.Join(rbxAnalysisDir, "22.cover"), []byte("a")) {
+		t.Fatal("write succeeded without a trustworthy free-space metric")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("unknown free space evicted valid cache: %v", err)
 	}
 }

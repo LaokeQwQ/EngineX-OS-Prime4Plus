@@ -1,0 +1,13 @@
+frame,seconds,event
+0,0.0000,start: centre (dry)
+46336,0.9653,knob left: pre-echo
+162560,3.3867,left style: reverse reverb
+220544,4.5947,knob centre
+232192,4.8373,knob right: echo 3/4
+301824,6.2880,hot cue to beat 3 (new generation), knob left: reverse reverb
+394752,8.2240,scratch: future unknown
+418048,8.7093,platter released (new generation)
+441216,9.1920,left style: pre-echo 1/2
+487680,10.1600,1-beat loop in (new generation)
+557312,11.6107,loop out (new generation), knob right: reverse delay
+650240,13.5467,knob centre

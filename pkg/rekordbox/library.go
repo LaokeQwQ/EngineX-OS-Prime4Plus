@@ -37,6 +37,7 @@ type Track struct {
 	RecordHash         string
 	StartOffsetSamples int   `json:",omitempty"`
 	Cues               []Cue `json:",omitempty"`
+	ColorID            uint8 `json:",omitempty"` // DeviceSQL track color; zero is unassigned.
 }
 
 // Metadata is the editable library metadata that Engine can carry from a deck
@@ -60,12 +61,16 @@ type Library struct {
 	Playlists      []Playlist
 	Artwork        map[uint32]string
 	Keys           map[uint32]string
-	Columns        [][]byte // unknown browse-column definitions retained verbatim
-	DjayOneLibrary bool     // exportLibrary.db contains Algoriddim djay vendor tables (djay_content / djay_migrations)
+	Colors         map[uint32]string `json:",omitempty"`
+	Columns        [][]byte          // unknown browse-column definitions retained verbatim
+	DjayOneLibrary bool              // exportLibrary.db contains Algoriddim djay vendor tables (djay_content / djay_migrations)
 }
 
 func RecordHash(t Track) string {
 	t.RecordHash = ""
+	// Keep the historical fingerprint of every existing track. The DeviceSQL
+	// raw-row digest already includes the color byte.
+	t.ColorID = 0
 	if math.IsNaN(t.BPM) || math.IsInf(t.BPM, 0) || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
 		return hashRecordBytes(nil)
 	}
@@ -271,6 +276,9 @@ func appendTrackJSON(b []byte, t Track) []byte {
 			b = appendCueJSON(b, c)
 		}
 		b = append(b, ']')
+	}
+	if t.ColorID != 0 {
+		b = appendJSONUint(appendJSONField(b, &first, "ColorID"), uint64(t.ColorID))
 	}
 	return append(b, '}')
 }

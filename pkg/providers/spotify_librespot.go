@@ -51,6 +51,7 @@ type spotifyNative interface {
 }
 
 type spotifyProtocol struct {
+	credentials  spotifyCredentials
 	username     string
 	ap           *ap.Accesspoint
 	login        *login5.Login5
@@ -84,68 +85,18 @@ func (s *Spotify) deviceID() string {
 	if s.CredsPath != "" {
 		stateDir = filepath.Dir(s.CredsPath)
 	}
-	s.mu.Lock()
-	if s.cachedDeviceID != "" && s.cachedDeviceDir == stateDir {
-		id := s.cachedDeviceID
-		s.mu.Unlock()
-		return id
-	}
-	s.mu.Unlock()
-	id, err := LoadSpotifyDeviceID(stateDir)
-	if err == nil && id != "" {
-		s.mu.Lock()
-		s.cachedDeviceDir = stateDir
-		s.cachedDeviceID = id
-		s.mu.Unlock()
-	}
+	id, _ := LoadSpotifyDeviceID(stateDir)
 	return id
 }
-
-func (s *Spotify) invalidateCredsCache() {
-	s.mu.Lock()
-	s.credsCache = spotifyCredsCache{}
-	s.mu.Unlock()
-}
-
 func (s *Spotify) storedCredentials() (spotifyCredentials, error) {
-	var zero spotifyCredentials
-	if s.CredsPath == "" {
-		return zero, os.ErrNotExist
-	}
-	devID := s.deviceID()
-	st, err := os.Stat(s.CredsPath)
-	if err != nil {
-		s.invalidateCredsCache()
-		return zero, err
-	}
-	s.mu.Lock()
-	cc := s.credsCache
-	if cc.valid && cc.path == s.CredsPath && cc.deviceID == devID && cc.info != nil &&
-		os.SameFile(cc.info, st) && cc.info.Size() == st.Size() && cc.info.ModTime().Equal(st.ModTime()) {
-		c := cc.creds
-		s.mu.Unlock()
-		return c, nil
-	}
-	s.mu.Unlock()
+	var c spotifyCredentials
 	b, err := os.ReadFile(s.CredsPath)
 	if err != nil {
-		s.invalidateCredsCache()
-		return zero, err
+		return c, err
 	}
-	var c spotifyCredentials
-	if json.Unmarshal(b, &c) != nil || c.Username == "" || len(c.Data) == 0 || c.DeviceID != devID {
-		s.invalidateCredsCache()
-		return zero, errors.New("spotify: invalid stored credentials")
+	if json.Unmarshal(b, &c) != nil || c.Username == "" || len(c.Data) == 0 || c.DeviceID != s.deviceID() {
+		return c, errors.New("spotify: invalid stored credentials")
 	}
-	s.mu.Lock()
-	s.credsCache = spotifyCredsCache{
-		path:     s.CredsPath,
-		deviceID: devID,
-		info:     st,
-		creds:    c,
-		valid:    true,
-	}
-	s.mu.Unlock()
 	return c, nil
 }
 func (s *Spotify) HasStoredCredentials() bool { _, err := s.storedCredentials(); return err == nil }
@@ -189,9 +140,21 @@ func (s *Spotify) retrieveClientToken(ctx context.Context) (string, error) {
 	return out.GetGrantedToken().GetToken(), nil
 }
 
-// connectProtocol is called with nativeMu held, so replacement/logout cannot race
-// an in-flight authentication or resurrect a session after logout.
-func (s *Spotify) connectProtocol(ctx context.Context, token Token, username string, blob []byte) (_ spotifyNative, err error) {
+// Existing protocol users serialize saves under nativeMu. A PKCE candidate
+// instead dials without publishing any credential or touching the live session.
+func (s *Spotify) connectProtocol(ctx context.Context, token Token, username string, blob []byte) (spotifyNative, error) {
+	n, err := s.dialProtocol(ctx, token, username, blob)
+	if err != nil {
+		return nil, err
+	}
+	if err := SaveJSON(s.CredsPath, n.credentials); err != nil {
+		n.Close()
+		return nil, err
+	}
+	return n, nil
+}
+
+func (s *Spotify) dialProtocol(ctx context.Context, token Token, username string, blob []byte) (_ *spotifyProtocol, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	id := s.deviceID()
@@ -256,85 +219,11 @@ func (s *Spotify) connectProtocol(ctx context.Context, token Token, username str
 	if err != nil {
 		return nil, errors.New("spotify: storage initialization failed")
 	}
-	creds := spotifyCredentials{a.Username(), a.StoredCredentials(), id}
-	if err = SaveJSON(s.CredsPath, creds); err != nil {
-		return nil, err
-	}
-	if st, statErr := os.Stat(s.CredsPath); statErr == nil {
-		s.mu.Lock()
-		s.credsCache = spotifyCredsCache{
-			path:     s.CredsPath,
-			deviceID: id,
-			info:     st,
-			creds:    creds,
-			valid:    true,
-		}
-		s.mu.Unlock()
-	} else {
-		s.invalidateCredsCache()
-	}
+	n.credentials = spotifyCredentials{a.Username(), a.StoredCredentials(), id}
 	n.login = l
 	n.sp = sp
 	n.key = audio.NewAudioKeyProvider(log, a)
 	return n, nil
-}
-
-func (s *Spotify) acquireNative(ctx context.Context) (spotifyNative, uint64, error) {
-	s.nativeMu.Lock()
-	defer s.nativeMu.Unlock()
-	if s.nativeClosed {
-		return nil, 0, errors.New("spotify: session closed; login required")
-	}
-	if s.native != nil {
-		select {
-		case <-s.native.Done():
-			s.native.Close()
-			s.native = nil
-			s.nativeGen++
-		default:
-			return s.native, s.nativeGen, nil
-		}
-	}
-	s.mu.Lock()
-	tok := s.Token
-	s.mu.Unlock()
-	loginToken := tok
-	hasCreds := s.HasStoredCredentials()
-	if hasCreds {
-		loginToken = Token{}
-	}
-	if loginToken.AccessToken == "" && !hasCreds {
-		return nil, 0, errors.New("spotify: please log in via Spotify Connect or QR code on the deck first")
-	}
-	var (
-		n   spotifyNative
-		err error
-	)
-	if s.nativeFactory != nil {
-		n, err = s.nativeFactory(ctx)
-	} else {
-		n, err = s.connectProtocol(ctx, loginToken, tok.Username, nil)
-	}
-	if err != nil {
-		return nil, 0, err
-	}
-	s.native = n
-	s.nativeGen++
-	return n, s.nativeGen, nil
-}
-
-func (s *Spotify) resetNativeIfGen(gen uint64, expected spotifyNative) {
-	s.nativeMu.Lock()
-	var old spotifyNative
-	if s.native == expected && s.nativeGen == gen {
-		old = s.native
-		s.native = nil
-		s.nativeGen++
-	}
-	s.nativeMu.Unlock()
-	if old != nil {
-		old.Close()
-	}
 }
 
 func (s *Spotify) withNative(ctx context.Context, fn func(spotifyNative) error) error {
@@ -345,18 +234,61 @@ func (s *Spotify) withNative(ctx context.Context, fn func(spotifyNative) error) 
 		if _, err := s.authorization(ctx); err != nil {
 			return err
 		}
+		s.mu.Lock()
+		tok = s.Token
+		s.mu.Unlock()
 	}
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeClosed {
+		return errors.New("spotify: session closed; login required")
+	}
+	s.mu.Lock()
+	tok = s.Token
+	s.mu.Unlock()
 	for attempt := 0; attempt < 2; attempt++ {
-		n, gen, err := s.acquireNative(ctx)
-		if err != nil {
-			return err
+		if s.native != nil {
+			select {
+			case <-s.native.Done():
+				s.native.Close()
+				s.native = nil
+			default:
+			}
 		}
-		err = fn(n)
+		if s.native == nil {
+			loginToken := tok
+			if s.HasStoredCredentials() {
+				loginToken = Token{}
+			}
+			if loginToken.AccessToken == "" && !s.HasStoredCredentials() {
+				return errors.New("spotify: please log in via Spotify Connect or QR code on the deck first")
+			}
+			var err error
+			if s.nativeFactory != nil {
+				s.native, err = s.nativeFactory(ctx)
+			} else {
+				s.native, err = s.connectProtocol(ctx, loginToken, tok.Username, nil)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// Network operations must not serialize unrelated reads or block logout.
+		active := s.native
+		err := func() error {
+			s.nativeMu.Unlock()
+			defer s.nativeMu.Lock()
+			return fn(active)
+		}()
 		var ne net.Error
 		if err == nil || (!errors.Is(err, ap.ErrAccesspointClosed) && !errors.As(err, &ne)) || ctx.Err() != nil {
 			return err
 		}
-		s.resetNativeIfGen(gen, n)
+		if s.nativeClosed || s.native != active {
+			return err
+		}
+		s.native.Close()
+		s.native = nil
 		if attempt == 1 {
 			return err
 		}
@@ -376,44 +308,125 @@ func (s *Spotify) ConnectZeroconf(ctx context.Context, username string, blob []b
 	if !s.nativeMu.TryLock() {
 		return ErrSpotifyPairingBusy
 	}
+	defer s.nativeMu.Unlock()
 	if s.nativeClosed {
-		s.nativeMu.Unlock()
 		return errors.New("spotify: session closed")
 	}
 	n, err := s.connectProtocol(ctx, Token{}, username, blob)
-	s.nativeMu.Unlock()
 	if err != nil {
 		return err
 	}
-
-	s.saveMu.Lock()
-	s.nativeMu.Lock()
-	if s.nativeClosed {
-		s.nativeMu.Unlock()
-		s.saveMu.Unlock()
-		n.Close()
-		return errors.New("spotify: session closed")
-	}
-	if s.TokenPath != "" {
-		if rmErr := os.Remove(s.TokenPath); rmErr != nil && !os.IsNotExist(rmErr) {
-			s.nativeMu.Unlock()
-			s.saveMu.Unlock()
-			n.Close()
-			return rmErr
-		}
-	}
+	s.invalidateLoginLocked()
 	s.mu.Lock()
 	s.Token = Token{}
+	if s.TokenPath != "" {
+		err = os.Remove(s.TokenPath)
+		if os.IsNotExist(err) {
+			err = nil
+		}
+	}
 	s.mu.Unlock()
-	old := s.native
+	if err != nil {
+		n.Close()
+		return err
+	}
+
+	if s.native != nil {
+		s.native.Close()
+	}
 	s.native = n
-	s.nativeGen++
-	s.nativeMu.Unlock()
-	s.saveMu.Unlock()
-	if old != nil {
-		old.Close()
+	return nil
+}
+
+// Install a fully authenticated login. Keep the previous reusable AP credential
+// until the token rename succeeds. Both live replacements use same-filesystem
+// rename; on an ordinary I/O failure restore the exact old AP bytes.
+func (s *Spotify) publishLogin(t Token, c *spotifyCredentials) error {
+	if s.CredsPath == "" {
+		return SaveJSON(s.TokenPath, t)
+	}
+	if filepath.Clean(s.CredsPath) == filepath.Clean(s.TokenPath) {
+		return errors.New("spotify: credential paths overlap")
+	}
+	if err := os.MkdirAll(filepath.Dir(s.CredsPath), 0700); err != nil {
+		return err
+	}
+	// Keep at most one small credential in memory for rollback. In particular,
+	// never leave a forgotten copy of the old account in a temp dir after a reboot.
+	var old []byte
+	var err error
+	if info, statErr := os.Lstat(s.CredsPath); statErr == nil {
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return errors.New("spotify: invalid existing AP credential file")
+		}
+		old, err = os.ReadFile(s.CredsPath)
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if c == nil && old == nil {
+		return SaveJSON(s.TokenPath, t)
+	}
+	var tokenTmp string
+	if s.TokenPath != "" {
+		parent := filepath.Dir(s.TokenPath)
+		if err := os.MkdirAll(parent, 0700); err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp(parent, ".spotify-login-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		tokenTmp = filepath.Join(dir, "token")
+		if err := SaveJSON(tokenTmp, t); err != nil {
+			return err
+		}
+	}
+	if c != nil {
+		err = SaveJSON(s.CredsPath, c)
+	} else if old != nil {
+		err = os.Remove(s.CredsPath)
+	}
+	if err != nil {
+		return err
+	}
+	if tokenTmp != "" {
+		err = os.Rename(tokenTmp, s.TokenPath)
+	}
+	if err != nil {
+		var undo error
+		if old != nil {
+			// Keep mode 0600 and restore atomically, including legacy formatting.
+			var f *os.File
+			f, undo = os.CreateTemp(filepath.Dir(s.CredsPath), ".credential-*")
+			if undo == nil {
+				defer os.Remove(f.Name())
+				if _, undo = f.Write(old); undo == nil {
+					undo = f.Sync()
+				}
+				closeErr := f.Close()
+				if undo == nil {
+					undo = closeErr
+				}
+				if undo == nil {
+					undo = os.Rename(f.Name(), s.CredsPath)
+				}
+			}
+		} else if c != nil {
+			undo = os.Remove(s.CredsPath)
+		}
+		return errors.Join(err, undo)
 	}
 	return nil
+}
+
+func (s *Spotify) needsOAuthExchange(t Token) bool {
+	return (s.BaseURL == "" || s.BaseURL == "https://api.spotify.com/v1") &&
+		(s.AccountsURL == "" || s.AccountsURL == "https://accounts.spotify.com") &&
+		(t.Scope == "" || strings.Contains(" "+t.Scope+" ", " streaming "))
 }
 
 // ExchangeOAuthCredentials turns streaming-scoped OAuth into reusable AP login.
@@ -427,10 +440,7 @@ func (s *Spotify) ExchangeOAuthCredentials(ctx context.Context) error {
 	s.mu.Lock()
 	t := s.Token
 	s.mu.Unlock()
-	if (s.BaseURL != "" && !strings.HasPrefix(s.BaseURL, "https://api.spotify.com")) || (s.AccountsURL != "" && s.AccountsURL != "https://accounts.spotify.com") {
-		return nil
-	}
-	if t.Scope != "" && !strings.Contains(" "+t.Scope+" ", " streaming ") {
+	if !s.needsOAuthExchange(t) {
 		return nil
 	}
 	if t.AccessToken == "" {
@@ -444,7 +454,6 @@ func (s *Spotify) ExchangeOAuthCredentials(ctx context.Context) error {
 		s.native.Close()
 	}
 	s.native = n
-	s.nativeGen++
 	return nil
 }
 func (s *Spotify) AcceptToken(ctx context.Context, t Token) error {
@@ -455,32 +464,26 @@ func (s *Spotify) AcceptToken(ctx context.Context, t Token) error {
 }
 func (s *Spotify) Close() {
 	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	s.invalidateLoginLocked()
 	s.nativeClosed = true
-	old := s.native
-	s.native = nil
-	s.nativeGen++
-	s.nativeMu.Unlock()
-	if old != nil {
-		old.Close()
+	if s.native != nil {
+		s.native.Close()
+		s.native = nil
 	}
-	s.invalidateCredsCache()
 }
 func (s *Spotify) Logout() error {
-	s.saveMu.Lock()
-	defer s.saveMu.Unlock()
 	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	s.invalidateLoginLocked()
 	s.nativeClosed = true
-	old := s.native
-	s.native = nil
-	s.nativeGen++
-	s.nativeMu.Unlock()
-	if old != nil {
-		old.Close()
+	if s.native != nil {
+		s.native.Close()
+		s.native = nil
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Token = Token{}
-	s.credsCache = spotifyCredsCache{}
-	s.mu.Unlock()
 	var errs []error
 	for _, p := range []string{s.CredsPath, s.TokenPath} {
 		if p != "" {
@@ -561,7 +564,21 @@ func (s *Spotify) downloadNativeAudio(ctx context.Context, trackID, dstDir strin
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		path, err := s.streamSpotifyCDN(ctx, u, key, trackID, dstDir)
+		body, err := s.fetchSpotifyCDN(ctx, u)
+		if err != nil {
+			last = err
+			continue
+		}
+		dec, err := audio.NewAesAudioDecryptor(bytes.NewReader(body), key)
+		if err != nil {
+			return "", err
+		}
+		// The decryptor reads into the ciphertext buffer and XORs it in place.
+		if _, err = dec.ReadAt(body, 0); err != nil {
+			last = err
+			continue
+		}
+		path, err := writeSpotifyAudio(ctx, body, trackID, dstDir)
 		if err == nil {
 			return path, nil
 		}
@@ -569,8 +586,7 @@ func (s *Spotify) downloadNativeAudio(ctx context.Context, trackID, dstDir strin
 	}
 	return "", last
 }
-
-func (s *Spotify) openSpotifyCDN(ctx context.Context, u string) (*http.Response, error) {
+func (s *Spotify) fetchSpotifyCDN(ctx context.Context, u string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return nil, errors.New("spotify: invalid CDN URL")
@@ -580,34 +596,12 @@ func (s *Spotify) openSpotifyCDN(ctx context.Context, u string) (*http.Response,
 	if err != nil {
 		return nil, errors.New("spotify: CDN request failed")
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
 		return nil, fmt.Errorf("spotify: CDN HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength > maxSpotifyAudioBytes {
-		resp.Body.Close()
-		return nil, errors.New("spotify: audio response too large")
-	}
-	return resp, nil
-}
-
-func (s *Spotify) streamSpotifyCDN(ctx context.Context, u string, key []byte, trackID, dstDir string) (string, error) {
-	resp, err := s.openSpotifyCDN(ctx, u)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	return streamSpotifyAudio(ctx, resp.Body, resp.ContentLength, key, trackID, dstDir)
-}
-
-func (s *Spotify) fetchSpotifyCDN(ctx context.Context, u string) ([]byte, error) {
-	resp, err := s.openSpotifyCDN(ctx, u)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSpotifyAudioBytes+1))
-	if len(body) > maxSpotifyAudioBytes {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, (256<<20)+1))
+	if len(body) > 256<<20 {
 		return nil, errors.New("spotify: audio response too large")
 	}
 	return body, err

@@ -1,0 +1,18 @@
+{
+  "id": "keyboard-hebrew",
+  "name": "Hebrew Keyboard",
+  "version": "1.0.0",
+  "author": "EngineX Official",
+  "category": "keyboard",
+  "description": "Adds the Hebrew on-screen keyboard layout and an OFL Hebrew font to EngineX OS.",
+  "official": true,
+  "license": "GPL-3.0-or-later",
+  "qmlFiles": {
+    "keyboard_layouts/he_IL/main.qml": "keyboard_layouts/he_IL/main.qml",
+    "keyboard_layouts/he_IL/numbers.qml": "keyboard_layouts/he_IL/numbers.qml",
+    "keyboard_layouts/he_IL/symbols.qml": "keyboard_layouts/he_IL/symbols.qml"
+  },
+  "assets": {
+    "keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf": "keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf"
+  }
+}

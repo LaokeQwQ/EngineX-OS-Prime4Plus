@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,7 +43,13 @@ func (c *consoleSessions) loadLocked(dir string) {
 	if dir == "" {
 		return
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, consoleSessionsFile)); err == nil && len(b) <= 64<<10 {
+	f, err := os.Open(filepath.Join(dir, consoleSessionsFile))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	const maxSessionBytes = 64 << 10
+	if b, err := io.ReadAll(io.LimitReader(f, maxSessionBytes+1)); err == nil && len(b) <= maxSessionBytes {
 		var saved map[string]time.Time
 		if json.Unmarshal(b, &saved) == nil {
 			for h, exp := range saved {

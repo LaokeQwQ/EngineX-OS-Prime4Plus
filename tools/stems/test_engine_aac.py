@@ -168,6 +168,62 @@ class Round3Tests(unittest.TestCase):
         self.assertEqual(struct.unpack('<Q', records[-1][8:16])[0], x.shape[1])
         self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'), 'the end record comes before the final reply')
 
+    def test_encoder_disconnect_does_not_hang_or_report_completion(self):
+        class Encoder:
+            def session(self):
+                return b'S'
+
+            def encode(self, chunk):
+                return [b'P']
+
+            def finish(self):
+                return [b'E']
+
+        class Output(io.BytesIO):
+            def write(self, data):
+                if data in (b'P', b'E') or (data.startswith(b'E') and len(data) == 16):
+                    raise BrokenPipeError('deck left')
+                return super().write(data)
+
+        # Only AAC writes fail. A small render used to get a false final
+        # reply, a long one stalled forever behind a full 256-slot queue.
+        for blocks in (1, 300):
+            with self.subTest(blocks=blocks):
+                req = request(np.zeros((2, 128 * blocks), dtype='f4'), block=128)
+                out, errors = Output(), []
+
+                def render():
+                    try:
+                        serve(Input(io.BytesIO(req)), out)
+                    except Exception as exc:
+                        errors.append(exc)
+
+                env = {'ENGINEX_STEMS_AAC': '1', 'STEMS_ENCODE_THREAD': '1'}
+                with mock.patch.dict(os.environ, env), \
+                        mock.patch.object(worker, 'engine_encoder', return_value=Encoder()):
+                    job = threading.Thread(target=render, daemon=True)
+                    job.start()
+                    job.join(timeout=5)
+                self.assertFalse(job.is_alive(), 'blocked behind a dead AAC encoder')
+                self.assertEqual(len(errors), 1, 'lost the AAC output error')
+                self.assertIsInstance(errors[0], BrokenPipeError)
+                self.assertEqual(str(errors[0]), 'deck left')
+
+    def test_codec_oserror_still_falls_back_to_pcm(self):
+        encoder = mock.Mock()
+        encoder.session.return_value = b'S'
+        encoder.encode.side_effect = OSError('codec unavailable')
+        req = request(np.zeros((2, 1024), dtype='f4'))
+        plain, out = io.BytesIO(), io.BytesIO()
+        with mock.patch.object(worker, 'engine_encoder', return_value=None):
+            serve(Input(io.BytesIO(req)), plain)
+        with mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '1', 'STEMS_ENCODE_THREAD': '1'}), \
+                mock.patch.object(worker, 'engine_encoder', return_value=encoder):
+            serve(Input(io.BytesIO(req)), out)
+        data, records = split(out.getvalue())
+        self.assertEqual(data, plain.getvalue())
+        self.assertEqual([r[:1] for r in records], [b'S', b'E'])
+
     def test_writes_like_round_2(self):
         # #197 round 4: by default the worker writes like round 2, whose renders the decks took to the end: a flush
         # after each header line (header_write) and one at the end of each reply, so a reply's stems go out with its

@@ -39,10 +39,11 @@ class BH2A9Tests(unittest.TestCase):
                 '  touch "' + str(root / 'demucs_installed') + '"\n'
                 '  exit 0\n'
                 'fi\n'
-                'if [ "${3:-}" = "auto" ] && [ "${4:-}" = "--print-backend" ]; then\n'
+                'if printf "%s\\n" "$*" | grep -q -- "--print-backend"; then\n'
                 '  if [ -f "' + str(root / 'demucs_installed') + '" ]; then echo htdemucs; else echo hpss; fi\n'
                 '  exit 0\n'
                 'fi\n'
+                'if printf "%s\\n" "$*" | grep -q -- "--print-engine"; then echo torch; exit 0; fi\n'
                 'exit 0\n'
             )
             fake_py.chmod(0o755)
@@ -59,6 +60,12 @@ class BH2A9Tests(unittest.TestCase):
             self.assertTrue(pip_log.exists(), 'run-home-worker.sh auto did not attempt pip install demucs')
             self.assertIn('demucs', pip_log.read_text(encoding='utf-8'))
             self.assertIn("'auto', 'demucs', 'htdemucs'", ps1)
+            self.assertIn("[ValidateSet('auto', 'torch')]", ps1)
+            self.assertIn('prepare_mlx', script.read_text(encoding='utf-8'))
+            self.assertIn('prepare_torch', script.read_text(encoding='utf-8'))
+            worker = (STEMS_DIR / 'worker.py').read_text(encoding='utf-8')
+            self.assertIn('--print-backend', worker)
+            self.assertIn('--print-engine', worker)
 
     def test_render_deadline_reader_windows_pipe_and_timeout(self):
         class FakePipe:

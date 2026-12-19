@@ -32,11 +32,24 @@ var gen2Boards = map[string]Board{
 	"rmz2":  {Code: "rmz2", Prefix: "SYSTEMONE", Name: "Rane SYSTEM ONE", Gen2: true},
 }
 
-// boardAliases maps marketing names some fastboot builds report as "product" (#129).
-var boardAliases = map[string]string{
-	"prime4plus": "jc11s",
-	"prime4+":    "jc11s",
+// Match complete model names or image prefixes, not substrings of USB
+// descriptions. Keep "+" distinct from the first generation base model.
+func modelKey(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	name = strings.NewReplacer(" ", "", "-", "", "_", "", "+", "plus").Replace(name)
+	return name
 }
+
+var boardAliases = func() map[string]string {
+	aliases := map[string]string{}
+	for _, group := range []map[string]Board{gen1Boards, gen2Boards} {
+		for code, m := range group {
+			aliases[modelKey(m.Prefix)] = code
+			aliases[modelKey(m.Name)] = code
+		}
+	}
+	return aliases
+}()
 
 // gen1USBIDs maps allowlisted Gen-1 USB VID/PID pairs (packed as uint32(vid)<<16|uint32(pid))
 // to their board code. Gen-1 fastboot may answer "getvar product" with "Variable not implemented".
@@ -56,7 +69,7 @@ var gen1USBIDs = map[uint32]string{
 func BoardCode(raw string) string {
 	code := strings.ToLower(strings.TrimSpace(raw))
 	code = strings.TrimPrefix(code, "inmusic,")
-	if alias, ok := boardAliases[strings.ReplaceAll(code, " ", "")]; ok {
+	if alias, ok := boardAliases[modelKey(code)]; ok {
 		return alias
 	}
 	if _, ok := gen2Boards[code]; ok {
@@ -67,8 +80,8 @@ func BoardCode(raw string) string {
 	}
 	if idx := strings.LastIndexAny(code, "-_/"); idx >= 0 {
 		sub := strings.TrimPrefix(code[idx+1:], "inmusic,")
-		if alias, ok := boardAliases[strings.ReplaceAll(sub, " ", "")]; ok {
-			return alias
+		if key := modelKey(sub); key == "prime4plus" {
+			return "jc11s"
 		}
 		if _, ok := gen2Boards[sub]; ok {
 			return sub

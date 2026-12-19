@@ -1,6 +1,9 @@
 package azimg
 
-import "strings"
+import (
+	"github.com/Cd1s/EngineX-OS/internal/installer/proto"
+	"strings"
+)
 
 var gen1ByCompatible = map[string]Model{
 	"inmusic,jp07": {
@@ -85,27 +88,6 @@ func LookupGen2Prefix(prefix string) (Model, bool) {
 	return m, ok
 }
 
-var boardAliases = map[string]string{
-	"prime4plus": "jc11s",
-	"prime4+":    "jc11s",
-}
-
-func normalizeBoardCode(id string) string {
-	code := strings.ToLower(strings.TrimSpace(id))
-	code = strings.TrimPrefix(code, "inmusic,")
-	if alias, ok := boardAliases[strings.ReplaceAll(code, " ", "")]; ok {
-		return alias
-	}
-	if idx := strings.LastIndexAny(code, "-_/"); idx >= 0 {
-		sub := strings.TrimPrefix(code[idx+1:], "inmusic,")
-		if alias, ok := boardAliases[sub]; ok {
-			return alias
-		}
-		return sub
-	}
-	return code
-}
-
 // LookupModel resolves a board code, compatible string, platform-prefixed fastboot
 // product string (e.g. "rk3288-az05-jp11s", "prime4+"), or release prefix to a Model.
 func LookupModel(id string) (Model, bool) {
@@ -120,7 +102,7 @@ func LookupModel(id string) (Model, bool) {
 		return m, true
 	}
 	lower := strings.ToLower(strings.TrimPrefix(strings.ToLower(key), "inmusic,"))
-	norm := normalizeBoardCode(key)
+	norm := proto.BoardCode(key)
 	for _, m := range gen1ByCompatible {
 		if m.Board == lower || m.Board == norm || strings.EqualFold(m.Prefix, key) {
 			return m, true

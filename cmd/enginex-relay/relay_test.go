@@ -130,7 +130,7 @@ func TestLoginCookieAndPasswordChange(t *testing.T) {
 	if w := do(h, "GET", "/api/config", "", hdr); w.Code != 200 || !strings.Contains(w.Body.String(), `"passwordIsDefault":false`) {
 		t.Fatalf("cookie auth: %d %s", w.Code, w.Body)
 	}
-	if w := do(h, "GET", "/enginex/", "", hdr); !strings.Contains(w.Body.String(), "EngineX OS 控制台") {
+	if w := do(h, "GET", "/enginex/", "", hdr); !strings.Contains(w.Body.String(), "EngineX OS Console") {
 		t.Fatal("panel expected under /enginex/")
 	}
 	hdr["Content-Type"] = "application/json"
@@ -248,7 +248,7 @@ func TestProfileExtraction(t *testing.T) {
 func TestDeezerPostNeedsInput(t *testing.T) {
 	h := newTestServer(t).routes()
 	w := do(h, "POST", "/m/deezer?t=abcdefghijklmnop1234", url.Values{"user": {""}}.Encode(), map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Origin": "null"})
-	if w.Code != 400 || !strings.Contains(w.Body.String(), "请填写") {
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "Enter a Deezer link") {
 		t.Fatalf("%d", w.Code)
 	}
 }
@@ -274,7 +274,7 @@ func TestReviewFixes(t *testing.T) {
 		t.Fatalf("expired token revived: %d", w.Code)
 	}
 	// The console ignores ?key= (no limiter bypass).
-	if w := do(h, "GET", "/?key="+defaultPassword, "", nil); strings.Contains(w.Body.String(), "控制台") {
+	if w := do(h, "GET", "/?key="+defaultPassword, "", nil); strings.Contains(w.Body.String(), "EngineX OS Console") {
 		t.Fatal("panel must require the cookie")
 	}
 	// Anonymous session creation is rate limited per client.
@@ -311,7 +311,7 @@ func TestSoundCloudPageNeedsACredentialAndPassesItOn(t *testing.T) {
 	s := newTestServer(t)
 	h := s.routes()
 	tok := "soundcloudtoken00001"
-	if w := do(h, "GET", "/m/soundcloud?t="+tok, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "连接 SoundCloud") {
+	if w := do(h, "GET", "/m/soundcloud?t="+tok, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Connect SoundCloud") {
 		t.Fatalf("without an app there is nothing to redirect to: %d %s", w.Code, w.Body)
 	}
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
@@ -514,11 +514,11 @@ func TestBeatportPageLogsInAndPassesOnlyTheToken(t *testing.T) {
 	s.beatportURL = api.URL
 	h := s.routes()
 	tok := "beatporttoken000001"
-	if w := do(h, "GET", "/m/beatport?t="+tok, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "连接 Beatport") {
+	if w := do(h, "GET", "/m/beatport?t="+tok, "", nil); w.Code != 200 || !strings.Contains(w.Body.String(), "Connect Beatport") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	form := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
-	if w := do(h, "POST", "/m/beatport?t="+tok, "user=dj&password=wrong", form); w.Code == 200 || !strings.Contains(w.Body.String(), "Beatport 登录失败") {
+	if w := do(h, "POST", "/m/beatport?t="+tok, "user=dj&password=wrong", form); w.Code == 200 || !strings.Contains(w.Body.String(), "Beatport sign-in failed") {
 		t.Fatalf("wrong password accepted: %d %s", w.Code, w.Body)
 	}
 	if w := do(h, "POST", "/m/beatport?t="+tok, "user=dj&password=secret-pw", form); w.Code != 200 {
@@ -609,7 +609,7 @@ func TestMultiDeckHubRegistrationAndAccessCodeLogin(t *testing.T) {
 		cookie := lw.Result().Cookies()[0]
 		pw := do(h, "GET", "/", "", map[string]string{"Cookie": cookie.Name + "=" + cookie.Value})
 		panel := pw.Body.String()
-		if pw.Code != 200 || !strings.Contains(panel, "已连接碟机集群 (Multi-Deck Hub)") || !strings.Contains(panel, "http://192.168.1.224:8080") || !strings.Contains(panel, "Claw-ai") {
+		if pw.Code != 200 || !strings.Contains(panel, "Connected Deck Cluster (Multi-Deck Hub)") || !strings.Contains(panel, "http://192.168.1.224:8080") || !strings.Contains(panel, "Claw-ai") {
 			t.Fatalf("panel missing multi-deck hub or stems info: %d %s", pw.Code, panel)
 		}
 	}
@@ -730,7 +730,7 @@ func TestQuickTunnelConcurrentPublicURLAndSpotifyRedirectNoRace(t *testing.T) {
 	if s.spotify.useHTTPS(context.Background(), testSpotifyClientID) {
 		t.Fatal("useHTTPS returned true before Quick Tunnel started")
 	}
-	pre := s.soundCloudPageData(session{Verifier: "v0123456789012345678901234567890123456789012"}, "tok1", "")
+	pre := s.soundCloudPageData(langEN, session{Verifier: "v0123456789012345678901234567890123456789012"}, "tok1", "")
 
 	var wg sync.WaitGroup
 	wg.Add(3)
@@ -743,7 +743,7 @@ func TestQuickTunnelConcurrentPublicURLAndSpotifyRedirectNoRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 40; i++ {
-			_ = s.soundCloudPageData(session{Verifier: "v0123456789012345678901234567890123456789012"}, "tok1", "")
+			_ = s.soundCloudPageData(langEN, session{Verifier: "v0123456789012345678901234567890123456789012"}, "tok1", "")
 		}
 	}()
 	go func() {
