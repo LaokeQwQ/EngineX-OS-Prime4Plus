@@ -910,7 +910,7 @@ RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6
 # unpacks, the 10,816 KiB of QML byte-code Engine builds again (all measured in the sandbox on the SC5000 image), about
 # 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
 DATA_FLOOR_KIB = 72 * 1024
-PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
+PREPARE = (_PREPARE_TEMPLATE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
            .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode())) if MIGRATE else b''
 
 # Engine 4.3.4 left copies of these in the /etc overlay upper layer; they

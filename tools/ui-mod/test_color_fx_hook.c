@@ -166,6 +166,13 @@ static void test_install_scope_mismatch(void) {
 }
 
 int main(void) {
+    unsigned matrix = prime_cfx_matrix("crush,dub_echo,stock,pitch\n");
+    if (cfx_override_get(matrix, CFX_TYPE_FILTER) != SC_PFX_CRUSH ||
+        cfx_override_get(matrix, CFX_TYPE_ECHO) != SC_PFX_DUB_ECHO ||
+        cfx_override_get(matrix, CFX_TYPE_WASH) != 0 ||
+        cfx_override_get(matrix, CFX_TYPE_NOISE) != SC_PFX_PITCH ||
+        prime_cfx_matrix("crush,stock,off") ||
+        prime_cfx_matrix("crush,off,off,off,off")) return 1;
     test_install_scope_mismatch();
     cfx_value_original = (void *)stock_value;
     cfx_process_original = (void *)stock_process;

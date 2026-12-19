@@ -95,37 +95,58 @@ func currentVersion(path string) string {
 
 // update answers GET /v1/enginex/update with the newest release of the repo.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
+	// One deck and multiple consoles share a single request. Progress writers
+	// use updateMu alone, so a slow release host cannot stall an install.
+	s.releaseCheckMu.Lock()
+	cached := s.primeUpdateStatus(r)
+	s.releaseCheckMu.Unlock()
+	respond(w, cached)
+}
+
+func (s *Server) primeUpdateStatus(r *http.Request) updateStatus {
 	s.uiMu.Lock()
 	repo := s.loadUI().GitHubRepo
 	s.uiMu.Unlock()
 	s.updateMu.Lock()
-	needCheck := !s.updateCache.Updating && (s.updateCache.Repo != repo || time.Since(s.updateCache.checked) > updateCacheFor)
 	cached := s.updateCache
 	s.updateMu.Unlock()
-
-	if needCheck {
-		// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
-		fresh := s.checkRelease(context.WithoutCancel(r.Context()), repo)
-		s.updateMu.Lock()
-		if !s.updateCache.Updating {
-			s.updateCache = fresh
-		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
+	if cached.Updating {
+		return cached
 	}
-
-	if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" {
-		s.updateMu.Lock()
-		if !s.updateCache.Updating && s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
+	if cached.Repo == repo && time.Since(cached.checked) <= updateCacheFor && r.URL.Query().Get("apply") != "1" {
+		return cached
+	}
+	if cached.Repo != repo || time.Since(cached.checked) > updateCacheFor {
+		cached = s.checkRelease(context.WithoutCancel(r.Context()), repo)
+	}
+	// Re-read after network I/O. A settings change invalidates the user's
+	// previous choice even when both sources publish the same version.
+	s.uiMu.Lock()
+	defer s.uiMu.Unlock()
+	if s.loadUI().GitHubRepo != repo {
+		return updateStatus{Current: cached.Current, Error: "Update source changed. Check again."}
+	}
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if s.updateCache.Updating {
+		return s.updateCache
+	}
+	s.updateCache = cached
+	q := r.URL.Query()
+	if r.URL.Path == "/v1/enginex/update" && q.Get("apply") == "1" {
+		if (q.Has("target") && q.Get("target") != cached.Latest) ||
+			(q.Has("source") && q.Get("source") != cached.Repo) {
+			cached.Error = "Release changed. Check again."
+			return cached
+		}
+		if cached.UpdateAvailable && cached.DownloadURL != "" {
 			s.updateCache.Updating = true
 			s.updateCache.Progress = 0.05
 			s.updateCache.Error = ""
-			go s.applyOnlineUpdate(s.updateCache.DownloadURL, s.updateCache.Latest)
+			go s.applyOnlineUpdate(cached.DownloadURL, cached.Latest)
 		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
 	}
-	respond(w, cached)
+	return s.updateCache
 }
 
 func hasValidAZ01Image(path string) bool {

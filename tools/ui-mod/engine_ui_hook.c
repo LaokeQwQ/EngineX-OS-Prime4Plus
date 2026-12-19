@@ -3056,6 +3056,25 @@ static int trim_check_at(uint64_t now_ms, int check_stat) {
 }
 
 
+/* JC11S kept the four knobs in physical button order before per_sweep.
+ * Translate once on the settings worker, never in a render callback. */
+static unsigned prime_cfx_matrix(const char *value) {
+    static const int types[] = {CFX_TYPE_FILTER, CFX_TYPE_ECHO, CFX_TYPE_WASH, CFX_TYPE_NOISE};
+    unsigned word = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        char token[24];
+        size_t n = strcspn(value, ",\r\n");
+        if (!n || n >= sizeof token || (i < 3) != (value[n] == ',')) return 0;
+        memcpy(token, value, n);
+        token[n] = 0;
+        unsigned style = cfx_parse_override(token);
+        if (!style && strcmp(token, "stock") && strcmp(token, "off")) return 0;
+        word = cfx_override_set(word, types[i], style);
+        if (i != 3) value += n + 1;
+    }
+    return word;
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -3092,7 +3111,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int auto_gc = 0;
     int track_gain = SC_TG_OFF;
     int on = 0, gain = 0, led = 100, btout = 0, dprot = 1, style = 0, slot = CFX_SLOT_ALL;
-    unsigned overrides = 0;
+    unsigned overrides = 0, prime_slots = 0;
     int phono_a = SC_PHONO_LINE, phono_b = SC_PHONO_LINE;
 #if !defined(__aarch64__)
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
@@ -3132,10 +3151,15 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             }
             else if (!strncmp(line, "pioneer_fx=", 11)) style = sc_cfx_style_parse(line + 11);
             else if (!strncmp(line, "color_fx_slot=", 14)) slot = cfx_parse_slot(line + 14);
+            else if (!strncmp(line, "cfx_slots=", 10)) prime_slots = prime_cfx_matrix(line + 10);
             else if (!strncmp(line, "pioneer_fx_", 11)) overrides = cfx_override_line(overrides, line);
         }
         free(line);
         fclose(f);
+    }
+    if (prime_slots && slot != CFX_SLOT_PER_SWEEP) {
+        overrides = prime_slots;
+        slot = CFX_SLOT_PER_SWEEP;
     }
     int player_bypass = player_board();
     int effective_cfx = player_bypass ? 0 : style;
@@ -7554,7 +7578,7 @@ static void apply_engine_edits(uintptr_t base, size_t page) {
         if (mprotect(start, span, PROT_READ | PROT_EXEC)) {
             // Do not execute Engine code with an incomplete protection transition.
             static const char error[] = "engine-ui-hook: restoring RX protection failed\n";
-            write(STDERR_FILENO, error, sizeof error - 1);
+            (void)hf_write_all(STDERR_FILENO, error, sizeof error - 1);
             _exit(127);
         }
         __builtin___clear_cache(at, at + e->size);

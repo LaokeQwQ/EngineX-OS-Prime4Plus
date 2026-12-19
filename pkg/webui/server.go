@@ -299,8 +299,9 @@ type Server struct {
 	perfTunePending bool
 	perfTuneWG      sync.WaitGroup
 
-	updateMu    sync.Mutex
-	updateCache updateStatus
+	releaseCheckMu sync.Mutex // serializes metadata fetches, never the download
+	updateMu       sync.Mutex
+	updateCache    updateStatus
 
 	// Owner logins ended in the console; the deck must not restore them.
 	cloudCfgMu          sync.Mutex      // leaf lock: serializes cloud-config.json read/modify/write only

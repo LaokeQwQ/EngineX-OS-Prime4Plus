@@ -64,6 +64,12 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 @media(max-width:560px){header{padding:12px 14px 10px}.health-strip{padding:0 14px 10px}.nav{padding:0 6px}.wrap{padding:0 12px 88px}.sec{padding-top:22px}.card{padding:14px}details.card>summary{padding:14px}details.card>.in{padding:0 14px 14px}.spacer{display:none}.langs{width:100%}.langs button{flex:1;padding:6px 4px}.setting{flex-wrap:wrap}.setting .txt{flex:1 1 60%}.setting .seg,.setting select,.setting>input:not([type=checkbox]){width:100%}.seg button{flex:1}.cfx-grid,.color-grid{grid-template-columns:minmax(0,1fr)}.bar>input{min-width:55%}.bar>select{flex:1 1 100%}.row{flex-wrap:wrap}.row span{flex:1 1 200px}}
 @media(pointer:coarse){.langs button,.seg button{min-height:40px}}
 @media(prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}@media(prefers-reduced-motion:reduce){*,::after{transition:none!important}}
+.ota-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;margin-top:12px;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.ota-row[data-state=ready]{border-color:var(--accent);box-shadow:inset 4px 0 var(--accent)}
+.ota-row[data-state=ready] b{color:var(--accent)}
+.ota-row div{flex:1 1 215px;min-width:0;overflow-wrap:anywhere}
+.ota-row small{display:block;margin-top:4px;color:var(--dim)}
+.ota-row button{min-height:42px;max-width:100%}
 </style>
 <header>
  <h1 class="brand"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11.5" fill="none" stroke="#2ee6d6" stroke-width="2"/><path d="M6 13h2l2-5 3 10 2-7 2 4h3" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>EngineX OS · PRIME 4+</h1>
@@ -80,6 +86,13 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 </div>
 <nav class="nav" data-i18n-aria="navAria"><a href="#s-music" data-i18n="navMusic"></a><a href="#s-files" data-i18n="navFiles"></a><a href="#s-deck" data-i18n="navDeck"></a><a href="#s-remote" data-i18n="navRemote"></a><a href="#s-more" data-i18n="navMore"></a></nav>
 <div class="wrap">
+<section id="primeOTA" class="ota-row" aria-labelledby="otaTitle">
+ <div role="status" aria-live="polite">
+  <b id="otaTitle" data-i18n="otaTitle"></b>
+  <small id="otaNote" data-i18n="otaHelp"></small>
+ </div>
+ <button id="otaCheck" type="button" data-i18n="otaCheck"></button>
+</section>
 <p id="bootFallback" role="status" hidden></p>
 <section class="sec" id="s-music"><h2 class="sech" data-i18n="navMusic"></h2>
 <div class="grid">
@@ -232,8 +245,6 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="keyboardLayout"></b><span class="sub" data-i18n="keyboardLayoutSub"></span></div><div class="seg" data-seg="keyboardLayout"></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
-  <div class="setting"><div class="txt"><b data-i18n="tPioneerFx"></b><span class="sub" data-i18n="sPioneerFx"></span></div><select id="pioneerFx" data-i18n-aria="tPioneerFx"><option value="off" data-i18n="cfxOff"></option><option value="spiral">Spiral</option><option value="pitch_echo">Pitch Echo</option><option value="slip_roll">Slip Roll</option><option value="dub_echo">Dub Echo</option><option value="space">Space</option><option value="jet">Jet</option><option value="filter">Filter</option><option value="crush">Crush</option><option value="low_cut_echo">Low Cut Echo</option><option value="mobius_saw">Mobius Saw</option><option value="pitch">Pitch</option></select></div>
-  <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"><option value="all" data-i18n="cfxSlotAll"></option><option value="filter">Filter</option><option value="echo">Echo</option><option value="wash">Wash</option><option value="noise">Noise</option></select></div>
   <div class="setting cfx-wrap" id="cfxMatrix">
    <div class="cfx-head"><div class="txt"><b data-i18n="tCfxMatrix"></b><span class="sub" data-i18n="sCfxMatrix"></span></div><button class="btn" id="cfxResetBtn" type="button" data-i18n="cfxReset"></button></div>
    <div class="cfx-grid">
@@ -469,6 +480,15 @@ a{color:var(--accent)}label.chk{display:flex;align-items:center;gap:10px;cursor:
 const $=id=>document.getElementById(id);let current='',loginSession='',lastWave='',sessions=[],qrTimer=null,qrChecking=false,lastUI=null,lastDrives=[],redrawList=null,lastJobs=null;
 // Every visible string: [English, 简体中文, 繁體中文, Español].
 const T={
+otaTitle:['PRIME 4+ firmware','PRIME 4+ 固件','PRIME 4+ 韌體','Firmware de PRIME 4+'],
+otaHelp:['On the deck, open Settings → About / Update to install.','请在设备上打开「设置 → 关于 / 更新」确认安装。','請於裝置上開啟「設定 → 關於 / 更新」確認安裝。','Para instalar, abre Ajustes → Acerca de / Actualizar en la unidad.'],
+otaCheck:['Check for updates','检查更新','檢查更新','Buscar actualizaciones'],
+otaWait:['Checking…','正在检查…','正在檢查…','Buscando…'],
+otaReady:['Update available · {0} → {1}','有可用更新 · {0} → {1}','有可用更新 · {0} → {1}','Actualización disponible · {0} → {1}'],
+otaCurrent:['Up to date · {0}','已是最新版本 · {0}','已是最新版本 · {0}','Al día · {0}'],
+otaFail:['Could not check for updates. Try again later.','检查更新失败，请稍后重试。','檢查更新失敗，請稍後重試。','No se pudo comprobar la versión. Inténtalo más tarde.'],
+otaMissing:['No compatible OTA image is available.','该版本暂无适用于本机的 OTA 镜像。','該版本暫無適用於本機的 OTA 映像。','No hay imagen OTA compatible.'],
+otaProgress:['Updating · {0}%','正在更新 · {0}%','正在更新 · {0}%','Actualizando · {0}%'],
 spotifySource:['Spotify audio source','Spotify 音源','Spotify 音源','Fuente de audio de Spotify'],
 spotifySourceHint:['Auto tries services in order; a choice uses only that service.','自动按顺序尝试服务；指定后只使用该服务。','自動依序嘗試服務；指定後只使用該服務。','Automático prueba servicios en orden; elegir uno usa solo ese servicio.'],
 spotifyAuto:['Auto','自动','自動','Automático'],
@@ -718,9 +738,6 @@ srcSinc:['5.4 Sinc (Stock)','5.4 Sinc（原厂）','5.4 Sinc（原廠）','5.4 S
 srcCubic:['5.3 Cubic (Catmull-Rom)','5.3 Cubic（三次插值）','5.3 Cubic（三次插值）','5.3 Cúbico (Catmull-Rom)'],
 tPioneerFx:['Color FX Style','Color FX 风格','Color FX 風格','Estilo de Color FX'],
 sPioneerFx:['Replaces the channel Sweep FX knob DSP on PRIME 4+; applies right away','替换 PRIME 4+ 通道 Sweep FX 旋钮的 DSP 风格，立即生效','替換 PRIME 4+ 通道 Sweep FX 旋鈕的 DSP 風格，立即生效','Reemplaza el DSP del mando Sweep FX por canal en PRIME 4+; se aplica al instante'],
-cfxOff:['Stock (Off)','原厂默认（关闭）','原廠預設（關閉）','Original (desactivado)'],
-tColorFxSlot:['Color FX Button','Color FX 按键','Color FX 按鍵','Botón Color FX'],
-sColorFxSlot:['Which physical Sweep FX button uses the selected Color FX style (Filter / Echo / Wash / Noise)','指定哪一个实体 Sweep FX 按键使用所选的 Color FX 风格（Filter / Echo / Wash / Noise）','指定哪一個實體 Sweep FX 按鍵使用所選的 Color FX 風格（Filter / Echo / Wash / Noise）','Qué botón físico Sweep FX usa el estilo Color FX elegido (Filter / Echo / Wash / Noise)'],
 cfxSlotAll:['All','全部','全部','Todos'],
 tCfxMatrix:['4-Button Color FX Matrix','四键独立 Color FX 矩阵','四鍵獨立 Color FX 矩陣','Matriz Color FX de 4 botones'],
 sCfxMatrix:['Assign an independent Pioneer Color FX or Stock Sweep FX to each physical button (Filter / Echo / Wash / Noise)','为 PRIME 4+ 四个实体 Sweep FX 按键分别指定 Pioneer Color FX 或保留原厂效果，即时生效','為 PRIME 4+ 四個實體 Sweep FX 按鍵分別指定 Pioneer Color FX 或保留原廠效果，即時生效','Asigna un Color FX Pioneer o el efecto original a cada botón físico (Filter / Echo / Wash / Noise)'],
@@ -1052,7 +1069,6 @@ hfd_sqlite_tuning:['Faster SQLite settings for Engine\'s databases.','为 Engine
 hfd_pinyin_search:['Chinese Pinyin track search (initials, full, polyphone, fuzzy) inside Engine\'s native SQLite LIKE search.','在 Engine 原生 SQLite 搜索中启用中文拼音检索（首字母简拼、全拼、多音字、模糊音）。','在 Engine 原生 SQLite 搜尋中啟用中文拼音檢索（首字母簡拼、全拼、多音字、模糊音）。','Búsqueda de pistas en pinyin chino (iniciales, completo, polífonos y difuso) en el LIKE nativo de SQLite de Engine.'],
 hfd_telemetry_block:['Usage statistics stay in RAM, no crash uploads.','使用统计只留在内存中，不上传崩溃报告。','使用統計只留在記憶體中，不上傳當機報告。','Las estadísticas de uso se quedan en la RAM, sin envíos de informes de fallos.'],
 hfd_vendor_update_block:['No inMusic firmware update offers.','不显示 inMusic 固件更新提示。','不顯示 inMusic 韌體更新提示。','Sin ofertas de actualización de firmware de inMusic.'],
-hfd_shadow_paused_follow:['Shadow decks stay paused: the waveform line follows the source deck without playing the copy (less CPU; only verified Engine builds). Off: the shadow deck plays muted as before.','影子碟机保持暂停：波形播放线跟随来源碟机，不实际播放副本（占用更少 CPU；仅在已验证的 Engine 版本上启用）。关闭后影子碟机照旧静音播放。','影子碟機保持暫停：波形播放線跟隨來源碟機，不實際播放副本（佔用更少 CPU；僅在已驗證的 Engine 版本上啟用）。關閉後影子碟機照舊靜音播放。','Los decks sombra quedan en pausa: la línea de la forma de onda sigue al deck de origen sin reproducir la copia (menos CPU; solo en versiones de Engine verificadas). Desactivado: el deck sombra se reproduce en silencio como antes.'],
 hfd_shadow_paused_follow:['Shadow decks stay paused: the waveform line follows the source deck without playing the copy (first-generation Engine 5.3.0, less CPU). Off: the shadow deck plays muted as before.','影子碟机保持暂停：波形播放线跟随来源碟机，不实际播放副本（第一代 Engine 5.3.0，占用更少 CPU）。关闭后影子碟机照旧静音播放。','影子碟機保持暫停：波形播放線跟隨來源碟機，不實際播放副本（第一代 Engine 5.3.0，佔用更少 CPU）。關閉後影子碟機照舊靜音播放。','Los decks sombra quedan en pausa: la línea de la forma de onda sigue al deck de origen sin reproducir la copia (Engine 5.3.0 de primera generación, menos CPU). Desactivado: el deck sombra se reproduce en silencio como antes.'],hfd_ui_packs:['EngineX controls on the deck. Off: stock interface, EngineX menus and Remote Load are gone.','碟机上的 EngineX 界面。关闭后为原厂界面，EngineX 菜单和远程加载不可用。','碟機上的 EngineX 介面。關閉後為原廠介面，EngineX 選單和遠端載入無法使用。','Interfaz de EngineX en el deck. Desactivado: interfaz original, sin menús de EngineX ni Remote Load.'],
 gen2Title:['Gen-2 .img Flash Unlock','二代机底层 .img 刷机解锁','二代機底層 .img 刷機解鎖','Desbloqueo de flasheo .img en 2.ª generación'],
 gen2Hint:['Lets this PRIME 4+ take the EngineX *-Update.img from its own screen update or a USB stick. It only writes /data/enginex and is not an AZ0x firmware; Factory Reset keeps EngineX OS.','让这台 PRIME 4+ 通过屏幕在线更新或 U 盘刷入 EngineX 的 *-Update.img。它只写入 /data/enginex，不是 AZ0x 固件；恢复出厂设置后 EngineX OS 仍会保留。','讓這台 PRIME 4+ 透過螢幕線上更新或 USB 隨身碟刷入 EngineX 的 *-Update.img。它只寫入 /data/enginex，不是 AZ0x 韌體；恢復原廠設定後 EngineX OS 仍會保留。','Permite que este PRIME 4+ instale el *-Update.img de EngineX desde su propia actualización en pantalla o desde un pendrive USB. Solo escribe en /data/enginex y no es un firmware AZ0x; el restablecimiento de fábrica conserva EngineX OS.'],
@@ -1196,7 +1212,7 @@ rkbMissing:['No valid runtime in /data/enginex/rkb','/data/enginex/rkb 中未安
 rkbActive:['Running {0}','正在运行 {0}','正在執行 {0}','Ejecutando {0}'],
 rkbConfirmStart:['Switch to {0}? Engine OS playback will stop.','切换到 {0}？Engine OS 播放将停止。','切換至 {0}？Engine OS 播放將停止。','¿Cambiar a {0}? La reproducción de Engine OS se detendrá.'],
 rkbConfirmStop:['Return to Engine OS? Alternate runtime playback will stop.','返回 Engine OS？备用系统播放将停止。','返回 Engine OS？備用系統播放將停止。','¿Volver a Engine OS? La reproducción del entorno alterno se detendrá.'],
-rkbSwitching:['Switching…','正在切换…','正在切換…','Cambiando…']
+rkbSwitching:['Switching…','正在切换…','正在切換…','Cambiando…'],
 themeTitle:['DreamSkin & Boot Animation Studio','梦幻皮肤与开机动画工作台','夢幻皮膚與開機動畫工作台','Estudio DreamSkin y animación de arranque'],
 themeSkin:['DreamSkin UI Theme','梦幻皮肤（全屏画布 + 半透明磨砂）','夢幻皮膚（全螢幕畫布 + 半透明磨砂）','Tema DreamSkin'],
 themeSkinSub:['Continuous full-bleed artwork with translucent smoked-glass native UI.','全屏连续插画背景搭配半透明暗色磨砂原生界面，实时生效。','全螢幕連續插畫背景搭配半透明暗色磨砂原生介面，即時生效。','Arte de pantalla completa continuo con interfaz nativa de cristal ahumado.'],
@@ -1389,9 +1405,11 @@ async function refreshSessions(){sessions=await api('sessions');renderSessions()
 $('sessions').onchange=()=>{current=$('sessions').value;$('rows').replaceChildren();redrawList=null};
 async function beginLogin(id){
  const session=sessions.find(s=>s.id===id);
+ if(!session)return;
+ const q=await post('sessions/'+encodeURIComponent(id)+'/login');loginSession=id;clearInterval(qrTimer);
  $('cloudUserCode').textContent=q.userCode||'';
  if(['netease','googledrive','onedrive'].includes(session?.provider))qrTimer=setInterval(()=>action(checkLogin),2500);
- $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').href=q.url;
+ $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr';$('auth').href=safeHref(q.url);
  $('check').hidden=session?.provider!=='netease';$('loginStatus').textContent=t('scanPhone');
 }
 const consoleLogin=['netease','spotify','googledrive','onedrive'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
@@ -1463,10 +1481,42 @@ const CFX_BOARD_TYPES={PRIME4:CFX_DEFAULT_TYPES,PRIME4PLUS:CFX_DEFAULT_TYPES,SCL
 function cfxOpt(sel,v,text,key){const o=document.createElement('option');o.value=v;if(key){o.dataset.i18n=key;o.textContent=t(key)}else o.textContent=text;sel.append(o)}
 cfxOpt($('colorFxSlot'),'all','','cfxAll');cfxOpt($('colorFxSlot'),'per_sweep','','cfxPerSweep');for(const n of CFX_TYPES)cfxOpt($('colorFxSlot'),n.toLowerCase(),n);
 for(const id of ['pioneerFx',...CFX_TYPES.map(n=>'pioneerFx'+n)]){cfxOpt($(id),'off','','cfxOff');for(const [v,l] of CFX_STYLES)cfxOpt($(id),v,l);}
+const CFX_SLOTS=[['cfxSlotFilter','colorFxSlotFilter'],['cfxSlotEcho','colorFxSlotEcho'],['cfxSlotWash','colorFxSlotWash'],['cfxSlotNoise','colorFxSlotNoise']];
+for(const [id] of CFX_SLOTS){
+ for(const [v,label] of [['stock','cfxStock'],...CFX_STYLES]){const o=document.createElement('option');o.value=v;if(v==='stock'){o.dataset.i18n=label;o.textContent=t(label)}else o.textContent=label;$(id).append(o)}
+}
+function syncHealthStrip(){const hs=$('healthStrip');if(!hs)return;hs.hidden=[...hs.querySelectorAll('.badge')].every(e=>e.hidden)}
 const toggleKeys=['upfaderEcho','masterLimiter','autoGain','jogInvertLeft','jogInvertRight','omniSource','prolinkShare','sdHighSpeed','driveProtect','apfsShadow'];
 function renderKeyboardLayouts(v){const box=document.querySelector('[data-seg="keyboardLayout"]');if(!box)return;box.replaceChildren();const names={en_US:'English',ru_RU:'Русский',he_IL:'עברית'};const ids=Array.isArray(v.keyboardLayouts)&&v.keyboardLayouts.length?v.keyboardLayouts:['en_US'];for(const id of ids){const b=document.createElement('button');b.dataset.v=id;b.textContent=names[id]||id;b.onclick=()=>action(async()=>showUI(await post('ui?keyboardLayout='+encodeURIComponent(id))));box.append(b)}box.closest('.setting').hidden=ids.length<2}
 let lastHttps=null;
+let otaResult=null, otaBusy=false, otaTimer=null, otaSource=null;
+function renderPrimeOTA(){
+ const v=otaResult, ready=v&&!v.updating&&!v.error&&v.updateAvailable&&v.downloadUrl;
+ $('primeOTA').dataset.state=ready?'ready':'idle';
+ $('otaTitle').textContent=!v||v.error?t('otaTitle'):v.updating?t('otaProgress',Math.round(100*(v.progress||0))):
+   v.updateAvailable?t('otaReady',v.currentVersion,v.latestVersion):t('otaCurrent',v.currentVersion);
+ $('otaNote').textContent=v&&v.error?t('otaFail'):v&&v.updateAvailable&&!v.downloadUrl?t('otaMissing'):t('otaHelp');
+ $('otaCheck').textContent=t(otaBusy?'otaWait':'otaCheck');
+ $('otaCheck').disabled=otaBusy;
+}
+async function checkPrimeOTA(){
+ if(otaBusy)return;
+ const source=otaSource;
+ otaBusy=true;
+ renderPrimeOTA();
+ try{otaResult=await api('update')}catch{otaResult={error:true}}
+ finally{
+  otaBusy=false;
+  if(otaSource!==source){otaResult=null;return checkPrimeOTA()}
+  renderPrimeOTA();
+  clearTimeout(otaTimer);
+  if(otaResult.updating)otaTimer=setTimeout(checkPrimeOTA,2500);
+ }
+}
+$('otaCheck').onclick=checkPrimeOTA;
 function showUI(v){lastUI=v;
+ if(otaSource!==v.githubRepo){otaSource=v.githubRepo;otaResult=null;checkPrimeOTA()}
+ else renderPrimeOTA();
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
  const httpsOn=!!v.consoleHttps;
  const link=$('consoleHttpsLink');
@@ -1513,9 +1563,9 @@ function showUI(v){lastUI=v;
  $('cfxMatrix').hidden=cfxHide;
  CFX_SLOTS.forEach(([id],idx)=>setVal(id,cfxSlots[idx]||'stock'));
  $('cfxResetBtn').disabled=!cfxCustom&&(!v.pioneerFx||v.pioneerFx==='off');
- $('pioneerFx').closest('.setting').hidden=cfxHide||cfxCustom;
+
  setVal('pioneerFx',v.pioneerFx||'off');
- $('colorFxSlot').closest('.setting').hidden=cfxHide||cfxCustom||!v.pioneerFx||v.pioneerFx==='off';
+
  setVal('colorFxSlot',v.colorFxSlot||'all');
  const hasJog=caps.jogWheel!==undefined?!!caps.jogWheel:!v.player;
  const hasDualJog=hasJog&&(caps.mixer!==undefined?!!caps.mixer:!v.player);
@@ -1561,7 +1611,7 @@ function showUI(v){lastUI=v;
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
  renderKeyboardLayouts(v);
- const segs={quality:v.quality,lang:v.language,keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
+ const segs={quality:v.quality,imeMode:v.imeMode||'native',lang:v.language,keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
  for(const g of document.querySelectorAll('[data-seg]')){
   const value=segs[g.dataset.seg];
   if(g.matches('select'))g.value=value;
@@ -1708,7 +1758,6 @@ $('refreshXruns').onclick=()=>action(showXruns);
 let lastTheme=null,lastNet=null;
 const SKIN_KEYS={stock:'skinStock','gothic-void':'skinGothicVoid','cyber-booth':'skinCyberBooth','aurora-nebula':'skinAuroraNebula','sakura-night':'skinSakuraNight',custom:'skinCustom'};
 const SKIN_DEFAULT_COLORS={base01Color:'#00000000',surface01Color:'#7c08090e',active01Color:'#f5b841',focus01Color:'#b338280e',font02Color:'#fffaf0',loopActiveColor:'#9ef5b841',stemsEnabledColor:'#ffb74d',gridlinesColor:'#66807458'};
-function fmtBytes(n){if(!n||n<=0)return'0 B';if(n>=1048576)return(n/1048576).toFixed(2)+' MB';if(n>=1024)return Math.round(n/1024)+' KB';return n+' B'}
 function syncThemeColorPickers(ct){const cols=(ct&&ct.colors)||{};for(const inp of document.querySelectorAll('[data-color-key]')){const k=inp.dataset.colorKey;let v=cols[k]||SKIN_DEFAULT_COLORS[k]||'#111111';if(/^#[0-9a-f]{8}$/i.test(v))v='#'+v.slice(3);if(/^#[0-9a-f]{6}$/i.test(v)&&document.activeElement!==inp)inp.value=v.toLowerCase()}}
 function renderTheme(v){lastTheme=v;if(!v)return;
  const grid=$('skinGrid');grid.replaceChildren();

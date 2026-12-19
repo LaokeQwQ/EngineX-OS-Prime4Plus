@@ -5684,6 +5684,10 @@ SERVICES_MAIN = """
 		return scT("On-deck stems (basic quality): %1 only offers hpss, which is not used.").replace("%1", () => host) + sp + scT("For high-quality stems, that computer needs the htdemucs model.")
 	}
 	property string scUpdateText: ""
+    property bool scUpdateReady: false
+    property bool scCheckingRelease: false
+    property string scReleaseSource: ""
+    property string scReleaseTarget: ""
 	property bool scBroadcastOn: false
 	property bool scAutoTracklist: false
 	property var scAudibleSince: ({})
@@ -6286,6 +6290,48 @@ SERVICES_MAIN = """
 	}
 	property string scPioneerFx: "off"
 	property string scColorFxSlot: "all"
+	// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep): each Sweep FX button plays its own style
+	// (pioneer_fx_<type>= in settings.conf, engine_ui_hook.c color_fx_route.h), Off by default; pioneer_fx= is kept
+	// but not played. Any other Color FX Button: pioneer_fx= on that button, the per-button styles not played.
+	property string scPioneerFxFilter: "off"
+	property string scPioneerFxNoise: "off"
+	property string scPioneerFxEcho: "off"
+	property string scPioneerFxWash: "off"
+	property string scPioneerFxReverb: "off"
+	readonly property bool scCfxPerSweep: scColorFxSlot === "per_sweep"
+	// The Sweep FX buttons each model really has (official manuals), in the Color FX Button order. Only those are offered, in
+	// the Color FX Button row (Playback + Control Center popup), the per-button rows and "Style for <button>". "echo" is the
+	// stock "Dub Echo" (hook: CFX_TYPE_ECHO). PRIME 4 / 4+, SC LIVE 4 / 2: Filter, Echo, Noise, Wash Out. PRIME 4 G2 (JP24):
+	// Filter, Noise, Wash, Reverb (no Echo). SYSTEM ONE (RMZ2): Filter, Noise, Wash, Reverb, Dub Echo. PRIME GO / GO+: Filter
+	// and Wash Out. PRIME 2: the Filter knob only. Any other board keeps the four buttons offered before. A saved
+	// color_fx_slot / pioneer_fx_<type> of a button the board lacks stays as it is (readout hidden, no button lit); the hook plays it.
+	readonly property var scCfxTypesByBoard: ({"JC11": ["filter", "noise", "echo", "wash"], "JC11S": ["filter", "noise", "echo", "wash"], "JP21": ["filter", "noise", "echo", "wash"], "JP20": ["filter", "noise", "echo", "wash"], "JP24": ["filter", "noise", "wash", "reverb"], "RMZ2": ["filter", "noise", "echo", "wash", "reverb"], "JP11": ["filter", "wash"], "JP11S": ["filter", "wash"], "JC16": ["filter"]})
+	// Every value a settings.conf / the web console may carry, whatever the board (the readers below accept all of them).
+	readonly property var scCfxSlotIdsAll: ["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"]
+	readonly property var scCfxTypeIds: scCfxTypesByBoard[scBoard] !== undefined ? scCfxTypesByBoard[scBoard] : ["filter", "noise", "echo", "wash"]
+	readonly property var scCfxTypeLabels: scCfxTypeIds.map(function(t) { return t.charAt(0).toUpperCase() + t.slice(1) })
+	readonly property var scCfxSlotIds: ["all", "per_sweep"].concat(scCfxTypeIds)
+	readonly property var scCfxSlotLabels: ["All", "Per Sweep FX"].concat(scCfxTypeLabels)
+	readonly property var scCfxStyleIds: ["off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"]
+	readonly property var scCfxStyleLabels: ["Off", "Spiral", "Pitch Echo", "Slip Roll", "Dub Echo", "Space", "Filter", "Jet", "Crush", "Echo", "Noise", "Pitch", "Reverb", "Sweep", "Gate Comp", "Auto Tune", "Low Cut Echo", "Mobius Saw"]
+	function scCfxOverride(type) {
+		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
+			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
+	}
+	// Anything but a style is off, as in the hook: unknown text, and the global value of earlier test builds.
+	function scSetCfxOverride(type, val) {
+		const v = scCfxStyleIds.indexOf(val) >= 0 ? val : "off"
+		if (type === "filter") scPioneerFxFilter = v
+		else if (type === "noise") scPioneerFxNoise = v
+		else if (type === "echo") scPioneerFxEcho = v
+		else if (type === "wash") scPioneerFxWash = v
+		else if (type === "reverb") scPioneerFxReverb = v
+	}
+	// pioneerFxFilter=... query key for a Sweep FX type.
+	function scCfxOverrideKey(type) { return "pioneerFx" + type.charAt(0).toUpperCase() + type.slice(1) }
+	function scCfxStyleLabel(id) {
+		return scCfxStyleLabels[Math.max(0, scCfxStyleIds.indexOf(id))]
+	}
 	readonly property var scColorFxSlotStyleAll: ["stock", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"]
 	property var scColorFxSlots: ["stock", "stock", "stock", "stock"]
 	property string scCfxLastStyle: "dub_echo"
@@ -6453,7 +6499,8 @@ SERVICES_MAIN = """
 		}
 	}
 	function scConfirmUpdate(ver) {
-		if (scUpdating) return
+        if (scUpdating || scCheckingRelease || !scUpdateReady || ver !== scReleaseTarget) return
+        const approvedRepo = scReleaseSource
 		try {
 			let msg = {
 				id: "FirmwareUpdateAvailable",
@@ -6468,14 +6515,14 @@ SERVICES_MAIN = """
 			p.message = scT("New release available:") + " EngineX OS " + (ver || "")
 			p.finished.connect(function(role) {
 				if (role === Prompt.AcceptRole)
-					root.scApplyUpdate()
+					root.scApplyUpdate(ver, approvedRepo)
 			})
 		} catch (e) {
 			console.warn("EngineX: update confirmation prompt failed:", e)
 		}
 	}
-	function scApplyUpdate() {
-		if (scUpdating) return
+	function scApplyUpdate(ver, repo) {
+        if (scUpdating || scCheckingRelease || !scUpdateReady || ver !== scReleaseTarget || repo !== scReleaseSource) return
 		scUpdating = true
 		scUpdateText = scT("Updating…")
 		if (scUpdateModel.count > 0) {
@@ -6497,16 +6544,22 @@ SERVICES_MAIN = """
 	}
 	// EngineX checks its own GitHub repository, not Denon's firmware server.
 	function scCheckUpdate() {
-		if (scUpdating) return
+        if (scUpdating || scCheckingRelease) return
+        scUpdateReady = false
 		scUpdateText = scT("Checking GitHub…")
 		scUpdateModel.clear()
 		scFetchUpdate(false)
 	}
 	function scFetchUpdate(apply) {
-		const x = new XMLHttpRequest()
-		x.open("GET", "http://127.0.0.1:8080/v1/enginex/update" + (apply ? "?apply=1" : ""))
+        if (scCheckingRelease) return
+        scCheckingRelease = true
+        const x = new XMLHttpRequest()
+        const choice = apply ? "?apply=1&target=" + encodeURIComponent(scReleaseTarget) + "&source=" + encodeURIComponent(scReleaseSource) : ""
+        x.open("GET", "http://127.0.0.1:8080/v1/enginex/update" + choice)
 		x.onreadystatechange = function() {
 			if (x.readyState !== 4) return
+            scCheckingRelease = false
+            scUpdateReady = false
 			if (x.status !== 200) {
 				scUpdating = false
 				scUpdateText = scT("GitHub unreachable")
@@ -6528,13 +6581,17 @@ SERVICES_MAIN = """
 			// "Update installed. Please reboot" also comes as an error text, with progress 1.
 			if (scWasUpdating && !v.updating && v.error && !(v.progress >= 1)) scUpdateFailed(v.error)
 			if (v.updateAvailable && v.downloadUrl) {
+                if (v.latestVersion !== scReleaseTarget || v.repo !== scReleaseSource) scUpdateModel.clear()
+                scReleaseTarget = v.latestVersion || ""
+                scReleaseSource = v.repo || ""
+                scUpdateReady = !!scReleaseTarget && !!scReleaseSource && !v.updating && !v.error
 				const lbl = v.updating ? Math.round((v.progress || 0.05) * 100) + "%" : scT("Update")
 				const prog = v.updating ? (v.progress || 0.05) : 0
 				if (scUpdateModel.count < 1)
-					scUpdateModel.append({ displayVersion: v.latestVersion, imageUrl: v.downloadUrl, buttonLabel: lbl, isEnabled: !v.updating, downloadProgress: prog })
+					scUpdateModel.append({ displayVersion: v.latestVersion, imageUrl: v.downloadUrl, buttonLabel: lbl, isEnabled: scUpdateReady, downloadProgress: prog })
 				else {
 					scUpdateModel.setProperty(0, "buttonLabel", lbl)
-					scUpdateModel.setProperty(0, "isEnabled", !v.updating)
+					scUpdateModel.setProperty(0, "isEnabled", scUpdateReady)
 					scUpdateModel.setProperty(0, "downloadProgress", prog)
 				}
 			} else if (!v.updating) {
@@ -13390,6 +13447,42 @@ def mixstream_fx_entries():
     return "\n".join(out) + "\n"
 
 
+STEMS_EQ_DECKS_ENTRY = """
+		EntryBase.PrefsConditionalEntry {
+			active: root.scIsMixstream && root.scHasStemsEq
+			sourceComponent: EntryBase.ListEntry {
+				objectName: "EngineX_StemsEqDecks"
+				text: "Stems EQ"
+				values: ["Deck 1", "Deck 2"]
+				readonly property var modes: [1, 2].map(ch => Planck.getProperty("/Engine/Mixer/Channel" + ch + "/ChannelStrip/Mode").translator)
+				currentValue: values.filter((name, i) => modes[i].index === 1)
+				onSelected: function(index) { modes[index].index = modes[index].index === 1 ? 0 : 1 }
+			}
+		},
+"""
+
+CONSOLE_DECKS_ENTRIES = switch_entry("Show Console", "scShowConsole", "consoleDecks", '\t\t\tvisible: root.scIsPlayerBoard && root.scFourDeckOn\n') + """
+		@HEADLINE@ {
+			visible: root.scIsPlayerBoard && root.scFourDeckOn
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Show Console: the loaded decks of a linked console appear in this player's free lanes; display only"
+		},
+"""
+
+SHARE_DECKS_ENTRIES = switch_entry("Share Decks", "scShareDecks", "shareDecks", '\t\t\tvisible: root.scIsPlayerBoard && !root.scFourDeckOn\n') + """
+		@HEADLINE@ {
+			visible: root.scIsPlayerBoard && !root.scFourDeckOn
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Share Decks: a linked console set to Line In shows this player's deck on a channel whose input is Line or AUX; display only, sent only while it asks"
+		},
+"""
+
 def pad_mode_slot_entries():
     ids_js = json.dumps(list(PAD_MODE_SLOT_IDS))
     vals_js = json.dumps(list(PAD_MODE_SLOT_LABELS))
@@ -13756,6 +13849,32 @@ ABOUT_PROJECT_CARD = """
 \t\t\t\t\t\t}
 \t\t\t\t\t}
 \t\t\t\t}
+
+                Rectangle {
+                    objectName: "EngineX_PrimeOTA"
+                    Layout.fillWidth: true
+                    implicitHeight: 52
+                    radius: 7
+                    color: root.scUpdateReady ? Style.active01Color : Style.surface03Color
+                    Text {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: 18
+                        font.bold: true
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: root.scUpdateReady ? "#101419" : Style.font01Color
+                        text: root.scUpdateReady ? root.scT("Update Firmware") + "   " + root.scVersion + "   →   " + root.scReleaseTarget :
+                              (root.scUpdateText || root.scT("Check for Updates"))
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !root.scUpdating && !root.scCheckingRelease
+                        onClicked: root.scUpdateReady ? root.scConfirmUpdate(root.scReleaseTarget) : root.scCheckUpdate()
+                    }
+                }
 
 \t\t\t\tText {
 \t\t\t\t\tobjectName: "EngineX_AboutProjectIntro"
