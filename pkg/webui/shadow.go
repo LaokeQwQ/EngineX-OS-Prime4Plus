@@ -3449,6 +3449,7 @@ func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, e
 // cannot carry; "" when there is no title.
 func displayFileName(artist, title, ext string) string {
 	clean := func(v string) string {
+		v = norm.NFC.String(v)
 		v = strings.Map(func(r rune) rune {
 			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 				return -1
@@ -3458,23 +3459,43 @@ func displayFileName(artist, title, ext string) string {
 		return strings.TrimSpace(v)
 	}
 	title, artist = clean(title), clean(artist)
-	if strings.Trim(strings.TrimSuffix(title, filepath.Ext(title)), ". ") == "" && (strings.EqualFold(filepath.Ext(title), ext) || strings.Trim(title, ". ") == "") {
-		return ""
-	}
 	if title == "" {
 		return ""
 	}
 	if artist != "" {
 		title = artist + " - " + title
 	}
-	if r := []rune(title); len(r) > 120 {
-		title = string(r[:120])
+	outExt := ext
+	stem := title
+	if ext != "" && strings.EqualFold(filepath.Ext(title), ext) {
+		// a tagless file is titled by its name: no "x.mp3.mp3", preserve its ext case
+		outExt = filepath.Ext(title)
+		stem = strings.TrimSuffix(title, outExt)
 	}
-	title = strings.TrimRight(title, ". ")
-	if strings.EqualFold(filepath.Ext(title), ext) {
-		return shadowAudioName(title) // a tagless file is titled by its name: no "x.mp3.mp3"
+	stem = trimDotSpace(stem)
+	if stem == "" {
+		return ""
 	}
-	return shadowAudioName(title + ext)
+	maxStem := maxFATNameBytes - len(outExt) - len(shadowSidecarMaxSuffix)
+	if maxStem <= 0 {
+		return ""
+	}
+	if len(stem) > maxStem {
+		stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+		if stem == "" {
+			return ""
+		}
+	}
+	if isWindowsReservedBase(stem) {
+		stem = "_" + stem
+		if len(stem) > maxStem {
+			stem = trimDotSpace(truncateUTF8Bytes(stem, maxStem))
+			if stem == "" {
+				return ""
+			}
+		}
+	}
+	return stem + outExt
 }
 
 // Reserve room for the longest sibling marker. A rune count alone does

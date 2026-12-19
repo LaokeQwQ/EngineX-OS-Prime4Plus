@@ -8,6 +8,7 @@ package providers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1543,7 +1544,7 @@ func (s *SoundCloud) signedAddress(ctx context.Context, address string) (string,
 // segments reads an HLS playlist. An encrypted one is refused, not decrypted.
 func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, error) {
 	base, err := url.Parse(playlist)
-	if err != nil {
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, errors.New("soundcloud: invalid playlist address")
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", playlist, nil)
@@ -1556,25 +1557,32 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("soundcloud: playlist refused: %w", StatusError(resp.StatusCode))
+		return nil, errors.New("soundcloud: playlist refused")
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, soundCloudMaxPlaylistBytes+1))
+	if err != nil {
+		return nil, errors.New("soundcloud: playlist transfer failed")
+	}
+	if len(body) > soundCloudMaxPlaylistBytes {
+		return nil, errors.New("soundcloud: playlist too large")
 	}
 	var urls []string
 	add := func(ref string) error {
 		u, err := base.Parse(ref)
-		if err != nil {
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return errors.New("soundcloud: invalid segment address")
 		}
 		urls = append(urls, u.String())
 		return nil
 	}
-	lines := bufio.NewScanner(resp.Body)
+	lines := bufio.NewScanner(bytes.NewReader(body))
 	lines.Buffer(make([]byte, 64<<10), 1<<20)
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
 		switch {
 		case line == "":
 		case strings.HasPrefix(line, "#EXT-X-KEY") && !strings.Contains(line, "METHOD=NONE"):
-			return nil, fmt.Errorf("%w: %w", ErrSoundCloudEncryptedStream, ErrNoFullStream)
+			return nil, ErrNoFullStream
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
 			_, rest, _ := strings.Cut(line, `URI="`)
 			ref, _, ok := strings.Cut(rest, `"`)
@@ -1599,3 +1607,5 @@ func (s *SoundCloud) segments(ctx context.Context, playlist string) ([]string, e
 	}
 	return urls, nil
 }
+
+const soundCloudMaxPlaylistBytes = 4 << 20

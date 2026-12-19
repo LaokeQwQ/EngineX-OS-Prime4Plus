@@ -631,8 +631,6 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
 	g.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
 	g.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
-	g.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
-	g.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
 	g.mux.HandleFunc("GET /v1/enginex/update", s.update)
 	g.mux.HandleFunc("POST /v1/enginex/ui", s.uiUpdate)
 	g.mux.HandleFunc("POST /v1/enginex/remote-load", s.remoteLoadPoll)

@@ -12818,6 +12818,7 @@ A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) {
     }
 }
 #else
+AZ04_EXEMPT("Host-only test stub: the 32-bit Qt row adapter requires an ARMv7 layout")
 A32_ONLY static void install_stems_folder_row(uintptr_t base, size_t page) { (void)base; (void)page; }
 #endif
 #endif

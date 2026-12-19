@@ -98,3 +98,204 @@ jobs:
         run: python3 -m unittest tools/az01-packer/test_data_bundle.py tools/az01-packer/test_round1_rootfs_and_deploy.py tools/az01-packer/test_release_manifest.py tools/az01-packer/test_docs_audit.py tools/az01-packer/test_ui_mod_bh2.py
       - if: always()
         run: python3 -c 'import sys;sys.path.insert(0,"tools/ui-mod");import build_packs as bp; bp.edits(False)'
+  build-prime4plus:
+    name: Build PRIME 4+ Firmware & Installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version & release tag
+        id: meta
+        run: |
+          set -eu
+          VERSION=$(tr -d ' \t\r\n' < rootfs-overlay/etc/enginex/version.txt)
+          TAG="v${VERSION}"
+          BUILD_FS=true
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_fs_helpers=${BUILD_FS}" >> "$GITHUB_OUTPUT"
+          echo "Building EngineX OS PRIME 4+ version=${VERSION} tag=${TAG} build_fs_helpers=${BUILD_FS}"
+
+      - name: Configure Ubuntu 24.04 armhf multiarch & install build toolchain
+        run: |
+          set -eu
+          sudo python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          ubuntu_sources = Path("/etc/apt/sources.list.d/ubuntu.sources")
+          if ubuntu_sources.exists():
+              blocks = ubuntu_sources.read_text().strip().split("\n\n")
+              fixed = []
+              for b in blocks:
+                  if "Architectures:" not in b and "Types:" in b:
+                      b = b + "\nArchitectures: amd64"
+                  fixed.append(b)
+              ubuntu_sources.write_text("\n\n".join(fixed) + "\n")
+
+          for p in [Path("/etc/apt/sources.list"), *sorted(Path("/etc/apt/sources.list.d").glob("*.list"))]:
+              if not p.exists():
+                  continue
+              lines = []
+              for line in p.read_text().splitlines():
+                  if re.match(r"^\s*deb(-src)?\s+", line) and "[arch=" not in line and "ports.ubuntu.com" not in line:
+                      line = re.sub(r"^(\s*deb(?:-src)?\s+)(?!\[)", r"\1[arch=amd64] ", line)
+                  lines.append(line)
+              p.write_text("\n".join(lines) + "\n")
+
+          for p in sorted(Path("/etc/apt/sources.list.d").glob("*.sources")):
+              if p.name in ("ubuntu.sources", "ubuntu-armhf.sources"):
+                  continue
+              blocks = p.read_text().strip().split("\n\n")
+              fixed = []
+              for b in blocks:
+                  if "Architectures:" not in b and "Types:" in b and "ports.ubuntu.com" not in b:
+                      b = b + "\nArchitectures: amd64"
+                  fixed.append(b)
+              p.write_text("\n\n".join(fixed) + "\n")
+          PY
+          sudo tee /etc/apt/sources.list.d/ubuntu-armhf.sources >/dev/null <<'EOF'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Architectures: armhf
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y \
+            ca-certificates curl git xz-utils zstd patch file make cmake meson ninja-build pkg-config \
+            python3 bc flex bison libssl-dev libelf-dev \
+            gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross \
+            e2fsprogs qemu-user qemu-user-binfmt
+          # Use the cross toolchain's libc and libgcc. Installing a second native
+          # libc:armhf would require matching the runner's amd64 package versions.
+          sysroot=/usr/arm-linux-gnueabihf
+          stage=$(mktemp -d)
+          (
+            cd "$stage"
+            apt-get download zlib1g-dev:armhf zlib1g:armhf libbz2-dev:armhf libbz2-1.0:armhf
+            for deb in ./*.deb; do
+              dpkg-deb --extract "$deb" unpacked
+            done
+          )
+          sudo cp -a "$stage/unpacked/usr/include/." "$sysroot/include/"
+          for dir in "$stage/unpacked"/{lib,usr/lib}/arm-linux-gnueabihf; do
+            if [ -d "$dir" ]; then
+              sudo cp -a "$dir/." "$sysroot/lib/"
+            fi
+          done
+          # Verify the exact headers and static archives before starting the image build.
+          printf '%s\n' '#include <zlib.h>' '#include <bzlib.h>' \
+            'int main(void) { return !zlibVersion() || !BZ2_bzlibVersion(); }' | \
+            arm-linux-gnueabihf-gcc -x c - -static -lz -lbz2 -o "$stage/check-armhf"
+          qemu-arm "$stage/check-armhf"
+
+      - name: Cache official PRIME 4+ 5.4.0 firmware & extracted QRC
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-prime4plus-5.4.0
+          key: prime4plus-5.4.0-fw-qrc-d125ea57-v1
+
+      - name: Cache FFmpeg 4.4.3 headers (for enginex-aacenc)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-ffmpeg-headers
+          key: enginex-ffmpeg-4.4.3-${{ hashFiles('tools/aacenc/build.sh') }}
+
+      - name: Cache armhf apfs-fuse helper
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-apfs-fuse
+          key: enginex-apfs-fuse-armhf-${{ hashFiles('tools/apfs-fuse/**') }}
+
+      - name: Cache armhf lklfuse helper
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-lklfuse
+          key: enginex-lklfuse-armhf-${{ hashFiles('prototypes/hfs-lkl/**') }}
+
+      - name: Stage & verify official PRIME4PLUS-5.4.0-Update.img
+        run: |
+          set -eu
+          FW_DIR="$HOME/.cache/enginex-prime4plus-5.4.0"
+          FW_IMG="$FW_DIR/PRIME4PLUS-5.4.0-Update.img"
+          WANT_SHA="d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d"
+          mkdir -p "$FW_DIR"
+          if [ ! -f "$FW_IMG" ] || [ "$(sha256sum "$FW_IMG" | awk '{print $1}')" != "$WANT_SHA" ]; then
+            curl -fsSL --retry 3 -o "$FW_IMG.part" \
+              "https://public.inmusiccdn.com/Engine/5.4.0/RELEASE/dfc200413d8b1d63/PRIME4PLUS-5.4.0-Update.img"
+            echo "${WANT_SHA}  ${FW_IMG}.part" | sha256sum -c -
+            mv "$FW_IMG.part" "$FW_IMG"
+          fi
+
+      - name: Build & cache armhf lklfuse (HFS+ FUSE helper)
+        if: steps.meta.outputs.build_fs_helpers == 'true'
+        run: |
+          set -eu
+          CACHE_OUT="$HOME/.cache/enginex-lklfuse"
+          if [ ! -x "$CACHE_OUT/bin/lklfuse" ]; then
+            TMP_BUILD=$(mktemp -d)
+            trap 'rm -rf "$TMP_BUILD"' EXIT
+            BUILD_ROOT="$TMP_BUILD/lkl" OUTPUT_ROOT="$CACHE_OUT" bash prototypes/hfs-lkl/build_lklfuse.sh
+          fi
+          ls -lh "$CACHE_OUT/bin/lklfuse"
+
+      - name: Build PRIME 4+ firmware image, Data Bundle & host installers
+        run: |
+          set -eu
+          FW_IMG="$HOME/.cache/enginex-prime4plus-5.4.0/PRIME4PLUS-5.4.0-Update.img"
+          set -- \
+            --version "${{ steps.meta.outputs.version }}" \
+            --release-tag "${{ steps.meta.outputs.tag }}" \
+            --fw-img "$FW_IMG" \
+            --require-aacenc \
+            --out out/prime4plus
+          if [ "${{ steps.meta.outputs.build_fs_helpers }}" = "true" ]; then
+            set -- "$@" --lklfuse "$HOME/.cache/enginex-lklfuse/bin/lklfuse" --build-fs-helpers
+          fi
+          sh tools/az01-packer/build-prime4plus.sh "$@"
+
+      - name: Validate PRIME 4+ release manifest & bundle contents
+        run: |
+          set -eu
+          sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
+          (cd out/prime4plus && sha256sum -c SHA256SUMS.txt)
+          TMPV=$(mktemp -d)
+          trap 'rm -rf "$TMPV"' EXIT
+          tar -xzf out/prime4plus/PRIME4PLUS-*-EngineX-OS-Data-Bundle.tar.gz -C "$TMPV"
+          TOP=$(echo "$TMPV"/PRIME4PLUS-*-EngineX-OS-Data-Bundle)
+          test -x "$TOP/bin/enginex-suite"
+          test -x "$TOP/bin/enginex-usb-audio"
+          test -x "$TOP/bin/enginex-aacenc"
+          if [ "${{ steps.meta.outputs.build_fs_helpers }}" = "true" ]; then
+            test -x "$TOP/bin/lklfuse"
+            test -x "$TOP/bin/apfs-fuse"
+          fi
+          ls -lh out/prime4plus
+          cat out/prime4plus/SHA256SUMS.txt
+
+      - name: QEMU-ARM real PRIME 4+ Engine 5.4.0 QML compile & boot-ready gate
+        run: |
+          set -eu
+          FW_IMG="$HOME/.cache/enginex-prime4plus-5.4.0/PRIME4PLUS-5.4.0-Update.img"
+          BUNDLE=$(echo out/prime4plus/PRIME4PLUS-*-EngineX-OS-Data-Bundle.tar.gz)
+          sudo bash tools/az01-packer/verify-prime4plus-qml-boot.sh \
+            --fw-img "$FW_IMG" \
+            --bundle "$BUNDLE"

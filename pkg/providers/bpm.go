@@ -911,12 +911,14 @@ func (b *BPMStore) reccoSearch(ctx context.Context, t Track) BPMInfo {
 		}
 		return out
 	}
+	tried := make(map[string]bool)
 	// The exact version first, then any version of the song.
 	for _, match := range []func(Track, string, []string) bool{sameSong, sameMainTitle} {
 		for _, c := range r.Content {
-			if !match(t, c.Title, names(c)) {
+			if c.ID == "" || tried[c.ID] || !match(t, c.Title, names(c)) {
 				continue
 			}
+			tried[c.ID] = true
 			var f reccoFeatures
 			if b.get(ctx, b.reccoURL()+"/v1/track/"+url.PathEscape(c.ID)+"/audio-features", nil, &f) == nil && f.Tempo > 0 {
 				return f.info()

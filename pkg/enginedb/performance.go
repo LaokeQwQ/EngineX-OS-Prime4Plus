@@ -628,7 +628,17 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	var e error
 	// Keep PQT2 sub-millisecond positions on the upstream path. The PRIME
 	// import path also handles incomplete grids found in djay exports.
-	if !cuesOnly && len(a.BeatSubUS) == 0 && (len(a.Beats) == 0 && len(a.Cues) > 0 || len(a.Beats) > 0 && (a.Beats[0].Number == 0 || (len(a.Beats) < 16 && t.Duration > 0 && len(a.Cues) > 0))) {
+	lateCue := false
+	if len(a.Beats) > 0 {
+		last := sourceBeatMS(a.Beats[len(a.Beats)-1])
+		for _, cue := range a.Cues {
+			if float64(cue.TimeMS) > last+2000 {
+				lateCue = true
+				break
+			}
+		}
+	}
+	if !cuesOnly && len(a.BeatSubUS) == 0 && (len(a.Beats) == 0 && len(a.Cues) > 0 || len(a.Beats) > 0 && (a.Beats[0].Number == 0 || lateCue || len(a.Beats) == 1 && len(a.Cues) > 0)) {
 		positions, firstBeat := prepareBeatGrid(t, a, sr, samples, offset, cuesOnly)
 		if len(positions) >= 2 {
 			// Engine beatData natively supports negative pre-zero sample_position anchors
@@ -863,7 +873,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			return
 		}
 		label(&q, c.Name)
-		put(&q, big, max(0, float64(c.TimeMS)*float64(sr)/1000-offset))
+		put(&q, big, clampCueSample(c.TimeMS, sr, offset, samples))
 		color := cueColor(*c)
 		q.Write(color[:])
 	}
@@ -873,7 +883,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 	main := float64(-1)
 	var mainAdjusted byte
 	if len(memory) > 0 {
-		main = max(0, float64(memory[0].TimeMS)*float64(sr)/1000-offset)
+		main = clampCueSample(memory[0].TimeMS, sr, offset, samples)
 		mainAdjusted = 1
 	}
 	put(&q, big, main)
@@ -895,7 +905,7 @@ func encodePerformance(t rekordbox.Track, a *rekordbox.Analysis, cuesOnly, recon
 			return
 		}
 		label(&loops, c.Name)
-		start := max(0, float64(c.TimeMS)*float64(sr)/1000-offset)
+		start := clampCueSample(c.TimeMS, sr, offset, samples)
 		end := max(0, float64(c.EndMS)*float64(sr)/1000-offset)
 		if c.EndMS > c.TimeMS && end <= start {
 			end = min(samples, start+max(1, float64(c.EndMS-c.TimeMS)*float64(sr)/1000))
