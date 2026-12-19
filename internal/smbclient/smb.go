@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hirochachacha/go-smb2"
+	"github.com/cloudsoda/go-smb2"
 )
 
 const (
@@ -91,7 +91,7 @@ func Dial(ctx context.Context, raw, user, password string, dial func(context.Con
 	c := &Client{conn: conn}
 	c.stop = context.AfterFunc(ctx, func() { conn.Close() })
 	d := smb2.Dialer{Initiator: &smb2.NTLMInitiator{User: user, Password: password}}
-	session, err := d.DialContext(connect, deadlineConn{conn})
+	session, err := d.DialConn(connect, deadlineConn{conn}, u.Hostname())
 	if err == nil {
 		c.Session = session.WithContext(ctx)
 		c.Root = root

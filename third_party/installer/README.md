@@ -5,10 +5,10 @@ executable; users do not install them separately.
 
 | Module | Version | License | Minimum Go version |
 | --- | --- | --- | --- |
-| `github.com/ulikunitz/xz` | `v0.5.17` | BSD-3-Clause | 1.20 |
+| `github.com/ulikunitz/xz` | `v0.5.18` | BSD-3-Clause | 1.20 |
 | `github.com/ebitengine/purego` | `v0.11.3` | Apache-2.0, with Go-derived BSD-3-Clause source | 1.25.0 |
 
-The project requires Go 1.26.0 or newer, which satisfies both requirements.
+The project requires Go 1.27.5 or newer, which satisfies both requirements.
 `purego` is imported only by Darwin-tagged installer source. XZ supports the
 AZ01 rootfs reader on every installer platform.
 
