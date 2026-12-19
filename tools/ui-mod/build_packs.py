@@ -2418,6 +2418,7 @@ SERVICES_MAIN = """
 	readonly property bool scHasStemsEq: scHasMixer && (typeof Config !== "undefined" && Config && Config.audio ? !!Config.audio.hasStemsLevel : false)
 	readonly property bool scHasParameterButtons: scBoard === "" || ["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JC16", "JC20", "JP20", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
 	readonly property bool scIsAZ04: ["JP24", "RMZ2"].indexOf(scBoard) >= 0
+	readonly property bool scIsMixstream: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx !== undefined ? !!Config.audio.fx.hasNHFx : ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0
 	readonly property bool scHasJogWheel: !scIsPlayerBoard && !(typeof Config !== "undefined" && Config && Config.device && Config.device.hasMotorizedPlatters) && ["JP08", "JP14", "RMZ2"].indexOf(scBoard) < 0
 	readonly property var scTransitionFxView: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views ? (PlanckGUI.views.transitionFx || null) : null
 	readonly property bool scHasStockTransitionTile: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.device
@@ -3722,7 +3723,7 @@ SERVICES_MAIN = """
 		let next = null
 		for (let d = 1; d <= 4; d++) {
 			const old = scShadowDisplay[d]
-			if (old && old.lineIn && ((scLineMask >> d) & 1) === 0) {
+			if (old && old.lineIn && ((root.scLineMask >> d) & 1) === 0) {
 				if (!next) next = Object.assign({}, scShadowDisplay)
 				delete next[d]
 				delete scShadowDisplayRequests[d]; delete scShadowGridCache[d]; delete scShadowLiveCueCache[d]
@@ -3790,7 +3791,7 @@ SERVICES_MAIN = """
 	}
 	function scConsoleSendDecks() {
 		const out = []
-		for (let d = 1; d <= 4; d++) if (((scLineMask >> d) & 1) === 0 && scShadowProperties(d).loaded.state) out.push(d)
+		for (let d = 1; d <= 4; d++) if (((root.scLineMask >> d) & 1) === 0 && scShadowProperties(d).loaded.state) out.push(d)
 		return out
 	}
 	// Share Decks (#329), the same channel the other way round: a player in the Stock layout is shown by a console's
@@ -4285,7 +4286,8 @@ SERVICES_MAIN = """
 			const pm = scPhaseMeterOf(d)
 			o.phaseMeter = !!pm && !!pm.enabled; o.phaseActive = !!pm && !!pm.active; o.aligned = !!pm && !!pm.isAligned
 			o.phase = o.aligned || !pm ? 0 : Math.round((Number(pm.phaseOffset) || 0) * 50) / 50
-			o.active = d === scShadowActiveDeck
+			o.active = d === scShadowActiveDeck // on this unit's active layer (#201)
+			o.player = root.scOwnPlayer || undefined // a console showing this unit on a Line channel orders by it; absent when unknown
 			o.range = s.range; o.keylock = s.keylock // the peer's shadow deck shows the same range and key lock
 			o.service = s.net && root.scOwnService ? root.scOwnService(d) : "" // #305: the peer's shadow header shows this track's service mark
 			// What this deck's header and overview show beside the track; the peer's shadow deck shows them, its copy takes none.
@@ -4328,6 +4330,9 @@ SERVICES_MAIN = """
 				(sent.phase !== o.phase && now - scShadowPostAt >= 100)) edge = true // slip's timeline runs on: in full at every heartbeat while it is active
 		}
 		scShadowPostAt = now; scShadowPostPending = false
+		// Share Decks (#329): its posts carry their session; stream-sync drops one of another session or after the row
+		// went off (never a peer's).
+		const tag = scShadowMineRole === "share" ? "?share=" + scShareSession : ""
 		// Nothing the peer shows changed: ping instead of serialising the decks again
 		// (stream-sync keeps them live and extrapolated). Full post at least every 5 s.
 		if (!edge && !scShadowPostFull && now - scShadowFullAt < 5000 && own.length === scShadowSent.length) {
@@ -22619,6 +22624,12 @@ def edits(dev: bool):
         '                            if (hotCueStemRelease) pStemOverride.translator.state = true\n'
         '                            return\n'
         '                        }\n'
+        "                        if (assignmentEnabled && value > 0 && typeof globalConfig !== \"undefined\" && globalConfig &&\n"
+        "                            typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath) &&\n"
+        "                            !globalConfig.shift && !globalConfig.leftParameter) {\n"
+        "                            globalConfig.scStepKeyShiftBank(deckConfig.activeDeckPath, model.direction === \"Left\" ? -1 : 1)\n"
+        "                            return\n"
+        "                        }\n"
         '                        if (hotCueStemRelease) {\n'
         '                            pStemOverride.translator.state = true\n'
         '                            return\n'
@@ -23068,24 +23079,7 @@ def edits(dev: bool):
         "                            }\n"
         "                        }\n",
     )]
-    scaled["ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"] = [(
-        "                    function setValue(channel, value, assignmentEnabled) {\n"
-        "                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n"
-        "                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n"
-        "                            return\n"
-        "                        }\n",
-        "                    function setValue(channel, value, assignmentEnabled) {\n"
-        "                        if ((deckConfig.padsModeIsLoop || !value) && model.loopModeTarget) {\n"
-        "                            parameterAssignment.loopModeAction.setValue(channel, value, assignmentEnabled)\n"
-        "                            return\n"
-        "                        }\n"
-        "                        if (assignmentEnabled && value > 0 && typeof globalConfig !== \"undefined\" && globalConfig &&\n"
-        "                            typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath) &&\n"
-        "                            !globalConfig.shift && !globalConfig.leftParameter) {\n"
-        "                            globalConfig.scStepKeyShiftBank(deckConfig.activeDeckPath, model.direction === \"Left\" ? -1 : 1)\n"
-        "                            return\n"
-        "                        }\n",
-    )]
+
     # All three controller drivers below may use nearby cue/loop positions for playback,
     # never for deletion: neither the slot nor the start sample proves a linked loop.
     # Leave Shift+Pad to the stock action in the current mode (CUES or LOOPS).

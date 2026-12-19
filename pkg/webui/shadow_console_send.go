@@ -61,11 +61,15 @@ func isConsoleModel(model string) bool { return consoleLineBoards[model] }
 func (s *Server) applyShadowFlags(v uiSettings) {
 	s.scopeAtom.Store(v.Scope)
 	sh := s.shadow
+	askCon := v.ConsoleDecks && playerBoards[sh.model]
 	hearLine := v.ConsoleLineView && consoleLineBoards[sh.model]
-	sh.askConsole.Store(false)
+	shareDecks := v.ShareDecks && !v.FourDeckWaveform && playerBoards[sh.model]
+	sh.askConsole.Store(askCon)
 	s.consoleAskSync(hearLine)
-	s.shareAskSync(false)
-	if sh.shadowFeatureOn.Swap(hearLine) && !hearLine {
+	// Share Decks takes effect in the Stock layout only: in the 4-deck layout the player beacons and is shown anyway.
+	s.shareAskSync(shareDecks)
+	activeFlags := v.FourDeckWaveform || hearLine || shareDecks || askCon
+	if sh.shadowFeatureOn.Swap(activeFlags) && !activeFlags {
 		s.releaseShadowMemory()
 	}
 }
@@ -225,32 +229,21 @@ func (s *Server) consoleSendGet(w http.ResponseWriter, r *http.Request) {
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		}
-		var (
-			expireTimer *time.Timer
-			expire      <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
-		)
+		var expire <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
 		if asked {
-			expireTimer = time.NewTimer(time.Second)
-			expire = expireTimer.C
-		}
-		stopExpire := func() {
-			if expireTimer != nil {
-				expireTimer.Stop()
-			}
+			t := time.NewTimer(time.Second)
+			defer t.Stop()
+			expire = t.C
 		}
 		select {
 		case <-changed:
-			stopExpire()
 		case <-expire:
 		case <-deadline.C:
-			stopExpire()
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		case <-r.Context().Done():
-			stopExpire()
 			return
 		case <-s.closed:
-			stopExpire()
 			return
 		}
 	}

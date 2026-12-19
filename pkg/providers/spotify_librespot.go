@@ -273,9 +273,18 @@ func (s *Spotify) withNative(ctx context.Context, fn func(spotifyNative) error) 
 				return err
 			}
 		}
-		err := fn(s.native)
+		// Network operations must not serialize unrelated reads or block logout.
+		active := s.native
+		err := func() error {
+			s.nativeMu.Unlock()
+			defer s.nativeMu.Lock()
+			return fn(active)
+		}()
 		var ne net.Error
 		if err == nil || (!errors.Is(err, ap.ErrAccesspointClosed) && !errors.As(err, &ne)) || ctx.Err() != nil {
+			return err
+		}
+		if s.nativeClosed || s.native != active {
 			return err
 		}
 		s.native.Close()

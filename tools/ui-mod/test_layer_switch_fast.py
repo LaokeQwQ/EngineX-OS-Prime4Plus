@@ -23,7 +23,7 @@ SPEC.loader.exec_module(bp)
 sys.path.insert(0, str(ROOT / "tools/az01-packer"))
 import legacy_names as legacy
 
-LAB = Path(legacy.LAB) / "5.4.0/qrc"
+LAB = legacy.lab_path() / "5.4.0/qrc"
 LAB = LAB if LAB.is_dir() else None
 
 STOCK = {
@@ -195,12 +195,19 @@ Control {
             }
             Text {
                 objectName: "Deck_Pad_Label"
+                anchors.fill: parent
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                visible: pad.padStyle === PadViewInterface.Verbal
+                elide: Text.ElideMiddle
+                text: model.label
                 color: model.backgroundActive ? Style.font02Color : Style.font01Color
                 Behavior on color {
                     ColorAnimation {
                         duration: Style.colorAnimationDuration
                     }
                 }
+                font: Style.mainFont(pad.height > 50 ? 20 : 16, Font.Normal, model.capitalization)
             }
 }
 """,
@@ -419,16 +426,17 @@ console.log(JSON.stringify({{ ok: true }}));
         inner = dk.split("sourceComponent: DeckPads", 1)[1]
         self.assertNotIn("persistent: true", inner)
 
-    def test_pads_gates_dialogue_touch_and_preserves_mixstream_45e7f40f(self):
+    def test_pads_gates_dialogue_touch_and_prunes_mixstream_dead_code(self):
         ps = patched("Skins/Embedded/Items/Pads/Pads.qml")
         self.assertIn("onVisibleChanged: if (!visible && padViewDeckModeSelect && padViewDeckModeSelect.visible) padViewDeckModeSelect.hide()", ps)
         # PadModeSelectDialogue.qml hides on Component.onCompleted, so it must remain directly instantiated inside Pads.
         self.assertIn("    PadModeSelectDialogue {\n        deckIndex: pads.deckIndex", ps)
         self.assertIn("enabled: pads.visible && pads.padViewDeckModeSelect.showModeSelectUI", ps)
-        # Ensure #222 Mixstream gating from 45e7f40f stays intact.
-        self.assertIn('objectName: "MixstreamSweepFx" + pads.deckIndex', ps)
-        self.assertIn("active: pads.scMixstream", ps)
-        self.assertIn("model: pads.scBeatJumpBank ? [", ps)
+        # PRIME 4+ specialization wires pad LED opacity & scDeckIndex while pruning Mixstream-only dead code.
+        self.assertIn("scLedBrightness", ps)
+        self.assertIn("scDeckIndex: pads.deckIndex", ps)
+        self.assertNotIn("MixstreamSweepFx", ps)
+        self.assertNotIn("scMixstream", ps)
 
     def test_pad_gates_flash_animations_colors_and_mask_when_hidden(self):
         pd = patched("Skins/EngineOS/UI/Controls/Pad.qml")

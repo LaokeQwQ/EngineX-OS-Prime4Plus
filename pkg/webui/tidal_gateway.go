@@ -628,6 +628,11 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("POST /v1/enginex/settings-copy/prestart", s.settingsCopyPrestart)
 	g.mux.HandleFunc("GET /v1/enginex/deck-share", s.deckShareStatus)
 	g.mux.HandleFunc("POST /v1/enginex/deck-share", s.deckShareControl)
+	g.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
+	g.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
+	g.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
+	g.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
+	g.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
 	g.mux.HandleFunc("GET /v1/enginex/update", s.update)
 	g.mux.HandleFunc("POST /v1/enginex/ui", s.uiUpdate)
 	g.mux.HandleFunc("POST /v1/enginex/remote-load", s.remoteLoadPoll)
@@ -3694,16 +3699,23 @@ func internalTrackIDsSettled(ctx context.Context, paths ...string) (map[string]i
 }
 
 func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, error) {
-	base := filepath.Base(p)
-	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (?,?,?) ORDER BY id DESC`,
-		base, norm.NFC.String(base), norm.NFD.String(base))
+	variants := unicodePathVariants(filepath.Base(p))
+	if len(variants) == 0 {
+		return 0, nil
+	}
+	args := make([]any, len(variants))
+	for i, v := range variants {
+		args[i] = v
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?,", len(args)), ",")
+	rows, err := db.QueryContext(ctx, `SELECT id, path FROM Track WHERE filename IN (`+placeholders+`) ORDER BY id DESC`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
+	cleanWant := filepath.Clean(p)
+	cleanWantNFC := norm.NFC.String(cleanWant)
 	want, wantErr := os.Stat(p)
-	clean := filepath.Clean(p)
-	var fallback int64
 	for rows.Next() {
 		var id int64
 		var rel sql.NullString
@@ -3714,27 +3726,16 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		if !filepath.IsAbs(file) {
 			file = filepath.Join(lib, file)
 		}
-		if file == clean {
+		file = filepath.Clean(file)
+		if file == cleanWant || norm.NFC.String(file) == cleanWantNFC {
 			return id, nil
 		}
-		if wantErr != nil {
-			continue
-		}
-		st, err := os.Stat(file)
-		if err == nil && os.SameFile(want, st) {
+		// The same file reached through a link in the path.
+		if st, err := os.Stat(file); err == nil && wantErr == nil && os.SameFile(want, st) {
 			return id, nil
 		}
-		// Engine can record a different Unicode normalization. Only use
-		// a missing spelling as fallback: two existing names can identify
-		// different files. Prefer a later exact path or same-file hit.
-		if fallback == 0 && errors.Is(err, os.ErrNotExist) && norm.NFC.String(file) == norm.NFC.String(clean) {
-			fallback = id
-		}
 	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	return fallback, nil
+	return 0, rows.Err()
 }
 
 // stemsPending tells which of the imported files have no Stems yet: Engine has

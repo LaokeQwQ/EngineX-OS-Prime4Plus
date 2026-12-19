@@ -166,6 +166,8 @@ type Config struct {
 	OnModsChange         func()
 }
 type Server struct {
+	automixMu    sync.Mutex
+	automix      *AutomixManager
 	cfg          Config
 	jobs         *Jobs
 	cueWatch     atomic.Pointer[bridge.CueWatcher] // #321: set by WatchCues
@@ -546,6 +548,12 @@ func New(cfg Config, jobs *Jobs) *Server {
 		fail(w, http.StatusMethodNotAllowed, errors.New("POST required"))
 	})
 	s.mux.HandleFunc("GET /api/boot-report", s.downloadBootReport)
+	s.automix = newAutomixManager(s.automixConfigPath())
+	s.mux.HandleFunc("GET /api/automix", s.handleAutomix)
+	s.mux.HandleFunc("POST /api/automix", s.handleAutomix)
+	s.mux.HandleFunc("GET /v1/enginex/automix", s.handleAutomix)
+	s.mux.HandleFunc("POST /v1/enginex/automix", s.handleAutomix)
+
 	s.mux.HandleFunc("GET /api/update", s.update)
 	s.mux.HandleFunc("POST /api/ui", s.uiUpdate)
 	s.mux.HandleFunc("GET /api/settings-copy", s.settingsCopyStatus)

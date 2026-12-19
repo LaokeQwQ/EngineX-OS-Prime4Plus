@@ -13,20 +13,25 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
-	"prolinkWaveform", "upfaderEcho",
-	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "keyShiftPads", "sdHighSpeed", "rollHideTriplets", "autoGc", "autoSched",
+	"keyShiftPads", "autoGc", "autoSched",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
+	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
+	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
+	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
 
 var copyUIEnums = map[string][]string{
+	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
 	"language": uiLanguages, "keyboardLayout": []string{"en_US", "ru_RU", "he_IL"}, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
-	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
-	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
+	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
+	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
+	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -34,18 +39,20 @@ var copyUILists = map[string]struct {
 	count   int
 	choices []string
 }{
-	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
+	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
 	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
+	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
-	"playhead":      validPlayhead,
-	"bpmDecimals":   func(n float64) bool { return n == 1 || n == 2 },
-	"syncGuardPct":  func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
-	"keyShiftCue":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
-	"ledBrightness": func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
-	"uiScale":       func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
-	"fxTimeMs":      func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"keyShiftCue":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
+	"playhead":       validPlayhead,
+	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
+	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
+	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
+	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
 func copyUIAllowed(key string) bool {
@@ -85,15 +92,20 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxSlot", "colorFxSlots", "fxTimeMode", "fxTimeMs":
+	case "colorFxSlots", "upfaderEcho", "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
+		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq
 	case "hotCueParameterStems":
 		return c.ParameterButtons
 	case "beatJumpPads":
-		return true
-	case "shadowMode":
+		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
+	case "fineTempoMode", "fineTempoRange":
+		return c.BeatJumpPads
+	case "pairedView", "jogNudgeCurve", "jogNudgeMax", "srcMode":
+		return playerBoards[board]
+	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
@@ -163,6 +175,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
+	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }

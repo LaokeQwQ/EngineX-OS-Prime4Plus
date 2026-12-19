@@ -27,7 +27,7 @@ BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
 
-LAB = Path(legacy.LAB)
+LAB = legacy.lab_path()
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_base540", BUILD_PACKS)
 bp = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
@@ -46,7 +46,7 @@ class Base540OnlyTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn(text, SOURCE)
         self.assertEqual(bp.ROOT, "Skins/Embedded/")
-        self.assertEqual(bp.TRANSLATED, ("Skins/Embedded/", "Skins/JP22SideScreen/", "Skins/UIKit/"))
+        self.assertEqual(bp.TRANSLATED, ("Skins/Embedded/", "Skins/UIKit/"))
 
     def test_hifi_output_is_gone(self):
         for text in ("scHifiOutput", "hifiOutput", "hifi_output", "hifi-output", "Hi-Fi"):
@@ -57,9 +57,11 @@ class Base540OnlyTest(unittest.TestCase):
         self.assertNotIn("Hi-Fi Output", rows)
         main = dict(bp.edits(False))[bp.ROOT + "EmbeddedMain.qml"]
         self.assertFalse(any("Hifi" in new for _, new in main))
-        # Its neighbours on the Playback page stay.
-        for row in ("Master Soft Clipper", "Auto-Gain", "Layer A Output", "Layer B Output"):
+        # Its neighbours on the PRIME 4+ Playback page stay (SC5000/6000 Layer A/B Phono outputs are pruned).
+        for row in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Style"):
             self.assertIn(f'text: "{row}"', bp.PLAYBACK_ENTRIES)
+        for pruned in ("Layer A Output", "Layer B Output"):
+            self.assertNotIn(f'text: "{pruned}"', bp.PLAYBACK_ENTRIES)
 
     def test_kept_54_behaviour(self):
         # Fader Echo state still follows the native Transition FX; Pad.qml keeps its hidden-pad gating.

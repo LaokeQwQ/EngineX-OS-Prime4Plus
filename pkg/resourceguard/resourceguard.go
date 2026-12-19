@@ -155,6 +155,9 @@ func (g *Guard) LastReport() Report {
 // Check the actual kernel mask, not the one passed to sched_setaffinity.
 // A failed request can leave an unsafe inherited mask even without StrictCPU.
 func (cfg Config) checkAffinity(rep Report) error {
+	if cfg.Disabled {
+		return nil
+	}
 	if len(cfg.CPUs) != 0 {
 		if !cfg.Disabled && (len(rep.CPUs) == 0 || slices.Contains(rep.CPUs, 0)) {
 			return fmt.Errorf("resourceguard: cannot confirm CPU0 isolation: %s", rep)

@@ -2186,6 +2186,10 @@ func fnvSum(v string) uint64 { h := fnv.New64a(); h.Write([]byte(v)); return h.S
 // peerDecksGet serves this deck's own decks to the other EngineX player (LAN,
 // read-only: deck state and the loaded track, nothing else).
 func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
+	if !isLANPeerRequest(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	sh := s.shadow
 	now := time.Now()
 	sh.mu.Lock()

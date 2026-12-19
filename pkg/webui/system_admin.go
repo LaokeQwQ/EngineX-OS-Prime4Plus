@@ -1279,3 +1279,282 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 
 	respond(w, map[string]any{"ok": true, "deleted": target.ID})
 }
+
+// Automix State Machine (#114)
+// --------------------------------------------------------------------------
+
+type AutomixTrack struct {
+	ID          string  `json:"id"`
+	Title       string  `json:"title"`
+	Artist      string  `json:"artist,omitempty"`
+	Album       string  `json:"album,omitempty"`
+	DurationSec float64 `json:"durationSec"`
+	Path        string  `json:"path,omitempty"`
+	BPM         float64 `json:"bpm,omitempty"`
+}
+
+type AutomixStatus struct {
+	Enabled      bool           `json:"enabled"`
+	FadeSeconds  int            `json:"fadeSeconds"`
+	State        string         `json:"state"` // "idle", "playing", "fading", "stopped"
+	CurrentDeck  int            `json:"currentDeck"`
+	CurrentIndex int            `json:"currentIndex"`
+	CurrentTrack *AutomixTrack  `json:"currentTrack,omitempty"`
+	NextTrack    *AutomixTrack  `json:"nextTrack,omitempty"`
+	Crossfade    float64        `json:"crossfade"` // 0.0 (Deck 1) .. 1.0 (Deck 2)
+	PositionSec  float64        `json:"positionSec"`
+	Tracks       []AutomixTrack `json:"tracks"`
+}
+
+type AutomixManager struct {
+	mu           sync.Mutex
+	filePath     string
+	enabled      bool
+	fadeSeconds  int
+	state        string
+	currentDeck  int
+	currentIndex int
+	positionSec  float64
+	crossfade    float64
+	tracks       []AutomixTrack
+}
+
+func newAutomixManager(path string) *AutomixManager {
+	mgr := &AutomixManager{
+		filePath:    path,
+		enabled:     false,
+		fadeSeconds: 10,
+		state:       "idle",
+		currentDeck: 1,
+		crossfade:   0.0,
+		tracks:      []AutomixTrack{},
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		var saved struct {
+			Enabled     bool           `json:"enabled"`
+			FadeSeconds int            `json:"fadeSeconds"`
+			Tracks      []AutomixTrack `json:"tracks"`
+		}
+		if err := json.Unmarshal(b, &saved); err == nil {
+			mgr.enabled = saved.Enabled
+			if saved.FadeSeconds >= 4 && saved.FadeSeconds <= 30 {
+				mgr.fadeSeconds = saved.FadeSeconds
+			}
+			mgr.tracks = saved.Tracks
+			if len(mgr.tracks) > 0 && mgr.enabled {
+				mgr.state = "playing"
+			}
+		}
+	}
+	return mgr
+}
+
+func (m *AutomixManager) saveLocked() {
+	if m.filePath == "" {
+		return
+	}
+	saved := struct {
+		Enabled     bool           `json:"enabled"`
+		FadeSeconds int            `json:"fadeSeconds"`
+		Tracks      []AutomixTrack `json:"tracks"`
+	}{
+		Enabled:     m.enabled,
+		FadeSeconds: m.fadeSeconds,
+		Tracks:      m.tracks,
+	}
+	_ = providers.SaveJSON(m.filePath, saved)
+}
+
+func (m *AutomixManager) Status() AutomixStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.statusLocked()
+}
+
+func (m *AutomixManager) statusLocked() AutomixStatus {
+	var cur, next *AutomixTrack
+	if len(m.tracks) > 0 {
+		idx := m.currentIndex % len(m.tracks)
+		cur = &m.tracks[idx]
+		if len(m.tracks) > 1 {
+			nextIdx := (idx + 1) % len(m.tracks)
+			next = &m.tracks[nextIdx]
+		}
+	}
+	return AutomixStatus{
+		Enabled:      m.enabled,
+		FadeSeconds:  m.fadeSeconds,
+		State:        m.state,
+		CurrentDeck:  m.currentDeck,
+		CurrentIndex: m.currentIndex,
+		CurrentTrack: cur,
+		NextTrack:    next,
+		Crossfade:    m.crossfade,
+		PositionSec:  m.positionSec,
+		Tracks:       m.tracks,
+	}
+}
+
+func (m *AutomixManager) SetEnabled(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.enabled = enabled
+	if !enabled {
+		m.state = "stopped"
+	} else if len(m.tracks) > 0 {
+		m.state = "playing"
+	} else {
+		m.state = "idle"
+	}
+	m.saveLocked()
+}
+
+func (m *AutomixManager) SetFadeSeconds(sec int) error {
+	if sec < 4 || sec > 30 {
+		return errors.New("fadeSeconds must be between 4 and 30")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.fadeSeconds = sec
+	m.saveLocked()
+	return nil
+}
+
+func (m *AutomixManager) SetTracks(tracks []AutomixTrack) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tracks = tracks
+	if m.currentIndex >= len(tracks) {
+		m.currentIndex = 0
+	}
+	if len(tracks) == 0 {
+		m.state = "idle"
+	} else if m.enabled && m.state == "idle" {
+		m.state = "playing"
+	}
+	m.saveLocked()
+}
+
+// Next transitions to the next track smoothly, switching decks.
+func (m *AutomixManager) Next() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.tracks) == 0 {
+		return
+	}
+	m.currentIndex = (m.currentIndex + 1) % len(m.tracks)
+	if m.currentDeck == 1 {
+		m.currentDeck = 2
+		m.crossfade = 1.0
+	} else {
+		m.currentDeck = 1
+		m.crossfade = 0.0
+	}
+	m.positionSec = 0
+	if m.enabled {
+		m.state = "playing"
+	}
+}
+
+// Tick advances the Automix playback clock by dt seconds and handles automated crossfades.
+func (m *AutomixManager) Tick(dt float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled || len(m.tracks) == 0 || m.state == "stopped" {
+		return
+	}
+	m.positionSec += dt
+	cur := m.tracks[m.currentIndex%len(m.tracks)]
+	if cur.DurationSec <= 0 {
+		return
+	}
+	remaining := cur.DurationSec - m.positionSec
+	fadeSec := float64(m.fadeSeconds)
+	if remaining <= fadeSec && remaining > 0 {
+		m.state = "fading"
+		progress := (fadeSec - remaining) / fadeSec
+		if m.currentDeck == 1 {
+			m.crossfade = progress // 0.0 -> 1.0 (towards Deck 2)
+		} else {
+			m.crossfade = 1.0 - progress // 1.0 -> 0.0 (towards Deck 1)
+		}
+	} else if remaining <= 0 {
+		// Completed song: transition to next track
+		m.currentIndex = (m.currentIndex + 1) % len(m.tracks)
+		if m.currentDeck == 1 {
+			m.currentDeck = 2
+			m.crossfade = 1.0
+		} else {
+			m.currentDeck = 1
+			m.crossfade = 0.0
+		}
+		m.positionSec = 0
+		m.state = "playing"
+	}
+}
+
+func (s *Server) automixConfigPath() string {
+	if s.cfg.StateDir != "" {
+		return filepath.Join(s.cfg.StateDir, "automix.json")
+	}
+	return filepath.Join(s.uiDir(), "automix.json")
+}
+
+func (s *Server) handleAutomix(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleAutomixGet(w, r)
+	case http.MethodPost:
+		s.handleAutomixPost(w, r)
+	default:
+		fail(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+	}
+}
+
+func (s *Server) handleAutomixGet(w http.ResponseWriter, r *http.Request) {
+	if s.automix == nil {
+		s.automix = newAutomixManager(s.automixConfigPath())
+	}
+	respond(w, s.automix.Status())
+}
+
+func (s *Server) handleAutomixPost(w http.ResponseWriter, r *http.Request) {
+	if s.automix == nil {
+		s.automix = newAutomixManager(s.automixConfigPath())
+	}
+
+	var in struct {
+		Enabled     *bool          `json:"enabled"`
+		FadeSeconds *int           `json:"fadeSeconds"`
+		Tracks      []AutomixTrack `json:"tracks"`
+		Action      string         `json:"action"` // "next", "stop", "play"
+		Next        *bool          `json:"next"`
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 65536)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+		return
+	}
+
+	if in.FadeSeconds != nil {
+		if err := s.automix.SetFadeSeconds(*in.FadeSeconds); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+	}
+
+	if in.Tracks != nil {
+		s.automix.SetTracks(in.Tracks)
+	}
+
+	if in.Enabled != nil {
+		s.automix.SetEnabled(*in.Enabled)
+	}
+
+	if strings.EqualFold(in.Action, "next") || (in.Next != nil && *in.Next) {
+		s.automix.Next()
+	}
+
+	respond(w, s.automix.Status())
+}

@@ -11,6 +11,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   go:
+    env:
+      GOMAXPROCS: "4"
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +31,13 @@ jobs:
             go.mod
             go.sum
             /tmp/compile
-      - run: go test -timeout=130s -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/... ./pkg/pinyin ./pkg/providers ./pkg/enginedb ./pkg/analyzer ./pkg/deemixclient ./pkg/mods ./pkg/resourceguard ./pkg/prolink
+      - name: Device storage fixtures
+        run: |
+          go test -c ./pkg/webui -o /tmp/webui.test
+          cd pkg/webui
+          sudo unshare -m -- /tmp/webui.test -test.run '^(TestWiFiDropReserve|TestWiFiDropRejectsIncompletePart|TestR13RelocateWhileTheVolumeIsLocked)' -test.timeout 90s
+      - if: always()
+        run: go test -timeout=170s -skip '^(TestWiFiDropReserve|TestWiFiDropRejectsIncompletePart|TestR13RelocateWhileTheVolumeIsLocked)' -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/... ./pkg/pinyin ./pkg/providers ./pkg/enginedb ./pkg/analyzer ./pkg/deemixclient ./pkg/mods ./pkg/resourceguard ./pkg/prolink
   hooks:
     runs-on: ubuntu-24.04
     steps:
@@ -63,6 +71,7 @@ jobs:
           path: rootfs-overlay/etc/enginex/*.so
       - name: DSP
         run: |
+          trap 'tail -n 4 out/fx-tests/*.log || true' ERR
           bash tools/ui-mod/test_fx_selector.sh
           gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o /tmp/cfx
           /tmp/cfx

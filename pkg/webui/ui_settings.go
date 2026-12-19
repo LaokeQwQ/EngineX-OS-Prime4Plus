@@ -505,6 +505,7 @@ type usbPrepareStatus struct {
 }
 
 type uiSettings struct {
+	PairedView             bool              `json:"pairedView"`
 	ConsoleDecks           bool              `json:"consoleDecks"`
 	ShareDecks             bool              `json:"shareDecks"`
 	CloudAvailable         []string          `json:"cloudAvailable"`
@@ -950,8 +951,26 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "known":
 			known = strings.Split(val, ",")
+		case "four_deck_role":
+			if slices.Contains(uiFourDeckRoles, val) {
+				v.FourDeckRole = val
+			}
+		case "paired_view":
+			// Retired (#201): handled once on startup/load by migrateLinkedViewLocked.
+
 		case "console_line_view":
 			v.ConsoleLineView = val == "1"
+		case "console_decks":
+			v.ConsoleDecks = val == "1"
+		case "share_decks":
+			v.ShareDecks = val == "1"
+		case "four_deck_waveform":
+			if val == "1" || strings.EqualFold(val, "true") {
+				v.FourDeckWaveform = true
+			} else if val == "0" || strings.EqualFold(val, "false") {
+				v.FourDeckWaveform = false
+			}
+
 		case "shadow_mode":
 			if slices.Contains(uiShadowModes, val) {
 				v.ShadowMode, shadowModeSet = val, true
@@ -1363,6 +1382,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.NASSwitch != "" { // absent: on while a NAS server is set up
 		text += "nas=" + v.NASSwitch + "\n"
 	}
+	if v.FourDeckWaveform {
+		text += "four_deck_waveform=1\n"
+	}
+	if v.FourDeckRole != "auto" {
+		text += "four_deck_role=" + v.FourDeckRole + "\n"
+	}
+
 	if v.ShadowMode != "auto" {
 		text += "shadow_mode=" + v.ShadowMode + "\n"
 	}
@@ -1526,6 +1552,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if slices.Contains(uiFineTempoRanges, v.FineTempoRange) && v.FineTempoRange != 4 {
 		text += "fine_tempo_range=" + strconv.Itoa(v.FineTempoRange) + "\n"
 	}
+	if v.ConsoleDecks && v.FourDeckWaveform {
+		text += "console_decks=1\n"
+	}
+	if v.ShareDecks {
+		text += "share_decks=1\n"
+	}
+
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
 	}
@@ -2301,6 +2334,20 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.VerboseLog = b
 	}
+	if q.Has("fourDeckWaveform") {
+		b, ok := parseBoolParam(q.Get("fourDeckWaveform"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FourDeckWaveform = b
+		if !b {
+			v.PairedView = false // the paired view is a view of the 4-deck layout
+			v.ConsoleDecks = false
+		}
+	}
+
 	if q.Has("consoleLineView") {
 		b, ok := parseBoolParam(q.Get("consoleLineView"))
 		if !ok {
@@ -2569,6 +2616,43 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v.MixstreamFx = slices.Clone(v.MixstreamFx)
 	}
+	pairedParamSet, pairedParamVal := false, false
+	if q.Has("pairedView") {
+		b, ok := parseBoolParam(q.Get("pairedView"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		pairedParamSet, pairedParamVal = true, b
+		v.PairedView = false // retired: persisted via active view waveCount in views.json
+		if b {
+			v.FourDeckWaveform = true
+		}
+	}
+	if q.Has("fourDeckRole") {
+		v.FourDeckRole = q.Get("fourDeckRole")
+	}
+
+	if q.Has("consoleDecks") {
+		b, ok := parseBoolParam(q.Get("consoleDecks"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ConsoleDecks = b && v.FourDeckWaveform && playerBoards[imagePrefix(deviceCompatible())]
+	}
+	if q.Has("shareDecks") {
+		b, ok := parseBoolParam(q.Get("shareDecks"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ShareDecks = b && playerBoards[imagePrefix(deviceCompatible())]
+	}
+
 	if q.Has("mixstreamFx") {
 		fx, ok := parseMixstreamFx(q.Get("mixstreamFx"))
 		if !ok {
@@ -3302,6 +3386,20 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
+	if err == nil && s.isPlayerOrUnmockedBoard() {
+		if pairedParamSet {
+			if pairedParamVal {
+				_ = s.setActiveViewWaveformsLocked(true)
+				s.markLinkedViewMigratedLocked()
+			} else if v.FourDeckWaveform {
+				_ = s.setActiveViewWaveformsLocked(false)
+				s.markLinkedViewMigratedLocked()
+			}
+		} else if q.Has("fourDeckWaveform") && v.FourDeckWaveform {
+			s.markLinkedViewMigratedLocked()
+		}
+	}
+
 	if err != nil && q.Has("verboseLog") {
 		_ = writeVerboseLog(previousVerbose)
 	}

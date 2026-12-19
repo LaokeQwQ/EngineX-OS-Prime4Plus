@@ -286,8 +286,9 @@ func parseAirD(b []byte) (a announce, err error) {
 
 type deck struct {
 	IP, Name, Board  string
-	Announced, Known bool // Known: a deck we can act on (its board code is ours, or it answers like EngineX)
-	FromEAAS         bool // unauthenticated discovery hint; never a board identity
+	Announced, Known bool   // Known: a deck we can act on (its board code is ours, or it answers like EngineX)
+	UIBoard          string // unverified console model: display and mismatch checks only
+	FromEAAS         bool   // unauthenticated discovery hint; never a board identity
 }
 
 func isLocalIP(ip string) bool {
@@ -307,11 +308,8 @@ func isLocalIP(ip string) bool {
 }
 
 // listenAirD collects the decks that announce themselves for o.AirDWait.
-func listenAirD(o *options) map[string]announce {
-	return listenAirDCtx(context.Background(), o)
-}
-
-func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
+func listenAirD(o *options) map[string]announce { return listenAirDContext(context.Background(), o) }
+func listenAirDContext(ctx context.Context, o *options) map[string]announce {
 	found := map[string]announce{}
 	lc := net.ListenConfig{Control: setReuseControl}
 	pc, err := lc.ListenPacket(ctx, "udp4", o.AirDAddr)
@@ -320,23 +318,24 @@ func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
 		return found
 	}
 	defer pc.Close()
-	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	stop := context.AfterFunc(ctx, func() { pc.Close() })
 	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
-	// Hold any UDP datagram so Windows WSAEMSGSIZE on oversized broadcasts never aborts discovery.
-	buf := make([]byte, 65535)
+	buf := make([]byte, 2048)
 	for {
 		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
 			return found
 		}
 		a, err := parseAirD(buf[:n])
-		if err != nil || strings.Contains(a.Action, "EXIT") {
+		if err != nil {
 			continue
 		}
-		if udpAddr, ok := from.(*net.UDPAddr); ok {
-			found[udpAddr.IP.String()] = a
+		if strings.Contains(a.Action, "EXIT") {
+			delete(found, from.(*net.UDPAddr).IP.String())
+			continue
 		}
+		found[from.(*net.UDPAddr).IP.String()] = a
 	}
 }
 
@@ -347,11 +346,8 @@ func isEAAS(b []byte) bool {
 }
 
 // listenEAAS collects candidate IPs, not verified decks or model identities.
-func listenEAAS(o *options) map[string]bool {
-	return listenEAASCtx(context.Background(), o)
-}
-
-func listenEAASCtx(ctx context.Context, o *options) map[string]bool {
+func listenEAAS(o *options) map[string]bool { return listenEAASContext(context.Background(), o) }
+func listenEAASContext(ctx context.Context, o *options) map[string]bool {
 	found := map[string]bool{}
 	lc := net.ListenConfig{Control: setReuseControl}
 	pc, err := lc.ListenPacket(ctx, "udp4", o.EAASAddr)
@@ -360,7 +356,7 @@ func listenEAASCtx(ctx context.Context, o *options) map[string]bool {
 		return found
 	}
 	defer pc.Close()
-	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	stop := context.AfterFunc(ctx, func() { pc.Close() })
 	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
 	// Hold any UDP datagram: Windows reports WSAEMSGSIZE on truncation, which
@@ -402,56 +398,64 @@ func localSubnets() []string {
 	return out
 }
 
-// isDeckUI probes the current UI, then reads a pre-5.3.0.5 deck during an upgrade, or
+// probeDeckUI probes the current UI, then reads a pre-5.3.0.5 deck during an upgrade, or
 // (403/401 when the console asks for its access code) the login page on / is the Stream Sync one (#164).
 // Older releases are probed only when the current endpoint is absent.
-func isDeckUI(c *http.Client, host string, port int) bool {
-	return isDeckUICtx(context.Background(), c, host, port)
-}
-
-func isDeckUICtx(ctx context.Context, c *http.Client, host string, port int) bool {
+func probeDeckUI(ctx context.Context, c *http.Client, host string, port int) (string, bool) {
+	get := func(path string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d%s", host, port, path), nil)
+		if err != nil {
+			return nil, err
+		}
+		return c.Do(req)
+	}
 	for _, prefix := range []string{"/v1/enginex", migration.APIPrefix} {
-		req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d%s/ui", host, port, prefix), nil)
+		resp, err := get(prefix + "/ui")
 		if err != nil {
-			return false
+			return "", false
 		}
-		resp, err := c.Do(req)
-		if err != nil {
-			return false
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-			return true
+		if resp.StatusCode == http.StatusOK && readErr == nil {
+			var ui struct {
+				Board, Language string
+				OK              bool
+			}
+			if json.Unmarshal(body, &ui) == nil {
+				if _, _, ok := lookupBoard(ui.Board); ok {
+					return boardCode(ui.Board), true
+				}
+				if ui.Language != "" || ui.OK {
+					return "", true
+				}
+			}
+			continue
 		}
 		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 			continue
 		}
-		pageReq, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d/", host, port), nil)
+		page, err := get("/")
 		if err != nil {
-			return false
-		}
-		page, err := c.Do(pageReq)
-		if err != nil {
-			return false
+			return "", false
 		}
 		html, _ := io.ReadAll(io.LimitReader(page.Body, 2048))
 		page.Body.Close()
 		if page.StatusCode == http.StatusOK && bytes.Contains(html, []byte("<title>Stream Sync</title>")) {
-			return true
+			return "", true
 		}
 	}
-	return false
+	return "", false
+}
+
+func isDeckUI(c *http.Client, host string, port int) bool {
+	_, ok := probeDeckUI(context.Background(), c, host, port)
+	return ok
 }
 
 // scanLAN probes every host of the /24s with 64 workers.
 // shortcut: only EngineX's web UI is probed, so a deck without it is found by StageLinQ
 // alone; SSH banners are not scanned, as a bare port 22 says nothing about a deck.
-func scanLAN(o *options) []string {
-	return scanLANCtx(context.Background(), o)
-}
-
-func scanLANCtx(ctx context.Context, o *options) []string {
+func scanLAN(ctx context.Context, o *options) map[string]string {
 	prefixes := o.Subnets
 	if prefixes == nil {
 		prefixes = localSubnets()
@@ -460,30 +464,27 @@ func scanLANCtx(ctx context.Context, o *options) []string {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	jobs := make(chan string)
 	var mu sync.Mutex
-	var hits []string
+	hits := map[string]string{}
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for h := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				if isDeckUICtx(ctx, c, h, o.UIPort) {
+				if board, ok := probeDeckUI(ctx, c, h, o.UIPort); ok {
 					mu.Lock()
-					hits = append(hits, h)
+					hits[h] = board
 					mu.Unlock()
 				}
 			}
 		}()
 	}
-feed:
+send:
 	for _, p := range prefixes {
 		for i := 1; i < 255; i++ {
 			select {
 			case <-ctx.Done():
-				break feed
+				break send
 			case jobs <- fmt.Sprintf("%s.%d", p, i):
 			}
 		}
@@ -506,10 +507,15 @@ func discover(ctx context.Context, o *options) []deck {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		for ip, a := range listenAirDCtx(ctx, o) {
+		for ip, a := range listenAirDContext(ctx, o) {
 			mu.Lock()
 			d := get(ip)
-			d.Announced, d.Name = true, a.Source
+			d.Announced, d.Name = true, strings.Map(func(r rune) rune {
+				if r < 32 || r == 127 {
+					return -1
+				}
+				return r
+			}, a.Source)
 			if _, _, ok := lookupBoard(a.Software); ok { // decks announce their board code as the software name
 				d.Board, d.Known = boardCode(a.Software), true
 			}
@@ -518,7 +524,7 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for ip := range listenEAASCtx(ctx, o) {
+		for ip := range listenEAASContext(ctx, o) {
 			mu.Lock()
 			d := get(ip)
 			d.Announced = true
@@ -531,15 +537,23 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for _, ip := range scanLANCtx(ctx, o) {
+		for ip, board := range scanLAN(ctx, o) {
 			mu.Lock()
-			get(ip).Known = true
+			d := get(ip)
+			d.Known, d.UIBoard = true, board
 			mu.Unlock()
 		}
 	}()
 	wg.Wait()
 	var out []deck
 	for _, d := range byIP {
+		if m, _, ok := lookupBoard(d.UIBoard); ok {
+			if d.Name == "" || d.Name == "Unverified EAAS device" {
+				d.Name = m.Name
+			} else if d.Board == "" && boardCode(d.Name) != d.UIBoard {
+				d.Name += " [" + m.Name + "]"
+			}
+		}
 		out = append(out, *d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
@@ -1820,18 +1834,10 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 // ---- main -------------------------------------------------------------------
 
 func run(ctx context.Context, o *options) error {
-	if o.Detect {
-		o.defaults()
-		return detectOnly(ctx, o)
-	}
 	ignoreSIGPIPE()
 	o.defaults()
-	if o.Mirror != "" {
-		mode, err := normalizeMirrorMode(o.Mirror)
-		if err != nil {
-			return err
-		}
-		o.Mirror = mode
+	if o.Detect {
+		return detectOnly(ctx, o)
 	}
 	if o.SetupBackend {
 		return setupBackend(ctx, o)
@@ -1857,6 +1863,14 @@ func run(ctx context.Context, o *options) error {
 	n := 0
 	var eaas []deck
 	devices := discover(ctx, o)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	for _, d := range devices {
+		if d.UIBoard != "" && d.Board != "" && d.Board != d.UIBoard {
+			return fmt.Errorf("conflicting LAN models for %s: StageLinQ %s, console %s; nothing flashed", d.IP, d.Board, d.UIBoard)
+		}
+	}
 	if o.RestoreStock {
 		var candidates []deck
 		for _, d := range devices {
@@ -1983,11 +1997,17 @@ func detectOnly(ctx context.Context, o *options) error {
 	}
 	for _, d := range decks {
 		code := d.Board
+		if code == "" {
+			code = d.UIBoard
+		}
 		label := "model unknown"
 		if m, _, ok := lookupBoard(code); ok {
 			label = m.Name
 		}
-		fmt.Fprintf(o.Out, "LAN %s: %s (StageLinQ=%q EAAS=%t; unverified)\n", d.IP, label, d.Board, d.FromEAAS)
+		if d.Board != "" && d.UIBoard != "" && d.Board != d.UIBoard {
+			label = "model conflict"
+		}
+		fmt.Fprintf(o.Out, "LAN %s: %s (StageLinQ=%q console=%q EAAS=%t; unverified)\n", d.IP, label, d.Board, d.UIBoard, d.FromEAAS)
 	}
 	return errors.Join(usbErr, ctx.Err())
 }
