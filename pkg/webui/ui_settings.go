@@ -1559,6 +1559,10 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		text += "share_decks=1\n"
 	}
 
+	if v.PitchBendBeatJump {
+		text += "pitch_bend_beat_jump=1\n"
+	}
+
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
 	}
@@ -2652,6 +2656,16 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ShareDecks = b && playerBoards[imagePrefix(deviceCompatible())]
+	}
+
+	if q.Has("pitchBendBeatJump") {
+		b, ok := parseBoolParam(q.Get("pitchBendBeatJump"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.PitchBendBeatJump = b
 	}
 
 	if q.Has("mixstreamFx") {

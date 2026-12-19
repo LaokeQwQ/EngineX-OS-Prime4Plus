@@ -44,13 +44,7 @@ type AppleMusic struct {
 	helperProbedAt time.Time
 	web            string // developer token scraped from the web player
 	webAt          time.Time
-	scrapeFlight   *amScrapeFlight
-}
-
-type amScrapeFlight struct {
-	done  chan struct{}
-	token string
-	err   error
+	flight         *appleTokenFlight
 }
 
 // AppleMusicLikedID names the owner's library & favourite songs view.
@@ -159,71 +153,68 @@ func hashAppleMusicToken(token string) string {
 // Load reads the saved owner login; a missing file is no login.
 func (a *AppleMusic) Load() error {
 	a.saveMu.Lock()
-	if fp := forgotMarkerPath(a.OwnerPath); fp != "" {
-		if fb, ferr := os.ReadFile(fp); ferr == nil {
-			_ = os.Remove(a.OwnerPath)
-			a.saveMu.Unlock()
-			var m appleMusicForgotMarker
-			_ = json.Unmarshal(fb, &m)
-			a.mu.Lock()
-			a.owner = AppleMusicOwner{}
-			a.ownerForgot = true
-			a.forgotHash = strings.TrimSpace(m.TokenSHA256)
-			a.mu.Unlock()
-			return os.ErrNotExist
-		}
-	}
-	b, err := os.ReadFile(a.OwnerPath)
-	a.saveMu.Unlock()
-	if err != nil {
-		return err
-	}
-	var o AppleMusicOwner
-	if json.Unmarshal(b, &o) != nil {
-		return errors.New("applemusic: invalid owner file")
-	}
-	a.mu.Lock()
-	a.owner = o
-	a.ownerForgot = false
-	a.forgotHash = ""
-	a.mu.Unlock()
-	return nil
+	defer a.saveMu.Unlock()
+	return a.loadLocked(false)
 }
 
-// Reload refreshes the owner login from disk, resetting memory if the file was removed.
+// Reload also forgets memory when the owner file was removed externally.
 func (a *AppleMusic) Reload() error {
 	if a == nil {
 		return nil
 	}
-	err := a.Load()
-	if errors.Is(err, os.ErrNotExist) {
-		if fp := forgotMarkerPath(a.OwnerPath); fp != "" {
-			if _, ferr := os.Stat(fp); errors.Is(ferr, os.ErrNotExist) {
-				a.mu.Lock()
-				a.owner = AppleMusicOwner{}
-				a.ownerForgot = false
-				a.forgotHash = ""
-				a.helperSignedIn = false
-				a.helperDevToken = ""
-				a.helperProbedAt = time.Time{}
-				a.web = ""
-				a.webAt = time.Time{}
-				a.credGen++
-				a.mu.Unlock()
-				return nil
-			}
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
+	return a.loadLocked(true)
+}
+
+func (a *AppleMusic) loadLocked(reload bool) error {
+	var owner AppleMusicOwner
+	var hash string
+	var forgotten bool
+	if path := forgotMarkerPath(a.OwnerPath); path != "" {
+		if raw, err := os.ReadFile(path); err == nil {
+			forgotten = true
+			var marker appleMusicForgotMarker
+			_ = json.Unmarshal(raw, &marker)
+			hash = strings.TrimSpace(marker.TokenSHA256)
+			_ = os.Remove(a.OwnerPath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		a.mu.Lock()
-		a.credGen++
-		a.mu.Unlock()
-		return nil
 	}
-	if err == nil {
-		a.mu.Lock()
-		a.credGen++
-		a.mu.Unlock()
+	if !forgotten {
+		raw, err := os.ReadFile(a.OwnerPath)
+		switch {
+		case err == nil:
+			if err = json.Unmarshal(raw, &owner); err != nil {
+				return errors.New("applemusic: invalid owner file")
+			}
+		case !reload || !errors.Is(err, os.ErrNotExist):
+			return err
+		}
 	}
-	return err
+	a.mu.Lock()
+	a.owner, a.ownerForgot, a.forgotHash = owner, forgotten, hash
+	if owner.UserToken == "" {
+		a.helperSignedIn = false
+		a.helperDevToken = ""
+		a.helperProbedAt = time.Time{}
+	}
+	a.changedOwnerLocked()
+	a.mu.Unlock()
+	if forgotten && !reload {
+		return os.ErrNotExist
+	}
+	return nil
+}
+
+func (a *AppleMusic) changedOwnerLocked() {
+	a.credGen++
+	a.web, a.webAt = "", time.Time{}
+	if a.flight != nil {
+		a.flight.cancel()
+		a.flight = nil
+	}
 }
 
 // SetOwner checks and saves a login from the phone page. Links that do not
@@ -252,21 +243,19 @@ func (a *AppleMusic) SetOwner(ctx context.Context, o AppleMusicOwner) error {
 		}
 	}
 	a.saveMu.Lock()
-	err := SaveJSON(a.OwnerPath, o)
-	if err == nil {
-		if fp := forgotMarkerPath(a.OwnerPath); fp != "" {
-			_ = os.Remove(fp)
-		}
-	}
-	a.saveMu.Unlock()
-	if err != nil {
+	defer a.saveMu.Unlock()
+	if err := SaveJSON(a.OwnerPath, o); err != nil {
 		return err
 	}
+	if fp := forgotMarkerPath(a.OwnerPath); fp != "" {
+		if err := os.Remove(fp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	a.mu.Lock()
-	a.owner = o
-	a.ownerForgot = false
-	a.forgotHash = ""
-	a.credGen++
+	a.owner, a.ownerForgot, a.forgotHash = o, false, ""
+	a.helperDevToken = ""
+	a.changedOwnerLocked()
 	a.mu.Unlock()
 	return nil
 }
@@ -284,37 +273,35 @@ func (a *AppleMusic) Forget() error {
 	if a == nil {
 		return nil
 	}
+	return a.forgetGeneration(a.CredGen())
+}
+
+func (a *AppleMusic) forgetGeneration(gen uint64) error {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	a.mu.Lock()
-	prevHash := hashAppleMusicToken(a.owner.UserToken)
+	// A logout delayed behind publication of a newer owner must not erase it.
+	if a.credGen != gen && !a.ownerForgot {
+		a.mu.Unlock()
+		return nil
+	}
+	if hash := hashAppleMusicToken(a.owner.UserToken); hash != "" {
+		a.forgotHash = hash
+	}
 	a.owner = AppleMusicOwner{}
 	a.ownerForgot = true
-	if prevHash != "" {
-		a.forgotHash = prevHash
-	}
-	a.credGen++
 	a.helperSignedIn = false
 	a.helperDevToken = ""
 	a.helperProbedAt = time.Time{}
-	a.web = ""
-	a.webAt = time.Time{}
-	path := a.OwnerPath
+	a.changedOwnerLocked()
+	path, hash := a.OwnerPath, a.forgotHash
 	a.mu.Unlock()
 	if path == "" {
 		return nil
 	}
-	a.saveMu.Lock()
-	a.mu.Lock()
-	stillForgot := a.ownerForgot
-	forgotHash := a.forgotHash
-	a.mu.Unlock()
-	var markerErr, err error
-	if stillForgot {
-		// Write the marker before removing the owner file so a crash in between
-		// cannot leave neither file on disk and re-link on reboot.
-		markerErr = SaveJSON(forgotMarkerPath(path), appleMusicForgotMarker{TokenSHA256: forgotHash})
-		err = os.Remove(path)
-	}
-	a.saveMu.Unlock()
+	// Persist the tombstone first so a crash cannot relink forgotten credentials.
+	markerErr := SaveJSON(forgotMarkerPath(path), appleMusicForgotMarker{TokenSHA256: hash})
+	err := os.Remove(path)
 	if markerErr != nil {
 		return markerErr
 	}
@@ -340,7 +327,9 @@ type AppleMusicAudio struct {
 	Lossless   bool
 }
 
-// DownloadTo writes on the destination filesystem and publishes only a complete file.
+// AppleMusicStream is the helper's file response. A helper may expose the
+// response before the file is complete, so callers can consume the body while
+// retaining the content length for completeness validation.
 type AppleMusicStream struct {
 	Body       io.ReadCloser
 	Size       int64
@@ -548,98 +537,115 @@ func (a *AppleMusic) DeveloperToken(ctx context.Context) (string, error) {
 // ships in its script bundle, refreshed a day before it expires. If a download
 // helper is configured and the web player cannot be scraped, it falls back to
 // the helper's developer token.
+type appleTokenFlight struct {
+	gen     uint64
+	cfg     AppleMusicHelperConfig
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	token   string
+	err     error
+}
+
 func (a *AppleMusic) developerToken(ctx context.Context) (string, error) {
-	if t := a.state().DevToken; t != "" {
-		return t, nil
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	a.mu.Lock()
-	if a.web != "" && time.Now().Before(a.webAt) {
-		t := a.web
-		a.mu.Unlock()
-		return t, nil
-	}
-	helperToken := a.helperDevToken
-	cfg := AppleMusicHelperConfig{a.HelperURL, a.HelperLoginURL, a.HelperToken}
-	a.mu.Unlock()
-
-	scrapeCtx := ctx
-	var cancelScrape context.CancelFunc
-	if helperToken != "" || cfg.URL != "" {
-		limit := 2 * time.Second
-		if deadline, ok := ctx.Deadline(); ok {
-			if rem := time.Until(deadline) / 2; rem > 0 && rem < limit {
-				limit = rem
-			}
-		}
-		scrapeCtx, cancelScrape = context.WithTimeout(ctx, limit)
-	}
-	token, err := a.scrapeDeveloperTokenSingleflight(scrapeCtx)
-	if cancelScrape != nil {
-		cancelScrape()
-	}
-	if err == nil {
-		until := time.Now().Add(12 * time.Hour)
-		if exp := jwtExpiry(token); !exp.IsZero() {
-			until = exp.Add(-24 * time.Hour)
-		}
-		a.mu.Lock()
-		a.web, a.webAt = token, until
+	if token := a.owner.DevToken; token != "" {
 		a.mu.Unlock()
 		return token, nil
 	}
-	if ctx.Err() == nil && cfg.URL != "" && helperToken == "" {
-		syncCtx, cancelSync := context.WithTimeout(ctx, 2*time.Second)
-		a.syncHelperCredentials(syncCtx, cfg)
-		cancelSync()
-		a.mu.Lock()
-		helperToken = a.helperDevToken
-		a.mu.Unlock()
-	}
-	if helperToken != "" {
-		exp := jwtExpiry(helperToken)
-		if exp.IsZero() || time.Now().Before(exp) {
-			until := time.Now().Add(15 * time.Minute)
-			if !exp.IsZero() && exp.Before(until) {
-				until = exp
-			}
-			a.mu.Lock()
-			a.web, a.webAt = helperToken, until
-			a.mu.Unlock()
-			return helperToken, nil
-		}
-	}
-	return "", err
-}
-
-func (a *AppleMusic) scrapeDeveloperTokenSingleflight(ctx context.Context) (string, error) {
-	a.mu.Lock()
 	if a.web != "" && time.Now().Before(a.webAt) {
 		t := a.web
 		a.mu.Unlock()
 		return t, nil
 	}
-	if f := a.scrapeFlight; f != nil {
+	cfg := AppleMusicHelperConfig{a.HelperURL, a.HelperLoginURL, a.HelperToken}
+	f := a.flight
+	if f == nil || f.gen != a.credGen || f.cfg != cfg {
+		if f != nil {
+			f.cancel()
+		}
+		// No single waiter owns the request. Bound its lifetime even for Background callers.
+		req, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		f = &appleTokenFlight{gen: a.credGen, cfg: cfg, done: make(chan struct{}), cancel: cancel}
+		a.flight = f
+		window := 2 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			if half := time.Until(deadline) / 2; half > 0 && half < window {
+				window = half
+			}
+		}
+		go a.fetchFlight(req, f, a.helperDevToken, !a.ownerForgot, window)
+	}
+	f.waiters++
+	a.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		a.mu.Lock()
+		f.waiters--
+		if f.waiters == 0 && a.flight == f {
+			a.flight = nil
+			f.cancel()
+		}
 		a.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.token, f.err
-		case <-ctx.Done():
-			return "", ctx.Err()
+		return "", ctx.Err()
+	case <-f.done:
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return f.token, f.err
+	}
+}
+
+func (a *AppleMusic) fetchFlight(ctx context.Context, f *appleTokenFlight, helperToken string, helperAllowed bool, scrapeBudget time.Duration) {
+	defer f.cancel()
+	scrape := ctx
+	cancel := func() {}
+	if helperToken != "" || f.cfg.URL != "" {
+		scrape, cancel = context.WithTimeout(ctx, scrapeBudget)
+	}
+	token, err := a.scrapeDeveloperToken(scrape)
+	cancel()
+	until := time.Now().Add(12 * time.Hour)
+	if err == nil {
+		if exp := jwtExpiry(token); !exp.IsZero() {
+			until = exp.Add(-24 * time.Hour)
+		}
+	} else if helperAllowed && ctx.Err() == nil {
+		// This fallback may read a developer token, never change the owner. Account
+		// syncing belongs to the explicit helper probe/login path.
+		if helperToken == "" && f.cfg.URL != "" {
+			probe, stop := context.WithTimeout(ctx, 2*time.Second)
+			var c struct {
+				SignedIn       bool
+				DeveloperToken string
+			}
+			if e := a.helperCall(probe, f.cfg, "GET", "/v1/login/credentials", nil, &c); e == nil && c.SignedIn {
+				helperToken = strings.TrimSpace(c.DeveloperToken)
+			}
+			stop()
+		}
+		if exp := jwtExpiry(helperToken); helperToken != "" && (exp.IsZero() || exp.After(time.Now())) {
+			token, err, until = helperToken, nil, time.Now().Add(15*time.Minute)
+			if !exp.IsZero() && exp.Before(until) {
+				until = exp
+			}
 		}
 	}
-	f := &amScrapeFlight{done: make(chan struct{})}
-	a.scrapeFlight = f
-	a.mu.Unlock()
-
-	token, err := a.scrapeDeveloperToken(ctx)
-	f.token, f.err = token, err
 	a.mu.Lock()
-	if a.scrapeFlight == f {
-		a.scrapeFlight = nil
+	defer a.mu.Unlock()
+	if a.flight != f || a.credGen != f.gen || f.cfg != (AppleMusicHelperConfig{a.HelperURL, a.HelperLoginURL, a.HelperToken}) || ctx.Err() != nil {
+		token, err = "", errors.New("applemusic: developer token request superseded")
+	} else if err == nil {
+		a.web, a.webAt = token, until
 	}
-	a.mu.Unlock()
-	close(f.done)
-	return token, err
+	if a.flight == f {
+		a.flight = nil
+	}
+	f.token, f.err = token, err
+	close(f.done) // broadcast exactly once, including failure
 }
 
 func (a *AppleMusic) scrapeDeveloperToken(ctx context.Context) (string, error) {
@@ -661,7 +667,7 @@ func (a *AppleMusic) scrapeDeveloperToken(ctx context.Context) (string, error) {
 		var lastErr error
 		fetchedAny := false
 		for _, scriptURL := range scripts {
-			js, ferr := a.fetch(ctx, scriptURL, 8<<20)
+			js, ferr := a.fetch(ctx, scriptURL, 32<<20)
 			if ferr != nil {
 				lastErr = ferr
 				continue
@@ -828,8 +834,16 @@ func (a *AppleMusic) get(ctx context.Context, path string, user bool, out any) e
 		}
 		err = JSON(ctx, a.HTTP, "GET", a.base()+path, nil, h, out)
 		var status StatusError
-		if try == 0 && errors.As(err, &status) && status == 401 && a.state().DevToken == "" {
+		if try == 0 && errors.As(err, &status) && status == 401 {
 			a.mu.Lock()
+			if a.owner.DevToken != "" {
+				a.mu.Unlock()
+				return err
+			}
+			if a.web != token {
+				a.mu.Unlock()
+				continue
+			}
 			if a.web != "" && a.web == a.helperDevToken {
 				a.helperDevToken = ""
 			}

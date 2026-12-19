@@ -181,6 +181,8 @@ fi
 token_file=""
 tunnel_pid=
 worker_pid=
+# EXIT invokes this after the helper starts.
+# shellcheck disable=SC2317
 stop_children() {
   if [ -n "$worker_pid" ]; then kill "$worker_pid" 2>/dev/null || :; fi
   kill "$tunnel_pid" 2>/dev/null || :
@@ -247,19 +249,11 @@ min_free=
 case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
   '') ;;
   *[!0-9]*) echo "ENGINEX_STEMS_MIN_FREE_MB must be a whole number of MB" >&2; exit 2 ;;
-  *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
+  *) min_free=$ENGINEX_STEMS_MIN_FREE_MB ;;
 esac
-if [ -n "$tunnel_pid" ]; then
-  # Keep the shell alive so the EXIT trap terminates the background tunnel process.
-  rc=0
-  # shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
-  "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free || rc=$?
-  exit "$rc"
-fi
-# shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
 set -- "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
 [ "$backend" = engine ] && set -- "$@" -engine-stems-bin "$engine_stems_bin"
-[ -n "$min_free" ] && set -- "$@" $min_free
+[ -n "$min_free" ] && set -- "$@" -min-free-mb "$min_free"
 # With no helper, retain the direct exec. Otherwise keep the shell alive:
 # exec discards the EXIT trap, leaving the helper behind when stemsd exits.
 [ -n "$tunnel_pid" ] || exec "$@"

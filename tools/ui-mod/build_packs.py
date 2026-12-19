@@ -5927,7 +5927,7 @@ SERVICES_MAIN = """
 	readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP"]
 	property string scFourDeckRole: ""
 
-	readonly property bool scIsPlayerBoard: scPlayer || ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
+	readonly property bool scIsPlayerBoard: false
 
 	readonly property bool scShareLive: scShareDecks && !scFourDeckOn
 
@@ -5941,11 +5941,13 @@ SERVICES_MAIN = """
 
 	property string scDeckBarAction: "slip"
 
+	readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]
+
 	property bool scMixstreamFxSynced: false
 	readonly property var scMixstreamFxSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXMixstreamFxSlot" + i, 0.0, 0))
 	readonly property var scMixstreamFxActiveSlotPropRef: Planck.createProperty("EngineXMixstreamFxActiveSlot", 0.125, 0)
 	function scSyncMixstreamFxSlots() {
-		if (!scUiLoaded) { scMixstreamFxSynced = false; return }
+		if (!scIsMixstream || !scUiLoaded) { scMixstreamFxSynced = false; return }
 		const cur = Array.isArray(scMixstreamFx) && scMixstreamFx.length === 4 ? scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
 		let ok = true
 		for (let i = 0; i < 4; i++) {
@@ -5958,7 +5960,7 @@ SERVICES_MAIN = """
 	}
 	onScMixstreamFxChanged: scSyncMixstreamFxSlots()
 	Timer {
-		interval: 250; running: root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
+		interval: 250; running: root.scIsMixstream && root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncMixstreamFxSlots()
 	}
 	// #424: Mixstream (NH08/NH08S/NH10, hasNHFx, no physical Wet/Dry knob) initializes each
@@ -13012,31 +13014,6 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 				running: scBfEntry.visible && root.scBfActive
 				onTriggered: root.scBfRequest("GET")
 			}
-		},
-		EntryBase.ListEntry {
-			text: "Layer A Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoA))]
-			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
-		},
-		EntryBase.ListEntry {
-			text: "Layer B Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"]
-			values: ["Line", "Line 1.228 V", "Line 0.316 V", "Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scPhonoB))]
-			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
-		},
-		Text {
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			Layout.fillWidth: true
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
-			font.pixelSize: 16
-			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
 		},
 		EntryBase.ListEntry {
 			objectName: "EngineX_OutputSrc"

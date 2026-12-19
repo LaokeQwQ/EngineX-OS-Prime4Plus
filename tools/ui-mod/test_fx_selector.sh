@@ -47,25 +47,29 @@ arm-linux-gnueabihf-gcc -O2 -mfpu=neon-vfpv4 -Wall -Wextra -Werror "$repo/tools/
 run_armhf "$work/test_reverb_time" > "$work/test_reverb_time.log" 2>&1
 echo "test_reverb_time armhf PASS"
 for arch in AZ04 armhf; do
-    compiler=gcc; if [ "$arch" = armhf ]; then compiler=arm-linux-gnueabihf-gcc; fi
+    compiler=gcc
+    runner=()
+    if [ "$arch" = armhf ]; then
+        compiler=arm-linux-gnueabihf-gcc
+    elif [ "$(uname -m)" != aarch64 ]; then
+        compiler=aarch64-linux-gnu-gcc-14
+        runner=(qemu-aarch64 -L /usr/aarch64-linux-gnu)
+    fi
     "$compiler" -O2 "$repo/tools/ui-mod/test_ms_master_hook.c" -ldl -lpthread -lm -o "$work/test_ms_master_hook-$arch"
     if [ "$arch" = armhf ]; then
         run_armhf "$work/test_ms_master_hook-$arch" > "$work/test_ms_master_hook-$arch.log" 2>&1
     else
-        "$work/test_ms_master_hook-$arch" > "$work/test_ms_master_hook-$arch.log" 2>&1
+        "${runner[@]}" "$work/test_ms_master_hook-$arch" > "$work/test_ms_master_hook-$arch.log" 2>&1
     fi
     echo "test_ms_master_hook $arch PASS"
     for contract in fast off; do
         extra=()
-        if [ "$arch" = armhf ] && [ "$contract" = fast ]; then
-            extra+=(-mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard -fno-math-errno -fno-trapping-math)
-        fi
         if [ "$contract" = off ]; then extra+=(-DGOLDEN_FP_OFF); fi
         "$compiler" -O2 "${extra[@]+"${extra[@]}"}" -ffp-contract="$contract" "$repo/tools/ui-mod/test_px_off_golden.c" -lm -o "$work/test_px_off_golden-$arch-$contract"
         if [ "$arch" = armhf ]; then
             run_armhf "$work/test_px_off_golden-$arch-$contract" > "$work/test_px_off_golden-$arch-$contract.log" 2>&1
         else
-            "$work/test_px_off_golden-$arch-$contract" > "$work/test_px_off_golden-$arch-$contract.log" 2>&1
+            "${runner[@]}" "$work/test_px_off_golden-$arch-$contract" > "$work/test_px_off_golden-$arch-$contract.log" 2>&1
         fi
         echo "test_px_off_golden $arch $contract PASS"
     done

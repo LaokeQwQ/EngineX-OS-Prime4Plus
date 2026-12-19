@@ -15,7 +15,7 @@ import (
 var copyUIBools = []string{
 	"keyShiftPads", "autoGc", "autoSched",
 	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid",
-	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
+	"prolinkWaveform", "upfaderEcho",
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "hotCueParameterStems", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets",
 }
@@ -31,7 +31,7 @@ var copyUIEnums = map[string][]string{
 	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes,
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
-	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains,
+	"trackGain": uiTrackGains,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -39,7 +39,7 @@ var copyUILists = map[string]struct {
 	count   int
 	choices []string
 }{
-	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
+
 	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 }

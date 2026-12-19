@@ -44,7 +44,7 @@ jobs:
       - name: Install verification toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+          sudo apt-get install -y gcc g++ gcc-14-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
