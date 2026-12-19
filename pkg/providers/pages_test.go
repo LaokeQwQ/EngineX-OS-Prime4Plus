@@ -131,7 +131,7 @@ func TestColdListingLatency300ms(t *testing.T) {
 			defer srv.Close()
 			if name == "soundcloud-web-tracks" {
 				scWebMu.Lock()
-				scWebIDs[srv.URL] = "fixture00000000000000000000000000"
+				scWebIDs[srv.URL] = scWebIDEntry{id: "fixture00000000000000000000000000", fetchedAt: time.Now()}
 				scWebMu.Unlock()
 				defer func() { scWebMu.Lock(); delete(scWebIDs, srv.URL); scWebMu.Unlock() }()
 			}

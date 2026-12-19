@@ -21,7 +21,8 @@ Rectangle {
             Math.scMidiBridge.helperOnline = !!val
             Math.scMidiBridge.connected = !!(val && val.connected)
             Math.scMidiBridge.lastError = (val && val.error) ? String(val.error) : ""
-            if (val && val.enabled && Math.scMidiBridge.wake) {
+            // Let the bridge apply the final release before its own disabled reply stops the timer.
+            if (val && (val.enabled || val.safetyReleasePending) && Math.scMidiBridge.wake) {
                 Math.scMidiBridge.wake()
             } else if (val && !val.enabled && Math.scMidiBridge.stop) {
                 Math.scMidiBridge.stop()

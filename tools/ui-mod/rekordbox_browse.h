@@ -116,7 +116,6 @@ static uint64_t sc_rbb_prep_epoch = 1;
 static int sc_rbb_use_prep_epoch;
 static pthread_mutex_t sc_rbb_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sc_rbb_gen_seq;
-static uint64_t sc_rbb_tbl_epoch = 1;
 static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
 static struct sc_rbb_cache_entry sc_rbb_cache[SC_RBB_CACHE_CAP];
@@ -396,8 +395,10 @@ static void sc_rbb_clear_drive_index_locked(struct sc_rbb_drive *d) {
     d->idx_dev = 0;
     d->idx_ino = 0;
     d->art_root[0] = '\0';
-    __atomic_store_n(&d->gen, ++sc_rbb_gen_seq, __ATOMIC_RELEASE);
-    __atomic_add_fetch(&sc_rbb_tbl_epoch, 1ULL, __ATOMIC_RELEASE);
+    // A publish also passes through here, under sc_rbb_mu, before any
+    // reader can resolve the new table. Expire cached drive misses too.
+    uint64_t next = __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&d->gen, next, __ATOMIC_RELEASE);
 }
 
 static int sc_rbb_cmp_track(const void *a, const void *b) {
@@ -682,7 +683,6 @@ static int sc_rbb_ensure_drive_ex(const char *mount, int force) {
         d->idx_ino = (int64_t)st.st_ino;
         memcpy(d->art_root, art_root, sizeof d->art_root);
         sc_rbb_recompute_active_locked();
-        __atomic_add_fetch(&sc_rbb_tbl_epoch, 1ULL, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&sc_rbb_mu);
         return slot;
     }
@@ -1570,7 +1570,6 @@ struct sc_rbb_stmt_meta {
     size_t sql_len;
     uint64_t sql_hash;
     uint64_t prep_epoch;
-    uint64_t tbl_epoch;
     int col_count;
     int relevant;
     int drive_slot;
@@ -1698,7 +1697,6 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     int n = sc_rbb_sq.col_count(stmt);
     int use_prep = __atomic_load_n(&sc_rbb_use_prep_epoch, __ATOMIC_RELAXED);
     uint64_t cur_prep = use_prep ? __atomic_load_n(&sc_rbb_prep_epoch, __ATOMIC_ACQUIRE) : 0;
-    uint64_t cur_tbl = __atomic_load_n(&sc_rbb_tbl_epoch, __ATOMIC_ACQUIRE);
     size_t sql_len = 0;
     uint64_t sql_hash = 0;
     int hashed = 0;
@@ -1728,8 +1726,8 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
                 // Refresh stale slot when .rb-bridge-browse regenerated or evicted.
                 break;
             }
-        } else if (c->tbl_epoch != cur_tbl) {
-            // Invalidate negative cache entry after any drive index load or clear (stick swap / late load).
+        } else if (c->drive_gen != __atomic_load_n(&sc_rbb_gen_seq, __ATOMIC_ACQUIRE)) {
+            // An unindexed drive may have acquired a table since this miss.
             break;
         }
         sc_rbb_stmt_last = i;
@@ -1749,9 +1747,11 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.sql_len = sql_len;
     m.sql_hash = sql_hash;
     m.prep_epoch = cur_prep;
-    m.tbl_epoch = cur_tbl;
     m.col_count = n;
     m.drive_slot = -1;
+    // Sample before lookup so a racing publication cannot validate an old
+    // miss. Only a positive result replaces this with a slot generation.
+    m.drive_gen = __atomic_load_n(&sc_rbb_gen_seq, __ATOMIC_ACQUIRE);
     m.col_id = -1;
     m.col_analyzed = -1;
     m.col_overview = -1;

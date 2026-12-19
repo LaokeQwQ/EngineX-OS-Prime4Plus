@@ -1,0 +1,75 @@
+name: PRIME 4+ integration checks
+on:
+  push:
+    branches: ["sync/prime4plus-5.4.0.4"]
+permissions:
+  contents: read
+concurrency:
+  group: prime-sync
+  cancel-in-progress: true
+jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go mod tidy && git diff -- go.mod && go test -run '^$' ./... 2>&1 | tee /tmp/compile; exit ${PIPESTATUS[0]}
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: go-check
+          path: |
+            go.mod
+            go.sum
+            /tmp/compile
+      - run: go test -count=1 ./pkg/webui ./cmd/enginex-installer ./internal/cli ./pkg/pinyin
+  hooks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install verification toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+          # The overlay tests compare both shipped hooks byte-for-byte. Use the
+          # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
+          snapshot="$RUNNER_TEMP/arm-toolchain.list"
+          for suite in noble noble-updates; do
+            echo "deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://snapshot.ubuntu.com/ubuntu/20261210T000000Z/ $suite main universe"
+          done > "$snapshot"
+          options=(-o "Dir::Etc::sourcelist=$snapshot" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
+          sudo apt-get "${options[@]}" update
+          sudo apt-get "${options[@]}" install -y \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross
+
+      - name: ARM hooks
+        run: |
+          sh tools/ui-mod/build.sh
+          sh tools/edisksd-hook/build.sh
+          cmp rootfs-overlay/etc/enginex/libengine-ui-hook.so rootfs-overlay/usr/local/lib/enginex/libengine-ui-hook.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prime-arm
+          path: rootfs-overlay/etc/enginex/*.so
+      - name: DSP
+        run: |
+          bash tools/ui-mod/test_fx_selector.sh
+          gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o /tmp/cfx
+          /tmp/cfx
+  ui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
+      - if: always()
+        run: python3 -m unittest tools/az01-packer/test_data_bundle.py tools/az01-packer/test_round1_rootfs_and_deploy.py tools/az01-packer/test_release_manifest.py tools/az01-packer/test_docs_audit.py tools/az01-packer/test_ui_mod_bh2.py

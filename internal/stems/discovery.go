@@ -37,22 +37,26 @@ const (
 
 // Beacon is a renderer's answer to a discovery probe.
 type Beacon struct {
-	Service  string `json:"service"`
-	Version  int    `json:"version"`
-	Port     int    `json:"port"`
-	Backend  string `json:"backend"`
-	Hostname string `json:"hostname"`
+	Service          string `json:"service"`
+	Version          int    `json:"version"`
+	Port             int    `json:"port"`
+	Backend          string `json:"backend"`
+	Hostname         string `json:"hostname"`
+	Realtime         bool   `json:"realtime,omitempty"`
+	RealtimeProtocol int    `json:"realtime_protocol,omitempty"`
 }
 
 // LANState is what the deck console shows about the home renderer.
 type LANState struct {
-	Endpoint string    `json:"endpoint,omitempty"`
-	Hostname string    `json:"hostname,omitempty"`
-	Backend  string    `json:"backend,omitempty"`
-	AAC2     bool      `json:"aac2,omitempty"`
-	Online   bool      `json:"online"`
-	Relay    bool      `json:"relay,omitempty"`
-	Checked  time.Time `json:"checked"`
+	Endpoint         string    `json:"endpoint,omitempty"`
+	Hostname         string    `json:"hostname,omitempty"`
+	Backend          string    `json:"backend,omitempty"`
+	AAC2             bool      `json:"aac2,omitempty"`
+	Realtime         bool      `json:"realtime,omitempty"`
+	RealtimeProtocol int       `json:"realtime_protocol,omitempty"`
+	Online           bool      `json:"online"`
+	Relay            bool      `json:"relay,omitempty"`
+	Checked          time.Time `json:"checked"`
 }
 
 // lanEndpoint reports whether raw is a valid HTTP(S) URL whose host is a LAN
@@ -103,6 +107,9 @@ func lanIP(ip net.IP) bool {
 // reflect traffic.
 func Announce(ctx context.Context, conn net.PacketConn, b Beacon) error {
 	b.Service, b.Version = beaconService, 2
+	// The local daemon supplies its resolved backend. A received beacon is
+	// only a hint: chooseLAN always checks /healthz, including for mDNS.
+	b.Realtime, b.RealtimeProtocol = b.Backend != "" && b.Backend != "hpss", liveProtocol
 	reply, _ := json.Marshal(b)
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
@@ -525,17 +532,17 @@ func chooseLAN(ctx context.Context, cached string, skip func(endpoint string) bo
 	if cached != "" {
 		st, ok = lanHealth(ctx, cached, timeout)
 	}
-	if ok && st.Backend == Neural {
+	if ok && IsNeural(st.Backend) {
 		return st, true
 	}
 	_ = discoverLANServers(ctx, timeout, func(endpoint string, _ Beacon) bool {
 		if (skip != nil && skip(endpoint)) || (ok && sameEndpoint(endpoint, st.Endpoint)) {
 			return false
 		}
-		if got, up := lanHealth(ctx, endpoint, timeout); up && (!ok || got.Backend == Neural) {
+		if got, up := lanHealth(ctx, endpoint, timeout); up && (!ok || IsNeural(got.Backend)) {
 			st, ok = got, true
 		}
-		return ok && st.Backend == Neural
+		return ok && IsNeural(st.Backend)
 	})
 	return st, ok
 }
@@ -617,15 +624,18 @@ func lanHealth(ctx context.Context, endpoint string, timeout time.Duration) (LAN
 	}
 	defer resp.Body.Close()
 	var h struct {
-		OK       bool   `json:"ok"`
-		Protocol string `json:"protocol"`
-		Backend  string `json:"backend"`
-		Device   string `json:"device"`
-		Busy     bool   `json:"busy"`
-		AAC2     bool   `json:"aac2"`
+		OK               bool   `json:"ok"`
+		Protocol         string `json:"protocol"`
+		Backend          string `json:"backend"`
+		Device           string `json:"device"`
+		Busy             bool   `json:"busy"`
+		AAC2             bool   `json:"aac2"`
+		Realtime         bool   `json:"realtime,omitempty"`
+		RealtimeProtocol int    `json:"realtime_protocol,omitempty"`
 	}
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h) != nil || !h.OK || h.Protocol != Protocol || h.Busy {
 		return LANState{}, false
 	}
-	return LANState{Endpoint: endpoint, Hostname: h.Device, Backend: h.Backend, AAC2: h.AAC2}, true
+	return LANState{Endpoint: endpoint, Hostname: h.Device, Backend: h.Backend, AAC2: h.AAC2, Online: true, Checked: time.Now().UTC(),
+		Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol}, true
 }

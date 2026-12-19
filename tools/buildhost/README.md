@@ -20,10 +20,30 @@ in its work directory and a memory-backed `/tmp` runs a default 8 GB Docker VM o
 itself is a small tmpfs (see below). The container is privileged because the hook `--mounts`
 tests, the release gate (`unshare` + `chroot`) and FUSE mount things.
 
-Official 5.3.0 images for `build-release.sh` come from the URLs and SHA-256 values in
-`cmd/enginex-installer/restore_stock.go`; the previous build for the gate comes from the
-GitHub Release. Tests that read the firmware lab (the qrc trees and Engine binaries of `<firmware-lab>`,
-the JC11S rootfs) fail here unless you provide those fixtures.
+## Firmware lab
+
+Many tests and sandboxes read `<firmware-lab>` (`ENGINEX_LAB`): official images, Engine's QML
+resources, unpacked root file systems. `fetch-lab.sh` builds one in `/work/lab` from the official
+Engine OS downloads (about 14 GB with legacy 5.3.0/5.0.4 fixtures, ~15 minutes the first time):
+
+```sh
+sh tools/buildhost/run.sh 'bash tools/buildhost/fetch-lab.sh'
+```
+
+Every image is checked against `firmware.sha256` before anything is taken from it; the Gen-1 5.4.0
+values match `cmd/enginex-installer/restore_stock.go`, and the Gen-2 5.4.0 values are measured from
+the same official CDN release (`5.3.0` and `5.0.4` fixtures are kept for legacy sandboxes). It
+extracts `5.4.0/qrc`, `5.3.0/qrc`, and `5.0.4/qrc` (`extract_qrc.py`, as `build-release.sh` does),
+`5.4.0/tree`, `5.3.0/tree`, and `5.0.4/tree`, the 5.4.0 SC LIVE 4 and SYSTEM ONE root file systems
+used by the gate and bootstrap sandbox, and a static `sbin/fsck.hfsplus`. `run.sh` sets `ENGINEX_LAB`
+and links the legacy default path to it. With the lab, `python3 -m unittest discover -s tools/az01-packer`
+runs all of its tests, and the bootstrap sandbox runs for SC LIVE 4, JC11S (the PRIME4PLUS image is
+the SC LIVE 4 one: `JC11S_ROOTFS=$ENGINEX_LAB/<SC LIVE 4 rootfs>`) and AZ04. It has none of the
+maintainer's own captures (real-deck logs, the rekordbox test archive), so the tests that need those
+still skip.
+
+A release build: `build-release.sh <version> $ENGINEX_LAB/fw-5.4.0 none $ENGINEX_LAB/sbin/fsck.hfsplus <out>`;
+the gate's previous build comes from the GitHub Release.
 
 ## What it is not
 
@@ -38,6 +58,9 @@ AArch32) it runs through the container runtime's `qemu-arm` binfmt handler, so:
   ASan here; the armhf `--mounts` run still needs a host with 32-bit EL0.
 - **Static test binaries** that rely on `dlsym(RTLD_NEXT)` (the hook tests) must be linked
   dynamically; the armhf glibc is installed for that.
+- **fscrypt**: qemu-user does not pass the fscrypt ioctls (`FS_IOC_ADD_ENCRYPTION_KEY`), so the
+  stock `encrypt-fs.sh` in the JC11S first-boot step of `test_sclive4_bootstrap.sh` reports "kernel too
+  old" and asks for a reboot (exit 99), on `main` as well. The SC LIVE 4 and AZ04 runs pass.
 - Engine starts slower under emulation than natively, as on the old x86 host.
 
 A release still goes through the build host, the private signing key and the real-deck checks.

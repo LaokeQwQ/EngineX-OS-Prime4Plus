@@ -1163,7 +1163,7 @@ func (s *Server) serversPhonePost(w http.ResponseWriter, r *http.Request, flow *
 		if key == "" {
 			key = "wdFailed"
 		}
-		phoneMessage(w, r, flow, tr(lang, key), "")
+		s.phoneMessage(w, r, flow, tr(lang, key), "")
 		return
 	}
 	endMut := s.beginUIMutation()
@@ -1171,7 +1171,7 @@ func (s *Server) serversPhonePost(w http.ResponseWriter, r *http.Request, flow *
 	flow.Status, flow.token = "linked", ""
 	s.mu.Unlock()
 	endMut(true)
-	phoneMessage(w, r, nil, tr(lang, "wdSaved"), tr(lang, "wdSavedHint"))
+	s.phoneMessage(w, r, nil, tr(lang, "wdSaved"), tr(lang, "wdSavedHint"))
 }
 
 // omniNASPlaylists are OmniSource's [NAS] lists: none for a WebDAV server in the
@@ -1272,9 +1272,7 @@ func (g *tidalGateway) serverTracks(w http.ResponseWriter, r *http.Request, id s
 	g.s.cfg.BPM.Enrich(r.Context(), tracks)
 	g.enrichRatingsFromDB(r.Context(), tracks)
 	refs := serverRefs(e.Scope(), tracks)
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }
 

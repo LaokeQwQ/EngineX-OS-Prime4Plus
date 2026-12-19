@@ -301,3 +301,53 @@ func TestColorFXStyleFollowsTheChannelKnobHook(t *testing.T) {
 		t.Fatalf("style not saved next to PX: %s", b)
 	}
 }
+
+// #342: PRIME GO (JP11 / JP11S) and sibling armhf DJFx consoles expose the PX selector
+// (including mode 6 Jet Flanger) when their verified readiness heartbeat is present, while
+// players and Mixstream boards stay excluded.
+func TestFXSelectorAcceptsPrimeGoAndSiblingDJFxBoards(t *testing.T) {
+	dir := t.TempDir()
+	ready := filepath.Join(dir, "fx-selector.ready")
+	s := New(Config{UIDir: dir, StateDir: t.TempDir(), FXSelectorReadyFile: ready}, nil)
+	for _, board := range []string{"JC11", "JC16", "JP11", "JC11S", "JP11S", "JP20", "JP21"} {
+		if err := os.WriteFile(ready, []byte("armhf-px-v2 "+board+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !s.fxSelectorAvailable() {
+			t.Fatalf("expected board %s to enable PX selector", board)
+		}
+	}
+	for _, bad := range []string{"armhf-px-v1\n", "armhf-px-v2 JP07\n", "armhf-px-v2 NH08\n", "armhf-px-v2 NH08S\n", "armhf-px-v2 NH10\n", "armhf-px-v2\n"} {
+		if err := os.WriteFile(ready, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if s.fxSelectorAvailable() {
+			t.Fatalf("unexpectedly accepted ready marker %q", bad)
+		}
+	}
+	// Verify Jet Flanger (fxMode=6) handshake succeeds on PRIME GO (JP11) channel unit 3.
+	if err := os.WriteFile(ready, []byte("armhf-px-v2 JP11\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			b, err := os.ReadFile(filepath.Join(dir, "fx-selector.request"))
+			if err == nil && strings.HasPrefix(string(b), "3 6 ") {
+				done <- os.WriteFile(filepath.Join(dir, "fx-selector.ack"), []byte(strings.TrimSpace(string(b))+" 0\n"), 0o600)
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		done <- os.ErrDeadlineExceeded
+	}()
+	w := httptest.NewRecorder()
+	s.uiUpdate(w, httptest.NewRequest("POST", "/v1/enginex/ui?fxUnit=3&fxMode=6", nil))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"fxSelectorReady":true`) || !strings.Contains(w.Body.String(), `"fxBind":true`) {
+		t.Fatalf("JP11 Jet Flanger update: %d %s", w.Code, w.Body.String())
+	}
+}

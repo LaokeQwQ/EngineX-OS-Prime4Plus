@@ -42,6 +42,8 @@ class UiModBH2Test(unittest.TestCase):
             hidden = re.search(r"readonly property bool scHidden: (.*)", patched).group(1)
             script = """
 const assert=require('node:assert/strict');
+const carrier={selectedProviderName:'TIDAL'};
+const Planck={librarianController:{streamingInterfaceController:carrier}};
 const root={scScope:'spotify'}, breadcrumbView={isStreamingContent:true};
 const categories=['My Playlists','My Collection','Featured','Genres','Moods',''];
 const contentView={scModelRev:0,StackView:{index:0},rowCount:6,
@@ -63,6 +65,13 @@ for (const spelling of ['TIDAL Rising','Tidal Rising']) {
         contentView.StackView.index=0;
     }
 }
+// Native Apple Music isolation: non-TIDAL streaming providers keep all root rows visible.
+root.scScope='spotify';
+carrier.selectedProviderName='AppleMusic';
+assert.equal(rows(),6);
+modelData={display:'Featured'};
+assert.equal(hidden(),false);
+carrier.selectedProviderName='TIDAL';
 breadcrumbView.isStreamingContent=false;
 assert.equal(rows(),6); assert.equal(hidden(),false);
 """.replace("COUNT", count).replace("HIDDEN", hidden)
@@ -77,12 +86,18 @@ assert.equal(rows(),6); assert.equal(hidden(),false);
 const assert=require('node:assert/strict');
 let pushed=0, stopped=0, scSelectPending=false, scEnterTries=8;
 const uiContainer={};
+const carrier={selectedProviderName:'TIDAL'};
+const Planck={librarianController:{streamingInterfaceController:carrier}};
 let row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
 function scFindMyPlaylists(){return row;}
 function stop(){stopped++;}
 function tick(){TICK}
 tick(); assert.equal(pushed,1); assert.equal(stopped,1);
 row=null; tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(scEnterTries,7);
+// #435: do not push a stale delegate while another streaming provider is selected.
+row={push(){pushed++;},clicked(mouse){throw Error('native click requires mouse.x/y');}};
+carrier.selectedProviderName='Beatport';
+tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(scEnterTries,6);
 """.replace("TICK", tick)
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -152,7 +167,7 @@ const root = {
   scSources: ["tidal", "spotify", "deezer"],
   scOpen: id => opened.push(id),
 };
-const connRows = ["TIDAL", "SoundCloud", "USB 1"];
+const connRows = ["TIDAL", "Beatport LINK", "USB 1"];
 const cm = { rowCount: () => connRows.length, index: r => r, data: r => connRows[r] };
 const Planck = { librarianController: { browserSourceControllerPtr: () => ({ connectedSourceModel: () => cm, availableSourceModel: () => null, select: idx => selectedConn.push(idx) }) } };
 function scHiddenSourceName(name, typeText) {

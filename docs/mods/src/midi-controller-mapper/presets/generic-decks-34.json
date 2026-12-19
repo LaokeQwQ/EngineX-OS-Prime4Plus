@@ -1,0 +1,67 @@
+{
+  "id": "generic-decks-34",
+  "name": "Generic programmable controller: Decks 3 / 4",
+  "description": "Manual ALSA port; configure controller to transmit these numbers. No hardware detection or LED output.",
+  "midiChannel": 0,
+  "jog": {},
+  "tempoSlider": {
+    "encoding": "cc14",
+    "cc": 20,
+    "softTakeover": true
+  },
+  "controls": {
+    "toggle_play": {
+      "type": "note",
+      "number": 36,
+      "action": "toggle_play"
+    },
+    "hold_cue": {
+      "type": "note",
+      "number": 37,
+      "action": "hold_cue"
+    },
+    "loop_in": {
+      "type": "note",
+      "number": 38,
+      "action": "loop_in"
+    },
+    "loop_out": {
+      "type": "note",
+      "number": 39,
+      "action": "loop_out"
+    },
+    "reloop_exit": {
+      "type": "note",
+      "number": 40,
+      "action": "reloop_exit"
+    },
+    "load_selected_track": {
+      "type": "note",
+      "number": 41,
+      "action": "load_selected_track"
+    },
+    "toggle_browse_view": {
+      "type": "note",
+      "number": 42,
+      "action": "toggle_browse_view"
+    },
+    "deck3": {
+      "type": "note",
+      "number": 46,
+      "action": "select_deck",
+      "deck": 3
+    },
+    "deck4": {
+      "type": "note",
+      "number": 47,
+      "action": "select_deck",
+      "deck": 4
+    },
+    "browse": {
+      "type": "cc",
+      "number": 16,
+      "action": "browse_scroll",
+      "encoding": "relative_2s_complement"
+    }
+  }
+}

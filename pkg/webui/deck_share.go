@@ -15,10 +15,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -823,13 +825,81 @@ func (s *Server) deckShareStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) deckShareControl(w http.ResponseWriter, r *http.Request) {
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "null" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host != r.Host {
-			fail(w, http.StatusForbidden, errors.New("same-origin request required"))
-			return
+// localControlOriginOK checks the direct listener, never forwarding headers.
+// Native clients may omit Origin. A present value must be one serialized HTTP(S)
+// origin, not the opaque "null" origin accepted by some token-based phone pages.
+func localControlOriginOK(r *http.Request) bool {
+	values, present := r.Header["Origin"] // incoming HTTP field names are canonical
+	if !present {
+		return true
+	}
+	if len(values) != 1 {
+		return false
+	}
+	scheme, defaultPort := "http", uint16(80)
+	if r.TLS != nil {
+		scheme, defaultPort = "https", 443
+	}
+	gotScheme, authority, ok := strings.Cut(values[0], "://")
+	if !ok || strings.ToLower(gotScheme) != scheme {
+		return false
+	}
+	gotHost, gotPort, ok := localControlAuthority(authority, defaultPort)
+	if !ok {
+		return false
+	}
+	wantHost, wantPort, ok := localControlAuthority(r.Host, defaultPort)
+	return ok && gotHost == wantHost && gotPort == wantPort
+}
+
+// Parse only host[:port], not a full URL. A serialized browser host is ASCII
+// (international names are punycode), or a bracketed IPv6 address without a zone.
+func localControlAuthority(authority string, defaultPort uint16) (string, uint16, bool) {
+	host, port := authority, defaultPort
+	bracketed := strings.HasPrefix(authority, "[")
+	if bracketed && strings.HasSuffix(authority, "]") {
+		host = authority[1 : len(authority)-1]
+	} else if strings.Contains(authority, ":") {
+		var p string
+		var err error
+		host, p, err = net.SplitHostPort(authority)
+		if err != nil {
+			return "", 0, false
 		}
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil {
+			return "", 0, false
+		}
+		port = uint16(n)
+	}
+	if bracketed {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" {
+			return "", 0, false
+		}
+		return ip.String(), port, true
+	}
+	if host == "" || len(strings.TrimSuffix(host, ".")) > 253 {
+		return "", 0, false
+	}
+	for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
+		if label == "" || len(label) > 63 {
+			return "", 0, false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return "", 0, false
+			}
+		}
+	}
+	return strings.ToLower(host), port, true
+}
+
+func (s *Server) deckShareControl(w http.ResponseWriter, r *http.Request) {
+	if !localControlOriginOK(r) {
+		fail(w, http.StatusForbidden, errors.New("same-origin request required"))
+		return
 	}
 	var in struct {
 		Action string `json:"action"`

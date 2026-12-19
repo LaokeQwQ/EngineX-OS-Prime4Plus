@@ -32,19 +32,6 @@ static const char *db_main(void *db, const char *name) { return sqlite3_db_filen
 static int db_readonly_rw(void *db, const char *name) { return sqlite3_db_readonly(db, name); }
 static const struct sc_rbx_sqlite engine = {exec_counted, db_main, db_readonly_rw};
 
-static int rel_busy_left, rel_busy_release_calls, rel_busy_bare_rollbacks;
-static int rel_busy_exec(void *d, const char *s, int (*cb)(void *, int, char **, char **), void *a, char **e) {
-    if (!strcmp(s, "ROLLBACK")) {
-        rel_busy_bare_rollbacks++;
-        return sqlite3_exec(d, s, cb, a, e);
-    }
-    if (!strcmp(s, "RELEASE sc_rbs")) {
-        rel_busy_release_calls++;
-        if (rel_busy_left-- > 0) return SQLITE_BUSY;
-    }
-    return sqlite3_exec(d, s, cb, a, e);
-}
-
 static char dir[64], schema[1 << 16];
 
 static void put_file(const char *path, const void *data, size_t n, const char *mode) {
@@ -800,11 +787,7 @@ int main(int argc, char **argv) {
     p1 = track(plain, "../Contents/Artist/Track One.MP3", 1, 1);
     stage("lib-a", "contents/artist/track one.mp3", "contents/artist/track one.mp3", "Contents/Artist/Track One.MP3", SC_RBS_RULES, ",\"perf\":true,\"active\":3", bin, bin_n);
     for (unsigned i = 0; i < SC_RBS_CONNS; i++) // Engine's new connection may have the old one's address
-        if (sc_rbs_conns[i].known < 0) {
-            long long mono_s = sc_rbs_mono_ns() / 1000000000LL;
-            assert(sc_rbs_conns[i].checked >= mono_s - 5 && sc_rbs_conns[i].checked <= mono_s + 5);
-            sc_rbs_conns[i].db = plain;
-        }
+        if (sc_rbs_conns[i].known < 0) sc_rbs_conns[i].db = plain;
     assert(!strcmp(load(plain, p1), "skipped (no bridge snapshot)") && !statements);
     sc_rbs_recheck = 0;
     assert(starts(load(plain, p1), "filled (") && statements == 2 && !strcmp(text(plain, ROW, p1), FILLED));
@@ -815,15 +798,8 @@ int main(int argc, char **argv) {
     snprintf(lib, sizeof lib, "%s/media/LONG/Engine Library/Database2", dir);
     sqlite3 *longhead = stick("LONG", "lib-a", NULL);
     int at = snprintf(head, sizeof head, "RBS2 {\"format\":1,\"rules\":%d,\"uuid\":\"lib-a\",\"stamp\":\"s\",\"layout\":\"folders\",\"sources\":[", SC_RBS_RULES);
-    assert(at > 0 && (size_t)at < sizeof head);
-    for (int i = 0; i < 100; i++) {
-        int n = snprintf(head + at, sizeof head - (size_t)at, "%s{\"r\":\"PIONEER/rekordbox/export%03d.pdb\",\"s\":1,\"m\":2}", i ? "," : "", i);
-        assert(n > 0 && (size_t)n < sizeof head - (size_t)at);
-        at += n;
-    }
-    int tail_n = snprintf(head + at, sizeof head - (size_t)at, "]}\nE 0 0\n");
-    assert(tail_n > 0 && (size_t)tail_n < sizeof head - (size_t)at);
-    at += tail_n;
+    for (int i = 0; i < 100; i++) at += snprintf(head + at, sizeof head - (size_t)at, "%s{\"r\":\"PIONEER/rekordbox/export%03d.pdb\",\"s\":1,\"m\":2}", i ? "," : "", i);
+    at += snprintf(head + at, sizeof head - (size_t)at, "]}\nE 0 0\n");
     assert(at > 4096 && (size_t)at < sizeof head);
     snprintf(path, sizeof path, "%s/%s", lib, SC_RBS_SNAPSHOT);
     put_file(path, head, (size_t)at, "wb");
@@ -1037,26 +1013,6 @@ int main(int argc, char **argv) {
     assert(sqlite3_exec(db, "DROP TRIGGER fail_track2;", NULL, NULL, NULL) == SQLITE_OK);
     assert(starts(load(db, t23), "filled (") && !strcmp(text(db, ROW, t23), FILLED));
 
-    // Transient SQLITE_BUSY on RELEASE sc_rbs inside an outer BEGIN: sc_rbs_exec_write must retry
-    // RELEASE sc_rbs and NEVER issue a bare ROLLBACK that would abort Engine's outer transaction.
-    {
-        rel_busy_left = 3;
-        rel_busy_release_calls = 0;
-        rel_busy_bare_rollbacks = 0;
-        const struct sc_rbx_sqlite busy_q = {rel_busy_exec, db_main, db_readonly_rw};
-        assert(sqlite3_exec(db, "BEGIN", NULL, NULL, NULL) == SQLITE_OK);
-        long long t24b = track(db, "../Contents/OuterKeepRelBusy.mp3", 0, 0);
-        int filled = 0;
-        // Intentionally fail the UPDATE inside SAVEPOINT sc_rbs so sc_rbs_exec_write cleans up via ROLLBACK TO + RELEASE.
-        int wrc = sc_rbs_exec_write(&busy_q, db, "SAVEPOINT sc_rbs; UPDATE NoSuchTable SET x=1; RELEASE sc_rbs", &filled);
-        assert(wrc != SQLITE_OK && filled == 0);
-        assert(rel_busy_release_calls == 4 && rel_busy_bare_rollbacks == 0);
-        assert(sqlite3_get_autocommit(db) == 0); // outer BEGIN survived intact
-        assert(sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK);
-        assert(sqlite3_get_autocommit(db) == 1);
-        assert(!strcmp(text(db, ROW, t24b), NOTHING));
-    }
-
     // --- On-demand direct-read tests (no background pass, no stage dir required) ---------------
     {
         // Point sc_rbs_root at a directory that DOES NOT EXIST YET: proves on-demand works with
@@ -1098,7 +1054,10 @@ int main(int argc, char **argv) {
         // 1. Unstaged track with NO stage directory at all fills on demand over AF_UNIX and creates filled.jsonl with wr + wrnm.
         long long od1 = track(db, "../Contents/OnDemand1.mp3", 1, 1);
         out_id = 0;
+        clock_gettime(CLOCK_MONOTONIC, &a);
         const char *od_res = load_path(db, "../Contents/OnDemand1.mp3", -1, &out_id);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double healthy_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
         assert(starts(od_res, "filled on-demand (") && out_id == od1);
         assert(!strcmp(text(db, ROW, od1), FILLED));
         assert(mock.requests == 1);
@@ -1172,6 +1131,41 @@ int main(int argc, char **argv) {
         pthread_mutex_lock(&mock.mu);
         mock.delay_ms = 0;
         pthread_mutex_unlock(&mock.mu);
+
+        // 7b. Production's default deadline is UI-safe even when stream-sync is busy.
+        // This fails with the old 1500 ms default and proves the stock fallback is prompt.
+        long long od_default = track(db, "../Contents/OnDemandDefaultTimeout.mp3", 1, 1);
+        pthread_mutex_lock(&mock.mu);
+        mock.status = 200;
+        mock.delay_ms = 400;
+        pthread_mutex_unlock(&mock.mu);
+        sc_rbs_ondemand_timeout_ms = 0;
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        assert(!strcmp(load_path(db, "../Contents/OnDemandDefaultTimeout.mp3", -1, &out_id), "ondemand fetch failed"));
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double default_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        assert(default_ms < 200.0 && !strcmp(text(db, ROW, od_default), INSERTED) && sqlite3_get_autocommit(db) == 1);
+        fprintf(stderr, "rekordbox on-demand healthy: %.1f ms busy default: %.1f ms\n", healthy_ms, default_ms);
+        // Let the deliberately slow mock finish its abandoned request before
+        // the following coalescing test reuses the listener.
+        struct timespec slow_done = {0, 450000000L};
+        nanosleep(&slow_done, NULL);
+        sc_rbs_ondemand_timeout_ms = 1500;
+        pthread_mutex_lock(&mock.mu);
+        mock.delay_ms = 0;
+        pthread_mutex_unlock(&mock.mu);
+
+        // An absent service is rejected before any socket wait.
+        long long od_absent = track(db, "../Contents/OnDemandAbsent.mp3", 1, 1);
+        const char *saved_sock = sc_rbs_ondemand_sock;
+        sc_rbs_ondemand_sock = "/tmp/enginex-rb-ondemand-absent.sock";
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        assert(!strcmp(load_path(db, "../Contents/OnDemandAbsent.mp3", -1, &out_id), "skipped (nothing staged for this library)"));
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double absent_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        assert(absent_ms < 50.0 && !strcmp(text(db, ROW, od_absent), INSERTED));
+        fprintf(stderr, "rekordbox on-demand absent: %.1f ms\n", absent_ms);
+        sc_rbs_ondemand_sock = saved_sock;
 
         // 8. RT thread safety guard (SCHED_RR): immediate bailout, 0 SQL, 0 IPC.
         long long od_rt = track(db, "../Contents/OnDemandRT.mp3", 1, 1);

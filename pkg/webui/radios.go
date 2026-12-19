@@ -286,7 +286,7 @@ func GuardWiFiPowerSave(ctx context.Context) {
 	if guardHostCommand("iw") != nil {
 		return
 	}
-	guardWiFiPowerSave(ctx, 5*time.Second, readWiFiInterfaceState, func() bool {
+	guardWiFiPowerSave(ctx, 15*time.Second, readWiFiInterfaceState, func() bool {
 		return onBatteryPower("/sys/class/power_supply")
 	}, readWiFiPowerSave, func(enable bool) error {
 		return setWiFiPowerSave(ctx, enable)
@@ -512,7 +512,7 @@ func GuardRoutes(ctx context.Context) {
 	if guardHostCommand("ip") != nil {
 		return // never the routes of a machine that is not a deck
 	}
-	guardRoutesWithRouteTable(ctx, arpConf, "/proc/net/route", 5*time.Second)
+	guardRoutesWithRouteTable(ctx, arpConf, "/proc/net/route", 15*time.Second)
 }
 
 func guardRoutes(ctx context.Context, conf string, every time.Duration) {

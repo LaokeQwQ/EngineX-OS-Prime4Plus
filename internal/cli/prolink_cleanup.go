@@ -397,7 +397,7 @@ func cleanProlinkCache(ctx context.Context, mount string, opts prolinkCleanupOpt
 	if isBusy == nil {
 		isBusy = func() bool {
 			active, loading, fresh := bridge.DeckActivityState()
-			return active || loading || !fresh || bridge.IsEngineCopying() || usbPreparingActive()
+			return active || loading || !fresh || bridge.IsEngineCopying() || bridge.IsEngineRecording(mount) || usbPreparingActive()
 		}
 	}
 	isEjecting := opts.isEjecting

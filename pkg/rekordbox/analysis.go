@@ -45,10 +45,13 @@ type Analysis struct {
 	DurationMS uint32 // track duration from PDB, when available (overview has no timebase)
 	Beats      []Beat
 	BeatSubUS  []uint16 // per-beat sub-millisecond offsets (0..999 us) parsed from PQT2
-	Cues       []Cue
-	Waveforms  []Waveform
-	Structure  *SongStructure
-	Unknown    map[string][][]byte
+	// PQT2Variable records the extended grid's dynamic flag. Some exports keep
+	// the same displayed tempo label while still marking the grid variable.
+	PQT2Variable bool
+	Cues         []Cue
+	Waveforms    []Waveform
+	Structure    *SongStructure
+	Unknown      map[string][][]byte
 }
 
 const MaxAnalysisBytes = 128 << 20
@@ -115,6 +118,7 @@ func (a *Analysis) section(tag string, s []byte, h int) error {
 				subs[i] = be.Uint16(s[h+2*i:])
 			}
 			a.BeatSubUS = subs
+			a.PQT2Variable = be.Uint32(s[16:]) == 0x02000002
 			a.applyBeatSubUS()
 		}
 	case "PCOB", "PCO2":
@@ -281,6 +285,9 @@ func (a *Analysis) Merge(b *Analysis) {
 	}
 	if len(b.BeatSubUS) > 0 {
 		a.BeatSubUS = b.BeatSubUS
+	}
+	if b.PQT2Variable {
+		a.PQT2Variable = true
 	}
 	a.applyBeatSubUS()
 	for _, c := range b.Cues {

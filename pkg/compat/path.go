@@ -81,10 +81,21 @@ func CleanRelative(s string) (string, error) {
 		return "", fmt.Errorf("invalid volume path %q", s)
 	}
 	s = path.Clean(s)
-	if s == "." || hasWindowsDrivePrefix(s) {
+	if s == "." || hasDriveLetter(s) {
 		return "", fmt.Errorf("invalid volume path %q", s)
 	}
 	return s, nil
+}
+
+// hasDriveLetter reports a Windows drive prefix ("C:/Music", "c:Music"). A colon later in a
+// name is an ordinary character: macOS shows a "/" in a title as ":" on disk, so an export
+// made there holds "Music/Title:Part.mp3", and refusing it aborted the whole import (#417).
+func hasDriveLetter(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0] | 0x20
+	return c >= 'a' && c <= 'z'
 }
 
 // Resolve builds a per-directory case/NFC index lazily. It reads directory

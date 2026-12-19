@@ -21,7 +21,9 @@ const (
 	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback;
 	// 7: #318 M4A priming after leading empty edits, and the refresh of on-demand rows filled under
 	// rules 5 and 6 (pkg/bridge/rules_reset.go).
-	Rules  = 7
+	// 8: MP3 tag-frame header restarts and the Engine player coordinate for AAC edit lists.
+	// 9: rekordbox grid conversion (PQTZ straight runs and global dynamic fits).
+	Rules  = 9
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).
@@ -72,10 +74,11 @@ func (f FileSig) IsZero() bool { return f == FileSig{} }
 
 // SourceRef is a track's row in one library.
 type SourceRef struct {
-	Kind       LibraryKind `json:"k"`
-	Source     string      `json:"s,omitempty"` // the staged library's name for LinkLibrary
-	ID         uint32      `json:"i"`
-	RecordHash string      `json:"h,omitempty"`
+	Kind        LibraryKind `json:"k"`
+	PartialTags bool        `json:"pt,omitempty"` // this exact record received tags before another source was available
+	Source      string      `json:"s,omitempty"`  // the staged library's name for LinkLibrary
+	ID          uint32      `json:"i"`
+	RecordHash  string      `json:"h,omitempty"`
 }
 
 // Pending is the work that is not in m.db yet.
@@ -119,7 +122,7 @@ type Header struct {
 	// so cue write-back metadata bumps (Applied/Stamp) do not invalidate an unchanged browse index.
 	BrowseAt    int64  `json:"browseAt,omitempty"`
 	BrowseStamp string `json:"browseStamp,omitempty"`
-	// AllSettled reports that every non-native track in the snapshot already has a baseline Synced digest.
+	// AllSettled reports that no non-native track needs a baseline settle or write-back retry.
 	AllSettled bool `json:"allSettled,omitempty"`
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
@@ -127,13 +130,13 @@ type Header struct {
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
-// or has already been covered by SettleCursor.
+// or has been covered by SettleCursor, and no separate write-back target is pending.
 func ComputeAllSettled(s *Snapshot) bool {
 	if s == nil {
 		return false
 	}
 	for _, t := range s.Tracks {
-		if t != nil && !t.Native && len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor) {
+		if t != nil && !t.Native && (t.WriteBackPending != 0 || len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor)) {
 			return false
 		}
 	}
@@ -153,6 +156,7 @@ const (
 
 // TrackSig is everything a track's staged data was built from.
 type TrackSig struct {
+	ANLZHash [32]byte `json:"anlzHash,omitzero"` // Optional content baseline witnessed on both sides of decoding; not part of stat-only Equal.
 	// Rules: the rules it was built under. An on-demand row has no other Built: the rules refresh
 	// (#318) sets Rules alone once it has looked at the row under them.
 	Rules   int       `json:"v,omitempty"`
@@ -197,6 +201,9 @@ type Track struct {
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
+
+	ANLZDeckOwned    bool  `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
+	WriteBackPending uint8 `json:"wbp,omitempty"`           // bit per outstanding Device/OneLibrary source kind
 }
 
 // List is one playlist or folder of the view.

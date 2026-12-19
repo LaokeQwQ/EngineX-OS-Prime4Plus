@@ -25,6 +25,8 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
+	"github.com/Cd1s/EngineX-OS/pkg/mods"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // Build metadata injected at link time via -ldflags:
@@ -75,46 +77,80 @@ func currentBuildTag() string {
 // uiCapabilities describes hardware-gated EngineX features derived from the
 // device-tree board prefix (never Engine's Config.device.isPlayer).
 type uiCapabilities struct {
-	Mixer         bool `json:"mixer"`
-	FourDeck      bool `json:"fourDeck"`
-	AutoLoopKnob  bool `json:"autoLoopKnob"`
-	BeatJumpPads  bool `json:"beatJumpPads"`
-	TrackSkipKeys bool `json:"trackSkipKeys"`
-	StemsEq       bool `json:"stemsEq"`
-	Gen2          bool `json:"gen2"`
-	RemoteStems   bool `json:"remoteStems"`
-	JogWheel      bool `json:"jogWheel"`
-	SDHighSpeed   bool `json:"sdHighSpeed"`
+	Mixer            bool `json:"mixer"`
+	FourDeck         bool `json:"fourDeck"`
+	AutoLoopKnob     bool `json:"autoLoopKnob"`
+	BeatJumpPads     bool `json:"beatJumpPads"`
+	TrackSkipKeys    bool `json:"trackSkipKeys"`
+	ParameterButtons bool `json:"parameterButtons"`
+	StemsEq          bool `json:"stemsEq"`
+	LineInAux        bool `json:"lineInAux"`
+	// StagelinqTimeout: the StageLinQ peer expiry site the UI hook can lengthen exists
+	// only in the SC LIVE 4's Engine (stagelinq-timeout, test_stagelinq_wlan.c).
+	StagelinqTimeout bool `json:"stagelinqTimeout"`
+	Gen2             bool `json:"gen2"`
+	RemoteStems      bool `json:"remoteStems"`
+	JogWheel         bool `json:"jogWheel"`
+	SDHighSpeed      bool `json:"sdHighSpeed"`
+	// TrackGain: Track Gain on Load is enabled across all 16 EngineX models (trackGainBoardOn in track_gain.go /
+	// sc_tg_board_find in trackgain.h): Gen-2 armhf mixers, Gen-1 armhf mixers, Gen-2 AZ04 64-bit mixers, and Gen-1
+	// standalone players (digital per-deck smoother in hook_master_output). Unknown board codes refuse with 501.
+	TrackGain  bool `json:"trackGain"`
+	APFSShadow bool `json:"apfsShadow"`
+	DVS        bool `json:"dvs"`
 }
 
 func boardCapabilities(board string) uiCapabilities {
 	if board == "" {
 		return uiCapabilities{
-			Mixer:         true,
-			FourDeck:      true,
-			AutoLoopKnob:  true,
-			TrackSkipKeys: true,
-			StemsEq:       true,
-			RemoteStems:   true,
-			JogWheel:      true,
-			SDHighSpeed:   true,
+			Mixer:            true,
+			FourDeck:         true,
+			AutoLoopKnob:     true,
+			TrackSkipKeys:    true,
+			ParameterButtons: true,
+			StemsEq:          true,
+			RemoteStems:      true,
+			JogWheel:         true,
+			SDHighSpeed:      true,
+			TrackGain:        true,
+			DVS:              true,
 		}
 	}
 	isPlayer := playerBoards[board]
 	isMixstream := mixstreamBoards[board]
 	isAZ04 := az04Boards[board]
 	return uiCapabilities{
-		Mixer:         !isPlayer,
-		FourDeck:      fourDeckBoards[board],
-		AutoLoopKnob:  !isMixstream,
-		BeatJumpPads:  isMixstream,
-		TrackSkipKeys: !noTrackSkipKeyBoards[board],
-		StemsEq:       !isPlayer,
-		Gen2:          dataBundleBoards[board],
-		RemoteStems:   !isAZ04,
-		JogWheel:      !isPlayer && !motorizedBoards[board],
-		SDHighSpeed:   !isAZ04,
+		Mixer:            !isPlayer,
+		FourDeck:         fourDeckBoards[board],
+		AutoLoopKnob:     !isMixstream,
+		BeatJumpPads:     isMixstream,
+		TrackSkipKeys:    !noTrackSkipKeyBoards[board],
+		ParameterButtons: parameterButtonBoards[board],
+		StemsEq:          !isPlayer,
+		LineInAux:        board == "SCLIVE4",
+		StagelinqTimeout: board == "SCLIVE4",
+		Gen2:             dataBundleBoards[board],
+		RemoteStems:      true,
+		JogWheel:         !isPlayer && !motorizedBoards[board],
+		SDHighSpeed:      !isAZ04,
+		TrackGain:        trackGainBoardOn(board),
+		APFSShadow:       isAZ04,
+		DVS:              !isPlayer,
 	}
+}
+
+// deviceCapabilities derives hardware capabilities from /sys/firmware/devicetree/base/compatible.
+// Off a deck (no compatible entries) it keeps boardCapabilities("") defaults; on a deck with a
+// present but unrecognized board code, TrackGain is disabled so unknown models refuse with 501.
+func deviceCapabilities(compat []string) uiCapabilities {
+	if board := imagePrefix(compat); board != "" {
+		return boardCapabilities(board)
+	}
+	caps := boardCapabilities("")
+	if len(compat) > 0 {
+		caps.TrackGain = false
+	}
+	return caps
 }
 
 const (
@@ -173,34 +209,76 @@ func (t *writeSeqTracker) record(clientID string, seq int64) {
 }
 
 var (
-	uiLanguages      = []string{"en", "zh-Hans", "zh-Hant", "es"}
-	uiWaveforms      = []string{"denon", "rgb", "3band"}
+	uiLanguages       = []string{"en", "zh-Hans", "zh-Hant", "es"}
+	uiKeyboardLayouts = []string{"en_US"}
+	uiWaveforms       = []string{"denon", "rgb", "3band"}
+	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
 	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
 	uiQualities      = []string{qualityFLAC, quality320k}
 	uiSpotifySources = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
 	uiNeteaseModes   = []string{neteaseOfficial, neteaseDeemix}
-	uiStemsTargets   = []string{"auto", "lan", "server", "local"}
+	uiStemsTargets   = []string{"official", "auto", "lan", "server", "local"}
 	// TIDAL logs in through Engine's own flow against TIDAL's servers.
-	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", providers.GoogleDrive, providers.OneDrive}
 
 	uiStreamSortRoles  = []string{"default", "bpm", "key", "rating", "song", "artist", "length", "dateImported"}
 	uiStreamSortOrders = []string{"asc", "desc"}
 	uiSyncGuardPcts    = []int{0, 10, 15, 20}
+	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
+	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
+	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
-	uiUIScales         = []int{110, 105, 100, 95, 90, 85, 80, 75}
-	uiPioneerFxModes   = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "jet", "filter", "crush", "low_cut_echo", "mobius_saw", "pitch"}
-	uiColorFxSlots     = []string{"all", "filter", "echo", "wash", "noise"}
-	uiShadowModes      = []string{"auto", "engine", "cdj"}
-	uiRbLibraryViews   = []string{"folders", "merged", "device", "onelibrary"}
-	uiFxTimeModes      = []string{"beats", "ms"}
-	uiFxSelectTimeouts = []int{0, 1500, 3000, 5000, 8000}
-	uiFxKnobSteps      = []int{1, 2, 3, 4, 6}
-	uiFanModes         = []string{"auto", "cool", "quiet", "max"}
-	uiPerfProfiles     = []string{"balanced", "performance", "cool"}
-	uiGitHubMirrors    = []string{"auto", "gh-proxy", "off"}
-	uiImeModes         = []string{"native", "zh"}
-	uiThemes           = []string{"stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"}
-	uiThemeAliases     = map[string]string{
+	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
+	// Keep style order stable across upgrades. Engine names are accepted only for legacy clients.
+	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"}
+	uiColorFxEngines      = []string{"classic", "new"}
+	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
+	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
+	uiShadowModes         = []string{"auto", "engine", "cdj"}
+	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
+	uiFxTimeModes         = []string{"beats", "ms"}
+	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
+	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
+	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
+	uiJogNudgeCurves      = []string{"stock", "cdj"}
+	uiJogNudgeMaxes       = []string{"100", "150", "200"}
+	uiSrcModes            = []string{"sinc", "cubic"}
+	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
+	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
+	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
+	uiMixstreamFxChoices = []string{
+		"Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler",
+		"Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop",
+		"Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin",
+		"Brake", "Crush",
+	}
+	// deckBarAction (#381): what the deck control row's empty gap on Mixstream Pro holds. slip is the on-screen SLIP
+	// button (default), beatjump the inline x1/2 and x2 buttons, off leaves the stock gap.
+	uiDeckBarActions       = []string{"slip", "beatjump", "off"}
+	uiDeckBarActionDefault = "slip"
+	// trackGain: Track Gain on Load. The level a freshly loaded track is brought to with the channel's LEVEL trim on
+	// the printed "0" mark: -9 LUFS plus 0, -3 or -6 dB of headroom. off (default) leaves every channel at gain 1.0.
+	uiTrackGains       = []string{"off", "0", "-3", "-6"}
+	uiTrackGainDefault = "off"
+	uiDVSModes         = []string{"off", "auto", "serato", "traktor", "pioneer"}
+	uiDVSDefault       = "off"
+	// readOnlyMedia (#466, #477): how removable USB/SD drives mount.
+	// ask (default): prompt on the deck on insert (10 s timeout -> normal);
+	// always: mount every USB/SD read-only without prompting;
+	// normal: mount every USB/SD normally without prompting.
+	uiReadOnlyMediaModes   = []string{"ask", "always", "normal"}
+	uiReadOnlyMediaDefault = "ask"
+	// profileLoadMode controls the stock drive-profile prompt. Ask is the
+	// default; the automated paths still use LoadApplicationProfile.
+	uiProfileLoadModes   = []string{"ask", "always_yes", "always_no"}
+	uiProfileLoadDefault = "ask"
+	uiFanModes           = []string{"auto", "cool", "quiet", "max"}
+	uiPerfProfiles       = []string{"balanced", "performance", "cool"}
+	uiGitHubMirrors      = []string{"auto", "gh-proxy", "off"}
+	uiImeModes           = []string{"native", "zh"}
+	uiThemes             = []string{"stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"}
+	uiThemeAliases       = map[string]string{
 		"club-oled":     "gothic-void",
 		"cyber-neon":    "cyber-booth",
 		"pioneer-pro":   "aurora-nebula",
@@ -219,6 +297,57 @@ var (
 	uiSearchFields        = []string{"song", "artist", "album", "length", "key", "comment", "bpm", "genre", "label", "year", "dateImported", "filename"}
 	uiDefaultSearchFields = []string{"song", "artist"}
 )
+
+func parseReadOnlyMedia(val string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "ask", "0", "false":
+		return "ask", true
+	case "always", "1", "true":
+		return "always", true
+	case "normal":
+		return "normal", true
+	default:
+		return "", false
+	}
+}
+
+// migrateReadOnlyMediaLocked rewrites legacy boolean read_only_media values
+// (1/true -> always, 0/false -> default ask/omitted) in settings.conf without
+// disturbing any other line. Must be called with uiMu held.
+func (s *Server) migrateReadOnlyMediaLocked() {
+	confPath := filepath.Join(s.uiDir(), "settings.conf")
+	b, err := os.ReadFile(confPath)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(b), "\n")
+	changed := false
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		key, val, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok && key == "read_only_media" {
+			low := strings.ToLower(strings.TrimSpace(val))
+			switch low {
+			case "1", "true":
+				out = append(out, "read_only_media=always")
+				changed = true
+				continue
+			case "0", "false":
+				changed = true
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if !changed {
+		return
+	}
+	text := strings.Join(out, "\n")
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	_ = writeSettingsWithBackstop(s.uiDir(), confPath, []byte(text), 0o644)
+}
 
 func parseSearchFields(val string) ([]string, bool) {
 	trimmed := strings.TrimSpace(val)
@@ -366,18 +495,23 @@ type usbPrepareStatus struct {
 	Done  int    `json:"done,omitempty"`
 	Total int    `json:"total,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Mount: the preparing drive's mount point (rb-bridge's status), the id of its Source list row.
+	// The deck blocks only that row; a status without it blocks none (#5404).
+	Mount string `json:"mount,omitempty"`
 }
 
 type uiSettings struct {
-	SpotifySource  string            `json:"spotifySource"`
-	EngineLighting bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
-	USBPreparing   bool              `json:"usbPreparing,omitempty"`
-	USBPrepare     *usbPrepareStatus `json:"usbPrepare,omitempty"`
-	Version        string            `json:"version,omitempty"`
-	Quality        string            `json:"quality"`
-	NeteaseMode    string            `json:"neteaseMode"`
-	StemsTarget    string            `json:"stemsTarget"`
-	Playhead       float64           `json:"playhead"`
+	CloudAvailable         []string          `json:"cloudAvailable"`
+	SpotifySource          string            `json:"spotifySource"`
+	EngineLighting         bool              `json:"engineLighting"` // Stock lighting switch; opt in, saved independently of Engine shutdown.
+	SoundSwitchQuickAccess bool              `json:"soundSwitchQuickAccess"`
+	USBPreparing           bool              `json:"usbPreparing,omitempty"`
+	USBPrepare             *usbPrepareStatus `json:"usbPrepare,omitempty"`
+	Version                string            `json:"version,omitempty"`
+	Quality                string            `json:"quality"`
+	NeteaseMode            string            `json:"neteaseMode"`
+	StemsTarget            string            `json:"stemsTarget"`
+	Playhead               float64           `json:"playhead"`
 	// AutoAnalyze retains the user's preference (#55). The UI pack currently
 	// fails closed: no automatic analysis until a bounded native adapter is verified.
 	AutoAnalyze bool `json:"autoAnalyze"`
@@ -387,6 +521,26 @@ type uiSettings struct {
 	// AutoGain raises quiet material toward 0 dBFS (at most +9 dB) ahead of the
 	// limiter, which then always runs (#64). Off by default.
 	AutoGain bool `json:"autoGain"`
+	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
+	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
+	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
+	// never touches locked grids or existing analyses. Off by default: Engine is the default analyzer.
+	AIBeatgrid bool `json:"aiBeatgrid"`
+	// Analyzer is the same setting as AIBeatgrid under its user-facing name: "engine" (the
+	// default, also for a missing or unknown value) or "beatgridx". It is derived on every load and save, never stored on its own, so
+	// the deck and the Web Console cannot disagree.
+	Analyzer        string `json:"analyzer"`
+	PerformanceMode string `json:"performanceMode"`
+	// PhonoA / PhonoB configure native Line output level / inverse-RIAA PHONO per layer on Gen-1
+	// standalone players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
+	PhonoA string `json:"phonoA"`
+	PhonoB string `json:"phonoB"`
+	// DVSDeck1..4 configure per-deck timecode control on all-in-one units (#333).
+	// Valid values: "off" (default), "auto", "serato", "traktor", "pioneer".
+	DVSDeck1 string `json:"dvsDeck1"`
+	DVSDeck2 string `json:"dvsDeck2"`
+	DVSDeck3 string `json:"dvsDeck3"`
+	DVSDeck4 string `json:"dvsDeck4"`
 	// OmniSource adds every mounted drive's playlists and tracks, and the other
 	// services' playlists, to the streaming browser (#62). Off by default.
 	OmniSource bool `json:"omniSource"`
@@ -401,21 +555,28 @@ type uiSettings struct {
 	// RekordboxShare is the folder of the computer with rekordbox that a mounted network
 	// share shows (/Users/dj/Music), so its tracks are found inside the share. Empty:
 	// the share shows the computer's whole disk.
-	RekordboxShare   string   `json:"rekordboxShare"`
-	RekordboxName    string   `json:"rekordboxName,omitempty"` // status only: the computer on the link, for the source's name
-	Language         string   `json:"language"`
-	Waveform         string   `json:"waveform"`
-	Sources          []string `json:"sources"`
-	Scope            string   `json:"scope"`
-	GitHubRepo       string   `json:"githubRepo"`
-	SafeMode         bool     `json:"safeMode"`
-	LoggedIn         []string `json:"loggedIn"`
-	TidalLoggedIn    bool     `json:"tidalLoggedIn"`
-	TidalSynthetic   bool     `json:"tidalSynthetic"`
-	ShadowMode       string   `json:"shadowMode"` // which path draws a shadow deck: auto, engine, or cdj
-	ProlinkWaveform  bool     `json:"prolinkWaveform"`
-	BroadcastEnabled bool     `json:"broadcastEnabled"`
-	UpfaderEcho      bool     `json:"upfaderEcho"`
+	RekordboxShare     string   `json:"rekordboxShare"`
+	RekordboxName      string   `json:"rekordboxName,omitempty"` // status only: the computer on the link, for the source's name
+	Language           string   `json:"language"`
+	KeyboardLayout     string   `json:"keyboardLayout"`
+	KeyboardLayouts    []string `json:"keyboardLayouts"`
+	Waveform           string   `json:"waveform"`
+	Sources            []string `json:"sources"`
+	Scope              string   `json:"scope"`
+	GitHubRepo         string   `json:"githubRepo"`
+	SafeMode           bool     `json:"safeMode"`
+	LoggedIn           []string `json:"loggedIn"`
+	AmHelperConfigured bool     `json:"amHelperConfigured"`
+	TidalLoggedIn      bool     `json:"tidalLoggedIn"`
+	TidalSynthetic     bool     `json:"tidalSynthetic"`
+	FourDeckWaveform   bool     `json:"fourDeckWaveform"`
+	FourDeckRole       string   `json:"fourDeckRole"`
+	ShadowMode         string   `json:"shadowMode"` // which path draws a shadow deck: auto = Engine loads every source whose file this player can have and stock components draw it (EngineX peer; CDJ playing from USB or SD), a CDJ without such a file goes to the display renderer, engine = Engine loads every source, cdj = display renderer for every source
+	ProlinkWaveform    bool     `json:"prolinkWaveform"`
+	BroadcastEnabled   bool     `json:"broadcastEnabled"`
+	AutoTracklist      bool     `json:"autoTracklist"`
+	InstantStems       bool     `json:"instantStems"` // the saved switch of real-time Stems (#197): instant-stems.json, not settings.conf
+	UpfaderEcho        bool     `json:"upfaderEcho"`
 	// CrossfaderReverse remembers the software mixer switch across Engine restarts.
 	CrossfaderReverse bool `json:"crossfaderReverse"`
 	// ConsoleLineView (console linking, stage 1): on PRIME 4+ / PRIME 4 / SC LIVE 4 / PRIME 4 G2 a linked
@@ -427,54 +588,90 @@ type uiSettings struct {
 	DebugTelemetry bool `json:"debugTelemetry"`
 	VerboseLog     bool `json:"verboseLog"`
 
-	StreamSortRole    string   `json:"streamSortRole,omitempty"`
-	StreamSortOrder   string   `json:"streamSortOrder,omitempty"`
-	SearchFields      []string `json:"searchFields"`
-	BrowserDualColumn bool     `json:"browserDualColumn"`
-	TracklistWaveform bool     `json:"tracklistWaveform"`
-	RbLibraryView     string   `json:"rbLibraryView"`
-	CueCountdown      bool     `json:"cueCountdown"`
-	DriveProtect      bool     `json:"driveProtect"`
-	BpmDecimals       int      `json:"bpmDecimals"`
-	SyncGuardPct      int      `json:"syncGuardPct"`
-	BtOut             int      `json:"btOut"` // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master), named per model in bluetooth.go
-	SwapLoopOrder     bool     `json:"swapLoopOrder"`
-	LedBrightness     int      `json:"ledBrightness"`
+	StreamSortRole       string   `json:"streamSortRole,omitempty"`
+	StreamSortOrder      string   `json:"streamSortOrder,omitempty"`
+	SearchFields         []string `json:"searchFields"`
+	BrowserDualColumn    bool     `json:"browserDualColumn"`
+	TracklistWaveform    bool     `json:"tracklistWaveform"`
+	TapWaveformToPreview bool     `json:"tapWaveformToPreview"`
+	RbLibraryView        string   `json:"rbLibraryView"`
+	CueCountdown         bool     `json:"cueCountdown"`
+	DriveProtect         bool     `json:"driveProtect"`
+	BpmDecimals          int      `json:"bpmDecimals"`
+	SyncGuardPct         int      `json:"syncGuardPct"`
+	StagelinqTimeout     int      `json:"stagelinqTimeout"` // s a StageLinQ peer may stay silent (stagelinq_timeout=, engine_ui_hook.c; 5 = stock)
+	BtOut                int      `json:"btOut"`            // output pair Bluetooth audio out sends (bt_out=, engine_ui_hook.c; 0 = Master / Layer A), named per model in bluetooth.go
+	SwapLoopOrder        bool     `json:"swapLoopOrder"`
+	LedBrightness        int      `json:"ledBrightness"`
+	// TransitionHints shows Remote Load crowd announcements on the waveform;
+	// HintSeconds is how long they stay while the track is audible (0: until
+	// the DJ taps them away). HintSize is their text size, 0 Small to 3 Extra Large.
+	TransitionHints bool `json:"transitionHints"`
+	HintSeconds     int  `json:"hintSeconds"`
+	HintSize        int  `json:"hintSize"`
 	// UIScale enlarges or shrinks Engine's whole interface; it takes effect at the next
 	// Engine start, so the Control Center row asks before applying it.
-	UIScale             int      `json:"uiScale"`
-	StemsEqMode         bool     `json:"stemsEqMode"`
-	BeatJumpPads        bool     `json:"beatJumpPads"`
-	KeyShiftPads        bool     `json:"keyShiftPads"`       // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
-	KeyShiftCue         int      `json:"keyShiftCue"`        // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
-	RestoreBpmOnUnsync  bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
-	RollHideTriplets    bool     `json:"rollHideTriplets"`   // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
-	PadModeSlots        []string `json:"padModeSlots"`       // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
-	JogInvertLeft       bool     `json:"jogInvertLeft"`
-	JogInvertRight      bool     `json:"jogInvertRight"`
-	SdHighSpeed         bool     `json:"sdHighSpeed"`
-	SdHighSpeedPending  bool     `json:"sdHighSpeedPending,omitempty"`
-	PioneerFx           string   `json:"pioneerFx"`
-	ColorFxSlot         string   `json:"colorFxSlot"`
-	FXSelectorAvailable bool     `json:"fxSelectorAvailable"`
-	ColorFXAvailable    bool     `json:"colorFxAvailable"`
-	FxTimeMode          string   `json:"fxTimeMode"`
-	FxTimeMs            int      `json:"fxTimeMs"`
-	FxSelectTimeoutMs   int      `json:"fxSelectTimeoutMs"`
-	FxKnobStep          int      `json:"fxKnobStep"`
-	FanMode             string   `json:"fanMode"`
-	PerfProfile         string   `json:"perfProfile"`
-	AutoGC              bool     `json:"autoGc"`
-	AutoSched           bool     `json:"autoSched"`
-	ColorFxSlots        []string `json:"colorFxSlots"`
-	GitHubMirror        string   `json:"githubMirror"`
-	ImeMode             string   `json:"imeMode"`
-	ImeFuzzy            bool     `json:"imeFuzzy"`
-	UiTheme             string   `json:"uiTheme"`
-	BootAnim            string   `json:"bootAnim"`
-	StageLinqRelay      bool     `json:"stageLinqRelay"`
-	ThemeRev            int64    `json:"themeRev"`
-	BootPreviewSeq      int64    `json:"bootPreviewSeq"`
+	UIScale              int      `json:"uiScale"`
+	StemsEqMode          bool     `json:"stemsEqMode"`
+	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
+	ReadOnlyMedia        string   `json:"readOnlyMedia"`
+	ProfileLoadMode      string   `json:"profileLoadMode"`
+	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
+	HotCueParameterStems bool     `json:"hotCueParameterStems"`
+	BeatJumpPads         bool     `json:"beatJumpPads"`
+	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
+	FineTempoMode        bool     `json:"fineTempoMode"`
+	FineTempoRange       int      `json:"fineTempoRange"`
+	RestoreBpmOnUnsync   bool     `json:"restoreBpmOnUnsync"` // #289: Sync off with the tempo control at 0 % returns the deck to the track's original BPM
+	MixstreamFx          []string `json:"mixstreamFx"`
+	TrackGain            string   `json:"trackGain"`        // off | 0 | -3 | -6: Track Gain on Load level in dB (track_gain=, engine_ui_hook.c)
+	DeckBarAction        string   `json:"deckBarAction"`    // #381: slip | beatjump | off (deck_bar_action=, engine_ui_hook.c)
+	RollHideTriplets     bool     `json:"rollHideTriplets"` // #381: Roll pad hides 1/4T, 1/2T and 1T (roll_hide_triplets=1, engine_ui_hook.c)
+	PadModeSlots         []string `json:"padModeSlots"`     // #381: the four Pad Mode slots (pad_mode_slots=, engine_ui_hook.c)
+	JogInvertLeft        bool     `json:"jogInvertLeft"`
+	JogInvertRight       bool     `json:"jogInvertRight"`
+	SdHighSpeed          bool     `json:"sdHighSpeed"`
+	SdHighSpeedPending   bool     `json:"sdHighSpeedPending,omitempty"`
+	ColorFxEngine        string   `json:"colorFxEngine"` // compatibility field for older consoles and settings copies
+	PioneerFx            string   `json:"pioneerFx"`
+	ColorFxSlot          string   `json:"colorFxSlot"`
+	PioneerFxFilter      string   `json:"pioneerFxFilter,omitempty"`
+	PioneerFxEcho        string   `json:"pioneerFxEcho,omitempty"`
+	PioneerFxWash        string   `json:"pioneerFxWash,omitempty"`
+	PioneerFxNoise       string   `json:"pioneerFxNoise,omitempty"`
+	PioneerFxReverb      string   `json:"pioneerFxReverb,omitempty"`
+	FXSelectorAvailable  bool     `json:"fxSelectorAvailable"`
+	ColorFXAvailable     bool     `json:"colorFxAvailable"`
+	FxTimeMode           string   `json:"fxTimeMode"`
+	FxTimeMs             int      `json:"fxTimeMs"`
+	FxSelectTimeoutMs    int      `json:"fxSelectTimeoutMs"`
+	FxKnobStep           int      `json:"fxKnobStep"`
+	// ReverbOffTail (#369): Classic Beat FX Reverb tail decay after switching FX OFF
+	// ("off" stock, "5-8s", "8-12s", or "follow" knob). Default "off".
+	ReverbOffTail string `json:"reverbOffTail"`
+	// JogNudgeCurve / JogNudgeMax (#391): outer-ring jog nudge curve ("stock", "cdj")
+	// and max forward nudge bend ("100", "150", "200") on standalone players.
+	JogNudgeCurve string `json:"jogNudgeCurve"`
+	JogNudgeMax   string `json:"jogNudgeMax"`
+	// SrcMode (#464): 48->96 kHz ALSA output resampler on standalone players
+	// ("sinc" = stock 5.4.0 32-tap Kaiser sinc, "cubic" = classic 5.3.0 4-point Catmull-Rom;
+	// read at Engine startup so changing requires an Engine restart).
+	SrcMode        string   `json:"srcMode"`
+	KeyShiftPads   bool     `json:"keyShiftPads"` // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
+	KeyShiftCue    int      `json:"keyShiftCue"`  // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
+	FanMode        string   `json:"fanMode"`
+	PerfProfile    string   `json:"perfProfile"`
+	AutoGC         bool     `json:"autoGc"`
+	AutoSched      bool     `json:"autoSched"`
+	ColorFxSlots   []string `json:"colorFxSlots"`
+	GitHubMirror   string   `json:"githubMirror"`
+	ImeMode        string   `json:"imeMode"`
+	ImeFuzzy       bool     `json:"imeFuzzy"`
+	UiTheme        string   `json:"uiTheme"`
+	BootAnim       string   `json:"bootAnim"`
+	StageLinqRelay bool     `json:"stageLinqRelay"`
+	ThemeRev       int64    `json:"themeRev"`
+	BootPreviewSeq int64    `json:"bootPreviewSeq"`
 
 	RelayURL          string `json:"relayUrl"`
 	DeemixPasswordSet bool   `json:"deemixPasswordSet"`
@@ -486,10 +683,19 @@ type uiSettings struct {
 	Board               string         `json:"board,omitempty"`
 	BuildTag            string         `json:"buildTag,omitempty"`
 	Capabilities        uiCapabilities `json:"capabilities"`
-	TimeZone            string         `json:"timezone,omitempty"`
-	DeckClock           bool           `json:"deckClock,omitempty"`
-	ConsoleHTTPS        bool           `json:"consoleHttps"`
-	HTTPSPort           int            `json:"httpsPort,omitempty"`
+	// The role engine-ui-guard applied at Engine's last start (auto resolved).
+	FourDeckRoleActive string `json:"fourDeckRoleActive,omitempty"`
+	TimeZone           string `json:"timezone,omitempty"`
+	DeckClock          bool   `json:"deckClock,omitempty"`
+	// Status only: the loudness backfill (Track Gain on Load) is running. The UI pack then sends the decks' play
+	// state (the Track Gain tick) even with the setting Off, so the backfill can wait while a deck plays.
+	TrackGainWatch bool `json:"trackGainWatch,omitempty"`
+	// Status only: the running Engine's hook has Track Gain on Load patched in (or no hook state to say otherwise). False
+	// means the setting was Off when Engine started: turning it on takes an Engine restart (the hook patches nothing while
+	// the setting is Off).
+	TrackGainLive bool `json:"trackGainLive"`
+	ConsoleHTTPS  bool `json:"consoleHttps"`
+	HTTPSPort     int  `json:"httpsPort,omitempty"`
 
 	// WebDAV and NAS (status only): the servers of each kind, without passwords,
 	// with their Sources IDs; WebDAVOn and NASOn are the two rows in Settings ->
@@ -508,7 +714,11 @@ type uiSettings struct {
 	Epoch        string `json:"epoch,omitempty"`
 }
 
-// fourDeckRolePath is where shadow tests may inject a role file (unused on PRIME 4+).
+// uiFourDeckRoles are the decks a player plays in the 4-deck layout (#49/#160), RCA A then B.
+// auto: 13 for an odd Engine player number, 24 for an even one (engine-ui-guard), or 12 on an all-in-one console.
+var uiFourDeckRoles = []string{"auto", "13", "24", "12", "34", "1", "2", "3", "4"}
+
+// fourDeckRolePath is where engine-ui-guard leaves the role it applied.
 var fourDeckRolePath = "/run/enginex-assignments/role"
 
 // uiScaleEnvPath records ENGINEX_UI_SCALE for Engine's unit (the
@@ -555,6 +765,14 @@ func (s *Server) uiDir() string {
 	return defaultUIDir
 }
 
+func (s *Server) availableKeyboardLayouts() []string {
+	layouts := mods.NewManager(s.mediaRoot(), s.uiDir()).AvailableKeyboardLayouts()
+	if len(layouts) == 0 || layouts[0] != "en_US" {
+		layouts = append([]string{"en_US"}, layouts...)
+	}
+	return layouts
+}
+
 // uiServicesBeforeKnown are the services a settings file without "known=" (up to
 // 5.3.0.1) was written against. 5.0.4.2 saved all five by default, so without this
 // a service added later (Beatport) stayed hidden on every upgraded deck.
@@ -576,16 +794,38 @@ func uiFxTimeInteger(text string) (int64, error) {
 
 // loadUI must be called with uiMu held. Bad, legacy, or missing values get defaults.
 func (s *Server) loadUI() uiSettings {
-	known, saved, shadowModeSet := uiServicesBeforeKnown, false, false
+	known, saved, shadowModeSet, perfModeSet := uiServicesBeforeKnown, false, false, false
 	v := uiSettings{
-		Language: "en", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "auto", GitHubRepo: defaultGitHubRepo, ShadowMode: "auto", ProlinkWaveform: true,
-		TracklistWaveform: true, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2,
-		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxSlot: "all", UIScale: 100,
-		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, PadModeSlots: slices.Clone(uiPadModeSlotDefaults),
-		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true, KeyShiftPads: true, KeyShiftCue: 1,
-		ColorFxSlots: slices.Clone(uiColorFxSlotStyleDefaults), GitHubMirror: "auto",
-		ImeMode: "native", ImeFuzzy: true,
-		UiTheme: "stock", BootAnim: "stock",
+		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4,
+		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
+		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
+		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
+		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
+		PioneerFxFilter: "off", PioneerFxNoise: "off", PioneerFxEcho: "off", PioneerFxWash: "off", PioneerFxReverb: "off",
+		StagelinqTimeout: 5,
+		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
+		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
+		FanMode:      "auto",
+		PerfProfile:  "balanced",
+		AutoGC:       true,
+		AutoSched:    true,
+		KeyShiftPads: true,
+		KeyShiftCue:  1,
+		ColorFxSlots: slices.Clone(uiColorFxSlotStyleDefaults),
+		GitHubMirror: "auto",
+		ImeMode:      "native",
+		ImeFuzzy:     true,
+		UiTheme:      "stock",
+		BootAnim:     "stock",
+	}
+	v.KeyboardLayouts = s.availableKeyboardLayouts()
+	v.CloudAvailable = []string{}
+	cloudCfg := s.loadCloudAppConfig()
+	for _, k := range []string{providers.GoogleDrive, providers.OneDrive} {
+		if providers.CloudConfiguredWith(k, cloudCfg) {
+			v.CloudAvailable = append(v.CloudAvailable, k)
+		}
 	}
 	b, _ := readSettingsBytes(s.uiDir())
 	for _, line := range strings.Split(string(b), "\n") {
@@ -596,9 +836,18 @@ func (s *Server) loadUI() uiSettings {
 		switch key {
 		case "engine_lighting":
 			v.EngineLighting = val == "1" || strings.EqualFold(val, "true")
+		case "sound_switch_quick_access":
+			v.SoundSwitchQuickAccess = val == "1" || strings.EqualFold(val, "true")
+		case "performance_mode":
+			v.PerformanceMode = NormalizePerformanceMode(val)
+			perfModeSet = true
 		case "lang":
 			if slices.Contains(uiLanguages, val) {
 				v.Language = val
+			}
+		case "keyboard_layout":
+			if slices.Contains(v.KeyboardLayouts, val) {
+				v.KeyboardLayout = val
 			}
 		case "waveform":
 			if slices.Contains(uiWaveforms, val) {
@@ -609,7 +858,7 @@ func (s *Server) loadUI() uiSettings {
 				v.GitHubRepo = val
 			}
 		case "scope":
-			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || slices.Contains(uiScopes, val) {
+			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || isCloud(val) || slices.Contains(uiScopes, val) {
 				v.Scope = val
 			}
 		case "quality":
@@ -642,10 +891,49 @@ func (s *Server) loadUI() uiSettings {
 			v.MasterLimiter = val == "1"
 		case "auto_gain":
 			v.AutoGain = val == "1"
+		case "analysis_engine":
+			// The only line that selects the analyzer, as in the hook and the deck. The old ai_beatgrid switch of
+			// 5.4.0.2 is ignored (#10): a file that carries only ai_beatgrid=1 means Engine everywhere, the
+			// hook's first-load analysis included, and the DJ picks BeatGridX once.
+			if slices.Contains(uiAnalyzers, val) {
+				v.AIBeatgrid = val == analyzerBeatGridX
+			}
+		case "phono_a":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiPhonoModes, mode) {
+				v.PhonoA = mode
+			}
+		case "phono_b":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiPhonoModes, mode) {
+				v.PhonoB = mode
+			}
+		case "dvs_deck1":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck1 = mode
+			}
+		case "dvs_deck2":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck2 = mode
+			}
+		case "dvs_deck3":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck3 = mode
+			}
+		case "dvs_deck4":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiDVSModes, mode) {
+				v.DVSDeck4 = mode
+			}
 		case "omni_source":
 			v.OmniSource = val == "1"
 		case "remote_load":
 			v.RemoteLoad = val == "1"
+		case "auto_tracklist":
+			v.AutoTracklist = val == "1" || strings.EqualFold(val, "true")
 		case "rekordbox_share":
 			if validRekordboxShare(val) {
 				v.RekordboxShare = val
@@ -687,12 +975,13 @@ func (s *Server) loadUI() uiSettings {
 		case "debug_telemetry":
 			v.DebugTelemetry = val == "1" || strings.EqualFold(val, "true")
 		case "stream_sort_role":
-			if slices.Contains(uiStreamSortRoles, val) {
-				v.StreamSortRole = val
+			if role, ok := canonicalStreamSortRole(val); ok {
+				v.StreamSortRole = role
 			}
 		case "stream_sort_order":
-			if slices.Contains(uiStreamSortOrders, val) {
-				v.StreamSortOrder = val
+			// uiUpdate saves it lower case; a file edited by hand or written by an older build may not.
+			if order := strings.ToLower(strings.TrimSpace(val)); slices.Contains(uiStreamSortOrders, order) {
+				v.StreamSortOrder = order
 			}
 		case "search_fields":
 			v.SearchFields = parseSearchFieldsFile(val)
@@ -700,6 +989,16 @@ func (s *Server) loadUI() uiSettings {
 			v.CueCountdown = val != "0" && !strings.EqualFold(val, "false")
 		case "drive_protect":
 			v.DriveProtect = val != "0" && !strings.EqualFold(val, "false")
+		case "transition_hints":
+			v.TransitionHints = val != "0"
+		case "hint_seconds":
+			if n, err := strconv.Atoi(val); err == nil && validHintSeconds(n) {
+				v.HintSeconds = n
+			}
+		case "hint_size":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 3 {
+				v.HintSize = n
+			}
 		case "bpm_decimals":
 			if val == "1" {
 				v.BpmDecimals = 1
@@ -714,6 +1013,8 @@ func (s *Server) loadUI() uiSettings {
 			} else if val == "1" || strings.EqualFold(val, "true") {
 				v.TracklistWaveform = true
 			}
+		case "tap_waveform_preview":
+			v.TapWaveformToPreview = val == "1" || strings.EqualFold(val, "true")
 		case "rb_library_view":
 			if slices.Contains(uiRbLibraryViews, val) {
 				v.RbLibraryView = val
@@ -725,6 +1026,10 @@ func (s *Server) loadUI() uiSettings {
 		case "sync_guard_pct":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiSyncGuardPcts, n) {
 				v.SyncGuardPct = n
+			}
+		case "stagelinq_timeout":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiStagelinqTimeouts, n) {
+				v.StagelinqTimeout = n
 			}
 		case "swap_loop_order":
 			v.SwapLoopOrder = val == "1" || strings.EqualFold(val, "true")
@@ -738,6 +1043,20 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stems_eq_mode":
 			v.StemsEqMode = val == "1" || strings.EqualFold(val, "true")
+		case "fx_off_on_load":
+			v.FxOffOnLoad = val == "1" || strings.EqualFold(val, "true")
+		case "read_only_media":
+			if mode, ok := parseReadOnlyMedia(val); ok {
+				v.ReadOnlyMedia = mode
+			}
+		case "profile_load_mode":
+			if slices.Contains(uiProfileLoadModes, val) {
+				v.ProfileLoadMode = val
+			}
+		case "apfs_shadow":
+			v.APFSShadow = val == "1" || strings.EqualFold(val, "true")
+		case "hot_cue_parameter_stems":
+			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
 		case "key_shift_pads":
@@ -748,6 +1067,28 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "restore_bpm_on_unsync":
 			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
+		case "pitch_bend_beat_jump":
+			v.PitchBendBeatJump = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_mode":
+			v.FineTempoMode = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_range":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFineTempoRanges, n) {
+				v.FineTempoRange = n
+			}
+		case "restore_bpm_on_unsync":
+			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
+		case "mixstream_fx":
+			if fx, ok := parseMixstreamFx(val); ok {
+				v.MixstreamFx = fx
+			}
+		case "track_gain":
+			if slices.Contains(uiTrackGains, val) {
+				v.TrackGain = val
+			}
+		case "deck_bar_action":
+			if slices.Contains(uiDeckBarActions, val) {
+				v.DeckBarAction = val
+			}
 		case "roll_hide_triplets":
 			v.RollHideTriplets = val == "1" || strings.EqualFold(val, "true")
 		case "pad_mode_slots":
@@ -775,6 +1116,10 @@ func (s *Server) loadUI() uiSettings {
 		case "github_mirror":
 			if slices.Contains(uiGitHubMirrors, val) {
 				v.GitHubMirror = val
+			}
+		case "pioneer_fx_filter", "pioneer_fx_noise", "pioneer_fx_echo", "pioneer_fx_wash", "pioneer_fx_reverb":
+			if p := v.pioneerFxOverride(strings.TrimPrefix(key, "pioneer_fx_")); p != nil && slices.Contains(uiPioneerFxOverrides, val) {
+				*p = val
 			}
 		case "fx_time_mode":
 			v.FxTimeMode = "beats"
@@ -827,6 +1172,26 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "stagelinq_relay":
 			v.StageLinqRelay = val == "1" || strings.EqualFold(val, "true")
+		case "reverb_off_tail":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiReverbOffTails, mode) {
+				v.ReverbOffTail = mode
+			}
+		case "jog_nudge_curve":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiJogNudgeCurves, mode) {
+				v.JogNudgeCurve = mode
+			}
+		case "jog_nudge_max":
+			mode := strings.TrimSpace(val)
+			if slices.Contains(uiJogNudgeMaxes, mode) {
+				v.JogNudgeMax = mode
+			}
+		case "src_mode":
+			mode := strings.ToLower(strings.TrimSpace(val))
+			if slices.Contains(uiSrcModes, mode) {
+				v.SrcMode = mode
+			}
 		case "console_https":
 			v.ConsoleHTTPS = val == "1" || strings.EqualFold(val, "true")
 		case "webdav":
@@ -839,6 +1204,11 @@ func (s *Server) loadUI() uiSettings {
 			}
 		}
 	}
+	// A legacy scope-only file is an explicit selection. Never resurrect a source
+	// that the owner has explicitly disabled with a sources= line.
+	if !saved && isCloud(v.Scope) {
+		v.Sources = append(v.Sources, v.Scope)
+	}
 	if saved { // services added since the file was written start enabled; ones turned off stay off
 		for _, name := range uiServices {
 			if !slices.Contains(known, name) && !slices.Contains(v.Sources, name) {
@@ -850,21 +1220,48 @@ func (s *Server) loadUI() uiSettings {
 	if v.ConsoleLineView && !consoleLineBoards[imagePrefix(deviceCompatible())] {
 		v.ConsoleLineView = false // a stored or copied value means nothing on any other board
 	}
-	if slices.Contains(uiServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
+	if v.ConsoleDecks && (!v.FourDeckWaveform || !playerBoards[imagePrefix(deviceCompatible())]) {
+		v.ConsoleDecks = false // the row belongs to the 4-deck layout of the standalone players; a stray key alone is nothing
+	}
+	if v.ShareDecks && !playerBoards[imagePrefix(deviceCompatible())] {
+		v.ShareDecks = false // a stored or copied value means nothing on any other board
+	}
+	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
 	v.SafeMode = bootMarker(s.uiDir(), "safe-mode")
+	if !perfModeSet && legacyClubModeActive(legacyClubModePausedPath) {
+		v.PerformanceMode = PerfModeClub
+	}
+	v.PerformanceMode = NormalizePerformanceMode(v.PerformanceMode)
+	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
 	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 	s.stageLinqRelayOn.Store(v.StageLinqRelay)
 	v.ThemeRev = s.themeRev.Load()
 	v.BootPreviewSeq = s.bootPreviewSeq.Load()
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	return v
+}
+
+// Analyzer choices (#290 and every EngineX import): BeatGridX grid and BPM, or Engine's own analysis.
+const (
+	analyzerBeatGridX = "beatgridx"
+	analyzerEngine    = "engine"
+)
+
+var uiAnalyzers = []string{analyzerBeatGridX, analyzerEngine}
+
+func analyzerName(beatGridX bool) string {
+	if beatGridX {
+		return analyzerBeatGridX
+	}
+	return analyzerEngine
 }
 
 func parseUISources(val string) ([]string, error) {
 	list := []string{}
-	for _, name := range uiServices { // fixed order and no duplicates
+	for _, name := range allUIServices { // fixed order and no duplicates
 		if slices.Contains(strings.Split(val, ","), name) {
 			list = append(list, name)
 		}
@@ -875,7 +1272,7 @@ func parseUISources(val string) ([]string, error) {
 		if _, _, server := serverScopeOf(name); server || isPeerServerScope(name) || name == rekordboxScope || name == nasScope || name == webdavScope {
 			continue
 		}
-		if name != "" && !slices.Contains(uiServices, name) {
+		if name != "" && !slices.Contains(allUIServices, name) {
 			return nil, errors.New("unknown source: " + name)
 		}
 	}
@@ -887,6 +1284,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
+			s.cloudExtras.Store(cloudExtraMask(v))
 			s.prolinkShareOn.Store(v.ProlinkShare)
 			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 			s.stageLinqRelayOn.Store(v.StageLinqRelay)
@@ -940,11 +1338,20 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	stemsTarget := v.StemsTarget
 	if !slices.Contains(uiStemsTargets, stemsTarget) {
-		stemsTarget = "auto"
+		stemsTarget = "official"
 	}
-	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(uiServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	if v.KeyboardLayout != "" && v.KeyboardLayout != "en_US" {
+		text += "keyboard_layout=" + v.KeyboardLayout + "\n"
+	}
 	if v.EngineLighting {
 		text += "engine_lighting=1\n"
+	}
+	if v.SoundSwitchQuickAccess {
+		text += "sound_switch_quick_access=1\n"
+	}
+	if pm := NormalizePerformanceMode(v.PerformanceMode); pm != PerfModeStandard || legacyClubModeActive(legacyClubModePausedPath) {
+		text += "performance_mode=" + pm + "\n"
 	}
 	if v.WebDAVSwitch != "" { // absent: on while a WebDAV server is set up
 		text += "webdav=" + v.WebDAVSwitch + "\n"
@@ -982,11 +1389,39 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.AutoGain {
 		text += "auto_gain=1\n"
 	}
+	if !v.AIBeatgrid {
+		// Read only by 5.4.0.2 and older, which turn AI Beatgrid on only for ai_beatgrid=1; this build ignores
+		// the line. No ai_beatgrid=1 is written for BeatGridX either, so a downgrade never switches it on (#10).
+		text += "ai_beatgrid=0\n"
+	}
+	// Always explicit: the Engine hook takes over analysis only for the exact value beatgridx.
+	text += "analysis_engine=" + analyzerName(v.AIBeatgrid) + "\n"
+	if v.PhonoA != "" && v.PhonoA != "line" {
+		text += "phono_a=" + v.PhonoA + "\n"
+	}
+	if v.PhonoB != "" && v.PhonoB != "line" {
+		text += "phono_b=" + v.PhonoB + "\n"
+	}
+	if v.DVSDeck1 != "" && v.DVSDeck1 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck1) {
+		text += "dvs_deck1=" + v.DVSDeck1 + "\n"
+	}
+	if v.DVSDeck2 != "" && v.DVSDeck2 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck2) {
+		text += "dvs_deck2=" + v.DVSDeck2 + "\n"
+	}
+	if v.DVSDeck3 != "" && v.DVSDeck3 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck3) {
+		text += "dvs_deck3=" + v.DVSDeck3 + "\n"
+	}
+	if v.DVSDeck4 != "" && v.DVSDeck4 != uiDVSDefault && slices.Contains(uiDVSModes, v.DVSDeck4) {
+		text += "dvs_deck4=" + v.DVSDeck4 + "\n"
+	}
 	if v.OmniSource {
 		text += "omni_source=1\n"
 	}
 	if v.RemoteLoad {
 		text += "remote_load=1\n"
+	}
+	if v.AutoTracklist {
+		text += "auto_tracklist=1\n"
 	}
 	if v.ProlinkShare {
 		text += "prolink_share=1\n"
@@ -1009,6 +1444,15 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !v.DriveProtect {
 		text += "drive_protect=0\n"
 	}
+	if !v.TransitionHints {
+		text += "transition_hints=0\n"
+	}
+	if v.HintSeconds != 15 {
+		text += "hint_seconds=" + strconv.Itoa(v.HintSeconds) + "\n"
+	}
+	if v.HintSize != 1 {
+		text += "hint_size=" + strconv.Itoa(v.HintSize) + "\n"
+	}
 	if v.BpmDecimals == 1 {
 		text += "bpm_decimals=1\n"
 	}
@@ -1018,6 +1462,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if !v.TracklistWaveform {
 		text += "tracklist_waveform=0\n"
 	}
+	if v.TapWaveformToPreview {
+		text += "tap_waveform_preview=1\n"
+	}
 	if slices.Contains(uiRbLibraryViews, v.RbLibraryView) && v.RbLibraryView != "folders" {
 		text += "rb_library_view=" + v.RbLibraryView + "\n"
 	}
@@ -1026,6 +1473,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.SyncGuardPct != 0 {
 		text += "sync_guard_pct=" + strconv.Itoa(v.SyncGuardPct) + "\n"
+	}
+	if v.StagelinqTimeout != 5 && slices.Contains(uiStagelinqTimeouts, v.StagelinqTimeout) {
+		text += "stagelinq_timeout=" + strconv.Itoa(v.StagelinqTimeout) + "\n"
 	}
 	if v.SwapLoopOrder {
 		text += "swap_loop_order=1\n"
@@ -1039,6 +1489,24 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.StemsEqMode {
 		text += "stems_eq_mode=1\n"
 	}
+	if v.FxOffOnLoad {
+		text += "fx_off_on_load=1\n"
+	}
+	if v.ReadOnlyMedia != uiReadOnlyMediaDefault && slices.Contains(uiReadOnlyMediaModes, v.ReadOnlyMedia) {
+		text += "read_only_media=" + v.ReadOnlyMedia + "\n"
+	}
+	if v.ProfileLoadMode != uiProfileLoadDefault && slices.Contains(uiProfileLoadModes, v.ProfileLoadMode) {
+		text += "profile_load_mode=" + v.ProfileLoadMode + "\n"
+	}
+	if v.APFSShadow {
+		text += "apfs_shadow=1\n"
+	} else if _, err := os.Stat("/data/enginex/apfs-shadow.enable"); err == nil {
+		// Explicit off overrides a legacy lab marker file when the DJ disables the setting.
+		text += "apfs_shadow=0\n"
+	}
+	if v.HotCueParameterStems {
+		text += "hot_cue_parameter_stems=1\n"
+	}
 	if v.BeatJumpPads {
 		text += "beat_jump_pads=1\n"
 	}
@@ -1048,8 +1516,23 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.KeyShiftCue != 1 {
 		text += "key_shift_cue=" + strconv.Itoa(v.KeyShiftCue) + "\n"
 	}
+	if v.FineTempoMode {
+		text += "fine_tempo_mode=1\n"
+	}
+	if slices.Contains(uiFineTempoRanges, v.FineTempoRange) && v.FineTempoRange != 4 {
+		text += "fine_tempo_range=" + strconv.Itoa(v.FineTempoRange) + "\n"
+	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
+	}
+	if len(v.MixstreamFx) == len(uiMixstreamFxDefaults) && !slices.Equal(v.MixstreamFx, uiMixstreamFxDefaults) {
+		text += "mixstream_fx=" + strings.Join(v.MixstreamFx, ",") + "\n"
+	}
+	if v.TrackGain != uiTrackGainDefault && slices.Contains(uiTrackGains, v.TrackGain) {
+		text += "track_gain=" + v.TrackGain + "\n"
+	}
+	if v.DeckBarAction != uiDeckBarActionDefault && slices.Contains(uiDeckBarActions, v.DeckBarAction) {
+		text += "deck_bar_action=" + v.DeckBarAction + "\n"
 	}
 	if v.RollHideTriplets {
 		text += "roll_hide_triplets=1\n"
@@ -1066,6 +1549,10 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.SdHighSpeed {
 		text += "sd_high_speed=1\n"
 	}
+	// Older hooks still need the marker when a style is selected.
+	if (!s.fxSelectorAvailable() || s.colorFXAvailable()) && (v.PioneerFx != "" && v.PioneerFx != "off" || v.ColorFxSlot == "per_sweep") {
+		text += "color_fx_engine=new\n"
+	}
 	if (!s.fxSelectorAvailable() || s.colorFXAvailable()) && v.PioneerFx != "" && v.PioneerFx != "off" {
 		text += "pioneer_fx=" + v.PioneerFx + "\n"
 	}
@@ -1077,6 +1564,13 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if slices.Contains(uiGitHubMirrors, v.GitHubMirror) && v.GitHubMirror != "auto" {
 		text += "github_mirror=" + v.GitHubMirror + "\n"
+	}
+	if !s.fxSelectorAvailable() || s.colorFXAvailable() {
+		for _, t := range uiPioneerFxTypes {
+			if val := *v.pioneerFxOverride(t); val != "off" && slices.Contains(uiPioneerFxOverrides, val) {
+				text += "pioneer_fx_" + t + "=" + val + "\n"
+			}
+		}
 	}
 	if v.FxTimeMode == "ms" {
 		text += "fx_time_mode=ms\n"
@@ -1117,6 +1611,18 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.StageLinqRelay {
 		text += "stagelinq_relay=1\n"
 	}
+	if v.ReverbOffTail != "" && v.ReverbOffTail != "off" && slices.Contains(uiReverbOffTails, v.ReverbOffTail) {
+		text += "reverb_off_tail=" + v.ReverbOffTail + "\n"
+	}
+	if v.JogNudgeCurve != "" && v.JogNudgeCurve != "stock" && slices.Contains(uiJogNudgeCurves, v.JogNudgeCurve) {
+		text += "jog_nudge_curve=" + v.JogNudgeCurve + "\n"
+	}
+	if v.JogNudgeMax != "" && v.JogNudgeMax != "100" && slices.Contains(uiJogNudgeMaxes, v.JogNudgeMax) {
+		text += "jog_nudge_max=" + v.JogNudgeMax + "\n"
+	}
+	if v.SrcMode != "" && v.SrcMode != "sinc" && slices.Contains(uiSrcModes, v.SrcMode) {
+		text += "src_mode=" + v.SrcMode + "\n"
+	}
 	if v.GitHubRepo != defaultGitHubRepo {
 		text += "github_repo=" + v.GitHubRepo + "\n"
 	}
@@ -1133,7 +1639,44 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if err = writeSettingsWithBackstop(dir, path, []byte(text), 0o644); err != nil {
 		return err
 	}
+	s.syncDVSProcess(v)
 	return writeUIScaleEnv(v.UIScale)
+}
+
+// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, engine_ui_hook.c color_fx_route.h): pioneer_fx_<type>= is
+// what one Sweep FX button's filter knob plays then, off (the default, never written) or a style; pioneer_fx= stays saved
+// but is not played. With any other color_fx_slot= the per-button styles are kept but not played. A value that is not a
+// style (the "global" of earlier test builds, a typo) reads as off, as in the hook. The JSON fields are omitempty so a
+// settings copy from a deck without them names no invalid empty value.
+// The buttons, in the Color FX Button order:
+var uiPioneerFxTypes = []string{"filter", "noise", "echo", "wash", "reverb"}
+
+// colorFXOnBoard: this deck has Color FX on its channel knobs, so Per Sweep FX can be chosen. Not on the players
+// (no channel knob) nor on a PX board whose hook runs the FX selector without Color FX.
+func (s *Server) colorFXOnBoard() bool {
+	return !playerBoards[s.board] && (!s.fxSelectorAvailable() || s.colorFXAvailable())
+}
+
+// pioneerFxOverride is the field of one Sweep FX button's style, or nil for a name that is not one.
+func (v *uiSettings) pioneerFxOverride(t string) *string {
+	switch t {
+	case "filter":
+		return &v.PioneerFxFilter
+	case "echo":
+		return &v.PioneerFxEcho
+	case "wash":
+		return &v.PioneerFxWash
+	case "noise":
+		return &v.PioneerFxNoise
+	case "reverb":
+		return &v.PioneerFxReverb
+	}
+	return nil
+}
+
+// uiPioneerFxQueryKey is the /api/ui parameter and JSON name of a Sweep FX button's style: pioneerFxFilter, ...
+func uiPioneerFxQueryKey(t string) string {
+	return "pioneerFx" + strings.ToUpper(t[:1]) + t[1:]
 }
 
 // Caller holds uiMu. Preserve unrelated/unknown settings during migration.
@@ -1187,6 +1730,9 @@ func (s *Server) deckClockWanted(now time.Time) bool {
 		}
 	}
 	if preparing, _ := s.usbPreparingState(now); preparing {
+		return true
+	}
+	if s.liveStemsReadyAndEnabled() {
 		return true
 	}
 	return s.modsManager().IsModEnabled("dmx-studio")
@@ -1317,6 +1863,8 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	)
 	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
+		s.migrateLinkedViewLocked()
+		s.migrateReadOnlyMediaLocked()
 		v = s.loadUI()
 		nasReady := s.nasAvailableLocked()
 		nf := s.loadNASFileLocked()
@@ -1345,12 +1893,20 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				log.Printf("FX selector settings migration: %v", err)
 			}
 			v.PioneerFx = "off"
+			if v.ColorFxSlot == "per_sweep" {
+				v.ColorFxSlot = "all"
+			}
+			for _, t := range uiPioneerFxTypes {
+				*v.pioneerFxOverride(t) = "off"
+			}
 		}
 		v.TimeZone = s.loadSavedTimeZoneLocked()
 		s.uiMu.Unlock()
+		v.AmHelperConfigured = s.appleMusic != nil && s.appleMusic.HelperConfig().URL != ""
 		v.TidalLoggedIn = s.tidal != nil && s.tidal.hasRealAuth()
 		v.TidalSynthetic = s.tidal != nil && s.tidal.isSyntheticAccountOnly()
 		v.BroadcastEnabled = s.BroadcastEnabled()
+		v.InstantStems = s.instantStemsOn.Load()
 		v.LoggedIn = []string{}
 		if s.tidal != nil {
 			for _, session := range s.tidal.sources() {
@@ -1386,8 +1942,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				v.LoggedIn = append(v.LoggedIn, lv.Scope)
 			}
 		}
-		relay = s.relayStatusView()
-		v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
+		if !PerfModeBlocksOptionalServices(v.PerformanceMode) {
+			relay = s.relayStatusView()
+			v.RelayURL, v.DeemixPasswordSet = relay.RelayURL, relay.PasswordSet
+		}
 		if s.prolinkExport != nil {
 			st := s.prolinkExport.Status()
 			v.ProlinkExportActive = st.Enabled && st.Root != ""
@@ -1401,11 +1959,12 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if ver := s.installedVersion(); ver != "" && ver != "dev" {
 		v.Version = ver
 	}
-	board := imagePrefix(deviceCompatible())
+	compat := deviceCompatible()
+	board := imagePrefix(compat)
 	v.Board = board
 	v.BuildTag = currentBuildTag()
 	v.Player = playerBoards[board]
-	v.Capabilities = boardCapabilities(board)
+	v.Capabilities = deviceCapabilities(compat)
 	if s.isLegacy504Pack() {
 		v.Capabilities.JogWheel = false
 	}
@@ -1413,9 +1972,51 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.JogInvertLeft = false
 		v.JogInvertRight = false
 	}
+	if !v.Player {
+		v.PhonoA = "line"
+		v.PhonoB = "line"
+		v.JogNudgeCurve = "stock"
+		v.JogNudgeMax = "100"
+		v.SrcMode = "sinc"
+	}
+	if v.PhonoA == "" {
+		v.PhonoA = "line"
+	}
+	if v.PhonoB == "" {
+		v.PhonoB = "line"
+	}
+	if v.JogNudgeCurve == "" {
+		v.JogNudgeCurve = "stock"
+	}
+	if v.JogNudgeMax == "" {
+		v.JogNudgeMax = "100"
+	}
+	if v.SrcMode == "" {
+		v.SrcMode = "sinc"
+	}
+	if !v.Capabilities.DVS {
+		v.DVSDeck1, v.DVSDeck2, v.DVSDeck3, v.DVSDeck4 = uiDVSDefault, uiDVSDefault, uiDVSDefault, uiDVSDefault
+	}
+	if v.DVSDeck1 == "" {
+		v.DVSDeck1 = uiDVSDefault
+	}
+	if v.DVSDeck2 == "" {
+		v.DVSDeck2 = uiDVSDefault
+	}
+	if v.DVSDeck3 == "" {
+		v.DVSDeck3 = uiDVSDefault
+	}
+	if v.DVSDeck4 == "" {
+		v.DVSDeck4 = uiDVSDefault
+	}
 	v.SdHighSpeedPending = s.sdHighSpeedPending(v.SdHighSpeed)
 	now := time.Now()
 	v.DeckClock = s.deckClockWanted(now)
+	v.TrackGainWatch = s.trackGainBackfillActive()
+	v.TrackGainLive = trackGainHookLive()
+	if !v.Capabilities.TrackGain {
+		v.TrackGain, v.TrackGainWatch = uiTrackGainDefault, false // not available on this model: whatever settings.conf says
+	}
 	if v.DeckClock {
 		s.rbPriorityQueue().RefreshDeckActivity(now)
 	}
@@ -1466,11 +2067,18 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return
 		}
-		// The Engine UI polls this every 3 s; an unchanged digest spares it the
-		// JSON.parse and ~40 property writes (V4 garbage on the GUI thread).
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-UI-Digest", strconv.FormatUint(fnvSum(string(body)), 16))
+		// The Engine UI polls this periodically; an unchanged digest spares it the
+		// JSON.parse and ~40 property writes (V4 garbage on the GUI thread), and
+		// If-None-Match spares transferring/buffering the body altogether (304).
+		digest := strconv.FormatUint(fnvSum(string(body)), 16)
+		w.Header().Set("X-UI-Digest", digest)
+		w.Header().Set("ETag", `"`+digest+`"`)
 		s.setUIRevHeaders(w, v.Rev, v.Epoch)
+		if inm := strings.Trim(strings.TrimSpace(r.Header.Get("If-None-Match")), `"`); inm != "" && inm == digest {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		w.Write(append(body, '\n'))
 		return
 	}
@@ -1490,6 +2098,31 @@ func parseBoolParam(val string) (bool, bool) {
 	default:
 		return false, false
 	}
+}
+
+// streamSortRoleAliases are the other names a sort menu gives the roles of uiStreamSortRoles (lower case).
+// Engine's classic menu says song, bpm, artist, key, rating, length, dateImported and playOrder; the One
+// Library menu's SortViewModel names its fields itself. A name nobody knows is still refused.
+var streamSortRoleAliases = map[string]string{
+	"playorder": "default", "title": "song", "name": "song", "musicalkey": "key", "camelot": "key",
+	"duration": "length", "dateadded": "dateImported", "dateimported": "dateImported",
+}
+
+// canonicalStreamSortRole is the role of uiStreamSortRoles that a menu's field name stands for.
+func canonicalStreamSortRole(name string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if slices.Contains(uiStreamSortRoles, name) {
+		return name, true
+	}
+	if role, ok := streamSortRoleAliases[strings.ToLower(name)]; ok {
+		return role, true
+	}
+	for _, role := range uiStreamSortRoles {
+		if strings.EqualFold(role, name) {
+			return role, true
+		}
+	}
+	return "", false
 }
 
 // uiUpdate changes the settings named in the query string. A language only
@@ -1512,6 +2145,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// A sort menu names its fields its own way (canonicalStreamSortRole), and asc/desc in either case.
+	if q.Has("streamSortRole") {
+		if role, ok := canonicalStreamSortRole(q.Get("streamSortRole")); ok {
+			q.Set("streamSortRole", role)
+		}
+	}
+	if q.Has("streamSortOrder") {
+		q.Set("streamSortOrder", strings.ToLower(strings.TrimSpace(q.Get("streamSortOrder"))))
+	}
 	if q.Has("fxUnit") || q.Has("fxMode") {
 		s.fxSelectorUpdate(w, r, q)
 		return
@@ -1530,9 +2172,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errInvalidRelayURL)
 		return
 	}
+	// Validate the scope once, before login lookup and before taking uiMu.
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !slices.Contains(uiScopes, want) {
+		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !isCloud(want) && !slices.Contains(uiScopes, want) {
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
@@ -1552,17 +2195,30 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, http.StatusConflict, errors.New("stale write sequence"))
 		return
 	}
+	s.migrateLinkedViewLocked()
+	s.migrateReadOnlyMediaLocked()
 	v := s.loadUI()
-	prevShadowMode := v.ShadowMode
-	prevConsoleHTTPS := v.ConsoleHTTPS
-	prevSdHighSpeed := v.SdHighSpeed
+	keyboardLayouts := v.KeyboardLayouts
+	if len(keyboardLayouts) == 0 {
+		keyboardLayouts = s.availableKeyboardLayouts()
+	}
+	pairedParamSet, pairedParamVal := false, false
 	prevFanMode := v.FanMode
 	prevPerfProfile := v.PerfProfile
 	prevAutoSched := v.AutoSched
+	prevShadowMode := v.ShadowMode
+	prevConsoleHTTPS := v.ConsoleHTTPS
+	prevSdHighSpeed := v.SdHighSpeed
+	prevPerfMode := v.PerformanceMode
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("waveform", q.Get("waveform"), uiWaveforms) || (bad("scope", q.Get("scope"), uiScopes) && !isServerScope(q.Get("scope")) && !isPeerServerScope(q.Get("scope"))) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) || bad("githubMirror", q.Get("githubMirror"), uiGitHubMirrors) {
+	if bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) || bad("githubMirror", q.Get("githubMirror"), uiGitHubMirrors) || bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) || bad("profileLoadMode", q.Get("profileLoadMode"), uiProfileLoadModes) {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, errors.New("invalid setting"))
+		return
+	}
+	if q.Get("colorFxSlot") == "per_sweep" && !s.colorFXOnBoard() {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
@@ -1592,6 +2248,39 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.EngineLighting = b
+	}
+	for _, setting := range []struct {
+		query, legacy string
+		dst           *bool
+	}{
+		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
+	} {
+		if q.Has(setting.query) || q.Has(setting.legacy) {
+			param := q.Get(setting.query)
+			if !q.Has(setting.query) {
+				param = q.Get(setting.legacy)
+			}
+			b, ok := parseBoolParam(param)
+			if !ok {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			*setting.dst = b
+		}
+	}
+	if q.Has("performanceMode") || q.Has("performance_mode") {
+		raw := q.Get("performanceMode")
+		if !q.Has("performanceMode") {
+			raw = q.Get("performance_mode")
+		}
+		pm := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPerformanceModes, pm) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.PerformanceMode = pm
 	}
 	if q.Has("shadowMode") {
 		v.ShadowMode = q.Get("shadowMode")
@@ -1644,6 +2333,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.CrossfaderReverse = b
 	}
+	if q.Has("autoTracklist") {
+		b, ok := parseBoolParam(q.Get("autoTracklist"))
+		if !ok {
+			s.uiMu.Unlock()
+			fail(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AutoTracklist = b
+	}
 	if q.Has("cueCountdown") {
 		b, ok := parseBoolParam(q.Get("cueCountdown"))
 		if !ok {
@@ -1661,6 +2359,33 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.DriveProtect = b
+	}
+	if q.Has("transitionHints") {
+		b, ok := parseBoolParam(q.Get("transitionHints"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TransitionHints = b
+	}
+	if q.Has("hintSeconds") {
+		n, err := strconv.Atoi(strings.TrimSpace(q.Get("hintSeconds")))
+		if err != nil || !validHintSeconds(n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HintSeconds = n
+	}
+	if q.Has("hintSize") {
+		n, err := strconv.Atoi(strings.TrimSpace(q.Get("hintSize")))
+		if err != nil || n < 0 || n > 3 {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HintSize = n
 	}
 	if q.Has("bpmDecimals") || q.Has("bpm_decimals") {
 		param := q.Get("bpmDecimals")
@@ -1697,6 +2422,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.TracklistWaveform = b
 	}
+	if q.Has("tapWaveformToPreview") {
+		b, ok := parseBoolParam(q.Get("tapWaveformToPreview"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.TapWaveformToPreview = b
+	}
 	if q.Has("swapLoopOrder") {
 		b, ok := parseBoolParam(q.Get("swapLoopOrder"))
 		if !ok {
@@ -1714,6 +2448,49 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.StemsEqMode = b
+	}
+	if q.Has("fxOffOnLoad") {
+		b, ok := parseBoolParam(q.Get("fxOffOnLoad"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FxOffOnLoad = b
+	}
+	if q.Has("readOnlyMedia") {
+		mode, ok := parseReadOnlyMedia(q.Get("readOnlyMedia"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ReadOnlyMedia = mode
+	}
+	if q.Has("profileLoadMode") {
+		v.ProfileLoadMode = q.Get("profileLoadMode")
+	}
+	if q.Has("apfsShadow") || q.Has("apfs_shadow") {
+		param := q.Get("apfsShadow")
+		if !q.Has("apfsShadow") {
+			param = q.Get("apfs_shadow")
+		}
+		b, ok := parseBoolParam(param)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.APFSShadow = b
+	}
+	if q.Has("hotCueParameterStems") {
+		b, ok := parseBoolParam(q.Get("hotCueParameterStems"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.HotCueParameterStems = b
 	}
 	if q.Has("beatJumpPads") {
 		b, ok := parseBoolParam(q.Get("beatJumpPads"))
@@ -1756,6 +2533,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.KeyShiftCue = cue
 	}
+	if q.Has("fineTempoMode") {
+		b, ok := parseBoolParam(q.Get("fineTempoMode"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FineTempoMode = b
+	}
+	if q.Has("fineTempoRange") {
+		n, err := strconv.Atoi(q.Get("fineTempoRange"))
+		if err != nil || !slices.Contains(uiFineTempoRanges, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FineTempoRange = n
+	}
 	if q.Has("restoreBpmOnUnsync") {
 		b, ok := parseBoolParam(q.Get("restoreBpmOnUnsync"))
 		if !ok {
@@ -1764,6 +2559,41 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.RestoreBpmOnUnsync = b
+	}
+	if len(v.MixstreamFx) != len(uiMixstreamFxDefaults) {
+		v.MixstreamFx = slices.Clone(uiMixstreamFxDefaults)
+	} else {
+		v.MixstreamFx = slices.Clone(v.MixstreamFx)
+	}
+	if q.Has("mixstreamFx") {
+		fx, ok := parseMixstreamFx(q.Get("mixstreamFx"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.MixstreamFx = fx
+	}
+	for i := range uiMixstreamFxDefaults {
+		key := "mixstreamFx" + strconv.Itoa(i+1)
+		if q.Has(key) {
+			fx := strings.TrimSpace(q.Get(key))
+			if !slices.Contains(uiMixstreamFxChoices, fx) {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			v.MixstreamFx[i] = fx
+		}
+	}
+	if q.Has("trackGain") {
+		v.TrackGain = q.Get("trackGain") // validated against uiTrackGains above
+	}
+	if !deviceCapabilities(deviceCompatible()).TrackGain {
+		v.TrackGain = uiTrackGainDefault // a model without Track Gain on Load keeps it off, as the jog inversion
+	}
+	if q.Has("deckBarAction") {
+		v.DeckBarAction = q.Get("deckBarAction") // validated against uiDeckBarActions above
 	}
 	if q.Has("rollHideTriplets") {
 		b, ok := parseBoolParam(q.Get("rollHideTriplets"))
@@ -1848,6 +2678,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.SyncGuardPct = n
+	}
+	if q.Has("stagelinqTimeout") {
+		n, err := strconv.Atoi(q.Get("stagelinqTimeout"))
+		if err != nil || !slices.Contains(uiStagelinqTimeouts, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StagelinqTimeout = n
 	}
 	if q.Has("ledBrightness") {
 		n, err := strconv.Atoi(q.Get("ledBrightness"))
@@ -2028,6 +2867,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.StageLinqRelay = b
 	}
+	for _, t := range uiPioneerFxTypes {
+		if key := uiPioneerFxQueryKey(t); q.Has(key) {
+			*v.pioneerFxOverride(t) = q.Get(key)
+		}
+	}
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")
 	}
@@ -2058,12 +2902,86 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.FxKnobStep = n
 	}
+	if q.Has("reverbOffTail") || q.Has("reverb_off_tail") {
+		raw := q.Get("reverbOffTail")
+		if !q.Has("reverbOffTail") {
+			raw = q.Get("reverb_off_tail")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiReverbOffTails, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ReverbOffTail = mode
+	}
+	if q.Has("jogNudgeCurve") || q.Has("jog_nudge_curve") {
+		raw := q.Get("jogNudgeCurve")
+		if !q.Has("jogNudgeCurve") {
+			raw = q.Get("jog_nudge_curve")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiJogNudgeCurves, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "stock" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("jog nudge curve is only supported on standalone players"))
+			return
+		}
+		v.JogNudgeCurve = mode
+	}
+	if q.Has("jogNudgeMax") || q.Has("jog_nudge_max") {
+		raw := q.Get("jogNudgeMax")
+		if !q.Has("jogNudgeMax") {
+			raw = q.Get("jog_nudge_max")
+		}
+		mode := strings.TrimSpace(raw)
+		if !slices.Contains(uiJogNudgeMaxes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "100" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("jog max bend is only supported on standalone players"))
+			return
+		}
+		v.JogNudgeMax = mode
+	}
+	if q.Has("srcMode") || q.Has("src_mode") {
+		raw := q.Get("srcMode")
+		if !q.Has("srcMode") {
+			raw = q.Get("src_mode")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiSrcModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "sinc" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("output resampler choice is only supported on standalone players"))
+			return
+		}
+		v.SrcMode = mode
+	}
 	var (
 		hasBroadcast bool
 		bcastOn      bool
 	)
-	if q.Has("broadcast") {
-		b, ok := parseBoolParam(q.Get("broadcast"))
+	if q.Has("broadcast") || q.Has("broadcastEnabled") {
+		param := q.Get("broadcast")
+		if !q.Has("broadcast") {
+			param = q.Get("broadcastEnabled")
+		}
+		b, ok := parseBoolParam(param)
 		if !ok {
 			s.uiMu.Unlock()
 			s.failUI(w, 400, errors.New("invalid setting"))
@@ -2072,8 +2990,21 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		hasBroadcast = true
 		bcastOn = b
 	}
+	var hasInstantStems, instantStemsOn bool
+	if q.Has("instantStems") {
+		b, ok := parseBoolParam(q.Get("instantStems"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		hasInstantStems, instantStemsOn = true, b
+	}
 	if q.Has("lang") {
 		v.Language = q.Get("lang")
+	}
+	if q.Has("keyboardLayout") {
+		v.KeyboardLayout = q.Get("keyboardLayout")
 	}
 	if q.Has("waveform") {
 		v.Waveform = q.Get("waveform")
@@ -2125,6 +3056,92 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.AutoGain = on == "1"
+	}
+	if q.Has("aiBeatgrid") {
+		on := q.Get("aiBeatgrid")
+		if on != "0" && on != "1" {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = on == "1"
+	}
+	if q.Has("analyzer") {
+		a := q.Get("analyzer")
+		if !slices.Contains(uiAnalyzers, a) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.AIBeatgrid = a == analyzerBeatGridX
+	}
+	if q.Has("phonoA") || q.Has("phono_a") {
+		raw := q.Get("phonoA")
+		if !q.Has("phonoA") {
+			raw = q.Get("phono_a")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPhonoModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "line" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("phono output is only supported on standalone players"))
+			return
+		}
+		v.PhonoA = mode
+	}
+	if q.Has("phonoB") || q.Has("phono_b") {
+		raw := q.Get("phonoB")
+		if !q.Has("phonoB") {
+			raw = q.Get("phono_b")
+		}
+		mode := strings.ToLower(strings.TrimSpace(raw))
+		if !slices.Contains(uiPhonoModes, mode) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		board := imagePrefix(deviceCompatible())
+		if mode != "line" && !playerBoards[board] {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("phono output is only supported on standalone players"))
+			return
+		}
+		v.PhonoB = mode
+	}
+	for _, dk := range []struct {
+		camel string
+		snake string
+		dst   *string
+	}{
+		{"dvsDeck1", "dvs_deck1", &v.DVSDeck1},
+		{"dvsDeck2", "dvs_deck2", &v.DVSDeck2},
+		{"dvsDeck3", "dvs_deck3", &v.DVSDeck3},
+		{"dvsDeck4", "dvs_deck4", &v.DVSDeck4},
+	} {
+		if q.Has(dk.camel) || q.Has(dk.snake) {
+			raw := q.Get(dk.camel)
+			if !q.Has(dk.camel) {
+				raw = q.Get(dk.snake)
+			}
+			mode := strings.ToLower(strings.TrimSpace(raw))
+			if !slices.Contains(uiDVSModes, mode) {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			board := imagePrefix(deviceCompatible())
+			if mode != uiDVSDefault && playerBoards[board] {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("DVS is only supported on all-in-one units"))
+				return
+			}
+			*dk.dst = mode
+		}
 	}
 	if q.Has("rekordboxShare") {
 		if !validRekordboxShare(q.Get("rekordboxShare")) {
@@ -2206,7 +3223,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(sourceKeys)
 	for _, k := range sourceKeys {
 		id := strings.TrimPrefix(k, "source_")
-		if !slices.Contains(uiServices, id) {
+		if !slices.Contains(allUIServices, id) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusBadRequest, errors.New("unknown source: "+id))
 			return
@@ -2227,7 +3244,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			delete(have, id)
 		}
 		next := make([]string, 0, len(have))
-		for _, svc := range uiServices {
+		for _, svc := range allUIServices {
 			if have[svc] {
 				next = append(next, svc)
 			}
@@ -2236,12 +3253,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if slices.Contains(uiServices, want) && !slices.Contains(v.Sources, want) {
+		if slices.Contains(allUIServices, want) && !slices.Contains(v.Sources, want) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusConflict, errors.New("source is disabled"))
 			return
 		}
 		v.Scope = want
+		if s.tidal != nil { // choosing the source opens it at the top, not inside a folder
+			s.tidal.resetRbxNavigation()
+		}
 	}
 	if r.Context().Err() != nil {
 		s.uiMu.Unlock()
@@ -2273,9 +3293,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if slices.Contains(uiServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
+	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
+	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
 	if err != nil && q.Has("verboseLog") {
 		_ = writeVerboseLog(previousVerbose)
@@ -2328,6 +3349,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if v.PerformanceMode != prevPerfMode {
+		s.applyPerformanceModeSideEffects(prevPerfMode, v.PerformanceMode)
+	}
 	if v.ShadowMode != prevShadowMode {
 		// Shadow Deck Mode switches live (#201): answer the held shadow long poll
 		// now, in the new mode, instead of after its wait.
@@ -2338,6 +3362,18 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if hasBroadcast {
 		if err := s.SetBroadcastEnabled(bcastOn); err != nil {
 			s.failUI(w, 400, err)
+			return
+		}
+	}
+	if hasInstantStems {
+		// After uiMu: the controller reads the Stems target under it. The codes are
+		// those of the console's stems/live/config route.
+		if err := s.setInstantStems(r.Context(), instantStemsOn); err != nil {
+			status := http.StatusServiceUnavailable
+			if errors.Is(err, errLiveStemsExternalRequired) {
+				status = http.StatusConflict
+			}
+			s.failUI(w, status, err)
 			return
 		}
 	}
@@ -2371,6 +3407,10 @@ func validPlayhead(f float64) bool { return f >= 0 && f <= 1 }
 func ptrTo(v string) *string { return &v }
 
 func (s *Server) restartEngine() error {
+	if s.rkbActive() {
+		log.Printf("webui: skipping engine.service restart while alternate OS runtime is active")
+		return nil
+	}
 	if s.cfg.RestartEngine != nil {
 		return s.cfg.RestartEngine()
 	}
@@ -2479,4 +3519,27 @@ func (s *Server) spotifySource() string {
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
 	return s.loadUI().SpotifySource
+}
+
+const dvsStatusMaxAge = 500 * time.Millisecond
+
+var dvsStatusPath = "/run/enginex-dvs.json"
+
+func (s *Server) dvsStatusGet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	f, err := os.Open(dvsStatusPath)
+	if err != nil {
+		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
+		return
+	}
+	info, statErr := f.Stat()
+	b, readErr := io.ReadAll(io.LimitReader(f, 64*1024))
+	_ = f.Close()
+	if statErr != nil || readErr != nil || len(strings.TrimSpace(string(b))) == 0 ||
+		time.Since(info.ModTime()) > dvsStatusMaxAge {
+		_, _ = w.Write([]byte(`{"tsMs":0,"rate":0,"captureBound":false,"decks":[]}` + "\n"))
+		return
+	}
+	_, _ = w.Write(b)
 }

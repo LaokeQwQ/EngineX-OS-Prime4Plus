@@ -25,6 +25,9 @@ type usbLoadingStatus struct {
 	Done  int    `json:"done,omitempty"`
 	Total int    `json:"total,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Mount is the drive's mount point, which is also its row's id in Engine's Source list: the deck
+	// disables that one row while it is loading or publishing, and no other (#5404).
+	Mount string `json:"mount,omitempty"`
 	Owner string `json:"owner,omitempty"` // the job that wrote it (newUSBLoadingReporter)
 	// The process that wrote it: a status whose writer is gone is no conversion in progress
 	// (bridge.ConversionInProgress removes it), so a killed job leaves none behind.
@@ -83,6 +86,7 @@ type usbLoadingReporter struct {
 	mu       sync.Mutex
 	path     string
 	kind     string
+	mount    string // the drive's mount point; empty when the reporter is not a drive's
 	state    string // "loading" when empty; "importing" for a first import after the mount (#301)
 	lastAt   time.Time
 	lastDone int
@@ -105,8 +109,9 @@ func newUSBLoadingReporter(path, kind string) *usbLoadingReporter {
 // process of its own, are one owner, and another drive's are not.
 func newDriveReporter(mount string) *usbLoadingReporter {
 	r := newUSBLoadingReporter(usbLoadingStatusPath(), detectMediaKind(mount, ""))
+	r.mount = filepath.Clean(mount)
 	h := fnv.New64a()
-	h.Write([]byte(filepath.Clean(mount)))
+	h.Write([]byte(r.mount))
 	r.owner = fmt.Sprintf("drive-%016x", h.Sum64())
 	return r
 }
@@ -224,6 +229,7 @@ func (r *usbLoadingReporter) Refresh() {
 }
 
 func (r *usbLoadingReporter) write(st usbLoadingStatus) {
+	st.Mount = r.mount
 	st.Owner = r.owner
 	st.PID, st.Start = self()
 	r.last = st
@@ -277,6 +283,7 @@ func (r *usbLoadingReporter) fail(err error) {
 		State: "error",
 		Kind:  r.kind,
 		Error: msg,
+		Mount: r.mount,
 		Owner: r.owner,
 	})
 }

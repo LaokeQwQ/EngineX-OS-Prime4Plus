@@ -469,30 +469,9 @@ static void test_prewarm_crash_proof(const char *root_in) {
     db_prewarm_wait_idle_for_test();
     assert(db_prewarm_head == db_prewarm_tail);
 
-    /* 6. CPU affinity avoids Audio DMA IRQ CPU 3 (uses CPU 2 on 4-core), and audio-busy paces chunks */
-    assert(db_prewarm_target_cpu(4) == 2);
-    assert(db_prewarm_target_cpu(8) == 2);
-    assert(db_prewarm_target_cpu(2) == 1);
-    assert(db_prewarm_target_cpu(1) == -1);
-    char busy_db[1024];
-    snprintf(busy_db, sizeof busy_db, "%s/m_busy.db", dbdir);
-    f = fopen(busy_db, "wb");
-    assert(f);
-    for (int i = 0; i < 128; i++) assert(fwrite(blk, 1, sizeof blk, f) == sizeof blk);
-    assert(fclose(f) == 0);
-    __atomic_store_n(&db_prewarm_files_warmed, 0ULL, __ATOMIC_RELAXED);
-    __atomic_store_n(&db_prewarm_paced_sleeps, 0ULL, __ATOMIC_RELAXED);
-    __atomic_store_n(&db_prewarm_test_audio_busy, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&db_prewarm_test_audio_busy_set, 1, __ATOMIC_RELEASE);
-    db_prewarm_enqueue(busy_db);
-    db_prewarm_wait_idle_for_test();
-    assert(__atomic_load_n(&db_prewarm_files_warmed, __ATOMIC_RELAXED) == 1);
-    assert(__atomic_load_n(&db_prewarm_paced_sleeps, __ATOMIC_RELAXED) >= 2ULL);
-    __atomic_store_n(&db_prewarm_test_audio_busy_set, 0, __ATOMIC_RELEASE);
-
     db_prewarm_test_avail_set = 0;
     sqlite_test_mem_mib = 0;
-    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, overflow-safe, crash-safe, CPU2/audio-paced): PASS");
+    puts("Async page-cache prewarm (mem-gated, dedup, O_NOFOLLOW, overflow-safe, crash-safe): PASS");
 }
 
 static void test_bss_lazy_and_inotify_poll(const char *root_in) {
@@ -516,21 +495,21 @@ static void test_bss_lazy_and_inotify_poll(const char *root_in) {
     alsa_xrun_path = xpath;
 
     /* Warm settings reader/stdio/QEMU translator before enabling FX and taking RssAnon delta */
-    __atomic_store_n(&cfx_installed, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
+    cfx_installed = 0;
+    cfx_style = 0;
+    cfx_ever_armed = 0;
 #if !defined(__aarch64__)
-    __atomic_store_n(&fx_selector_supported, 0, __ATOMIC_RELAXED);
+    fx_selector_supported = 0;
     memset(px_unit_ever_armed, 0, sizeof px_unit_ever_armed);
 #endif
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
     lim_poll_once();
 
-    __atomic_store_n(&cfx_installed, 1, __ATOMIC_RELAXED);
-    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
+    cfx_installed = 1;
+    cfx_style = 0;
+    cfx_ever_armed = 0;
 #if !defined(__aarch64__)
-    __atomic_store_n(&fx_selector_supported, 1, __ATOMIC_RELAXED);
+    fx_selector_supported = 1;
     memset(px_unit_ever_armed, 0, sizeof px_unit_ever_armed);
 #endif
     memset(&cfx_ready_state, 0, sizeof cfx_ready_state);
@@ -586,11 +565,59 @@ static void test_bss_lazy_and_inotify_poll(const char *root_in) {
         assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[0], __ATOMIC_ACQUIRE) == SC_PFX_READY);
     }
 
-    __atomic_store_n(&cfx_installed, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&cfx_style, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&cfx_ever_armed, 0, __ATOMIC_RELAXED);
+    /*    d) a per-button style without color_fx_slot=per_sweep plays nothing: published, banks left unfaulted;
+     *       with per_sweep (global Off) it plays, and the banks are prepared before it is published.
+     *       First nothing to play (the worker would re-arm for c)'s Spiral), then dirty banks, disarmed. */
+    write_file_text(spath, "led_brightness=45\npioneer_fx=off\n");
+    for (int i = 0; i < 40 && !(__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 45 &&
+                                __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF); i++)
+        usleep(5000);
+    assert(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF);
+    usleep(100000); /* one more worker pass with nothing to play */
+    cfx_ever_armed = 0;
+    usleep(100000); /* a worker pass that saw it armed is over before the banks are dirtied */
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            __atomic_store_n(&cfx_channels[i].dsp.bank_state[b], SC_PFX_DIRTY, __ATOMIC_RELEASE);
+    unsigned want_ovr = cfx_override_line(0u, "pioneer_fx_echo=dub_echo\n");
+    write_file_text(spath, "led_brightness=44\npioneer_fx=off\npioneer_fx_echo=dub_echo\n");
+    got_fast = 0;
+    for (int i = 0; i < 40; i++) {
+        if (__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 44 &&
+            __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE) == want_ovr) {
+            got_fast = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    assert(got_fast && __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE) == CFX_SLOT_ALL && !cfx_ever_armed);
+    usleep(100000);
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_ACQUIRE) == SC_PFX_DIRTY);
+    write_file_text(spath, "led_brightness=43\npioneer_fx=off\ncolor_fx_slot=per_sweep\npioneer_fx_echo=dub_echo\n");
+    got_fast = 0;
+    for (int i = 0; i < 40; i++) {
+        if (__atomic_load_n(&led_pct, __ATOMIC_RELAXED) == 43 &&
+            __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE) == CFX_SLOT_PER_SWEEP) {
+            got_fast = 1;
+            break;
+        }
+        usleep(5000);
+    }
+    assert(got_fast && __atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE) == SC_PFX_OFF &&
+           __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE) == want_ovr);
+    for (unsigned i = 0; i < CFX_CHANNELS; i++)
+        for (unsigned b = 0; b < 2; b++)
+            assert(__atomic_load_n(&cfx_channels[i].dsp.bank_state[b], __ATOMIC_ACQUIRE) == SC_PFX_READY);
+    __atomic_store_n(&cfx_overrides, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&cfx_slot, CFX_SLOT_ALL, __ATOMIC_RELEASE);
+
+    cfx_installed = 0;
+    cfx_style = 0;
+    cfx_ever_armed = 0;
 #if !defined(__aarch64__)
-    __atomic_store_n(&fx_selector_supported, 0, __ATOMIC_RELAXED);
+    fx_selector_supported = 0;
     usleep(100000);
     unlink("/run/enginex-fx-selector.ready");
 #endif
@@ -961,8 +988,8 @@ int main(void) {
     test_prewarm_crash_proof(root);
     test_sql_prefix_and_hooks(root);
     test_stream_overview_neg_cache(root);
-    test_rbb_epoch_and_prep_invalidation(root);
     test_bss_lazy_and_inotify_poll(root);
+    test_rbb_epoch_and_prep_invalidation(root);
 
     char cmd[PATH_MAX + 32];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);

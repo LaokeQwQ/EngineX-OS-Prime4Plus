@@ -15,6 +15,8 @@ SYS=${ENGINEX_SYS_ROOT:-/sys}
 DBG=${ENGINEX_DEBUGFS_ROOT:-/sys/kernel/debug}
 DEV=${ENGINEX_DEV_ROOT:-/dev}
 RUN=${ENGINEX_RUN_ROOT:-/run/enginex}
+# Match engine-ui-guard: /run holds the newer markers if /data is full.
+guard_run=${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}
 primary_ui=${ENGINEX_PRIMARY_UI_DIR:-/data/enginex/ui}
 legacy_ui=${ENGINEX_LEGACY_UI_DIR:-$legacy_ui}
 UI=${ENGINEX_UI_DIR:-$primary_ui}
@@ -27,6 +29,18 @@ SETTLE_WAIT_S=${ENGINEX_MMC_SETTLE_WAIT:-1}
 
 log() { printf 'enginex-sd-highspeed: %s\n' "$*" >&2; }
 die() { log "$*"; exit 1; }
+# Warm boot runs this before Engine on every start: builtins only, so a default (off) boot costs no
+# fork beyond flock and the state rename (it used to cost about forty: readlink, cat, tr, grep, rm, printf).
+# rd VAR FILE: first line of FILE (VAR is empty when it cannot be read).
+rd() { eval "$1="; { IFS= read -r "$1" < "$2" || eval "[ -n \"\$$1\" ]"; } 2>/dev/null || :; }
+# phys VAR PATH: PATH with its symlinks resolved, as readlink -f prints it; PATH itself when that is not possible.
+phys() {
+    eval "$1=\$2"
+    [ -d "$2" ] || return 0
+    _phys_cwd=$PWD
+    if cd -P "$2" 2>/dev/null; then eval "$1=\$PWD"; fi
+    cd "$_phys_cwd" 2>/dev/null || :
+}
 
 case $AUTOSUSPEND_WAIT_S in ''|*[!0-9]*) AUTOSUSPEND_WAIT_S=4 ;; esac
 case $SETTLE_WAIT_S in ''|*[!0-9]*) SETTLE_WAIT_S=1 ;; esac
@@ -51,26 +65,27 @@ case ${1:-boot} in
         exit 2 ;;
 esac
 
-mkdir -p "$RUN"
+[ -d "$RUN" ] || mkdir -p "$RUN"
 [ ! -L "$RUN" ] || die "symlinked run directory: $RUN"
 exec 9>"$RUN/sd-highspeed.lock"
 flock -x 9
 
 if [ -z "$want" ]; then
     want=0
-    if [ ! -e "$UI/safe-mode" ] && [ ! -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ] && grep -qx 'sd_high_speed=1' "$UI/settings.conf" 2>/dev/null; then
-        want=1
+    if [ ! -e "$UI/safe-mode" ] && [ ! -e "$guard_run/safe-mode" ] && [ -r "$UI/settings.conf" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            [ "$_line" != sd_high_speed=1 ] || { want=1; break; }
+        done < "$UI/settings.conf"
     fi
 fi
 
 write_state() {
     printf '%s\n' "$1" > "$RUN/sd-highspeed.state.tmp.$$" && mv -f "$RUN/sd-highspeed.state.tmp.$$" "$RUN/sd-highspeed.state"
-    [ "$1" = deferred ] || rm -f "$RUN/sd-highspeed.deferred"
+    [ "$1" = deferred ] || [ ! -e "$RUN/sd-highspeed.deferred" ] || rm -f "$RUN/sd-highspeed.deferred"
 }
 
 if [ "$mode" = boot ] && [ -f "$RUN/sd-highspeed.state" ] && [ -f "$RUN/sd-highspeed.boot-done" ]; then
-    cur_state=
-    { IFS= read -r cur_state < "$RUN/sd-highspeed.state" || [ -n "$cur_state" ]; } 2>/dev/null || cur_state=
+    rd cur_state "$RUN/sd-highspeed.state"
     if [ "$cur_state" = skip ]; then
         exit 0
     elif [ "$want" = 0 ] && [ "$cur_state" = off ]; then
@@ -81,7 +96,8 @@ if [ "$mode" = boot ] && [ -f "$RUN/sd-highspeed.state" ] && [ -f "$RUN/sd-highs
 fi
 
 if [ -r "$COMPAT" ]; then
-    compat_str=$(tr '\000' ' ' < "$COMPAT" 2>/dev/null || true)
+    # read drops the NULs between the compatible strings; the patterns below match inside each string.
+    rd compat_str "$COMPAT"
     case $compat_str in
         *jp24*|*JP24*|*rmz2*|*RMZ2*|*rk3588*|*RK3588*)
             if [ "$mode" = boot ]; then
@@ -96,8 +112,8 @@ fi
 is_non_sd_host() {
     _h=$1
     _hn=$2
-    _of=$(readlink -f "$_h/device/of_node" 2>/dev/null || printf '%s' "$_h/device/of_node")
-    _dv=$(readlink -f "$_h/device" 2>/dev/null || printf '%s' "$_h/device")
+    phys _of "$_h/device/of_node"
+    phys _dv "$_h/device"
     for _p in "$_h/non-removable" "$_h/broken-cd" \
               "$_h/device/of_node/non-removable" "$_h/device/of_node/broken-cd" \
               "$_of/non-removable" "$_of/broken-cd"; do
@@ -108,7 +124,7 @@ is_non_sd_host() {
     esac
     for _c in "$_h/$_hn":* "$SYS/bus/mmc/devices/$_hn":*; do
         [ -d "$_c" ] || continue
-        _t=$(cat "$_c/type" 2>/dev/null || true)
+        rd _t "$_c/type"
         case $_t in
             SDIO|MMC) return 0 ;;
         esac
@@ -126,8 +142,8 @@ for _pass in 1 2; do
         if is_non_sd_host "$_h" "$_hn"; then
             continue
         fi
-        _of=$(readlink -f "$_h/device/of_node" 2>/dev/null || printf '%s' "$_h/device/of_node")
-        _dv=$(readlink -f "$_h/device" 2>/dev/null || printf '%s' "$_h/device")
+        phys _of "$_h/device/of_node"
+        phys _dv "$_h/device"
         if [ "$_pass" = 1 ]; then
             case "$_of|$_dv|$_h/device/of_node" in
                 *ff0c0000*) sd_host=$_h; sd_name=$_hn; break ;;
@@ -151,7 +167,8 @@ fi
 caps_file="$DBG/$sd_name/caps"
 ios_file="$DBG/$sd_name/ios"
 
-orig_caps=$(tr -d '[:space:]' < "$caps_file" 2>/dev/null || true)
+orig_caps=
+read -r orig_caps < "$caps_file" 2>/dev/null || :
 case $orig_caps in
     0x*|0X*) _hex=${orig_caps#??} ;;
     *) _hex=$orig_caps ;;
@@ -162,7 +179,6 @@ esac
 
 orig_val=$((orig_caps))
 has_hs=$((orig_val & 0x4))
-orig_fmt=$(printf '0x%08x' "$orig_val")
 
 # Never write caps when Off and 0x4 is already clear.
 if [ "$want" = 0 ] && [ "$has_hs" -eq 0 ]; then
@@ -170,6 +186,7 @@ if [ "$want" = 0 ] && [ "$has_hs" -eq 0 ]; then
     write_state off
     exit 0
 fi
+orig_fmt=$(printf '0x%08x' "$orig_val")
 
 if [ "$want" = 1 ]; then
     target_val=$((orig_val | 0x4))
@@ -191,7 +208,7 @@ find_sd_card() {
     blk_dev=
     for _c in "$SYS/bus/mmc/devices/$sd_name":* "$sd_host/$sd_name":* "$sd_host/device/$sd_name":*; do
         [ -d "$_c" ] || continue
-        _t=$(cat "$_c/type" 2>/dev/null || true)
+        rd _t "$_c/type"
         [ "$_t" = SD ] || continue
         card_dir=$_c
         for _b in "$_c"/block/mmcblk[0-9]*; do
@@ -264,13 +281,9 @@ if [ "$mode" = boot ] && [ "$want" = 1 ] && [ "$has_hs" -ne 0 ] && [ -f "$RUN/sd
 fi
 
 # Playing guard when toggling live or retrying via udev after UI is ready: apply caps bit only.
-check_playing=0
-if [ "$mode" = apply ]; then
-    check_playing=1
-elif [ -f "$UI/boot-stage" ] && grep -qx ui-ready "$UI/boot-stage" 2>/dev/null; then
-    check_playing=1
-fi
-if [ "$check_playing" = 1 ]; then
+stage_file=$UI/boot-stage
+[ ! -f "$guard_run/boot-stage" ] || stage_file=$guard_run/boot-stage
+if [ "$mode" = apply ] || { [ -f "$stage_file" ] && grep -qx ui-ready "$stage_file" 2>/dev/null; }; then
     playing=0
     if [ "${ENGINEX_DECK_PLAYING:-0}" = 1 ]; then
         playing=1

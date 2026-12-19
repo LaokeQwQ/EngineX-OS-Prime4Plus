@@ -1,0 +1,541 @@
+{
+  "spec_version": 3,
+  "name": "ZITO-film-r3-1280x800",
+  "stage": {
+    "width": 1280,
+    "height": 800,
+    "background": "#0a0a0a"
+  },
+  "video": {
+    "start_delay_ms": 5000,
+    "duration_ms": 12517,
+    "eos_fade_ms": 220,
+    "early_cut_ms": 350,
+    "fallback_fade_ms": 350
+  },
+  "prologue": {
+    "duration_s": 5.0,
+    "bg": "#0a0a0a",
+    "rmz2_rebased": false,
+    "stock_image": "stock.png",
+    "logo_image": "logo.png",
+    "logo_start_s": 0.0,
+    "x_stroke_a": {
+      "image": "x_stroke_a.png",
+      "box": {
+        "x": 955,
+        "y": 366,
+        "w": 96,
+        "h": 61
+      },
+      "reveal": {
+        "from_s": 0.7,
+        "to_s": 0.9,
+        "from_value": 0.0,
+        "to_value": 61.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      }
+    },
+    "x_stroke_b": {
+      "image": "x_stroke_b.png",
+      "box": {
+        "x": 955,
+        "y": 366,
+        "w": 96,
+        "h": 61
+      },
+      "reveal": {
+        "from_s": 0.92,
+        "to_s": 1.12,
+        "from_value": 0.0,
+        "to_value": 61.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      }
+    },
+    "dj_cover": {
+      "box": {
+        "x": 953,
+        "y": 336,
+        "w": 152,
+        "h": 121
+      },
+      "anim": {
+        "from_s": 1.15,
+        "to_s": 1.4,
+        "from_value": 0.0,
+        "to_value": 1.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      }
+    },
+    "slide": {
+      "image": "slide_part.png",
+      "box": {
+        "x": 169,
+        "y": 322,
+        "w": 784,
+        "h": 150
+      },
+      "anim": {
+        "from_s": 1.35,
+        "to_s": 1.85,
+        "from_value": 0.0,
+        "to_value": 28.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      }
+    },
+    "version_transition": {
+      "mode": "landscape_slide",
+      "box": {
+        "x": 1060,
+        "y": 700,
+        "w": 220,
+        "h": 100
+      },
+      "stock_image": "version_stock.png",
+      "new_image": "version_new.png",
+      "slide_dx": -54.0,
+      "new_clip_x": 1210,
+      "from_s": 1.35,
+      "to_s": 1.85
+    },
+    "fly": {
+      "start_s": 2.6,
+      "end_s": 3.05,
+      "mark_end_s": 3.35,
+      "engine_cover": {
+        "box": {
+          "x": 379,
+          "y": 336,
+          "w": 601,
+          "h": 121
+        },
+        "anim": {
+          "from_s": 2.6,
+          "to_s": 2.78,
+          "from_value": 0.0,
+          "to_value": 0.9603,
+          "bezier": [
+            0.6296,
+            -0.0183,
+            0.5539,
+            0.3886
+          ]
+        }
+      },
+      "x_cover": {
+        "box": {
+          "x": 980,
+          "y": 336,
+          "w": 104,
+          "h": 121
+        }
+      },
+      "version_cover": {
+        "box": {
+          "x": 1040,
+          "y": 700,
+          "w": 240,
+          "h": 100
+        },
+        "anim": {
+          "from_s": 2.6,
+          "to_s": 3.05,
+          "from_value": 0.0,
+          "to_value": 1.0,
+          "bezier": [
+            0.3333,
+            0.0,
+            0.6667,
+            1.0
+          ]
+        }
+      },
+      "start_image": "fly_x_start.png",
+      "start_size": [
+        96,
+        61
+      ],
+      "end_image": "fly_x_end.png",
+      "end_size": [
+        62,
+        73
+      ],
+      "x_anim": {
+        "from_s": 2.6,
+        "to_s": 3.05,
+        "from_value": 1031.0,
+        "to_value": 259.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      },
+      "y_anim": {
+        "from_s": 2.6,
+        "to_s": 3.05,
+        "from_value": 396.5,
+        "to_value": 433.5,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      },
+      "lift_up": {
+        "from_s": 2.6,
+        "to_s": 2.825,
+        "from_value": -0.0,
+        "to_value": -110.0,
+        "bezier": [
+          0.39,
+          -0.0017,
+          0.6387,
+          0.9773
+        ]
+      },
+      "lift_down": {
+        "from_s": 2.825,
+        "to_s": 3.05,
+        "from_value": -110.0,
+        "to_value": -0.0,
+        "bezier": [
+          0.3337,
+          -0.0053,
+          0.606,
+          0.9896
+        ]
+      },
+      "morph_anim": {
+        "from_s": 2.735,
+        "to_s": 2.96,
+        "from_value": 0.0,
+        "to_value": 1.0,
+        "bezier": [
+          0.4727,
+          -0.1568,
+          0.4385,
+          1.1609
+        ]
+      },
+      "rmz2_icon_cover_box": null,
+      "rmz2_icon_scale_from": 1.0
+    },
+    "mark": {
+      "image": "mark.png",
+      "image_x": "mark_x.png",
+      "size": [
+        1156,
+        1420
+      ],
+      "px_per_unit": 6.0,
+      "unit_origin": [
+        578.0,
+        710.0
+      ],
+      "k_logo": 0.6182795698924731,
+      "o_logo": [
+        258.5,
+        399.10215053763443
+      ]
+    },
+    "zoom": {
+      "start_s": 3.35,
+      "end_s": 4.55,
+      "k_end": 2.156521739130435,
+      "o_end": [
+        640.0,
+        308.6365217391304
+      ],
+      "scale_anim": {
+        "from_s": 3.35,
+        "to_s": 4.55,
+        "from_value": 1.0,
+        "to_value": 3.4879,
+        "bezier": [
+          0.463,
+          -0.0228,
+          0.603,
+          0.7705
+        ]
+      },
+      "x_anim": {
+        "from_s": 3.35,
+        "to_s": 4.55,
+        "from_value": 258.5,
+        "to_value": 640.0,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      },
+      "y_anim": {
+        "from_s": 3.35,
+        "to_s": 4.55,
+        "from_value": 399.1022,
+        "to_value": 308.6365,
+        "bezier": [
+          0.3333,
+          0.0,
+          0.6667,
+          1.0
+        ]
+      },
+      "mark_fade": {
+        "from_s": 3.8283,
+        "to_s": 4.2567,
+        "from_value": 1.0,
+        "to_value": 0.0,
+        "bezier": [
+          0.3571,
+          0.0328,
+          0.5802,
+          0.9818
+        ]
+      },
+      "field_image": "field_canvas.jpg",
+      "field_size": [
+        1920,
+        1560
+      ],
+      "field_canvas_px_to_stage": 1.3333333333,
+      "field_anchor_px": [
+        960.0000000240001,
+        711.4773913221347
+      ],
+      "iris_image": "iris.png",
+      "iris_size": [
+        2048,
+        2048
+      ],
+      "iris_grow": {
+        "from_s": 3.35,
+        "to_s": 3.494,
+        "from_value": 0.3888,
+        "to_value": 0.827,
+        "bezier": [
+          0.3764,
+          -0.0186,
+          0.8696,
+          0.7695
+        ]
+      },
+      "iris_hold": {
+        "from_s": 3.494,
+        "to_s": 4.55,
+        "from_value": 0.827,
+        "to_value": 2.7449,
+        "bezier": [
+          0.7064,
+          0.4504,
+          0.3932,
+          0.569
+        ]
+      },
+      "end_still_image": "end_still.jpg",
+      "end_fade": {
+        "from_s": 4.2567,
+        "to_s": 4.55,
+        "from_value": 0.0,
+        "to_value": 1.0,
+        "bezier": [
+          0.3545,
+          0.6398,
+          0.6858,
+          1.0027
+        ]
+      }
+    }
+  },
+  "finale": {
+    "background": "finale_bg.jpg",
+    "source_size": [
+      960,
+      600
+    ],
+    "car_off": {
+      "image": "car_hazard_off.png",
+      "x": 141.333,
+      "y": 701.333,
+      "w": 189.333,
+      "h": 74.667
+    },
+    "car_on": {
+      "image": "car_hazard_on.png",
+      "x": 141.333,
+      "y": 701.333,
+      "w": 189.333,
+      "h": 74.667,
+      "blink_period_s": 1.0,
+      "first_on_s": 17.8,
+      "on_duration_s": 0.5
+    },
+    "vignette": "vignette.png",
+    "title": {
+      "image": "../title.png",
+      "x": 339,
+      "y": 641,
+      "w": 598,
+      "h": 119,
+      "start_s": 17.6,
+      "duration_s": 1.0,
+      "easing": "OutCubic"
+    },
+    "version": {
+      "start_s": 18.2,
+      "duration_s": 0.5
+    },
+    "ambient": [
+      {
+        "id": "gust_1",
+        "image": "gust_1.png",
+        "w": 373,
+        "h": 218,
+        "loop": {
+          "start": 18.0,
+          "period": 13.0
+        },
+        "x_keys": [
+          {
+            "t": 0,
+            "v": -779.3
+          },
+          {
+            "t": 11.96,
+            "v": 1312.3,
+            "ease": "Linear"
+          }
+        ],
+        "y_keys": [
+          {
+            "t": 0,
+            "v": 400.9
+          },
+          {
+            "t": 11.96,
+            "v": -278.8,
+            "ease": "Linear"
+          }
+        ],
+        "note": "wind over the standing wheat; under the formation layer, never over the road",
+        "scale": 2.0027
+      },
+      {
+        "id": "gust_2",
+        "image": "gust_2.png",
+        "w": 373,
+        "h": 218,
+        "loop": {
+          "start": 18.0,
+          "period": 16.0
+        },
+        "x_keys": [
+          {
+            "t": 0,
+            "v": -779.3
+          },
+          {
+            "t": 14.72,
+            "v": 1312.3,
+            "ease": "Linear"
+          }
+        ],
+        "y_keys": [
+          {
+            "t": 0,
+            "v": 142.1
+          },
+          {
+            "t": 14.72,
+            "v": -537.6,
+            "ease": "Linear"
+          }
+        ],
+        "note": "wind over the standing wheat; under the formation layer, never over the road",
+        "scale": 2.0027
+      },
+      {
+        "id": "gust_3",
+        "image": "gust_3.png",
+        "w": 373,
+        "h": 218,
+        "loop": {
+          "start": 18.0,
+          "period": 19.0
+        },
+        "x_keys": [
+          {
+            "t": 0,
+            "v": -779.3
+          },
+          {
+            "t": 17.48,
+            "v": 1312.3,
+            "ease": "Linear"
+          }
+        ],
+        "y_keys": [
+          {
+            "t": 0,
+            "v": 530.2
+          },
+          {
+            "t": 17.48,
+            "v": -149.4,
+            "ease": "Linear"
+          }
+        ],
+        "note": "wind over the standing wheat; under the formation layer, never over the road",
+        "scale": 2.0027
+      },
+      {
+        "id": "cloud_shadow",
+        "image": "cloud_shadow.png",
+        "w": 744,
+        "h": 485,
+        "y": -165.0,
+        "x": -1508,
+        "loop": {
+          "start": 18.0,
+          "period": 40.0
+        },
+        "x_keys": [
+          {
+            "t": 0,
+            "v": -1508
+          },
+          {
+            "t": 38.0,
+            "v": 1300,
+            "ease": "Linear"
+          }
+        ],
+        "scale": 2.0
+      }
+    ]
+  }
+}

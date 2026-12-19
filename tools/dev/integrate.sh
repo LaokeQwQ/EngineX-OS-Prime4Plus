@@ -214,7 +214,7 @@ targeted_tests() {
             *.go) dir=${file%/*}; [[ $dir == "$file" ]] && dir=.; go_pkgs+=("./$dir") ;;
             tools/ui-mod/build_packs.py) py_tests+=(tools/az01-packer/test_ui_mod.py tools/az01-packer/test_ui_perf.py) ;;
             tools/az01-packer/*.py) [[ $file == tools/az01-packer/test_* ]] && py_tests+=("$file") || py_tests+=(tools/az01-packer/test_az01_packer.py) ;;
-            tools/stems/*.py) py_tests+=(tools/stems/test_worker.py) ;;
+            tools/stems/*.py) py_tests+=(tools/stems/test_worker.py tools/stems/test_official_backend.py) ;;
             */test_*.py) py_tests+=("$file") ;;
             test_*.py) py_tests+=("$file") ;;
         esac

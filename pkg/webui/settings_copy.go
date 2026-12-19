@@ -20,7 +20,7 @@ var copyUIBools = []string{
 }
 
 var copyUIEnums = map[string][]string{
-	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
+	"language": uiLanguages, "keyboardLayout": []string{"en_US", "ru_RU", "he_IL"}, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
@@ -68,6 +68,17 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	for key := range copyUIEnums {
+		if string(all[key]) == `""` {
+			delete(all, key)
+		}
+	}
+	if string(all["fineTempoRange"]) == "0" {
+		delete(all, "fineTempoRange")
+	}
+	if string(all["fxTimeMs"]) == "0" {
+		delete(all, "fxTimeMs")
+	}
 	return all
 }
 
@@ -78,12 +89,19 @@ func copyUISupported(key, board string) bool {
 		return c.Mixer
 	case "stemsEqMode":
 		return c.StemsEq
+	case "hotCueParameterStems":
+		return c.ParameterButtons
 	case "beatJumpPads":
 		return true
 	case "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
+	case "trackGain":
+		if board == "" {
+			return deviceCapabilities(deviceCompatible()).TrackGain
+		}
+		return c.TrackGain
 	case "stemsTarget":
 		return c.RemoteStems
 	}
@@ -109,7 +127,11 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			}
 		} else if enums := copyUIEnums[key]; enums != nil {
 			var v string
-			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(enums, v)
+			choices := enums
+			if key == "keyboardLayout" && len(current.KeyboardLayouts) > 0 {
+				choices = current.KeyboardLayouts
+			}
+			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(choices, v)
 		} else if list, ok := copyUILists[key]; ok {
 			var v []string
 			valid = json.Unmarshal(raw, &v) == nil && len(v) == list.count
@@ -129,6 +151,9 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 		}
 		if !copyUISupported(key, board) {
 			skipped = append(skipped, key)
+			continue
+		}
+		if key == "colorFxEngine" { // Accept old exports, but never restore the retired switch.
 			continue
 		}
 		merged[key] = raw

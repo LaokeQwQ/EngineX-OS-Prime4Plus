@@ -29,6 +29,7 @@ SH
 cat > "$W/bin/engine" <<'SH'
 #!/bin/sh
 printf '%s\n' "${LD_PRELOAD-unset}" > "$ENGINEX_UI_DIR/observed-preload"
+printf '%s|%s\n' "${T-unset}" "${P-unset}" > "$ENGINEX_UI_DIR/observed-stand-in-env"
 case ${BOOT_TEST_MODE:-hang} in
     fail) exit 17 ;;
     mux) exit 7 ;;
@@ -142,6 +143,7 @@ for n in 1 2 3; do
     if BOOT_TEST_MODE=fail sh "$GUARD" launch "$W/bin/engine" > "$W/crash.log" 2>&1; then fail 'fake crash lost exit status'; fi
     [ ! -e "$ENGINEX_UI_DIR/safe-mode" ] || fail 'fallback before three failed attempts'
 done
+grep -q 'engine-ui-guard: Engine exited with status 17' "$W/crash.log" || fail '#451: an Engine exit must be logged with its status'
 BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine"
 [ -e "$ENGINEX_UI_DIR/safe-mode" ] || fail 'internal vendor retries escaped crash threshold'
 [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail 'crash fallback still preloaded hook'
@@ -151,12 +153,26 @@ fixture intentional
 sh "$GUARD" pre
 for mode in mux intentional; do
     if BOOT_TEST_MODE=$mode sh "$GUARD" launch "$W/bin/engine" > "$W/intentional.log" 2>&1; then fail 'intentional nonzero exit code was lost'; fi
+    case $mode in mux) want='status 7 (USB mode)' ;; *) want='signal 15, quit reason UpdateFromUrl' ;; esac
+    grep -q "engine-ui-guard: Engine exited with $want" "$W/intentional.log" || fail "#451: the $mode exit must be logged as: $want"
     [ ! -e "$ENGINEX_UI_DIR/last-crash" ] && [ ! -e "$ENGINEX_UI_DIR/boot-token" ] || fail 'intentional handoff counted as crash or left watchdog armed'
     sh "$GUARD" pre
     [ "$(cat "$ENGINEX_UI_DIR/boot-count")" = 1 ] || fail 'intentional handoff raised boot count'
 done
 ENGINEX_BOOT_TIMEOUT=invalid ENGINEX_BOOT_CRASH_WINDOW=0 ENGINEX_BOOT_CRASH_LIMIT=999999999999999999999 BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine"
 echo 'PASS intentional USB/update handoffs and invalid environment do not prevent boot'
+
+# #451: a restart or shutdown (systemd's SIGTERM to the launcher) is logged apart from a crash.
+fixture stopped451
+sh "$GUARD" pre
+sh "$GUARD" launch "$W/bin/engine" > "$W/stopped451.log" 2>&1 &
+stopped_pid=$!
+has_file "$ENGINEX_UI_DIR/observed-preload"
+kill -TERM "$stopped_pid"; wait "$stopped_pid" || :
+grep -q 'engine-ui-guard: Engine stopped by its service (restart or shutdown)' "$W/stopped451.log" || fail '#451: a service stop must be logged'
+! grep -q 'Engine exited with' "$W/stopped451.log" || fail '#451: a service stop logged as an exit'
+[ "$(cat "$ENGINEX_UI_DIR/observed-stand-in-env")" = 'unset|unset' ] || fail '#451: Engine inherited the guard stand-in variables'
+echo 'PASS #451 every Engine exit and service stop leaves one log line'
 
 fixture inherited
 BOOT_TEST_MODE=stock sh "$GUARD" service "$W/bin/engine" > "$W/service.log" 2>&1

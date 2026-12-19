@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -359,110 +358,6 @@ func TestRemoteMountsManagementAndOmniSourceSync(t *testing.T) {
 	}
 	if cfg := s.loadNASConfig(); cfg.Password != "" || cfg.Enabled {
 		t.Fatalf("expected cleared nas config, got %+v", cfg)
-	}
-}
-
-func TestAutomixStateMachine(t *testing.T) {
-	stateDir := t.TempDir()
-	uiDir := t.TempDir()
-	s := New(Config{StateDir: stateDir, UIDir: uiDir}, nil)
-
-	// 1. Initial GET
-	req := httptest.NewRequest(http.MethodGet, "/api/automix", nil)
-	w := httptest.NewRecorder()
-	s.handleAutomix(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	var st AutomixStatus
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
-		t.Fatalf("unmarshal error: %v", err)
-	}
-	if st.Enabled || st.FadeSeconds != 10 || st.State != "idle" {
-		t.Fatalf("unexpected initial automix status: %+v", st)
-	}
-
-	// 2. Validate fadeSeconds bounds (4..30)
-	for _, badFade := range []int{2, 3, 31, 60, -1} {
-		body := fmt.Sprintf(`{"fadeSeconds": %d}`, badFade)
-		r := httptest.NewRequest(http.MethodPost, "/api/automix", bytes.NewReader([]byte(body)))
-		rec := httptest.NewRecorder()
-		s.handleAutomix(rec, r)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400 for fadeSeconds=%d, got %d", badFade, rec.Code)
-		}
-	}
-
-	// 3. Configure valid fadeSeconds and playlist tracks
-	setupBody := `{
-		"enabled": true,
-		"fadeSeconds": 8,
-		"tracks": [
-			{"id": "tr1", "title": "Warmup House 1", "artist": "DJ A", "durationSec": 100},
-			{"id": "tr2", "title": "Wedding Disco 2", "artist": "DJ B", "durationSec": 120},
-			{"id": "tr3", "title": "Cocktail Hour 3", "artist": "DJ C", "durationSec": 150}
-		]
-	}`
-	req = httptest.NewRequest(http.MethodPost, "/api/automix", bytes.NewReader([]byte(setupBody)))
-	w = httptest.NewRecorder()
-	s.handleAutomix(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if !st.Enabled || st.FadeSeconds != 8 || len(st.Tracks) != 3 || st.State != "playing" {
-		t.Fatalf("unexpected state after setup: %+v", st)
-	}
-	if st.CurrentDeck != 1 || st.CurrentTrack == nil || st.CurrentTrack.ID != "tr1" {
-		t.Fatalf("expected CurrentDeck 1 and tr1, got: %+v", st)
-	}
-	if st.NextTrack == nil || st.NextTrack.ID != "tr2" {
-		t.Fatalf("expected NextTrack tr2, got: %+v", st)
-	}
-
-	// 4. Manually trigger Next
-	nextBody := `{"action": "next"}`
-	req = httptest.NewRequest(http.MethodPost, "/api/automix", bytes.NewReader([]byte(nextBody)))
-	w = httptest.NewRecorder()
-	s.handleAutomix(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if st.CurrentDeck != 2 || st.CurrentIndex != 1 || st.CurrentTrack.ID != "tr2" {
-		t.Fatalf("expected CurrentDeck 2 and tr2 after Next, got: %+v", st)
-	}
-	if st.NextTrack == nil || st.NextTrack.ID != "tr3" {
-		t.Fatalf("expected NextTrack tr3, got: %+v", st)
-	}
-
-	// 5. Test playback clock simulation and automated crossfade
-	mgr := s.automix
-	mgr.Tick(110) // remaining = 120 - 110 = 10s (> 8s fadeSec)
-	status := mgr.Status()
-	if status.State != "playing" || status.CurrentDeck != 2 {
-		t.Fatalf("expected playing on Deck 2, got: %+v", status)
-	}
-
-	// Advance into crossfade window (fadeSeconds = 8)
-	mgr.Tick(6) // total 116s, remaining = 4s (<= 8s)
-	status = mgr.Status()
-	if status.State != "fading" {
-		t.Fatalf("expected fading state, got: %s", status.State)
-	}
-	if status.Crossfade <= 0.0 || status.Crossfade >= 1.0 {
-		t.Fatalf("expected crossfade between 0 and 1, got %f", status.Crossfade)
-	}
-
-	// Finish track -> automatic transition to Deck 1 (tr3)
-	mgr.Tick(5)
-	status = mgr.Status()
-	if status.CurrentDeck != 1 || status.CurrentIndex != 2 || status.CurrentTrack.ID != "tr3" {
-		t.Fatalf("expected transition to Deck 1 and tr3, got: %+v", status)
 	}
 }
 

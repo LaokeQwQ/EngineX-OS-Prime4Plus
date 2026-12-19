@@ -144,9 +144,9 @@ func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadat
 		if err != nil || !st.IsDir() {
 			return "", "", errors.New("drive not found")
 		}
-		return dir, req.Drive, nil
+		return dir, drive, nil
 	}
-	if req.TrackID > 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
+	if trackID > 0 && strings.TrimSpace(trackURI) == "" && strings.TrimSpace(networkPath) == "" {
 		var matchDir, matchName string
 		for _, entry := range s.mediaEntries() {
 			dir, err := validateDrive(s.mediaRoot(), entry)
@@ -214,7 +214,6 @@ func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (i
 		if u, err := url.Parse(identity); err == nil && u.Path != "" {
 			path = u.Path
 		}
-		path, _ = url.PathUnescape(path)
 		base := filepath.Base(path)
 		likeBase := "%" + likeEsc.Replace(base)
 		if err := db.QueryRowContext(ctx, `SELECT id FROM Track WHERE path=? OR filename=? OR path LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 1`, path, base, likeBase).Scan(&id); err == nil {

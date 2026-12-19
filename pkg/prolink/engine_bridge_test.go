@@ -509,12 +509,17 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 			t.Errorf("extended cue: %+v", got[1])
 		}
 	}
-	if len(ext.Waveforms) != 1 || len(two.Waveforms) != 1 {
+	if len(dat.Waveforms) != 1 || dat.Waveforms[0].Tag != "PWAV" || dat.Waveforms[0].EntryBytes != 1 || len(dat.Waveforms[0].Data) != 400 {
+		t.Fatalf("missing preview PWAV waveform: %+v", dat.Waveforms)
+	}
+	if len(ext.Waveforms) != 2 || len(two.Waveforms) != 2 {
 		t.Fatal("missing measured waveforms")
 	}
-	w5, w7 := ext.Waveforms[0], two.Waveforms[0]
-	if w5.Tag != "PWV5" || w5.EntryBytes != 2 || len(w5.Data) != 600*2 || w7.Tag != "PWV7" || len(w7.Data) != 600*3 {
-		t.Fatalf("waveform timeline: %+v / %d", w5, len(w7.Data))
+	w5, w4 := ext.Waveforms[0], ext.Waveforms[1]
+	w7, w6 := two.Waveforms[0], two.Waveforms[1]
+	if w5.Tag != "PWV5" || w5.EntryBytes != 2 || len(w5.Data) != 600*2 || w4.Tag != "PWV4" || w4.EntryBytes != 6 || len(w4.Data) != 1200*6 ||
+		w7.Tag != "PWV7" || len(w7.Data) != 600*3 || w6.Tag != "PWV6" || w6.EntryBytes != 3 || len(w6.Data) != 1200*3 {
+		t.Fatalf("waveform timeline: %+v / %+v / %d / %+v", w5, w4, len(w7.Data), w6)
 	}
 	if !bytes.Equal(w7.Data[:3], []byte{10, 20, 30}) || !bytes.Equal(w7.Data[len(w7.Data)-3:], []byte{40, 50, 60}) {
 		t.Fatal("PWV7 bands/variation lost")
@@ -537,6 +542,56 @@ func TestEngineBridgeNativePerformance(t *testing.T) {
 		t.Fatalf("stale tracks/playlists retained after source edit: %+v / %+v", refreshed.Tracks, refreshed.Playlists)
 	}
 
+}
+
+func TestEngineBridgePlaylistSourceIdentity(t *testing.T) {
+	bridgeNoStreams(t)
+	for _, tc := range []struct {
+		name, edit string
+		want       []uint32
+	}{
+		{"known", "", []uint32{30, 10, 4, 5, 20}},
+		{"missing", "DROP TABLE Information", []uint32{4, 5}},
+		{"blank", "UPDATE Information SET uuid=NULL", []uint32{4, 5}},
+		{"ambiguous", "INSERT INTO Information(uuid) VALUES('drive-B')", []uint32{4, 5}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mdb, root, db := testlibrary.Create(t)
+			testlibrary.Schema303(t, db)
+			for _, id := range []int{4, 5, 10, 20, 30} {
+				bridgeExec(t, db, "INSERT INTO Track(id,title,path) VALUES(?,?,?)", id, fmt.Sprintf("A/%d", id), fmt.Sprintf("../Music/%d.wav", id))
+			}
+			// Chain order, not row order: A/30 -> B/20 -> A/10 -> missing -> NULL/4 -> ''/5 -> A/20.
+			// Filtering foreign rows out of the query would strand A/30 at the end.
+			bridgeExec(t, db, `UPDATE Information SET uuid='drive-A';
+				INSERT INTO Playlist(id,title,parentListId) VALUES (10,'Mixed',0),(11,'Foreign',0);
+				INSERT INTO PlaylistEntity(id,listId,trackId,databaseUuid,nextEntityId) VALUES
+				(9,10,30,'drive-A',4),(4,10,20,'drive-B',1),(1,10,10,' drive-A ',6),
+				(6,10,9999,'drive-A',7),(7,10,4,NULL,8),(8,10,5,'',2),(2,10,20,'drive-A',0),
+				(12,11,20,'drive-B',0)`)
+			if tc.edit != "" {
+				bridgeExec(t, db, tc.edit)
+			}
+			before, err := os.ReadFile(mdb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+				t.Fatal(err)
+			}
+			lib := bridgeReadLibrary(t, root)
+			if len(lib.Tracks) != 5 || lib.Tracks[3].ID != 20 || lib.Tracks[3].Title != "A/20" {
+				t.Fatalf("local track inventory changed: %+v", lib.Tracks)
+			}
+			if len(lib.Playlists) != 2 || lib.Playlists[0].ID != 10 || lib.Playlists[1].ID != 11 ||
+				!reflect.DeepEqual(lib.Playlists[0].Tracks, tc.want) || len(lib.Playlists[1].Tracks) != 0 {
+				t.Errorf("exported %+v, want Mixed=%v Foreign=[]", lib.Playlists, tc.want)
+			}
+			if after, err := os.ReadFile(mdb); err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("source m.db changed or unreadable: %v", err)
+			}
+		})
+	}
 }
 
 func TestEngineBridgeIncrementalAndWALRefresh(t *testing.T) {
@@ -573,7 +628,8 @@ func TestEngineBridgeIncrementalAndWALRefresh(t *testing.T) {
 		t.Fatal("deferred track lost its actual audio metadata")
 	}
 	lastWave := bridgeReadAnalysis(t, root, strings.TrimSuffix(lib.Tracks[69].AnalysisPath, "DAT")+"2EX")
-	if len(lastWave.Waveforms) != 1 || len(lastWave.Waveforms[0].Data) != 600*3 {
+	if len(lastWave.Waveforms) != 2 || lastWave.Waveforms[0].Tag != "PWV7" || len(lastWave.Waveforms[0].Data) != 600*3 ||
+		lastWave.Waveforms[1].Tag != "PWV6" || lastWave.Waveforms[1].EntryBytes != 3 || len(lastWave.Waveforms[1].Data) != 1200*3 {
 		t.Fatal("background waveform did not complete")
 	}
 	pdbAfter, err := os.ReadFile(filepath.Join(root, "PIONEER/rekordbox/export.pdb"))

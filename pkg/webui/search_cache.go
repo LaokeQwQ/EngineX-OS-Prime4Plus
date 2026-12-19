@@ -120,6 +120,7 @@ func searchCall(ctx context.Context, provider, kind string, load func(context.Co
 }
 
 func (g *tidalGateway) searchTracks(ctx context.Context, provider, session string, p trackSearcher, query string) ([]providers.Track, error) {
+	session = cloudCacheSession(session, p)
 	data, err := g.searches.get(ctx, browseKey(provider, session, "search-tracks", query), func(ctx context.Context) (browseData, error) {
 		return g.searches.call(ctx, provider, session, "tracks", func(ctx context.Context) (browseData, error) {
 			tracks, err := p.Search(ctx, query)

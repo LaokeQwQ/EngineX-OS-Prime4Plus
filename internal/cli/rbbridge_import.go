@@ -53,7 +53,10 @@ func importUnit(mount string) string {
 }
 
 // startImport starts the background job; a job of this volume that is still loaded keeps going.
-var startImport = func(mount string) error {
+var startImport = func(mount string) error { return launchImport(mount, false) }
+var startVerify = func(mount string) error { return launchImport(mount, true) }
+
+func launchImport(mount string, verify bool) error {
 	exe := os.Args[0]
 	if !filepath.IsAbs(exe) {
 		var err error
@@ -67,6 +70,9 @@ var startImport = func(mount string) error {
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB", exe}
 	if filepath.Base(exe) != "rb-bridge" {
 		args = append(args, "rb-bridge") // the multi-call suite
+	}
+	if verify {
+		args = append(args, "--verify-anlz")
 	}
 	out, err := exec.Command("systemd-run", append(args, "--import-path", mount)...).CombinedOutput()
 	if err != nil {
@@ -88,7 +94,8 @@ var importLock = "/run/enginex-rb-import.lock"
 
 // runImportJob is --import-path: wait for the visible mount, fill the stage, then ask for the
 // remount that publishes it and show that until the volume is ejected.
-func runImportJob(ctx context.Context, mount string) error {
+func runImportJob(ctx context.Context, mount string) error { return importJob(ctx, mount, false) }
+func importJob(ctx context.Context, mount string, verify bool) error {
 	if !filepath.IsAbs(mount) {
 		return fmt.Errorf("--import-path must be absolute")
 	}
@@ -112,9 +119,12 @@ func runImportJob(ctx context.Context, mount string) error {
 	watchers.Add(1)
 	go func() { defer watchers.Done(); watchServed(ctx, mount) }()
 	rep := newDriveReporter(mount)
-	r, started, err := convertLocked(ctx, mount, rep)
+	r, started, err := convertLocked(ctx, mount, rep, verify)
 	if !started {
 		return nil // ejected while another stick's import ran
+	}
+	if verify && (err != nil || !r.Publish || ctx.Err() != nil) {
+		return err
 	}
 	if ctx.Err() != nil {
 		rep.Done()
@@ -155,7 +165,7 @@ func runImportJob(ctx context.Context, mount string) error {
 // convertLocked runs the fill under the global lock and releases it as soon as the fill ends:
 // a finished stick waiting for its remount never holds another's fill. started is false when it
 // never got the lock (the stick went first).
-func convertLocked(ctx context.Context, mount string, rep *usbLoadingReporter) (r bridge.FillResult, started bool, err error) {
+func convertLocked(ctx context.Context, mount string, rep *usbLoadingReporter, verify bool) (r bridge.FillResult, started bool, err error) {
 	lock, err := os.OpenFile(importLock, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return r, true, err
@@ -163,6 +173,10 @@ func convertLocked(ctx context.Context, mount string, rep *usbLoadingReporter) (
 	defer lock.Close()
 	if pollUntil(ctx, 0, func() bool { return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil }) != nil {
 		return r, false, nil
+	}
+	if verify {
+		r, err = bridge.FillInBackground(ctx, mount, bridge.FillOptions{Settings: importSettings, OnDemand: rbOnDemandEnabled(), VerifyANLZOnly: true})
+		return r, true, err
 	}
 	rep.state = "importing"
 	rep.Start()

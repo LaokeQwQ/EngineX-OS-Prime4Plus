@@ -194,3 +194,52 @@ func TestUSBPreparingStatusAndErrorLifecycle(t *testing.T) {
 		t.Fatalf("expired error must disappear (got %v)", v["usbPrepare"])
 	}
 }
+
+// #5404: the UI receives the preparing drive's mount point and disables only that Source row; a status
+// without one (an older rb-bridge, the hook's bare "1") carries none, and the UI then blocks no row.
+func TestUSBPreparingStatusNamesTheDrive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preparing")
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), USBPreparingPath: path}, nil)
+	defer s.Close()
+	get := func() map[string]any {
+		t.Helper()
+		r := httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+		r.RemoteAddr = "127.0.0.1:1234"
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+		var v map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for _, tc := range []struct {
+		body, mount string
+		has         bool
+	}{
+		{`{"state":"publishing","kind":"usb","mount":"/media/DJ-B"}`, "/media/DJ-B", true},
+		{`{"state":"loading","kind":"sd","done":3,"total":9,"mount":"/media/SD 1"}`, "/media/SD 1", true},
+		{`{"state":"publishing","kind":"usb"}`, "", false},
+	} {
+		if err := os.WriteFile(path, []byte(tc.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		v := get()
+		up, ok := v["usbPrepare"].(map[string]any)
+		if v["usbPreparing"] != true || !ok {
+			t.Fatalf("%s: %v", tc.body, v)
+		}
+		if m, has := up["mount"]; has != tc.has || (has && m != tc.mount) {
+			t.Fatalf("%s: mount=%v present=%v", tc.body, m, has)
+		}
+	}
+	if err := os.WriteFile(path, []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if v := get(); v["usbPreparing"] != true || v["usbPrepare"] != nil {
+		t.Fatalf("the hook's bare status names no drive: %v", v)
+	}
+}

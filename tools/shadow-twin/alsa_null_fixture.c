@@ -122,6 +122,28 @@ int snd_pcm_hw_params_test_format(snd_pcm_t *pcm, void *params, int format) {
     return format == 10 ? real_test(pcm, params, format) : -22; /* SND_PCM_FORMAT_S32_LE */
 }
 
+#ifdef LSW_PLAY
+#include <sys/mman.h>
+// JP07 sandbox only. One AudioOut writer; read the trace only after exit.
+struct play_block { uint64_t us; uint32_t peak[2]; };
+static struct play_block *blocks;
+static unsigned block_count;
+static snd_pcm_t *play_pcm;
+#define BLOCK_LIMIT 131072
+static void trace_block(const int32_t *data, unsigned long frames) {
+    if (block_count >= BLOCK_LIMIT) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct play_block b = { .us = (uint64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 };
+    for (unsigned long i = 0; i < frames * 4; i++) {
+        unsigned pair = (i / 2) % 2;
+        uint32_t v = data[i] < 0 ? 0u - (uint32_t)data[i] : (uint32_t)data[i];
+        if (v > b.peak[pair]) b.peak[pair] = v;
+    }
+    blocks[block_count++] = b;
+}
+#endif
+
 static unsigned hw_rate_hz = 96000;
 static unsigned clock_hz = 48000;
 
@@ -137,6 +159,25 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     }
     clock_hz = env_uint("SBX_CLOCK_HZ", 48000);
     if (get_ch) get_ch(params, &ch);
+#ifdef LSW_PLAY
+    int (*format)(const void *, int *) = dlsym(RTLD_NEXT, "snd_pcm_hw_params_get_format");
+    int fmt = -1;
+    if (get_stream && get_stream(pcm) == 0) {
+        play_pcm = NULL;
+        if (rc >= 0 && ch == 4 && format && format(params, &fmt) >= 0 && fmt == 10) {
+            if (!blocks) {
+                size_t len = BLOCK_LIMIT * sizeof(*blocks);
+                int fd = open("/tmp/play.bin", O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0600);
+                if (fd >= 0 && !ftruncate(fd, len)) {
+                    void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+                    if (m != MAP_FAILED) { memset(m, 0, len); blocks = m; }
+                }
+                if (fd >= 0) close(fd);
+            }
+            if (blocks) play_pcm = pcm;
+        }
+    }
+#endif
     fprintf(stderr, "SBXA HW|pcm=%p|stream=%d|hw_rate=%u|clock_hz=%u|ch=%u|rc=%d|\n",
             (void *)pcm, get_stream ? get_stream(pcm) : -1, hw_rate_hz, clock_hz, ch, rc);
     fflush(stderr);
@@ -243,6 +284,9 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buf, snd_pcm_uframe
     static snd_pcm_sframes_t (*real_writei)(snd_pcm_t *, const void *, snd_pcm_uframes_t);
     static unsigned long n;
     if (!real_writei) real_writei = dlsym(RTLD_NEXT, "snd_pcm_writei");
+#ifdef LSW_PLAY
+    if (pcm == play_pcm) trace_block(buf, frames);
+#endif
     pace_stream(0, frames);
     if (++n == 1) {
         fprintf(stderr, "SBXA WRITEI|pcm=%p|frames=%lu|clock_hz=%u|\n", (void *)pcm, (unsigned long)frames, clock_hz);

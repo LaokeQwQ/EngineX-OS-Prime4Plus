@@ -356,3 +356,37 @@ type callbackSpotifyNative struct {
 func (n *callbackSpotifyNative) Metadata(ctx context.Context, id librespot.SpotifyId) (*metapb.Track, error) {
 	return n.metadataFn(ctx, id)
 }
+
+// The protocol fallback must retain the same recording identity as the Web
+// API. A same-title edit on another service is not necessarily the same song.
+func TestSpotifyNativeLibraryRetainsRecordingIdentity(t *testing.T) {
+	one := librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeTrack, bytes.Repeat([]byte{1}, 16))
+	two := librespot.SpotifyIdFromGid(librespot.SpotifyIdTypeTrack, bytes.Repeat([]byte{2}, 16))
+	const code = "USABC2600001"
+	ids := []librespot.SpotifyId{one, two, one}
+	tracks, err := resolveSpotifyLibraryTracks(context.Background(), ids, func(_ context.Context, _ *extpb.BatchedEntityRequest) (*extpb.BatchedExtensionResponse, error) {
+		entry := func(id librespot.SpotifyId, external ...*metapb.ExternalId) *extpb.EntityExtensionData {
+			packed, err := anypb.New(&metapb.Track{Name: proto.String("Song"), ExternalId: external})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &extpb.EntityExtensionData{Header: &extpb.EntityExtensionDataHeader{StatusCode: 200}, EntityUri: id.Uri(), ExtensionData: packed}
+		}
+		upc := &metapb.ExternalId{Type: proto.String("UPC"), Id: proto.String("000123456789")}
+		return &extpb.BatchedExtensionResponse{ExtendedMetadata: []*extpb.EntityExtensionDataArray{{
+			ExtensionKind: extpb.ExtensionKind_TRACK_V4,
+			ExtensionData: []*extpb.EntityExtensionData{
+				entry(two, upc),
+				entry(one, upc, &metapb.ExternalId{Type: proto.String("ISRC")}, &metapb.ExternalId{Type: proto.String("isrc"), Id: proto.String(" " + code + " ")}),
+			},
+		}}}, nil
+	})
+	if err != nil || len(tracks) != len(ids) {
+		t.Fatalf("native library: %d tracks, err=%v", len(tracks), err)
+	}
+	for i, want := range []string{code, "", code} {
+		if tracks[i].ID != ids[i].Base62() || tracks[i].ISRC != want {
+			t.Errorf("row %d: ID %q ISRC %q, want ID %q ISRC %q", i, tracks[i].ID, tracks[i].ISRC, ids[i].Base62(), want)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -69,6 +70,57 @@ func TestShadowFetchCleansExpiredCopiesBeforeENOSPC(t *testing.T) {
 			t.Errorf("protected copy %s: %v", key, err)
 		}
 	}
+}
+
+// Model a download that has been canceled but has not finished removing its
+// staging file. Close must join it and reject another compose racing shutdown.
+func TestShadowCloseJoinsCopyWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Server{closed: make(chan struct{}), shadow: newShadowState()}
+		started := make(chan context.Context, 1)
+		drain := make(chan struct{})
+		s.shadow.mu.Lock()
+		s.shadowFetch("active", func(ctx context.Context, _ *shadowCopy) (string, error) {
+			started <- ctx
+			<-drain
+			return "", context.Canceled
+		})
+		s.shadow.mu.Unlock()
+		ctx := <-started
+		closed := make(chan struct{})
+		go func() { s.Close(); close(closed) }()
+		synctest.Wait()
+		if ctx.Err() != context.Canceled {
+			t.Errorf("Close did not cancel the active copy: %v", ctx.Err())
+		}
+		select {
+		case <-closed:
+			t.Error("Close returned while the worker still owned its staging file")
+		default:
+		}
+
+		late := make(chan struct{})
+		s.shadow.mu.Lock()
+		s.shadowFetch("late", func(context.Context, *shadowCopy) (string, error) {
+			close(late)
+			return "", context.Canceled
+		})
+		s.shadow.mu.Unlock()
+		synctest.Wait()
+		select {
+		case <-late:
+			t.Error("shutdown admitted a new copy")
+		default:
+		}
+
+		close(drain)
+		<-closed
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		if len(s.shadow.busy) != 0 {
+			t.Errorf("workers still own keys after Close: %v", s.shadow.busy)
+		}
+	})
 }
 
 func TestShadowCopyAudioLimit(t *testing.T) {
@@ -145,5 +197,39 @@ func TestShadowPeerRejectsOversizedAudio(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Shutdown must be admission-atomic (#106): while Close has not yet shut the shadow
+// gate (it waits for sh.mu), nobody may see s.closed closed, because work admitted
+// after that signal is observable. Once Close has returned, nothing is admitted.
+func TestShadowCloseShutsAdmissionBeforeSignal(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "cache-item")
+	s := &Server{closed: make(chan struct{}), shadow: newShadowState()}
+	done := make(chan struct{})
+	s.shadow.mu.Lock()
+	go func() { s.Close(); close(done) }()
+	select {
+	case <-s.closed:
+		// Old order: the signal is visible while admission is still open.
+		s.shadowFetch("late", func(context.Context, *shadowCopy) (string, error) { return "", context.Canceled })
+		s.shadowNotifyPendingRegrid("lateGrid", local)
+		t.Errorf("s.closed was signalled before the shadow gate closed: copy admitted=%t, regrid admitted=%t",
+			s.shadow.busy["late"], s.shadow.copyTrackIDBusy[local])
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.shadow.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not finish")
+	}
+	s.shadow.mu.Lock()
+	s.shadowFetch("after", func(context.Context, *shadowCopy) (string, error) { return "", context.Canceled })
+	s.shadowNotifyPendingRegrid("afterGrid", local)
+	admitted := s.shadow.busy["after"] || s.shadow.copyTrackIDBusy[local]
+	s.shadow.mu.Unlock()
+	if admitted {
+		t.Error("work admitted after Close returned")
 	}
 }

@@ -72,17 +72,32 @@ class WifiSuppressionTest(unittest.TestCase):
         self.assertTrue(uikit_dialog.is_file(), f"{uikit_dialog} missing")
         uikit_dialog_content = uikit_dialog.read_text(encoding="utf-8")
         self.assertIn("cc.isCurrentCollectionStreaming", uikit_dialog_content)
-        self.assertIn('scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)', uikit_dialog_content)
-        self.assertNotIn(', false)', uikit_dialog_content.split('scReq.open(', 1)[1].split('\n', 1)[0])
-        self.assertTrue(uikit_dialog_content.index("http://127.0.0.1:8080/v1/enginex/ui") < uikit_dialog_content.index("selectField"))  # 5.4.0: selectRole -> selectField
+        # #438 (QA): the dialog is destroyed 250 ms after it closes, so the request is root's (see below), not its own.
+        self.assertNotIn("XMLHttpRequest", uikit_dialog_content)
+        self.assertIn("Planck && Planck.librarianController", uikit_dialog_content)
+        self.assertIn('root.scQueueSortSave(modelData.field, "", true)', uikit_dialog_content)
+        self.assertTrue(uikit_dialog_content.index("root.scQueueSortSave(") < uikit_dialog_content.index("selectField"))  # 5.4.0: selectRole -> selectField
 
         uikit_order = out / "en" / "Skins" / "UIKit" / "Elements" / "StatusBar" / "SortOrderButton.qml"
         self.assertTrue(uikit_order.is_file(), f"{uikit_order} missing")
         uikit_order_content = uikit_order.read_text(encoding="utf-8")
         self.assertIn("cc.isCurrentCollectionStreaming", uikit_order_content)
-        self.assertIn('scReq.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)', uikit_order_content)
-        self.assertNotIn(', false)', uikit_order_content.split('scReq.open(', 1)[1].split('\n', 1)[0])
-        self.assertTrue(uikit_order_content.index("http://127.0.0.1:8080/v1/enginex/ui") < uikit_order_content.index("toggleOrder"))
+        self.assertNotIn("XMLHttpRequest", uikit_order_content)
+        self.assertIn("Planck && Planck.librarianController", uikit_order_content)
+        self.assertIn('root.scQueueSortSave("", willBeAsc ? "asc" : "desc", true)', uikit_order_content)
+        self.assertTrue(uikit_order_content.index("root.scQueueSortSave(") < uikit_order_content.index("toggleOrder"))
+
+        # The one request both menus make: root's, asynchronous (a synchronous request would stop the GUI thread), and
+        # sent with the client's write sequence.
+        main_qml = out / "en" / "Skins" / "Embedded" / "EmbeddedMain.qml"
+        self.assertTrue(main_qml.is_file(), f"{main_qml} missing")
+        main_content = main_qml.read_text(encoding="utf-8")
+        saver = main_content.split("function scFlushSortSave() {", 1)[1].split("function scReloadStreamList(", 1)[0]
+        self.assertIn('x.open("POST", "http://127.0.0.1:8080/v1/enginex/ui", true)', saver)
+        self.assertNotIn(', false)', saver.split('x.open(', 1)[1].split('\n', 1)[0])
+        self.assertIn("X-UI-Write-Seq", saver)
+        self.assertIn("seq !== scSaveSeq", saver)
+        self.assertIn("Qt.callLater(scFlushSortSave)", main_content)
 
 
 if __name__ == "__main__":

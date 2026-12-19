@@ -5,6 +5,7 @@ package resourceguard
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -59,10 +60,21 @@ func applyTID(cfg Config, tid int) Report {
 		return rep
 	}
 
-	// 1. CPU 亲和性：优先 cfg.CPU，失败则降级到最后一个可用核，避开 CPU0。
-	if err := setAffinity(tid, cfg.CPU); err != nil {
-		fallback := fallbackCPU(tid, cfg.CPU)
-		msg := fmt.Sprintf("cpu%d unavailable (%v)", cfg.CPU, err)
+	// 1. CPU 亲和性：失败则降级到最后一个可用核，避开 CPU0。
+	want := cfg.CPU
+	var err error
+	if len(cfg.CPUs) > 0 {
+		want = cfg.CPUs[0]
+		err = setMultiAffinity(tid, cfg.CPUs)
+	} else {
+		err = setAffinity(tid, want)
+	}
+	if err != nil {
+		fallback := fallbackCPU(tid, want)
+		msg := fmt.Sprintf("cpu%d unavailable (%v)", want, err)
+		if len(cfg.CPUs) > 0 {
+			msg = fmt.Sprintf("cpus%v unavailable (%v)", cfg.CPUs, err)
+		}
 		if fallback >= 0 && setAffinity(tid, fallback) == nil {
 			msg += fmt.Sprintf(", fell back to cpu%d", fallback)
 		} else {
@@ -71,6 +83,9 @@ func applyTID(cfg Config, tid int) Report {
 		rep.Degraded = append(rep.Degraded, msg)
 	}
 	rep.CPUs = currentCPUs(tid)
+	if err == nil && len(cfg.CPUs) > 0 && !slices.Equal(rep.CPUs, cfg.CPUs) {
+		rep.Degraded = append(rep.Degraded, fmt.Sprintf("requested cpus%v, got %v", cfg.CPUs, rep.CPUs))
+	}
 
 	// 2. SCHED_IDLE / SCHED_BATCH (with nice set via sched_setattr).
 	if cfg.SchedIdle {
@@ -115,6 +130,21 @@ func applyTID(cfg Config, tid int) Report {
 		}
 	}
 	return rep
+}
+
+// Let Linux intersect the request with online CPUs and the task's cpuset.
+// The inherited affinity (e.g. CPUAffinity=3) is not that upper bound.
+func setMultiAffinity(tid int, cpus []int) error {
+	var set unix.CPUSet
+	for _, cpu := range cpus {
+		if cpu > 0 && cpu < maxCPUs {
+			set.Set(cpu)
+		}
+	}
+	if set.Count() == 0 {
+		return fmt.Errorf("no valid non-audio CPUs")
+	}
+	return unix.SchedSetaffinity(tid, &set)
 }
 
 func setAffinity(tid, cpu int) error {

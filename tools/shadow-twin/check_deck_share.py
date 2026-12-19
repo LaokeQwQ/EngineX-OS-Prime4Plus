@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end two-instance SC5000 ARM sandbox proof for deck-share acceptance 1, 2, 3.
 
-Runs inside SHADOW_TWIN_WORK=/var/tmp/deck-share-twin on Oracle-Batam-arm with:
+Runs inside SHADOW_TWIN_WORK=/var/tmp/deck-share-twin on an ARM build host with:
 - Real armhf Engine 5.3.0 + libengine-ui-hook.so + alsa-null-fixture.so + enginex-suite + UI packs
 - Isolated 3rd netns deck-share-srv (192.168.200.10) hosting real rclone serve webdav,
   real Samba smbd, and mock streaming endpoints for Deezer, NetEase, Spotify, Apple Music, SoundCloud

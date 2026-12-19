@@ -254,7 +254,14 @@ func blowfishKey(sngID string) []byte {
 	return key
 }
 
+// Bound a stalled body, not the duration of a progressing track (#336 S24).
+// The downloader has one slot shared by all pending tracks.
+const mediaIdleTimeout = 30 * time.Second
+
 func (s *Session) fetchDecrypt(ctx context.Context, srcURL, sngID, dst string) error {
+	// Cancel only this attempt: a fallback must still have the parent budget.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	req, err := http.NewRequestWithContext(ctx, "GET", srcURL, nil)
 	if err != nil {
 		return errors.New("deezer: invalid media URL")
@@ -279,7 +286,14 @@ func (s *Session) fetchDecrypt(ctx context.Context, srcURL, sngID, dst string) e
 	defer os.Remove(tmp)
 	defer f.Close()
 	cw := &countWriter{w: f}
-	if err := decryptStripe(transportReader{resp.Body}, cw, blowfishKey(sngID)); err != nil {
+	stalled := errors.New("deezer: media transfer stalled")
+	idle := time.AfterFunc(mediaIdleTimeout, func() { cancel(stalled) })
+	err = decryptStripe(transportReader{resp.Body, idle}, cw, blowfishKey(sngID))
+	idle.Stop()
+	if context.Cause(ctx) == stalled {
+		return stalled
+	}
+	if err != nil {
 		return err
 	}
 	if cw.n == 0 || (resp.ContentLength >= 0 && cw.n != resp.ContentLength) {
@@ -374,10 +388,17 @@ func (w *countWriter) Write(p []byte) (int, error) {
 
 // io.ReadFull also uses ErrUnexpectedEOF for a legitimate final partial
 // stripe. Preserve a transport's own ErrUnexpectedEOF as a hard failure.
-type transportReader struct{ io.Reader }
+type transportReader struct {
+	io.Reader
+	idle *time.Timer
+}
 
 func (r transportReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
+	// A slow reader may make progress without filling an entire stripe.
+	if n > 0 {
+		r.idle.Reset(mediaIdleTimeout)
+	}
 	if err == io.ErrUnexpectedEOF {
 		err = errors.New("deezer: truncated audio stream")
 	}

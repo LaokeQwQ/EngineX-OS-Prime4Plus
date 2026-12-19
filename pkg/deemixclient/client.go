@@ -54,6 +54,9 @@ type Client struct {
 	// PreferMP3 asks for 320k MP3 instead of FLAC; nil means FLAC. It is read per
 	// download so that the deck's setting applies at once.
 	PreferMP3 func() bool
+	// BeforeDownload is invoked before contacting the local downloader on an uncached
+	// track (used to start embedded deemixd on first use and block downloads in Club/Minimal/Ultra).
+	BeforeDownload func() error
 	// MaxCache bounds the files this client saved itself; 0 means no limit.
 	MaxCache int64
 	// MinFree also evicts while the volume has less free space (needs MaxCache).
@@ -165,6 +168,11 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 	// cached MP3, which is usually there because Deezer had no FLAC.
 	if dl := c.Cached(t.ID); dl != nil {
 		return dl, nil
+	}
+	if c.BeforeDownload != nil {
+		if err := c.BeforeDownload(); err != nil {
+			return nil, err
+		}
 	}
 	if c.Mode == "directory" {
 		dl, err := c.downloadDirectory(ctx, t, progress)

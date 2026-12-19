@@ -127,11 +127,11 @@ func checkFiles(t *testing.T, dir string, files []file) {
 	}
 }
 
-// modeCImage builds /data as mode C does: a fresh 64 MiB "data" image with files injected.
-func modeCImage(t *testing.T) (string, []file) {
+// modeCImageWithSize builds /data as mode C does: a fresh single-group "data" image with files injected.
+func modeCImageWithSize(t *testing.T, size int64) (string, []file) {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), "data-enginex.img")
-	img, err := ext4.Create(context.Background(), p, ext4.CreateOptions{Size: 64 << 20, Label: "data"})
+	img, err := ext4.Create(context.Background(), p, ext4.CreateOptions{Size: size, Label: "data"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +150,10 @@ func modeCImage(t *testing.T) (string, []file) {
 		t.Fatal(err)
 	}
 	return p, files
+}
+
+func modeCImage(t *testing.T) (string, []file) {
+	return modeCImageWithSize(t, 96<<20)
 }
 
 func copyTo(t *testing.T, src, dev string) {
@@ -297,10 +301,15 @@ func TestKernelGrowsDataToThePartition(t *testing.T) {
 		feature string // a feature the grown filesystem must carry
 	}{
 		{"mode C 64 MiB image (#244)", func(t *testing.T, dev string) []file {
-			img, files := modeCImage(t)
+			img, files := modeCImageWithSize(t, 64<<20)
 			copyTo(t, img, dev)
 			return files
 		}, "meta_bg"}, // no reserved GDT blocks: the kernel switches it to meta_bg
+		{"mode C 96 MiB image", func(t *testing.T, dev string) []file {
+			img, files := modeCImageWithSize(t, 96<<20)
+			copyTo(t, img, dev)
+			return files
+		}, "meta_bg"},
 		{"stock mkfs.ext4 256 MiB (#291)", func(t *testing.T, dev string) []file {
 			if out, code := sh(t, "mkfs.ext4", "-F", "-q", "-O", "encrypt", "-L", "data", "-b", "4096", dev, "65536"); code != 0 {
 				t.Fatalf("mkfs.ext4: %s", out)

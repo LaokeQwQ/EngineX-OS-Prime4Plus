@@ -1,0 +1,41 @@
+# SHA-256 of the official Engine OS images tools/buildhost/fetch-lab.sh downloads (lab-relative paths).
+# Gen-1 5.4.0 values match cmd/enginex-installer/restore_stock.go; Gen-2 5.4.0 values were measured from
+# the same CDN release (https://public.inmusiccdn.com/Engine/5.4.0/RELEASE/dfc200413d8b1d63/).
+# 5.3.0 and SC5000 5.0.4 values are retained for legacy regression sandboxes and QML fixture tests.
+884f4864a2280805795c9828b87a212573610988c53c7e34d5f03f5d1a8c8d13  fw-5.4.0/MIXSTREAMPRO-5.4.0-Update.img
+884f4864a2280805795c9828b87a212573610988c53c7e34d5f03f5d1a8c8d13  fw-5.4.0/PRIME2-5.4.0-Update.img
+884f4864a2280805795c9828b87a212573610988c53c7e34d5f03f5d1a8c8d13  fw-5.4.0/PRIME4-5.4.0-Update.img
+42bcc1df69dfc610edbd867351b785309c329f1acada83ee495fbce42849ea7f  fw-5.4.0/PRIMEGO-5.4.0-Update.img
+42bcc1df69dfc610edbd867351b785309c329f1acada83ee495fbce42849ea7f  fw-5.4.0/SC5000-5.4.0-Update.img
+42bcc1df69dfc610edbd867351b785309c329f1acada83ee495fbce42849ea7f  fw-5.4.0/SC5000M-5.4.0-Update.img
+8a157918f847e835667c5ae69af65ad48f3e3a69a4ae81ac00a3d42986c7a77c  fw-5.4.0/SC6000-5.4.0-Update.img
+8a157918f847e835667c5ae69af65ad48f3e3a69a4ae81ac00a3d42986c7a77c  fw-5.4.0/SC6000M-5.4.0-Update.img
+148e6be2198d0221b915ef4698e5051e8c3d1da3da9105747c98c3fb65b50a92  fw-5.4.0-gen2/MIXSTREAMPROGO-5.4.0-Update.img
+148e6be2198d0221b915ef4698e5051e8c3d1da3da9105747c98c3fb65b50a92  fw-5.4.0-gen2/MIXSTREAMPROPLUS-5.4.0-Update.img
+65d099e3718be18f9ad1cff241c11b9c50f60f10b5b84d9db1cc8c74b54ec004  fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0-gen2/PRIMEGOPLUS-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0-gen2/SCLIVE2-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0-gen2/SCLIVE4-5.4.0-Update.img
+65d099e3718be18f9ad1cff241c11b9c50f60f10b5b84d9db1cc8c74b54ec004  fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0/SCLIVE2-5.4.0-Update.img
+d125ea5742619e908a88421b879622333ca5ee7eaa8f870ffb3376ac9a5c394d  fw-5.4.0/SCLIVE4-5.4.0-Update.img
+8e49313be0ef338d5452631c5772ee5b1d72e076cae65bf69a6df8b5b210029f  fw-5.3.0/MIXSTREAMPRO-5.3.0-Update.img
+8e49313be0ef338d5452631c5772ee5b1d72e076cae65bf69a6df8b5b210029f  fw-5.3.0/PRIME2-5.3.0-Update.img
+8e49313be0ef338d5452631c5772ee5b1d72e076cae65bf69a6df8b5b210029f  fw-5.3.0/PRIME4-5.3.0-Update.img
+b6536da4d181d08dfa6b5c3a3b3e90cfaece889cfd7a28d013b3df1349a6c0a6  fw-5.3.0/PRIMEGO-5.3.0-Update.img
+b6536da4d181d08dfa6b5c3a3b3e90cfaece889cfd7a28d013b3df1349a6c0a6  fw-5.3.0/SC5000-5.3.0-Update.img
+b6536da4d181d08dfa6b5c3a3b3e90cfaece889cfd7a28d013b3df1349a6c0a6  fw-5.3.0/SC5000M-5.3.0-Update.img
+6d004688e643efeb1e430d06308dde255ebe77ff351fd3f168ed164af4ba57cd  fw-5.3.0/SC6000-5.3.0-Update.img
+6d004688e643efeb1e430d06308dde255ebe77ff351fd3f168ed164af4ba57cd  fw-5.3.0/SC6000M-5.3.0-Update.img
+cdf268a70cf18a1255254cc19bdcc8f85962f7b12b7f10643ddd167b110212c4  fw-5.3.0-gen2/MIXSTREAMPROGO-5.3.0-Update.img
+cdf268a70cf18a1255254cc19bdcc8f85962f7b12b7f10643ddd167b110212c4  fw-5.3.0-gen2/MIXSTREAMPROPLUS-5.3.0-Update.img
+9b025745f73f8390b88ab9ab9a4926afea7556bc7dc80f5288ee06cadb6d146b  fw-5.3.0-gen2/PRIME4G2-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0-gen2/PRIME4PLUS-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0-gen2/PRIMEGOPLUS-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0-gen2/SCLIVE2-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0-gen2/SCLIVE4-5.3.0-Update.img
+9b025745f73f8390b88ab9ab9a4926afea7556bc7dc80f5288ee06cadb6d146b  fw-5.3.0-gen2/SYSTEMONE-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0/SCLIVE2-5.3.0-Update.img
+bf5489d19d7ebd932b7408ab3e51e080648f557c52b78fe2c515929dc611ce7e  fw-5.3.0/SCLIVE4-5.3.0-Update.img
+52e8526bbfd273e5185b5d8c2a9cbe32436c3acd1c77dcfde97e40a34c5b24d7  fw/SC5000-5.0.4-Update.img

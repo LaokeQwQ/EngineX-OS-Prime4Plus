@@ -198,6 +198,8 @@ func artistSet(t providers.Track) map[string]bool {
 // tolerance. Catalogs hold duplicate uploads, so the closest duration wins.
 func MatchNearby(source providers.Track, candidates []providers.Track, toleranceMS int64) (providers.Track, error) {
 	title := SearchTitle(source.Title)
+	// SearchTitle strips "(Live)" for discovery, not for recording identity.
+	edition, code := version(source.Title), isrc(source.ISRC)
 	want := artistSet(source)
 	var best providers.Track
 	bestGap := int64(-1)
@@ -206,7 +208,10 @@ func MatchNearby(source providers.Track, candidates []providers.Track, tolerance
 		if gap < 0 {
 			gap = -gap
 		}
-		if c.ID == "" || title == "" || source.DurationMS <= 0 || c.DurationMS <= 0 || gap > toleranceMS || SearchTitle(c.Title) != title || version(c.Title) != version(source.Title) {
+		if c.ID == "" || title == "" || source.DurationMS <= 0 || c.DurationMS <= 0 || gap > toleranceMS || SearchTitle(c.Title) != title || version(c.Title) != edition {
+			continue
+		}
+		if code != "" && c.ISRC != "" && isrc(c.ISRC) != code {
 			continue
 		}
 		shared := false

@@ -11,13 +11,16 @@ htdemucs neural model instead on CUDA, Apple mps or CPU, in overlapping
 chunks; melody is the remainder there too, so the wire protocol is unchanged.
 """
 import importlib.util
+import inspect
 import argparse
 import ctypes
 import io
 import math
 import os
+import platform
 import queue
 import select
+import signal
 import struct
 import sys
 import threading
@@ -28,13 +31,12 @@ os.environ.setdefault('OPENBLAS_NUM_THREADS', '4')
 os.environ.setdefault('OMP_NUM_THREADS', '4')
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
-from scipy.fft import rfft, irfft
-from scipy.ndimage import median_filter
 
 MAX_HEADER = 8192
 MAX_BLOCK = 65536
 MAX_RATE = 192000
 BATCH = 64  # blocks separated together when they are already waiting
+AAC2_BATCH_FRAMES = 32768  # native Engine replies are encoded in large PyAV batches
 HISTORY = 17
 
 
@@ -110,8 +112,7 @@ class ReadAhead(Input):
         super().__init__(stream)
         self._cond = threading.Condition()
         self._chunks, self._queued, self._eof, self._limit = deque(), 0, False, limit
-        self._err = None
-        self._need_more = False
+        self._error = None
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -127,12 +128,13 @@ class ReadAhead(Input):
                     self._cond.notify_all()
                     while self._queued >= self._limit and not self._need_more:
                         self._cond.wait()
-        except (OSError, ValueError) as exc:
+        except Exception as exc:
             with self._cond:
-                self._err = exc
-        with self._cond:
-            self._eof = True
-            self._cond.notify_all()
+                self._error = exc
+        finally:
+            with self._cond:
+                self._eof = True
+                self._cond.notify_all()
 
     def _release(self, n):
         if n > 0:
@@ -151,8 +153,9 @@ class ReadAhead(Input):
                 self._cond.wait()
             self._need_more = False
             if not self._chunks:
-                if self._err is not None:
-                    raise self._err
+                # Deliver all buffered input first, just as a plain Input would.
+                if self._error is not None:
+                    raise self._error
                 return False
             while self._chunks:
                 self.buf += self._chunks.popleft()
@@ -226,6 +229,9 @@ class Separator:
         self.skip = n-h
         self.received = self.returned = 0
         self.finished = False
+        from scipy.fft import rfft, irfft
+        from scipy.ndimage import median_filter
+        self._rfft, self._irfft, self._median_filter = rfft, irfft, median_filter
         self.workers = int(os.environ.get('STEMS_WORKERS', '4'))
         f = np.fft.rfftfreq(n, 1/sample_rate)
         self.low = (1 / (1 + (f/220)**6)).astype(np.float32)
@@ -246,7 +252,7 @@ class Separator:
             # origin ends each window at its own frame; the outputs kept never
             # reach into the neighbouring bin.
             seg = np.ascontiguousarray(hist[start+early+1-HISTORY:].T)
-            flat = median_filter(seg.ravel(), size=HISTORY, origin=HISTORY//2, mode='nearest')
+            flat = self._median_filter(seg.ravel(), size=HISTORY, origin=HISTORY//2, mode='nearest')
             out[early:] = flat.reshape(seg.shape)[:, HISTORY-1:].T
         self.history = hist[-HISTORY:]
         return out
@@ -259,13 +265,13 @@ class Separator:
             return np.empty((4, self.channels, 0), np.float32)
         # Every complete window at once: (channels, frames, n).
         frames = sliding_window_view(self.pending, n, axis=1)[:, :count*h:h]
-        z = rfft(frames*self.window, workers=self.workers)
+        z = self._rfft(frames*self.window, workers=self.workers)
         mag = np.mean(abs(z), axis=0)
         harmonic = self._harmonic(mag)
         # Each frame's median across frequency, as one 1-D pass: 15 edge copies on
         # both sides of every row are exactly mode='nearest' for a 31-bin window.
         padded = np.pad(mag, ((0, 0), (15, 15)), mode='edge')
-        percussive = median_filter(padded.ravel(), size=31, mode='nearest').reshape(padded.shape)[:, 15:-15]
+        percussive = self._median_filter(padded.ravel(), size=31, mode='nearest').reshape(padded.shape)[:, 15:-15]
         p_mask = percussive**2 / (harmonic**2 + percussive**2 + 1e-20)
         h_mask = 1-p_mask
         bass_mask = h_mask*self.low
@@ -281,7 +287,7 @@ class Separator:
         melody_mask = 1-p_mask-bass_mask-vocal_mask
         # Canonical worker order; native output mapping is documented in PROTOCOL.md.
         masks = np.stack((vocal_mask, bass_mask, p_mask, melody_mask))
-        waves = irfft(masks[:, None]*z[None], n=n, workers=self.workers)*self.window
+        waves = self._irfft(masks[:, None]*z[None], n=n, workers=self.workers)*self.window
         pieces = []
         for i in range(count):
             self.ola += waves[:, :, i]
@@ -325,21 +331,49 @@ class Separator:
         return out
 
 
-# Aligned to htdemucs's native 7.8 s segment so single-segment chunks avoid
-# apply_model(split=True) double-splitting (1.73x wasted compute on 10 s chunks).
-CHUNK, OVERLAP = 7.8, 0.75  # seconds: htdemucs window and crossfade
+# Leave headroom for the half-second random shift on a standard 7.8 s HTDemucs
+# model so the common case needs only one inference per overlap-add window.
+CHUNK, OVERLAP = 7.0, 0.75  # seconds: htdemucs window and crossfade
 
 
 def demucs_mlx_available():
-    return sys.platform == 'darwin' and all(importlib.util.find_spec(m) for m in ('demucs_mlx', 'mlx'))
+    return (sys.platform == 'darwin' and platform.machine().lower() in ('arm64', 'aarch64')
+            and all(_module_available(m) for m in ('demucs_mlx', 'mlx')))
 
 
 def torch_demucs_available():
-    return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
+    return all(_module_available(m) for m in ('torch', 'demucs', 'julius'))
 
 
-def demucs_available():
-    return demucs_mlx_available() or torch_demucs_available()
+def _module_available(name):
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    return importlib.util.find_spec(name) is not None
+
+
+def preferred_engine():
+    name = os.environ.get('STEMS_DEMUCS_ENGINE', '').strip().lower()
+    if not name:
+        legacy = os.environ.get('STEMS_MLX', '').strip().lower()
+        if legacy in ('0', 'false', 'off', 'no'):
+            return 'torch'
+        return 'auto'
+    if name in ('0', 'false', 'off', 'no'):
+        name = 'torch'
+    if name not in ('auto', 'mlx', 'torch'):
+        raise ValueError('STEMS_DEMUCS_ENGINE must be auto, torch or mlx')
+    return name
+
+
+def available_engine():
+    name = preferred_engine()
+    if name in ('auto', 'mlx') and demucs_mlx_available():
+        return 'mlx'
+    if name in ('auto', 'torch') and torch_demucs_available():
+        return 'torch'
+    if name != 'auto':
+        raise ValueError(f'requested HTDemucs engine {name} is not available')
+    return None
 
 
 def torch_cuda_indexes(compute_caps):
@@ -383,10 +417,16 @@ def cuda_check():
 
 def resolve_backend(name):
     """auto|hpss|demucs|htdemucs -> hpss or htdemucs."""
-    if name == 'hpss' or (name == 'auto' and not demucs_available()):
+    if name in ('engine', 'official'):
+        if not find_engine_stems_bin():
+            raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+        return 'engine'
+    if name == 'hpss':
         return 'hpss'
-    if not demucs_available():
-        raise ValueError('the demucs backend needs: pip install demucs')
+    if not available_engine():
+        if name == 'auto':
+            return 'hpss'
+        raise ValueError('HTDemucs needs PyTorch + demucs, or demucs-mlx on Apple Silicon')
     return 'htdemucs'
 
 
@@ -507,6 +547,13 @@ def model_segment(model):
     return seg if seg > 0 else CHUNK
 
 
+def _demucs_needs_split(frames, segment_frames, model_rate, shifts):
+    # apply_model in demucs and demucs-mlx shifts BEFORE applying split.
+    # Each shifted invocation extends its own input by at most 0.5 seconds
+    # (not 0.5 seconds times the number of shifts).
+    return frames + (int(model_rate * 0.5) if shifts else 0) > segment_frames
+
+
 def _resample_np(x, src_rate, dst_rate):
     """Resample (..., n) float32 NumPy audio without requiring PyTorch."""
     src_rate, dst_rate = int(round(src_rate)), int(round(dst_rate))
@@ -517,35 +564,73 @@ def _resample_np(x, src_rate, dst_rate):
     return resample_poly(x, dst_rate // g, src_rate // g, axis=-1).astype(np.float32, copy=False)
 
 
-def load_demucs_mlx():
+def _mlx_attention_precision():
+    # demucs-mlx defaults attention layers to fp16; default to fp32 for PyTorch parity
+    # (set STEMS_MLX_ATTN=fp16 for faster fp16 attention or STEMS_MLX_ATTN=default for library default).
+    raw = os.environ.get('STEMS_MLX_ATTN', 'fp32').strip().lower()
+    return raw if raw in ('fp32', 'fp16') else None
+
+
+def _mlx_stem_array(value, channels):
+    a = np.asarray(value, dtype=np.float32)
+    while a.ndim > 2:
+        a = a[0]
+    if a.ndim == 2 and a.shape[0] != channels and a.shape[-1] == channels:
+        a = a.T
+    return a
+
+
+def load_demucs_mlx(allow_torch_fallback=None):
     """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
     global _model
     from demucs_mlx.api import Separator as MLXSeparator
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', 0.25, 0.0, 0.5)
     demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
     if _model is None or not isinstance(_model, MLXSeparator):
-        _model = MLXSeparator(model='htdemucs', shifts=demucs_shifts,
-                              overlap=demucs_overlap, split=False, progress=False)
+        kwargs = dict(model='htdemucs', shifts=demucs_shifts,
+                      overlap=demucs_overlap, split=False, progress=False)
+        attn = _mlx_attention_precision()
+        if attn is not None:
+            try:
+                if 'attention_precision' in inspect.signature(MLXSeparator.__init__).parameters:
+                    kwargs['attention_precision'] = attn
+            except (TypeError, ValueError):
+                pass
+        _model = MLXSeparator(**kwargs)
     sep = _model
     load_demucs.device = 'mlx'
-    seg_samples = int(round(model_segment(sep.model) * sep.samplerate))
+    seg_samples = int(model_segment(sep.model) * sep.samplerate)
+    if allow_torch_fallback is None:
+        allow_torch_fallback = preferred_engine() == 'auto' and torch_demucs_available()
+    fallback = {'torch': None}
 
     def separate(x, rate):
+        global _model
+        if fallback['torch'] is not None:
+            return fallback['torch'](x, rate)
         channels, n = x.shape
-        mix = np.ascontiguousarray(x, dtype=np.float32)
-        if channels == 1:
-            mix = np.repeat(mix, 2, axis=0)
-        rate = int(round(rate))
-        if rate != sep.samplerate:
-            mix = _resample_np(mix, rate, sep.samplerate)
-        use_split = mix.shape[-1] > seg_samples
-        if sep.split != use_split:
-            sep.update_parameter(split=use_split)
-        _, stems = sep.separate_tensor(mix)
-        y = np.stack([np.asarray(stems[s], dtype=np.float32) for s in ('vocals', 'bass', 'drums')])
-        if rate != sep.samplerate:
-            y = _resample_np(y, sep.samplerate, rate)
-        y = y[..., :n]
+        try:
+            mix = np.ascontiguousarray(x, dtype=np.float32)
+            if channels == 1:
+                mix = np.repeat(mix, 2, axis=0)
+            rate_i = int(round(rate))
+            if rate_i != sep.samplerate:
+                mix = _resample_np(mix, rate_i, sep.samplerate)
+            use_split = _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, demucs_shifts)
+            if sep.split != use_split:
+                sep.update_parameter(split=use_split)
+            _, stems = sep.separate_tensor(mix)
+            y = np.stack([_mlx_stem_array(stems[s], 2) for s in ('vocals', 'bass', 'drums')])
+            if rate_i != sep.samplerate:
+                y = _resample_np(y, sep.samplerate, rate_i)
+            y = y[..., :n]
+        except Exception as exc:
+            if not allow_torch_fallback:
+                raise
+            print('demucs-mlx failed (%s); using PyTorch' % (str(exc).splitlines() or [''])[0], file=sys.stderr)
+            _model = None
+            fallback['torch'] = _load_demucs_torch()
+            return fallback['torch'](x, rate)
         if y.shape[-1] < n:
             y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
         if channels == 1:
@@ -569,17 +654,8 @@ def _use_cuda_fp16(torch, device):
         return False
 
 
-def load_demucs():
-    """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
+def _load_demucs_torch():
     global _model
-    engine = os.environ.get('STEMS_DEMUCS_ENGINE', 'auto').strip().lower()
-    if engine in ('auto', 'mlx') and demucs_mlx_available():
-        try:
-            return load_demucs_mlx()
-        except Exception as exc:
-            if engine == 'mlx' or not torch_demucs_available():
-                raise
-            print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
     os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
     import torch
     from demucs.apply import apply_model
@@ -587,13 +663,13 @@ def load_demucs():
     from julius import resample_frac
     device = pick_device(torch)
     configure_torch_threads(torch)
-    if _model is None:
+    if _model is None or not hasattr(_model, 'sources'):
         _model = cached_htdemucs(get_model).to(device).eval()
     use_fp16 = _use_cuda_fp16(torch, device)
     load_demucs.device = 'cuda-fp16' if use_fp16 else device
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
-    seg_samples = int(round(model_segment(model) * model.samplerate))
+    seg_samples = int(model_segment(model) * model.samplerate)
     default_overlap = 0.1 if device == 'cpu' else 0.25
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', default_overlap, 0.0, 0.5)
     demucs_shifts = _env_int('STEMS_DEMUCS_SHIFTS', 1, 1, 5)
@@ -607,7 +683,7 @@ def load_demucs():
         if rate != model.samplerate:
             mix = resample_frac(mix, rate, model.samplerate)
         mix_len = mix.shape[-1] if hasattr(mix, 'shape') else int(round(n * model.samplerate / rate))
-        use_split = mix_len > seg_samples
+        use_split = _demucs_needs_split(mix_len, seg_samples, model.samplerate, demucs_shifts)
         with torch.no_grad():
             if use_fp16:
                 with torch.amp.autocast('cuda', dtype=torch.float16):
@@ -632,6 +708,20 @@ def load_demucs():
         # Canonical order; melody is the remainder so the stems sum to the input.
         return np.concatenate((y, (x - y.sum(axis=0))[None]))
     return separate
+
+
+def load_demucs():
+    """Returns separate(x (channels, n) float32, rate) -> (4, channels, n)."""
+    global _model
+    if available_engine() == 'mlx':
+        try:
+            return load_demucs_mlx()
+        except Exception as exc:
+            if preferred_engine() != 'auto' or not torch_demucs_available():
+                raise
+            _model = None
+            print('demucs-mlx unavailable, falling back to PyTorch: %s' % exc, file=sys.stderr)
+    return _load_demucs_torch()
 
 
 class DemucsSeparator:
@@ -709,6 +799,7 @@ class _ActiveWindowTracker:
         self.nplanes = 4 * channels
         self.max_frames = AAC_WINDOW_MAX * self.rate
         self.buckets = np.zeros((AAC_WINDOW_MAX, self.nplanes), dtype=np.float64)
+        self.lpf_tail = np.zeros((self.nplanes, 8), dtype=np.float64)
         self.frames = 0
         self.checked_sec = 0
         self.win_end = None
@@ -717,14 +808,20 @@ class _ActiveWindowTracker:
     def feed(self, chunk):
         if self.win_end is not None or self.frames >= self.max_frames or chunk.shape[-1] == 0:
             return
-        flat = chunk.reshape(self.nplanes, -1)
-        pos, total = 0, flat.shape[1]
+        flat = chunk.reshape(self.nplanes, -1).astype(np.float64, copy=False)
+        # Apply the same 8-tap moving-average low-pass filter as stems_encode.h se_check()
+        # so bright fs/8 intros whose low-pass power is zero are not selected.
+        ext = np.concatenate((self.lpf_tail, flat), axis=1)
+        cs = np.cumsum(ext, axis=1)
+        lpf = (cs[:, 8:] - cs[:, :-8]) / 8.0
+        self.lpf_tail = ext[:, -8:].copy()
+        pos, total = 0, lpf.shape[1]
         while pos < total and self.frames < self.max_frames:
             sec = self.frames // self.rate
             rem = self.rate - (self.frames % self.rate)
             take = min(total - pos, rem, self.max_frames - self.frames)
-            seg = flat[:, pos:pos + take]
-            self.buckets[sec] += np.sum(seg.astype(np.float64) ** 2, axis=1)
+            seg = lpf[:, pos:pos + take]
+            self.buckets[sec] += np.sum(seg * seg, axis=1)
             pos += take
             self.frames += take
             while self.checked_sec + AAC_WINDOW_LEN <= self.frames // self.rate:
@@ -750,14 +847,14 @@ def _aac_mode():
     return 0
 
 
-def engine_encoder(rate, channels):
+def engine_encoder(rate, channels, packed_stems=3):
     """#197: Engine's stems encode on this computer when the deck asked for it (ENGINEX_STEMS_AAC=1|2), else None."""
     if _aac_mode() == 0:
         return None
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from engine_aac import EngineEncoder
-        encoder = EngineEncoder(rate, channels)
+        encoder = EngineEncoder(rate, channels, packed_stems=4) if packed_stems == 4 else EngineEncoder(rate, channels)
     except Exception as e:  # no PyAV, a mono track, an unknown FFmpeg layout: the deck encodes as before
         print('AAC packets for the deck: off (%s)' % e, file=sys.stderr)
         return None
@@ -765,7 +862,580 @@ def engine_encoder(rate, channels):
     return encoder
 
 
+def _official_mod():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import official
+    return official
+
+
+
+def _engine_exe_name():
+    return _official_mod().exe_name()
+
+
+def _engine_candidates(home=None):
+    return _official_mod().candidate_paths(home=home)
+
+
+def find_engine_stems_bin(explicit=None):
+    """Find a user-supplied official stems-processor without downloading it."""
+    return _official_mod().find_official_processor(explicit=explicit)
+
+
+def _header_raw(stream):
+    raw = bytearray()
+    fields = {}
+    while True:
+        line = stream.readline(MAX_HEADER + 1)
+        if not line:
+            if not fields:
+                return None, b''
+            raise ValueError('truncated native header')
+        raw.extend(line)
+        if len(raw) > MAX_HEADER or not line.endswith(b'\n'):
+            raise ValueError('native header too large or unterminated')
+        line = line.rstrip(b'\r\n')
+        if not line:
+            return fields, bytes(raw)
+        key, sep, value = line.partition(b'=')
+        if not sep or not key or key in fields:
+            raise ValueError('invalid native header')
+        fields[key] = value
+
+
+def _native_env(native_bin):
+    env = os.environ.copy()
+    directory = os.path.dirname(os.path.abspath(native_bin))
+    if os.name == 'nt':
+        env['PATH'] = directory + os.pathsep + env.get('PATH', '')
+    else:
+        env['LD_LIBRARY_PATH'] = directory + os.pathsep + env.get('LD_LIBRARY_PATH', '')
+    return env
+
+
+class _MixFIFO:
+    def __init__(self, channels):
+        self.channels = channels
+        self._lock = threading.Lock()
+        self._chunks = deque()
+        self._off = 0
+        self._frames = 0
+
+    def push(self, x):
+        if x.size:
+            with self._lock:
+                self._chunks.append(x)
+                self._frames += x.shape[1]
+
+    def pop(self, frames):
+        with self._lock:
+            frames = min(frames, self._frames)
+            out = np.empty((self.channels, frames), np.float32)
+            copied = 0
+            while copied < frames:
+                chunk = self._chunks[0]
+                take = min(frames - copied, chunk.shape[1] - self._off)
+                out[:, copied:copied + take] = chunk[:, self._off:self._off + take]
+                copied += take
+                self._off += take
+                self._frames -= take
+                if self._off == chunk.shape[1]:
+                    self._chunks.popleft()
+                    self._off = 0
+            return out
+
+
+def _rewrite_num_threads(raw, threads):
+    """Replace or add numThreads while preserving every other init line byte-for-byte."""
+    lines = raw.splitlines(keepends=True)
+    if not lines or lines[-1].strip(b'\r\n'):
+        raise ValueError('native init header is not terminated')
+    blank = lines.pop()
+    replaced = False
+    for i, line in enumerate(lines):
+        if line.startswith(b'numThreads='):
+            newline = b'\r\n' if line.endswith(b'\r\n') else b'\n'
+            lines[i] = b'numThreads=' + str(threads).encode() + newline
+            replaced = True
+    if not replaced:
+        newline = b'\r\n' if any(line.endswith(b'\r\n') for line in lines) else b'\n'
+        lines.append(b'numThreads=' + str(threads).encode() + newline)
+    return b''.join(lines) + blank
+
+
+def _engine_threads():
+    raw = os.environ.get('ENGINEX_ENGINE_STEMS_THREADS', '').strip()
+    if not raw:
+        return min(4, os.cpu_count() or 1)
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return min(4, os.cpu_count() or 1)
+
+
+def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
+    """Relay Engine's stream to a user-installed official stems processor."""
+    import subprocess
+    off = _official_mod()
+    native_bin = find_engine_stems_bin(native_bin) or native_bin
+    if not native_bin or not os.path.isfile(native_bin):
+        raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+    ok, reason = off.check_binary_compatible(native_bin)
+    if not ok:
+        raise ValueError(reason)
+    hv = off.clean_version(hv if hv is not None else os.environ.get('ENGINEX_STEMS_HV'), '1.0.0')
+    pv = off.clean_version(pv if pv is not None else os.environ.get('ENGINEX_STEMS_PV'), '1.6.0')
+    packed_stems = 4 if os.environ.get('ENGINEX_STEMS_PACKED_STEMS', '').strip() == '4' else 3
+    cmd = off.launch_command(native_bin, ['-s', '-hv', hv, '-pv', pv])
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=1 << 20,
+                            env=_native_env(native_bin))
+    started = time.monotonic()
+    prep_done_at = None
+    state = {
+        'channels': 0,
+        'sample_rate': 0.0,
+        'max_block': 0,
+        'blocks_in': 0,
+        'frames_in': 0,
+        'input_done': False,
+        'mix': None,
+        'init_ready': threading.Event(),
+        'input_error': [],
+    }
+    output_lock = threading.Lock()
+    encoder_lock = threading.Lock()
+    encoder = None
+    encoder_thread = None
+    encoder_jobs = None
+    encoder_flush = object()
+    encoder_failed = False
+    encoder_last_end = [-1024]
+    flushing = [True]
+    aac_mode = _aac_mode()
+    active_window = None
+    pcm_omitted = False
+    pcm_omitted_at = 0.0
+    input_thread = None
+
+    def write_output(data, flush=True):
+        with output_lock:
+            dst.write(data)
+            if flush:
+                dst.flush()
+
+    def record(message, flush=False):
+        nonlocal encoder_last_end
+        with output_lock:
+            if len(message) >= 24 and message[0] == ord('P'):
+                pts, dur = struct.unpack_from('<qq', message, 8)
+                with encoder_lock:
+                    encoder_last_end[0] = pts + dur
+            header_write(dst, aac=len(message))
+            dst.write(message)
+            if flush or flushing[0]:
+                dst.flush()
+
+    def disable_encoder():
+        nonlocal encoder, encoder_failed
+        with encoder_lock:
+            encoder = None
+            encoder_failed = True
+        flushing[0] = True
+
+    def encode_batch(batch):
+        if batch is None or batch.shape[-1] == 0:
+            return
+        with encoder_lock:
+            current = encoder
+        if current is None:
+            return
+        try:
+            messages = current.encode(batch)
+            for message in messages:
+                record(message)
+            with output_lock:
+                dst.flush()
+        except Exception as exc:
+            print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
+            try:
+                record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
+            finally:
+                disable_encoder()
+
+    encoder_stopped = threading.Event()
+
+    def encoder_loop():
+        pending = []
+        pending_frames = 0
+        pending_replies = deque()  # (mode, chunk, raw_header, end_frame)
+
+        def drain_replies(force_all=False):
+            if not pending_replies:
+                return
+            with encoder_lock:
+                ok = encoder is not None and not encoder_failed
+                last_end = encoder_last_end[0]
+            buf = bytearray()
+            while pending_replies:
+                mode_r, chunk_r, raw_r, end_r = pending_replies[0]
+                if not force_all and ok and end_r > last_end:
+                    break
+                pending_replies.popleft()
+                n_r = chunk_r.shape[-1]
+                if mode_r == 'nopcm' and ok:
+                    buf.extend(b'returnFrames=' + str(n_r).encode() + b'\npcm=0\n\n')
+                else:
+                    buf.extend(raw_r)
+                    buf.extend(chunk_r.astype('<f4', copy=False).tobytes(order='C'))
+            if buf:
+                write_output(bytes(buf), flush=True)
+
+        def flush_pending(force_all=False):
+            nonlocal pending, pending_frames
+            if pending:
+                with encoder_lock:
+                    ok = encoder is not None and not encoder_failed
+                if ok:
+                    encode_batch(np.concatenate(pending, axis=2))
+                pending, pending_frames = [], 0
+            drain_replies(force_all=force_all)
+
+        try:
+            while True:
+                try:
+                    item = encoder_jobs.get(timeout=0.05 if pending else None)
+                except queue.Empty:
+                    flush_pending()
+                    continue
+                try:
+                    if item is None:
+                        flush_pending(force_all=False)
+                        with encoder_lock:
+                            current = encoder
+                            failed = encoder_failed
+                        if current is not None and not failed:
+                            try:
+                                for message in current.finish():
+                                    record(message)
+                                with output_lock:
+                                    dst.flush()
+                            except Exception as exc:
+                                print('AAC packets for the deck stopped: %s' % exc, file=sys.stderr)
+                                try:
+                                    record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0), flush=True)
+                                finally:
+                                    disable_encoder()
+                        drain_replies(force_all=True)
+                        return
+                    if isinstance(item, tuple) and len(item) == 2 and item[0] is encoder_flush:
+                        flush_pending()
+                        item[1].set()
+                        continue
+                    mode, chunk_item, raw_item, end_frame = item
+                    with encoder_lock:
+                        failed = encoder_failed or encoder is None
+                    pending_replies.append((mode, chunk_item, raw_item, end_frame))
+                    if failed:
+                        # Encoder already failed: emit in strict FIFO order without re-encoding.
+                        pending, pending_frames = [], 0
+                        drain_replies(force_all=True)
+                    else:
+                        pending.append(chunk_item)
+                        pending_frames += chunk_item.shape[-1]
+                        if pending_frames >= AAC2_BATCH_FRAMES:
+                            flush_pending()
+                finally:
+                    encoder_jobs.task_done()
+        except BaseException as exc:
+            print('AAC encoder thread exited unexpectedly: %s' % exc, file=sys.stderr)
+            disable_encoder()
+            try:
+                drain_replies(force_all=True)
+            except Exception:
+                pass
+            while True:
+                try:
+                    rem = encoder_jobs.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    if isinstance(rem, tuple) and len(rem) == 2 and rem[0] is encoder_flush:
+                        rem[1].set()
+                    elif isinstance(rem, tuple) and len(rem) == 4:
+                        _, chunk_r, raw_r, _ = rem
+                        try:
+                            write_output(raw_r + chunk_r.astype('<f4', copy=False).tobytes(order='C'), flush=True)
+                        except Exception:
+                            pass
+                finally:
+                    encoder_jobs.task_done()
+        finally:
+            encoder_stopped.set()
+
+    def put_encoder_job(item):
+        while True:
+            if encoder_stopped.is_set() or (encoder_thread is not None and not encoder_thread.is_alive()):
+                return False
+            try:
+                encoder_jobs.put(item, timeout=0.2)
+                return True
+            except queue.Full:
+                continue
+
+    def wait_encoder_flush():
+        ev = threading.Event()
+        if not put_encoder_job((encoder_flush, ev)):
+            return
+        while not ev.wait(0.2):
+            if encoder_stopped.is_set() or (encoder_thread is not None and not encoder_thread.is_alive()):
+                break
+
+    def start_encoder():
+        nonlocal encoder, encoder_thread, encoder_jobs, active_window
+        if encoder_thread is not None or aac_mode == 0 or state['channels'] != 2:
+            return
+        try:
+            current = engine_encoder(state['sample_rate'], state['channels'], packed_stems=packed_stems)
+        except TypeError:
+            # Allow test stubs matching the legacy 2-arg engine_encoder(rate, channels) signature.
+            current = engine_encoder(state['sample_rate'], state['channels'])
+        if current is None:
+            return
+        encoder = current
+        record(current.session(), flush=True)
+        flushing[0] = False
+        encoder_stopped.clear()
+        encoder_jobs = queue.Queue(maxsize=256)
+        encoder_thread = threading.Thread(target=encoder_loop, daemon=True)
+        encoder_thread.start()
+        if aac_mode == 2:
+            active_window = _ActiveWindowTracker(state['sample_rate'], state['channels'])
+
+    def stop_encoder():
+        if encoder_thread is None:
+            return
+        if not encoder_stopped.is_set() and encoder_thread.is_alive():
+            put_encoder_job(None)
+        encoder_thread.join(timeout=10)
+
+    def pump_in():
+        blocks_since_flush = 0
+        try:
+            fields, raw = _header_raw(src)
+            while fields == {}:  # stray blank lines before init (#38)
+                fields, raw = _header_raw(src)
+            if fields is None:
+                return
+            channels = int(fields[b'numChannels'])
+            sample_rate = float(fields[b'sampleRate'])
+            max_block = int(fields[b'maxBlockSize'])
+            if channels not in (1, 2) or not 8000 <= sample_rate <= MAX_RATE:
+                raise ValueError('unsupported channel count or sample rate')
+            if not 1 <= max_block <= MAX_BLOCK:
+                raise ValueError('unsupported block size')
+            threads = _engine_threads()
+            init_out = _rewrite_num_threads(raw, threads) if threads > 0 else raw
+            state.update(channels=channels, sample_rate=sample_rate, max_block=max_block,
+                         mix=_MixFIFO(channels))
+            proc.stdin.write(init_out)
+            proc.stdin.flush()
+            state['init_ready'].set()
+            while True:
+                fields, raw = _header_raw(src)
+                if fields is None:
+                    break
+                action = fields.get(b'action')
+                proc.stdin.write(raw)
+                if action == b'block':
+                    count = int(fields[b'numSamples'])
+                    if count < 0 or count > max_block:
+                        raise ValueError('invalid PCM frame count')
+                    payload = read_exact(src, count * channels * 4) if count else b''
+                    state['blocks_in'] += 1
+                    state['frames_in'] += count
+                    if payload:
+                        if packed_stems != 4:
+                            state['mix'].push(np.frombuffer(payload, dtype='<f4').reshape(channels, count))
+                        proc.stdin.write(payload)
+                    blocks_since_flush += 1
+                if action == b'done':
+                    state['input_done'] = True
+                if action == b'done' or blocks_since_flush >= 16 or not src.waiting():
+                    proc.stdin.flush()
+                    blocks_since_flush = 0
+                if action == b'done':
+                    break
+        except Exception as exc:
+            state['input_error'].append(exc)
+        finally:
+            state['init_ready'].set()
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    try:
+        input_thread = threading.Thread(target=pump_in, daemon=True)
+        input_thread.start()
+        return_channels = 0
+        sent_frames = 0
+        replies_out = 0
+        pending_zero = False
+        renderer_done = False
+        returned_frames = 0  # every frame the child answered, whatever its reply carried
+        while True:
+            fields, raw = _header_raw(proc.stdout)
+            if fields is None:
+                break
+            is_done = b'done' in fields
+            has_width = b'numReturnChannels' in fields
+            if has_width:
+                if not state['init_ready'].wait(30):
+                    raise TimeoutError('official stems processor did not receive init')
+                if state['input_error']:
+                    raise state['input_error'][0]
+                return_channels = int(fields[b'numReturnChannels'])
+                if return_channels != state['channels'] * 4:
+                    raise ValueError('official stems processor returned an unsupported channel count')
+                prep_done_at = time.monotonic()
+            if b'returnFrames' not in fields:
+                if not is_done:
+                    # Control headers (session, preparing, numReturnChannels) must be flushed
+                    # BEFORE start_encoder() emits 'S' so the deck pipeline has p.planes ready.
+                    write_output(raw, flush=True)
+                if has_width:
+                    start_encoder()
+                renderer_done = renderer_done or is_done
+                continue
+            if has_width:
+                start_encoder()
+            n = int(fields[b'returnFrames'])
+            if return_channels <= 0:
+                raise ValueError('official stems processor returned PCM before numReturnChannels')
+            if n < 0 or n > state['max_block']:
+                raise ValueError('official stems processor returned an invalid frame count')
+            returned_frames += n
+            pcm = fields.get(b'pcm') != b'0'
+            payload = b'' if not pcm or n == 0 else read_exact(proc.stdout, n * return_channels * 4)
+            chunk = None
+            if n and pcm and return_channels:
+                arr = np.frombuffer(payload, dtype='<f4').reshape(return_channels, n).copy()
+                if return_channels == state['channels'] * 4:
+                    chunk = arr.reshape(4, state['channels'], n)
+                    if packed_stems != 4:
+                        mix_n = state['mix'].pop(n)
+                        if mix_n.shape[1] != n:
+                            raise ValueError('official stems processor returned frames before input was queued')
+                        chunk[3] = mix_n - chunk[:3].sum(axis=0)
+                        payload = chunk.astype('<f4', copy=False).tobytes(order='C')
+                sent_frames += n
+            if n == 0:
+                if is_done:
+                    pending_zero = True
+                else:
+                    # Forward mid-stream returnFrames=0 immediately (official lookahead ticks).
+                    write_output(raw, flush=True)
+                    replies_out += 1
+                renderer_done = renderer_done or is_done
+                continue
+            if chunk is not None and encoder_thread is not None:
+                if active_window is not None and not pcm_omitted:
+                    if active_window.pcm_stop is not None and sent_frames - n >= active_window.pcm_stop:
+                        wait_encoder_flush()
+                        with encoder_lock:
+                            last_end = encoder_last_end[0]
+                            current = encoder
+                        if current is not None and active_window.can_omit_pcm(sent_frames - n, last_end):
+                            pcm_omitted = True
+                            pcm_omitted_at = (sent_frames - n) / max(state['sample_rate'], 1.0)
+                    if not pcm_omitted:
+                        active_window.feed(chunk)
+                with encoder_lock:
+                    enc_ok = encoder is not None and not encoder_failed
+                mode = 'nopcm' if (pcm_omitted and enc_ok) else 'pcm'
+                # Always keep replies on the single FIFO encoder queue while encoder_thread is running
+                # so encoder failure mid-batch can never reorder replies on stdout.
+                if not put_encoder_job((mode, chunk, raw, sent_frames)):
+                    encoder_thread.join(timeout=1)
+                    write_output(raw + (payload if payload else b''), flush=True)
+            else:
+                write_output(raw + (payload if payload else b''), flush=True)
+            replies_out += 1
+            renderer_done = renderer_done or is_done
+        input_thread.join(timeout=10)
+        if state['input_error']:
+            raise state['input_error'][0]
+        # Bound the wait after stdout EOF (a child that closed stdout and keeps working must not hold the
+        # bridge): the same 2 s terminate/kill policy as the cleanup below. Once the child has closed its output
+        # the accounting below decides whether the render is whole, so our own termination is not a failure.
+        # The exit status is kept: only a status that is our own TERM/KILL ending the child (a negative one, or one
+        # still unknown after the waits) counts as success. A positive status the child reports itself, even
+        # from its TERM handler, is its own failure (107 round 2).
+        try:
+            rc = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            try:
+                rc = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    rc = proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    rc = None
+            # Windows has no SIGKILL and reports positive process exit codes.
+            # Only forgive actual POSIX signal statuses after our bounded reap.
+            reap_signals = (-signal.SIGTERM, -signal.SIGKILL) if os.name == 'posix' else ()
+            if rc is None or rc in reap_signals:
+                rc = 0
+        if rc != 0:
+            raise ValueError('official stems processor exited with status %d' % rc)
+        # The input was complete (Engine sent done) but the child answered fewer frames: this is a short render,
+        # never a success. Raise before any padding or the final zero reply, so the deck's pipeline sees the
+        # renderer end without its final reply and finishes the session itself.
+        if state['input_done'] and returned_frames < state['frames_in']:
+            raise ValueError('official stems processor returned %d of %d frames' % (returned_frames, state['frames_in']))
+        stop_encoder()
+        if return_channels > 0 and (renderer_done or pending_zero or sent_frames > 0):
+            # pipeline.go marks p.final when returnFrames=0 arrives with replies > blocks.
+            while replies_out < state['blocks_in']:
+                write_output(b'returnFrames=0\n\n', flush=True)
+                replies_out += 1
+            write_output(b'returnFrames=0\n\n', flush=True)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+        if input_thread is not None and input_thread.is_alive():
+            input_thread.join(timeout=1)
+        if encoder_thread is not None and encoder_thread.is_alive():
+            try:
+                put_encoder_job(None)
+                encoder_thread.join(timeout=5)
+            except Exception:
+                pass
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream and not stream.closed:
+                    stream.close()
+            except OSError:
+                pass
+        now = time.monotonic()
+        prep = (prep_done_at - started) if prep_done_at is not None else 0.0
+        elapsed = now - started
+        print('render: engine prep=%.3f run=%.3f aac2_at=%.3f packed_stems=%d frames=%d' %
+              (prep, elapsed, pcm_omitted_at, packed_stems, sent_frames), file=sys.stderr)
+
 def serve(src, dst, backend='hpss'):
+    if backend == 'engine':
+        return serve_engine_native(os.environ.get('ENGINEX_ENGINE_STEMS_BIN') or os.environ.get('ENGINEX_STEMS_OFFICIAL_BIN') or os.environ.get('ENGINEX_NATIVE_STEMS_BIN'), src, dst)
     # The original parent treats initReply/ack/feedback/reply as log labels;
     # they are not required keys on the wire.
     header_write(dst, session='FFFFFFFFFFFFFFFF')
@@ -824,21 +1494,23 @@ def serve(src, dst, backend='hpss'):
     if encoder:
         record(encoder.session())  # before the first stems: the deck knows at once that packets will come
 
+    def encoded_packets(chunk):
+        nonlocal encoder
+        try:
+            yield from (encoder.finish() if chunk is None else encoder.encode(chunk))
+        except Exception as e:  # the deck then encodes the rest itself
+            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
+            encoder = None
+            yield struct.pack('<cBHIQ', b'E', 0, 0, 0, 0)
+
     def encode(chunk):
         """Engine's encode of one reply's stems (chunk None: the tail and the end message)."""
-        nonlocal encoder
         if encoder is None:
             return
         t = time.monotonic()
-        try:
-            for m in (encoder.finish() if chunk is None else encoder.encode(chunk)):
-                record(m)
-        except (BrokenPipeError, OSError):
-            raise
-        except Exception as e:  # the deck then encodes the rest itself
-            print('AAC packets for the deck stopped: %s' % e, file=sys.stderr)
-            record(struct.pack('<cBHIQ', b'E', 0, 0, 0, 0))
-            encoder = None
+        # A codec error can fall back to PCM. A failed transport cannot.
+        for message in encoded_packets(chunk):
+            record(message)
         clock['encode'] += time.monotonic() - t
 
     def write_reply_bytes(chunk, omit_pcm):
@@ -859,7 +1531,11 @@ def serve(src, dst, backend='hpss'):
     encode_err = [None]
     encode_dead = threading.Event()
 
+    encoder_error = None
+    failed = threading.Event()
+
     def encoding():
+        nonlocal encoder_error
         try:
             while True:
                 item = jobs.get()
@@ -868,43 +1544,40 @@ def serve(src, dst, backend='hpss'):
                         encode(None)
                         return
                     mode, chunk = item
-                    if mode == 'zero':
+                    if mode == 'barrier':
+                        chunk.set()
+                    elif mode == 'zero':
                         write_reply_bytes(chunk, False)
-                        continue
-                    encode(chunk)
-                    if mode == 'nopcm':
-                        write_reply_bytes(chunk, encoder is not None)
+                    else:
+                        encode(chunk)
+                        if mode == 'nopcm':
+                            write_reply_bytes(chunk, encoder is not None)
                 finally:
                     jobs.task_done()
         except BaseException as exc:
-            encode_err[0] = exc
-            encode_dead.set()
-            while True:
-                try:
-                    jobs.get_nowait()
-                except queue.Empty:
-                    break
-                else:
-                    jobs.task_done()
+            encoder_error = exc
+            failed.set()
 
-    def put_job(item):
+    def check_encoder():
+        if failed.is_set():
+            raise encoder_error
+
+    def submit(item):
         while True:
-            if encode_dead.is_set():
-                raise encode_err[0]
+            check_encoder()
             try:
                 jobs.put(item, timeout=0.1)
                 return
             except queue.Full:
-                continue
+                pass
 
-    def join_jobs():
-        while True:
-            if encode_dead.is_set():
-                raise encode_err[0]
-            with jobs.all_tasks_done:
-                if not jobs.unfinished_tasks:
-                    return
-                jobs.all_tasks_done.wait(timeout=0.1)
+    def wait_for_packets():
+        # A FIFO marker waits only for work submitted so far. Unlike Queue.join,
+        # it also lets us observe the encoder dying with unprocessed jobs.
+        done = threading.Event()
+        submit(('barrier', done))
+        while not done.wait(0.1):
+            check_encoder()
 
     env_thread = os.environ.get('STEMS_ENCODE_THREAD')
     if env_thread is not None and env_thread.strip():
@@ -920,17 +1593,17 @@ def serve(src, dst, backend='hpss'):
     sent_frames = 0
     pcm_omitted = False
     pcm_omitted_at = None
+    win_flushed = False
 
     def reply(frames):
-        nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at
-        if encode_dead.is_set():
-            raise encode_err[0]
+        nonlocal queued, sent_frames, pcm_omitted, pcm_omitted_at, win_flushed
+        check_encoder()
         chunk = queued[:, :, :frames]
         queued = queued[:, :, frames:]
         n = chunk.shape[-1]
         if n == 0:
             if pcm_omitted and encoder_thread and encoder_thread.is_alive():
-                put_job(('zero', chunk))
+                submit(('zero', chunk))
                 return
             write_reply_bytes(chunk, False)
             if not encoder_thread:
@@ -938,17 +1611,21 @@ def serve(src, dst, backend='hpss'):
                 dst.flush()
                 clock['send'] += time.monotonic() - t
             return
-        if win_tracker is not None and not pcm_omitted and win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
-            if encoder_thread:
-                join_jobs()  # flush check-window AAC packets before switching to pcm=0
-            with lock:
-                last_end = encoder_last_end[0]
-            if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
-                pcm_omitted = True
-                pcm_omitted_at = sent_frames / sample_rate
+        if win_tracker is not None and not pcm_omitted and win_tracker.win_end is not None:
+            if encoder_thread and not win_flushed and sent_frames >= win_tracker.win_end:
+                wait_for_packets()  # flush check-window AAC packets 1s before pcm_stop so the deck verifies early
+                win_flushed = True
+            if win_tracker.pcm_stop is not None and sent_frames >= win_tracker.pcm_stop:
+                if encoder_thread:
+                    wait_for_packets()  # ensure packets through win_end are flushed before switching to pcm=0
+                with lock:
+                    last_end = encoder_last_end[0]
+                if encoder is not None and win_tracker.can_omit_pcm(sent_frames, last_end):
+                    pcm_omitted = True
+                    pcm_omitted_at = sent_frames / sample_rate
         if pcm_omitted:
             if encoder_thread:
-                put_job(('nopcm', chunk))
+                submit(('nopcm', chunk))
             else:
                 encode(chunk)
                 write_reply_bytes(chunk, encoder is not None)
@@ -962,7 +1639,7 @@ def serve(src, dst, backend='hpss'):
         write_reply_bytes(chunk, False)
         if encoder:
             if encoder_thread:
-                put_job(('pcm', chunk))
+                submit(('pcm', chunk))
             else:
                 encode(chunk)
         if not encoder_thread:
@@ -1008,10 +1685,9 @@ def serve(src, dst, backend='hpss'):
             while queued.shape[-1]:
                 reply(max_block)
             if encoder_thread:
-                put_job(None)  # the tail and the end message, after every packet
+                submit(None)  # the tail and the end message, after every packet
                 encoder_thread.join()
-                if encode_dead.is_set():
-                    raise encode_err[0]
+                check_encoder()
             else:
                 encode(None)
             reply(0)
@@ -1026,19 +1702,214 @@ def serve(src, dst, backend='hpss'):
             fields = timed('wait', header_read, src)
 
 
+# Live seek/slide processing (#197). Unlike a whole-track stream, each request
+# owns its context: never retain PCM, overlap or a crossfade across generations.
+_SEGMENT_REQUEST = struct.Struct('<4sHHQqqIHHIIII')
+_SEGMENT_REPLY = struct.Struct('<4sHHQqIIHBBI')
+_SEGMENT_LIMIT = 32 << 20
+
+
+def _load_engine_segment(explicit, hv, pv):
+    """Resolve once. A native 'done' ends the session, so start a short one
+    per segment. EXLS has no deck handshake: as in render.py use standalone
+    mode only. A processor requiring a deck, or a short render, is an error.
+    """
+    import subprocess
+    native_bin = find_engine_stems_bin(explicit)
+    if not native_bin:
+        raise ValueError('no compatible official stems-processor found')
+    off = _official_mod()
+    hv = off.clean_version(hv or os.environ.get('ENGINEX_STEMS_HV'), '1.0.0')
+    pv = off.clean_version(pv or os.environ.get('ENGINEX_STEMS_PV'), '1.6.0')
+    cmd = off.launch_command(native_bin, ['-s', '-hv', hv, '-pv', pv])
+    env = _native_env(native_bin)
+    block = 1024
+
+    def separate(x, rate):
+        channels, frames = x.shape
+        stems = np.empty((4, channels, frames), np.float32)
+        errors = []
+
+        def send():
+            # Drain replies concurrently: a segment exceeds the OS pipe size.
+            try:
+                with proc.stdin as stream:
+                    header_write(stream, version=pv, time=int(time.time()),
+                                 numChannels=channels, sampleRate=rate, maxBlockSize=block,
+                                 highQuality=1, residual=0, numThreads=_engine_threads() or 1,
+                                 session='FFFFFFFFFFFFFFFF')
+                    for i in range(0, frames, block):
+                        chunk = x[:, i:i+block]
+                        header_write(stream, action='block', numSamples=chunk.shape[1])
+                        stream.write(chunk.astype('<f4', copy=False).tobytes())
+                    header_write(stream, action='done')
+            except Exception as exc:
+                errors.append(exc)
+
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env) as proc:
+            writer = threading.Thread(target=send, daemon=True)
+            watchdog = threading.Timer(30, proc.kill)
+            try:
+                watchdog.start()
+                writer.start()
+                ready = False
+                received = 0
+                while True:
+                    fields = header_read(proc.stdout)
+                    if fields is None:
+                        break
+                    if (b'error' in fields or fields.get(b'preparing') == b'failed'
+                            or fields.get(b'done') in (b'0', b'false', b'failed')):
+                        raise ValueError('native segment rejected')
+                    if b'numReturnChannels' in fields:
+                        if int(fields[b'numReturnChannels']) != channels * 4:
+                            raise ValueError('bad native segment channel count')
+                        ready = True
+                    if b'returnFrames' not in fields:
+                        continue
+                    n = int(fields[b'returnFrames'])
+                    if (not ready or not 0 <= n <= block or received + n > frames
+                            or (n and fields.get(b'pcm') == b'0')):
+                        raise ValueError('invalid native segment PCM')
+                    data = read_exact(proc.stdout, n * channels * 4 * 4)
+                    stems[:, :, received:received+n] = np.frombuffer(data, '<f4').reshape(4, channels, n)
+                    received += n
+                rc = proc.wait()
+                writer.join()
+                if errors or rc or received != frames:
+                    raise ValueError('native segment failed: exit %d, %d/%d frames' %
+                                     (rc, received, frames))
+                return stems
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                if writer.is_alive():
+                    writer.join()
+
+    return separate
+
+
+def _segment_pcm(separate, pcm, rate, channels, left, core, packed):
+    x = np.frombuffer(pcm, '<i2').reshape(-1, channels).T.astype(np.float32, order='C')
+    x *= 1.0 / 32768.0
+    # Use the loaded callable directly, not the whole-track chunker. Both
+    # implementations already check _demucs_needs_split after resampling.
+    y = np.asarray(separate(x, rate))
+    if y.ndim != 3 or y.shape[0] not in (packed, 4) or y.shape[1:] != x.shape:
+        raise ValueError('wrong segment dimensions')
+    planes = y[:packed, :, left:left+core].transpose(0, 2, 1)
+    if not np.isfinite(planes).all():
+        raise ValueError('non-finite segment')
+    return np.rint(np.clip(planes, -1, 1) * 32767.0).astype('<i2').tobytes()
+
+
+def serve_segments(src, dst, separate, packed_stems=3):
+    """One EXLR per complete EXLS header. Only a fully consumed request
+    permits recovery; never guess where the next header starts in PCM.
+    """
+    while True:
+        first = src.read(1)
+        if not first:
+            return
+        try:
+            raw = first + read_exact(src, _SEGMENT_REQUEST.size - 1)
+        except ValueError as exc:
+            raise ValueError('truncated EXLS header') from exc
+        (magic, version, flags, generation, start, total, rate, channels,
+         reserved, left, right, core, reserved2) = _SEGMENT_REQUEST.unpack(raw)
+
+        def reply(status, data=b''):
+            head = _SEGMENT_REPLY.pack(b'EXLR', 1, status, generation, start, core,
+                                       rate, channels, packed_stems, 0, len(data))
+            for buf in (head, data):
+                view = memoryview(buf)
+                while view:  # unbuffered "python -u" pipes can write short
+                    n = dst.write(view)
+                    if not n or n < 0:
+                        raise BrokenPipeError('short segment write')
+                    view = view[n:]
+            dst.flush()
+
+        frames = left + core + right
+        size = frames * channels * 2
+        try:
+            if (magic != b'EXLS' or version != 1 or flags or reserved or reserved2
+                    or channels not in (1, 2) or not 8000 <= rate <= MAX_RATE
+                    or not core or start < left or start + core + right > total
+                    or frames > 60 * rate or size > _SEGMENT_LIMIT
+                    or core * channels * packed_stems * 2 > _SEGMENT_LIMIT):
+                raise ValueError('invalid or oversized EXLS segment')
+            pcm = read_exact(src, size)
+        except ValueError:
+            reply(1)
+            raise
+        try:
+            data = _segment_pcm(separate, pcm, rate, channels, left, core, packed_stems)
+        except Exception as exc:
+            print('stems segment:', str(exc), file=sys.stderr)
+            reply(2)
+        else:
+            reply(0, data)
+            del data
+        del pcm  # Keep the model warm, not the last request or its samples.
+
+
+def _segment_main(args):
+    from contextlib import redirect_stdout
+    dst = sys.stdout.buffer
+    try:
+        # Keep diagnostics from model imports/loading off the binary pipe.
+        with redirect_stdout(sys.stderr):
+            if args.backend in ('engine', 'official'):
+                separate = _load_engine_segment(args.engine_stems_bin, args.hv, args.pv)
+                packed = 4
+            else:
+                if args.backend == 'hpss' or resolve_backend(args.backend) != 'htdemucs':
+                    raise ValueError('segment server requires external neural or official compute, not hpss')
+                separate = load_demucs()  # Includes MLX selection and PyTorch fallback.
+                packed = 3
+            serve_segments(sys.stdin.buffer, dst, separate, packed)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        print('stems segment server:', str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-s', action='store_true')
     parser.add_argument('-hv')
     parser.add_argument('-pv')
+    parser.add_argument('--segment-server', action='store_true',
+                        help='serve EXLS v1 segments on stdio (neural or official only)')
     parser.add_argument('--backend', default=os.environ.get('ENGINEX_STEMS_BACKEND', 'hpss'),
-                        choices=('auto', 'hpss', 'demucs', 'htdemucs'))
+                        choices=('auto', 'hpss', 'demucs', 'htdemucs', 'engine', 'official'))
+    parser.add_argument('--engine-stems-bin', '--official-bin', dest='engine_stems_bin',
+                        help='path to a user-installed official stems-processor')
+    parser.add_argument('--print-engine-bin', action='store_true', help='print the detected official stems-processor path')
+    parser.add_argument('--extract-official', metavar='PATH_OR_URL',
+                        help='extract official stems-processor from a user-supplied package/installer/image/URL into --official-dest and print the path')
+    parser.add_argument('--official-dest', metavar='DIR',
+                        help='destination directory for --extract-official (default ~/.enginex-stems/official)')
+    parser.add_argument('--official-sha256', metavar='HEX',
+                        help='optional expected SHA-256 hex digest for --extract-official')
+    parser.add_argument('--engine', choices=('auto', 'torch', 'mlx'),
+                        help='HTDemucs implementation; overrides STEMS_DEMUCS_ENGINE')
+    parser.add_argument('--print-engine', action='store_true', help='print the available HTDemucs engine and exit')
     parser.add_argument('--print-backend', action='store_true', help='print hpss or htdemucs and exit')
     parser.add_argument('--torch-index', metavar='CAPS',
                         help="print the PyTorch CUDA wheel indexes for nvidia-smi's compute_cap output and exit")
     parser.add_argument('--cuda-check', action='store_true',
                         help="print 'ok' or, in one line, why PyTorch cannot use CUDA; exit 0")
     args = parser.parse_args()
+    if args.engine is not None:
+        os.environ['STEMS_DEMUCS_ENGINE'] = args.engine
+    if args.segment_server:
+        return _segment_main(args)
     if args.torch_index is not None:
         print(' '.join(torch_cuda_indexes(args.torch_index)))
         return 0
@@ -1049,6 +1920,28 @@ def main():
             print('the CUDA check failed: %s' % (str(exc).splitlines() or [''])[0])
         return 0
     try:
+        if args.extract_official:
+            installed = _official_mod().extract_official_processor(
+                args.extract_official, dest_dir=args.official_dest,
+                expected_sha256=args.official_sha256)
+            print(installed)
+            return 0
+        if args.print_engine_bin:
+            path = find_engine_stems_bin(args.engine_stems_bin)
+            if not path:
+                raise ValueError('official Engine stems-processor was not found; install Engine DJ Desktop Stems or pass --engine-stems-bin')
+            print(path)
+            return 0
+        if args.print_engine:
+            engine = available_engine()
+            if engine is None:
+                raise ValueError('no HTDemucs engine is available')
+            print(engine)
+            return 0
+        if args.engine_stems_bin:
+            os.environ['ENGINEX_ENGINE_STEMS_BIN'] = args.engine_stems_bin
+        if args.backend == 'official':
+            args.backend = 'engine'
         backend = resolve_backend(args.backend)
         if args.print_backend:
             print(backend)

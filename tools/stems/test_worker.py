@@ -1,15 +1,17 @@
 import io
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import numpy as np
 import worker
 from worker import (DemucsSeparator, Input, Separator, configure_torch_threads,
-                    header_read, resolve_backend, serve)
+                    AAC2_BATCH_FRAMES, header_read, resolve_backend, serve, serve_engine_native)
 from render import run
 
 WORKER_PY = str(Path(__file__).with_name('worker.py'))
@@ -101,6 +103,328 @@ class WorkerTests(unittest.TestCase):
                        channels,48000,output.append)
             self.assertEqual(result['input_frames'],4381)
             np.testing.assert_allclose(np.concatenate(output,axis=2).sum(axis=0),x,atol=2e-6)
+
+    def test_native_bridge_discards_child_stderr_and_finishes_after_width(self):
+        class FakeStdin:
+            closed = False
+
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.BytesIO(
+                    b'session=FAKE\n\n'
+                    b'preparing=ready\n\n'
+                    b'numReturnChannels=8\n\n'
+                    b'returnFrames=1\n\n' + bytes(32) +
+                    b'done=1\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        request = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=4\n\n'
+                   b'action=block\nnumSamples=1\n\n' + bytes(8) +
+                   b'action=done\n\n')
+        with tempfile.TemporaryDirectory() as td:
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            process = FakeProcess()
+            with mock.patch('subprocess.Popen', return_value=process) as popen:
+                out = io.BytesIO()
+                serve_engine_native(str(native), Input(io.BytesIO(request)), out)
+        self.assertIs(popen.call_args.kwargs['stderr'], subprocess.DEVNULL)
+        self.assertIn(b'numReturnChannels=8\n\n', out.getvalue())
+        self.assertTrue(out.getvalue().endswith(b'returnFrames=0\n\n'))
+
+    def test_native_bridge_forwards_session_before_waiting_for_init(self):
+        gate = threading.Event()
+
+        class GatedInput:
+            def __init__(self, data):
+                self.buf = io.BytesIO(data)
+                self.first = True
+
+            def readline(self, limit=-1):
+                if self.first:
+                    self.first = False
+                    gate.wait(2)
+                return self.buf.readline(limit)
+
+            def read(self, count):
+                return self.buf.read(count)
+
+            def waiting(self):
+                at = self.buf.tell()
+                value = self.buf.read(1)
+                self.buf.seek(at)
+                return bool(value)
+
+        class GateOutput(io.BytesIO):
+            def write(self, data):
+                if b'session=deadbeef' in data:
+                    gate.set()
+                return super().write(data)
+
+        class FakeStdin:
+            closed = False
+
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.BytesIO(
+                    b'session=deadbeef\n\n'
+                    b'preparing=ready\n\n'
+                    b'numReturnChannels=8\n\n'
+                    b'returnFrames=1\n\n' + bytes(32) +
+                    b'done=true\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        request = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=4\n\n'
+                   b'action=block\nnumSamples=1\n\n' + bytes(8) +
+                   b'action=done\n\n')
+        with tempfile.TemporaryDirectory() as td:
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            output = GateOutput()
+            with mock.patch('subprocess.Popen', return_value=FakeProcess()):
+                thread = threading.Thread(target=serve_engine_native,
+                                          args=(str(native), GatedInput(request), output), daemon=True)
+                thread.start()
+                thread.join(2)
+                self.assertFalse(thread.is_alive(), 'native bridge waited for init before forwarding session')
+        data = output.getvalue()
+        self.assertTrue(data.startswith(b'session=deadbeef\n\n'))
+        self.assertLess(data.index(b'numReturnChannels=8\n\n'), data.rindex(b'returnFrames=0\n\n'))
+
+    def test_native_bridge_rebuilds_melody_from_writable_pcm(self):
+        class FakeStdin:
+            closed = False
+
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        stems = np.zeros((4, 2, 2), np.float32)
+        stems[0] = 1
+        stems[1] = 2
+        stems[2] = 3
+        stems[3] = 99
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.BytesIO(
+                    b'session=residual\n\n'
+                    b'preparing=ready\n\n'
+                    b'numReturnChannels=8\n\n'
+                    b'returnFrames=2\n\n' + stems.astype('<f4').tobytes() +
+                    b'done=true\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        input_pcm = np.array([[10, 20], [30, 40]], np.float32)
+        request = (b'numChannels=2\nsampleRate=44100\nmaxBlockSize=4\n\n'
+                   b'action=block\nnumSamples=2\n\n' + input_pcm.astype('<f4').tobytes() +
+                   b'action=done\n\n')
+        with tempfile.TemporaryDirectory() as td, mock.patch('subprocess.Popen', return_value=FakeProcess()):
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            output = io.BytesIO()
+            serve_engine_native(str(native), Input(io.BytesIO(request)), output)
+        stream = io.BytesIO(output.getvalue())
+        while True:
+            fields = header_read(stream)
+            if fields is None:
+                self.fail('native bridge omitted the PCM reply')
+            if b'returnFrames' in fields:
+                count = int(fields[b'returnFrames'])
+                reply = np.frombuffer(stream.read(count * 8 * 4), '<f4').reshape(4, 2, count)
+                break
+        np.testing.assert_allclose(reply[3], input_pcm - 6, atol=1e-6)
+
+    def test_native_bridge_rewrites_threads_and_preserves_proof(self):
+        class FakeStdin:
+            closed = False
+
+            def __init__(self):
+                self.data = bytearray()
+
+            def write(self, data):
+                self.data.extend(data)
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                self.stdout = io.BytesIO(
+                    b'session=threads\n\n'
+                    b'preparing=ready\n\n'
+                    b'numReturnChannels=8\n\n'
+                    b'done=true\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        process = FakeProcess()
+        request = (b'proof=keep-me\nnumChannels=2\nsampleRate=44100\nmaxBlockSize=4\n'
+                   b'numThreads=1\n\naction=done\n\n')
+        with tempfile.TemporaryDirectory() as td, mock.patch('subprocess.Popen', return_value=process), \
+                mock.patch.dict(os.environ, {'ENGINEX_ENGINE_STEMS_THREADS': '3'}):
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            serve_engine_native(str(native), Input(io.BytesIO(request)), io.BytesIO())
+        init = bytes(process.stdin.data)
+        self.assertIn(b'proof=keep-me\n', init)
+        self.assertIn(b'numThreads=3\n', init)
+        self.assertNotIn(b'numThreads=1\n', init)
+
+    def test_native_bridge_batches_aac2_and_drains_before_final_zero(self):
+        block = 1024
+        blocks = 32
+
+        class StubEncoder:
+            def __init__(self):
+                self.encode_calls = []
+                self.finished = False
+
+            def session(self):
+                return b'S-session'
+
+            def encode(self, chunk):
+                self.encode_calls.append(chunk.shape[-1])
+                return [struct.pack('<cBHIqq', b'P', 0, 0, 0, 0, chunk.shape[-1])]
+
+            def finish(self):
+                self.finished = True
+                return [b'E-finish']
+
+        class Tracker:
+            pcm_stop = 0
+
+            def __init__(self, sample_rate, channels):
+                pass
+
+            def feed(self, chunk):
+                pass
+
+            def can_omit_pcm(self, sent_frames, encoder_last_end):
+                return True
+
+        class FakeStdin:
+            closed = False
+
+            def write(self, data):
+                return len(data)
+
+            def flush(self):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeProcess:
+            def __init__(self):
+                self.stdin = FakeStdin()
+                reply = b''
+                payload = bytes(8 * block * 4)
+                for _ in range(blocks):
+                    reply += b'returnFrames=1024\n\n' + payload
+                self.stdout = io.BytesIO(
+                    b'session=aac\n\npreparing=ready\n\nnumReturnChannels=8\n\n' +
+                    reply + b'done=true\n\n')
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def terminate(self):
+                pass
+
+        request = bytearray(b'numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n')
+        for _ in range(blocks):
+            request.extend(b'action=block\nnumSamples=1024\n\n')
+            request.extend(bytes(2 * block * 4))
+        request.extend(b'action=done\n\n')
+        encoder = StubEncoder()
+        process = FakeProcess()
+        with tempfile.TemporaryDirectory() as td, \
+                mock.patch('subprocess.Popen', return_value=process), \
+                mock.patch.object(worker, 'engine_encoder', return_value=encoder), \
+                mock.patch.object(worker, '_ActiveWindowTracker', Tracker), \
+                mock.patch.dict(os.environ, {'ENGINEX_STEMS_AAC': '2'}):
+            native = Path(td) / 'stems-processor'
+            native.write_bytes(b'fake')
+            native.chmod(0o755)
+            output = io.BytesIO()
+            serve_engine_native(str(native), Input(io.BytesIO(request)), output)
+        data = output.getvalue()
+        self.assertEqual(encoder.encode_calls, [AAC2_BATCH_FRAMES])
+        self.assertTrue(encoder.finished)
+        self.assertEqual(data.count(b'returnFrames=1024\npcm=0\n\n'), blocks)
+        self.assertNotIn(b'done=true', data)
+        self.assertIn(b'aac=', data)
+        self.assertLess(data.index(b'E-finish'), data.rindex(b'returnFrames=0\n\n'))
 
     def test_non_hop_aligned_native_block_limit(self):
         for limit in (1, 511, 513, 1000):
@@ -445,6 +769,18 @@ class SpeedupAndAAC2Tests(unittest.TestCase):
             quiet.feed(zeros)
         self.assertIsNone(quiet.win_end)
         self.assertFalse(quiet.can_omit_pcm(16 * rate, 16 * rate))
+
+    def test_active_window_tracker_rejects_fs_over_8_lpf_null(self):
+        rate = 8000
+        tr = worker._ActiveWindowTracker(rate, 2)
+        n = np.arange(rate, dtype=np.float32)
+        # Exact fs/8 sine: unfiltered power = 0.08 >> 3e-5, but 8-tap moving-average power == 0!
+        bright = (0.4 * np.sin(2.0 * np.pi * n / 8.0)).astype(np.float32)
+        chunk = np.broadcast_to(bright, (4, 2, rate)).copy()
+        tr.feed(chunk)
+        tr.feed(chunk)
+        self.assertIsNone(tr.win_end)
+        self.assertIsNone(tr.pcm_stop)
 
     def test_aac2_serve_omits_post_window_pcm_and_falls_back_on_encoder_error(self):
         import struct

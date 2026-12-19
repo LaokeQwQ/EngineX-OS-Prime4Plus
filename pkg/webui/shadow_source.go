@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -121,17 +122,37 @@ func (s *Server) shadowSourceLoaded(key string) bool {
 	default:
 	}
 	stable := stableTrackKey(key)
+	isNet := strings.HasPrefix(stable, "net-")
+	now := time.Now()
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
-	s.shadow.shareLive(time.Now()) // Share Decks (#329): the work on an ended session's track stops, observed or not
+	s.shadow.shareLive(now) // Share Decks (#329): the work on an ended session's track stops, observed or not
 	for _, d := range s.shadow.own {
 		if (d.Key == key || stableTrackKey(d.Key) == stable) && d.Path != "" {
 			return true
+		}
+		if isNet {
+			if d.Net != "" && fmt.Sprintf("net-%x", fnvSum(d.Net)) == stable {
+				return true
+			}
+			if d.rawNet != "" && fmt.Sprintf("net-%x", fnvSum(d.rawNet)) == stable {
+				return true
+			}
 		}
 	}
 	for _, p := range s.shadow.peerDecks { // a peer's track on our own drive
 		if c := s.shadow.peerLocal[p.Net]; p.Key == "" && c.file != "" && (c.key == key || stableTrackKey(c.key) == stable) {
 			return true
+		}
+		if isNet && !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
+			return true
+		}
+	}
+	if isNet {
+		for _, p := range s.shadow.consoleDecks {
+			if !p.Stale && now.Sub(p.at) < netDisplayActiveWindow && p.Net != "" && fmt.Sprintf("net-%x", fnvSum(p.Net)) == stable {
+				return true
+			}
 		}
 	}
 	return false
@@ -243,6 +264,20 @@ func (s *Server) shadowSourceWorker() {
 			}
 		}
 		c.mu.Unlock()
+		woke := false
+		s.shadow.display.mu.Lock()
+		for _, e := range s.shadow.display.entries {
+			if e.asset != nil && e.asset.DetailPending && (stableTrackKey(e.asset.Key) == job.key || e.asset.DetailSource == job.key) {
+				e.retry = time.Time{}
+				woke = true
+			}
+		}
+		s.shadow.display.mu.Unlock()
+		if woke {
+			s.shadow.mu.Lock()
+			s.shadow.bump()
+			s.shadow.mu.Unlock()
+		}
 		s.shadow.dbg.event("source-envelope", map[string]any{"ok": copyAsset.Detail, "key": job.key})
 	}
 }

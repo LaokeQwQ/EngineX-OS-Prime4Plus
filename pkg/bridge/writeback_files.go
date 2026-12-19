@@ -139,14 +139,14 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 	}
 
 	hashes := make(recordHashes, len(changes))
-	setHash := func(key string, kind rbstate.LibraryKind, hash string) {
+	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags bool) {
 		if hash == "" {
 			return
 		}
 		if hashes[key] == nil {
-			hashes[key] = map[rbstate.LibraryKind]string{}
+			hashes[key] = map[rbstate.LibraryKind]recordUpdate{}
 		}
-		hashes[key][kind] = hash
+		hashes[key][kind] = recordUpdate{hash: hash, tags: tags}
 	}
 
 	var staged []*target
@@ -199,7 +199,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					}
 					for _, ch := range changes {
 						if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && ch.metadata[rbstate.DeviceLibrary] {
-							setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID])
+							setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], true)
 						}
 					}
 				}
@@ -248,7 +248,8 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					tr.Cues = upd.WrittenCues[tr.ID]
 					updated = true
 				}
-				if m, wroteMeta := upd.WrittenMetadata[tr.ID]; wroteMeta {
+				m, wroteMeta := upd.WrittenMetadata[tr.ID]
+				if wroteMeta {
 					tr.Genre, tr.Comment, tr.Label = m.Genre, m.Comment, m.Label
 					updated = true
 				}
@@ -257,7 +258,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					updated = true
 				}
 				if updated {
-					setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr))
+					setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta)
 				}
 			}
 			if st, err := os.Stat(tmp); err == nil {
@@ -496,8 +497,11 @@ func stagedWholeCtxKeys(ctx context.Context, tmp, dst string, keys *rekordbox.Ke
 	}
 	switch strings.ToLower(filepath.Base(dst)) {
 	case "export.pdb":
-		_, err := rekordbox.ReadPDB(tmp)
-		return err == nil && rekordbox.CheckPDBExtent(tmp) == nil
+		if rekordbox.CheckPDBExtent(tmp) != nil {
+			return false
+		}
+		lib, err := rekordbox.ReadPDB(tmp)
+		return err == nil && len(lib.Tracks) > 0 && lib.Validate() == nil
 	case "exportlibrary.db", "exportonelibrary.db":
 		_, err := rekordbox.ReadSQLiteWholeKeys(ctx, tmp, keys)
 		return err == nil
@@ -526,11 +530,22 @@ func putBackCtxKeys(ctx context.Context, mount, rel, name string, keys *rekordbo
 		return false
 	}
 	dst := filepath.Join(mount, rel)
-	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
-		return true
+	pdb := strings.EqualFold(filepath.ToSlash(rel), devicePDB) || strings.EqualFold(filepath.ToSlash(rel), "."+devicePDB)
+	st, err := os.Lstat(dst)
+	if err == nil {
+		// A zero-length entry can survive a lost rename on FAT. Never
+		// roll back a nonempty database, even when a parser rejects it.
+		if !pdb || !st.Mode().IsRegular() || st.Size() != 0 {
+			return true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if pdb && !strings.HasPrefix(name, ".enginex-pdb-") {
+		return false
 	}
 	staged := filepath.Join(filepath.Dir(dst), name)
-	if st, err := os.Lstat(staged); err == nil && st.Mode().IsRegular() && stagedWholeCtxKeys(ctx, staged, dst, keys) && replaceFile(staged, dst) == nil {
+	if st, err := os.Lstat(staged); err == nil && st.Mode().IsRegular() && stagedWholeCtxKeys(ctx, staged, dst, keys) && ctx.Err() == nil && replaceFile(staged, dst) == nil {
 		log.Printf("rb-bridge: %s was missing after a cut write-back; its new copy put back", dst)
 		return true
 	}
@@ -539,13 +554,28 @@ func putBackCtxKeys(ctx context.Context, mount, rel, name string, keys *rekordbo
 		if ctx.Err() != nil {
 			return false
 		}
-		data, err := os.ReadFile(filepath.Join(mount, ".enginex-backup", entry.Name(), rel))
-		if !entry.IsDir() || err != nil {
+		if !entry.IsDir() {
+			continue
+		}
+		backupRel, ok := markPath(mount, filepath.Join(".enginex-backup", entry.Name(), rel), false)
+		if !ok {
+			continue
+		}
+		backup := filepath.Join(mount, backupRel)
+		if info, err := os.Lstat(backup); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(backup)
+		if err != nil {
 			continue
 		}
 		f, err := createStaged(filepath.Join(filepath.Dir(dst), newStagedName("restore")))
 		if err == nil {
 			_, err = writeSynced(f, bytes.NewReader(data))
+		}
+		if err == nil && pdb && (!stagedWholeCtxKeys(ctx, f.Name(), dst, keys) || ctx.Err() != nil) {
+			_ = rbstate.RemoveFile(f.Name())
+			continue
 		}
 		if err == nil && replaceFile(f.Name(), dst) == nil {
 			log.Printf("rb-bridge: %s was missing after a cut write-back; its original put back", dst)
@@ -573,14 +603,29 @@ func CleanWriteBackLeftoversCtx(ctx context.Context, mount string) int {
 }
 
 // CleanWriteBackLeftoversCtxKeys stops cleanly on ctx cancellation and uses the session's warm
-// key cache when validating a staged OneLibrary recovery copy.
+// key cache when validating a staged OneLibrary recovery copy. Every entry point
+// shares the writer lock. A nested pre-mount cleanup inherits its caller's hold;
+// an independent caller skips a busy volume without touching any staged file.
 func CleanWriteBackLeftoversCtxKeys(ctx context.Context, mount string, keys *rekordbox.KeyCache) int {
+	held, release, err := rbstate.HoldVolume(ctx, mount, 0)
+	if err != nil {
+		return 0
+	}
+	defer release()
+	ctx = held
+	if ctx.Err() != nil {
+		return 0
+	}
 	dir := filepath.Join(mount, "Engine Library", "Database2")
 	n := rbstate.CleanTemps(dir)
 	if ctx.Err() != nil {
 		return n
 	}
 	mark := filepath.Join(dir, writeBackMarkName)
+	// A bridge marker is a regular file, never a directory, link or pipe.
+	if st, err := os.Lstat(mark); err != nil || !st.Mode().IsRegular() {
+		return n
+	}
 	data, err := os.ReadFile(mark)
 	if err != nil {
 		return n

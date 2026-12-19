@@ -378,3 +378,21 @@ func TestMP4EditListPrimingFallback(t *testing.T) {
 		})
 	}
 }
+
+// #417: only a drive prefix is refused; a colon inside a name is an ordinary character.
+func TestCleanRelativeColon(t *testing.T) {
+	for _, p := range []string{"C:/Music/a.wav", "/c:Music/a.wav", "d:", "/D:\\Music\\a.wav"} {
+		if got, e := compat.CleanRelative(p); e == nil {
+			t.Errorf("accepted drive path %q as %q", p, got)
+		}
+	}
+	for in, want := range map[string]string{
+		"/Music/真夜中のドア:Stay With Me.mp3": "Music/真夜中のドア:Stay With Me.mp3",
+		"Music/a:b/c.wav": "Music/a:b/c.wav",
+		"/Music/x:":       "Music/x:",
+	} {
+		if got, e := compat.CleanRelative(in); e != nil || got != want {
+			t.Errorf("CleanRelative(%q) = %q, %v; want %q", in, got, e, want)
+		}
+	}
+}

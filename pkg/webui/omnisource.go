@@ -647,6 +647,9 @@ func (g *tidalGateway) omniSearch(ctx context.Context, query string, selected <-
 	}
 	var extras sync.WaitGroup
 	extras.Go(func() {
+		g.cloudSearch(ctx, query, func(pos, n int, refs []trackRef, live func() bool) { found.put(omniCloud, pos, n, refs, live) })
+	})
+	extras.Go(func() {
 		drives := g.s.drives()
 		for i, d := range drives {
 			extras.Go(func() {
@@ -702,6 +705,7 @@ const (
 	omniDjay
 	omniServers
 	omniPeerServers
+	omniCloud
 	omniGroups
 )
 

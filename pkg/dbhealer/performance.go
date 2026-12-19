@@ -111,7 +111,12 @@ func parseBeats(blob []byte) (beatGrid, error) {
 		var prevNumBeats uint32
 		for i := uint64(0); i < count; i++ {
 			m := marker{leFloat(raw[offset : offset+8]), float64(int64(binary.LittleEndian.Uint64(raw[offset+8 : offset+16])))}
-			nb := binary.LittleEndian.Uint32(raw[offset+16 : offset+20])
+			// A grid shifted on Engine 5.3.0 may have one final NaN
+			// after the zero-numBeats terminator. It is not a beat.
+			if i >= 2 && i+1 == count && math.IsNaN(m.sample) && binary.LittleEndian.Uint32(raw[offset-24+16:]) == 0 {
+				offset += 24
+				continue
+			}
 			offset += 24
 			if stopped {
 				continue
@@ -427,6 +432,31 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 					}
 				}
 			}
+			if !p.analyzed && len(p.track) == 0 {
+				// Engine creates trackData on first analysis, not on import.
+			} else if trackErr != nil {
+				if err = mark("trackData", trackErr); err != nil {
+					return err
+				}
+			} else if err = clear("trackData"); err != nil {
+				return err
+			}
+			grid, beatErr := parseBeats(p.beat)
+			if !p.analyzed && len(p.beat) == 0 {
+				// No analysis means no beat grid yet, either.
+			} else if beatErr != nil {
+				if err = mark("beatData", beatErr); err != nil {
+					return err
+				}
+			} else {
+				if err = clear("beatData"); err != nil {
+					return err
+				}
+				if length <= 0 {
+					length = grid.length
+				}
+			}
+			overview, e := DecodeQCompress(p.overview)
 			if len(p.overview) == 0 && !p.analyzed {
 				// Not analyzed yet: Engine writes the waveform when it analyzes the track. A
 				// placeholder would show a flat waveform and bump lastEditTime (BH-GC1-12).

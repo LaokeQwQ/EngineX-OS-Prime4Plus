@@ -51,6 +51,7 @@ type spotifyNative interface {
 }
 
 type spotifyProtocol struct {
+	credentials  spotifyCredentials
 	username     string
 	ap           *ap.Accesspoint
 	login        *login5.Login5
@@ -189,9 +190,21 @@ func (s *Spotify) retrieveClientToken(ctx context.Context) (string, error) {
 	return out.GetGrantedToken().GetToken(), nil
 }
 
-// connectProtocol is called with nativeMu held, so replacement/logout cannot race
-// an in-flight authentication or resurrect a session after logout.
-func (s *Spotify) connectProtocol(ctx context.Context, token Token, username string, blob []byte) (_ spotifyNative, err error) {
+// Existing protocol users serialize saves under nativeMu. A PKCE candidate
+// instead dials without publishing any credential or touching the live session.
+func (s *Spotify) connectProtocol(ctx context.Context, token Token, username string, blob []byte) (spotifyNative, error) {
+	n, err := s.dialProtocol(ctx, token, username, blob)
+	if err != nil {
+		return nil, err
+	}
+	if err := SaveJSON(s.CredsPath, n.credentials); err != nil {
+		n.Close()
+		return nil, err
+	}
+	return n, nil
+}
+
+func (s *Spotify) dialProtocol(ctx context.Context, token Token, username string, blob []byte) (_ *spotifyProtocol, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	id := s.deviceID()
@@ -416,6 +429,97 @@ func (s *Spotify) ConnectZeroconf(ctx context.Context, username string, blob []b
 	return nil
 }
 
+// Install a fully authenticated login. Keep the previous reusable AP credential
+// until the token rename succeeds. Both live replacements use same-filesystem
+// rename; on an ordinary I/O failure restore the exact old AP bytes.
+func (s *Spotify) publishLogin(t Token, c *spotifyCredentials) error {
+	if s.CredsPath == "" {
+		return SaveJSON(s.TokenPath, t)
+	}
+	if filepath.Clean(s.CredsPath) == filepath.Clean(s.TokenPath) {
+		return errors.New("spotify: credential paths overlap")
+	}
+	if err := os.MkdirAll(filepath.Dir(s.CredsPath), 0700); err != nil {
+		return err
+	}
+	// Keep at most one small credential in memory for rollback. In particular,
+	// never leave a forgotten copy of the old account in a temp dir after a reboot.
+	var old []byte
+	var err error
+	if info, statErr := os.Lstat(s.CredsPath); statErr == nil {
+		if !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return errors.New("spotify: invalid existing AP credential file")
+		}
+		old, err = os.ReadFile(s.CredsPath)
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if c == nil && old == nil {
+		return SaveJSON(s.TokenPath, t)
+	}
+	var tokenTmp string
+	if s.TokenPath != "" {
+		parent := filepath.Dir(s.TokenPath)
+		if err := os.MkdirAll(parent, 0700); err != nil {
+			return err
+		}
+		dir, err := os.MkdirTemp(parent, ".spotify-login-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		tokenTmp = filepath.Join(dir, "token")
+		if err := SaveJSON(tokenTmp, t); err != nil {
+			return err
+		}
+	}
+	if c != nil {
+		err = SaveJSON(s.CredsPath, c)
+	} else if old != nil {
+		err = os.Remove(s.CredsPath)
+	}
+	if err != nil {
+		return err
+	}
+	if tokenTmp != "" {
+		err = os.Rename(tokenTmp, s.TokenPath)
+	}
+	if err != nil {
+		var undo error
+		if old != nil {
+			// Keep mode 0600 and restore atomically, including legacy formatting.
+			var f *os.File
+			f, undo = os.CreateTemp(filepath.Dir(s.CredsPath), ".credential-*")
+			if undo == nil {
+				defer os.Remove(f.Name())
+				if _, undo = f.Write(old); undo == nil {
+					undo = f.Sync()
+				}
+				closeErr := f.Close()
+				if undo == nil {
+					undo = closeErr
+				}
+				if undo == nil {
+					undo = os.Rename(f.Name(), s.CredsPath)
+				}
+			}
+		} else if c != nil {
+			undo = os.Remove(s.CredsPath)
+		}
+		return errors.Join(err, undo)
+	}
+	return nil
+}
+
+func (s *Spotify) needsOAuthExchange(t Token) bool {
+	return (s.BaseURL == "" || s.BaseURL == "https://api.spotify.com/v1") &&
+		(s.AccountsURL == "" || s.AccountsURL == "https://accounts.spotify.com") &&
+		(t.Scope == "" || strings.Contains(" "+t.Scope+" ", " streaming "))
+}
+
 // ExchangeOAuthCredentials turns streaming-scoped OAuth into reusable AP login.
 // Custom HTTP endpoints retain the offline test/PKCE path.
 func (s *Spotify) ExchangeOAuthCredentials(ctx context.Context) error {
@@ -427,10 +531,7 @@ func (s *Spotify) ExchangeOAuthCredentials(ctx context.Context) error {
 	s.mu.Lock()
 	t := s.Token
 	s.mu.Unlock()
-	if (s.BaseURL != "" && !strings.HasPrefix(s.BaseURL, "https://api.spotify.com")) || (s.AccountsURL != "" && s.AccountsURL != "https://accounts.spotify.com") {
-		return nil
-	}
-	if t.Scope != "" && !strings.Contains(" "+t.Scope+" ", " streaming ") {
+	if !s.needsOAuthExchange(t) {
 		return nil
 	}
 	if t.AccessToken == "" {

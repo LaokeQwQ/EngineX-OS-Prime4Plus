@@ -490,6 +490,7 @@ func TestPort1SkeletonLibraryIsReplacedByExport(t *testing.T) {
 	if err := os.Rename(filepath.Join(skeletonRoot, "Engine Library/Database2/m.db"), filepath.Join(root, "Engine Library/Database2/m.db")); err != nil {
 		t.Fatal(err)
 	}
+	allowMerge458(t, root) // This skeleton contains a native track.
 	res := mountNow(t, root, MountOptions{})
 	if res.Added != 5 {
 		t.Fatalf("skeleton conversion: %+v", res)

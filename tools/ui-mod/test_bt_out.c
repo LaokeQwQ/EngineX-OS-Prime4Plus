@@ -14,7 +14,8 @@ int hook_test_engine;
 
 /* Pair p of the device carries p+1 tenths on L and -(p+1) tenths on R, times level. With tone set, pair 0 is a continuous
  * sine (amplitude 0.5) at device_rate: tone Hz on L and, in antiphase, tone_r (default tone) Hz on R. wave 1 is a +-1
- * square, wave 2 a quiet signal with a NaN and both infinities in it. */
+ * square, wave 2 a quiet signal with a NaN and both infinities in it. Wave 3 combines the square on L
+ * with the tone_r sinusoid on R, to check clipping and foldback on the same mixed-size callback stream. */
 static float level = 1.0f, tone, tone_r, device_rate;
 static int wave, nested = 1;
 static unsigned long long played;
@@ -42,7 +43,7 @@ static uint32_t device(void *host, void *context, int ic, const float *const *in
         for (int i = 0; i < frames; i++) {
             unsigned long long t = played + (unsigned long long)i;
             float v;
-            if (wave == 1) v = ((t / 32) & 1) ? 1.0f : -1.0f;
+            if (wave == 1 || (wave == 3 && c == 0)) v = ((t / 32) & 1) ? 1.0f : -1.0f;
             else if (wave == 2) v = t == 200 ? NAN : t == 300 ? INFINITY : t == 400 ? -INFINITY : 0.1f;
             else if (tone && c < 2) v = 0.5f * (float)sin(2 * M_PI * (double)(c && tone_r ? tone_r : tone) * (double)t / (double)device_rate) * (c ? -1.0f : 1.0f);
             else v = (c % 2 ? -0.1f : 0.1f) * (float)(c / 2 + 1) * level;
@@ -113,8 +114,8 @@ static unsigned long sbc_fake[2];
 static int listening = 1, last_frames;
 
 static void set_stream(unsigned hz) {
-    ((uint8_t *)sbc_fake)[sizeof(unsigned long)] = hz == 44100 ? 2 : hz == 48000 ? 3 : 200;
-    stream_rate = hz;
+    ((uint8_t *)sbc_fake)[sizeof(unsigned long)] = hz == 16000 ? 0 : hz == 32000 ? 1 : hz == 44100 ? 2 : hz == 48000 ? 3 : 200;
+    stream_rate = hz < 44100 ? 0 : hz; /* low rates must come from the negotiated SBC frequency byte */
 }
 
 /* One master callback of `frames` while the speaker's encoder runs. */
@@ -156,6 +157,10 @@ static void reset(unsigned render_hz, unsigned stream_hz) {
     render_rate[4] = render_rate[10] = render_hz;
 #else
     bt_render = render_hz;
+    /* The rate is forced here, not measured. The measurement starts over with it: a window that closes on the real clock in the
+     * middle of a test (a few ms of audio over 0.5 s or more of wall time) has nothing to say about the forced value, and since
+     * a published rate that stops being confirmed goes unknown (bt_measure) it would otherwise clear it. */
+    bt_cand = 0; bt_cand_n = 0; bt_stale_n = 0; bt_unknown = 0; bt_m_ns = 0;
 #endif
     bt_out_pair = 0;
     set_stream(stream_hz);
@@ -208,6 +213,96 @@ static double bt_sum(void) {
 /* ---- regressions ---- */
 
 #if !defined(BT_OUT_OLD) && !defined(BT_OUT_FB)
+/* #403: real master callback + SBC frequency byte + sender boundary, before encoding. */
+static void test_low_rate(unsigned only) {
+    static const struct { unsigned render, rate, tone, alias; } cases[] = {
+        {48000, 16000, 13000, 3000}, {48000, 32000, 18000, 14000},
+        {48000, 16000, 8100, 7900}, {48000, 32000, 16200, 15800},
+        {44100, 16000, 13000, 3000}, {44100, 32000, 18000, 14000},
+        {96000, 16000, 13000, 3000}, {96000, 32000, 36000, 12000},
+        {88200, 32000, 35100, 9000},
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
+        unsigned render = cases[i].render, rate = cases[i].rate;
+        if (only && rate != only) continue;
+        int total = 450 * 40;
+        int n = run(render, rate, cases[i].tone, total, 450);
+        assert(abs(n - (int)((long long)total * rate / render)) <= 2);
+        double alias_l = amplitude(got[0], n, cases[i].alias, rate);
+        double alias_r = amplitude(got[1], n, cases[i].alias, rate);
+        fprintf(stderr, "SBC %u->%u: %u Hz folds to %u Hz, peaks %.7f/%.7f (%d frames)\n",
+                render, rate, cases[i].tone, cases[i].alias, alias_l, alias_r, n);
+        assert(alias_l < 0.0025 && alias_r < 0.0025);
+        n = run(render, rate, 1000, total, 450);
+        assert(abs(n - (int)((long long)total * rate / render)) <= 2);
+        assert(fabs(amplitude(got[0], n, 1000, rate) - 0.5) < 0.005);
+        assert(fabs(amplitude(got[1], n, 1000, rate) - 0.5) < 0.005);
+        unsigned mid = rate == 16000 ? 4000 : 10000;
+        n = run(render, rate, mid, total, 450);
+        double pass = amplitude(got[0], n, mid, rate);
+        fprintf(stderr, "  %u Hz passband: %.6f (source 0.5)\n", mid, pass);
+        assert(pass > 0.46 && pass < 0.51);
+        assert(fabs(pass - amplitude(got[1], n, mid, rate)) < 1e-4);
+    }
+}
+
+/* A full input-rate switch changes the half-band path even when the effective
+ * rate stays 48 kHz. Each switch must reset its history and restart the
+ * existing short fade; this test does not force a source or SBC-rate change. */
+static void test_render_switch(void) {
+    reset(96000, 16000);
+    for (int i = 0; i < 16; ++i) block(4, 450);
+    assert(bt_fade == 0);
+    const unsigned hz[] = {48000, 96000};
+    for (unsigned i = 0; i < sizeof hz / sizeof *hz; ++i) {
+        device_rate = (float)hz[i]; bt_render = hz[i];
+        block(4, 96);
+        fprintf(stderr, "SBC render switch -> %u (effective 48000): fade left %d\n", hz[i], bt_fade);
+        assert(bt_fade > 0 && bt_fade < BT_FADE);
+        for (int j = 0; j < 4; ++j) block(4, 450);
+        assert(bt_fade == 0);
+    }
+}
+
+/* Check exact stream samples, not just total frame count. Split inside both
+ * decimator phases, including one-frame blocks. A full-scale square also
+ * exercises the existing saturation at the end of the interpolator. */
+static void test_low_rate_splits(void) {
+    static float reference[2][8192];
+    const unsigned rates[] = {16000, 32000};
+    const int cuts[] = {1, 127, 2, 225, 3, 91};
+    for (unsigned r = 0; r < sizeof rates / sizeof *rates; ++r) {
+        int n = 0;
+        for (int split = 0; split < 2; ++split) {
+            reset(96000, rates[r]);
+            wave = 3;
+            tone = tone_r = rates[r] == 16000 ? 8100 : 36000;
+            for (int left = 18000, j = 0; left; ++j) {
+                int cut = split ? cuts[j % (sizeof cuts / sizeof *cuts)] : 450;
+                if (cut > left) cut = left;
+                block(4, cut);
+                left -= cut;
+            }
+            drain();
+            assert(got_n == (int)(18000 * rates[r] / 96000) && got_n <= 8192);
+            if (!split) n = got_n;
+            assert(n == got_n);
+            for (int c = 0; c < 2; ++c) {
+                for (int j = 0; j < n; ++j) assert(isfinite(got[c][j]) && fabsf(got[c][j]) <= 1.0f);
+                if (!split) memcpy(reference[c], got[c], (size_t)n * sizeof(float));
+                else assert(!memcmp(reference[c], got[c], (size_t)n * sizeof(float)));
+            }
+            if (split) {
+                const unsigned folded = rates[r] == 16000 ? 7900 : 12000;
+                double peak = amplitude(got[1], n, folded, rates[r]);
+                fprintf(stderr, "irregular cuts: SBC 96000->%u, alias at %u Hz = %.7f\n",
+                        rates[r], folded, peak);
+                assert(peak < 0.0025);
+            }
+        }
+    }
+}
+
 /* The sender runs before the render is ready. Hand it the finished block before returning
  * from that same callback, without an extra callback of queueing or a second copy on drain. */
 static void test_latency(void) {
@@ -517,6 +612,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(only, "ring")) test_ring();
 #if !defined(BT_OUT_OLD) && !defined(BT_OUT_FB)
         else if (!strcmp(only, "latency")) test_latency();
+        else if (!strcmp(only, "render-change")) test_render_switch();
+        else if (!strcmp(only, "low-splits")) test_low_rate_splits();
+        else if (!strcmp(only, "low16")) test_low_rate(16000);
+        else if (!strcmp(only, "low32")) test_low_rate(32000);
         else if (!strcmp(only, "quality")) { assert(argc == 3); test_quality(argv[2]); }
         else if (!strcmp(only, "realtime")) { test_realtime(48000, 225); test_realtime(96000, 450); test_realtime(44100, 225); }
 #endif
@@ -756,6 +855,10 @@ int main(int argc, char **argv) {
     test_blocks();
     test_rate();
     test_source();
+
+    test_low_rate(0);
+    test_render_switch();
+    test_low_rate_splits();
 
     puts("bt out: PASS");
     return 0;

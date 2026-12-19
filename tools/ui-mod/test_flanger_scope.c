@@ -22,12 +22,6 @@ static void rate_original(void *handler, const void *event) {
     ++rate_calls;
 }
 static void rate_destroy(void *owner) { assert(owner); }
-static void reset_px_routes(void) {
-    assert(sc_pfx_routes_init());
-    struct sc_pfx_route *p = sc_pfx_routes_ptr();
-    memset(p, 0, SC_PFX_UNITS * sizeof *p);
-    for (unsigned i = 0; i < SC_PFX_UNITS; ++i) p[i].dsp.ms = &p[i].ms;
-}
 static void test_px_rate_events(void) {
     int owner[2], effect[2];
     unsigned char handler[24] = {0}, event[40] = {0}, saved[40];
@@ -38,7 +32,7 @@ static void test_px_rate_events(void) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    reset_px_routes();
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
     px_rate_original = (void *)rate_original;
     rate_handler = handler; rate_event = event; rate_calls = 0;
     fx_selector_supported = 1;
@@ -86,7 +80,7 @@ static double render_px_rate(unsigned index) {
     memcpy(event + 8, &name, 4); memcpy(event + 12, &length, 4);
     memcpy(event + 36, &index, 4);
     memset(px_rates, 0, sizeof px_rates);
-    reset_px_routes();
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
     sc_pfx_select(0, SC_PFX_SPIRAL); assert(sc_pfx_bind(0, &owner, &effect));
     sc_pfx_control(&owner, 0, 0.7f); sc_pfx_control(&owner, 1, 0.4f);
     rate_handler = handler; rate_event = event;
@@ -101,7 +95,7 @@ static double render_px_rate(unsigned index) {
             l[i] = right[i] = (float)((int)((block * 128 + i) % 1009) - 504) / 4096.0f;
         r->input_a = in;
         sc_pfx_instance_prepare(&r->dsp);
-        if (pfx_time_ms) sc_ms_prepare(&r->ms);
+        if (pfx_time_ms) sc_ms_prepare(&r->dsp.ms);
         hook_flanger(&effect, in, (float *const *)2, 128);
         for (unsigned i = 0; i < 128; ++i) energy += (double)l[i] * l[i];
     }
@@ -132,7 +126,7 @@ static void test_px_off_on_reset(void) {
     unsigned char handler[24] = {0}, event[64] = {0};
     uint32_t address = (uint32_t)(uintptr_t)&owner;
     memcpy(handler + 12, &address, 4);
-    reset_px_routes();
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     fx_selector_supported = 1;
     dsp_originals[DSP_TURN_OFF] = dsp_originals[DSP_TURN_ON] = dsp_originals[DSP_ENABLE] = (void *)transition_original;
@@ -146,7 +140,7 @@ static void test_double_reset_dry(void) {
     int owner, effect;
     float l[128], right[128], dry_l[128], dry_r[128];
     float *in[] = {l, right};
-    reset_px_routes();
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
     struct sc_pfx_route *r = &sc_pfx_routes[0];
     sc_pfx_select(0, 1); assert(sc_pfx_bind(0, &owner, &effect));
     r->input_a = in; r->mix = sc_pfx_bits(0.8f); r->parameter = sc_pfx_bits(0.5f);
@@ -182,12 +176,28 @@ static void *ready_writer(void *path) {
 }
 
 static void test_px_product_scope(void) {
-    assert(SC_PFX_UNITS == 2u);
+    /* Gen-1 5.4.0 DJFx consoles (#195, #342). */
+    assert(px_selector_capable("5.4.0", "JC11"));
+    assert(px_selector_capable("5.4.0", "JC16"));
+    assert(px_selector_capable("5.4.0", "JP11"));
+    /* Gen-2 5.4.0-sclive4 DJFx consoles (#342). */
     assert(px_selector_capable("5.4.0-sclive4", "JC11S"));
-    assert(!px_selector_capable("5.4.0", "JC11"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP11S"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP20"));
+    assert(px_selector_capable("5.4.0-sclive4", "JP21"));
+    /* Players, Mixstream (hasNHFx only), unknown builds, and mismatched build/board pairs stay excluded. */
     assert(!px_selector_capable("5.4.0", "JP07"));
-    assert(!px_selector_capable("5.4.0-sclive4", "JP21"));
-    assert(!px_selector_capable("unknown", "JC11S"));
+    assert(!px_selector_capable("5.4.0", "JP08"));
+    assert(!px_selector_capable("5.4.0", "JP13"));
+    assert(!px_selector_capable("5.4.0", "JP14"));
+    assert(!px_selector_capable("5.4.0", "NH08"));
+    assert(!px_selector_capable("5.4.0-sclive4", "NH08S"));
+    assert(!px_selector_capable("5.4.0-sclive4", "NH10"));
+    assert(!px_selector_capable("unknown", "JC11"));
+    assert(!px_selector_capable("5.4.0-sclive4", "JC11"));
+    assert(!px_selector_capable("5.4.0-sclive4", "JP11"));
+    assert(!px_selector_capable("5.4.0", "JP11S"));
+    assert(!px_selector_capable("5.4.0", "JC11S"));
     char dir[] = "/tmp/px-ready-XXXXXX", path[128];
     assert(mkdtemp(dir));
     snprintf(path, sizeof path, "%s/ready", dir);
@@ -203,9 +213,127 @@ static void test_px_product_scope(void) {
         assert(!strcmp(text, "armhf-px-v2 JC11\n"));
     }
     assert(!pthread_join(writer, NULL));
+    assert(px_write_ready_product(path, "JP11"));
+    f = fopen(path, "r");
+    assert(f && fgets(text, sizeof text, f) && !fclose(f));
+    assert(!strcmp(text, "armhf-px-v2 JP11\n"));
+    assert(px_write_ready_product(path, "JP11S"));
+    f = fopen(path, "r");
+    assert(f && fgets(text, sizeof text, f) && !fclose(f));
+    assert(!strcmp(text, "armhf-px-v2 JP11S\n"));
+    assert(px_write_ready_product(path, "JC11"));
     assert(!unlink(path) && !rmdir(dir));
     assert(!px_write_ready(path)); /* unavailable /run: do not install/bypass */
     puts("test_px_product_scope PASS; test_px_ready_preflight PASS; test_atomic_ready PASS");
+}
+
+static unsigned cut1_calls, cut2_calls, setp_calls;
+static void cut1_original(void *self, double value) { assert(self); (void)value; ++cut1_calls; }
+static void cut2_original(void *self, double value) { assert(self); (void)value; ++cut2_calls; }
+static void setp_original(void *obj, int id, float value) { (void)id; (void)value; assert(obj); ++setp_calls; }
+static void test_px_bands_and_set_param(void) {
+    struct { unsigned char pad[0x20]; } owner[2];
+    int effect[2];
+    memset(px_bands, 0, sizeof px_bands);
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    px_cut1_original = (void *)cut1_original;
+    px_cut2_original = (void *)cut2_original;
+    px_set_param_original = (void *)setp_original;
+    px_destructor_original = (void *)rate_destroy;
+    cut1_calls = cut2_calls = setp_calls = 0;
+    fx_selector_supported = 1;
+
+    /* Pre-bind FilterCutoff arrives via cut1 (owner) and cut2 (owner + 0x1c). */
+    hook_px_cut1(&owner[0], 0.25);
+    assert(px_bands_value(&owner[0]) == 0.25f);
+    hook_px_cut2((char *)&owner[0] + 0x1c, 0.75);
+    assert(px_bands_value(&owner[0]) == 0.75f);
+    hook_px_cut1(&owner[0], -0.1);
+    hook_px_cut2((char *)&owner[0] + 0x1c, 1.5);
+    hook_px_cut1(&owner[0], 0.0 / 0.0);
+    assert(px_bands_value(&owner[0]) == 0.75f);
+
+    /* Binding picks up remembered bands for owner[0] and neutral 0.5 for owner[1]. */
+    for (unsigned u = 0; u < 2; ++u) {
+        sc_pfx_select(u, SC_PFX_SPIRAL);
+        assert(sc_pfx_bind(u, &owner[u], &effect[u]));
+    }
+    sc_pfx_routes[0].bands = sc_pfx_bits(px_bands_value(&owner[0]));
+    sc_pfx_routes[0].bands_set = 1;
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.75f);
+    assert(sc_pfx_float(sc_pfx_routes[1].bands) == 0.5f);
+
+    /* Direct Effect::setParameter path (obj = effect + 4): id 1=param, 3=time/10, 5=bands. */
+    hook_px_set_param((char *)&effect[0] + 4, 1, 0.35f);
+    hook_px_set_param((char *)&effect[0] + 4, 3, 7.0f);
+    hook_px_set_param((char *)&effect[0] + 4, 5, 0.2f);
+    assert(sc_pfx_float(sc_pfx_routes[0].parameter) == 0.35f);
+    assert(sc_pfx_float(sc_pfx_routes[0].time) == 0.7f);
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.2f);
+    assert(sc_pfx_float(sc_pfx_routes[1].bands) == 0.5f);
+
+    /* Out-of-range, NaN, unknown ID, and unbound effect writes are ignored. */
+    int other_effect[2] = {0};
+    hook_px_set_param((char *)&effect[0] + 4, 1, 1.5f);
+    hook_px_set_param((char *)&effect[0] + 4, 3, 11.0f);
+    hook_px_set_param((char *)&effect[0] + 4, 5, -0.2f);
+    hook_px_set_param((char *)&effect[0] + 4, 5, 0.0f / 0.0f);
+    hook_px_set_param((char *)&effect[0] + 4, 2, 0.9f);
+    hook_px_set_param((char *)&other_effect[0] + 4, 5, 0.9f);
+    assert(sc_pfx_float(sc_pfx_routes[0].parameter) == 0.35f);
+    assert(sc_pfx_float(sc_pfx_routes[0].time) == 0.7f);
+    assert(sc_pfx_float(sc_pfx_routes[0].bands) == 0.2f);
+
+    /* Destroy resets remembered bands and route bands_set. */
+    hook_px_destroy(&owner[0]);
+    assert(px_bands_value(&owner[0]) == 0.5f && !sc_pfx_routes[0].bands_set);
+    assert(cut1_calls == 3 && cut2_calls == 2 && setp_calls == 9);
+    fx_selector_supported = 0;
+    puts("test_px_bands_and_set_param PASS");
+}
+static double render_px_bands(float bands, double freq_hz) {
+    int owner, effect;
+    memset(px_bands, 0, sizeof px_bands);
+    memset(sc_pfx_routes, 0, sizeof sc_pfx_routes);
+    sc_pfx_select(0, SC_PFX_SPIRAL);
+    assert(sc_pfx_bind(0, &owner, &effect));
+    sc_pfx_control(&owner, 0, 1.0f);
+    sc_pfx_control(&owner, 1, 0.6f);
+    sc_pfx_control(&owner, 2, 0.4f);
+    sc_pfx_control(&owner, 3, bands);
+    struct sc_pfx_route *r = &sc_pfx_routes[0];
+    r->dsp.rate = 48000;
+    sc_pfx_activate(r);
+    fx_selector_supported = 1;
+    double energy = 0;
+    unsigned sample = 0;
+    for (unsigned block = 0; block < 400; ++block) {
+        float l[128], right[128];
+        float *in[] = {l, right};
+        for (unsigned i = 0; i < 128; ++i, ++sample) {
+            float v = 0.25f * sinf(2.0f * 3.14159265f * (float)freq_hz * (float)sample / 48000.0f);
+            l[i] = right[i] = v;
+        }
+        r->input_a = in;
+        sc_pfx_instance_prepare(&r->dsp);
+        hook_flanger(&effect, in, (float *const *)2, 128);
+        if (block >= 250)
+            for (unsigned i = 0; i < 128; ++i)
+                energy += (double)l[i] * l[i];
+    }
+    fx_selector_supported = 0;
+    return energy;
+}
+static void test_px_bands_render(void) {
+    double lp_low = render_px_bands(0.0f, 50.0);
+    double lp_high = render_px_bands(0.0f, 8000.0);
+    double full_high = render_px_bands(0.5f, 8000.0);
+    double hp_low = render_px_bands(1.0f, 50.0);
+    double hp_high = render_px_bands(1.0f, 8000.0);
+    assert(lp_low > lp_high * 5.0);
+    assert(full_high > lp_high * 5.0);
+    assert(hp_high > hp_low * 5.0);
+    puts("test_px_bands_render PASS (LPF cuts highs, HPF cuts lows, 0.5 bypasses)");
 }
 
 int main(void) {
@@ -235,6 +363,8 @@ int main(void) {
     test_px_rate_events();
     test_px_rate_render();
     test_px_ms_render();
+    test_px_bands_and_set_param();
+    test_px_bands_render();
     puts("test_flanger_scope PASS; test_px_null_owner PASS");
     return 0;
 }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Recover a failed SC6000 touchscreen probe before Engine opens the device
+After=touch-fw-update.service
+Before=engine.service
+ConditionPathExists=/sys/bus/i2c/devices/4-0026/driver
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/enginex-sc6000-touch
+TimeoutStartSec=8

@@ -2358,6 +2358,8 @@ for (const signedIn of [false, true]) {
 
         names = (
             "scCall scUiFlush scUiPollReply scUiSyncPending scApplyQuery scSameItems "
+            "scKeyboardLayoutId scKeyboardLayoutList scKeyboardLayoutHas "
+            "scNormalizeReadOnlyMedia scDvsNormalize "
             "scApply scOpen scSetSource scLoginBegin scLoginRequest scLoginDone "
             "scUiReplyRev scSourceWritePending scSyncLoginDialog"
         ).split()
@@ -2365,7 +2367,7 @@ for (const signedIn of [false, true]) {
         fixture_js = r"""
 Object.assign(root,{scUpdateRepo:'',scIsPlayerBoard:true,scViewReady:false,scConsoleLineBoard:false,scUpfaderEcho:false,scHasMixer:false,scHasStemsEq:false,scPendingTimeZone:'',scLoginSerial:0,scLoginStatus:'',scLoginLocal:false,scWebdav:[],scNasServers:[],scLinkedServers:[]});
 Planck.getProperty=()=>({});
-function scKeepPlayhead(){} function scProbeCueClocks(){}
+function scKeepPlayhead(){} function scProbeCueClocks(){} function scMediaRoSync(){}
 function scSelectTidal(){return true;} function scTidalProvider(){return null;} function scGatewayLogin(){}
 var scSelectPending=false,scTidalLoginPending=false,scTidalLogoutPending=false,scAskedAt=0;
 XMLHttpRequest.prototype.getResponseHeader=function(k){

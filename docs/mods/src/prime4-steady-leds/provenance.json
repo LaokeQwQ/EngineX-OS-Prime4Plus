@@ -1,0 +1,8 @@
+{
+  "controller": "e6d61ec266798abc62352a62dc48df30d63a348c0a91a07500389df26426840b",
+  "modules": {
+    "PlayCue.qml": "1e0739b6528ed22673da49e66235141292362d521220479fa2b8954097161952",
+    "DJFxActivate.qml": "9044981ebc82c6e52772ea1b75e654d0c4415eda377441c27f769d4bd784b4da",
+    "SweepFxSelect.qml": "e5f0b8779be8a681e9bca6b5cc2c8de50e089d2e1441290da650fbbf1da11b03"
+  }
+}

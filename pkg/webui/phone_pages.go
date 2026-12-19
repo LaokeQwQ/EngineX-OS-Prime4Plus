@@ -190,19 +190,27 @@ func phonePage(w http.ResponseWriter, r *http.Request, body string) {
 }
 
 // phoneAction is where a page posts back, keeping the token and the language.
-func phoneAction(r *http.Request, flow *loginFlow) string {
-	q := url.Values{"t": {flow.token}, "lang": {phoneLangs[phoneLang(r)].id}}
-	return "/m/" + flow.Provider + "?" + q.Encode()
+func (s *Server) phoneAction(r *http.Request, flow *loginFlow) string {
+	s.mu.Lock()
+	tok, provider := flow.token, flow.Provider
+	s.mu.Unlock()
+	q := url.Values{"t": {tok}, "lang": {phoneLangs[phoneLang(r)].id}}
+	return "/m/" + provider + "?" + q.Encode()
 }
 
-func phoneMessage(w http.ResponseWriter, r *http.Request, flow *loginFlow, title, hint string) {
+func (s *Server) phoneMessage(w http.ResponseWriter, r *http.Request, flow *loginFlow, title, hint string) {
 	lang := phoneLang(r)
 	body := "<h2>" + html.EscapeString(title) + "</h2>"
 	if hint != "" {
 		body += "<p>" + html.EscapeString(hint) + "</p>"
 	}
-	if flow != nil && flow.token != "" {
-		body += `<a class="b" href="` + html.EscapeString(phoneAction(r, flow)) + `">` + tr(lang, "retry") + `</a>`
+	if flow != nil {
+		s.mu.Lock()
+		hasTok := flow.token != ""
+		s.mu.Unlock()
+		if hasTok {
+			body += `<a class="b" href="` + html.EscapeString(s.phoneAction(r, flow)) + `">` + tr(lang, "retry") + `</a>`
+		}
 	}
 	phonePage(w, r, body)
 }
@@ -224,6 +232,35 @@ func deezerPhonePage(lang int, action string) string {
 		`<h3>` + tr(lang, "deezerUser") + `</h3><form method="post" action="` + a + `"><input name="user" placeholder="` + tr(lang, "deezerUserPh") + `" autocomplete="off" autocapitalize="off"><button>` + tr(lang, "connect") + `</button></form>` +
 		`<details><summary>` + tr(lang, "howTo") + `</summary><p>` + tr(lang, "deezerUserHow") + `</p></details>` +
 		`<small>` + tr(lang, "privacy") + `</small>`
+}
+
+func deezerFamilyPage(lang int, action string, profiles []providers.DeezerProfile) string {
+	a := html.EscapeString(action)
+	resetURL := action
+	if u, err := url.Parse(action); err == nil {
+		q := u.Query()
+		q.Set("reset", "1")
+		u.RawQuery = q.Encode()
+		resetURL = u.String()
+	} else {
+		resetURL += "&reset=1"
+	}
+	var b strings.Builder
+	b.WriteString(phoneHeading(lang, "deezer") +
+		`<h3>` + tr(lang, "deezerFamilyTitle") + `</h3>` +
+		`<p class="note">` + tr(lang, "deezerFamilyHint") + `</p>`)
+	for _, p := range profiles {
+		label := strings.TrimSpace(p.Name)
+		if label != "" {
+			label = label + " (" + p.ID + ")"
+		} else {
+			label = strings.Replace(tr(lang, "deezerProfileBtn"), "%s", p.ID, 1)
+		}
+		b.WriteString(`<form method="post" action="` + a + `"><input type="hidden" name="profile" value="` + html.EscapeString(p.ID) + `"><button>` + html.EscapeString(label) + `</button></form>`)
+	}
+	b.WriteString(`<a class="b alt" href="` + html.EscapeString(resetURL) + `">` + tr(lang, "deezerBack") + `</a>` +
+		`<small>` + tr(lang, "privacy") + `</small>`)
+	return b.String()
 }
 
 func soundCloudPhonePage(lang int, action string) string {

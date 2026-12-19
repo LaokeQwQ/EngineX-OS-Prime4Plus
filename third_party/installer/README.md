@@ -18,7 +18,7 @@ for Go-derived source, including purego's `internal/fakecgo`. No upstream
 implementation source is modified or vendored here. No upstream `NOTICE` file
 was present in either pinned module.
 
-Both licenses permit redistribution with this project's MIT-licensed code;
+Both licenses permit redistribution with this project's GPL-3.0-or-later code;
 their own terms and attribution requirements still apply. Preserve these
 license files in the installer archives when the native packages are integrated.
 The XZ command-line program and its code are not part of the installer.

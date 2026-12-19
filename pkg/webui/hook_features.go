@@ -46,19 +46,28 @@ var hookFeatures = []hookFeature{
 	{Name: "rec-streaming", Group: "engine", About: "load and record streaming tracks during a recording"},
 	{Name: "instant-double", Group: "engine", About: "treat missing or zero remote TrackLength as unknown on multi-unit Instant Double so local/Link tracks do not false-trigger Streaming quality mismatch"},
 	{Name: "limiter-menu", Group: "engine", About: "shows the hidden stock Master Limiter menu"},
+	{Name: "lc6000-usb-hub", Group: "engine", About: "#436, #356: enables Denon LC6000 Deck 3/4 on PRIME 4 G2 (JP24) and allows up to two LC6000 controllers through any USB port or powered hub on SC LIVE 4 / PRIME 4 / PRIME 4+ / PRIME 4 G2 (JP21, JP21X, JP22, JC11, JC11S, JP24)"},
 	{Name: "filesystems", Group: "drives", About: "unknown file systems and HFS+ allowed, config disableHfsPlus=0"},
 	{Name: "readonly-sticks", Group: "drives", About: "write-protected sticks are not ejected or reported read-only"},
 	{Name: "mount-hook", Group: "drives", Reboot: true, Gen2: true, About: "edisksd preload: converts rekordbox exports and repairs Engine libraries on sticks"},
 	{Name: "internal-heal", Group: "drives", About: "engine-guardian before each Engine start: rebuilds the internal library's m.db without reserved page bytes (Engine 5.4.0 cannot attach other libraries otherwise)"},
 	{Name: "drive-protect", Group: "drives", About: "Engine's own copy of a loaded local track: keeps a /data headroom (min(256 MiB, a quarter of /data)) and skips its per-2-MiB fdatasync; after Eject anyway a deck that plays from a complete copy of its track (up to 150 MiB) keeps playing; Link tracks untouched; off = factory firmware behavior"},
-	{Name: "dsp-guards", Group: "audio", About: "DSP guards and the master chain: Fader Echo, Color FX, Auto-Gain, Soft Clipper, Live Stream tap"},
-	{Name: "reverb-tail", Group: "audio", About: "the stock Reverb (Classic) decays up to about 28 s above 82 % of its knob"},
+	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Auto-Gain, Soft Clipper, Live Stream tap"},
+	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Selectable Line output levels (0.316/1.228 V) and inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
+	{Name: "reverb-tail", Group: "audio", About: "#207/#369: stock Reverb (Classic) decays up to ~28 s above 82 % while ON, plus optional adjustable FX-OFF tail (5-8 s / 8-12 s / Follow Knob), all-in-ones only"},
+	{Name: "jog-nudge", Group: "audio", About: "#391: selectable CDJ-style outer-ring jog nudge curve and higher max nudge bend (100% / 150% / 200%) on standalone players (SC5000/SC5000M/SC6000/SC6000M), keeping scratch, Shift+Jog, and pitch-bend buttons stock"},
+	{Name: "src-mode", Group: "audio", About: "#464: optional 5.3.0 4-point Catmull-Rom (Cubic) 48->96 kHz output resampler on standalone players (SC5000/SC5000M/SC6000/SC6000M); default 5.4 Sinc leaves Engine 5.4.0 FFmpeg 32-tap Kaiser sinc untouched"},
+	{Name: "track-gain", Group: "audio", About: "Track Gain on Load: fixed per-track BS.1770-4 LUFS gain with 4x True Peak protection across all 16 models (channel trim on Gen-1/Gen-2/AZ04 mixers, wait-free digital per-deck gain on standalone players JP07..JP14), automatically bypassing dynamic Master Auto-Gain while active; patched in only when its setting is on as Engine starts, off leaves every channel stock"},
+	{Name: "dvs", Group: "audio", About: "#333: DVS timecode vinyl/CD deck control through an all-in-one audio input (Auto, Serato, Traktor, Pioneer) with zero-leakage input muting"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off audio cores"},
 	{Name: "sqlite-tuning", Group: "data", About: "busy_timeout, synchronous=NORMAL, temp_store=MEMORY, cache_size for every Engine database"},
 	{Name: "pinyin-search", Group: "data", About: "SQLite LIKE Chinese Pinyin search (initials, full pinyin, mixed, polyphone, fuzzy) so Engine's native keyboard finds Chinese tracks"},
 	{Name: "telemetry-block", Group: "data", About: "PostHog/events databases in RAM, crash reports to /tmp, no Crashpad"},
 	{Name: "vendor-update-block", Group: "data", About: "autoupdate.airmusictech.com is not resolved (no inMusic firmware offers)"},
+	{Name: "stagelinq-wlan", Group: "data", About: "SC LIVE 4: StageLinQ beacons and connections over WLAN (Engine allows only wired interfaces; the deck has no wired port)"},
+	{Name: "stagelinq-timeout", Group: "data", About: "SC LIVE 4: a StageLinQ app is dropped after the chosen StageLinQ Timeout (10, 15, 20 or 30 s) instead of 5 s, so short WLAN stalls on the deck no longer disconnect it; 5 s, the default, leaves Engine stock"},
+	{Name: "link-tcp", Group: "data", About: "#360: bound Engine Link TCP sockets with SO_KEEPALIVE (15s/5s x 4) and TCP_USER_TIMEOUT (30s) so dropped peers fail fast"},
 	{Name: "ui-packs", Group: "ui", About: "EngineX interface (QML packs): all EngineX menus, About, Remote Load; off = stock interface"},
 	{Name: "shadow-paused-follow", Group: "ui", About: "a shadow deck stays paused and its waveform line follows the source deck; off = the shadow deck plays muted as before"},
 	{Name: "rb-bridge", Group: "services", Reboot: true, Service: true, About: "EngineX service: Pro DJ Link (players' announcements and status for CDJ shadow decks, library sharing); CDJ export is the console's, rekordbox Zero-Scan mount-hook's"},
@@ -160,7 +169,10 @@ func parseHookFeatureNames(text string) []string {
 // Engine with the hook runs (or the hook predates the state file).
 type hookRunState struct {
 	build, off, on []string
-	ok             bool
+	// live: features the hook patched on demand and did patch in this Engine (live=track-gain). Track Gain on Load is not
+	// patched while its setting is Off when Engine starts.
+	live []string
+	ok   bool
 }
 
 func readHookRunState() hookRunState {
@@ -181,6 +193,8 @@ func readHookRunState() hookRunState {
 			st.off = parseHookFeatureNames(val)
 		case "on":
 			st.on = parseHookFeatureNames(val)
+		case "live":
+			st.live = parseHookFeatureNames(val)
 		}
 	}
 	st.build = hookFeaturesOffWithNeeds(st.build)

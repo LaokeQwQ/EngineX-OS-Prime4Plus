@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -125,7 +126,7 @@ func TestBeatportPhoneLoginBrowseAndPlay(t *testing.T) {
 			peak = p.UUID
 		}
 	}
-	if strings.Join(titles, "|") != "Peak|【榜单】Top" {
+	if strings.Join(titles, "|") != "Peak" {
 		t.Fatalf("titles %q", titles)
 	}
 	var items struct {
@@ -186,5 +187,181 @@ func TestRelayDeliversABeatportToken(t *testing.T) {
 	}
 	if p := ui.ownerBeatport(); p == nil || p.Token().Refresh != "r" {
 		t.Fatalf("%+v", p)
+	}
+}
+
+// #451: linkBeatport validates the pasted/OAuth token in a single request instead
+// of paginating every playlist (up to 40 pages) before saving.
+func TestLinkBeatportDoesNotPaginateAllPlaylists(t *testing.T) {
+	var listCalls, chartCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/my/playlists/":
+			listCalls.Add(1)
+			if r.URL.Query().Get("page") == "1" {
+				io.WriteString(w, `{"results":[{"id":1,"name":"P1","track_count":1}],"next":"/my/playlists/?page=2","count":100}`)
+				return
+			}
+			io.WriteString(w, `{"results":[{"id":2,"name":"P2","track_count":1}],"next":null,"count":100}`)
+		case "/catalog/charts/":
+			chartCalls.Add(1)
+			io.WriteString(w, `{"results":[{"id":7,"name":"Chart","track_count":10}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ui := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), BeatportURL: srv.URL, HTTP: srv.Client()}, nil)
+	defer ui.Close()
+	if err := ui.linkBeatport(context.Background(), ui.beatport, "", "", "tok-fast"); err != nil {
+		t.Fatalf("linkBeatport: %v", err)
+	}
+	if got := listCalls.Load(); got != 1 {
+		t.Fatalf("linkBeatport called /my/playlists/ %d times, want 1 (#451)", got)
+	}
+	if got := chartCalls.Load(); got != 0 {
+		t.Fatalf("linkBeatport called /catalog/charts/ %d times, want 0 (#451)", got)
+	}
+}
+
+// #459: Beatport accounts with 0 personal playlists must not land in [Chart] rows
+// under My Playlists; Beatport catalog lives under Featured and Genres, and a
+// non-streaming account receives a clear HTTP 403 Tidal userMessage instead of 502.
+func TestBeatportBrowseMappingAndNonStreamingMessage(t *testing.T) {
+	bpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/my/playlists/":
+			io.WriteString(w, `{"results":[]}`)
+		case "/my/account/":
+			io.WriteString(w, `{"id":1,"full_track_playback":false,"subscription":null}`)
+		case "/catalog/charts/":
+			if r.URL.Query().Get("genre_id") == "5" {
+				io.WriteString(w, `{"results":[{"id":8,"name":"House Weekly","track_count":1}]}`)
+				return
+			}
+			io.WriteString(w, `{"results":[{"id":7,"name":"Top Tech","track_count":1}]}`)
+		case "/catalog/charts/7/tracks/":
+			io.WriteString(w, `{"results":[{"id":503,"name":"Free Account Track","artists":[{"name":"DJ"}],"length_ms":180000}]}`)
+		case "/catalog/playlists/":
+			io.WriteString(w, `{"results":[{"id":99,"name":"Curated Techno","track_count":1}]}`)
+		case "/catalog/playlists/99/tracks/":
+			io.WriteString(w, `{"results":[{"id":504,"name":"Curated Cut","artists":[{"name":"Artist"}],"length_ms":200000}]}`)
+		case "/catalog/genres/":
+			io.WriteString(w, `{"results":[{"id":5,"name":"House"}]}`)
+		case "/catalog/tracks/top/100/":
+			io.WriteString(w, `{"results":[{"id":505,"name":"Top Global","artists":[{"name":"TopDJ"}],"length_ms":210000}]}`)
+		case "/catalog/genres/5/top/100/":
+			io.WriteString(w, `{"results":[{"id":506,"name":"Top House","artists":[{"name":"HouseDJ"}],"length_ms":215000}]}`)
+		case "/catalog/tracks/503/download/", "/catalog/tracks/503/stream/":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			t.Errorf("unexpected beatport request: %s", r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer bpSrv.Close()
+
+	jobs := NewJobs(Pipeline{Catalog: noCatalog{}, Deemix: &deemixclient.Client{DownloadDir: t.TempDir()}})
+	defer jobs.Close()
+	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir(), BeatportURL: bpSrv.URL, HTTP: bpSrv.Client()}, jobs)
+	defer ui.Close()
+	if err := ui.beatport.SetToken(providers.BeatportToken{Access: "free-tok"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/enginex/ui?scope=beatport", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// 1) My Playlists must not leak [Chart] items; non-streaming empty account shows subscription notice.
+	var lists tidalList
+	tidalGet(t, srv.URL, "/v1/users/1/playlists", 200, &lists)
+	if len(lists.Items) != 1 {
+		t.Fatalf("expected 1 notice row in empty Beatport My Playlists, got %d", len(lists.Items))
+	}
+	var notice tidalPlaylist
+	json.Unmarshal(lists.Items[0], &notice)
+	if strings.HasPrefix(notice.Title, "[Chart]") || !strings.Contains(strings.ToLower(notice.Title), "subscription") {
+		t.Fatalf("unexpected empty Beatport My Playlists row: %q", notice.Title)
+	}
+
+	// 2) Featured exposes Charts, Curated Playlists, and Top 100 Tracks.
+	var featured []map[string]any
+	tidalGet(t, srv.URL, "/v1/featured", 200, &featured)
+	if len(featured) != 3 || featured[0]["path"] != "charts" || featured[1]["path"] != "curated" || featured[2]["path"] != "top100" {
+		t.Fatalf("featured = %+v", featured)
+	}
+	var featCharts tidalList
+	tidalGet(t, srv.URL, "/v1/featured/charts/playlists", 200, &featCharts)
+	if len(featCharts.Items) != 1 {
+		t.Fatalf("featured charts = %d, want 1", len(featCharts.Items))
+	}
+	var chartPl tidalPlaylist
+	json.Unmarshal(featCharts.Items[0], &chartPl)
+	if chartPl.Title != "Top Tech" {
+		t.Fatalf("chart title = %q, want Top Tech", chartPl.Title)
+	}
+	var chartTracks struct {
+		Items []struct {
+			ID    int64  `json:"id"`
+			Title string `json:"title"`
+		} `json:"items"`
+	}
+	tidalGet(t, srv.URL, "/v1/playlists/"+chartPl.UUID+"/items", 200, &chartTracks)
+	if len(chartTracks.Items) != 1 || chartTracks.Items[0].Title != "Free Account Track" {
+		t.Fatalf("chart tracks = %+v", chartTracks)
+	}
+
+	// Curated playlists and Top 100 tracks work through Featured.
+	var featCurated tidalList
+	tidalGet(t, srv.URL, "/v1/featured/curated/playlists", 200, &featCurated)
+	if len(featCurated.Items) != 1 {
+		t.Fatalf("featured curated = %d, want 1", len(featCurated.Items))
+	}
+	var topTracks tidalList
+	tidalGet(t, srv.URL, "/v1/featured/top100/tracks", 200, &topTracks)
+	if len(topTracks.Items) != 1 {
+		t.Fatalf("featured top100 = %d, want 1", len(topTracks.Items))
+	}
+
+	// 3) Genres expose Beatport genres with both genre charts and genre Top 100 tracks.
+	var genres []map[string]any
+	tidalGet(t, srv.URL, "/v1/genres", 200, &genres)
+	if len(genres) != 1 || genres[0]["name"] != "House" || genres[0]["path"] != "5" {
+		t.Fatalf("genres = %+v", genres)
+	}
+	var genreCharts tidalList
+	tidalGet(t, srv.URL, "/v1/genres/5/playlists", 200, &genreCharts)
+	if len(genreCharts.Items) != 1 {
+		t.Fatalf("genre charts = %d, want 1", len(genreCharts.Items))
+	}
+	var genreTracks tidalList
+	tidalGet(t, srv.URL, "/v1/genres/5/tracks", 200, &genreTracks)
+	if len(genreTracks.Items) != 1 {
+		t.Fatalf("genre tracks = %d, want 1", len(genreTracks.Items))
+	}
+
+	// 4) Attempting to play a track on a non-streaming Beatport account returns HTTP 403
+	// with Tidal's native subStatus + userMessage (no session logout).
+	r2, err := http.Get(srv.URL + "/v1/tracks/" + strconv.FormatInt(chartTracks.Items[0].ID, 10) + "/playbackinfopostpaywall")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(r2.Body)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-streaming Beatport playback status = %d, want 403; body=%s", r2.StatusCode, body)
+	}
+	var errResp map[string]any
+	if err := json.Unmarshal(body, &errResp); err != nil {
+		t.Fatalf("invalid 403 JSON %q: %v", body, err)
+	}
+	if errResp["subStatus"] != float64(5002) || !strings.Contains(strings.ToLower(errResp["userMessage"].(string)), "subscription") {
+		t.Fatalf("unexpected 403 body: %s", body)
 	}
 }

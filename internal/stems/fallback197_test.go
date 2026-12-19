@@ -81,19 +81,28 @@ func fallbackRun(t *testing.T, worker []string, blocks, fromRenderer int) {
 	old := Fallback
 	Fallback = func() { guarded.Add(1) }
 	t.Cleanup(func() { Fallback = old })
-	s := httptest.NewServer(&Backend{Secret: secret, Worker: worker, Slot: make(chan struct{}, 1)})
+	backend := &Backend{Secret: secret, Worker: worker, Slot: make(chan struct{}, 1)}
+	proxyDone := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backend.ServeHTTP(w, r)
+		// Closing with an unread upload can reset the connection before Proxy reads
+		// the worker's first block. When we expect that block, let Proxy consume
+		// the flushed replies and failure frame before the server closes the socket.
+		if fromRenderer > 0 {
+			<-proxyDone
+		}
+	}))
 	defer s.Close()
+	defer close(proxyDone)
 	engine, track := fallbackEngine(blocks)
 	in, send := io.Pipe()
 	defer send.Close()
 	var out syncBuffer
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	done := make(chan error, 1)
 	start := time.Now()
-	go func() { done <- Proxy(ctx, s.URL, secret, in, &out) }()
 	go send.Write(engine)
-	if err := <-done; err != nil {
+	if err := Proxy(ctx, s.URL, secret, in, &out); err != nil {
 		t.Fatalf("after %.1f s the render failed: %v", time.Since(start).Seconds(), err)
 	}
 	if guarded.Load() != 1 {

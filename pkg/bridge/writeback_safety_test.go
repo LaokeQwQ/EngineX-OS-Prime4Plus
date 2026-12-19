@@ -477,11 +477,10 @@ func TestWriteBackDeckDeletionOneAndAllEightHotCues(t *testing.T) {
 	}
 }
 
-// Item 4(c) proof (#318 MP3 encoder-delay offsets): verifies RekordboxOffset() across
-// Info+Lavc 48 kHz (+23 ms), Info+Lavf 44.1 kHz (+25 ms), lowercase Info+Lame3.100 44.1 kHz
-// (+26 ms Xing-only, preserving a 20 ms cue clamped at sample 0 in Engine with zero spurious
-// diff — content 5373 shape), Xing+Lavc 44.1 kHz (+25 ms), Info+LAME 48 kHz (+47 ms),
-// Xing+LAME 44.1 kHz (+51 ms), and headerless MP3 (+0 ms).
+// Item 4(c) proof (#318): keep the legacy AudioInfo.RekordboxOffset() checks separate
+// from the actual write-back. These synthetic MP3 headers match across all frames, so
+// rekordbox keeps the tag frame. Engine trims 1152 + 576 + 529 samples for Lavc/Lavf/LAME,
+// only 1152 for lowercase Lame (content 5373), and none for headerless MP3.
 func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 	t.Setenv(rbstate.StageEnv, filepath.Join(t.TempDir(), "stage"))
 	ctx := context.Background()
@@ -502,12 +501,12 @@ func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 		{
 			id: 401, name: "info_lavc_48k", srIdx: 1, sr: 48000, tag: "Info", enc: "Lavc58.13",
 			wantStartOffset: 2257, wantRBOffset: 1105, origCueMS: 500,
-			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 1105.0*1000.0/48000.0)), // 1023 ms (+23 ms)
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/48000.0)), // 1047 ms (+47 ms)
 		},
 		{
 			id: 402, name: "info_lavf_44k", srIdx: 0, sr: 44100, tag: "Info", enc: "Lavf56.4.",
 			wantStartOffset: 2257, wantRBOffset: 1105, origCueMS: 500,
-			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 1105.0*1000.0/44100.0)), // 1025 ms (+25 ms)
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/44100.0)), // 1051 ms (+51 ms)
 		},
 		{
 			// Content 5373 shape: lowercase "Lame3.100" does not match FFmpeg's case-sensitive
@@ -520,7 +519,7 @@ func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 		{
 			id: 404, name: "xing_lavc_44k", srIdx: 0, sr: 44100, tag: "Xing", enc: "Lavc58.13",
 			wantStartOffset: 2257, wantRBOffset: 1105, origCueMS: 500,
-			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 1105.0*1000.0/44100.0)), // 1025 ms (+25 ms)
+			newDeckCueMS: 1000.0, wantWrittenMS: uint32(math.Round(1000.0 + 2257.0*1000.0/44100.0)), // 1051 ms (+51 ms)
 		},
 		{
 			id: 405, name: "headerless_44k", srIdx: 0, sr: 44100, tag: "", enc: "",
@@ -595,7 +594,7 @@ func TestWriteBackMP3EncoderDelayOffsetsIssue318(t *testing.T) {
 	}
 
 	// Add Hot Cue B at 1000.0 ms (Engine frame) on each track and verify write-back restores
-	// each track's exact RekordboxOffset() while preserving Orig (including 5373's 20 ms cue).
+	// each track's resolved offset while preserving Orig (including 5373's 20 ms cue).
 	db = p4DB(t, mount)
 	for _, tc := range cases {
 		var tid int64
@@ -716,10 +715,11 @@ func TestWriteBackDuplicateFilenameMappedStrictlyByPath(t *testing.T) {
 		t.Fatalf("FolderA EXT modified by FolderB edit: err=%v", err)
 	}
 
-	// FolderB's ANLZ (content 4790) must carry Hot Cue A at 1500 + 25 = 1525 ms.
+	// Matching Lavc headers: 1500 ms + 2257 samples at 44.1 kHz, rounded to 1551 ms.
+	const wantB = 1551
 	cuesB := readAllANLZCues(t, mount, "PIONEER/USBANLZ/P020/ANLZ0000")
-	if len(cuesB) != 1 || cuesB[0].HotCue != 1 || cuesB[0].Name != "FolderBOnly" || cuesB[0].TimeMS != 1525 {
-		t.Fatalf("FolderB ANLZ cues = %+v, want 1 hot cue A at 1525 ms", cuesB)
+	if len(cuesB) != 1 || cuesB[0].HotCue != 1 || cuesB[0].Name != "FolderBOnly" || cuesB[0].TimeMS != wantB {
+		t.Fatalf("FolderB ANLZ cues = %+v, want 1 hot cue A at %d ms", cuesB, wantB)
 	}
 
 	// OneLibrary must update ONLY content_id 4790 and leave content_id 3466 unmodified.
@@ -734,8 +734,8 @@ func TestWriteBackDuplicateFilenameMappedStrictlyByPath(t *testing.T) {
 	if len(byID[3466].Cues) != 0 {
 		t.Fatalf("content 3466 received FolderB's cue: %+v", byID[3466].Cues)
 	}
-	if len(byID[4790].Cues) != 1 || byID[4790].Cues[0].TimeMS != 1525 {
-		t.Fatalf("content 4790 cues = %+v, want 1 cue at 1525 ms", byID[4790].Cues)
+	if len(byID[4790].Cues) != 1 || byID[4790].Cues[0].TimeMS != wantB {
+		t.Fatalf("content 4790 cues = %+v, want 1 cue at %d ms", byID[4790].Cues, wantB)
 	}
 	expDB, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: expPath, RawQuery: "mode=ro"}).String())
 	if err != nil {

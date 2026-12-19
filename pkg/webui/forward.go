@@ -29,7 +29,7 @@ func lanOnly(p string) bool {
 // deck-local streaming gateway (/v1/, /au/) and without the routes for units on the LAN.
 func (s *Server) ForwardHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isTidal(r.URL.Path) || isTidal(path.Clean("/"+r.URL.Path)+"/") || lanOnly(r.URL.Path) {
+		if path.Clean("/"+r.URL.Path) == "/oauth/google/callback" || isTidal(r.URL.Path) || isTidal(path.Clean("/"+r.URL.Path)+"/") || lanOnly(r.URL.Path) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return

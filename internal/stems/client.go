@@ -25,10 +25,20 @@ import (
 // measured better than a renderer's hpss (#238).
 const Neural = "htdemucs"
 
+// OfficialEngine is the user-supplied official Engine DJ / Engine OS stems processor.
+const OfficialEngine = "engine"
+
+// IsNeural reports whether a renderer provides high-quality neural/official stems.
+func IsNeural(backend string) bool {
+	return backend == Neural || backend == OfficialEngine || backend == "official"
+}
+
 // Offer describes what a remote renderer advertises on /healthz.
 type Offer struct {
-	Backend string
-	AAC2    bool
+	Backend          string
+	AAC2             bool
+	Realtime         bool `json:"realtime,omitempty"`
+	RealtimeProtocol int  `json:"realtime_protocol,omitempty"`
 }
 
 // Offers asks the renderer which separator it has free: Neural or "hpss"
@@ -39,7 +49,7 @@ func (c Client) Offers(ctx context.Context) (string, error) {
 	return o.Backend, err
 }
 
-// Probe asks the renderer for both its separator backend and optional protocol extensions (aac2).
+// Probe asks the renderer for both its separator backend and optional protocol extensions (aac2 and live segments).
 func (c Client) Probe(ctx context.Context) (Offer, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -56,10 +66,12 @@ func (c Client) Probe(ctx context.Context) (Offer, error) {
 			return Offer{}, err
 		}
 		var h struct {
-			OK      bool   `json:"ok"`
-			Backend string `json:"backend"`
-			Busy    bool   `json:"busy"`
-			AAC2    bool   `json:"aac2"`
+			OK               bool   `json:"ok"`
+			Backend          string `json:"backend"`
+			Busy             bool   `json:"busy"`
+			AAC2             bool   `json:"aac2"`
+			Realtime         bool   `json:"realtime,omitempty"`
+			RealtimeProtocol int    `json:"realtime_protocol,omitempty"`
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h)
 		resp.Body.Close()
@@ -73,7 +85,8 @@ func (c Client) Probe(ctx context.Context) (Offer, error) {
 		if h.Busy {
 			return Offer{}, errors.New("renderer busy")
 		}
-		return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2}, nil
+		return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2,
+			Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol}, nil
 	}
 }
 

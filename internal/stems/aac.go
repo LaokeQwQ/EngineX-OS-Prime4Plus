@@ -36,6 +36,8 @@ var (
 	hookAddr = func() string { return "@enginex-stems-aac." + strconv.Itoa(os.Getppid()) }
 	// aacWindowWait bounds how long Engine's stems wait for the packets covering the check window.
 	aacWindowWait = 10 * time.Second
+	// aacDrainWait bounds how long close() waits for the sender to write the queue to the hook.
+	aacDrainWait = 2 * time.Second
 )
 
 const (
@@ -49,8 +51,7 @@ type aacLink struct {
 	conn        *net.UnixConn
 	qMu         sync.Mutex
 	q           chan []byte
-	qClosed     bool
-	sendDone    chan struct{}
+	sent        chan struct{} // closed when the sender has returned: the queue is written (or skipped after giveUp)
 	queued      atomic.Int64
 	lastEnd     atomic.Int64 // end of the last packet forwarded, in frames (the first packet starts at -1024)
 	lastSentEnd atomic.Int64 // end of the last 'P' packet actually written to l.conn
@@ -81,14 +82,7 @@ func dialHook() *aacLink {
 }
 
 func newLink(c *net.UnixConn) *aacLink {
-	l := &aacLink{
-		conn:      c,
-		q:         make(chan []byte, 4096),
-		sendDone:  make(chan struct{}),
-		verdictCh: make(chan struct{}),
-	}
-	l.lastEnd.Store(-1024)
-	l.lastSentEnd.Store(-1024)
+	l := &aacLink{conn: c, q: make(chan []byte, 4096), sent: make(chan struct{}), verdictCh: make(chan struct{}), lastEnd: -1024}
 	go l.send()
 	go l.read()
 	return l
@@ -104,7 +98,7 @@ func (l *aacLink) closeQ() {
 }
 
 func (l *aacLink) send() {
-	defer close(l.sendDone)
+	defer close(l.sent)
 	for m := range l.q {
 		if !l.gone.Load() {
 			if _, err := l.conn.Write(m); err != nil {
@@ -274,16 +268,43 @@ func windowMessages(planes [][]byte, from, to int) [][]byte {
 	return out
 }
 
-// active reports whether at least two planes carry sound over [from, to) (mean power above -47 dBFS).
+// active reports whether at least two planes carry sound over [from, to) after the same
+// 8-tap moving-average low-pass filter that tools/ui-mod/stems_encode.h se_check() applies
+// over [from, to - aacLookahead) (mean power above -47 dBFS, +3 dB above se_check's -50 dBFS).
 func active(planes [][]byte, from, to int) bool {
-	busy := 0
-	for c := range planes {
-		var s float64
-		for t := from; t < to; t++ {
-			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(planes[c][t*4:])))
-			s += v * v
+	end := to - aacLookahead
+	if end-from <= 8 {
+		end = to
+	}
+	if end-from <= 8 {
+		busy := 0
+		for c := range planes {
+			var s float64
+			for t := from; t < end; t++ {
+				v := float64(math.Float32frombits(binary.LittleEndian.Uint32(planes[c][t*4:])))
+				s += v * v
+			}
+			if s > 2e-5*float64(end-from) {
+				busy++
+			}
 		}
-		if s > 2e-5*float64(to-from) {
+		return busy >= 2
+	}
+	busy := 0
+	thresh := 2e-5 * float64(end-from-8)
+	for c := range planes {
+		pl := planes[c]
+		var acc, s float64
+		for t := from; t < end; t++ {
+			v := float64(math.Float32frombits(binary.LittleEndian.Uint32(pl[t*4:])))
+			acc += v
+			if t-from >= 8 {
+				old := float64(math.Float32frombits(binary.LittleEndian.Uint32(pl[(t-8)*4:])))
+				acc -= old
+				s += acc * acc / 64
+			}
+		}
+		if s > thresh {
 			busy++
 		}
 	}
@@ -340,12 +361,25 @@ func (l *aacLink) hold(planes [][]byte, queued, rate int, final bool) bool {
 	return false
 }
 
-// close drains all queued messages to the hook socket before returning: every message has
-// been queued by then, all on the reader's goroutine. The connection itself stays open until
-// this helper exits (or giveUp() is called); the hook closes its end when Engine frees the encoder.
+// close stops the sender once the response is read: every message has been queued by then, all on the reader's
+// goroutine. The connection itself stays open until this helper exits; the hook closes its end when Engine frees
+// the encoder.
+//
+// close waits for the sender to write what is queued, for at most aacDrainWait. giveUp runs right after it (the
+// defers in proxyWithEncode run close first), and the sender skips whatever is still queued once giveUp has run, so
+// without the wait the tail (the last 'P' packets and the 'E' end record) was lost and the hook let Engine encode
+// that part itself. A hook that stopped reading cannot hold the helper's exit: after the wait giveUp closes the
+// connection and frees the sender.
 func (l *aacLink) close() {
 	if l == nil {
 		return
+	}
+	close(l.q)
+	t := time.NewTimer(aacDrainWait)
+	defer t.Stop()
+	select {
+	case <-l.sent:
+	case <-t.C:
 	}
 	l.closeQ()
 	<-l.sendDone

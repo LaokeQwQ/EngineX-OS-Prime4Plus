@@ -439,8 +439,17 @@ else
             report FAIL "systemctl --failed has failures: $(echo "$FAILED_UNITS" | awk '{print $1}' | tr '\n' ' ')"
         fi
 
-        # Check 2: enginex-prepare, stream-sync, rb-bridge, enginex-deemixd, engine-guardian, engine active
-        for unit in enginex-prepare.service stream-sync.service rb-bridge.service enginex-deemixd.service engine-guardian.service engine.service; do
+        # The 3-in-1 suite leaves the former standalone services installed
+        # but disabled. Check the process layout and queue, not just unit names.
+        units=(enginex-prepare.service stream-sync.service engine-guardian.service engine.service)
+        if guest_exec 'test -L /etc/systemd/system/multi-user.target.wants/rb-bridge.service || test -L /etc/systemd/system/multi-user.target.wants/enginex-deemixd.service || test -L /usr/lib/systemd/system/enginex.target.wants/rb-bridge.service || test -L /usr/lib/systemd/system/enginex.target.wants/enginex-deemixd.service'; then
+            units+=(rb-bridge.service enginex-deemixd.service)
+        elif guest_exec 'test -x /usr/local/bin/enginex-suite-exec && ! pidof rb-bridge enginex-deemixd >/dev/null && curl -fsS --max-time 5 http://127.0.0.1:6595/healthz | grep -Eq "\"ok\":[[:space:]]*true"'; then
+            report PASS "Single resident suite: queue healthy, no duplicate bridge or downloader"
+        else
+            report FAIL "Embedded queue unavailable or unexpected standalone process"
+        fi
+        for unit in "${units[@]}"; do
             u_state="$(guest_exec "systemctl is-active $unit 2>/dev/null || true" | tr -d '\r\n')"
             if [ "$u_state" = "active" ]; then
                 report PASS "Unit $unit is active"

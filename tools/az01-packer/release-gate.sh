@@ -403,7 +403,8 @@ SH
         check "new: TrackList artwork has a synchronous placeholder" grep -aqF 'SCPROBE trackart|1|1|' "$log"
         label=$(grep -ao 'SCPROBE entry|[^|]*|Deezer|1|' "$log" | head -1 | cut -d'|' -f2) || :
         check "new: Settings -> Services -> Streaming shows the pack's Deezer row" test -n "$label"
-        check "new: Streaming shows SoundCloud once (stock row hidden)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud|1|" "$log")" -eq 1
+        check "new: Streaming shows stock SoundCloud once (#484)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud|1|" "$log")" -eq 1
+        check "new: Streaming shows SoundCloud (EngineX) once (#484)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud (EngineX)|1|" "$log")" -eq 1
         check "new: Streaming shows Beatport once (stock row hidden)" test "$(grep -acF "SCPROBE entry|$label|Beatport|1|" "$log")" -eq 1
         check "new: Streaming hides stock Tidal" bash -c "! grep -aqF 'SCPROBE entry|$label|Tidal|1|' '$log'"
         check "new: About shows EngineX OS $NEWV" grep -aqF "SCPROBE version|EngineX OS $NEWV " "$log"
@@ -456,7 +457,11 @@ SH
         check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK"
         check "new: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         curl -sf http://127.0.0.1:6595/healthz > "$W/new-deemixd.json" || :
-        check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/new-deemixd.json" ]; then
+            note "new: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        fi
         check "new: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf -X POST "http://127.0.0.1:8080$N_API/prolink?share=1" > "$W/new-prolink-on.json" || :
         check "new: embedded Pro DJ Link opens UDP 50000 and 50002 when prolink_share=1" wait_for 10 prolink_udp_50000_50002 "$R"
@@ -512,7 +517,11 @@ SH
         check "boot2: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         check "boot2: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf http://127.0.0.1:6595/healthz > "$W/boot2-deemixd.json" || :
-        check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/boot2-deemixd.json" ]; then
+            note "boot2: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        fi
     fi
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version
@@ -642,11 +651,13 @@ inner() {
             0) pass "image: libraries of $f" ;;
             1) fail "image: libraries of $f"; cat "$W/ldd.txt" ;;
         esac
-    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc)
+    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc; echo /usr/local/lib/enginex/enginex-avdec)
     # The live stream's Shoutcast mode: build-release.sh adds the encoder front end; it must be there
     # and open the AAC encoder of this image's own libavcodec (review of the SHOUTcast mode, finding 2).
     check "image: enginex-aacenc opens the stock AAC encoder" chroot "$R" /usr/local/lib/enginex/enginex-aacenc --check
+    check "image: enginex-avdec opens stock libav 58/56/3" chroot "$R" /usr/local/lib/enginex/enginex-avdec --check
     gen2_aacenc_audit
+    gen2_avdec_audit
     check "image: engine script no longer forces 100 Mbps" bash -c "! grep -Eq 'az01-ethernet-speed[[:space:]]+100([^0-9]|\$)' '$R/usr/Engine/Scripts/engine'"
     for f in "$R"/usr/Engine/Scripts/*.sh "$R/usr/Engine/Scripts/engine" "$R/usr/Engine/Scripts/runengine"; do
         check "image: sh -n ${f#"$R"}" chroot "$R" /bin/sh -n "${f#"$R"}"
@@ -710,8 +721,10 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #206: all-in-ones also get the 8 recording-with-streaming sites; players (no recorder) do not.
 # #207: and the Reverb decay site (players have no FX units).
 # #336 S17: +2 InstantDouble remote TrackLength edits on all models.
-# #381: Mixstream Pro MainFxCollection (all 26 Beat FX) edit is strictly board-gated to NH08/NH08S/NH10.
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac
+# #381 / Filter Reverb: the two Mixstream edits are strictly board-gated to NH08/NH08S/NH10.
+# #477: replaced 2 static isReadOnly->false edits with 1 onDevicesAdded RO branch edit (-1 net).
+# #391: +2 outer-ring/motor-off jog nudge sites strictly board-gated to players (JP07/JP08/JP13/JP14).
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=23 ;; NH08) applied=32 ;; *) applied=30 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

@@ -40,7 +40,7 @@ func seedLargeLinkFSBenchMount(t *testing.T, totalTracks, dirs int, brokenIDs ma
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt, err := tx.Prepare(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(?,?,?,?,0)`)
+	stmt, err := tx.Prepare(`INSERT INTO Track(id,path,filename,fileBytes,isAnalyzed) VALUES(?,?,?,?,?)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,13 @@ func seedLargeLinkFSBenchMount(t *testing.T, totalTracks, dirs int, brokenIDs ma
 			}
 			relPath = fmt.Sprintf("../Music/d%02d/%s", d, dbBase)
 		}
-		if _, eerr := stmt.Exec(id, relPath, dbBase, 1); eerr != nil {
+		// Mark one sentinel track analyzed with missing blobs so ReanalysisPending
+		// signals when the base heal runs (unanalyzed rows with empty blobs are skipped).
+		analyzed := 0
+		if id == totalTracks {
+			analyzed = 1
+		}
+		if _, eerr := stmt.Exec(id, relPath, dbBase, 1, analyzed); eerr != nil {
 			t.Fatal(eerr)
 		}
 	}

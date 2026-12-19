@@ -449,7 +449,7 @@ func (c *browseCache) pruneDisk() {
 }
 
 func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers.Playlist, error) {
-	data, err := g.browse.get(ctx, browseKey(v.Provider, v.ID, "lists", ""), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(ctx, browseKey(v.Provider, cloudCacheSession(v.ID, v.p), "lists", ""), func(ctx context.Context) (browseData, error) {
 		lists, err := v.p.Playlists(ctx)
 		return browseData{Lists: lists}, err
 	})
@@ -457,7 +457,7 @@ func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers
 }
 
 func (g *tidalGateway) browseTracks(ctx context.Context, provider, session string, p providers.Provider, id string) ([]providers.Track, error) {
-	data, err := g.browse.get(ctx, browseKey(provider, session, "tracks", id), func(ctx context.Context) (browseData, error) {
+	data, err := g.browse.get(ctx, browseKey(provider, cloudCacheSession(session, p), "tracks", id), func(ctx context.Context) (browseData, error) {
 		tracks, err := p.Tracks(ctx, id)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge

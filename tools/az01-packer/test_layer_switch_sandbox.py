@@ -15,6 +15,7 @@ class LayerSwitchSandboxPathsTest(unittest.TestCase):
             outside = root / "outside"
             outside.write_text("keep")
             for index, settings in enumerate((
+                    {"LSW_PLAY": "true", "LSW_MODES": "4d"},
                     {"LSW_ARMS": "stock ../outside"},
                     {"LSW_ARMS": "stock /outside"},
                     {"LSW_DROP": "../outside"},

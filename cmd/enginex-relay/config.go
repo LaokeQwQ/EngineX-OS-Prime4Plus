@@ -142,7 +142,7 @@ func (cs *configStore) update(fn func(*config)) error {
 	fn(&next)
 	b, _ := json.MarshalIndent(next, "", "  ")
 	if err := writeFileAtomic(cs.path, b, 0o600); err != nil {
-		return fmt.Errorf("保存配置失败：%v", err)
+		return newErr("cfg.saveErr", err)
 	}
 	cs.c = next
 	return nil
@@ -172,7 +172,7 @@ func (cs *configStore) checkPassword(pw string) bool {
 
 func (cs *configStore) setPassword(pw string) error {
 	if len(pw) < 8 || len(pw) > 128 {
-		return errors.New("新密码长度需为 8~128 位")
+		return newErr("cfg.pwLen")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 	if err != nil {

@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/internal/audioheader"
 	"github.com/hajimehoshi/go-mp3"
@@ -19,8 +21,10 @@ type Audio struct {
 	SampleRate    int
 	Channels      int
 	BitsPerSample int
-	// Format is "wav", "flac", "mp3", or "ogg".
-	Format  string
+	// Format is "wav", "flac", "mp3", "ogg", or what a decoder helper reports ("aac", "alac", ...).
+	Format string
+	// Decoder is "avdec" or "ffmpeg" when libav decoded the file, and "" for the Go decoders.
+	Decoder string
 	Samples []float32
 }
 
@@ -55,6 +59,78 @@ func (r tickReader) Read(p []byte) (int, error) {
 // Oversized tracks fail explicitly rather than exhausting the player's RAM.
 const MaxDecodedSamples = 32 * 1024 * 1024
 
+type sniffKind uint8
+
+const (
+	sniffUnknown sniffKind = iota
+	sniffWAV
+	sniffFLAC
+	sniffOgg
+	sniffMP4
+	sniffADTS
+	sniffMP3Sync
+	sniffAIFF
+)
+
+func sniffHead(head []byte) sniffKind {
+	switch {
+	case len(head) >= 12 && string(head[0:4]) == "RIFF" && string(head[8:12]) == "WAVE":
+		return sniffWAV
+	case len(head) >= 4 && string(head[0:4]) == "fLaC":
+		return sniffFLAC
+	case len(head) >= 4 && string(head[0:4]) == "OggS":
+		return sniffOgg
+	case len(head) >= 12 && string(head[0:4]) == "FORM" && (string(head[8:12]) == "AIFF" || string(head[8:12]) == "AIFC"):
+		return sniffAIFF
+	case len(head) >= 12 && string(head[4:8]) == "ftyp":
+		return sniffMP4
+	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xF6 == 0xF0:
+		return sniffADTS
+	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xE0 == 0xE0:
+		return sniffMP3Sync
+	default:
+		return sniffUnknown
+	}
+}
+
+// openSniffedAudio detects container magic before honoring an .mp3 filename
+// extension so non-MP3 streams stored under *.mp3 (e.g. preview clips) never
+// fall into go-mp3's permissive sync scan, while preserving post-ID3 padding
+// and pre-frame junk for real .mp3 files.
+func openSniffedAudio(f *os.File, path string, ticker Ticker) (*bufio.Reader, sniffKind, error) {
+	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	if err := audioheader.SkipID3NoPadding(br); err != nil {
+		return nil, sniffUnknown, err
+	}
+	head, _ := br.Peek(12)
+	if kind := sniffHead(head); kind != sniffUnknown {
+		return br, kind, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, sniffUnknown, err
+	}
+	br = bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+	if err := audioheader.SkipID3(br); err != nil {
+		return nil, sniffUnknown, err
+	}
+	head, _ = br.Peek(12)
+	kind := sniffHead(head)
+	if kind != sniffUnknown && kind != sniffMP3Sync {
+		return br, kind, nil
+	}
+	if strings.EqualFold(filepath.Ext(path), ".mp3") {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, sniffUnknown, err
+		}
+		br = bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
+		if err := audioheader.SkipID3NoPadding(br); err != nil {
+			return nil, sniffUnknown, err
+		}
+		return br, sniffMP3Sync, nil
+	}
+	return br, kind, nil
+}
+
 func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -66,22 +142,26 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 		return nil, err
 	}
 	defer f.Close()
-	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
-	if err := audioheader.SkipID3(br); err != nil {
+	br, kind, err := openSniffedAudio(f, path, ticker)
+	if err != nil {
 		return nil, err
 	}
-	head, _ := br.Peek(12)
-	switch {
-	case len(head) >= 12 && string(head[0:4]) == "RIFF" && string(head[8:12]) == "WAVE":
+	switch kind {
+	case sniffWAV:
 		return DecodeWAV(br)
-	case len(head) >= 4 && string(head[0:4]) == "fLaC":
+	case sniffFLAC:
 		return DecodeFLAC(br)
-	case len(head) >= 4 && string(head[0:4]) == "OggS":
+	case sniffOgg:
+		if !oggIsVorbis(br) {
+			// Opus: only the helper reads it, as in DecodeLocalFile (#11: "no decoder here", not a read failure).
+			return nil, fmt.Errorf("%w: Ogg audio that is not Vorbis (Opus)", ErrUnsupportedAudio)
+		}
 		return decodeOggVorbis(br, ticker, MaxDecodedSamples)
-	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xE0 == 0xE0:
+	case sniffMP3Sync:
 		return DecodeMP3(br)
 	}
-	return nil, fmt.Errorf("analyzer: unsupported audio format: %s", path)
+	// Same text as before; wrapped so callers can tell "no decoder here" from a read failure (#11).
+	return nil, fmt.Errorf("%w: %s", ErrUnsupportedAudio, path)
 }
 
 // WAVE 格式码。
@@ -332,7 +412,7 @@ func DecodeMP3(r io.Reader) (audio *Audio, err error) {
 	}()
 	// go-mp3 不跳过 ID3v2 标签，这里手动跳过。
 	br := bufio.NewReaderSize(r, 8192)
-	if err := audioheader.SkipID3(br); err != nil {
+	if err := audioheader.SkipID3NoPadding(br); err != nil {
 		return nil, err
 	}
 	startTrim := audioheader.PeekMP3StartOffset(br)

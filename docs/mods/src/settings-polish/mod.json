@@ -1,10 +1,11 @@
 {
   "id": "settings-polish",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "JaviLabarumDJ",
   "category": "ui",
   "name": "Settings Polish",
-  "description": "Cleaner Settings and Layout screens: list options become a segmented control (a quiet pill each, the chosen one tinted and outlined in the active colour), section headlines line up with the rows, and entry buttons are rounded. Visual only: selection and values work exactly as in EngineX OS. Built for EngineX OS 5.3.0.4.",
+  "minEngineVersion": "5.4.0",
+  "description": "Cleaner Settings and Layout screens: list options become a segmented control (a quiet pill each, the chosen one tinted and outlined in the active colour), section headlines line up with the rows, and entry buttons are rounded. Visual only: preserves EngineX OS 5.4.0.3's measured option widths, SpinBox fallback, and stacked rows. Requires Engine OS 5.4.0+.",
   "homepage": "https://enginexdj.com/#mods",
   "license": "MIT",
   "qmlFiles": {

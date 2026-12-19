@@ -104,8 +104,9 @@ type Session struct {
 	Blocks, Replies          int
 	done                     bool
 	lastReply                int64
-	// Packed replies carry three stems as int16 (see pack.go).
-	Packed bool
+	// Packed replies carry three stems as int16 by default, or all four when PackedStems == 4 (see pack.go).
+	Packed      bool
+	PackedStems int
 	// AllowNoPCM permits post-window returnFrames headers with pcm=0 (aac2).
 	AllowNoPCM bool
 }
@@ -194,7 +195,10 @@ func (s *Session) FeedOut(p []byte) {
 			return 0, nil
 		}
 		if s.Packed {
-			return int64(n) * int64(s.ReturnChannels) * 3 / 4 * 2, nil
+			if s.PackedStems == 4 {
+				return n * int64(s.ReturnChannels) * 2, nil
+			}
+			return n * int64(s.ReturnChannels) * 3 / 4 * 2, nil
 		}
 		return int64(n) * int64(s.ReturnChannels) * 4, nil
 	})

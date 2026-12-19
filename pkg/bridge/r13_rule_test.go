@@ -440,6 +440,7 @@ func TestR13FirstImportKeepsWhatWasWrittenDuringItsCopy(t *testing.T) {
 		t.Errorf("the window reported an import (added=%d) over a library that had changed", res.Added)
 	}
 	// The next insert takes the stick as it is now: the DJ's track stays, the export's are added.
+	allowMerge458(t, mount) // The DJ has now populated the formerly blank drive.
 	if _, err = ConvertAtMount(context.Background(), mount, MountOptions{}); err != nil {
 		t.Fatalf("the next window: %v", err)
 	}

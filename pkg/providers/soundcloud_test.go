@@ -179,7 +179,7 @@ func TestSoundCloudWithoutCredentialsUsesTheWebAPI(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Cleanup(func() { delete(scWebIDs, srv.URL) })
-	scWebIDs[srv.URL] = "stale0000000000000000000000000000"
+	scWebIDs[srv.URL] = scWebIDEntry{id: "stale0000000000000000000000000000", fetchedAt: time.Now()}
 	ctx := context.Background()
 	sc := &SoundCloud{WebURL: srv.URL, SiteURL: srv.URL}
 	if err := sc.ResolveUser(ctx, "cave"); err != nil || sc.UserID != 7 {
@@ -236,7 +236,7 @@ func TestSoundCloudWebMediaPrefersHighestQuality(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Cleanup(func() { delete(scWebIDs, srv.URL) })
-	scWebIDs[srv.URL] = id
+	scWebIDs[srv.URL] = scWebIDEntry{id: id, fetchedAt: time.Now()}
 	sc := &SoundCloud{WebURL: srv.URL, SiteURL: srv.URL}
 	ctx := context.Background()
 	m, err := sc.Media(ctx, "31", true)
@@ -316,7 +316,7 @@ func TestSoundCloudHasGoPlus(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Cleanup(func() { delete(scWebIDs, srv.URL) })
-	scWebIDs[srv.URL] = "stale0000000000000000000000000000"
+	scWebIDs[srv.URL] = scWebIDEntry{id: "stale0000000000000000000000000000", fetchedAt: time.Now()}
 	ctx := context.Background()
 	if (&SoundCloud{WebURL: srv.URL, SiteURL: srv.URL}).HasGoPlus(ctx) || hits != 0 {
 		t.Fatal("a deck without an account cannot have Go+")
@@ -349,7 +349,7 @@ func TestSoundCloudLikesFallbackConcurrentWithHasGoPlusNoRace(t *testing.T) {
 	}))
 	defer srv.Close()
 	scWebMu.Lock()
-	scWebIDs[srv.URL] = "0123456789abcdef0123456789abcdef"
+	scWebIDs[srv.URL] = scWebIDEntry{id: "0123456789abcdef0123456789abcdef", fetchedAt: time.Now()}
 	scWebMu.Unlock()
 	t.Cleanup(func() {
 		scWebMu.Lock()
@@ -413,7 +413,7 @@ func TestSoundCloudWebBrowserTokenQueriesMeForPrivatePlaylists(t *testing.T) {
 	}))
 	defer srv.Close()
 	scWebMu.Lock()
-	scWebIDs[srv.URL] = "0123456789abcdef0123456789abcdef"
+	scWebIDs[srv.URL] = scWebIDEntry{id: "0123456789abcdef0123456789abcdef", fetchedAt: time.Now()}
 	scWebMu.Unlock()
 	t.Cleanup(func() {
 		scWebMu.Lock()
@@ -455,7 +455,7 @@ func TestSoundCloudWebMe404FallbackAndErrorSurfacing(t *testing.T) {
 	}))
 	defer srv.Close()
 	scWebMu.Lock()
-	scWebIDs[srv.URL] = "0123456789abcdef0123456789abcdef"
+	scWebIDs[srv.URL] = scWebIDEntry{id: "0123456789abcdef0123456789abcdef", fetchedAt: time.Now()}
 	scWebMu.Unlock()
 	t.Cleanup(func() {
 		scWebMu.Lock()

@@ -933,6 +933,36 @@ func libraryCollapsedByNow(ctx context.Context, db *sql.DB, mount, uuid string, 
 	return ""
 }
 
+// recordWALCheckpoint is best effort. A busy result is a normal SQLite row,
+// not a statement failure; never turn it into a failed repair, or unlink the
+// live WAL. The caller already sets a connection-local SQLite busy timeout.
+func recordWALCheckpoint(ctx context.Context, db *sql.DB, path string, r *Report) {
+	if ctx.Err() != nil {
+		return
+	}
+	st, err := os.Stat(path + "-wal")
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		r.Warnings = append(r.Warnings, "WAL checkpoint skipped: cannot inspect WAL")
+		return
+	}
+	if st.Size() == 0 {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var busy, pages, done int
+	err = db.QueryRowContext(cctx, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &pages, &done)
+	switch {
+	case err != nil:
+		r.Warnings = append(r.Warnings, "WAL checkpoint deferred: "+err.Error())
+	case busy != 0:
+		r.Warnings = append(r.Warnings, "WAL checkpoint deferred: database busy")
+	}
+}
+
 func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *libraryCheck, st *healSteps) (Report, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1707,9 +1737,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 				attachRestoreMeta(&r)
 				return r, cerr
 			}
-			if walSt, werr := os.Stat(path + "-wal"); werr == nil && walSt.Size() > 0 {
-				_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
-			}
+			recordWALCheckpoint(ctx, db, path, &r)
 			// Decision time. The check judged the library as it was then; a library that is
 			// a restorable collapse of its verified snapshot by now is not ready.
 			if beforeMountDecision != nil {
@@ -1978,9 +2006,7 @@ func healMountChecked(ctx context.Context, mount string, opts MountOptions, lc *
 		st.begin(HealStepOverviews)
 		reconcileOverviewDataDir(ctx, db, filepath.Dir(path), &r)
 		st.end(HealDone, r.RGBOverviewsMigrated, "", "migrated=%d", r.RGBOverviewsMigrated)
-		if walSt, werr := os.Stat(path + "-wal"); werr == nil && walSt.Size() > 0 {
-			_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
-		}
+		recordWALCheckpoint(ctx, db, path, &r)
 		// Decision time. The check judged the library as it was then; a library that is
 		// a restorable collapse of its verified snapshot by now is not ready.
 		if beforeMountDecision != nil {

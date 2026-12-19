@@ -98,8 +98,19 @@ func positionsOf(t *testing.T, p rbstate.Perf) stagedPositions {
 	var out stagedPositions
 	out.rate = math.Float64frombits(binary.BigEndian.Uint64(trackRaw))
 	out.count = binary.BigEndian.Uint64(trackRaw[8:])
-	out.beat0 = math.Float64frombits(binary.LittleEndian.Uint64(beatRaw[25:]))
-	out.beat1 = math.Float64frombits(binary.LittleEndian.Uint64(beatRaw[25+24:]))
+	first := 17
+	if len(beatRaw) < first+8+48 {
+		t.Fatal("short beat grid")
+	}
+	next := binary.LittleEndian.Uint32(beatRaw[first+8+16:])
+	p0 := math.Float64frombits(binary.LittleEndian.Uint64(beatRaw[first+8:]))
+	p1 := math.Float64frombits(binary.LittleEndian.Uint64(beatRaw[first+8+24:]))
+	out.beat0 = p0
+	if next > 0 {
+		out.beat1 = p0 + (p1-p0)/float64(next)
+	} else {
+		out.beat1 = p1
+	}
 	r := bytes.NewReader(cueRaw[8:])
 	var hot [8]float64
 	for i := range hot {
@@ -179,11 +190,11 @@ func TestBuildTrackOffsetRule4AcrossAudioClasses(t *testing.T) {
 		wantStartOffsetFacts int
 	}{
 		{1, "MUSIC/44k-lame.mp3", "01-lame-cbr-info-44100.mp3", 44100, 44100, 50, 2257, 2257},
-		{2, "MUSIC/44k-xing.mp3", "04-xing-only-44100.mp3", 44100, 44100, 50, 1152, 1152},
+		{2, "MUSIC/44k-xing.mp3", "04-xing-only-44100.mp3", 44100, 44100, 50, 0, 0},
 		{3, "MUSIC/44k-hdrless.mp3", "05-headerless-lame-44100.mp3", 44100, 44100, 24, 0, 0},
 		{4, "MUSIC/44k-ref.wav", "", 44100, 44100, 0, 0, 0},
-		{5, "MUSIC/48k-lame.mp3", "01-lame-cbr-info-48000.mp3", 48000, 44100, 46, 2257, 2257},
-		{6, "MUSIC/48k-xing.mp3", "04-xing-only-48000.mp3", 48000, 48000, 46, 1152, 1152},
+		{5, "MUSIC/48k-lame.mp3", "01-lame-cbr-info-48000.mp3", 48000, 44100, 46, 1105, 1105},
+		{6, "MUSIC/48k-xing.mp3", "04-xing-only-48000.mp3", 48000, 48000, 46, 0, 0},
 		{7, "MUSIC/48k-hdrless.mp3", "05-headerless-lame-48000.mp3", 48000, 48000, 22, 0, 0},
 		{8, "MUSIC/48k-ref.wav", "", 48000, 48000, 0, 0, 0},
 		{9, "MUSIC/48k-lavc-info.mp3", "07-lavc-cbr-info-48000-id3.mp3", 48000, 48000, 46, 1105, 1105},

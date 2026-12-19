@@ -170,6 +170,7 @@ func (s *server) routes() http.Handler {
 	}
 	// Remote Stems: console password in, local daemon token out.
 	mux.HandleFunc("POST /v1/engine", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.engine(w, r) }))
+	mux.HandleFunc("POST /v1/stems/segment", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.segment(w, r) }))
 	mux.HandleFunc("GET /healthz/stems", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.health(w, r) }))
 	mux.HandleFunc("POST /api/relay/deck", s.requireStemsAuth(s.handleDeckPost))
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleConfigGet))

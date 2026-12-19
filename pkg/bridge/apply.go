@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/engineproc"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
@@ -39,6 +40,7 @@ type window struct {
 	lib            *enginedb.Library // nil: the stick has no library to keep, one is built
 	snap           *rbstate.Snapshot
 	index          map[string]enginedb.Row // every row of the library by key
+	nativeRefs     map[int64]bool          // rows referenced by a non-bridge playlist or Prepare
 	head           rbstate.Header          // the snapshot's header as the stick has it
 	dirty          bool                    // tracks or lists changed outside a commit
 	browseDirty    bool                    // live snapshot saved or committed in OnDemand mode
@@ -289,7 +291,7 @@ func (w *window) open() error {
 		}
 		snap.Rules, snap.Stamp, snap.SettleCursor = rbstate.Rules, "", 0
 		w.snap, w.dirty = snap, true
-	case oldErr == nil && !w.next:
+	case oldErr == nil && !w.next && legacyOwned(w.ctx, db, w.dir):
 		if w.snap, err = adopt(w.ctx, db, w.dir, lib.UUID()); err != nil {
 			return err
 		}
@@ -333,6 +335,9 @@ func (w *window) reconcile() (err error) {
 	if err != nil {
 		return err
 	}
+	if err := w.recoverEmptyRoots(lists); err != nil {
+		return err
+	}
 	gone := 0
 	n := 0
 	for key, t := range w.snap.Tracks {
@@ -361,8 +366,20 @@ func (w *window) reconcile() (err error) {
 		}
 		n++
 		if l.EngineID != 0 && !lists[l.EngineID] {
-			l.EngineID, l.Hash = 0, "" // still the bridge's: putLists takes back a list Engine made again
+			l.EngineID, l.Hash = 0, "" // a replacement with the same name may be native
 			gone++
+		}
+	}
+	// A DJ can add an imported track to an Engine playlist. Dropping it
+	// from an export must not remove its native memberships or redirect
+	// them to the next file using the same rekordbox ID (#458).
+	for _, l := range w.snap.Lists {
+		delete(lists, l.EngineID)
+	}
+	if len(w.snap.Tracks) != 0 {
+		w.nativeRefs, err = w.lib.NativeReferences(w.ctx, lists)
+		if err != nil {
+			return err
 		}
 	}
 	if gone > 0 {
@@ -768,10 +785,7 @@ func (w *window) putLists(b *enginedb.Batch, idx []int) error {
 			oldHead, oldEntries, _ = strings.Cut(old.Hash, ":")
 		}
 		var err error
-		if listID == 0 && old != nil { // Engine removed the bridge's list: the one it made in its place, if any
-			listID, err = b.FindList(w.ctx, l.Name, parent)
-		}
-		if listID == 0 && err == nil {
+		if listID == 0 {
 			listID, err = b.InsertList(w.ctx, enginedb.ListRow{Title: l.Name, Parent: parent})
 		}
 		if err != nil {
@@ -821,6 +835,17 @@ func (w *window) putLists(b *enginedb.Batch, idx []int) error {
 	return nil
 }
 
+// When the worker cannot make a second library, retry in the existing
+// time-bounded mount transaction instead of handing the same work back to it.
+// Never start extra writes on a full or unmeasurable volume.
+func (w *window) windowOnly() bool {
+	if w.next || !w.o.OnDemand {
+		return false
+	}
+	only, _ := nextRoom(w.dir, w.snap.LibraryUUID, true)
+	return only
+}
+
 // apply writes a plan: removed, moved and new rows (while the window has time) and the lists in
 // one transaction, then the rows whose export fields changed (updateRows).
 func (w *window) apply(p *Plan) error {
@@ -834,25 +859,22 @@ func (w *window) apply(p *Plan) error {
 	// it, the bridge never writes it (#252). A file that moved onto one leaves its old row.
 	p.Moves = slices.DeleteFunc(p.Moves, func(m Move) bool {
 		_, native := w.index[w.view.Tracks[m.New].Key]
-		if native {
+		if native || w.nativeRefs[s.Tracks[m.Old].EngineID] {
 			p.RemoveTracks, p.AddTracks = append(p.RemoveTracks, m.Old), append(p.AddTracks, m.New)
+			return true
 		}
-		return native
+		return false
 	})
 	rows := work{adds: len(p.AddTracks), removes: len(p.RemoveTracks), updates: len(p.Moves), lists: len(p.PutLists) + len(p.RemoveLists), commits: 1, tracks: len(s.Tracks)}
 	for _, at := range p.PutLists {
 		rows.entries += len(w.view.Lists[at].Tracks)
 	}
 	listDirtyCommit := listCommitExtra(len(p.PutLists)+len(p.RemoveLists), rows.entries)
+	listAndCommit := work{lists: len(p.PutLists) + len(p.RemoveLists), entries: rows.entries, commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
 	if !w.st.fits(rows) || (!w.next && !w.st.kill.IsZero() && time.Until(w.st.kill.Add(-spare)) < rows.cost()+listDirtyCommit) {
-		if room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand); room == nil {
+		if !w.st.must(max(listAndCommit, 2*time.Second)) || !w.windowOnly() {
 			w.leaveExtra(rows, listDirtyCommit, "the rows and lists")
 			return nil
-		} else {
-			// The background job cannot make a next library on this stick (e.g. a firmware .img
-			// leaves < m.db + headroom free), so deferring would loop forever: fall through to
-			// chunked in-place mount writes so rows and playlists make progress immediately.
-			log.Printf("rb-bridge: %v; writing rows and lists in this window", room)
 		}
 	}
 	if !p.structural() {
@@ -870,7 +892,6 @@ func (w *window) apply(p *Plan) error {
 	}
 	defer b.Rollback()
 	commitCost := work{commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
-	listAndCommit := work{lists: len(p.PutLists) + len(p.RemoveLists), entries: rows.entries, commits: 1, tracks: len(s.Tracks)}.cost() + listDirtyCommit
 	cutRows := false
 	for idx, key := range p.RemoveTracks {
 		if w.rest != nil && idx&15 == 0 {
@@ -882,7 +903,8 @@ func (w *window) apply(p *Plan) error {
 			cutRows = true
 			break
 		}
-		if t := s.Tracks[key]; t.EngineID != 0 {
+		// A shared track loses only the bridge claim, not its Engine row.
+		if t := s.Tracks[key]; t.EngineID != 0 && !w.nativeRefs[t.EngineID] {
 			if err = b.DeleteTrack(w.ctx, t.EngineID); err != nil {
 				return err
 			}
@@ -1113,8 +1135,8 @@ func (w *window) updateRows(idx []int) error {
 		}
 	}
 	if all := len(writeIdx); all > 0 && !w.st.fits(cost(all)) {
-		room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand)
-		if room == nil {
+		windowOnly, room := nextRoom(w.dir, w.snap.LibraryUUID, w.o.OnDemand)
+		if room == nil || (w.o.OnDemand && !windowOnly) {
 			w.res.Updated += skippedWrites
 			w.leave(cost(all), "the rows' export fields")
 			return nil
@@ -1188,14 +1210,10 @@ func (w *window) maybeBackfillDirectCovers() error {
 
 func (w *window) backfillDirectCovers(idx []int) error {
 	coverCost := work{updates: len(idx), commits: 1 + len(idx)/updateBatch, tracks: len(w.snap.Tracks)}
-	if !w.next && !w.st.fits(coverCost) {
-		if room := nextRoomFor(w.dir, w.snap.LibraryUUID, w.o.OnDemand); room == nil {
-			w.missingCovers = len(idx)
-			w.leave(coverCost, "missing track covers")
-			return nil
-		} else {
-			log.Printf("rb-bridge: %v; backfilling track covers in this window", room)
-		}
+	if !w.next && !w.st.fits(coverCost) && !w.windowOnly() {
+		w.missingCovers = len(idx)
+		w.leave(coverCost, "missing track covers")
+		return nil
 	}
 	linked := 0
 	done, err := w.inBatches(len(idx), updateBatch, func(i int) bool {
@@ -1282,6 +1300,11 @@ func (w *window) applyStaged() error {
 			return nil
 		case e.Missing: // no row until the file is back
 			if t != nil && t.EngineID != 0 {
+				if w.nativeRefs[t.EngineID] {
+					t.Native = true
+					done = append(done, key)
+					return nil
+				}
 				if err := b.DeleteTrack(w.ctx, t.EngineID); err != nil {
 					return err
 				}
@@ -1507,7 +1530,7 @@ func isEngineCopyingForArtwork() bool {
 		if _, err := strconv.Atoi(e.Name()); err != nil {
 			continue
 		}
-		if !isEngineProcDir(filepath.Join(artworkProcDir, e.Name())) {
+		if !engineproc.IsEngine(filepath.Join(artworkProcDir, e.Name())) {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(artworkProcDir, e.Name(), "fd"))

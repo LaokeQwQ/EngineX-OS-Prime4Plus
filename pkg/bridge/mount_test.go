@@ -331,13 +331,12 @@ func TestMountFirstInsert(t *testing.T) {
 		}
 	}
 	entries, _ := os.ReadDir(dbDir(mount))
-	var names []string
+	var dbNames []string
 	for _, e := range entries {
-		names = append(names, e.Name())
+		dbNames = append(dbNames, e.Name())
 	}
-	wantNames := []string{enginedb.MP3GridStampFile, ".rb-bridge-snapshot", "m.db"}
-	if strings.Join(names, ",") != strings.Join(wantNames, ",") {
-		t.Fatalf("Database2 holds %v, want %v", names, wantNames)
+	if !reflect.DeepEqual(dbNames, []string{".enginex-mp3-grid-stamp", ".rb-bridge-snapshot", "m.db"}) {
+		t.Fatalf("Database2 holds %v, want [.enginex-mp3-grid-stamp .rb-bridge-snapshot m.db]", dbNames)
 	}
 }
 
@@ -1447,6 +1446,7 @@ func TestLegacyAdoptEstimatorIgnoresBridgeAnalysisBlobSize(t *testing.T) {
 		if st.Size() < int64(blobMiB)<<20 {
 			t.Fatalf("bloated state DB size = %d, want >= %d", st.Size(), int64(blobMiB)<<20)
 		}
+		allowMerge458(t, mount) // This legacy fixture has no playlist ownership table.
 		return mount, st
 	}
 

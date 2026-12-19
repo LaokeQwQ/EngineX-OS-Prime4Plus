@@ -224,6 +224,152 @@ func TestPreflightTracksPeakInExecutionOrder(t *testing.T) {
 	mustCheck(t, img3)
 }
 
+func TestApplyKeepsAnUnchangedFileInPlace(t *testing.T) {
+	img, _ := newImage(t, 64<<20, "data")
+	data := pattern(8192, 7)
+	e := memEntry("keep.bin", 0o644, data)
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.num != second.num {
+		t.Fatalf("unchanged file inode changed from %d to %d", first.num, second.num)
+	}
+}
+
+func TestUnchangedHardLinkedFileDoesNotConsumeTheLastBlock(t *testing.T) {
+	img, _ := newImage(t, 64<<20, "data")
+	data := pattern(8192, 11)
+	e := memEntry("keep.bin", 0o644, data)
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := img.fs.lstat("keep.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias, err := img.fs.mkdirAll([]string{"alias"}, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := img.fs.addEntry(alias, "keep.bin", in.num, ftReg); err != nil {
+		t.Fatal(err)
+	}
+	in.setLinks(in.links() + 1)
+	if err := img.fs.writeInode(in); err != nil {
+		t.Fatal(err)
+	}
+	free := img.Profile().FreeBlocks
+	if free < 8 {
+		t.Fatalf("fixture has only %d free blocks", free)
+	}
+	filler := memEntry("filler.bin", 0o644, make([]byte, int((free-64)*uint64(img.Profile().BlockSize))))
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{filler}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := img.Apply(context.Background(), ChangeSet{Files: []Entry{e}}); err != nil {
+		t.Fatalf("keeping unchanged hard-linked file: %v", err)
+	}
+}
+
+// keepFixture builds an image holding bundle/bin/suite (64 blocks) with a second
+// name, old/suite, as the on-device dedupe leaves it, then fills it until exactly
+// `free` blocks remain. Rewriting the suite frees nothing (the other name keeps
+// its blocks), so a rewrite needs the suite's blocks again.
+func keepFixture(t *testing.T, suite []byte, free uint64) *Image {
+	t.Helper()
+	ctx := context.Background()
+	img, _ := newImage(t, 64<<20, "data")
+	if err := img.Apply(ctx, ChangeSet{Files: []Entry{memEntry("bundle/bin/suite", 0o755, suite)},
+		Directories: []string{"old", "fill"}}); err != nil {
+		t.Fatal(err)
+	}
+	in, err := img.fs.lstat("bundle/bin/suite")
+	if err != nil || in == nil {
+		t.Fatalf("lstat suite: %v", err)
+	}
+	old, err := img.fs.lstat("old")
+	if err != nil || old == nil {
+		t.Fatalf("lstat old: %v", err)
+	}
+	if err := img.fs.addEntry(old, "suite", in.num, ftReg); err != nil {
+		t.Fatal(err)
+	}
+	in.setLinks(in.links() + 1)
+	if err := img.fs.writeInode(in); err != nil {
+		t.Fatal(err)
+	}
+	bs := uint64(img.fs.bs)
+	for i := 0; img.fs.sbFreeBlocks() != free; i++ {
+		have := img.fs.sbFreeBlocks()
+		if have < free || i > 32 {
+			t.Fatalf("filler overshot: %d free blocks, want %d", have, free)
+		}
+		d := have - free
+		n := d
+		for n > 1 && n+treeBlocks(n, int64(bs)) > d {
+			n--
+		}
+		e := memEntry(fmt.Sprintf("fill/%d.bin", i), 0o644, make([]byte, n*bs))
+		if err := img.Apply(ctx, ChangeSet{Files: []Entry{e}}); err != nil {
+			t.Fatalf("filler %d (%d blocks, %d free): %v", i, n, have, err)
+		}
+	}
+	mustCheck(t, img)
+	return img
+}
+
+// #451: the update carries the installed suite unchanged plus one new block.
+// The image is one block short of rewriting the suite, so the old preflight,
+// which rewrote every file, returned ErrNoSpace; keeping the unchanged suite in
+// place needs only the new block. The control proves the fixture is exactly one
+// block short: a changed suite of the same size is refused on this image and
+// fits on the same fixture with one more free block.
+func TestKeepingAnUnchangedFileRescuesAnUpdateOneBlockShort(t *testing.T) {
+	ctx := context.Background()
+	suite := pattern(64*4096, 3)
+	changed := pattern(64*4096, 4)
+	extra := memEntry("bundle/bin/new-applet", 0o755, pattern(4096, 5))
+	need := 64 + treeBlocks(64, 4096) + 1 // rewritten suite and its extent block, plus the new block
+	short := need - 1
+
+	img := keepFixture(t, suite, short)
+	err := img.Apply(ctx, ChangeSet{Files: []Entry{memEntry("bundle/bin/suite", 0o755, changed), extra}})
+	if !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("changed suite on a %d-block image: %v, want ErrNoSpace", short, err)
+	}
+	if got := img.fs.sbFreeBlocks(); got != short {
+		t.Fatalf("refused change wrote blocks: %d free, want %d", got, short)
+	}
+	if err := img.Apply(ctx, ChangeSet{Files: []Entry{memEntry("bundle/bin/suite", 0o755, suite), extra}}); err != nil {
+		t.Fatalf("unchanged suite plus one block on a %d-block image: %v", short, err)
+	}
+	mustCheck(t, img)
+	in, err := img.fs.lstat("bundle/bin/suite")
+	if err != nil || in == nil {
+		t.Fatalf("suite after keep: %v", err)
+	}
+	if in.links() != 2 {
+		t.Fatalf("suite has %d links after keep, want the shared inode kept (2)", in.links())
+	}
+
+	roomy := keepFixture(t, suite, need)
+	if err := roomy.Apply(ctx, ChangeSet{Files: []Entry{memEntry("bundle/bin/suite", 0o755, changed), extra}}); err != nil {
+		t.Fatalf("changed suite with exactly %d free blocks: %v", need, err)
+	}
+	mustCheck(t, roomy)
+}
+
 func TestPlanRejectsParentChildConflicts(t *testing.T) {
 	cases := map[string]ChangeSet{
 		"file-and-dir-below": {Files: []Entry{memEntry("a", 0o644, []byte("x"))}, Directories: []string{"a/b"}},

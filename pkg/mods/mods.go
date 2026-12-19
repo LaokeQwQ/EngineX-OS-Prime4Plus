@@ -32,6 +32,7 @@ import (
 
 // Manifest defines the metadata and files of an external mod on a USB drive.
 type Manifest struct {
+	compatFields
 	Category    string            `json:"category,omitempty"`
 	Homepage    string            `json:"homepage,omitempty"`
 	Official    bool              `json:"official,omitempty"`
@@ -41,11 +42,14 @@ type Manifest struct {
 	Author      string            `json:"author"`             // author
 	Description string            `json:"description"`        // description
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"` // mod relative path -> qrc target relative path
+	Assets      map[string]string `json:"assets,omitempty"`   // mod relative path -> safe data target relative path
 	Script      string            `json:"script,omitempty"`   // optional user script relative path
 }
 
 // Mod represents a discovered mod along with its runtime and validation status.
 type Mod struct {
+	compatErr   *CompatibilityError
+	compatHost  string
 	Category    string            `json:"category,omitempty"`
 	Homepage    string            `json:"homepage,omitempty"`
 	Official    bool              `json:"official,omitempty"`
@@ -60,6 +64,7 @@ type Mod struct {
 	Error       string            `json:"error"`
 	QMLCount    int               `json:"qmlCount"`
 	QMLFiles    map[string]string `json:"qmlFiles,omitempty"`
+	Assets      map[string]string `json:"assets,omitempty"`
 	Script      string            `json:"script,omitempty"`
 	Dir         string            `json:"-"`
 	Quarantined bool              `json:"quarantined,omitempty"`
@@ -67,8 +72,9 @@ type Mod struct {
 
 // ModState tracks whether an individual mod is enabled or quarantined.
 type ModState struct {
-	Enabled     bool `json:"enabled"`
-	Quarantined bool `json:"quarantined"`
+	ForcedHost  string `json:"forcedCompatibilityHost,omitempty"`
+	Enabled     bool   `json:"enabled"`
+	Quarantined bool   `json:"quarantined"`
 	// For a mod on a removable drive: the drive and the content it was enabled with. It stays
 	// enabled only while both still match; anything else needs enabling again.
 	Source string `json:"source,omitempty"`
@@ -91,6 +97,7 @@ type OverlayManifest struct {
 
 // Manager coordinates discovery, validation, state, and overlay generation.
 type Manager struct {
+	host      func() modHost
 	mediaRoot string
 	uiDir     string
 	mu        *sync.Mutex
@@ -134,9 +141,56 @@ func (m *Manager) StartEnabled() {
 		log.Printf("mods: start enabled: %v", err)
 		return
 	}
+	// The very first Engine process can precede this service. This is
+	// service-side reconciliation, not a substitute for the early boot gate.
+	state := m.loadStateLocked()
+	dirty := false
+	for _, mod := range list {
+		ms := state.Mods[mod.ID]
+		if ms.Enabled && !mod.Valid && mod.compatErr != nil && (mod.Drive == "internal" || approvedContent(ms, mod.Drive, mod.Dir)) {
+			log.Printf("mods: boot: skipping %s: %v", mod.ID, mod.compatErr)
+			ms.Enabled = false
+			ms.Quarantined = true
+			ms.ForcedHost = ""
+			state.Mods[mod.ID] = ms
+			dirty = true
+		}
+	}
+	if dirty {
+		if err := m.saveStateLocked(state); err != nil {
+			log.Printf("mods: saving compatibility quarantine: %v", err)
+		}
+	}
+	// Reconcile mods-overlay unconditionally: drops stale replay inputs from
+	// removed/incompatible mods and rebuilds overlays for compatible enabled mods
+	// after a firmware version upgrade cleared ui/mods-overlay. Keep activePackDir
+	// empty so an old firmware pack's backup is never restored over a new pack.
+	if err := m.applyActiveOverlayLocked(""); err != nil {
+		log.Printf("mods: rebuilding compatible overlay: %v", err)
+	}
 	for _, mod := range list {
 		if mod.Enabled && mod.Valid && !mod.Quarantined && mod.Script != "" {
 			if err := m.lifecycle(mod, "start"); err != nil {
+				log.Printf("mods: %v", err)
+			}
+		}
+	}
+}
+
+// StopEnabled runs the "stop" script of every enabled, valid, non-quarantined mod
+// without changing its enabled flag (used when Performance mode pauses third-party
+// mods so returning to Standard resumes them cleanly).
+func (m *Manager) StopEnabled() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	list, err := m.discoverLocked()
+	if err != nil {
+		log.Printf("mods: stop enabled: %v", err)
+		return
+	}
+	for _, mod := range list {
+		if mod.Enabled && mod.Valid && !mod.Quarantined && mod.Script != "" {
+			if err := m.lifecycle(mod, "stop"); err != nil {
 				log.Printf("mods: %v", err)
 			}
 		}
@@ -178,36 +232,96 @@ func readManifestFile(path string) ([]byte, error) {
 
 // maxModDigestBytes bounds the content hashed for a mod on a removable drive; a larger one is
 // installed through the console instead.
-const maxModDigestBytes = 256 << 20
+const (
+	maxModDigestBytes   = 256 << 20
+	maxModDigestEntries = 4096 // includes the root and all non-regular entries
+	maxModDigestDepth   = 32
+	maxModDigestCache   = 256
+)
+
+var errModEntries = errors.New("mod directory entry limit exceeded")
+
+// readBoundedEntries owns and closes the directory handle before recursion.
+// Reading one sentinel detects overflow without allocating an entire directory.
+// Failing closed avoids filesystem-order-dependent subsets when over budget.
+func readBoundedEntries(f *os.File, limit int) ([]os.DirEntry, error) {
+	defer f.Close()
+	entries, err := f.ReadDir(limit + 1)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if len(entries) > limit {
+		return nil, errModEntries
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	return entries, nil
+}
+
+func boundedDir(path string, limit int) ([]os.DirEntry, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return readBoundedEntries(f, limit)
+}
 
 // modDigest hashes a mod folder's complete content: every path, its type and its bytes, links
 // by their target, without following them. Cached per folder until a file's size, time or
 // inode changes.
 func modDigest(dir string) (string, error) {
+	return modDigestBounded(dir, maxModDigestEntries, maxModDigestDepth)
+}
+
+func modDigestBounded(dir string, entryLimit, depthLimit int) (string, error) {
 	type file struct {
 		rel  string
 		info fs.FileInfo
 	}
 	var files []file
 	var total int64
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	remaining := entryLimit - 1 // the root
+	var visit func(string, int) error
+	visit = func(rel string, depth int) error {
+		if depth > depthLimit {
+			return errors.New("mod directory depth limit exceeded")
+		}
+		info, err := root.Lstat(rel)
 		if err != nil {
 			return err
 		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, path)
 		files = append(files, file{rel, info})
 		if info.Mode().IsRegular() {
-			if total += info.Size(); total > maxModDigestBytes {
+			if info.Size() > maxModDigestBytes-total {
 				return fmt.Errorf("content larger than %d MiB", maxModDigestBytes>>20)
+			}
+			total += info.Size()
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return err
+		}
+		children, err := readBoundedEntries(f, remaining)
+		if err != nil {
+			return err
+		}
+		// Reserve all children before descending: siblings consume the same budget.
+		remaining -= len(children)
+		for _, e := range children {
+			if err := visit(filepath.Join(rel, e.Name()), depth+1); err != nil {
+				return err
 			}
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	if err := visit(".", 0); err != nil {
 		return "", err
 	}
 	sig := sha256.New()
@@ -227,9 +341,14 @@ func modDigest(dir string) (string, error) {
 		fmt.Fprintf(h, "%q %v\n", f.rel, f.info.Mode().Type())
 		switch {
 		case f.info.Mode().IsRegular():
-			fh, err := os.OpenFile(filepath.Join(dir, f.rel), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			fh, err := root.OpenFile(f.rel, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				return "", err
+			}
+			current, err := fh.Stat()
+			if err != nil || !os.SameFile(f.info, current) || !current.Mode().IsRegular() || current.Size() != f.info.Size() {
+				fh.Close()
+				return "", errors.New("mod content changed while hashing")
 			}
 			n, err := io.Copy(h, io.LimitReader(fh, f.info.Size()+1))
 			fh.Close()
@@ -237,11 +356,11 @@ func modDigest(dir string) (string, error) {
 				return "", err
 			}
 			if n != f.info.Size() {
-				return "", fmt.Errorf("file %q changed while hashing", f.rel)
+				return "", errors.New("mod content changed while hashing")
 			}
 			fmt.Fprintf(h, "%d\n", n)
 		case f.info.Mode()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(filepath.Join(dir, f.rel))
+			target, err := root.Readlink(f.rel)
 			if err != nil {
 				return "", err
 			}
@@ -250,6 +369,13 @@ func modDigest(dir string) (string, error) {
 	}
 	d := hex.EncodeToString(h.Sum(nil))
 	digestCacheMu.Lock()
+	if _, exists := digestCache[dir]; !exists && len(digestCache) >= maxModDigestCache {
+		// Eviction only costs a rehash; it must never confer approval.
+		for old := range digestCache {
+			delete(digestCache, old)
+			break
+		}
+	}
 	digestCache[dir] = digestEntry{key, d}
 	digestCacheMu.Unlock()
 	return d, nil
@@ -274,6 +400,7 @@ func approvedContent(ms ModState, drive, dir string) bool {
 // NewManager creates a mod manager operating on the given media and UI directories.
 func NewManager(mediaRoot, uiDir string) *Manager {
 	return &Manager{
+		host:      detectModHost,
 		mediaRoot: mediaRoot,
 		uiDir:     uiDir,
 		mu:        &managerMu,
@@ -291,17 +418,25 @@ func ValidateMod(modDir string, m *Manifest) error {
 		return fmt.Errorf("invalid mod ID %q: must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", m.ID)
 	}
 
+	if err := m.compatFields.check(nil); err != nil {
+		return err
+	}
 	evalModDir, err := filepath.EvalSymlinks(modDir)
 	if err != nil {
 		return fmt.Errorf("cannot resolve mod directory: %w", err)
 	}
 
-	if len(m.QMLFiles) == 0 && m.Script == "" {
+	if len(m.QMLFiles) == 0 && len(m.Assets) == 0 && m.Script == "" {
 		return errors.New("mod must define at least one QML file or script")
 	}
 
 	for src, dst := range m.QMLFiles {
 		if err := validateQMLMapping(modDir, evalModDir, src, dst); err != nil {
+			return err
+		}
+	}
+	for src, dst := range m.Assets {
+		if err := validateAssetMapping(modDir, evalModDir, src, dst); err != nil {
 			return err
 		}
 	}
@@ -312,6 +447,38 @@ func ValidateMod(modDir string, m *Manifest) error {
 		}
 	}
 
+	return nil
+}
+
+func validateAssetMapping(modDir, evalModDir, src, dst string) error {
+	if !isSafeRelPath(src) || !isSafeRelPath(dst) {
+		return fmt.Errorf("insecure asset mapping %q -> %q", src, dst)
+	}
+	if !strings.HasPrefix(filepath.ToSlash(dst), "keyboard_layouts/") {
+		return fmt.Errorf("asset destination %q must be under keyboard_layouts", dst)
+	}
+	if strings.HasPrefix(filepath.Base(filepath.ToSlash(dst)), ".") {
+		return fmt.Errorf("asset destination %q is hidden", dst)
+	}
+	if strings.HasPrefix(filepath.ToSlash(dst), "keyboard_layouts/en_US/") {
+		return fmt.Errorf("keyboard Mods cannot replace the stock English layout")
+	}
+	fullSrc := filepath.Join(modDir, src)
+	evalSrc, err := filepath.EvalSymlinks(fullSrc)
+	if err != nil {
+		return fmt.Errorf("asset source %q cannot be resolved: %w", src, err)
+	}
+	rel, err := filepath.Rel(evalModDir, evalSrc)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == ".." || filepath.IsAbs(rel) {
+		return fmt.Errorf("asset source %q escapes mod directory via symlink", src)
+	}
+	st, err := os.Stat(evalSrc)
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("asset source %q is not a regular file", src)
+	}
+	if st.Size() == 0 || st.Size() > 4*1024*1024 {
+		return fmt.Errorf("asset source %q has invalid size %d", src, st.Size())
+	}
 	return nil
 }
 
@@ -507,6 +674,7 @@ func (m *Manager) Discover() ([]Mod, error) {
 }
 
 func (m *Manager) discoverLocked() ([]Mod, error) {
+	host := sync.OnceValue(m.host)
 	state := m.loadStateLocked()
 	quarantined := m.isSafeModeQuarantinedLocked(state)
 
@@ -516,15 +684,11 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 	var entries []os.DirEntry
 	if m.mediaRoot != "" {
 		var err error
-		entries, err = os.ReadDir(m.mediaRoot)
+		entries, err = boundedDir(m.mediaRoot, maxModCandidates)
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
 	}
-
-	slices.SortFunc(entries, func(a, b os.DirEntry) int {
-		return strings.Compare(a.Name(), b.Name())
-	})
 
 	type source struct {
 		drive string
@@ -550,16 +714,12 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 			if st, err := os.Lstat(candidate); err != nil || !st.IsDir() {
 				continue // also a mods folder that is a link
 			}
-			modEntries, err := os.ReadDir(candidate)
+			modEntries, err := boundedDir(candidate, maxModCandidates)
+			if source.drive == "internal" && errors.Is(err, errModEntries) {
+				return nil, err
+			}
 			if err != nil {
 				continue
-			}
-			slices.SortFunc(modEntries, func(a, b os.DirEntry) int {
-				return strings.Compare(a.Name(), b.Name())
-			})
-
-			if len(modEntries) > maxModCandidates {
-				modEntries = modEntries[:maxModCandidates]
 			}
 			for _, me := range modEntries {
 				if source.drive == "internal" && strings.HasPrefix(me.Name(), ".install-") {
@@ -619,6 +779,7 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 					Enabled:     modState.Enabled,
 					Quarantined: quarantined || modState.Quarantined,
 					QMLFiles:    manifest.QMLFiles,
+					Assets:      manifest.Assets,
 					Script:      manifest.Script,
 					Dir:         modDir,
 					QMLCount:    len(manifest.QMLFiles),
@@ -627,8 +788,20 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 				if valErr := ValidateMod(modDir, &manifest); valErr != nil {
 					mod.Valid = false
 					mod.Error = valErr.Error()
+					if errors.As(valErr, &mod.compatErr) {
+						mod.Enabled = false
+					}
 				} else {
 					mod.Valid = true
+					if problem := manifest.compatFields.check(host); problem != nil {
+						mod.compatErr = problem
+						mod.compatHost = host().identity()
+						if !(modState.Enabled && problem.canForce && modState.ForcedHost == mod.compatHost && approvedContent(modState, source.drive, modDir)) {
+							mod.Valid = false
+							mod.Enabled = false
+							mod.Error = problem.Error()
+						}
+					}
 				}
 
 				result = append(result, mod)
@@ -644,6 +817,10 @@ func (m *Manager) discoverLocked() ([]Mod, error) {
 
 // InstallArchive validates and installs a gzip-compressed tar archive.
 func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
+	return m.InstallArchiveWithOptions(r, CompatibilityOptions{})
+}
+
+func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptions) (*Mod, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	const limit = 16 << 20
@@ -756,6 +933,9 @@ func (m *Manager) InstallArchive(r io.Reader) (*Mod, error) {
 	if err := ValidateMod(dir, &manifest); err != nil {
 		return nil, err
 	}
+	if problem := manifest.compatFields.check(m.host); problem != nil && !(opts.ForceCompatibility && problem.canForce) {
+		return nil, problem
+	}
 	if manifest.ID == "tailscale-remote" {
 		return nil, errors.New("tailscale-remote is built in: install and enable it from Mods in the web console")
 	}
@@ -842,8 +1022,22 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 		if list[i].ID != id {
 			continue
 		}
-		if enabled && (!list[i].Valid || list[i].Quarantined || m.lifecycle(list[i], "start") != nil) {
-			if list[i].Valid && !list[i].Quarantined {
+		// A forced archive install is not permission to start the new bytes.
+		// In particular, a previous forced enable cannot be inherited by an upgrade.
+		if enabled && !list[i].Valid && list[i].compatErr != nil {
+			ms := state.Mods[id]
+			ms.Enabled = false
+			ms.Quarantined = true
+			ms.ForcedHost = ""
+			state.Mods[id] = ms
+			if err := m.saveStateLocked(state); err != nil {
+				return nil, err
+			}
+			list[i].Quarantined = true
+			log.Printf("mods: upgrade %s left disabled: %v", id, list[i].compatErr)
+		}
+		if enabled && (!list[i].Valid || m.isSafeModeQuarantinedLocked(state) || m.lifecycle(list[i], "start") != nil) {
+			if list[i].Valid && !m.isSafeModeQuarantinedLocked(state) {
 				log.Printf("mods: upgrade %s: the new version did not start; left disabled", id)
 				ms := state.Mods[id]
 				ms.Enabled = false
@@ -932,6 +1126,9 @@ func (m *Manager) UninstallMod(id string) error {
 		if rmErr != nil {
 			return rmErr
 		}
+		digestCacheMu.Lock()
+		delete(digestCache, mod.Dir)
+		digestCacheMu.Unlock()
 		state := m.loadStateLocked()
 		delete(state.Mods, id)
 		if err := m.saveStateLocked(state); err != nil {
@@ -963,6 +1160,41 @@ func (m *Manager) IsModEnabled(id string) bool {
 	}
 	ms := state.Mods[id]
 	return ms.Enabled && !ms.Quarantined
+}
+
+// AvailableKeyboardLayouts returns the stock English layout plus locales from
+// enabled, validated Mods. It intentionally derives ids from manifest targets
+// so adding a future keyboard Mod does not require another hard-coded list.
+func (m *Manager) AvailableKeyboardLayouts() []string {
+	if m == nil {
+		return []string{"en_US"}
+	}
+	set := map[string]bool{"en_US": true}
+	entries, _ := os.ReadDir(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
+	for _, entry := range entries {
+		if entry.IsDir() && keyboardLocaleRE.MatchString(entry.Name()) && entry.Name() != "en_US" {
+			set[entry.Name()] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for locale := range set {
+		out = append(out, locale)
+	}
+	slices.Sort(out)
+	return out
+}
+
+var keyboardLocaleRE = regexp.MustCompile(`^[A-Za-z]{2,3}_[A-Za-z]{2}$`)
+
+func keyboardLocale(dst string) (string, bool) {
+	parts := strings.Split(filepath.ToSlash(dst), "/")
+	if len(parts) < 3 || parts[0] != "keyboard_layouts" || parts[1] == "" || parts[1] == "en_US" {
+		return "", false
+	}
+	if !keyboardLocaleRE.MatchString(parts[1]) {
+		return "", false
+	}
+	return parts[1], true
 }
 
 func (m *Manager) isSafeModeQuarantinedLocked(state State) bool {
@@ -1033,11 +1265,14 @@ func (m *Manager) saveStateLocked(s State) error {
 
 // SetModEnabled toggles the enabled state of a mod and reapplies overlays.
 func (m *Manager) SetModEnabled(id string, enabled bool) error {
+	return m.SetModEnabledWithOptions(id, enabled, CompatibilityOptions{})
+}
+
+func (m *Manager) SetModEnabledWithOptions(id string, enabled bool, opts CompatibilityOptions) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	targetID := id
-	var enabledFrom struct{ drive, digest string }
+	var enabledFrom struct{ drive, digest, forcedHost string }
 	state := m.loadStateLocked()
 	{
 		modsList, err := m.discoverLocked()
@@ -1054,12 +1289,18 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 		if found == nil {
 			return fmt.Errorf("mod %q not found", id)
 		}
-		targetID = found.ID
+		if enabled && found.compatErr != nil {
+			if !(opts.ForceCompatibility && found.compatErr.canForce) {
+				return found.compatErr
+			}
+			enabledFrom.forcedHost = found.compatHost
+			found.Valid = true
+		}
 		if enabled && !found.Valid {
 			return fmt.Errorf("cannot enable invalid mod %q: %s", targetID, found.Error)
 		}
 		enabledFrom.drive = found.Drive
-		if enabled && found.Drive != "internal" {
+		if enabled && (found.Drive != "internal" || enabledFrom.forcedHost != "") {
 			// The content approved now, before any of its scripts runs.
 			d, err := modDigest(found.Dir)
 			if err != nil {
@@ -1091,7 +1332,8 @@ func (m *Manager) SetModEnabled(id string, enabled bool) error {
 	modState.Enabled = enabled
 	modState.Quarantined = false // an explicit user choice lifts a per-mod quarantine
 	modState.Source, modState.Digest = "", ""
-	if enabled && enabledFrom.drive != "internal" {
+	modState.ForcedHost = enabledFrom.forcedHost
+	if enabled && (enabledFrom.drive != "internal" || enabledFrom.forcedHost != "") {
 		modState.Source, modState.Digest = enabledFrom.drive, enabledFrom.digest
 	}
 	state.Mods[targetID] = modState
@@ -1130,6 +1372,7 @@ func (m *Manager) QuarantineAll() error {
 	_ = os.MkdirAll(m.uiDir, 0755)
 	_ = os.WriteFile(filepath.Join(m.uiDir, "mods-quarantined"), []byte("quarantined\n"), 0644)
 	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-overlay"))
+	_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 	m.cleanupActivePackDir(filepath.Join(m.uiDir, "active"), nil)
 
 	return nil
@@ -1174,10 +1417,16 @@ func (m *Manager) ApplyActiveOverlay(activePackDir string) error {
 
 func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	overlayDir := filepath.Join(m.uiDir, "mods-overlay")
+	if activePackDir != "" {
+		if err := cleanStalePackBackupTemps(activePackDir, time.Now()); err != nil {
+			log.Printf("mods: cleaning old backup staging files: %v", err)
+		}
+	}
 
 	state := m.loadStateLocked()
 	if m.isSafeModeQuarantinedLocked(state) {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1198,6 +1447,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 
 	if len(activeMods) == 0 {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1240,6 +1490,19 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 			}
 			staged = append(staged, dst)
 		}
+		assetSrcs := make([]string, 0, len(mod.Assets))
+		for src := range mod.Assets {
+			assetSrcs = append(assetSrcs, src)
+		}
+		sort.Strings(assetSrcs)
+		for _, src := range assetSrcs {
+			dst := mod.Assets[src]
+			if copyErr = copyFile(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp")); copyErr != nil {
+				copyErr = fmt.Errorf("failed to copy asset %s to overlay: %w", src, copyErr)
+				break
+			}
+			staged = append(staged, dst)
+		}
 		if copyErr != nil {
 			for _, dst := range staged {
 				_ = os.Remove(filepath.Join(stagingDir, dst+".modtmp"))
@@ -1270,6 +1533,7 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	}
 	if len(appliedMods) == 0 {
 		_ = os.RemoveAll(overlayDir)
+		_ = os.RemoveAll(filepath.Join(m.uiDir, "mods-keyboard-overlay"))
 		if activePackDir != "" {
 			m.cleanupActivePackDir(activePackDir, nil)
 		}
@@ -1293,6 +1557,9 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	if err := atomicSwapDir(stagingDir, overlayDir); err != nil {
 		return err
 	}
+	if err := m.syncKeyboardOverlay(overlayDir, appliedFiles); err != nil {
+		return err
+	}
 
 	if activePackDir != "" {
 		if err := m.syncToActivePackDir(activePackDir, overlayDir, appliedFiles, manifestData); err != nil {
@@ -1303,33 +1570,29 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) error {
 	return nil
 }
 
-func backupSwapDir(stagingDir, targetDir string) error {
-	backupDir := stagingDir + ".old"
-	hadOld := false
-	if _, err := os.Lstat(targetDir); err == nil {
-		if err := os.Rename(targetDir, backupDir); err != nil {
+// syncKeyboardOverlay keeps only validated Mod keyboard files in a small data
+// overlay. The UI pack installer replaces keyboard_layouts wholesale; the
+// engine-ui-guard reapplies this directory after each replacement.
+func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) error {
+	root := filepath.Join(m.uiDir, "mods-keyboard-overlay")
+	_ = os.RemoveAll(root)
+	var files []string
+	for _, f := range appliedFiles {
+		if !strings.HasPrefix(filepath.ToSlash(f), "keyboard_layouts/") {
+			continue
+		}
+		files = append(files, f)
+		if err := copyFile(filepath.Join(overlayDir, f), filepath.Join(root, strings.TrimPrefix(filepath.ToSlash(f), "keyboard_layouts/"))); err != nil {
+			_ = os.RemoveAll(root)
 			return err
 		}
-		hadOld = true
-	} else if !os.IsNotExist(err) {
-		return err
 	}
-	if err := os.Rename(stagingDir, targetDir); err != nil {
-		if err2 := copyDir(stagingDir, targetDir); err2 != nil {
-			_ = os.RemoveAll(targetDir)
-			if hadOld {
-				_ = os.Rename(backupDir, targetDir)
-			}
-			return err2
-		}
+	if len(files) == 0 {
+		return nil
 	}
-	if hadOld {
-		_ = os.RemoveAll(backupDir)
-	}
-	return nil
+	slices.Sort(files)
+	return os.WriteFile(filepath.Join(root, "manifest"), []byte(strings.Join(files, "\n")+"\n"), 0644)
 }
-
-const maxOverlayCopyBytes = 512 << 10
 
 func copyFile(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
@@ -1397,8 +1660,145 @@ func copyDir(src, dst string) error {
 	})
 }
 
+// savePackBackup writes only to an unpublished temporary file until it is
+// complete. Manager's lock excludes another overlay writer in this process.
+func (m *Manager) savePackBackup(src, dst string) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.CreateTemp(dir, packBackupTempPrefix+"*"+packBackupTempSuffix)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+	// Keep the advisory lease through the close and rename below. If a
+	// filesystem does not implement flock, leave age-based cleanup disabled
+	// there rather than deleting a file that another process may be using.
+	lease, err := os.OpenFile(out.Name(), os.O_WRONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		out.Close()
+		return err
+	}
+	defer lease.Close()
+	if err = syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil &&
+		!errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.EOPNOTSUPP) {
+		out.Close()
+		return err
+	}
+	if _, err = io.Copy(out, in); err == nil {
+		err = out.Chmod(0644)
+	}
+	if err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dst)
+}
+
+// Sync the backup's final entry and any freshly created directories up to the
+// active pack before overwriting its original. Retry this even if the backup
+// name exists: an earlier sync may have failed after the rename.
+func syncPackBackupDirs(activePackDir, backup string) error {
+	activePackDir = filepath.Clean(activePackDir)
+	for dir := filepath.Dir(backup); ; dir = filepath.Dir(dir) {
+		f, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil || dir == activePackDir {
+			return err
+		}
+		if filepath.Dir(dir) == dir {
+			return errors.New("mods: backup directory outside active pack")
+		}
+	}
+}
+
 // modsBackupDir keeps the base UI pack's own copy of any file a mod replaced in the active pack.
 const modsBackupDir = ".mods-backup"
+
+const (
+	packBackupTempPrefix = ".mods-backup-"
+	packBackupTempSuffix = ".part"
+	packBackupTempAge    = 24 * time.Hour
+)
+
+// A hard interruption can leave a staging file with no manifest entry. Sweep
+// only our old, regular temp names inside the backup tree under the manager
+// lock, without following symlinks or interfering with recent work.
+func cleanStalePackBackupTemps(activePackDir string, now time.Time) error {
+	root := filepath.Join(activePackDir, modsBackupDir)
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		number, ok := strings.CutPrefix(entry.Name(), packBackupTempPrefix)
+		if !ok || !entry.Type().IsRegular() {
+			return nil
+		}
+		number, ok = strings.CutSuffix(number, packBackupTempSuffix)
+		if !ok || number == "" || strings.Trim(number, "0123456789") != "" {
+			return nil
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || now.Sub(info.ModTime()) < packBackupTempAge {
+			return nil
+		}
+		lease, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		if err := syscall.Flock(int(lease.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return nil // a writer may still own it, or the filesystem cannot establish that it does not
+		}
+		current, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		held, err := lease.Stat()
+		if err != nil {
+			return err
+		}
+		if !held.Mode().IsRegular() || !os.SameFile(current, held) || now.Sub(held.ModTime()) < packBackupTempAge {
+			return nil
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
 
 func readOldManifest(activePackDir string) (OverlayManifest, bool) {
 	var old OverlayManifest
@@ -1457,8 +1857,13 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 	for _, f := range appliedFiles {
 		src := filepath.Join(overlayDir, f)
 		dst := filepath.Join(activePackDir, f)
-		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) && !fileExists(bak) {
-			if err := copyFile(dst, bak); err != nil {
+		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) {
+			if !fileExists(bak) {
+				if err := m.savePackBackup(dst, bak); err != nil {
+					return err
+				}
+			}
+			if err := syncPackBackupDirs(activePackDir, bak); err != nil {
 				return err
 			}
 		}

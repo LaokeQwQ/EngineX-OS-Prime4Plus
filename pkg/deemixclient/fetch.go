@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,9 +28,59 @@ const (
 	partsAtOnce = 16
 )
 
+// A media or cover body read that makes no forward progress for this long is
+// cancelled so a half-open CDN connection cannot wedge a track load for 30 min.
+var mediaStallTimeout = 30 * time.Second
+
+type stallReader struct {
+	r       io.Reader
+	timeout time.Duration
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+func newStallReader(r io.Reader, timeout time.Duration, cancel context.CancelFunc) *stallReader {
+	sr := &stallReader{r: r, timeout: timeout}
+	if timeout > 0 {
+		sr.timer = time.AfterFunc(timeout, func() {
+			sr.mu.Lock()
+			stopped := sr.stopped
+			sr.stopped = true
+			sr.mu.Unlock()
+			if !stopped {
+				cancel()
+			}
+		})
+	}
+	return sr
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 && s.timer != nil {
+		s.mu.Lock()
+		if !s.stopped {
+			s.timer.Reset(s.timeout)
+		}
+		s.mu.Unlock()
+	}
+	return n, err
+}
+
+func (s *stallReader) Stop() {
+	if s.timer == nil {
+		return
+	}
+	s.mu.Lock()
+	s.stopped = true
+	s.timer.Stop()
+	s.mu.Unlock()
+}
+
 // Only downloads this pipeline named are ever evicted: Save's and Deemix's <id>.
 // subsonic-<id> is the name Subsonic downloads had up to 5.3.0.5; they are nas-<hash> now.
-var evictable = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+var evictable = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|cloud-[0-9a-f]{64}\.(flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
 
 // A cache name is one plain file name. It is built from a track ID that came from outside,
 // so a name with a path in it is never joined to the cache directory.
@@ -324,6 +376,10 @@ func wholeParts(urls []string) []part {
 // slow part holds back only its own slot, never a whole batch, and no more than
 // partsAtOnce answers wait in memory.
 func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) error {
+	return c.fetchPartsFor(ctx, f, parts, 0, "")
+}
+
+func (c *Client) fetchPartsFor(ctx context.Context, f io.Writer, parts []part, total int64, etag string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -343,7 +399,7 @@ func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) erro
 				return
 			}
 			go func() {
-				data, err := c.fetchPart(ctx, p)
+				data, err := c.fetchPart(ctx, p, total, etag)
 				answers[i] <- answer{data, err}
 			}()
 		}
@@ -366,14 +422,20 @@ func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) erro
 	return nil
 }
 
-func (c *Client) fetchPart(ctx context.Context, p part) ([]byte, error) {
-	var wantLen int64
-	if p.from >= 0 {
-		wantLen = p.to - p.from + 1
-		if wantLen <= 0 || wantLen > maxPartBytes {
-			return nil, errors.New("audio: invalid byte range")
-		}
+var byteRange = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)
+
+func mediaRange(s string) (from, to, total int64, ok bool) {
+	m := byteRange.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return
 	}
+	from, e1 := strconv.ParseInt(m[1], 10, 64)
+	to, e2 := strconv.ParseInt(m[2], 10, 64)
+	total, e3 := strconv.ParseInt(m[3], 10, 64)
+	return from, to, total, e1 == nil && e2 == nil && e3 == nil && from <= to && to < total && total <= maxMediaBytes
+}
+
+func (c *Client) fetchPart(ctx context.Context, p part, total int64, etag string) ([]byte, error) {
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		if err := waitRetryBackoff(ctx, attempt); err != nil {
@@ -382,66 +444,53 @@ func (c *Client) fetchPart(ctx context.Context, p part) ([]byte, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, "GET", p.url, nil)
+		reqCtx, reqCancel := context.WithCancel(ctx)
+		req, err := http.NewRequestWithContext(reqCtx, "GET", p.url, nil)
 		if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+			reqCancel()
 			return nil, errors.New("audio: invalid address")
 		}
 		want := http.StatusOK
 		if p.from >= 0 {
 			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.to))
+			if etag != "" {
+				req.Header.Set("If-Range", etag)
+			}
 			want = http.StatusPartialContent
 		}
 		resp, err := c.media().Do(req)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
+			reqCancel()
 			last = errors.New("audio: transfer failed")
 			continue
 		}
 		if resp.StatusCode != want {
 			resp.Body.Close()
+			reqCancel()
 			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-			if !retryablePartStatus(resp.StatusCode) {
-				return nil, last
-			}
 			continue
 		}
-		if resp.ContentLength > maxPartBytes {
-			resp.Body.Close()
-			return nil, errors.New("audio: part too large")
-		}
-		var data []byte
+		limit := int64(maxPartBytes)
 		if p.from >= 0 {
-			data = make([]byte, wantLen)
-			_, err = io.ReadFull(resp.Body, data)
-			if err == nil {
-				var extra [1]byte
-				if en, _ := resp.Body.Read(extra[:]); en > 0 {
-					resp.Body.Close()
-					last = errors.New("audio: transfer interrupted")
-					continue
-				}
+			// A stale CDN response can be exactly the right length but repeat
+			// an earlier section. Never splice it into the cached recording.
+			from, to, size, ok := mediaRange(resp.Header.Get("Content-Range"))
+			got := resp.Header.Get("ETag")
+			if !ok || from != p.from || to != p.to || size != total || (etag != "" && got != "" && got != etag) {
+				resp.Body.Close()
+				reqCancel()
+				last = errors.New("audio: unexpected byte range")
+				continue
 			}
-		} else if resp.ContentLength >= 0 {
-			data = make([]byte, resp.ContentLength)
-			_, err = io.ReadFull(resp.Body, data)
-			if err == nil {
-				var extra [1]byte
-				if en, _ := resp.Body.Read(extra[:]); en > 0 {
-					resp.Body.Close()
-					return nil, errors.New("audio: part too large")
-				}
-			}
-		} else {
-			data, err = io.ReadAll(io.LimitReader(resp.Body, maxPartBytes+1))
+			limit = p.to - p.from + 1
 		}
+		sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+		data, err := io.ReadAll(io.LimitReader(sr, limit+1))
+		sr.Stop()
 		resp.Body.Close()
-		if int64(len(data)) > maxPartBytes {
-			return nil, errors.New("audio: part too large")
-		}
+		reqCancel()
 		switch {
-		case err != nil || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength):
+		case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength):
 			last = errors.New("audio: transfer interrupted")
 		case p.from >= 0 && int64(len(data)) != wantLen:
 			last = errors.New("audio: transfer interrupted")
@@ -458,22 +507,31 @@ const splitBytes = 2 << 20
 // fetchSplit downloads one file as parallel byte ranges. A host that ignores
 // Range just sends it whole, which is kept as it comes.
 func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
 	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		reqCancel()
 		return errors.New("audio: invalid address")
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", splitBytes-1))
 	resp, err := c.media().Do(req)
 	if err != nil {
+		reqCancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return errors.New("audio: transfer failed")
 	}
-	defer resp.Body.Close()
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	cleanup := func() {
+		sr.Stop()
+		resp.Body.Close()
+		reqCancel()
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
-		n, err := io.Copy(f, io.LimitReader(resp.Body, maxMediaBytes+1))
+		n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+		cleanup()
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -486,13 +544,17 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		return nil
 	case http.StatusPartialContent:
 	default:
-		return fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+		code := resp.StatusCode
+		cleanup()
+		return fmt.Errorf("audio: HTTP %d", code)
 	}
-	var from, to, total int64
-	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &total); err != nil || from != 0 || to < 0 || to >= total || total > maxMediaBytes {
+	from, to, total, ok := mediaRange(resp.Header.Get("Content-Range"))
+	if !ok || from != 0 {
+		cleanup()
 		return errors.New("audio: unexpected byte range")
 	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, to+2))
+	n, err := io.Copy(f, io.LimitReader(sr, to+2))
+	cleanup()
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -506,7 +568,13 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	for at := to + 1; at < total; at += splitBytes {
 		parts = append(parts, part{address, at, min(at+splitBytes, total) - 1})
 	}
-	return c.fetchParts(ctx, f, parts)
+	// If-Range requires a strong validator; an untagged host still gets the
+	// same offset, total and body-length checks.
+	etag := resp.Header.Get("ETag")
+	if len(etag) < 2 || etag[0] != '"' || etag[len(etag)-1] != '"' {
+		etag = ""
+	}
+	return c.fetchPartsFor(ctx, f, parts, total, etag)
 }
 
 // SaveSplit stores the file at address as name.flac or name.mp3, fetched as
@@ -572,7 +640,9 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 	if badName(name) {
 		return nil, errBadName
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
 	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("audio: invalid address")
 	}
@@ -595,10 +665,9 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 		return nil, err
 	}
 	defer os.Remove(f.Name())
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxMediaBytes+1))
-	if err == nil {
-		err = f.Sync()
-	}
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+	sr.Stop()
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

@@ -205,19 +205,21 @@ func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, err
 	if err := vacuumAtomic(last); err != nil {
 		return "", err
 	}
-	// Timestamped copies older builds left beside it. Use ReadDir + Match on entry
-	// names only so glob metacharacters ([ ] * ?) in mount labels never break cleanup.
+	if err := os.Rename(tmp, last); err != nil {
+		os.Remove(tmp)
+		return "", err
+	}
+	// Timestamped copies older builds left beside it.
+	// Treat the mount label literally, including any brackets in its name.
 	dir := filepath.Dir(first)
-	basePrefix := filepath.Base(first) + "."
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, ent := range entries {
-			name := ent.Name()
-			if !strings.HasPrefix(name, basePrefix) {
+			suffix, ok := strings.CutPrefix(ent.Name(), filepath.Base(first)+".")
+			if !ok || len(suffix) == 0 || suffix[0] < '0' || suffix[0] > '9' {
 				continue
 			}
-			suffix := strings.TrimPrefix(name, basePrefix)
-			if len(suffix) > 0 && suffix[0] >= '0' && suffix[0] <= '9' {
-				_ = os.Remove(filepath.Join(dir, name))
+			if st, err := ent.Info(); err == nil && st.Mode().IsRegular() {
+				_ = os.Remove(filepath.Join(dir, ent.Name()))
 			}
 		}
 	}

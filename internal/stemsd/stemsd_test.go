@@ -316,3 +316,12 @@ func TestMinFreeByBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestMinFreeBytesOfficialEngine(t *testing.T) {
+	if got := minFreeBytes(-1, "engine", "darwin"); got != 0 {
+		t.Fatalf("darwin engine min-free = %d, want 0", got)
+	}
+	if got := minFreeBytes(-1, "engine", "linux"); got != 512<<20 {
+		t.Fatalf("linux engine min-free = %d, want 512 MiB", got)
+	}
+}

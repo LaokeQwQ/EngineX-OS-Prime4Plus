@@ -62,14 +62,14 @@ func TestShadowLegacyCarryPreservesMonotonicClockAcrossWallStep(t *testing.T) {
 
 	// Same-millisecond wake right after receipt must never walk backward below p.PositionMS.
 	sameMSNow := pAt.Add(20 * time.Microsecond)
-	outSameMS, _, _, _ := s.shadowLegacy("13", sameMSNow, false)
+	outSameMS, _, _, _, _ := s.shadowLegacy("13", sameMSNow, false)
 	if len(outSameMS) != 1 || outSameMS[0].PositionMS < 1000 {
 		t.Fatalf("same-ms wake walked backward: %+v", outSameMS)
 	}
 
 	// Normal monotonic advance: carried position matches d.At to the exact ms.
 	steadyNow := pAt.Add(50*time.Millisecond + 600*time.Microsecond)
-	outSteady, _, _, _ := s.shadowLegacy("13", steadyNow, false)
+	outSteady, _, _, _, _ := s.shadowLegacy("13", steadyNow, false)
 	if len(outSteady) != 1 {
 		t.Fatalf("steady shadowLegacy returned %d decks, want 1", len(outSteady))
 	}
@@ -83,7 +83,7 @@ func TestShadowLegacyCarryPreservesMonotonicClockAcrossWallStep(t *testing.T) {
 	// fresh and must stay at ~1050 ms, never jumping +/-1000 ms.
 	for _, deltaSec := range []int64{1, -1} {
 		steppedNow := stepWallClock(t, steadyNow, deltaSec)
-		out, _, _, _ := s.shadowLegacy("13", steppedNow, false)
+		out, _, _, _, _ := s.shadowLegacy("13", steppedNow, false)
 		if len(out) != 1 {
 			t.Fatalf("wall step %+ds: shadowLegacy returned %d decks, want 1", deltaSec, len(out))
 		}

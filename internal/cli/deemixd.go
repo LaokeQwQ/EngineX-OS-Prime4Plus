@@ -68,6 +68,9 @@ var embedRetryBackoffs = []time.Duration{1 * time.Second, 2 * time.Second, 5 * t
 type embeddedDeemixd struct {
 	mu          sync.Mutex
 	enabled     bool
+	onDemand    bool
+	activated   bool
+	perfBlocked func() bool
 	addr        string
 	stateDir    string
 	downloadDir string
@@ -92,8 +95,42 @@ func newEmbeddedDeemixd(enabled bool, addr, stateDir, downloadDir string) *embed
 	}
 }
 
+// newLazyEmbeddedDeemixd creates an embedded deemixd manager that stays stopped
+// (zero socket, zero goroutines) until EnsureStarted is called on first use.
+func newLazyEmbeddedDeemixd(enabled bool, addr, stateDir, downloadDir string, perfBlocked func() bool) *embeddedDeemixd {
+	m := newEmbeddedDeemixd(enabled, addr, stateDir, downloadDir)
+	m.onDemand = true
+	m.perfBlocked = perfBlocked
+	return m
+}
+
 func (m *embeddedDeemixd) wantActive() bool {
-	return m.enabled && !deemixdOff() && !deemixdPaused()
+	if !m.enabled || deemixdOff() || deemixdPaused() {
+		return false
+	}
+	if m.perfBlocked != nil && m.perfBlocked() {
+		return false
+	}
+	if m.onDemand && !m.activated {
+		return false
+	}
+	return true
+}
+
+// EnsureStarted activates a lazy embedded deemixd on first download use.
+func (m *embeddedDeemixd) EnsureStarted() error {
+	m.mu.Lock()
+	if m.stopped || !m.enabled || deemixdOff() || deemixdPaused() || (m.perfBlocked != nil && m.perfBlocked()) {
+		m.mu.Unlock()
+		return errors.New("deemixd is paused or disabled")
+	}
+	m.activated = true
+	m.mu.Unlock()
+	m.Reconcile()
+	if !m.Running() && !listening(m.addr) {
+		return errors.New("could not start embedded deemixd")
+	}
+	return nil
 }
 
 func (m *embeddedDeemixd) cancelRetryLocked() {

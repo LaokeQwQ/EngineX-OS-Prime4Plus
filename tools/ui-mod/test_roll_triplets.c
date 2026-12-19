@@ -68,23 +68,56 @@ static void assert_straight_table(const struct engine_roll_entry table[8]) {
 }
 
 static void test_build_descriptors(void) {
-#if UINTPTR_MAX == UINT32_MAX
-    assert(sizeof(struct engine_roll_entry) == 0x2c);
-    assert(offsetof(struct engine_roll_entry, str_ptr) == 0x04);
-    assert(offsetof(struct engine_roll_entry, str_len) == 0x08);
-    assert(offsetof(struct engine_roll_entry, local_buf) == 0x0c);
-    assert(offsetof(struct engine_roll_entry, qcolor) == 0x1c);
-#else
+#if defined(__aarch64__)
     assert(sizeof(struct engine_roll_entry) == 0x38);
     assert(offsetof(struct engine_roll_entry, str_ptr) == 0x08);
     assert(offsetof(struct engine_roll_entry, str_len) == 0x10);
     assert(offsetof(struct engine_roll_entry, local_buf) == 0x18);
     assert(offsetof(struct engine_roll_entry, qcolor) == 0x28);
-#endif
     assert(sizeof engine_builds / sizeof *engine_builds == 1);
-    assert(!strcmp(engine_builds[0].name, "5.4.0-sclive4"));
-    assert(engine_builds[0].roll_table == 0x02e95a20u);
-    puts("roll_table VMA and ABI layout (5.4.0-sclive4): PASS");
+    assert(!strcmp(engine_builds[0].name, "5.4.0-az04"));
+    assert(engine_builds[0].roll_table == 0x03070c30u);
+#else
+    assert(sizeof(struct engine_roll_entry) == 0x2c);
+    assert(offsetof(struct engine_roll_entry, str_ptr) == 0x04);
+    assert(offsetof(struct engine_roll_entry, str_len) == 0x08);
+    assert(offsetof(struct engine_roll_entry, local_buf) == 0x0c);
+    assert(offsetof(struct engine_roll_entry, qcolor) == 0x1c);
+    int saw_gen1 = 0, saw_sclive4 = 0;
+    for (size_t b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
+        if (!strcmp(engine_builds[b].name, "5.4.0")) {
+            assert(engine_builds[b].roll_table == 0x02e15850u);
+            int found_fx = 0;
+            for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
+                const struct engine_edit *e = &engine_builds[b].edits[i];
+                if (e->offset == 0x00e658d8u) {
+                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
+                    assert(!memcmp(e->expected, "\x52\x00\x00\x0a", 4));
+                    assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
+                    found_fx = 1;
+                }
+            }
+            assert(found_fx);
+            saw_gen1 = 1;
+        } else if (!strcmp(engine_builds[b].name, "5.4.0-sclive4")) {
+            assert(engine_builds[b].roll_table == 0x02e95a20u);
+            int found_fx = 0;
+            for (unsigned i = 0; i < engine_builds[b].edit_count; i++) {
+                const struct engine_edit *e = &engine_builds[b].edits[i];
+                if (e->offset == 0x00e76364u) {
+                    assert(e->size == 4 && e->group == EDIT_MIXSTREAM_FX && e->feature == HF_SWEEP_FX);
+                    assert(!memcmp(e->expected, "\x54\x00\x00\x0a", 4));
+                    assert(!memcmp(e->replacement, "\x00\xf0\x20\xe3", 4));
+                    found_fx = 1;
+                }
+            }
+            assert(found_fx);
+            saw_sclive4 = 1;
+        }
+    }
+    assert(saw_gen1 && saw_sclive4);
+#endif
+    puts("roll_table VMAs, ABI layout, and Mixstream 26 Beat FX descriptors: PASS");
 }
 
 static void test_apply_happy_path(void) {
@@ -215,6 +248,34 @@ static void test_settings_and_atexit_gate(void) {
     assert(roll_hide_triplets_enabled() == 1);
     write_text(conf, "roll_hide_triplets=FALSE\n");
     assert(roll_hide_triplets_enabled() == 0);
+
+    /* 4c. mixstream_board() gates EDIT_MIXSTREAM_FX strictly to NH08 on the 5.4.0 Engine and NH08S / NH10 on the
+     * 5.4.0-sclive4 Engine (23fd59e18: the exact model and its own Engine profile). */
+    char prod_path[256];
+    snprintf(prod_path, sizeof prod_path, "%s/product-code", dir);
+    const char *saved_prod = product_code_path;
+    const char *saved_name = fake_build.name;
+    product_code_path = prod_path;
+    fake_build.name = "5.4.0";
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 0);
+    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 0);
+    fake_build.name = "5.4.0-sclive4";
+    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 1);
+    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 0);
+    for (int p = 0; p < 2; p++) {
+        fake_build.name = p ? "5.4.0-sclive4" : "5.4.0";
+        write_text(prod_path, "JP07\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JC11\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JP21\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JC11S\n"); assert(mixstream_board() == 0);
+    }
+    fake_build.name = "5.4.0-az04";
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 0);
+    fake_build.name = saved_name;
+    product_code_path = saved_prod;
+    unlink(prod_path);
 
     /* 4. roll_hide_triplets=1 without trailing newline enables it, but non-matching obj is ignored. */
     write_text(conf, "lang=zh-Hans\r\nroll_hide_triplets=1");

@@ -27,7 +27,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
 
-LAB = legacy.lab_path()
+LAB = Path(legacy.LAB)
 VERSIONS = (("5.4.0", "Skins/Embedded/"),)
 
 

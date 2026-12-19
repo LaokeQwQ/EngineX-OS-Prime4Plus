@@ -58,6 +58,28 @@ class ReadAheadTests(unittest.TestCase):
                 src.read(last * 4 * 4)
         self.assertEqual((frames, last), (blocks * 1024, 0))
 
+    def test_pump_error_is_not_a_clean_eof(self):
+        class Interrupted:
+            def __init__(self, exc):
+                self.exc = exc
+                self.block = b'action=block\n\n' + b'abc'
+
+            def read(self, count):
+                if not self.block:
+                    raise self.exc
+                first, self.block = self.block, b''
+                return first
+
+        for cause in (OSError('upload lost'), ValueError('stream closed')):
+            with self.subTest(error=cause):
+                ahead = ReadAhead(Interrupted(cause))
+                # Do not drop data that made it through before the error.
+                self.assertEqual(header_read(ahead), {b'action': b'block'})
+                self.assertEqual(ahead.read(3), b'abc')
+                with self.assertRaisesRegex(type(cause), str(cause)):
+                    header_read(ahead)
+        self.assertIsNone(header_read(ReadAhead(io.BytesIO())))
+
     def test_same_replies_as_the_plain_input(self):
         x = np.random.default_rng(3).normal(0, .05, (2, 9000)).astype('f4')
         req = b'numChannels=2\nsampleRate=44100\nmaxBlockSize=1024\n\n'

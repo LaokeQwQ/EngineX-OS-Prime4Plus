@@ -13,9 +13,6 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 enum {
     SC_DSP_FX_TRANSITION_TURN_ON  = 1,
@@ -29,7 +26,11 @@ enum {
 #define SC_DSP_AUTOGATE_SLOTS 8
 #define SC_DSP_CHAIN_SLOTS 32
 #define SC_DSP_CHAIN_STALE_GENERATIONS 8
+#if defined(__aarch64__)
+#define SC_DSP_AUTOGATE_PHASE_OFFSET 0x260 /* AZ04 (64-bit) Effects::AutoGate: x0+0x258, float at +8 */
+#else
 #define SC_DSP_AUTOGATE_PHASE_OFFSET 0x1e8
+#endif
 /* Emergency ceiling, retaining 18 dB of headroom above normalized full scale.
  * This is an output guard, not a limiter or a reset of vendor feedback state. */
 #define SC_DSP_SWEEP_SAMPLE_LIMIT 8.0f
@@ -63,6 +64,7 @@ struct sc_dsp_state {
     uint32_t next_evict;          /* round-robin victim when the AutoGate table is full */
     struct {
         void *self;               /* AutoGate instance, NULL when free */
+        uint32_t busy;            /* generation and owner change together */
         uint32_t generation;      /* generation it last synced to */
     } autogate[SC_DSP_AUTOGATE_SLOTS];
     struct sc_dsp_chain chain[SC_DSP_CHAIN_SLOTS];
@@ -113,37 +115,11 @@ static inline void sc_dsp_sweep_fx_post_process(void *sweep_self,
     (void)sweep_self;
     if (!buffers || !frames)
         return;
-#if defined(__ARM_NEON)
-    const float lim_f = SC_DSP_SWEEP_SAMPLE_LIMIT;
-    uint32_t lim_u;
-    memcpy(&lim_u, &lim_f, sizeof lim_u);
-    const uint32x4_t abs_mask = vdupq_n_u32(0x7fffffffu);
-    const uint32x4_t lim_bits = vdupq_n_u32(lim_u);
-    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
-    const float32x4_t vlim = vdupq_n_f32(SC_DSP_SWEEP_SAMPLE_LIMIT);
-    const float32x4_t vnlim = vdupq_n_f32(-SC_DSP_SWEEP_SAMPLE_LIMIT);
-    const float32x4_t vzero = vdupq_n_f32(0.0f);
-#endif
     for (unsigned ch = 0; ch < 2; ch++) {
         float *samples = buffers[ch];
         if (!samples)
             continue;
-        uint32_t i = 0;
-#if defined(__ARM_NEON)
-        for (; i + 4u <= frames; i += 4u) {
-            float32x4_t vf = vld1q_f32(samples + i);
-            uint32x4_t vu = vreinterpretq_u32_f32(vf);
-            uint32x4_t out_of_range = vcgtq_u32(vandq_u32(vu, abs_mask), lim_bits);
-            uint32x2_t or2 = vorr_u32(vget_low_u32(out_of_range), vget_high_u32(out_of_range));
-            if (__builtin_expect((vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0u, 0)) {
-                uint32x4_t is_bad = vceqq_u32(vandq_u32(vu, exp_mask), exp_mask);
-                float32x4_t safe = vbslq_f32(is_bad, vzero, vf);
-                float32x4_t clamped = vminq_f32(vmaxq_f32(safe, vnlim), vlim);
-                vst1q_f32(samples + i, vbslq_f32(out_of_range, clamped, vf));
-            }
-        }
-#endif
-        for (; i < frames; i++) {
+        for (uint32_t i = 0; i < frames; i++) {
             float value = samples[i];
             if (!sc_dsp_finite_f32(value)) value = 0.0f;
             else if (value > SC_DSP_SWEEP_SAMPLE_LIMIT) value = SC_DSP_SWEEP_SAMPLE_LIMIT;
@@ -269,35 +245,38 @@ static inline void sc_dsp_autogate_pre_process(void *autogate_self, uint32_t fra
     (void)frames;
     if (!autogate_self)
         return;
-    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
-        void *self = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
-        if (self == autogate_self) {
-            if (__atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != gen) {
+    /* Try the matching entry first, then unused entries, then one victim.
+     * The initial read only selects a candidate: another render may claim
+     * it before the exchange. Never wait or evict a busy entry. */
+    for (int pass = 0; pass < 3; ++pass) {
+        int begin = 0, end = SC_DSP_AUTOGATE_SLOTS;
+        if (pass == 2) {
+            begin = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
+            end = begin + 1;
+        }
+        for (int i = begin; i < end; ++i) {
+            void *owner = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
+            if ((pass == 0 && owner != autogate_self) || (pass == 1 && owner))
+                continue;
+            if (__atomic_exchange_n(&s->autogate[i].busy, 1u, __ATOMIC_ACQUIRE)) {
+                if (owner == autogate_self) return;
+                continue;
+            }
+            if (__atomic_load_n(&s->autogate[i].self, __ATOMIC_RELAXED) != owner) {
+                __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
+                continue;
+            }
+            if (owner == autogate_self &&
+                __atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != gen) {
                 const float zero = 0.0f;
                 memcpy((char *)autogate_self + SC_DSP_AUTOGATE_PHASE_OFFSET, &zero, sizeof zero);
-                __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
             }
-            return;
-        }
-    }
-    /* Claim a free slot atomically (NULL -> sentinel 1 -> autogate_self) so concurrent
-     * audio threads never clobber the same free slot before publishing generation. */
-    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
-        void *expected = NULL;
-        if (__atomic_compare_exchange_n(&s->autogate[i].self, &expected, (void *)(uintptr_t)1,
-                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
             __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
-            __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
+            if (owner != autogate_self)
+                __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
             return;
         }
-    }
-    int victim = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
-    void *prev = __atomic_load_n(&s->autogate[victim].self, __ATOMIC_ACQUIRE);
-    if (prev != (void *)(uintptr_t)1 &&
-        __atomic_compare_exchange_n(&s->autogate[victim].self, &prev, (void *)(uintptr_t)1,
-                                    0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-        __atomic_store_n(&s->autogate[victim].generation, gen, __ATOMIC_RELAXED);
-        __atomic_store_n(&s->autogate[victim].self, autogate_self, __ATOMIC_RELEASE);
     }
 }
 
@@ -354,29 +333,11 @@ static inline uint32_t sc_dsp_sanitize_master_planar(float *const *out, int out_
     if (!out || out_channels <= 0 || frames <= 0)
         return 0;
     uint32_t bad = 0;
-#if defined(__ARM_NEON)
-    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
-    const uint32x4_t zero_u = vdupq_n_u32(0u);
-#endif
     for (int ch = 0; ch < out_channels; ch++) {
         float *buf = out[ch];
         if (!buf)
             continue;
-        int i = 0;
-#if defined(__ARM_NEON)
-        for (; i + 4 <= frames; i += 4) {
-            uint32x4_t vu = vreinterpretq_u32_f32(vld1q_f32(buf + i));
-            uint32x4_t is_bad = vceqq_u32(vandq_u32(vu, exp_mask), exp_mask);
-            uint32x2_t or2 = vorr_u32(vget_low_u32(is_bad), vget_high_u32(is_bad));
-            if (__builtin_expect((vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0u, 0)) {
-                uint32x4_t clean = vbslq_u32(is_bad, zero_u, vu);
-                vst1q_f32(buf + i, vreinterpretq_f32_u32(clean));
-                bad += (vgetq_lane_u32(is_bad, 0) & 1u) + (vgetq_lane_u32(is_bad, 1) & 1u) +
-                       (vgetq_lane_u32(is_bad, 2) & 1u) + (vgetq_lane_u32(is_bad, 3) & 1u);
-            }
-        }
-#endif
-        for (; i < frames; i++) {
+        for (int i = 0; i < frames; i++) {
             if (!sc_dsp_finite_f32(buf[i])) {
                 buf[i] = 0.0f;
                 bad++;
@@ -392,35 +353,10 @@ static inline float sc_dsp_block_energy(float *const *buf, uint32_t frames)
     if (!buf || !buf[0] || !buf[1] || !frames)
         return 0.0f;
     float sum = 0.0f;
-#if defined(__ARM_NEON)
-    const uint32x4_t exp_mask = vdupq_n_u32(0x7f800000u);
-    const float32x4_t vzero = vdupq_n_f32(0.0f);
-    float32x4_t acc = vzero;
-    for (int ch = 0; ch < 2; ch++) {
-        const float *s = buf[ch];
-        uint32_t i = 0;
-        for (; i + 4u <= frames; i += 4u) {
-            float32x4_t vf = vld1q_f32(s + i);
-            uint32x4_t is_bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(vf), exp_mask), exp_mask);
-            float32x4_t safe = vbslq_f32(is_bad, vzero, vf);
-#if defined(__ARM_FEATURE_FMA)
-            acc = vfmaq_f32(acc, safe, safe);
-#else
-            acc = vmlaq_f32(acc, safe, safe);
-#endif
-        }
-        for (; i < frames; i++)
-            if (sc_dsp_finite_f32(s[i]))
-                sum += s[i] * s[i];
-    }
-    float32x2_t pair = vadd_f32(vget_low_f32(acc), vget_high_f32(acc));
-    sum += vget_lane_f32(pair, 0) + vget_lane_f32(pair, 1);
-#else
     for (int ch = 0; ch < 2; ch++)
         for (uint32_t i = 0; i < frames; i++)
             if (sc_dsp_finite_f32(buf[ch][i]))
                 sum += buf[ch][i] * buf[ch][i];
-#endif
     return sum / (float)(2u * frames);
 }
 
@@ -437,7 +373,7 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
 {
     struct sc_dsp_state *s = sc_dsp_state();
     struct sc_dsp_makeup *m = NULL;
-    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy) || dry_energy < 0.0f)
+    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy))
         return;
     for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++)
         if (__atomic_load_n(&s->makeup[i].self, __ATOMIC_ACQUIRE) == self)
@@ -448,38 +384,38 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         if (__atomic_load_n(&m->self, __ATOMIC_ACQUIRE) != self) /* evicted meanwhile */
             goto out;
     } else {
-        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++) {
-            struct sc_dsp_makeup *cand = &s->makeup[i];
-            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE))
+        /* A free-slot observation is not a reservation. A second renderer
+         * can publish its own state and release busy before our exchange. */
+        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS; ++i) {
+            struct sc_dsp_makeup *slot = &s->makeup[i];
+            if (__atomic_load_n(&slot->self, __ATOMIC_ACQUIRE) ||
+                __atomic_exchange_n(&slot->busy, 1u, __ATOMIC_ACQUIRE))
                 continue;
-            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
-                continue;
-            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&cand->busy, 0u, __ATOMIC_RELEASE);
-                continue;
+            if (!__atomic_load_n(&slot->self, __ATOMIC_RELAXED)) {
+                m = slot;
+                break;
             }
-            m = cand;
+            __atomic_store_n(&slot->busy, 0u, __ATOMIC_RELEASE);
         }
         if (!m) {
-            struct sc_dsp_makeup *cand = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
-            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
+            m = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
+            if (__atomic_exchange_n(&m->busy, 1u, __ATOMIC_ACQUIRE))
                 return;
-            m = cand;
         }
         m->dry = m->wet = 0.0f;
         m->gain = 1.0f;
         __atomic_store_n(&m->self, self, __ATOMIC_RELEASE); /* publish last */
     }
     {
-        float wet_energy = sc_dsp_block_energy(buf, frames);
-        if (!sc_dsp_finite_f32(wet_energy) || wet_energy < 0.0f)
-            wet_energy = m->wet; /* never latch +Inf/NaN from extreme finite samples */
         float a = (float)frames / SC_DSP_MAKEUP_TAU_FRAMES;
         if (a > 1.0f) a = 1.0f;
-        float next_dry = m->dry + a * (dry_energy - m->dry);
-        float next_wet = m->wet + a * (wet_energy - m->wet);
-        if (sc_dsp_finite_f32(next_dry) && next_dry >= 0.0f) m->dry = next_dry;
-        if (sc_dsp_finite_f32(next_wet) && next_wet >= 0.0f) m->wet = next_wet;
+        /* Squaring even a finite sample can overflow. Ignore that pair of
+         * measurements, not the block: its output still needs the ceiling. */
+        const float wet = sc_dsp_block_energy(buf, frames);
+        if (sc_dsp_finite_f32(wet) && dry_energy >= 0.0f) {
+            m->dry += a * (dry_energy - m->dry);
+            m->wet += a * (wet - m->wet);
+        }
         float g0 = m->gain, target = g0;
         if (m->wet > 1e-10f && m->dry > 1e-10f) {
             float ratio = m->dry / m->wet; /* target gain squared */
@@ -490,9 +426,8 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         float g1 = g0 + a * (target - g0);
         if (!sc_dsp_finite_f32(g1) || g1 < 1.0f) g1 = 1.0f;
         if (g1 > SC_DSP_MAKEUP_MAX) g1 = SC_DSP_MAKEUP_MAX;
-        const float inv_frames = 1.0f / (float)frames;
         for (uint32_t i = 0; i < frames; i++) {
-            const float g = g0 + (g1 - g0) * ((float)(i + 1) * inv_frames);
+            const float g = g0 + (g1 - g0) * (float)(i + 1) / (float)frames;
             for (int ch = 0; ch < 2; ch++) {
                 float v = buf[ch][i] * g;
                 if (!sc_dsp_finite_f32(v)) v = 0.0f;
@@ -524,9 +459,8 @@ static inline void sc_dsp_fader_smooth_block(const float *buf_from,
     if (!sc_dsp_finite_f64(w_start) || !sc_dsp_finite_f64(w_end) || w_start < 0.0 || w_start >= 1.0 || w_end <= w_start)
         return;
     const uint32_t num_frames = (float_count + 1u) / 2u;
-    const double inv_frames = 1.0 / (double)num_frames;
     for (uint32_t i = 0; i < float_count; i++) {
-        const double t = (double)(i / 2u + 1u) * inv_frames;
+        const double t = (double)(i / 2u + 1u) / (double)num_frames;
         double w = w_start + (w_end - w_start) * t;
         w = w < 0.0 ? 0.0 : (w > 1.0 ? 1.0 : w);
         out[i] = (float)((1.0 - w) * (double)buf_from[i] + w * (double)buf_to[i]);

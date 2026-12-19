@@ -18,15 +18,14 @@
 #ifndef PIPE_BUF
 #define PIPE_BUF 4096
 #endif
-static int posix_split;
-static int inject_eintr;
+static int posix_split, interrupt_once;
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n);
 #define write posix_pipe_write
 #include "live_tap.h"
 #undef write
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n) {
-    if (inject_eintr > 0) {
-        inject_eintr--;
+    if (interrupt_once) {
+        interrupt_once = 0;
         errno = EINTR;
         return -1;
     }
@@ -120,6 +119,22 @@ int main(void) {
     unlink(path);
     assert(!mkfifo(path, 0644));
 
+    /* A signal before the first byte is not a lost reader. The same chunk
+     * must be sent once, with no disconnect or new rate probe. */
+    int reader = open(path, O_RDONLY | O_NONBLOCK);
+    assert(reader >= 0 && sc_tap_connect(&tap, path));
+    tap.rate = SC_TAP_OUT_RATE;
+    float samples[] = {0.125f, -0.5f, 0.75f};
+    assert(sc_tap_push(&tap, samples, NULL, 3));
+    interrupt_once = 1;
+    assert(sc_tap_drain_once(&tap, path) == 2);
+    int16_t pcm[6];
+    assert(tap.on && !interrupt_once && read(reader, pcm, sizeof pcm) == 8);
+    assert(pcm[0] == 4096 && pcm[1] == 4096 && pcm[2] == -16384 && pcm[3] == -16384);
+    assert(sc_tap_drain_once(&tap, path) == 0 && tap.dropped == 0);
+    sc_tap_off(&tap);
+    close(reader);
+
     /* 3. 96 kHz device -> 48 kHz: 1 s rate probe, then live audio, L/R kept apart. */
     size_t cap = 48000 * 4;
     int16_t *got = calloc(cap * 2, sizeof *got);
@@ -200,28 +215,6 @@ int main(void) {
     assert(seen_n % 4 == 0 && seen_n >= 4 * 30000 && bad == 0);
     sc_tap_off(&t7);
     close(r7);
-
-    /* 8. EINTR on write() must retry cleanly rather than treating it as EPIPE and shutting off the tap. */
-    unlink(path);
-    assert(!mkfifo(path, 0644));
-    struct sc_tap t8 = {.fd = -1};
-    int r8 = open(path, O_RDONLY | O_NONBLOCK);
-    assert(r8 >= 0 && sc_tap_connect(&t8, path));
-    t8.rate = 48000;
-    float l8[512], r8buf[512];
-    for (int i = 0; i < 512; i++) { l8[i] = 0.25f; r8buf[i] = -0.25f; }
-    sc_tap_push(&t8, l8, r8buf, 512);
-    inject_eintr = 3;
-    uint32_t w8 = sc_tap_drain_once(&t8, path);
-    assert(inject_eintr == 0);
-    assert(t8.on == 1 && t8.fd >= 0);
-    assert(w8 >= 510);
-    unsigned char got8[2048];
-    ssize_t n8 = read(r8, got8, sizeof got8);
-    assert(n8 == (ssize_t)(w8 * 4));
-    sc_tap_off(&t8);
-    close(r8);
-    puts("EINTR retry on write: tap stayed on and delivered frames");
 
     unlink(path);
     free(got);

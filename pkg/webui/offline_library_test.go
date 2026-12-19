@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -987,5 +988,151 @@ func TestOfflineLibraryPrepareRejectsSymlinkedOfflineDir(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(outside); err != nil || len(ents) != 0 {
 		t.Fatalf("prepare wrote into symlinked outside dir (safeDir): ents=%v err=%v", ents, err)
+	}
+}
+
+// #451: GET /v1/enginex/offline and GET /v1/enginex/ui must stay instantaneous
+// even while a Beatport token refresh is stalled on slow boot Wi-Fi.
+func TestOfflineOverviewAndUINotBlockedDuringBeatportRefresh(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	bpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			select {
+			case <-refreshStarted:
+			default:
+				close(refreshStarted)
+			}
+			<-releaseRefresh
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "refreshed-tok",
+				"refresh_token": "refreshed-ref",
+				"expires_in":    3600,
+			})
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Warmup"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bpSrv.Close()
+
+	stateDir := t.TempDir()
+	uiDir := t.TempDir()
+	s := New(Config{
+		UIDir:       uiDir,
+		StateDir:    stateDir,
+		BeatportURL: bpSrv.URL,
+		HTTP:        bpSrv.Client(),
+	}, nil)
+	defer s.Close()
+
+	if err := s.beatport.SetToken(providers.BeatportToken{
+		Access:  "expired-boot-tok",
+		Refresh: "boot-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.beatport.Playlists(context.Background())
+		done <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("beatport refresh did not start")
+	}
+
+	httpDone := make(chan error, 1)
+	go func() {
+		for _, path := range []string{"/v1/enginex/offline", "/v1/enginex/ui"} {
+			req := httptest.NewRequest("GET", path, nil)
+			req.RemoteAddr = "127.0.0.1:42424"
+			rec := httptest.NewRecorder()
+			s.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				httpDone <- fmt.Errorf("%s returned %d: %s", path, rec.Code, rec.Body.String())
+				return
+			}
+		}
+		httpDone <- nil
+	}()
+
+	select {
+	case err := <-httpDone:
+		close(releaseRefresh)
+		<-done
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseRefresh)
+		<-done
+		t.Fatal("GET /v1/enginex/offline or /v1/enginex/ui blocked during Beatport token refresh (#451)")
+	}
+}
+
+// Numeric track IDs are local to each service. A gateway URI from another
+// catalogue must not supply metadata or an RBXA1 grid for this file.
+func TestOfflineLibraryGatewayIDsAreProviderScoped(t *testing.T) {
+	oldRoot := shadowDataRoot
+	shadowDataRoot = t.TempDir()
+	t.Cleanup(func() { shadowDataRoot = oldRoot })
+	dbDir := offlineEngineDBDir()
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dbDir, "stm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		"CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, title TEXT, artist TEXT)",
+		"CREATE TABLE PerformanceData (trackId INTEGER PRIMARY KEY, trackData BLOB, overviewWaveFormData BLOB, beatData BLOB, quickCues BLOB, loops BLOB)",
+		"INSERT INTO Track VALUES (1, 'streaming://TIDAL/Track/686', 'Other song', 'Other artist')",
+		"INSERT INTO PerformanceData VALUES (1, 'Other track', 'Other waveform', 'Other beats', 'Other cues', 'Other loops')",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	state, stream := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(state, "gateway-tracks.json"), []byte(`{
+		"next": 700, "tracks": [
+			{"id":685,"track":{"id":"123","provider":"netease","title":"My song"}},
+			{"id":686,"track":{"id":"123","provider":"deezer","title":"Other song","artist":"Other artist","bpm":144}}
+		]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"netease-123.flac", "123.flac"} {
+		if err := os.WriteFile(filepath.Join(stream, file), buildUntaggedFLAC(44100, 180), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(Config{StateDir: state, UIDir: t.TempDir(), StreamDir: stream}, nil)
+	defer s.Close()
+	if got := s.scanOfflineLibrary().ByService["netease"]; len(got) != 1 || got[0].Title != "My song" || got[0].Artist != "" || got[0].BPM != 0 {
+		t.Errorf("foreign metadata in NetEase %d: %+v", 123, got)
+	}
+	for _, svc := range []string{"netease", "deezer"} {
+		w := offlineReq(t, s, "POST", "/v1/enginex/offline/prepare", `{"service":"`+svc+`","id":"123"}`, "127.0.0.1:8080", nil)
+		var got offlinePrepareResp
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.OK {
+			t.Fatalf("prepare %s: %d %s", svc, w.Code, w.Body.String())
+		}
+		sidecar, err := os.ReadFile(got.Path + ".analysis")
+		if svc == "netease" {
+			if got.Artist != "" || got.HasAnalysis || !os.IsNotExist(err) {
+				t.Errorf("NetEase received Deezer metadata/analysis: artist %q, analysis %t, bytes %q", got.Artist, got.HasAnalysis, sidecar)
+			}
+		} else if err != nil || !got.HasAnalysis || string(decodeTestRBXA1(t, sidecar)[3]) != "Other cues" {
+			t.Errorf("exact Deezer match lost its cues: %v", err)
+		}
 	}
 }

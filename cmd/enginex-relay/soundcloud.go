@@ -10,8 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -54,10 +52,10 @@ func soundCloudLogin(ctx context.Context, clientID, secret, code, verifier, redi
 		status, err = soundCloudPost(ctx, form, "", "", &tok)
 	}
 	if err != nil {
-		return nil, errors.New("无法连接 SoundCloud，请重试")
+		return nil, newErr("err.scNet")
 	}
 	if status != http.StatusOK || tok.Access == "" {
-		return nil, fmt.Errorf("SoundCloud 拒绝了这次授权（HTTP %d），授权码只能用一次，请重新打开登录", status)
+		return nil, newErr("err.scReject", status)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", soundCloudAPIURL+"/me", nil)
 	if err != nil {
@@ -67,7 +65,7 @@ func soundCloudLogin(ctx context.Context, clientID, secret, code, verifier, redi
 	req.Header.Set("Accept", "application/json; charset=utf-8")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, errors.New("无法读取 SoundCloud 账号，请重试")
+		return nil, newErr("err.scProfile")
 	}
 	defer resp.Body.Close()
 	var me struct {
@@ -75,7 +73,7 @@ func soundCloudLogin(ctx context.Context, clientID, secret, code, verifier, redi
 		Username string `json:"username"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&me); err != nil || resp.StatusCode != http.StatusOK || me.ID == 0 {
-		return nil, errors.New("无法读取 SoundCloud 账号，请重试")
+		return nil, newErr("err.scProfile")
 	}
 	if tok.Expires <= 0 {
 		tok.Expires = 3600
@@ -115,7 +113,7 @@ func soundCloudCode(pasted, token string) (string, string, error) {
 	}
 	if u, perr := url.Parse(strings.TrimSpace(pasted)); perr == nil {
 		if state := u.Query().Get("state"); state != "" && state != token {
-			return "", "", errors.New("这个地址属于另一次登录，请重新打开登录")
+			return "", "", newErr("err.scWrongSess")
 		}
 	}
 	return code, redirect, nil
@@ -124,7 +122,7 @@ func soundCloudCode(pasted, token string) (string, string, error) {
 func (s *server) finishSoundCloud(ctx context.Context, sess session, token, code, redirect string) error {
 	c := s.cfg.get()
 	if c.SoundCloudClientID == "" || c.SoundCloudSecret == "" {
-		return errors.New("后台还没有配置 SoundCloud 应用")
+		return newErr("err.scNoApp")
 	}
 	if s.sessions.isDone(token) {
 		return nil
@@ -147,8 +145,8 @@ func (s *server) soundCloudRedirect() string {
 	return soundCloudLoopback
 }
 
-func (s *server) soundCloudPageData(sess session, token, message string) pageData {
-	d := pageData{Title: "连接 SoundCloud", Token: token, Done: sess.Status == "done", Error: message}
+func (s *server) soundCloudPageData(lang string, sess session, token, message string) pageData {
+	d := pageData{Lang: lang, Title: tr(lang, "sc.title"), Token: token, Done: sess.Status == "done", Error: message}
 	if id := s.cfg.get().SoundCloudClientID; id != "" {
 		d.AuthLoopback = soundCloudAuthorize(id, s.soundCloudRedirect(), token, sess.Verifier)
 	}
@@ -157,22 +155,23 @@ func (s *server) soundCloudPageData(sess session, token, message string) pageDat
 
 // handleSoundCloudCallback serves an app whose redirect points at this service.
 func (s *server) handleSoundCloudCallback(w http.ResponseWriter, r *http.Request) {
+	lang := requestLang(r)
 	q := r.URL.Query()
 	token := q.Get("state")
 	sess, ok := s.sessions.get(token)
 	if !ok || sess.Provider != "soundcloud" {
-		renderPage(w, 400, "errorPage", pageData{Title: "会话已过期", Message: "请在碟机上重新生成二维码。"})
+		renderPage(w, r, 400, "errorPage", pageData{Lang: lang, Title: tr(lang, "err.expiredTitle"), Message: tr(lang, "err.expiredMsg")})
 		return
 	}
 	if e := q.Get("error"); e != "" {
-		renderPage(w, 400, "soundcloudPage", s.soundCloudPageData(sess, token, "SoundCloud 拒绝了授权："+e))
+		renderPage(w, r, 400, "soundcloudPage", s.soundCloudPageData(lang, sess, token, tr(lang, "err.scDenied", e)))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if err := s.finishSoundCloud(ctx, sess, token, q.Get("code"), s.soundCloudRedirect()); err != nil {
-		renderPage(w, 400, "soundcloudPage", s.soundCloudPageData(sess, token, err.Error()))
+		renderPage(w, r, 400, "soundcloudPage", s.soundCloudPageData(lang, sess, token, errText(lang, err)))
 		return
 	}
-	renderPage(w, 200, "donePage", pageData{Title: "已完成连接", Provider: "soundcloud"})
+	renderPage(w, r, 200, "donePage", pageData{Lang: lang, Title: tr(lang, "done.title"), Provider: "soundcloud"})
 }

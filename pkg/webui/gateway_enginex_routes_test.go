@@ -28,7 +28,7 @@ func TestGatewayServesEngineXAdminRoutes(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	for path, key := range map[string]string{"/v1/enginex/ssh": `"enabled"`, "/v1/enginex/mounts": `[]`, "/v1/enginex/automix": `"enabled"`} {
+	for path, key := range map[string]string{"/v1/enginex/ssh": `"enabled"`, "/v1/enginex/mounts": `[]`, "/v1/enginex/bluetooth": `"assignLayer"`} {
 		code, body := do("GET", path, "")
 		if code != 200 || !strings.Contains(body, key) || strings.Contains(body, "totalNumberOfItems") {
 			t.Fatalf("GET %s: %d %s", path, code, body)

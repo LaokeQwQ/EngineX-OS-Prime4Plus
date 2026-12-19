@@ -120,7 +120,7 @@ func TestOwnSeparatorStaysUnderTheGuard(t *testing.T) {
 		t.Fatalf("Main exited %d", code)
 	}
 	checkSession(t, in, out)
-	if len(guards) != 1 || guards[0] != resourceguard.DefaultConfig() {
+	if len(guards) != 1 || !guards[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("resource guard around the deck's own separator = %+v, want [%+v]", guards, resourceguard.DefaultConfig())
 	}
 }

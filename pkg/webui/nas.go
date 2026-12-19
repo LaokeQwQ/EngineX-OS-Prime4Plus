@@ -700,8 +700,6 @@ func (g *tidalGateway) nasTracks(w http.ResponseWriter, r *http.Request, id stri
 	for _, t := range tracks {
 		refs = append(refs, trackRef{track: t, session: nasScope, listing: listing})
 	}
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }

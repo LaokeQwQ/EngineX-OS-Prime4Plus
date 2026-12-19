@@ -1339,9 +1339,7 @@ func (g *tidalGateway) peerServerTracks(w http.ResponseWriter, r *http.Request, 
 	g.enrichRatingsFromDB(r.Context(), tracks)
 	scope := peerServerScope(k, peerKey, serverID)
 	refs := serverRefs(scope, tracks)
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }
 

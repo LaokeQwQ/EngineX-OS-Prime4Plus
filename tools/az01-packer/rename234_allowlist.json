@@ -6,6 +6,7 @@
     "tools/az01-packer/legacy_names.py": "Build and test readers of pre-5.3.0.5 inputs",
     "tools/legacy_names.h": "One-time boot readers for installed pre-5.3.0.5 configurations",
     "docs/mods/src/minimal-club-mode/feature.go": "Normalize old unit names read from saved pause records",
-    "docs/mods/src/minimal-club-mode/feature_test.go": "Regression fixtures for saved pause record migration"
+    "docs/mods/src/minimal-club-mode/feature_test.go": "Regression fixtures for saved pause record migration",
+    "docs/mods/src/usb-4ch-mixer/feature.go": "Fallback read of pre-5.3.0.5 role file alongside /run/enginex-assignments/role"
   }
 }

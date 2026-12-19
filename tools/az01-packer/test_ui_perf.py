@@ -695,6 +695,134 @@ class SessionLongevityTest(unittest.TestCase):
         if not found_any:
             self.skipTest("no firmware QRC lab directory on this host")
 
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_breadcrumb_detaches_raw_airtouchlist_models_before_destroy_435(self):
+        """#435: airQuickColumnView stores m_model as a raw unguarded QAbstractItemModel*.
+        Provider switches (e.g. Apple Music -> Beatport) must detach contentView.model = null
+        top-down before pop/replace or model.destroy(), so no AIRTouchList retains a dangling
+        model pointer when Qt 6 QML bindings re-evaluate."""
+        ed = self._edits_for("Skins/Embedded/")
+        svh = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/Handlers/StackViewHandler.qml"
+        bsv = "Skins/Embedded/Views/BrowseView/Components/BreadcrumbView/BreadcrumbStackView.qml"
+        svh_new = self._join_replacements(ed[svh])
+        bsv_fixes = ed[bsv]
+        bsv_new = self._join_replacements(bsv_fixes)
+
+        self.assertIn("if (stackView.scDetachAll) stackView.scDetachAll()", svh_new)
+        self.assertLess(
+            svh_new.index("scDetachAll()"),
+            svh_new.index("stackView.pop(null, StackView.Immediate)"),
+        )
+        self.assertIn("StackView.onRemoved: stackView.scDetachItem(contentView)", bsv_new)
+        self.assertIn("function scDetachItem(it)", bsv_new)
+        self.assertIn("function scDetachAll()", bsv_new)
+        self.assertIn("!model || !model.sourceModel ||", bsv_new)
+        self.assertIn("target: model ? model.sourceModel : null", bsv_new)
+        self.assertIn("if (rowIndex == -1 || !contentView.model)", bsv_new)
+
+        notify_body = self._extract_js_block(bsv_new, "function scNotifyChildModels(cv)")
+        release_body = self._extract_js_block(bsv_new, "function scReleaseChildModel(m)")
+        detach_item_body = self._extract_js_block(bsv_new, "function scDetachItem(it)")
+        detach_all_body = self._extract_js_block(bsv_new, "function scDetachAll()")
+        destructor_new = next(
+            (new for old, new in bsv_fixes if "breadcrumbView.stackviewContentDestroyed()" in old),
+            None,
+        )
+        self.assertIsNotNone(destructor_new)
+        destructor_body = destructor_new[:destructor_new.rfind("}")]
+
+        script = (
+            "const assert = require('node:assert/strict');\n"
+            "const StackView = { DontLoad: 1 };\n"
+            "const events = [];\n"
+            "let nextId = 1, doubleDestroyed = 0;\n"
+            "function makeModel(label) {\n"
+            "    return {\n"
+            "        id: nextId++, label, alive: true,\n"
+            "        destroy() {\n"
+            "            if (!this.alive) { doubleDestroyed++; return; }\n"
+            "            // Verify no AIRTouchList still points to this model when destroyed.\n"
+            "            for (const cv of allViews) {\n"
+            "                assert.notEqual(cv.model, this, `dangling raw m_model on ${cv.name} for ${this.label}`);\n"
+            "            }\n"
+            "            this.alive = false;\n"
+            "            events.push('destroy:' + this.label);\n"
+            "        },\n"
+            "    };\n"
+            "}\n"
+            "const allViews = [];\n"
+            "const stack = [];\n"
+            "const scChildModelsSeq = { n: 0 };\n"
+            "const breadcrumbView = { stackviewContentDestroyed() {} };\n"
+            "function makeView(name, model, scOwnsModel) {\n"
+            "    const cv = { name, model, scOwnsModel, childModels: [], scChildModelsRev: 0 };\n"
+            "    allViews.push(cv);\n"
+            "    return cv;\n"
+            "}\n"
+            "const stackView = {\n"
+            "    get depth() { return stack.length; },\n"
+            "    get(i, mode) { assert.equal(mode, StackView.DontLoad); return stack[i]; },\n"
+            "    scNotifyChildModels(cv) {" + notify_body + "},\n"
+            "    scReleaseChildModel(m) {" + release_body + "},\n"
+            "    scDetachItem(it) {" + detach_item_body + "},\n"
+            "    scDetachAll() {" + detach_all_body + "},\n"
+            "};\n"
+            "// Bind standalone helpers called unqualified inside scDetachItem / scDetachAll.\n"
+            "const scNotifyChildModels = cv => stackView.scNotifyChildModels(cv);\n"
+            "const scReleaseChildModel = m => stackView.scReleaseChildModel(m);\n"
+            "const scDetachItem = it => stackView.scDetachItem(it);\n"
+            "\n"
+            "// 1. 3-deep Apple Music stack: root -> Library -> Playlists, then switch to Beatport.\n"
+            "const mRoot = makeModel('root');\n"
+            "const mLib = makeModel('Library');\n"
+            "const mPl = makeModel('Playlists');\n"
+            "const v0 = makeView('v0', mRoot, true);\n"
+            "const v1 = makeView('v1', mLib, false);\n"
+            "const v2 = makeView('v2', mPl, false);\n"
+            "v0.childModels = [mLib];\n"
+            "v1.childModels = [mPl];\n"
+            "stack.push(v0, v1, v2);\n"
+            "stackView.scDetachAll();\n"
+            "for (const v of [v0, v1, v2]) {\n"
+            "    assert.equal(v.model, null, `${v.name}.model must be detached before pop/replace`);\n"
+            "    assert.equal(v.scOwnsModel, false);\n"
+            "}\n"
+            "assert.equal(mRoot.alive, false);\n"
+            "assert.equal(mLib.alive, false);\n"
+            "assert.equal(mPl.alive, false);\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "// Idempotent re-detach (StackView.onRemoved + Component.onDestruction after scDetachAll).\n"
+            "for (const v of [v2, v1, v0]) {\n"
+            "    stackView.scDetachItem(v);\n"
+            "    const contentView = v, scOwnsModel = v.scOwnsModel, model = v.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "\n"
+            "// 2. Direct Component.onDestruction (without prior scDetachAll) also detaches before destroy.\n"
+            "const mDirect = makeModel('direct');\n"
+            "const vDirect = makeView('vDirect', mDirect, true);\n"
+            "{\n"
+            "    const contentView = vDirect, scOwnsModel = vDirect.scOwnsModel, model = vDirect.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(vDirect.model, null);\n"
+            "assert.equal(mDirect.alive, false);\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+            "// 3. Direct Component.onDestruction on a borrowed (non-owned) page still detaches raw model.\n"
+            "const mBorrowed = makeModel('borrowed');\n"
+            "const vBorrowed = makeView('vBorrowed', mBorrowed, false);\n"
+            "{\n"
+            "    const contentView = vBorrowed, scOwnsModel = vBorrowed.scOwnsModel, model = vBorrowed.model;\n"
+            "    (function() {" + destructor_body + "})();\n"
+            "}\n"
+            "assert.equal(vBorrowed.model, null);\n"
+            "assert.equal(mBorrowed.alive, true, 'borrowed model stays alive for owner');\n"
+            "assert.equal(doubleDestroyed, 0);\n"
+        )
+        result = subprocess.run(["node"], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 @unittest.skipUnless(shutil.which("node"), "Node is required for QML fast-path behavioral checks")
 class LaneEPerfLagOptimizationsTest(unittest.TestCase):
@@ -801,6 +929,171 @@ assert.equal(xhrs[1].source, "focus");
         self.assertIn('property string scPollDigest: ""', joined)
         self.assertIn('getResponseHeader("X-UI-Digest")', joined)
         self.assertIn("if (dg && dg === scGlobalConfig.scPollDigest) return", joined)
+
+
+class BootPhase2AQmlTest(unittest.TestCase):
+    """Phase 2A QML boot speed regressions: lazy overlays, shadow dead-code trim, i18n passthrough, immediate boot-ready."""
+
+    def test_shadow_layer_strips_waveform_code_from_track_and_performance_and_defers_geometry_watch(self):
+        stub = "import QtQuick 2.15\nItem { id: rootItem }\n"
+        track = packs.shadow_layer(stub, "track", ring=False)
+        perf = packs.shadow_layer(stub, "performance", ring=False)
+        wave = packs.shadow_layer(stub, "waveform", ring=True)
+        over = packs.shadow_layer(stub, "overview", ring=False)
+        for name, out in (("track", track), ("performance", perf)):
+            self.assertIn("id: scHeaderLoader", out, name)
+            self.assertNotIn("id: scMoving", out, name)
+            self.assertNotIn("id: scMinutes", out, name)
+            self.assertNotIn("id: paletteUpdate", out, name)
+            self.assertNotIn("scroll.start()", out, name)
+        for name, out in (("waveform", wave), ("overview", over)):
+            self.assertIn("id: scMoving", out, name)
+            self.assertIn("id: paletteUpdate", out, name)
+            self.assertNotIn("id: scHeaderLoader", out, name)
+        self.assertIn("Component.onCompleted: { scReady = true; if (active) { watchGeometry();", wave)
+        self.assertIn("onActiveChanged: { if (active) { watchGeometry();", wave)
+
+    def test_heavy_hidden_overlays_and_login_popup_use_lazy_loaders(self):
+        self.assertIn("id: scOfflineOverlayLoader", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("active: browseView.scOfflineActive", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("id: scOfflineReturnButtonLoader", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("width: item ? item.width : 0", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertNotIn("height: item ? item.height : 0", packs.OFFLINE_LIBRARY_OVERLAY)
+        self.assertIn("contentItem: Loader {", packs.LOGIN_POPUP_OPEN_530)
+        self.assertIn("active: scLoginPopup.visible", packs.LOGIN_POPUP_OPEN_530)
+        self.assertIn("triggeredOnStart: true", packs.BOOT_READY)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_i18n_passthrough_fast_path_and_live_language_switch(self):
+        rows = packs.load_dict()
+        dicts = packs.encoded_dicts(rows)
+        gen_en = packs.render_language(packs.SERVICES_MAIN, "en", dicts)
+        gen_zh = packs.render_language(packs.SERVICES_MAIN, "zh-Hant", dicts)
+        self.assertIn('readonly property bool passthrough: root.scLang === "en"', gen_en)
+        self.assertIn('readonly property bool passthrough: root.scLang === "zh-Hant"', gen_zh)
+        self.assertIn('readonly property var scDict: JSON.parse(scDicts[scLang] || scDicts.en)', gen_en)
+        self.assertNotIn('? ({})', gen_en)
+        script = r"""
+const assert = require("node:assert/strict");
+const dicts = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const zhSettings = JSON.parse(dicts["zh-Hant"])["Settings"];
+for (const packLang of ["en", "zh-Hant"]) {
+    let scTCalls = 0;
+    let scLang = packLang;
+    let dictCache = null, dictLang = null;
+    function getDict() {
+        if (dictLang !== scLang) {
+            dictLang = scLang;
+            dictCache = JSON.parse(dicts[scLang] || dicts.en);
+        }
+        return dictCache;
+    }
+    const scT = s => { scTCalls++; return getDict()[s] || s; };
+    const t = s => (scLang === packLang) ? s : scT(s);
+    const baked = packLang === "en" ? "Settings" : zhSettings;
+    assert.equal(t(baked), baked);
+    assert.equal(scTCalls, 0, packLang + " boot passthrough must bypass scT()");
+    if (packLang === "en") {
+        // Dynamic mixed-language lookup via root.scT() must still translate to English.
+        assert.equal(scT(zhSettings), "Settings", "en scDict must preserve dynamic reverse translations");
+        scTCalls = 0;
+    }
+    scLang = packLang === "en" ? "zh-Hant" : "en";
+    const want = packLang === "en" ? zhSettings : "Settings";
+    assert.equal(t(baked), want, "live switch failed for " + packLang);
+    assert.equal(scTCalls, 1, "live switch routes through scT once");
+}
+"""
+        res = subprocess.run(["node", "-e", script], input=json.dumps(dicts), capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
+class Gen1PerfAndModesQmlTest(unittest.TestCase):
+    """Gen-1 scene-graph reduction, idle polling, UI-busy yielding, and 4-level Performance Mode QML tests."""
+
+    def test_shadow_and_hint_layers_are_lazy_loaded(self):
+        stub = "import QtQuick 2.15\nItem {\n    id: rootItem\n    property int deckIndex: 1\n}\n"
+        for kind in ("waveform", "overview", "track", "performance"):
+            out = packs.shadow_layer(stub, kind, ring=(kind == "waveform"))
+            self.assertIn(f'objectName: "EngineX_ShadowLoader_{kind}"', out)
+            self.assertIn("id: scDisplayLoader", out)
+            self.assertIn("!root.scMinimalVisuals", out)
+        hint_out = packs.hint_layer(stub)
+        self.assertIn("id: scHintLoader", hint_out)
+        self.assertIn("active: typeof root !== \"undefined\" && !!root && !root.scMinimalVisuals && (root.scRemoteLoad || root.scHintAt > 0)", hint_out)
+
+    def test_settings_copy_adaptive_polling_and_dedup(self):
+        src = (Path(__file__).resolve().parents[1] / "ui-mod/settings_copy.qml").read_text(encoding="utf-8")
+        self.assertIn("property string scCopyLastRaw:", src)
+        self.assertIn("property string scShareLastRaw:", src)
+        self.assertIn("interval: root.scCopyPollActive ? 1000 : 15000", src)
+        self.assertIn('running: root.scPerformanceMode !== "ultra"', src)
+
+    def test_performance_mode_entry_and_ultra_stub(self):
+        self.assertIn('objectName: "EngineX_PerformanceMode"', packs.PERFORMANCE_MODE_ENTRY)
+        self.assertIn('values: ["Standard", "Club", "Minimal", "Ultra"]', packs.PERFORMANCE_MODE_ENTRY)
+        self.assertIn("scSetPerformanceMode", packs.SERVICES_MAIN)
+        self.assertIn("scNotifyUIBusy", packs.SERVICES_MAIN)
+        self.assertIn("If-None-Match", packs.SERVICES_MAIN)
+        self.assertIn("scUiPoll.status === 304", packs.SERVICES_MAIN)
+        self.assertIn('property string scPerformanceMode: "ultra"', packs.ULTRA_MAIN)
+        self.assertNotIn("Timer {", packs.ULTRA_MAIN)
+        self.assertNotIn("\n\tComponent.onCompleted:", packs.ULTRA_MAIN)
+        self.assertIn("\n\tQtObject {\n\t\tComponent.onCompleted:", packs.ULTRA_MAIN)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is needed to exercise QML JavaScript")
+    def test_ui_poll_304_and_ui_busy_throttle(self):
+        main = packs.SERVICES_MAIN
+        m_call = re.search(r"(?m)^\tfunction scCall\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        m_reply = re.search(r"(?m)^\tfunction scUiPollReply\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        m_busy = re.search(r"(?m)^\tfunction scNotifyUIBusy\([^\n]*\) \{.*?\n\t\}", main, re.S)
+        self.assertIsNotNone(m_call)
+        self.assertIsNotNone(m_reply)
+        self.assertIsNotNone(m_busy)
+        script = (
+            r'''
+const assert = require("node:assert/strict");
+const root = globalThis;
+var scUiPoll = null, scUiPollAt = 0, scUiDigest = "abc", scUiEtag = '"abc"', scUiAppliedAt = Date.now();
+var scScope = "", scScopePending = 0, scUiPollScope = "", scPerformanceMode = "standard";
+var scUiBusyAt = 0, scUiBusyXhr = null;
+let ensured = 0, applied = 0, sentHeaders = {}, busyPosts = [];
+function scEnsureTidal() { ensured++; }
+function scApply() { applied++; }
+class XMLHttpRequest {
+    constructor() { this.readyState = 0; this.reqHeaders = {}; }
+    open(m, u) { this.m = m; this.u = u; this.readyState = 1; }
+    setRequestHeader(k, v) { this.reqHeaders[k] = v; sentHeaders[k] = v; }
+    getResponseHeader(k) { return (this.respHeaders || {})[k] || null; }
+    send() { if (this.u.includes("/ui-busy")) { busyPosts.push(this.u); this.readyState = 4; } }
+    abort() { this.readyState = 0; }
+}
+'''
+            + m_call.group(0)
+            + "\n"
+            + m_reply.group(0)
+            + "\n"
+            + m_busy.group(0)
+            + r'''
+scCall("");
+assert.equal(sentHeaders["If-None-Match"], '"abc"');
+scUiPoll.readyState = 4; scUiPoll.status = 304;
+scUiPollReply();
+assert.equal(applied, 0, "304 must skip JSON parse and scApply");
+assert.equal(ensured, 1, "304 still runs scEnsureTidal");
+
+scNotifyUIBusy("browse");
+scNotifyUIBusy("scroll"); // throttled within 800ms
+assert.equal(busyPosts.length, 1);
+assert(busyPosts[0].endsWith("kind=browse"));
+scPerformanceMode = "ultra";
+scUiBusyAt = 0;
+scNotifyUIBusy("layer"); // suppressed in Ultra
+assert.equal(busyPosts.length, 1);
+'''
+        )
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

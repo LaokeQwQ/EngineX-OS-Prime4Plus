@@ -160,3 +160,54 @@ func TestIssue328StatusComesBackAfterTheHookClearsIt(t *testing.T) {
 		t.Fatalf("a done job's refresh brought its status back: %v", err)
 	}
 }
+
+// #5404: the deck disables only the Source list row of the drive being prepared, found by its mount
+// point. Every status a drive's job writes names that mount (cleaned), its error too; a reporter that
+// is not a drive's names none, so the deck blocks no row for it.
+func TestDriveStatusNamesItsMount(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "preparing")
+	t.Setenv("ENGINEX_USB_PREPARING_PATH", p)
+	read := func(path string) usbLoadingStatus {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st usbLoadingStatus
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	rep := newDriveReporter("/media/DJ-B/")
+	for _, step := range []struct {
+		name string
+		do   func()
+		want string
+	}{
+		{"start", rep.Start, "loading"},
+		{"report", func() { rep.Report(5, 9, true) }, "loading"},
+		{"waiting", rep.Waiting, "waiting"},
+		{"publishing", rep.Publishing, "publishing"},
+		{"refresh after the hook cleared it", func() { _ = os.Remove(p); rep.Refresh() }, "publishing"},
+	} {
+		step.do()
+		if st := read(p); st.State != step.want || st.Mount != "/media/DJ-B" {
+			t.Fatalf("%s: %+v", step.name, st)
+		}
+	}
+	rep.Fail(errors.New("bridge failed"))
+	if st := read(p + ".err"); st.State != "error" || st.Mount != "/media/DJ-B" {
+		t.Fatalf("error: %+v", st)
+	}
+
+	other := newUSBLoadingReporter(filepath.Join(t.TempDir(), "status"), "usb")
+	other.Start()
+	raw, err := os.ReadFile(other.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"mount"`) {
+		t.Fatalf("a reporter that is not a drive's must not name a mount: %s", raw)
+	}
+}

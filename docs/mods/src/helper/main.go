@@ -35,7 +35,7 @@ import (
 var ports = map[string]int{"dmx-studio": 17834, "jog-logo-studio": 17835,
 	"sampler-pad-studio": 17836, "minimal-club-mode": 17837,
 	"midi-controller-mapper": 17838, "sampler-sequencer": 17839,
-	"cpu-ram-monitor": 17840}
+	"cpu-ram-monitor": 17840, "usb-4ch-mixer": 17844}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stderr))

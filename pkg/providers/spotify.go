@@ -57,20 +57,19 @@ type Spotify struct {
 	native                                    spotifyNative
 	nativeGen                                 uint64
 	nativeClosed                              bool
-	nativeFactory                             func(context.Context) (spotifyNative, error)
-	mediaOnce                                 sync.Once
-	mediaHTTP                                 *http.Client
-	StreamURL                                 string
-	LinksPath, EmbedURL                       string // public playlist links (spotify_links.go)
-	AudioKey                                  []byte
-	HTTP                                      *http.Client
-	refreshMu                                 sync.Mutex
-	mu                                        sync.Mutex
-	Token                                     Token
-	cachedDeviceDir                           string
-	cachedDeviceID                            string
-	credsCache                                spotifyCredsCache
-	linksCache                                spotifyLinksCache
+	// Candidate generations and cancellation are protected by nativeMu; order: nativeMu -> mu.
+	loginGen            uint64
+	loginCancel         context.CancelFunc
+	nativeFactory       func(context.Context) (spotifyNative, error)
+	mediaOnce           sync.Once
+	mediaHTTP           *http.Client
+	StreamURL           string
+	LinksPath, EmbedURL string // public playlist links (spotify_links.go)
+	AudioKey            []byte
+	HTTP                *http.Client
+	refreshMu           sync.Mutex
+	mu                  sync.Mutex
+	Token               Token
 }
 
 type spTrack struct {
@@ -129,6 +128,11 @@ func (s *Spotify) accounts() string {
 
 // LoadToken accepts the common OAuth2 expiry string and numeric expires_at.
 func (s *Spotify) LoadToken() error {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeClosed {
+		return errors.New("spotify: session closed")
+	}
 	b, err := os.ReadFile(s.TokenPath)
 	if err != nil {
 		return err
@@ -142,6 +146,7 @@ func (s *Spotify) LoadToken() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.invalidateLoginLocked()
 	s.Token = t
 	// Only the client that minted a token can refresh it.
 	if t.ClientID != "" {
@@ -177,17 +182,14 @@ func (s *Spotify) SetToken(t Token) error {
 	if t.Expiry.IsZero() && t.ExpiresIn > 0 {
 		t.Expiry = time.Now().Add(time.Duration(t.ExpiresIn) * time.Second)
 	}
-	if t.ClientID != "" {
-		s.ClientID = t.ClientID
+	if t.ClientID == "" {
+		t.ClientID = s.ClientID
 	}
-	t.ClientID = s.ClientID
-	s.mu.Unlock()
 	if err := SaveJSON(s.TokenPath, t); err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.Token = t
-	s.mu.Unlock()
+	s.invalidateLoginLocked()
+	s.Token, s.ClientID = t, t.ClientID
 	return nil
 }
 func tokenExpired(t Token) bool {
@@ -272,6 +274,25 @@ func oauthRefreshErr(err error) error {
 	return err
 }
 
+// A refresh that began on an older account may neither persist nor publish it.
+func (s *Spotify) publishRefresh(prev, next Token) (Token, error) {
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeClosed {
+		return Token{}, errors.New("spotify: session closed")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Token != prev {
+		return s.Token, nil
+	}
+	if err := SaveJSON(s.TokenPath, next); err != nil {
+		return Token{}, err
+	}
+	s.Token = next
+	return next, nil
+}
+
 func (s *Spotify) authorization(ctx context.Context) (http.Header, error) {
 	s.mu.Lock()
 	tok, clientID := s.Token, s.ClientID
@@ -291,7 +312,7 @@ func (s *Spotify) authorization(ctx context.Context) (http.Header, error) {
 	if tok.RefreshToken != "" && clientID != "" {
 		refreshed, err := s.doTokenRequest(ctx, clientID, tok, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}})
 		if err == nil {
-			committed, saveErr := s.commitRefreshedToken(tok.AccessToken, refreshed)
+			refreshed, saveErr := s.publishRefresh(tok, refreshed)
 			s.refreshMu.Unlock()
 			if saveErr != nil {
 				return nil, saveErr
@@ -327,7 +348,7 @@ func (s *Spotify) refreshAfter401(ctx context.Context, failedAuth string) (http.
 	if tok.RefreshToken != "" && clientID != "" {
 		refreshed, err := s.doTokenRequest(ctx, clientID, tok, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok.RefreshToken}})
 		if err == nil {
-			committed, saveErr := s.commitRefreshedToken(tok.AccessToken, refreshed)
+			refreshed, saveErr := s.publishRefresh(tok, refreshed)
 			s.refreshMu.Unlock()
 			if saveErr != nil {
 				return nil, saveErr
@@ -364,39 +385,102 @@ func (s *Spotify) BeginPKCE(state, redirect string) (authURL, verifier string) {
 	authURL = endpoint(s.accounts(), "/authorize", url.Values{"client_id": {s.ClientID}, "response_type": {"code"}, "redirect_uri": {redirect}, "scope": {spotifyOAuthScopes}, "state": {state}, "code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(hash[:])}})
 	return
 }
+
+// Invalidate work before replacing an account or closing the session. A newer
+// attempt wins even if an older one ignores cancellation and completes last.
+func (s *Spotify) invalidateLoginLocked() {
+	s.loginGen++
+	if s.loginCancel != nil {
+		s.loginCancel()
+		s.loginCancel = nil
+	}
+}
+
 func (s *Spotify) CompletePKCE(ctx context.Context, code, verifier, redirect string) error {
-	s.nativeMu.Lock()
-	closed := s.nativeClosed
-	s.nativeMu.Unlock()
-	if closed {
-		return errors.New("spotify: session closed")
-	}
-	s.mu.Lock()
-	prev, clientID := s.Token, s.ClientID
-	s.mu.Unlock()
-	refreshed, err := s.doTokenRequest(ctx, clientID, prev, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect}})
-	if err != nil {
-		return err
-	}
-	s.saveMu.Lock()
 	s.nativeMu.Lock()
 	if s.nativeClosed {
 		s.nativeMu.Unlock()
 		s.saveMu.Unlock()
 		return errors.New("spotify: session closed")
 	}
+	s.invalidateLoginLocked()
+	gen := s.loginGen
+	ctx, cancel := context.WithCancel(ctx)
+	s.loginCancel = cancel
+	s.mu.Lock()
+	prev, id := s.Token, s.ClientID
+	s.mu.Unlock()
 	s.nativeMu.Unlock()
-	saveErr := SaveJSON(s.TokenPath, refreshed)
-	if saveErr == nil {
-		s.mu.Lock()
-		s.Token = refreshed
-		s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.nativeMu.Lock()
+		if gen == s.loginGen {
+			s.loginCancel = nil
+		}
+		s.nativeMu.Unlock()
+	}()
+	// Authorization codes are NEW logins: never inherit another account's refresh token or name.
+	t, err := s.doTokenRequest(ctx, id, Token{}, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {redirect}})
+	if err != nil {
+		return err
 	}
-	s.saveMu.Unlock()
-	if saveErr != nil {
-		return saveErr
+
+	// Some endpoints reissue the exact same bearer without resending its refresh
+	// token. Preserve that case, never infer account identity from a username.
+	if prev.AccessToken == t.AccessToken && (prev.ClientID == id || prev.ClientID == "") {
+		if t.RefreshToken == "" {
+			t.RefreshToken = prev.RefreshToken
+		}
+		if t.Scope == "" {
+			t.Scope = prev.Scope
+		}
+		if t.Username == "" {
+			t.Username = prev.Username
+		}
 	}
-	return s.ExchangeOAuthCredentials(ctx)
+
+	var candidate *spotifyProtocol
+	if s.needsOAuthExchange(t) {
+		candidate, err = s.dialProtocol(ctx, t, t.Username, nil)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if candidate != nil {
+				candidate.Close()
+			}
+		}()
+	}
+	s.nativeMu.Lock()
+	defer s.nativeMu.Unlock()
+	if s.nativeClosed || gen != s.loginGen {
+		return errors.New("spotify: login superseded")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ClientID != id {
+		return errors.New("spotify: client changed during login")
+	}
+	var creds *spotifyCredentials
+	if candidate != nil {
+		creds = &candidate.credentials
+	}
+	if err := s.publishLogin(t, creds); err != nil {
+		return err
+	}
+	s.Token = t
+	if s.native != nil {
+		s.native.Close()
+		s.native = nil
+	}
+	if candidate != nil {
+		s.native = candidate
+		candidate = nil
+	}
+	return nil
 }
 func (s *Spotify) getOnce(ctx context.Context, path string, out any) error {
 	h, err := s.authorization(ctx)

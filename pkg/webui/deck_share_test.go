@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/audioheader"
+	"github.com/Cd1s/EngineX-OS/internal/testaudio"
 	"github.com/Cd1s/EngineX-OS/internal/testsmb"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
@@ -279,7 +281,11 @@ func TestDeckShareAppleMusicHelperFilterAndReload(t *testing.T) {
 func TestDeckShareBundleCopyBrowsePlayAllServicesAndUndo(t *testing.T) {
 	dzAudio := testMP3(120)
 	neAudio := testMP3(128)
-	amAudio := testMP3(135)
+	var amBuf bytes.Buffer
+	if err := testaudio.FLAC(&amBuf, testaudio.Song(2)); err != nil {
+		t.Fatal(err)
+	}
+	amAudio := amBuf.Bytes()
 	scAudio := testMP3(140)
 	davAudio := testMP3(145)
 	smbAudio := testMP3(150)
@@ -415,10 +421,10 @@ func TestDeckShareBundleCopyBrowsePlayAllServicesAndUndo(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			io.WriteString(w, `{"file":"/file.mp3","quality":{"lossless":false,"sampleRate":44100,"channels":2}}`)
+			io.WriteString(w, `{"file":"/file.flac","quality":{"lossless":true,"sampleRate":44100,"channels":2,"bits":16}}`)
 			return
-		case "/file.mp3":
-			w.Header().Set("Content-Type", "audio/mpeg")
+		case "/file.flac":
+			w.Header().Set("Content-Type", "audio/flac")
 			w.Write(amAudio)
 			return
 		}
@@ -727,8 +733,24 @@ func TestDeckShareBundleCopyBrowsePlayAllServicesAndUndo(t *testing.T) {
 		trackID := rowID(trPage.Items[0])
 		r := &webdavRig{s: deckB, gw: srvB}
 		code, got := r.stream(t, trackID)
-		if code != http.StatusOK || !bytes.Equal(got, wantAudio) {
-			t.Fatalf("scope=%s stream track %d: HTTP %d len=%d want=%d", scope, trackID, code, len(got), len(wantAudio))
+		if code != http.StatusOK {
+			t.Fatalf("scope=%s stream track %d: HTTP %d len=%d", scope, trackID, code, len(got))
+		}
+		// Offline-capable streaming services embed ID3v2 title/artist/album tags
+		// on fresh download (Jobs.tagDownload); self-hosted WebDAV/NAS stay exact.
+		audio := got
+		if isOfflineService(scope) && bytes.HasPrefix(got, []byte("ID3")) {
+			off, err := audioheader.SkipID3SeekerNoPadding(bytes.NewReader(got), int64(len(got)))
+			if err != nil {
+				t.Fatalf("scope=%s stream track %d: invalid ID3 header: %v", scope, trackID, err)
+			}
+			if tags := readID3v2Tags(bytes.NewReader(got)); tags.Title == "" {
+				t.Fatalf("scope=%s stream track %d: embedded ID3 tag missing title", scope, trackID)
+			}
+			audio = got[off:]
+		}
+		if !bytes.Equal(audio, wantAudio) {
+			t.Fatalf("scope=%s stream track %d: HTTP %d len=%d audioLen=%d want=%d", scope, trackID, code, len(got), len(audio), len(wantAudio))
 		}
 	}
 

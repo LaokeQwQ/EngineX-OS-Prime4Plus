@@ -19,6 +19,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -49,6 +50,22 @@ var (
 )
 
 var onDemandBuildHook func(ctx context.Context, stage, mount string) error
+
+// onDemandBuildHookMu guards onDemandBuildHook. Build goroutines outlive an abandoned caller (the last waiter leaving
+// cancels but does not join them), so a hook read can overlap a test restoring the hook. Production never sets it.
+var onDemandBuildHookMu sync.RWMutex
+
+func loadOnDemandBuildHook() func(ctx context.Context, stage, mount string) error {
+	onDemandBuildHookMu.RLock()
+	defer onDemandBuildHookMu.RUnlock()
+	return onDemandBuildHook
+}
+
+func storeOnDemandBuildHook(fn func(ctx context.Context, stage, mount string) error) {
+	onDemandBuildHookMu.Lock()
+	onDemandBuildHook = fn
+	onDemandBuildHookMu.Unlock()
+}
 
 // engineKeyToCamelot is the inverse of enginedb.EngineKey (0..23 -> Camelot).
 var engineKeyToCamelot = [24]string{
@@ -516,7 +533,7 @@ func (b *OnDemandBuilder) Build(ctx context.Context, req OnDemandRequest) (*OnDe
 	if mount == "" || mount == "." || !filepath.IsAbs(mount) {
 		return nil, ErrOnDemandNotFound
 	}
-	if isVolumeEjecting(mount) {
+	if bridgeDisabled(mount) || isVolumeEjecting(mount) {
 		return nil, ErrOnDemandUnavailable
 	}
 	cleanRel, err := cleanEnginePath(req.EnginePath)
@@ -651,8 +668,8 @@ func (b *OnDemandBuilder) loadSnapshot(ctx context.Context, key pinnedMountKey, 
 	f.Close()
 
 	cached, err := runSharedMeta(ctx, &b.metaMu, b.snapFlight, key, func(mctx context.Context) (*cachedOnDemandSnapshot, error) {
-		if onDemandBuildHook != nil {
-			if herr := onDemandBuildHook(mctx, "snapshot", key.mount); herr != nil {
+		if hook := loadOnDemandBuildHook(); hook != nil {
+			if herr := hook(mctx, "snapshot", key.mount); herr != nil {
 				return nil, herr
 			}
 		}
@@ -1070,8 +1087,8 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		return nil, fmt.Errorf("%w: no analysis path for %s", ErrOnDemandDegraded, tr.Key)
 	}
 
-	if onDemandBuildHook != nil {
-		if herr := onDemandBuildHook(ctx, "anlz", req.Mount); herr != nil {
+	if hook := loadOnDemandBuildHook(); hook != nil {
+		if herr := hook(ctx, "anlz", req.Mount); herr != nil {
 			return nil, herr
 		}
 	}
@@ -1177,6 +1194,17 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		Duration: dur,
 		BPM:      bpm,
 	}
+	// Engine may report an unknown length on first load. A finite export
+	// duration beats a truncated estimate from the last ANLZ marker.
+	if req.EngineLen <= 0 {
+		rt.Duration = 0
+		if tr.Duration > 0 && !math.IsInf(tr.Duration, 0) {
+			rt.Duration = tr.Duration
+		}
+	}
+	if rt.BPM < 0 || math.IsNaN(rt.BPM) || math.IsInf(rt.BPM, 0) {
+		rt.BPM = 0
+	}
 	if req.EngineKey >= 0 && req.EngineKey < len(engineKeyToCamelot) {
 		rt.Key = engineKeyToCamelot[req.EngineKey]
 	}
@@ -1231,7 +1259,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 
 	if audio.Format == "aac" && rt.SampleRate > 0 && rt.SampleRate != audio.SampleRate {
 		// Implicit SBR: keep export sample rate/duration; priming tag is in decoded samples.
-		rt.StartOffsetSamples = audio.RekordboxOffset()
+		rt.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	} else if audio.SampleRate > 0 {
 		rt.SampleRate = audio.SampleRate
 		if audio.Samples > 0 {
@@ -1240,7 +1268,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		if audio.Duration > 0 {
 			rt.Duration = audio.Duration
 		}
-		rt.StartOffsetSamples = audio.RekordboxOffset()
+		rt.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	}
 
 	// Preserve OneLibrary-only cues recorded in snapshot FastCues/FastLoops without touching export DB.
@@ -1267,7 +1295,10 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 	}
 
 	tEnc := time.Now()
-	perf, err := enginedb.EncodePerformance(rt, merged)
+	// This request is on the deck's direct-read path. Keep the source grid exact;
+	// Rules 9's dynamic/PQTZ reconversion is performed by the background import
+	// and must never make a QML track request wait for global fitting.
+	perf, err := enginedb.EncodePerformanceOnDemand(rt, merged)
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode performance: %v", ErrOnDemandDegraded, err)
 	}
@@ -1322,28 +1353,19 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 // mergeFastCues recovers OneLibrary-only cues from the snapshot's FastCues/FastLoops blobs when
 // exportLibrary.db held cues not present in ANLZ files (zero stick I/O).
 func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount uint64, duration float64) {
-	if sr < 8000 || sr > 384000 {
-		sr = 44100
+	// FastCues/FastLoops were encoded at mount time by enginedb.FastBaseForTrack using
+	// tr.SampleRate (falling back to 44100 when unset). Decode at that exact rate and use
+	// ParseDeckCuesAndLoops's maximum valid sample ceiling so header rate mismatches or
+	// slight length differences never drift cue timestamps or drop near-end cues.
+	fastSR := 44100
+	if tr != nil && tr.SampleRate >= 8000 && tr.SampleRate <= 384000 {
+		fastSR = tr.SampleRate
 	}
-	maxSamples := uint64(sr) * 86400
-	if sampleCount == 0 {
-		if duration > 0 && !math.IsNaN(duration) && !math.IsInf(duration, 0) {
-			if est := math.Round(duration * float64(sr)); est > 0 && est < float64(maxSamples) {
-				sampleCount = max(uint64(est), uint64(sr)*3600)
-			} else {
-				sampleCount = maxSamples
-			}
-		} else {
-			sampleCount = maxSamples
-		}
-	}
-	if sampleCount > maxSamples {
-		sampleCount = maxSamples
-	}
+	fastSampleCount := uint64(fastSR) * 86400
 	// Build a minimal valid trackData header for ParseDeckCuesAndLoops.
 	raw := make([]byte, 68)
-	binary.BigEndian.PutUint64(raw[0:], math.Float64bits(float64(sr)))
-	binary.BigEndian.PutUint64(raw[8:], sampleCount)
+	binary.BigEndian.PutUint64(raw[0:], math.Float64bits(float64(fastSR)))
+	binary.BigEndian.PutUint64(raw[8:], fastSampleCount)
 	td, err := enginedb.QCompress(raw)
 	if err != nil {
 		return
@@ -1387,49 +1409,46 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 	for slot := 0; slot < 8; slot++ {
 		hc := deck.HotCues[slot]
 		lp := deck.Loops[slot]
-		var hcMS uint32
-		hcOK := false
+		// Millisecond rounding can collapse a very short loop. A valid loop
+		// can also end before the Hot Cue within the 5 ms pairing window.
+		var hotMS, startMS, endMS uint32
 		if hc != nil {
-			hcMS, hcOK = sampleToMS(hc.Samples)
+			hotMS = uint32(math.Round(hc.Samples * 1000 / float64(fastSR)))
 		}
-		var lpStartMS, lpEndMS uint32
-		validLoop := false
-		if lp != nil && !math.IsNaN(lp.StartSamples) && !math.IsInf(lp.StartSamples, 0) &&
-			!math.IsNaN(lp.EndSamples) && !math.IsInf(lp.EndSamples, 0) &&
-			lp.StartSamples >= 0 && lp.EndSamples > lp.StartSamples {
-			sMS, sOK := sampleToMS(lp.StartSamples)
-			eMS, eOK := sampleToMS(lp.EndSamples)
-			if sOK && eOK && eMS > sMS {
-				lpStartMS, lpEndMS, validLoop = sMS, eMS, true
+		if lp != nil {
+			startMS = uint32(math.Round(lp.StartSamples * 1000 / float64(fastSR)))
+			endMS = uint32(math.Round(lp.EndSamples * 1000 / float64(fastSR)))
+			if endMS <= startMS {
+				lp = nil
 			}
 		}
-		pairedLoop := hcOK && validLoop && math.Abs(lp.StartSamples-hc.Samples) <= float64(sr)/200 && lpEndMS > hcMS
-		if !hasHot[slot+1] && hcOK {
+		pairedLoop := hc != nil && lp != nil && endMS > hotMS && math.Abs(lp.StartSamples-hc.Samples) <= float64(fastSR)/200
+		if !hasHot[slot+1] && hc != nil {
 			cue := rekordbox.Cue{
 				HotCue:   uint32(slot + 1),
-				TimeMS:   hcMS,
+				TimeMS:   hotMS,
 				Name:     hc.Name,
-				Color:    fastColor(hc.Color),
+				Color:    hc.Color,
 				Extended: true,
 			}
 			if pairedLoop {
 				cue.Loop = true
-				cue.EndMS = lpEndMS
+				cue.EndMS = endMS
 				cue.Active = lp.Active
 			}
 			extra = append(extra, cue)
 		}
-		if validLoop && !pairedLoop {
-			if !hasMemLoop[[2]uint32{lpStartMS, lpEndMS}] {
-				hasMemLoop[[2]uint32{lpStartMS, lpEndMS}] = true
-				hasMemLoopStart[lpStartMS] = true
+		if lp != nil && !pairedLoop {
+			if !hasMemLoop[[2]uint32{startMS, endMS}] {
+				hasMemLoop[[2]uint32{startMS, endMS}] = true
+				hasMemLoopStart[startMS] = true
 				extra = append(extra, rekordbox.Cue{
 					HotCue:   0,
 					Loop:     true,
 					TimeMS:   lpStartMS,
 					EndMS:    lpEndMS,
 					Name:     lp.Name,
-					Color:    fastColor(lp.Color),
+					Color:    lp.Color,
 					Active:   lp.Active,
 					Extended: true,
 				})
@@ -1437,7 +1456,8 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 		}
 	}
 	if !hasMem && deck.MainCue >= 0 {
-		if mainMS, ok := sampleToMS(deck.MainCue); ok && !hasMemLoopStart[mainMS] {
+		mainMS := uint32(math.Round(deck.MainCue * 1000 / float64(fastSR)))
+		if !hasMemLoopStart[mainMS] {
 			extra = append(extra, rekordbox.Cue{
 				HotCue:   0,
 				TimeMS:   mainMS,

@@ -1,0 +1,11 @@
+{
+  "id": "splash-manager",
+  "version": "1.0.3",
+  "author": "DJ MR. BROWN (@Frequenzbetrieb)",
+  "category": "ui",
+  "name": "Splash Manager",
+  "description": "Web UI on port 8081 to upload and manage custom Engine QML startup splash screens across all language packs and screen geometries.",
+  "homepage": "https://enginexdj.com/#mods",
+  "license": "MIT",
+  "script": "start.sh"
+}
