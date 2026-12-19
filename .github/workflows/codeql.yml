@@ -57,7 +57,7 @@ jobs:
           sudo apt-get install -y gcc libdrm-dev
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -79,6 +79,18 @@ jobs:
           rm -rf "$OUT"
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        id: analysis
+        uses: github/codeql-action/analyze@v4
         with:
+          # Default setup publishes the five language results to Code Scanning.
+          # GitHub rejects a second upload from advanced setup for this repo.
+          upload: never
           category: "/language:${{ matrix.language }}"
+
+      - name: Keep the custom build analysis with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeql-${{ matrix.language }}
+          path: ${{ steps.analysis.outputs.sarif-output }}/*.sarif
+          if-no-files-found: error
+          retention-days: 7
