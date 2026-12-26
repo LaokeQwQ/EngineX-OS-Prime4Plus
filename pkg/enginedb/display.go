@@ -212,7 +212,6 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 	out.QuickCuesUnknown = len(cues) == 0
 	out.LoopsUnknown = len(loops) == 0
 
-	maxPos := out.SampleCount + displayDecoderTrim
 	if len(cues) != 0 {
 		qraw, err := QUncompress(cues, 64<<10)
 		if err != nil {
@@ -340,9 +339,8 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 		return nil, fmt.Errorf("display: invalid beatData header")
 	}
 	type marker struct {
-		p        float64
-		n        int64
-		numBeats uint32
+		p float64
+		n int64
 	}
 	var grids [2][]marker
 	off := 17
@@ -362,26 +360,10 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 				continue
 			}
 			off += 24
-			if stopped {
-				continue
-			}
-			// Engine 5.3.0 can append a trailing NaN sentinel marker after a numBeats==0
-			// terminator when a DJ shifts a grid on the deck; stop cleanly there.
-			if !displayFinite(m.p) {
-				if a := grids[g]; len(a) >= 2 && a[len(a)-1].numBeats == 0 {
-					stopped = true
-					continue
-				}
-				return nil, fmt.Errorf("display: invalid grid marker")
-			}
-			if math.Abs(m.p) > 1e12 || m.n < -1000000 || m.n > 1000000 {
+			if !displayFinite(m.p) || math.Abs(m.p) > 1e12 || m.n < -1000000 || m.n > 1000000 {
 				return nil, fmt.Errorf("display: invalid grid marker")
 			}
 			if a := grids[g]; len(a) != 0 && (a[len(a)-1].p >= m.p || a[len(a)-1].n >= m.n) {
-				if len(a) >= 2 && a[len(a)-1].numBeats == 0 {
-					stopped = true
-					continue
-				}
 				return nil, fmt.Errorf("display: unordered grid")
 			}
 			grids[g] = append(grids[g], m)
@@ -448,36 +430,15 @@ func AnalyzedDurationSeconds(trackBlob, beatBlob []byte) (trackSec, beatSec floa
 		if n > 65536 || n > uint64((len(raw)-off)/24) {
 			return trackSec, 0
 		}
-		var prevValid int
-		var prevNumBeats uint32
-		var lastFinite float64
-		stopped := false
-		for range n {
+		for i := range n {
 			p := displayFloat(raw[off:], little)
 			if trailingGridSentinel(raw, off, i, n, p) {
 				p = displayFloat(raw[off-24:], little)
 			}
 			off += 24
-			if stopped {
-				continue
+			if i == n-1 && displayFinite(p) && p > 0 {
+				lastSec[g] = p / bRate
 			}
-			if !displayFinite(p) {
-				if prevValid >= 2 && prevNumBeats == 0 {
-					stopped = true
-					continue
-				}
-				lastFinite = 0
-				stopped = true
-				continue
-			}
-			if p > 0 {
-				lastFinite = p
-			}
-			prevValid++
-			prevNumBeats = nb
-		}
-		if lastFinite > 0 {
-			lastSec[g] = lastFinite / bRate
 		}
 	}
 	switch {
