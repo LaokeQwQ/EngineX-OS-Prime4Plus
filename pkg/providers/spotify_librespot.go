@@ -163,7 +163,7 @@ func (s *Spotify) dialProtocol(ctx context.Context, token Token, username string
 		return nil, errors.New("spotify: invalid device ID")
 	}
 	log := &spotifyAPLogger{cancel: cancel} // No upstream messages reach application logs.
-	resolver := apresolve.NewApResolver(log, client(s.HTTP), true)
+	resolver := apresolve.NewApResolver(log, client(s.HTTP), nil)
 	addr, err := resolver.GetAccesspoint(ctx)
 	if err != nil {
 		return nil, errors.New("spotify: accesspoint resolution failed")
