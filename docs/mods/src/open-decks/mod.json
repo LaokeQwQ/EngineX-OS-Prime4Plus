@@ -1,0 +1,26 @@
+{
+  "id": "open-decks",
+  "name": "Open Decks Manager",
+  "version": "1.1.0",
+  "author": "AEON",
+  "category": "ui",
+  "description": "Lineup and set timer for open decks nights. The status bar shows who is on and how long is left, and the screen edges glow amber, then red, as a set runs out. Open it from Control Center or tap the clock or its line to add, reorder and time DJs, and to start, pause, extend or skip to the next. A memo only: it never touches playback, playlists or your library. All models; the Control Center tile needs EngineX OS 5.4.0.5 r2 or later. Restart Engine after enabling or disabling. CPU & RAM Load and Automix DJ also change the clock; use only one at a time.",
+  "license": "MIT",
+  "minEngineVersion": "5.4.0",
+  "qmlFiles": {
+    "ControlCenterBlend.qml": "Skins/Embedded/Views/ControlCenter/ControlCenterBlend.qml",
+    "TimeIndicator.qml": "Skins/Embedded/Views/StatusBar/Indicators/TimeIndicator.qml",
+    "Tile.qml": "EngineXMods/open-decks/Tile.qml",
+    "Store.qml": "EngineXMods/open-decks/Store.qml",
+    "Panel.qml": "EngineXMods/open-decks/Panel.qml",
+    "OdField.qml": "EngineXMods/open-decks/OdField.qml",
+    "Border.qml": "EngineXMods/open-decks/Border.qml"
+  },
+  "controlCenterTiles": [
+    {
+      "file": "Tile.qml",
+      "order": 20
+    }
+  ],
+  "script": "start.sh"
+}

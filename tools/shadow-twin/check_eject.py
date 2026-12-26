@@ -515,7 +515,7 @@ class Eject(Bench):
             conf.write_text("".join(f + "\n" for f in features if f not in ("ui-packs", "alsa-timestamp", "src-mode", "dsp-guards")))
             twin.write_instance_configs(SIDE, "auto", *self.build)  # our screens, which an official run took away
             start_side_custom(SIDE, self.build[0], extra_env=self.args.engine_env)
-            wait_ui_pack_ready(SIDE, evj_fn=console_ready if twin.GEN2 else None)
+            wait_ui_pack_ready(SIDE, evj_fn=console_ready if not twin.PLAYER else None)
             subprocess.run(twin.ns_chroot_cmd(SIDE, "pkill -TERM -f '/tmp/stream-sync|shadow-twin-sync'; true"), check=False)
             return
         import dj_set
@@ -548,7 +548,7 @@ class Eject(Bench):
         (twin.WORK / SIDE / "data/enginex/hook-disable.conf").unlink(missing_ok=True)
         for side in ("A", "B") if self.args.pair else (SIDE,):
             start_side_custom(side, self.build[0], extra_env=self.args.engine_env)
-            wait_ui_pack_ready(side, evj_fn=console_ready if twin.GEN2 else None)
+            wait_ui_pack_ready(side, evj_fn=console_ready if not twin.PLAYER else None)
 
     # --- the states -------------------------------------------------------------------------------------------------
 

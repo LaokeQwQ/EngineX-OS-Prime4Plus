@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-25",
+  "updatedAt": "2026-12-26",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -630,7 +630,6 @@
       "version": "1.1.0",
       "category": "ui",
       "issueNumber": 219,
-      "compatibility": "EngineX OS 5.4.0.3",
       "author": "JaviLabarumDJ",
       "tags": [
         "Settings",
@@ -659,6 +658,7 @@
       "sha256": "18af8b4dd6d61c332c7328fc065acafb1794cd4ef24bd37ba0951147a1f91ae7",
       "size": 3535,
       "models": "All 16 Models",
+      "compatibility": "EngineX OS 5.4.0.3",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
@@ -671,7 +671,6 @@
       "version": "0.1.0",
       "category": "interface",
       "issueNumber": 414,
-      "compatibility": "Engine OS 5.3.0",
       "supportedBoards": [
         "jc11"
       ],
@@ -704,6 +703,7 @@
       "sha256": "8599355895f5b1dcb1973a3764027692cfb3bb101a98211b207afb817f105620",
       "size": 4531,
       "models": "PRIME 4 (JC11)",
+      "compatibility": "Engine OS 5.3.0",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
@@ -716,7 +716,6 @@
       "version": "1.0.3",
       "category": "ui",
       "issueNumber": 170,
-      "compatibility": "EngineX OS 5.4.0.3",
       "author": "DJ MR. BROWN (@Frequenzbetrieb)",
       "tags": [
         "Splash",
@@ -755,6 +754,7 @@
       "sha256": "9924c0ba0744b028c277d6bd94d93135bf0ed9e3c784c7ce0c4e0579d2450060",
       "size": 5743388,
       "models": "All 16 Models",
+      "compatibility": "EngineX OS 5.4.0.3",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
@@ -768,11 +768,64 @@
       "requiresPython": false
     },
     {
+      "id": "open-decks",
+      "version": "1.1.0",
+      "category": "ui",
+      "issueNumber": 587,
+      "author": "AEON",
+      "tags": [
+        "Open Decks",
+        "Lineup",
+        "Set Timer",
+        "Control Center"
+      ],
+      "name": {
+        "s": "Open Decks 阵容与计时",
+        "t": "Open Decks 陣容與計時",
+        "e": "Open Decks Manager"
+      },
+      "summary": {
+        "s": "开放打碟夜的 DJ 阵容与演出计时：状态栏显示谁在台上、还剩多久。",
+        "t": "開放打碟夜的 DJ 陣容與演出計時：狀態列顯示誰在台上、還剩多久。",
+        "e": "Lineup and set timer for open decks nights: the status bar shows who is on and how long is left."
+      },
+      "description": {
+        "s": "社区 Mod（#587，作者 AEON，MIT 协议）：开放打碟夜的 DJ 阵容与演出计时。状态栏显示当前 DJ 和剩余时间；时间快到时，屏幕边缘先泛琥珀色，最后一分钟变红，超时后闪烁。点控制中心里的 Open Decks 磁贴或状态栏的时钟即可打开管理界面：添加 DJ、调整顺序和时长，开始、暂停、加时或换下一位。它只是备忘，不碰播放、歌单和曲库；阵容和正在进行的计时在重启后仍在。适用于全部 16 款机型。启用或停用后需重启 Engine。「CPU 与内存负载显示」和 Automix DJ 也会改动时钟，请只启用其中一个。",
+        "t": "社群 Mod（#587，作者 AEON，MIT 授權）：開放打碟夜的 DJ 陣容與演出計時。狀態列顯示目前的 DJ 和剩餘時間；時間快到時，螢幕邊緣先泛琥珀色，最後一分鐘變紅，超時後閃爍。點控制中心裡的 Open Decks 磁貼或狀態列的時鐘即可開啟管理介面：新增 DJ、調整順序和時長，開始、暫停、加時或換下一位。它只是備忘，不碰播放、歌單和曲庫；陣容和正在進行的計時在重新啟動後仍在。適用於全部 16 款機型。啟用或停用後需重新啟動 Engine。「CPU 與記憶體負載顯示」和 Automix DJ 也會改動時鐘，請只啟用其中一個。",
+        "e": "Community Mod by AEON (#587, MIT licence): the lineup and a set timer for open decks nights. The status bar shows who is on and how long is left; the edges of the screen glow amber when time runs short, red in the last minute, and blink once a set is over time. Tap the Open Decks tile in Control Center or the clock to open the manager: add DJs, change their order and set length, start, pause, extend or go to the next. A memo only: it never touches playback, playlists or your library, and the lineup and a running set survive a restart. For all 16 models. Restart Engine after switching it on or off. CPU & RAM Load and Automix DJ change the clock, too: use only one of them."
+      },
+      "initialComments": [
+        {
+          "author": "nevaluoto",
+          "body": "The status bar shows who is on and how long is left, and the screen edges glow amber, then red, as a set runs out.",
+          "date": "2026-12-26",
+          "issueNumber": 587,
+          "url": "https://github.com/Cd1s/EngineX-OS/issues/587"
+        }
+      ],
+      "official": false,
+      "downloadUrl": "mods/packages/open-decks-1.1.0.tar.gz",
+      "sha256": "2a8a0d858c9d9c35cd3fb73f1ef9f5ede14dd1ef074a9eae919853e07a83be23",
+      "size": 5614370,
+      "models": "All 16 Models",
+      "compatibility": "EngineX OS 5.4.0.5 r2 and later",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "MIT",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/open-decks",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
       "id": "maestro-dmx-studio",
       "version": "2.6.0",
       "category": "lighting",
       "issueNumber": 361,
-      "compatibility": "EngineX OS newer than 5.4.0.4 r3",
       "author": "syntrociety",
       "tags": [
         "MaestroDMX",
@@ -803,6 +856,7 @@
       "sha256": "361f4ef03ca37c2e1700059e9262b9591aea07b75d4b671515ec44c604abd6b2",
       "size": 5913096,
       "models": "All 16 Models",
+      "compatibility": "EngineX OS newer than 5.4.0.4 r3",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,

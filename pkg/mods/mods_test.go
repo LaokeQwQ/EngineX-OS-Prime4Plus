@@ -127,7 +127,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
 	// Older files that units in the field still fetch; docs/mods/test_mods.py holds them in place.
 	paths = slices.DeleteFunc(paths, func(path string) bool { return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz" })
-	if err != nil || len(paths) != 19 {
+	if err != nil || len(paths) != 20 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -206,11 +206,12 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-") ||
-			strings.HasPrefix(name, "practice-mode-")
+			strings.HasPrefix(name, "practice-mode-") ||
+			strings.HasPrefix(name, "open-decks-")
 		isSplashManager := strings.HasPrefix(name, "splash-manager-")
 		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
 			name != mod.ID+"-"+mod.Version+".tar.gz" ||
-			(isSplashManager && mod.Script != "start.sh") || (!isSplashManager && mod.QMLCount < 1) {
+			(isSplashManager && mod.Script != "start.sh") || (strings.HasPrefix(name, "open-decks-") && (mod.Script != "start.sh" || mod.QMLCount < 1)) || (!isSplashManager && !strings.HasPrefix(name, "open-decks-") && mod.QMLCount < 1) {
 			t.Fatalf("%s: unexpected mod %+v", name, mod)
 		}
 		if err := mgr.SetModEnabled(mod.ID, true); err != nil {
@@ -218,7 +219,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 17 {
+	if err != nil || len(list) != 18 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

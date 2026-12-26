@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-25"
+DATE = "2026-12-26"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -156,6 +156,15 @@ MODS = [
          description=tri("独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。", "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。", "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."),
          initialComments=[comment("Frequenzbetrieb", "Splash Manager for EngineX OS (#170)", 170, "", "2026-12-08")],
          ),
+    dict(id="open-decks", version="1.1.0", category="ui", issueNumber=587, community=True,
+         standalone_go="open-decks-helper", helper_source="src/helper", license="MIT", compatibility="EngineX OS 5.4.0.5 r2 and later",
+         author="AEON", tags=["Open Decks", "Lineup", "Set Timer", "Control Center"],
+         name=tri("Open Decks 阵容与计时", "Open Decks 陣容與計時", "Open Decks Manager"),
+         summary=tri("开放打碟夜的 DJ 阵容与演出计时：状态栏显示谁在台上、还剩多久。", "開放打碟夜的 DJ 陣容與演出計時：狀態列顯示誰在台上、還剩多久。", "Lineup and set timer for open decks nights: the status bar shows who is on and how long is left."),
+         description=tri("社区 Mod（#587，作者 AEON，MIT 协议）：开放打碟夜的 DJ 阵容与演出计时。状态栏显示当前 DJ 和剩余时间；时间快到时，屏幕边缘先泛琥珀色，最后一分钟变红，超时后闪烁。点控制中心里的 Open Decks 磁贴或状态栏的时钟即可打开管理界面：添加 DJ、调整顺序和时长，开始、暂停、加时或换下一位。它只是备忘，不碰播放、歌单和曲库；阵容和正在进行的计时在重启后仍在。适用于全部 16 款机型。启用或停用后需重启 Engine。「CPU 与内存负载显示」和 Automix DJ 也会改动时钟，请只启用其中一个。",
+                         "社群 Mod（#587，作者 AEON，MIT 授權）：開放打碟夜的 DJ 陣容與演出計時。狀態列顯示目前的 DJ 和剩餘時間；時間快到時，螢幕邊緣先泛琥珀色，最後一分鐘變紅，超時後閃爍。點控制中心裡的 Open Decks 磁貼或狀態列的時鐘即可開啟管理介面：新增 DJ、調整順序和時長，開始、暫停、加時或換下一位。它只是備忘，不碰播放、歌單和曲庫；陣容和正在進行的計時在重新啟動後仍在。適用於全部 16 款機型。啟用或停用後需重新啟動 Engine。「CPU 與記憶體負載顯示」和 Automix DJ 也會改動時鐘，請只啟用其中一個。",
+                         "Community Mod by AEON (#587, MIT licence): the lineup and a set timer for open decks nights. The status bar shows who is on and how long is left; the edges of the screen glow amber when time runs short, red in the last minute, and blink once a set is over time. Tap the Open Decks tile in Control Center or the clock to open the manager: add DJs, change their order and set length, start, pause, extend or go to the next. A memo only: it never touches playback, playlists or your library, and the lineup and a running set survive a restart. For all 16 models. Restart Engine after switching it on or off. CPU & RAM Load and Automix DJ change the clock, too: use only one of them."),
+         initialComments=[comment("nevaluoto", "The status bar shows who is on and how long is left, and the screen edges glow amber, then red, as a set runs out.", 587, "", "2026-12-26")]),
     # The Maestro build of DMX Studio (PR #357): its own id, helper, port and settings, packaged by
     # build_maestro_mod.py from the shared sources in docs/mods/src/dmx-studio.
     dict(id="maestro-dmx-studio", version="2.6.0", category="lighting", issueNumber=361, community=True, maestro=True,
@@ -286,11 +295,16 @@ def build_helpers(out):
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
-def build_standalone_go(out, mid, binary_name):
+def build_standalone_go(out, mod):
+    mid = mod["id"]
+    binary_name = mod["standalone_go"]
+    source_dir = mod.get("helper_source", ".")
+    build_cwd = ROOT / "docs/mods/src" / mid / source_dir if source_dir != "." else ROOT
+    package_dir = "." if source_dir != "." else f"./docs/mods/src/{mid}"
     for arch, env in HELPERS.items():
         target = out / f"{binary_name}-{arch}"
         subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
-                        "-o", str(target), f"./docs/mods/src/{mid}"], cwd=ROOT, check=True,
+                        "-o", str(target), package_dir], cwd=build_cwd, check=True,
                        env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
     return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
 
@@ -345,6 +359,9 @@ def package_files(mod, helpers, standalone_bins):
             "LICENSE": license_path.read_bytes(),
             "start.sh": (SRC / mid / "start.sh").read_bytes(),
         }
+        notice = SRC / mid / "NOTICE"
+        if notice.is_file():
+            files["NOTICE"] = notice.read_bytes()
         maintaining_path = SRC / mid / "MAINTAINING.md"
         if maintaining_path.is_file():
             files["MAINTAINING.md"] = maintaining_path.read_bytes()
@@ -352,9 +369,11 @@ def package_files(mod, helpers, standalone_bins):
             files[src_qml] = (SRC / mid / src_qml).read_bytes()
         for arch, blob in standalone_bins[mid].items():
             files[f"bin/{bin_name}-{arch}"] = blob
-        for source in sorted((SRC / mid).glob("*.go")):
+        source_root = SRC / mid / mod.get("helper_source", ".")
+        for source in sorted(source_root.rglob("*.go")):
             if not source.name.endswith("_test.go"):
-                files[f"src/{mid}/{source.name}"] = source.read_bytes()
+                rel = source.relative_to(SRC / mid).as_posix()
+                files[f"src/{mid}/{rel}"] = source.read_bytes()
         return files
     if mod.get("community"):
         # The author's manifest and QML verbatim, plus our README; no helper, script or repo LICENSE.
@@ -450,7 +469,7 @@ def main():
     registry["updatedAt"] = DATE
     with tempfile.TemporaryDirectory() as temp:
         helpers = build_helpers(Path(temp)) if need_shared_helper else {}
-        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod["id"], mod["standalone_go"])
+        standalone_bins = {mod["id"]: build_standalone_go(Path(temp), mod)
                            for mod in selected if mod.get("standalone_go")}
         if maestro:
             import sys
@@ -483,10 +502,11 @@ def main():
             else "background-helper" if (not community or has_standalone)
             else "declarative-qml"
         )
-        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "maestro", "license", "registry_override")},
+        entry = dict({k: v for k, v in mod.items() if k not in ("community", "standalone_go", "helper_source", "maestro", "license", "compatibility", "registry_override")},
                      official=not community, downloadUrl=f"mods/packages/{path.name}",
                      sha256=hashlib.sha256(blob).hexdigest(), size=len(blob),
                      models="PRIME 4 (JC11)" if mod["id"] == "prime4-steady-leds" else "All 16 Models",
+                     **({"compatibility": mod["compatibility"]} if mod.get("compatibility") else {}),
                      hardwareValidation="not-tested", stars=0, downloads=0,
                      license=mod.get("license", "GPL-3.0-or-later" if not community else "Community"),
                      sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src" + ("/dmx-studio" if mod.get("maestro") else f"/{mod['id']}" if (community or has_standalone) else ""),

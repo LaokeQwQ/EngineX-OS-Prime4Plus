@@ -267,7 +267,7 @@ class Bench:
     def start(self, volumes: list[str]) -> None:
         src, _ = self.build
         start_side_custom(SIDE, src, extra_args=" ".join(f"-extraDriveDir=/media/{v}" for v in volumes), extra_env=self.args.engine_env)
-        wait_ui_pack_ready(SIDE, evj_fn=console_ready if twin.GEN2 else None)
+        wait_ui_pack_ready(SIDE, evj_fn=console_ready if not twin.PLAYER else None)
         twin.ev(SIDE, "root.scViewApply({pads:false,fx:false,library:false,deckCount:'2 Decks',waveformCount:'2 Waveforms',waveformOrientation:'Horizontal'}); 'view'")
         self.set_style(self.args.style)
 

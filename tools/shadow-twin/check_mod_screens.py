@@ -55,7 +55,7 @@ class Screens(check_eject.Eject):
         subprocess.run(twin.ns_chroot_cmd(SIDE, "/etc/enginex/engine-ui-guard pre"), check=True)
         t = time.monotonic()
         twin.start_engine(SIDE)
-        wait_ui_pack_ready(SIDE, evj_fn=check_eject.console_ready if twin.GEN2 else None, max_wait=300)
+        wait_ui_pack_ready(SIDE, evj_fn=check_eject.console_ready if not twin.PLAYER else None, max_wait=300)
         return time.monotonic() - t
 
     def complaints(self) -> dict[str, int]:

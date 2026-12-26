@@ -136,7 +136,7 @@ SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-t
 SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --full                             # the whole matrix
 ```
 
-`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them; `SHADOW_TWIN_CARD=card0` makes the two 64-bit ones draw on that card for screenshots (slow: their Mesa only has softpipe).
+`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JC11` (PRIME 4), `JP11` (PRIME GO), `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them; `SHADOW_TWIN_CARD=card0` makes the two 64-bit ones draw on that card for screenshots (slow: their Mesa only has softpipe).
 
 ---
 
@@ -220,3 +220,14 @@ library (that of the first players has two songs and no Stems). `--slow-analyzer
 States: `idle`, `paused`, `playing`, `one`, `stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview` (one song plays, another
 is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `making` (Engine makes
 Stems of the card's songs, with a stand-in for the program that takes them apart), `linked`, and `held`: somebody else keeps a file open, so the Eject has to fail and the log has to say who it was.
+
+## 8. The Mod "Open Decks Manager" on every kind of screen (`check_open_decks.py`)
+
+Uses the Mod as a DJ does, with a finger: the manager from the clock, a name with Engine's keyboard up, a lineup that runs, the warnings, another start of Engine, UI Scale, the Mod off again. A line fails when something in the bar at the top lies on something else, when a name or the time is lost, or when a touch does nothing.
+
+```sh
+SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JC11 SHADOW_TWIN_CARD=card0 SHADOW_TWIN_PANEL=90 enginex-run sandbox -- \
+    python3 tools/shadow-twin/check_open_decks.py --pictures <folder> docs/mods/packages/open-decks-1.1.0.tar.gz
+```
+
+`SHADOW_TWIN_PANEL`: 270 on the players and PRIME GO, 90 on PRIME 4 and PRIME 4 G2; SYSTEM ONE takes 180 and `SHADOW_TWIN_HEADLESS=800x1280`.
