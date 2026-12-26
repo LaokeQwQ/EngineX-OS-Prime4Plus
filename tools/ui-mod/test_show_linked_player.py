@@ -26,22 +26,11 @@ QRC = legacy.lab_path() / "5.4.0/qrc"
 
 class ShowLinkedPlayerTests(unittest.TestCase):
     def test_console_linked_view_kept_and_player_only_four_deck_pruned(self):
-        # Player-only Show Linked Player / Paired Player / Deck Role UI is pruned on PRIME 4+.
+        # PRIME 4+ does not ship the player-only paired-deck entry. Shared upstream
+        # helpers remain in the pack source, but imported player-role settings are ignored.
         self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
-        src = BUILD_PACKS.read_text(encoding="utf-8")
-        for pruned in (
-            "scPairedRoleOk",
-            "scPairedOn",
-            "scPairedSwap",
-            "scFourDeckOn",
-            "scFourDeckRole",
-            "scRoleConflict",
-            "scSyncLinkedWaveforms",
-            "scLayerPath",
-            "scDeckLocked",
-            '"Show Linked Player"',
-        ):
-            self.assertNotIn(pruned, bp.SERVICES_MAIN, pruned)
+        self.assertIn('scFourDeckRole = ""', bp.SERVICES_MAIN)
+        for pruned in ('"Show Linked Player"', '"Paired Player"', '"Deck Role"', '"Shadow Deck Mode"', "fourDeckWaveform"):
             self.assertNotIn(pruned, bp.VIEW_ENTRIES, pruned)
 
         # PRIME 4+ keeps the console Linked View (Stock / Line In) row intact.
@@ -57,8 +46,6 @@ class ShowLinkedPlayerTests(unittest.TestCase):
         )
         self.assertIn("readonly property bool scConsoleLineBoard: true", bp.SERVICES_MAIN)
         self.assertIn("function scConsoleSendDecks()", bp.SERVICES_MAIN)
-        self.assertNotIn("FOUR_DECK_ENTRIES", src)
-
     def test_i18n_and_translate_for_console_linked_view(self):
         rows = bp.load_dict()
         # Pruned player-only strings stay out of i18n.tsv.

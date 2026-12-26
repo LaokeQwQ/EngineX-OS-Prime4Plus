@@ -9528,7 +9528,7 @@ SERVICES_MAIN = """
 		scDeckClock = !!v.deckClock
 		scMaestroMod = v.maestroMod || ""
 		if (typeof scModTilesApply === "function") scModTilesApply(v.modTiles)
-		scFourDeckRole = scIsPlayerBoard && v.fourDeckWaveform ? (v.fourDeckRoleActive || "") : ""
+		scFourDeckRole = "" // PRIME 4+ ignores player-only linked-deck settings
 		if (typeof scSamplerOutput === "function") scSamplerOutput() // a list left by a power cut in the other layout
 		if (typeof scDeckClockWatch === "function") scDeckClockWatch()
 		scConsoleLine = !!v.consoleLineView
@@ -15203,78 +15203,6 @@ LED_ENTRY = """
 		},
 """
 
-FOUR_DECK_ENTRIES = """
-		EntryBase.SwitchEntry { // #201 Show Linked Player: Off = stock player layouts (restart), On = linked 4-deck layout (Waveforms switches Paired <-> 4 Decks live)
-			id: scLinkedViewEntry
-			objectName: "EngineX_ShowLinkedPlayer"
-			text: "Show Linked Player"
-			visible: root.scIsPlayerBoard
-			checkedExternally: !!root.scFourDeckOn
-			onClicked: root.scRestartCall("fourDeckWaveform=" + (root.scFourDeckOn ? 0 : 1))
-		},
-		@HEADLINE@ { // Stock on a player: its single / dual layer views are stock's own switches
-			visible: root.scIsPlayerBoard && !root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: "Single / Dual layer: Shift + Layer, or Layout > PERFORMANCE LAYOUT > Deck Layout"
-		},
-		@HEADLINE@ { // #201: one short line on the active layout + this player's deck(s), plus Deck Role note when a role cannot pair
-			id: scLinkedViewNote
-			objectName: "EngineX_ShowLinkedPlayerNote"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			// translate() leaves lines with comparisons alone: pick by index.
-			text: ["4 waveforms: all four decks", "2 decks: your deck and the other player's deck", "4 decks, 2 waveforms", "2 decks: needs Deck Role Auto, 1, 2, 3 or 4"][root.scLinkedViewNoteIndex] + (root.scOwnDeckLabel ? " · " + "This player: Deck %1".arg(root.scOwnDeckLabel) : "")
-		},
-		EntryBase.ListEntry {
-			id: scFourDeckRoleEntry
-			objectName: "EngineX_FourDeckRole"
-			text: "Deck Role"
-			entryWidth: 104
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			readonly property var ids: root.scDecksTwo ? ["auto", "1", "2", "3", "4"] : ["auto", "13", "24", "12", "34", "1", "2", "3", "4"]
-			readonly property string roleChoice: root.scDecksTwo ? (root.scFourDeckRoleSetting === "13" ? "1" : root.scFourDeckRoleSetting === "24" ? "2" : root.scFourDeckRoleSetting) : root.scFourDeckRoleSetting
-			readonly property int roleIdx: ids.indexOf(roleChoice)
-			values: root.scDecksTwo ? ["Auto", "1", "2", "3", "4"] : ["Auto", "1+3", "2+4", "1+2", "3+4", "1", "2", "3", "4"]
-			currentValue: roleIdx >= 0 ? values[roleIdx] : ""
-			onSelected: function(index) { if (ids[index] !== roleChoice) root.scRestartCall("fourDeckRole=" + ids[index]) }
-		},
-		@HEADLINE@ { // #201: warn plainly on both units when two linked players control the same deck
-			id: scFourDeckRoleNote
-			objectName: "EngineX_FourDeckRoleConflictNote"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn && root.scRoleConflict !== 0
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#ffb74d"
-			text: "Both players are on Deck %1 — change Deck Role on one player".arg(root.scRoleConflictLabel)
-		},
-		EntryBase.ListEntry {
-			id: scShadowModeEntry
-			readonly property var ids: ["auto", "engine", "cdj"]
-			readonly property int at: Math.max(0, ids.indexOf(root.scShadowMode))
-			text: "Shadow Deck Mode"
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			entryWidth: 176 // "All Engine Mode" does not fit the stock 136
-			values: ["Auto", "All Engine Mode", "All CDJ Mode"]
-			currentValue: values[at]
-			// Live (#201): stream-sync reads the mode per request and the QML follows each slot's path.
-			onSelected: function(index) { if (index !== at) root.scCall("shadowMode=" + ids[index]) }
-		},
-		@HEADLINE@ { // one sentence on the selected mode; too long for the row itself
-			visible: root.scIsPlayerBoard && root.scFourDeckOn
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			Layout.preferredHeight: implicitHeight
-			color: "#9a9a9a"
-			text: ["Auto: copyable tracks load locally like a local deck; uncopyable CDJ tracks show CDJ waveforms", "All Engine Mode: Engine loads every source and shows it exactly like a local deck", "All CDJ Mode: no track is loaded for any source (CDJ / Pro DJ Link view)"][scShadowModeEntry.at]
-		},
-"""
 
 PERF_GC_ENTRIES = ("""
 		EntryBase.ListEntry {
