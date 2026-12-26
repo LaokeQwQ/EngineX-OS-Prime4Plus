@@ -54,24 +54,45 @@ class SiteIntroSyncTest(unittest.TestCase):
         cls.sections = set(re.findall(r'(?m)^      id: "([a-z]+)",$', CONTENT))
 
     def test_support_leads_to_the_same_places_everywhere(self):
-        """GitHub's Sponsor button, the website and the READMEs: one Ko-fi page, and every card has its picture. Nothing of Ko-fi is loaded into our page."""
+        """GitHub's Sponsor button, the website and the READMEs: one Ko-fi page, and every card has its picture. A README can show no form, so its links open the
+        website with the panel; Ko-fi's page itself is one tap further in there."""
         ways = {w["id"]: w for w in self.intro["support"]["give"]["ways"]}
         self.assertEqual(list(ways), ["kofi", "wechat", "binance"])
         page = ways["kofi"]["href"]
         self.assertEqual(page.rsplit("/", 1)[0], "https://ko-fi.com")
         funding = (REPO_ROOT / ".github/FUNDING.yml").read_text(encoding="utf-8")
         self.assertIn("\nko_fi: " + page.rsplit("/", 1)[1] + "\n", funding)
-        self.assertIn("https://enginexdj.com/#h-support", funding)
+        self.assertIn("https://enginexdj.com/#support", funding)
         for way in ways.values():
             self.assertTrue((REPO_ROOT / "docs/assets/support" / way["code"]).is_file(), way["code"])
             for lang in LANG_DIRS:
                 self.assertTrue((REPO_ROOT / "docs/assets/support" / lang / (way["id"] + ".png")).is_file(), (lang, way["id"]))
         for name in readme_intro.READMES:
             text = (REPO_ROOT / name).read_text(encoding="utf-8")
-            self.assertEqual(text.count(f'href="{page}"'), 2, name)  # the button on top and the card below
-        site = "".join((REPO_ROOT / "docs" / f).read_text(encoding="utf-8") for f in ("index.html", "site/home.js", "site/app.js"))
+            self.assertEqual(len(re.findall(r'href="https://enginexdj\.com/\?lang=[ste]#support"', text)), 2, name)  # the button on top and the card below
+            self.assertEqual(len(re.findall(r'href="https://enginexdj\.com/\?lang=[ste]#support/wechat"', text)), 1, name)
+            self.assertIn(f'href="{ways["binance"]["href"]}"', text, name)
+
+    def test_nothing_of_kofi_is_loaded_before_somebody_opens_the_panel(self):
+        """The form stands in a frame inside our page (the maintainer, 2026-12-26). The frame is made when the panel opens on its tab, never with the page, there is no
+        script from anywhere else, and a link to Ko-fi's page stands beside the form: a browser may keep it out of a frame."""
+        read = lambda f: (REPO_ROOT / "docs" / f).read_text(encoding="utf-8")
+        page, give, app = read("index.html"), read("site/give.js"), read("site/app.js")
+        site = page + "".join(read(f"site/{f}.js") for f in ("home", "app", "intro", "content", "mods", "give"))
         self.assertNotIn("<iframe", site)
         self.assertNotRegex(site, r"<script[^>]+src=\"https?://")
+        self.assertNotRegex(page, r"<link[^>]+ko-fi")  # no early connection either
+        self.assertEqual(site.count('createElement("iframe")'), 1)
+        show = give[give.index("  function show(id) {"):give.index("  function open(id) {")]
+        self.assertRegex(show, r'if \(tab === "kofi" && !form\) \{\s+form = document\.createElement\("iframe"\);')
+        self.assertEqual(len(re.findall(r"\bshow\(", give)), 4)  # itself, open(), a tab, an arrow key
+        self.assertIn('$(".gb-foot a").href = way.kofi.href', give)
+        order = [page.index(f'<script src="site/{n}.js?v=') for n in ("intro", "home", "give", "app")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn('window.EXGive.open(give[1])', app)  # #support and #support/wechat, the addresses on GitHub
+        for word in ("form", "wait", "fine", "page", "wechat", "binance", "binance_open", "copy", "copied", "close"):
+            self.assertIn(f"P.{word}", give, word)
+            self.assertIn(word, self.intro["support"]["give"]["panel"])
 
     def test_readmes_llms_and_noscript_are_written_from_the_same_text(self):
         for name, want in readme_intro.build().items():

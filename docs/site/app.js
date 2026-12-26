@@ -267,6 +267,7 @@
     $("#ver").textContent = "v" + D.version;
     const tabLinks = `<a href="#" data-tab="home">${u.tHome}</a><a href="#install" data-tab="docs">${u.tDocs}</a><a href="#downloads" data-tab="dl">${u.tDl}</a><a href="#mods" data-tab="mods">${u.tMods}</a>`;
     const give = window.EXHome.supportTab(lang);
+    window.EXGive.words(lang);
     $("#nav").innerHTML = `<div class="nav-tabs">${tabLinks}</div>` +
       D.sections.map((s) =>
         `<div class="grp" data-s="${s.id}"><a href="#${s.id}">${T(s.nav || s.title)}</a><div class="sub">${heads(s).map((b) => `<a href="#${hid(s, b)}" data-h="${hid(s, b)}">${T(b.nav || b.x)}</a>`).join("")}</div></div>`
@@ -290,12 +291,14 @@
       if (!query.trim()) setView("home");
       return;
     }
-    if (raw.startsWith("h-")) { // a part of the home page
+    const give = /^support(?:\/(\w+))?$/.exec(raw); // the links on GitHub: the support section with its panel open, #support/wechat with the code for WeChat
+    if (raw.startsWith("h-") || give) { // a part of the home page
       if (query) { query = ""; $("#q").value = ""; }
       const here = document.body.dataset.view === "home"; // glide inside the page, jump when coming from elsewhere
       setView("home");
-      const el = document.getElementById(raw);
+      const el = document.getElementById(give ? "h-support" : raw);
       if (el) el.scrollIntoView({ behavior: here ? "auto" : "instant" });
+      if (give) window.EXGive.open(give[1]);
       return;
     }
     if (raw === "mods" || raw.startsWith("mods/")) {

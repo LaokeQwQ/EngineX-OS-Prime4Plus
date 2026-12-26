@@ -704,6 +704,18 @@ window.ENGINEX_INTRO = {
         "t": "EngineX OS 免費、開源。如果你用得開心，歡迎支持它的開發。",
         "e": "EngineX OS is free and open source. If you enjoy using it, consider supporting its development."
       },
+      "panel": {
+        "form": { "s": "Ko-fi 支持表单", "t": "Ko-fi 支持表單", "e": "Ko-fi form" },
+        "wait": { "s": "正在打开 Ko-fi…", "t": "正在開啟 Ko-fi…", "e": "Opening Ko-fi…" },
+        "fine": { "s": "银行卡或 PayPal，由 Ko-fi 处理。", "t": "信用卡或 PayPal，由 Ko-fi 處理。", "e": "Card or PayPal, handled by Ko-fi." },
+        "page": { "s": "没有显示？打开 Ko-fi 页面", "t": "沒有顯示？開啟 Ko-fi 頁面", "e": "Nothing there? Open Ko-fi's page" },
+        "wechat": { "s": "用微信扫一扫，金额由你决定。", "t": "用微信掃一掃，金額由你決定。", "e": "Scan it with WeChat. You choose the amount." },
+        "binance": { "s": "用币安 App 扫一扫，或者转到这个 ID。", "t": "用幣安 App 掃一掃，或者轉到這個 ID。", "e": "Scan it with the Binance app, or send to this ID." },
+        "binance_open": { "s": "打开币安", "t": "開啟幣安", "e": "Open Binance" },
+        "copy": { "s": "复制", "t": "複製", "e": "Copy" },
+        "copied": { "s": "已复制", "t": "已複製", "e": "Copied" },
+        "close": { "s": "关闭", "t": "關閉", "e": "Close" }
+      },
       "ways": [
         {
           "id": "kofi", "href": "https://ko-fi.com/enginex", "code": "kofi.svg",
@@ -713,11 +725,13 @@ window.ENGINEX_INTRO = {
         {
           "id": "wechat", "code": "wechat.png",
           "t": { "s": "微信赞赏", "t": "微信讚賞", "e": "WeChat Pay" },
+          "short": { "s": "微信", "t": "微信", "e": "WeChat" },
           "d": { "s": "用微信扫一扫", "t": "用微信掃一掃", "e": "Scan with WeChat" }
         },
         {
-          "id": "binance", "href": "https://app.binance.com/uni-qr/6gRTcGX9", "code": "binance.svg",
+          "id": "binance", "href": "https://app.binance.com/uni-qr/6gRTcGX9", "code": "binance.svg", "id_text": "565380652",
           "t": { "s": "币安支付", "t": "幣安支付", "e": "Binance Pay" },
+          "short": { "s": "币安", "t": "幣安", "e": "Binance" },
           "d": { "s": "ID 565380652", "t": "ID 565380652", "e": "ID 565380652" }
         }
       ]

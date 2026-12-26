@@ -8,7 +8,7 @@
 
 [Features](#features) · [Models](#models) · [What's new](#whats-new) · **[Download & install](#install)** · [Website and guide](https://enginexdj.com/?lang=e) · [Mod Hub](https://enginexdj.com/?lang=e#mods)
 
-<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-en.png" height="42" alt="Support EngineX (Ko-fi)"></a>
+<a href="https://enginexdj.com/?lang=e#support"><img src="./docs/assets/support/button-en.png" height="42" alt="Support EngineX"></a>
 
 </div>
 
@@ -727,8 +727,8 @@ If something does not work, open an issue on GitHub with your model and version 
 
 EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps.
 
-<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/en/kofi.png" width="250" alt="Ko-fi: Support now"></a>
-<a href="https://enginexdj.com/?lang=e#h-support"><img src="./docs/assets/support/en/wechat.png" width="250" alt="WeChat Pay: Scan with WeChat"></a>
+<a href="https://enginexdj.com/?lang=e#support"><img src="./docs/assets/support/en/kofi.png" width="250" alt="Ko-fi: Support now"></a>
+<a href="https://enginexdj.com/?lang=e#support/wechat"><img src="./docs/assets/support/en/wechat.png" width="250" alt="WeChat Pay: Scan with WeChat"></a>
 <a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/en/binance.png" width="250" alt="Binance Pay: ID 565380652"></a>
 
 <sub>Binance Pay: ID 565380652 · Ko-fi takes cards and PayPal. Nothing is locked behind it: everyone gets the same EngineX.</sub>

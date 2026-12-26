@@ -94,14 +94,14 @@
     $("#h-how").innerHTML = `<code>${m.file}</code><br>${T(m.gen === "gen1" ? I.install.gen1 : I.install.gen2)}`;
   }
 
-  const G = I.support.give, KOFI = G.ways[0].href;
-  const kofi = () => `<a class="btn kofi" href="${KOFI}" target="_blank" rel="noopener" data-kofi>${sign("kofi")}${T(G.button)}</a>`;
-  // Support: three ways next to each other, lit like the pads of a unit. No window ever opens by itself.
+  const G = I.support.give, KOFI = G.ways[0].href, codeSrc = (w) => `assets/support/${w.code}?v=2`;
+  const kofi = () => `<a class="btn gold" href="${KOFI}" target="_blank" rel="noopener" data-give="kofi">${sign("kofi")}${T(G.button)}</a>`;
+  // Support: three ways next to each other, lit like the pads of a unit. They open the panel of give.js; it never opens by itself.
   function support() {
     const pad = (w) => {
       const go = w.id === "kofi"; // to scan or to click; on a phone only to click
-      const inner = `<b>${sign(w.id)}${T(w.t)}</b><span class="pay-q"><img${w.href ? "" : ' class="zoom"'} src="assets/support/${w.code}?v=${V}" alt="${attr(plain(w.t))}" width="200" height="200" loading="lazy"></span><span class="pay-go">${go ? sign("kofi") : ""}${T(w.d)}</span>`;
-      return w.href ? `<a class="pay ${w.id}" href="${w.href}" target="_blank" rel="noopener"${go ? " data-kofi" : ""}>${inner}</a>` : `<div class="pay ${w.id}">${inner}</div>`;
+      const inner = `<b>${sign(w.id)}${T(w.t)}</b><span class="pay-q"><img${w.href ? "" : ' class="zoom"'} src="${codeSrc(w)}" alt="${attr(plain(w.t))}" width="200" height="200" loading="lazy"></span><span class="pay-go">${go ? sign("kofi") : ""}${T(w.d)}</span>`;
+      return w.href ? `<a class="pay ${w.id}" href="${w.href}" target="_blank" rel="noopener" data-give="${w.id}">${inner}</a>` : `<div class="pay ${w.id}">${inner}</div>`;
     };
     return `<section id="h-support"><div class="give"><div class="give-t"><h2>${T(G.title)}</h2><p>${T(G.text)}</p><p class="give-f">${T(G.fine)}</p></div>
       <div class="pads">${G.ways.map(pad).join("")}</div></div></section>`;
@@ -109,7 +109,7 @@
   // The same in one line, below the downloads.
   function supportLine(l) {
     lang = l;
-    return `<div class="give-line blk">${sign("kofi")}<p>${T(G.line)}</p><div>${kofi()}<a class="more" href="#h-support">${G.ways.slice(1).map((w) => T(w.t)).join(" · ")}</a></div></div>`;
+    return `<div class="give-line blk">${sign("kofi")}<p>${T(G.line)}</p><div>${kofi()}<a class="more" href="#h-support" data-give="wechat">${G.ways.slice(1).map((w) => T(w.t)).join(" · ")}</a></div></div>`;
   }
 
   function render(l) {
@@ -240,14 +240,5 @@
     return r ? `<figure class="shot blk"><video controls loop playsinline preload="none" width="${r.w || 1280}" height="${r.h || 800}" poster="${src}.jpg?v=${V}" aria-label="${attr(alt)}" src="${src}.mp4?v=${V}"></video><figcaption>${cap}</figcaption></figure>` : "";
   }
 
-  // Ko-fi's payment box alone, in a small window of its own; a phone, a middle click or a blocked window opens Ko-fi's page as any link does. Not in a
-  // frame of this page: Ko-fi first asks some visitors whether they are human, and inside a frame that question is only a broken page.
-  document.addEventListener("click", (e) => {
-    const a = e.target.closest("[data-kofi]");
-    if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || innerWidth < 700) return;
-    const w = 480, h = Math.min(780, screen.availHeight - 40), x = Math.round(screenX + (outerWidth - w) / 2), y = Math.max(0, Math.round(screenY + (outerHeight - h) / 2));
-    if (window.open(`${KOFI}/?hidefeed=true&widget=true&embed=true&preview=true`, "kofi", `popup,width=${w},height=${h},left=${x},top=${y}`)) e.preventDefault();
-  });
-
-  window.EXHome = { render, clip, supportLine, supportTab: (l) => { lang = l; return `<a class="give-tab" href="#h-support">${sign("kofi")}<span>${T(G.nav)}</span></a>`; } };
+  window.EXHome = { render, clip, supportLine, sign, codeSrc, supportTab: (l) => { lang = l; return `<a class="give-tab" href="#h-support" data-give="kofi">${sign("kofi")}<span>${T(G.nav)}</span></a>`; } };
 })();

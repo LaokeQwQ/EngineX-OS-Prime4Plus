@@ -8,7 +8,7 @@
 
 [功能](#features) · [机型](#models) · [新内容](#whats-new) · **[下载与安装](#install)** · [官网与使用指南](https://enginexdj.com/?lang=s) · [Mod 社区](https://enginexdj.com/?lang=s#mods)
 
-<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-zh.png" height="42" alt="支持 EngineX (Ko-fi)"></a>
+<a href="https://enginexdj.com/?lang=s#support"><img src="./docs/assets/support/button-zh.png" height="42" alt="支持 EngineX"></a>
 
 </div>
 
@@ -720,8 +720,8 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 
 EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。
 
-<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/zh-CN/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
-<a href="https://enginexdj.com/?lang=s#h-support"><img src="./docs/assets/support/zh-CN/wechat.png" width="250" alt="微信赞赏: 用微信扫一扫"></a>
+<a href="https://enginexdj.com/?lang=s#support"><img src="./docs/assets/support/zh-CN/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
+<a href="https://enginexdj.com/?lang=s#support/wechat"><img src="./docs/assets/support/zh-CN/wechat.png" width="250" alt="微信赞赏: 用微信扫一扫"></a>
 <a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/zh-CN/binance.png" width="250" alt="币安支付: ID 565380652"></a>
 
 <sub>币安支付: ID 565380652 · Ko-fi 支持银行卡和 PayPal。没有任何功能需要付费：每个人用的都是同一个 EngineX。</sub>
