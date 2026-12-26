@@ -15,6 +15,9 @@ func TestP3MergeEngineCuesPreservesUncolouredImportedCues(t *testing.T) {
 	deck.HotCues[0] = &enginedb.DeckHotCue{Samples: 1000, Color: [4]byte{255, 0, 255, 0}}
 	deck.Loops[1] = &enginedb.DeckLoop{StartSamples: 2000, EndSamples: 3000, Color: [4]byte{255, 255, 127, 0}}
 	got := mergeEngineCues([]rekordbox.Cue{{HotCue: 1, TimeMS: 1000}, {HotCue: 0, TimeMS: 2000, EndMS: 3000, Loop: true}}, deck, 0, false)
+	if len(got) != 2 || got[0].HotCue+got[1].HotCue != 1 {
+		t.Fatalf("want the hot cue and the memory loop back, got %+v", got)
+	}
 	for _, cue := range got {
 		if cue.HotCue == 1 && (cue.Color != [4]byte{} || cue.ColorCode != 0) {
 			t.Fatalf("uncoloured hot cue gained color: %+v", cue)

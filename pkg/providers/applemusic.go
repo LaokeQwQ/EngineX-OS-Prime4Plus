@@ -498,6 +498,15 @@ func (a *AppleMusic) Ready() bool {
 	return len(a.owner.Links) > 0 || a.owner.UserToken != "" || a.helperSignedIn
 }
 
+// CacheNamespace names the account and the links whose lists these are, "" when there is neither.
+func (a *AppleMusic) CacheNamespace() string {
+	o := a.Owner()
+	if o.UserToken == "" && len(o.Links) == 0 {
+		return ""
+	}
+	return accountName("lists", append([]string{o.UserToken, o.Storefront}, o.Links...)...)
+}
+
 // Owner is the saved login, for the phone page to amend.
 func (a *AppleMusic) Owner() AppleMusicOwner {
 	a.mu.Lock()
@@ -1081,12 +1090,12 @@ func (a *AppleMusic) Playlists(ctx context.Context) ([]Playlist, error) {
 			return nil, libErr
 		}
 		if songsErr == nil && songsCount > 0 {
-			out = append(out, Playlist{ID: AppleMusicLikedID, Title: "资料库歌曲 (Library Songs)", Count: songsCount})
+			out = append(out, Playlist{ID: AppleMusicLikedID, Title: "Library Songs", Count: songsCount})
 		}
 		out = append(out, lib...)
 		if albumsErr == nil {
 			for _, al := range albums {
-				out = append(out, Playlist{ID: al.ListID, Title: "【专辑】" + al.Name, Count: al.TrackCount})
+				out = append(out, Playlist{ID: al.ListID, Title: AlbumListMark + al.Name, Count: al.TrackCount})
 			}
 		}
 	}

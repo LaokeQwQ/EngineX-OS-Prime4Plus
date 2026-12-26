@@ -65,6 +65,12 @@ func request(t *testing.T, c *http.Client, base, method, path string, body any, 
 	return data
 }
 func TestGuestDownloadAnalyzeImportEndToEnd(t *testing.T) {
+	for _, bgx := range []bool{false, true} { // the Analysis Engine setting: Engine, BeatGridX
+		t.Run(analyzerName(bgx), func(t *testing.T) { testGuestDownloadImport(t, bgx) })
+	}
+}
+
+func testGuestDownloadImport(t *testing.T, bgx bool) {
 	path, root, db := testlibrary.Create(t)
 	lib, err := analyzer.OpenLibrary(path)
 	if err != nil {
@@ -91,6 +97,9 @@ func TestGuestDownloadAnalyzeImportEndToEnd(t *testing.T) {
 	jobs := NewJobs(Pipeline{Guard: guard, Catalog: fixtureCatalog{}, Deemix: &deemixclient.Client{BaseURL: queue.URL, DownloadDir: root, PollInterval: time.Millisecond}, Library: lib})
 	defer jobs.Close()
 	ui := New(Config{AccessToken: "test-console-code", SpotifyClientID: testSpotifyClientID, Factory: func(string, bool, string) (providers.Provider, error) { return fixtureProvider{}, nil }}, jobs)
+	jobs.mu.Lock()
+	jobs.aiBeatgrid = func() bool { return bgx }
+	jobs.mu.Unlock()
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
 	c := srv.Client()
@@ -127,9 +136,17 @@ func TestGuestDownloadAnalyzeImportEndToEnd(t *testing.T) {
 	if title != providers.GuestPlaylist || !strings.Contains(comment, "[FLAC]") || fileType != "flac" || len(cues) > 0 {
 		t.Fatalf("incorrect import %s %s %s", title, comment, fileType)
 	}
-	data = request(t, c, srv.URL, "GET", "/api/jobs/"+job.ID+"/waveform", nil, 200)
-	if !bytes.Contains(data, []byte(`"overview"`)) {
-		t.Fatal("waveform unavailable")
+	// The console draws the waveform of a track BeatGridX analyzed. One left to the player has none, and says so.
+	if job.Waveform != bgx {
+		t.Fatalf("job says waveform=%v", job.Waveform)
+	}
+	if bgx {
+		data = request(t, c, srv.URL, "GET", "/api/jobs/"+job.ID+"/waveform", nil, 200)
+		if !bytes.Contains(data, []byte(`"overview"`)) {
+			t.Fatal("waveform unavailable")
+		}
+	} else {
+		request(t, c, srv.URL, "GET", "/api/jobs/"+job.ID+"/waveform", nil, 404)
 	}
 	request(t, c, srv.URL, "DELETE", "/api/sessions/"+session.ID, nil, 200)
 	request(t, c, srv.URL, "GET", "/api/sessions/"+session.ID+"/playlists", nil, 404)

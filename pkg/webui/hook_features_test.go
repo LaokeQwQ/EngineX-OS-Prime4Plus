@@ -71,11 +71,11 @@ func TestHookFeatureMenuWritesTheFileTheHookReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// deemixd stays on: the console's Deezer job queue needs it without the gateway.
-	// gateway goes off along with sso.
-	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"sso", "gateway", "dsp-guards"}) {
+	// phono-out goes off along with dsp-guards: hook_master_output is not installed without it. So do song-sound, whose guard sits there, and mod-sound, which that function plays.
+	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"gateway", "dsp-guards", "phono-out", "song-sound", "mod-sound"}) {
 		t.Fatalf("file switches off %v:\n%s", got, b)
 	}
-	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"gateway"}) {
+	if along := hookFeaturesAlong(string(b)); !slices.Equal(along, []string{"phono-out", "song-sound", "mod-sound"}) {
 		t.Fatalf("along = %v:\n%s", along, b)
 	}
 	// Every feature is documented in the file, the ones left on behind '#'.

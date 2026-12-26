@@ -12,7 +12,8 @@ IOSchedulingClass=idle
 OOMScoreAdjust=800
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
-ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 2
+EnvironmentFile=-/data/enginex/cloud.env
+ExecStart=/usr/local/bin/stream-sync --listen :8080 --cpu 3
 Restart=on-failure
 RestartSec=3
 

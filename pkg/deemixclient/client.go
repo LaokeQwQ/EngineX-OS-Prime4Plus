@@ -54,6 +54,9 @@ type Client struct {
 	// PreferMP3 asks for 320k MP3 instead of FLAC; nil means FLAC. It is read per
 	// download so that the deck's setting applies at once.
 	PreferMP3 func() bool
+	// BeforeDownload is invoked before contacting the local downloader on an uncached
+	// track (used to start embedded deemixd on first use and block downloads in Club/Minimal/Ultra).
+	BeforeDownload func() error
 	// MaxCache bounds the files this client saved itself; 0 means no limit.
 	MaxCache int64
 	// MinFree also evicts while the volume has less free space (needs MaxCache).
@@ -63,6 +66,7 @@ type Client struct {
 	lastUsed map[string]time.Time
 	// One LinkAs at a time: two callers for one name share the temporary name.
 	linkMu sync.Mutex
+	trimMu sync.Mutex
 }
 type QueueStatus struct {
 	ID       string  `json:"id"`
@@ -151,6 +155,16 @@ func (c *Client) SafePath(path string) (string, error) {
 	return p, nil
 }
 
+type firstKey struct{}
+
+// WithFirst marks a download that a deck may come to wait for: from the moment first is closed it goes before the row of the others.
+func WithFirst(ctx context.Context, first <-chan struct{}) context.Context {
+	return context.WithValue(ctx, firstKey{}, first)
+}
+
+// deckPollInterval: a deck that waits for a song learns that it is there without the second a background job may take (#475).
+const deckPollInterval = 150 * time.Millisecond
+
 // Download enqueues FLAC and polls the local REST/IPC bridge described in
 // docs/stream-sync.md. Native Deemix Socket.IO is intentionally not guessed.
 func (c *Client) Download(ctx context.Context, t providers.Track, progress func(QueueStatus)) (*Download, error) {
@@ -166,6 +180,11 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 	if dl := c.Cached(t.ID); dl != nil {
 		return dl, nil
 	}
+	if c.BeforeDownload != nil {
+		if err := c.BeforeDownload(); err != nil {
+			return nil, err
+		}
+	}
 	if c.Mode == "directory" {
 		dl, err := c.downloadDirectory(ctx, t, progress)
 		if err == nil && dl != nil {
@@ -177,7 +196,14 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 		return nil, errors.New("deemix: unsupported adapter mode")
 	}
 	bitrate, name := c.request()
-	data, _ := json.Marshal(map[string]any{"url": "https://www.deezer.com/track/" + url.PathEscape(t.ID), "bitrate": bitrate, "quality": name, "allowLossy": c.lossyAllowed()})
+	first, _ := ctx.Value(firstKey{}).(<-chan struct{})
+	atOnce := false
+	select {
+	case <-first: // never, when there is none
+		first, atOnce = nil, true
+	default:
+	}
+	data, _ := json.Marshal(map[string]any{"url": "https://www.deezer.com/track/" + url.PathEscape(t.ID), "bitrate": bitrate, "quality": name, "allowLossy": c.lossyAllowed(), "first": atOnce})
 	var q QueueStatus
 	if err := providers.JSON(ctx, c.HTTP, "POST", c.base()+c.queue(), strings.NewReader(string(data)), http.Header{"Content-Type": {"application/json"}}, &q); err != nil {
 		return nil, err
@@ -189,6 +215,9 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 	interval := c.PollInterval
 	if interval <= 0 {
 		interval = time.Second
+	}
+	if atOnce {
+		interval = min(interval, deckPollInterval)
 	}
 	for {
 		if q.Error != "" {
@@ -226,6 +255,11 @@ func (c *Client) Download(ctx context.Context, t providers.Track, progress func(
 		case <-ctx.Done():
 			timer.Stop()
 			return nil, ctx.Err()
+		case <-first: // a deck waits for it now. A queue that knows no order answers 404 and goes on as it was.
+			timer.Stop()
+			first = nil
+			interval = min(interval, deckPollInterval)
+			_ = providers.JSON(ctx, c.HTTP, "POST", c.base()+c.queue()+"/"+url.PathEscape(jobID)+"/first", nil, nil, new(QueueStatus))
 		case <-timer.C:
 		}
 		if err := providers.JSON(ctx, c.HTTP, "GET", c.base()+c.queue()+"/"+url.PathEscape(jobID), nil, nil, &q); err != nil {

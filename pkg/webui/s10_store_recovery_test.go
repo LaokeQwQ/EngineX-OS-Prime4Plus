@@ -39,7 +39,7 @@ func TestS10InterruptedStoreChangeIsFinishedAtStart(t *testing.T) {
 			}
 			// A store change, here a logout of a login without a refresh grant that does
 			// not apply, also finishes the interrupted one.
-			s.tidal.clearAuthWithoutRefreshGrant()
+			s.tidal.clearAuthWithoutRefreshGrant("")
 			if b, err := os.ReadFile(f); err != nil || string(b) != tc.want {
 				t.Errorf("stored login %q (%v), want %q", b, err, tc.want)
 			}
@@ -77,7 +77,7 @@ func TestS10PartialLoginIsRemovedOnlyAsTheGenerationRead(t *testing.T) {
 				}
 			}
 			defer func() { authStoreStepHook = nil }()
-			s.tidal.clearAuthWithoutRefreshGrant()
+			s.tidal.clearAuthWithoutRefreshGrant("partial-access")
 			b, err := os.ReadFile(f)
 			if when == "never" {
 				if !os.IsNotExist(err) {

@@ -14,6 +14,7 @@ Messages (little-endian), one per record; the deck child forwards them unchanged
 A custom worker can use EngineEncoder the same way serve() in worker.py does.
 """
 import struct
+import warnings
 
 import numpy as np
 
@@ -69,11 +70,19 @@ def pce_elements(extradata):
         return None
 
 
-def deck_planes(stems):
-    """The 8 planes the deck will hand Engine for these stems (4, 2, n): vocals, bass and drums travel as int16 at
-    PACK_SCALE (half away from zero, clamped) and melody is rebuilt as the input minus those three. Frame-major is
-    not needed here: returns (8, n) float32."""
+def deck_planes(stems, packed_stems=3):
+    """The 8 planes the deck will hand Engine for these stems (4, 2, n).
+
+    With packed_stems=3 (default), vocals, bass and drums travel as int16 at
+    PACK_SCALE (half away from zero, clamped) and melody is rebuilt as the input
+    minus those three. With packed_stems=4 (official Engine backend with
+    X-Stems-Packed-Stems: 4), all four stems travel as int16 at PACK_SCALE
+    without subtraction. Frame-major is not needed here: returns (8, n) float32."""
     s = np.asarray(stems, np.float32)
+    if packed_stems == 4:
+        q = np.clip(np.where(s >= 0, np.floor(s * PACK_SCALE + 0.5), np.ceil(s * PACK_SCALE - 0.5)),
+                    -32768, 32767).astype(np.float32) / PACK_SCALE
+        return q.reshape(8, -1).astype(np.float32)
     q = np.clip(np.where(s[:3] >= 0, np.floor(s[:3] * PACK_SCALE + 0.5), np.ceil(s[:3] * PACK_SCALE - 0.5)),
                 -32768, 32767).astype(np.float32) / PACK_SCALE
     melody = s[3] + (s[:3] - q).sum(axis=0)
@@ -83,7 +92,7 @@ def deck_planes(stems):
 class EngineEncoder:
     """Encodes stereo stems exactly as Engine's stems writer would. Raises RuntimeError when it cannot."""
 
-    def __init__(self, rate, channels):
+    def __init__(self, rate, channels, packed_stems=3):
         if channels != 2:
             raise RuntimeError('only stereo tracks')
         try:
@@ -92,6 +101,7 @@ class EngineEncoder:
             raise RuntimeError('PyAV (pip install av) is not installed') from e
         from fractions import Fraction
         self.av, self.rate = av, int(rate)
+        self.packed_stems = 4 if packed_stems == 4 else 3
         if self.rate != rate:
             raise RuntimeError('fractional sample rate')
         ctx = av.CodecContext.create('aac', 'w')
@@ -102,7 +112,9 @@ class EngineEncoder:
         ctx.time_base = Fraction(1, self.rate)
         ctx.flags |= av.codec.context.Flags.global_header
         ctx.options = dict(ENGINE_OPTIONS)
-        ctx.open()
+        with warnings.catch_warnings():  # a newer FFmpeg has no switch for two tools that are off here, and has lost the tools as well
+            warnings.simplefilter('ignore')
+            ctx.open()
         if ctx.frame_size != FRAME:
             raise RuntimeError('encoder frame size %d' % ctx.frame_size)
         extradata = bytes(ctx.extradata) if ctx.extradata else b''
@@ -146,7 +158,7 @@ class EngineEncoder:
     def encode(self, stems):
         """Packets for the next frames of stems (4, 2, n) as the deck returns them to Engine, in order. Engine's
         writer cuts its input into 1024-frame frames from the first frame on; so does this."""
-        self.pending = np.concatenate((self.pending, deck_planes(stems)), axis=1)
+        self.pending = np.concatenate((self.pending, deck_planes(stems, packed_stems=self.packed_stems)), axis=1)
         out = []
         while self.pending.shape[1] >= FRAME:
             out += self._encode(self.pending[:, :FRAME])

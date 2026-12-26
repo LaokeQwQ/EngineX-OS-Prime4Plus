@@ -26,7 +26,7 @@ func TestTrackMetadataPostUpdatesEngineLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT, isMetadataOfPackedTrackChanged BOOLEAN DEFAULT 0); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label', 0)`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,11 +55,15 @@ func TestTrackMetadataPostUpdatesEngineLibrary(t *testing.T) {
 		t.Fatal("metadata unexpectedly queued")
 	}
 	var genre, comment, label string
-	if err := db.QueryRow(`SELECT genre, comment, label FROM Track WHERE id=7`).Scan(&genre, &comment, &label); err != nil {
+	var metadataChanged bool
+	if err := db.QueryRow(`SELECT genre, comment, label, isMetadataOfPackedTrackChanged FROM Track WHERE id=7`).Scan(&genre, &comment, &label, &metadataChanged); err != nil {
 		t.Fatal(err)
 	}
 	if genre != "House" || comment != "Warm-up" || label != "EngineX" {
 		t.Fatalf("metadata=%q/%q/%q", genre, comment, label)
+	}
+	if !metadataChanged {
+		t.Fatal("isMetadataOfPackedTrackChanged was not set to 1")
 	}
 }
 
@@ -75,7 +79,7 @@ func TestTrackMetadataQueuesWhenLibraryIsOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT, isMetadataOfPackedTrackChanged BOOLEAN DEFAULT 0); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label', 0)`); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}

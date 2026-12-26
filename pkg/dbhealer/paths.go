@@ -80,13 +80,13 @@ func statNlink(info os.FileInfo) uint64 {
 	return uint64(st.Nlink)
 }
 
-const (
-	// cleanPathProbeCap bounds how long mount-time path healing spends probing
-	// healthy/clean Track.path rows when the caller provided a deadline (e.g.
-	// the 20 s edisksd mount hook), so healthy large libraries never stall
-	// insert or starve base heal.
-	cleanPathProbeCap = 500 * time.Millisecond
+// cleanPathProbeCap bounds how long mount-time path healing spends probing
+// healthy/clean Track.path rows when the caller provided a deadline (e.g.
+// the 20 s edisksd mount hook), so healthy large libraries never stall
+// insert or starve base heal. A var only for the tests with a smaller library.
+var cleanPathProbeCap = 500 * time.Millisecond
 
+const (
 	pathScanPageSize       = 2048
 	ownerScanPageSize      = 2048
 	ownerFullIndexMaxRows  = 50000
@@ -1658,8 +1658,8 @@ func normalizeTrackPathsCore(
 	libUUID string,
 	useCleanStamp bool,
 	r *Report,
-) (remaining int, stoppedEarly bool, idleCleanCapOnly bool, err error) {
-	start := time.Now()
+) (remaining int, stoppedEarly bool, err error) {
+	began := time.Now()
 	db, _ := q.(*sql.DB)
 	var cursor pathProbeCursor
 	if outerTx == nil {
@@ -1737,17 +1737,13 @@ func normalizeTrackPathsCore(
 		return ownerIdx, nil
 	}
 
-	// Inside outerTx, accumulate PathsNormalized on a local txReport and apply it to r
-	// only when normalizeTrackPathsCore returns err == nil (preventing overcount on rollback).
-	targetReport := r
-	var txReport Report
-	if outerTx != nil {
-		targetReport = &txReport
-	}
-	fixedBefore := targetReport.PathsNormalized
-	sweep, err := runTrackPathSweep(
-		ctx, probeCtx, q, db, outerTx, mount, cache, ensureBridgeManaged, ensureOwnerIdx,
-		cursor.lastID, 0, cursor.owner, hasDeadline && outerTx == nil, start, targetReport,
+	fixedBefore := r.PathsNormalized
+	// The idle cap counts from here. What came before (the bridge's notes of a large rekordbox stick, above all) can take longer than
+	// the cap on a slow stick; counted in, the sweep would stop before its first row at every insert.
+	start := time.Now()
+	rem, lastSafeID, nextOwner, completed, err := runTrackPathSweep(
+		ctx, probeCtx, q, db, outerTx, mount, cache, bridgeManaged, ensureOwnerIdx,
+		cursor.lastID, 0, cursor.owner, hasDeadline && outerTx == nil, start, r,
 	)
 	if err != nil {
 		return sweep.remaining, true, false, err
@@ -1797,8 +1793,8 @@ func normalizeTrackPathsCore(
 		} else {
 			r.PathsNormalized += txReport.PathsNormalized
 		}
-		slow := outerTx == nil && targetReport.PathsNormalized != fixedBefore && time.Since(start) >= time.Second
-		return 0, slow, false, nil
+		slow := outerTx == nil && r.PathsNormalized != fixedBefore && time.Since(began) >= time.Second
+		return 0, slow, nil
 	}
 	cleanNow := cleanSoFar && sweep.unavailSeen == 0 && sweep.availRecovered == 0 && sweep.missingSeen == 0 && targetReport.PathsNormalized == fixedBefore && sweep.ownerProg == nil && hasLiveID
 	if outerTx == nil {
@@ -1866,8 +1862,9 @@ func runTrackPathSweep(
 		return d
 	}
 
+	seen := 0 // rows looked at; the first 64 always are, so that every insert gets further than the one before
 	idleCapExceeded := func() bool {
-		if !enforceIdleCap {
+		if !enforceIdleCap || seen == 0 {
 			return false
 		}
 		now := time.Now()
@@ -2173,14 +2170,14 @@ func runTrackPathSweep(
 				if outerTx != nil && ferr == nil {
 					ferr = outerCtx.Err()
 				}
-				return trackPathSweepResult{
-					remaining:      remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID),
-					lastSafeID:     safe,
-					hitIdleCap:     hitIdle,
-					missingSeen:    missingSeen,
-					availRecovered: availRecovered,
-					unavailSeen:    unavailSeen,
-				}, ferr
+				return remainingInChunkOrDB(outerCtx, q, chunk, i, eof && safe >= prevPageMaxID, safe, maxID), safe, nil, false, ferr
+			}
+			seen++
+			if bridgeManaged[sr.id] {
+				if len(batch) == 0 {
+					lastSafeID = sr.id
+				}
+				continue
 			}
 
 			// Fast path for every already-playable literal regular file (zero

@@ -18,7 +18,8 @@ if __name__ == "__main__":
         raise SystemExit("set SHADOW_TWIN_WORK to the isolated twin")
     browse = "root.rtTr('/GUI/ShowBrowseView')"
     slot = "root.scShadowAt[2]"
-    ev("A", "root.scCall('pairedView=1'); 'paired'")
+    # Paired Player is the layout's "2 Decks" (#201); the old pairedView setting no longer switches it.
+    ev("A", "root.scViewApply({pads: false, fx: false, library: false, deckCount: '2 Decks', waveformCount: '2 Waveforms', waveformOrientation: 'Horizontal'}); 'paired'")
     wait("A", "root.scPairedOn")
     ev("A", f"{browse}.state=true; 'browsing'")
     ev("B", "root.rtTr('/Client/Librarian/AddToDatabaseAndLoadToDeck2').url='file:///data/music/track-b.wav'; 'issued'")

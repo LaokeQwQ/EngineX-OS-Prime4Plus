@@ -105,31 +105,66 @@ func Login(ctx context.Context, arl string) (*Session, error) {
 	return s, nil
 }
 
+// ask sends a question of the account to Deezer. They change nothing there, so one that is lost on weak Wi-Fi is asked
+// again after askTimeout; together that is no longer than the 30 s one try used to wait. The answer is read to its end.
+const (
+	askTries   = 3
+	askTimeout = 10 * time.Second
+)
+
+func (s *Session) ask(ctx context.Context, method, address string, body []byte, most int64) (*http.Response, error) {
+	var failed error
+	for range askTries {
+		resp, err := func() (*http.Response, error) {
+			ctx, cancel := context.WithTimeout(ctx, askTimeout)
+			defer cancel()
+			var rd io.Reader
+			if body != nil {
+				rd = bytes.NewReader(body)
+			}
+			req, err := http.NewRequestWithContext(ctx, method, address, rd)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("User-Agent", userAgent)
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			resp, err := s.hc.Do(req)
+			if err != nil {
+				return nil, err
+			}
+			defer resp.Body.Close()
+			b, err := io.ReadAll(io.LimitReader(resp.Body, most))
+			if err != nil {
+				return nil, &url.Error{Op: method, URL: deezerGW, Err: err}
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(b))
+			return resp, nil
+		}()
+		if err == nil || ctx.Err() != nil {
+			return resp, err
+		}
+		failed = err
+	}
+	return nil, failed
+}
+
 func (s *Session) gw(ctx context.Context, q url.Values, body any, out any) error {
-	var rd io.Reader
+	var b []byte
 	method := "GET"
 	if body != nil {
-		b, _ := json.Marshal(body)
-		rd = bytes.NewReader(b)
+		b, _ = json.Marshal(body)
 		method = "POST"
 	}
-	req, _ := http.NewRequestWithContext(ctx, method, deezerGW+"?"+q.Encode(), rd)
-	req.Header.Set("User-Agent", userAgent)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := s.hc.Do(req)
+	resp, err := s.ask(ctx, method, deezerGW+"?"+q.Encode(), b, 4<<20)
 	if err != nil {
 		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("deezer gw: HTTP %d: %w", resp.StatusCode, ErrSessionExpired)
 	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("deezer gw: HTTP %d", resp.StatusCode)
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
+	return json.NewDecoder(resp.Body).Decode(out)
 }
 
 // download fetches and decrypts trackID into dst, best format first.
@@ -181,16 +216,9 @@ func (s *Session) mediaURL(ctx context.Context, trackToken string, opts Download
 		"media":         []any{map[string]any{"type": "FULL", "formats": formats}},
 		"track_tokens":  []string{trackToken},
 	})
-	req, _ := http.NewRequestWithContext(ctx, "POST", "https://media.deezer.com/v1/get_url", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := s.hc.Do(req)
+	resp, err := s.ask(ctx, "POST", "https://media.deezer.com/v1/get_url", body, 1<<20)
 	if err != nil {
 		return "", "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return "", "", fmt.Errorf("deezer media: HTTP %d: %w", resp.StatusCode, ErrSessionExpired)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", "", fmt.Errorf("deezer media: HTTP %d", resp.StatusCode)
@@ -208,7 +236,7 @@ func (s *Session) mediaURL(ctx context.Context, trackToken string, opts Download
 			} `json:"errors"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&r); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return "", "", fmt.Errorf("deezer media: %v", err)
 	}
 	for _, d := range r.Data {
@@ -254,23 +282,34 @@ func blowfishKey(sngID string) []byte {
 	return key
 }
 
+// Bound a stalled body, not the duration of a progressing track (#336 S24).
+// The downloader has one slot shared by all pending tracks.
+const mediaIdleTimeout = 30 * time.Second
+
+// On weak Wi-Fi a song comes in pieces (#475): a connection that is cut or stands still is replaced after
+// mediaReconnect by one that goes on where the last one stopped, as long as something still arrives. A song used to
+// start from its first byte again on every LOAD, so one that needed longer than the line held never arrived.
+const (
+	mediaReconnect = 10 * time.Second
+	mediaGiveUp    = time.Minute // without a line
+	mediaFruitless = 3           // answers in a row that brought nothing new
+	mediaStripe    = 3 * 2048    // where decryptStripe can begin
+)
+
+// TransferError is a song that did not come through although the account got it: no fault of the sign-in.
+type TransferError struct{ error }
+
+func (e TransferError) Unwrap() error { return e.error }
+
+// errMediaAgain marks a transfer that can go on where it stopped; answered: the host was reached.
+type errMediaAgain struct {
+	error
+	answered bool
+}
+
+func (e errMediaAgain) Unwrap() error { return e.error }
+
 func (s *Session) fetchDecrypt(ctx context.Context, srcURL, sngID, dst string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", srcURL, nil)
-	if err != nil {
-		return errors.New("deezer: invalid media URL")
-	}
-	req.Header.Set("User-Agent", userAgent)
-	// The media client has no cookie jar: the CDN gets the signed URL and nothing of the
-	// account, and may redirect to another host, without the signed URL as a Referer.
-	hc := &http.Client{Timeout: 5 * time.Minute, Transport: s.hc.Transport, CheckRedirect: redirect.NoReferer}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("deezer cdn: HTTP %d", resp.StatusCode)
-	}
 	f, err := os.CreateTemp(filepath.Dir(dst), ".part-*")
 	if err != nil {
 		return err
@@ -278,12 +317,31 @@ func (s *Session) fetchDecrypt(ctx context.Context, srcURL, sngID, dst string) e
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	defer f.Close()
-	cw := &countWriter{w: f}
-	if err := decryptStripe(transportReader{resp.Body}, cw, blowfishKey(sngID)); err != nil {
-		return err
-	}
-	if cw.n == 0 || (resp.ContentLength >= 0 && cw.n != resp.ContentLength) {
-		return errors.New("deezer: empty or truncated audio")
+	var done, total int64 // whole stripes in f, and the song's size once the host has said it
+	moved, pause, fruitless := time.Now(), 200*time.Millisecond, 0
+	for {
+		got, err := s.fetchFrom(ctx, srcURL, blowfishKey(sngID), f, done, &total)
+		if err == nil {
+			break
+		}
+		var again errMediaAgain
+		if !errors.As(err, &again) || ctx.Err() != nil {
+			return TransferError{err}
+		}
+		if again.answered {
+			fruitless++
+		}
+		if got > done {
+			done, moved, pause, fruitless = got, time.Now(), 200*time.Millisecond, 0
+		} else if fruitless >= mediaFruitless || time.Since(moved) >= mediaGiveUp {
+			return TransferError{again.error}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(pause):
+			pause = min(2*pause, 2*time.Second)
+		}
 	}
 	if err := f.Sync(); err != nil {
 		return err
@@ -292,6 +350,81 @@ func (s *Session) fetchDecrypt(ctx context.Context, srcURL, sngID, dst string) e
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// fetchFrom writes the song to f from byte from on, in one connection, and says how many bytes of it f holds then, in
+// whole stripes. total is 0 until the host has said how large the song is; without that a transfer cannot be continued.
+func (s *Session) fetchFrom(ctx context.Context, srcURL string, key []byte, f *os.File, from int64, total *int64) (int64, error) {
+	// Cancel only this attempt: a fallback must still have the parent budget.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", srcURL, nil)
+	if err != nil {
+		return 0, errors.New("deezer: invalid media URL")
+	}
+	req.Header.Set("User-Agent", userAgent)
+	if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
+	again := func(err error) error {
+		if *total > 0 {
+			return errMediaAgain{err, true}
+		}
+		return err
+	}
+	stalled := errors.New("deezer: media transfer stalled")
+	idle := time.AfterFunc(mediaReconnect, func() { cancel(stalled) })
+	defer idle.Stop()
+	// The media client has no cookie jar: the CDN gets the signed URL and nothing of the
+	// account, and may redirect to another host, without the signed URL as a Referer.
+	hc := &http.Client{Timeout: 5 * time.Minute, Transport: s.hc.Transport, CheckRedirect: redirect.NoReferer}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return from, errMediaAgain{err, false} // nothing of the song came: ask again, whatever is known of it
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusOK:
+		from = 0 // the whole song, also from a host that does not know Range
+	case from > 0 && resp.StatusCode == http.StatusPartialContent:
+		if want := fmt.Sprintf("bytes %d-%d/%d", from, *total-1, *total); resp.Header.Get("Content-Range") != want {
+			return 0, errors.New("deezer: unexpected byte range")
+		}
+	case from > 0 && (resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests):
+		return from, again(fmt.Errorf("deezer cdn: HTTP %d", resp.StatusCode))
+	default:
+		return 0, fmt.Errorf("deezer cdn: HTTP %d", resp.StatusCode)
+	}
+	patience := mediaIdleTimeout
+	if resp.ContentLength > 0 {
+		*total, patience = from+resp.ContentLength, mediaReconnect
+	} else {
+		*total = 0
+	}
+	if err := f.Truncate(from); err != nil {
+		return 0, err
+	}
+	if _, err := f.Seek(from, io.SeekStart); err != nil {
+		return 0, err
+	}
+	cw := &countWriter{w: f}
+	idle.Reset(patience)
+	err = decryptStripe(transportReader{resp.Body, idle, patience}, cw, key)
+	idle.Stop()
+	got := from + cw.n
+	if context.Cause(ctx) == stalled {
+		err = stalled
+	}
+	if cw.err != nil {
+		return 0, cw.err // a full disk is no reason to ask for the song again
+	}
+	if err == nil && (cw.n == 0 || (resp.ContentLength >= 0 && cw.n != resp.ContentLength)) {
+		err = errors.New("deezer: empty or truncated audio")
+	}
+	if err != nil {
+		return got - got%mediaStripe, again(err)
+	}
+	return got, nil
 }
 
 // decryptStripe undoes Deezer's BF_CBC_STRIPE: every third 2048-byte chunk
@@ -362,22 +495,32 @@ func (s *Session) formats(opts DownloadOptions) []map[string]string {
 }
 
 type countWriter struct {
-	w io.Writer
-	n int64
+	w   io.Writer
+	n   int64
+	err error
 }
 
 func (w *countWriter) Write(p []byte) (int, error) {
 	n, err := w.w.Write(p)
 	w.n += int64(n)
+	w.err = err
 	return n, err
 }
 
 // io.ReadFull also uses ErrUnexpectedEOF for a legitimate final partial
 // stripe. Preserve a transport's own ErrUnexpectedEOF as a hard failure.
-type transportReader struct{ io.Reader }
+type transportReader struct {
+	io.Reader
+	idle     *time.Timer
+	patience time.Duration
+}
 
 func (r transportReader) Read(p []byte) (int, error) {
 	n, err := r.Reader.Read(p)
+	// A slow reader may make progress without filling an entire stripe.
+	if n > 0 {
+		r.idle.Reset(r.patience)
+	}
 	if err == io.ErrUnexpectedEOF {
 		err = errors.New("deezer: truncated audio stream")
 	}

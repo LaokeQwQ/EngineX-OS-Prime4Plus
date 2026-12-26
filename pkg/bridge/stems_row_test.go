@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,6 +14,12 @@ import (
 
 // The rekordbox Three Folders start with the row the deck's UI hook shows as Engine's own Stems
 // list (rbstate.StemsRowTitle, tools/ui-mod/stems_folder_row.h; maintainer, 2026-11-30).
+
+func TestFolderStemsRowDefaultCoversAZ04(t *testing.T) {
+	if runtime.GOARCH == "arm64" && !rbstate.FolderStemsRow {
+		t.Fatal("arm64 rekordbox folders must write the Stems marker row")
+	}
+}
 
 func withFolderStemsRow(t *testing.T, on bool) {
 	t.Helper()

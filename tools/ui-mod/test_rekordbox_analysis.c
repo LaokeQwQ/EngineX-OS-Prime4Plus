@@ -341,7 +341,7 @@ int main(void) {
     check_edits(real, "99/22");
     // Neighbours. A row of ours that Engine analysed itself (nothing imported to compare
     // with): untouched.
-    char kept[2][200], aside[2][216];
+    char kept[2][200], aside[2][408]; // GCC 15 takes kept as one object of 400 bytes
     snprintf(kept[0], sizeof kept[0], "%s/855-16449-beatData", history);
     snprintf(kept[1], sizeof kept[1], "%s/855-16449-quickCues", history);
     for (int i = 0; i < 2; i++) {

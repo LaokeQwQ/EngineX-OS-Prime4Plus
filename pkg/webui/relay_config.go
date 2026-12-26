@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -83,7 +82,7 @@ func (s *Server) relayStatusView() relayConfigStatus {
 }
 
 func neuralStems(st *stems.LANState) bool {
-	return st != nil && st.Online && st.Backend == stems.Neural
+	return st != nil && st.Online && stems.IsNeural(st.Backend)
 }
 
 // routedStems picks which answer the deck shows, the saved one (stems-lan.json) or
@@ -130,10 +129,11 @@ type relayRefresher struct {
 	gen     uint64             // bumped by a settings change: an older probe's answer is dropped
 }
 
-// relayProbeContext is a probe's context: 1.5 s at most, cancelled by a settings change
-// (kickRelayRefresh) and by Close. gen is the settings generation it probes for.
+// relayProbeContext is a probe's context: 5 s at most, as long as stems-processor waits (a phone's hotspot needs more
+// than a second for a new address), cancelled by a settings change (kickRelayRefresh) and by Close. gen is the settings
+// generation it probes for.
 func (s *Server) relayProbeContext() (ctx context.Context, gen uint64, done func()) {
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	rr := &s.relayRefresh
 	rr.mu.Lock()
 	rr.cancel, gen = cancel, rr.gen
@@ -216,6 +216,7 @@ func (s *Server) kickRelayRefresh(oldRelay, relay string) {
 		rr.cancel()
 	}
 	s.relaySeen.Store(nil)
+	s.relayMissed.Store(0)
 	rr.mu.Unlock()
 	if oldRelay != relay {
 		if saved := s.savedLANStems(); saved != nil && saved.Endpoint == oldRelay && oldRelay != "" {
@@ -317,7 +318,7 @@ func (s *Server) scheduleLANStemsProbe(saved *stems.LANState, neuralOnly bool) {
 		}
 
 		path := filepath.Join(dir, stems.LANStateName)
-		if ok && neuralOnly && got.Backend != stems.Neural {
+		if ok && neuralOnly && !stems.IsNeural(got.Backend) {
 			return
 		}
 		if ok {
@@ -341,6 +342,7 @@ func (s *Server) scheduleLANStemsProbe(saved *stems.LANState, neuralOnly bool) {
 // whose stems-lan.json is missing, offline or older than 30 s (nothing else keeps it
 // current for a relay). Asked at most once per 30 s, answer or not, and the answer
 // is saved to stems-lan.json. nil leaves the file's state as it is.
+// The address may also be a computer's own, without a relay in front (run-home-worker --with-tunnel).
 func (s *Server) probeRelayStems(relay, password string, saved *stems.LANState) *stems.LANState {
 	if relay == "" || password == "" || !validRelayURL(relay) {
 		return nil
@@ -361,36 +363,44 @@ func (s *Server) probeRelayStems(relay, password string, saved *stems.LANState) 
 	relayProbeMu.Unlock()
 	ctx, gen, cancel := s.relayProbeContext()
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(relay, "/")+"/healthz/stems", nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Authorization", "Bearer "+password)
-	// The relay password goes to the configured relay's origin only: Go would keep the
-	// Authorization header on a redirect to a subdomain or another port (#335 round 11).
-	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: providers.CheckRedirect(true, nil)}).Do(req)
-	if err != nil {
-		return nil
-	}
-	defer resp.Body.Close()
-	var h struct {
-		OK      bool   `json:"ok"`
-		Backend string `json:"backend"`
-		Device  string `json:"device"`
-		Busy    bool   `json:"busy"`
-	}
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h) != nil || !h.OK {
-		return nil
-	}
-	st := &stems.LANState{Endpoint: relay, Hostname: h.Device, Backend: h.Backend, Online: !h.Busy, Relay: true, Checked: time.Now().UTC()}
+	// The same question as stems-processor's own before a render, and the whole answer: Instant Stems needs to know that the renderer makes them
+	// in real time, and the row Stems Quality that it has the better ones. The password goes to the relay's own origin only (#335 round 11).
+	st, err := stems.Client{Endpoint: relay, Secret: password}.State(ctx)
 	if !s.relayGen(gen) { // the settings changed while it was asked
 		return nil
 	}
-	if !neuralStems(st) && neuralStems(saved) && !saved.Relay {
-		return st // the home renderer in the file is the one in use (routedStems): keep it there
+	if err != nil {
+		return s.relayGone(relay, saved)
 	}
-	providers.SaveJSON(filepath.Join(s.cfg.StateDir, stems.LANStateName), st) // best effort: the answer is returned anyway
-	return st
+	s.relayMissed.Store(0)
+	if !neuralStems(&st) && neuralStems(saved) && !saved.Relay {
+		return &st // the home renderer in the file is the one in use (routedStems): keep it there
+	}
+	providers.SaveJSON(filepath.Join(s.cfg.StateDir, stems.LANStateName), &st) // best effort: the answer is returned anyway
+	return &st
+}
+
+// relayGone: the relay did not answer. One question may get lost on the way; after a second one in a row the pages stop calling it online (a
+// computer at home that was switched off was still shown there hours later).
+func (s *Server) relayGone(relay string, saved *stems.LANState) *stems.LANState {
+	if s.relayMissed.Add(1) < 2 || saved == nil || !saved.Relay || !saved.Online || saved.Endpoint != relay {
+		return nil
+	}
+	st := *saved
+	st.Online, st.Checked = false, time.Now().UTC()
+	providers.SaveJSON(filepath.Join(s.cfg.StateDir, stems.LANStateName), &st)
+	return &st
+}
+
+// relayDirect: the address is known to be a computer's own (its Stems helper behind a tunnel), so it has no pages for signing in and no settings
+// to share, and gets no sign-in of ours.
+func (s *Server) relayDirect(relay string) bool {
+	for _, st := range []*stems.LANState{s.relaySeen.Load(), s.savedLANStems()} {
+		if st != nil && st.Relay && st.Endpoint == relay {
+			return st.Direct
+		}
+	}
+	return false
 }
 
 // lanRenderer: an endpoint on the local network (a home renderer), as discovery finds them.

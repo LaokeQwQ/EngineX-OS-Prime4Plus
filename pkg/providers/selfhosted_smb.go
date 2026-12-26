@@ -50,6 +50,41 @@ func (p *SelfHostedProvider) smbTrack(dir string, info os.FileInfo) Track {
 	return Track{ID: path.Join(dir, info.Name()), Title: strings.TrimSuffix(info.Name(), path.Ext(info.Name())), Album: path.Clean(dir), Provider: "smb"}
 }
 
+// The NAS list also offers deeper folders that hold audio (Genre/Artist/Album), walked over one
+// connection. A large share must not stall the browse page, so the walk stops at these bounds.
+var (
+	smbWalkDepth   = 4
+	smbWalkFolders = 500
+	smbWalkBudget  = 4 * time.Second
+	smbWalkReuse   = 30 * time.Second // the deck pages through the list: one walk serves every page
+)
+
+type smbWalkCache struct {
+	mu    sync.Mutex // one walk at a time; callers that waited reuse its result
+	lists []Playlist
+	at    time.Time
+}
+
+// smbSkipped hides, over SMB and WebDAV, NAS housekeeping: Synology's @eaDir thumbnails and #recycle, Windows' recycle
+// bin, and the ._ AppleDouble files macOS leaves next to every song it copies to a share.
+func smbSkipped(name string, dir bool) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	if !dir {
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "@eadir", "#recycle", "#snapshot", "$recycle.bin", "system volume information":
+		return true
+	}
+	return false
+}
+
+func smbAudio(e os.FileInfo) bool {
+	return e != nil && e.Mode()&os.ModeSymlink == 0 && !e.IsDir() && !smbSkipped(e.Name(), false) && webdavAudioExts[strings.ToLower(path.Ext(e.Name()))]
+}
+
 func (p *SelfHostedProvider) smbPlaylists(ctx context.Context) ([]Playlist, error) {
 	entries, err := p.smbReadDir(ctx, ".")
 	if err != nil {
@@ -128,7 +163,7 @@ func (p *SelfHostedProvider) smbDownloadTrack(ctx context.Context, id, destDir s
 	}
 	u, _ := smbclient.Parse(p.cfg.URL)
 	// A truncated remote file must not be published as a complete download.
-	return saveStreamToFileLimited(destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()}, maxBytes)
+	return saveStreamComing(ctx, info.Size(), destDir, nasCacheFilename(u, u.Path+"\x00"+rel, path.Ext(rel)), &smbDownload{f, info.Size()}, maxBytes)
 }
 
 type smbDownload struct {

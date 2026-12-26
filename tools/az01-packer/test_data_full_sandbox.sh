@@ -216,7 +216,11 @@ sync
 case $SCEN in upd*) (cd "$C/data/enginex" && find bin ui/packs ui/icons -type f -print0 | sort -z | xargs -0 sha256sum > "$C/installed.before") ;; esac
 debugfs -R 'cat /usr/share/enginex/enginex-suite.xz' "$W/image/rootfs.ext2" 2> /dev/null | sha256sum | cut -d' ' -f1 > "$C/suite.id"
 never_sums > "$C/never.before" 2>/dev/null || :
-find "$C/data" -path "$C/data/Music" -prune -o -type f -print0 | sort -z | xargs -0 -r sha256sum > "$C/data.before"
+# The copied filesystem has no fscrypt key for Engine's Offline Streaming cache.
+# Keep its metadata in the diagnostic inventory without opening encrypted files.
+find "$C/data" -path "$C/data/Music" -prune -o -type f \( \
+    -path "$C/data/Offline Streaming/*" -fprintf "$C/offline.before" '%i %s %T@\n' -o -print0 \
+\) | sort -z | xargs -0 -r sha256sum > "$C/data.before"
 
 mkdir -p "$C/usb" "$C/late"
 . "$(dirname "$SELF")/sandbox-root.sh"

@@ -18,6 +18,9 @@ import (
 var (
 	prolinkMu     sync.Mutex
 	postedDevices = make(map[*Server]map[string]prolink.Device)
+	// postedAt: the stop-request epoch current when a device was last posted through the API (#51);
+	// a device only the embedded runner reported has none (prolinkstop.go).
+	postedAt = make(map[*Server]map[string]uint64)
 )
 
 func deviceKey(d prolink.Device) string {
@@ -169,7 +172,7 @@ func (s *Server) mergedDevices() []prolink.Device {
 	if posted := postedDevices[s]; posted != nil {
 		for k, d := range posted {
 			if time.Since(d.LastSeen) > postedDeviceTTL {
-				delete(posted, k)
+				deletePostedLocked(s, k)
 				continue
 			}
 			if existing, ok := devMap[k]; !ok {
@@ -196,7 +199,24 @@ func (s *Server) mergedDevices() []prolink.Device {
 	return result
 }
 
-func (s *Server) writeProlinkSnapshot(snap prolink.Snapshot) error {
+// writeProlinkSnapshot writes <StateDir>/prolink.json with a snapshot built in the given stop-request
+// epoch; one built before a stop request that came since is not written (its devices are being cleared).
+func (s *Server) writeProlinkSnapshot(snap prolink.Snapshot, epoch uint64) error {
+	s.prolinkFileMu.Lock()
+	defer s.prolinkFileMu.Unlock()
+	if epoch < s.prolinkEpoch.Load() {
+		return nil
+	}
+	if err := s.writeProlinkFileLocked(snap); err != nil {
+		return err
+	}
+	if s.cfg.StateDir != "" {
+		s.prolinkFileOurs, s.prolinkFileEpoch = true, epoch
+	}
+	return nil
+}
+
+func (s *Server) writeProlinkFileLocked(snap prolink.Snapshot) error {
 	dir := s.cfg.StateDir
 	if dir == "" {
 		dir = "/tmp"
@@ -305,8 +325,13 @@ func (s *Server) prolinkPost(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	prolinkMu.Lock()
+	// The posts belong to the latest stop request's epoch: a stop requested before them leaves them.
+	epoch := s.prolinkEpoch.Load()
 	if postedDevices[s] == nil {
 		postedDevices[s] = make(map[string]prolink.Device)
+	}
+	if postedAt[s] == nil {
+		postedAt[s] = make(map[string]uint64)
 	}
 	for _, dev := range incoming {
 		if dev.LastSeen.IsZero() {
@@ -314,6 +339,7 @@ func (s *Server) prolinkPost(w http.ResponseWriter, r *http.Request) {
 		}
 		key := deviceKey(dev)
 		postedDevices[s][key] = dev
+		postedAt[s][key] = epoch
 	}
 	prolinkMu.Unlock()
 
@@ -322,36 +348,28 @@ func (s *Server) prolinkPost(w http.ResponseWriter, r *http.Request) {
 	s.uiMu.Unlock()
 	devices := s.mergedDevices()
 	snap := prolink.BuildSnapshot(devices)
-	_ = s.writeProlinkSnapshot(snap)
+	_ = s.writeProlinkSnapshot(snap, epoch)
 
 	s.prolinkGet(w, r)
 }
 
-// prolinkToggle is POST /v1/enginex/prolink?share=0|1 (or ?export=0|1), toggling
-// Pro DJ Link (announce + browse + export).
+// Both API spellings control the same Pro DJ Link setting (#59, #63).
 func (s *Server) prolinkToggle(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	hasShare, hasExport := q.Has("share"), q.Has("export")
-	if !hasShare && !hasExport {
+	values := append(q["share"], q["export"]...)
+	if len(values) == 0 || (values[0] != "0" && values[0] != "1") {
 		fail(w, 400, errors.New("invalid setting"))
 		return
 	}
-	val := q.Get("share")
-	if hasShare && val != "0" && val != "1" {
-		fail(w, 400, errors.New("invalid setting"))
-		return
-	}
-	if hasExport {
-		expVal := q.Get("export")
-		if expVal != "0" && expVal != "1" || (hasShare && expVal != val) {
-			fail(w, 400, errors.New("invalid setting"))
+	for _, v := range values[1:] {
+		if v != values[0] {
+			fail(w, 400, errors.New("conflicting Pro DJ Link settings"))
 			return
 		}
-		val = expVal
 	}
 	s.uiMu.Lock()
 	v := s.loadUI()
-	v.ProlinkShare = val == "1"
+	v.ProlinkShare = values[0] == "1"
 	err := s.saveUI(v, true)
 	s.uiMu.Unlock()
 	if err != nil {

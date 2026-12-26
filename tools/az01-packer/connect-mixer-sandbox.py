@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Sandbox only, build host, never ships. #583: players and an X1850 on one network cable, and where a track that is previewed in the list is heard.
+
+Every unit is a real Engine in stem-fx-sandbox.sh. The mixer is one too: Engine has a start option for it, -simulateMixer <channels> ("Simulates a
+network mixer"). The mixer's faders are moved in its own state; the players show what they know of it. What each player gives to its two outputs is
+recorded, so a case says where the preview was heard and not what the screen claims.
+
+    enginex-run sandbox -- python3 tools/az01-packer/connect-mixer-sandbox.py <work-dir> [--players 1|2] [--stock] [--board JP13] [cases ...]
+
+Cases: look (what a player knows of the mixer), preview (as it stands), check (PASS / FAIL for every situation of a preview, ours), page (the mixer opens its assignment page: is there anything to choose?),
+assign (player 1: A on CH2, B on CH1; player 2: A on CH3, B on CH4, as in the report), faders (own ones up, one after the other), playing (Layer A plays), lost (does the mixer's answer come by itself, or when asked for again?), rule (where a preview goes, by the faders), cycle (the mixer is switched off and on in the middle of a set; the players
+hang on its network switch, so they lose each other too), restart (the players' own software restarts, as after a changed setting or an update).
+Whether the question is lost is a matter of chance: --rounds repeats cycle and restart and counts, --delay makes the cable slower.
+The work directory is stem-fx-sandbox.sh's: once prepared (SFX_PREPARE=1 ... stem-fx-sandbox.sh <work-dir> JP13) a run takes about two minutes.
+Results in <work-dir>/connect.jsonl, one line per case.
+"""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+
+import numpy as np
+
+HERE = pathlib.Path(__file__).resolve().parent
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("work")
+p.add_argument("--board", default="JP13")
+p.add_argument("--players", type=int, default=1)
+p.add_argument("--channels", type=int, default=4, help="of the mixer; 0 starts none")
+p.add_argument("--stock", action="store_true", help="the official software on the players (the mixer always runs it)")
+p.add_argument("--settings", default="", help="more lines of settings.conf for the players, key=value,key=value")
+p.add_argument("--roles", default="13,24", help="of player 1 and 2 in the 4-deck layout")
+p.add_argument("--layout", choices=("stock", "4decks"), default="stock", help="4decks: player 1 has decks 1 and 3, player 2 has 2 and 4, the others are silent copies")
+p.add_argument("--rounds", type=int, default=1)
+p.add_argument("--delay", type=int, default=0, help="ms, each way, of every cable")
+p.add_argument("--first", choices=("together", "mixer", "players"), default="together", help="who is switched on first and has started when the others follow")
+p.add_argument("--stick", help="the players' drive: a directory made by preview-sound-stick.py")
+p.add_argument("--hold", action="store_true", help="after the cases, keep everything up until <work-dir>/stop exists")
+p.add_argument("--js", help="<unit>:<expression>, asked of a held run")
+p.add_argument("cases", nargs="*")
+a = p.parse_args()
+W = pathlib.Path(a.work).resolve()
+KEY = "c583" + hashlib.sha256(str(W).encode()).hexdigest()[:4]
+SWITCH = KEY + "sw"  # the mixer's network switch, in a network of its own: the host's firewall has no say on it
+OUTPUTS, RATE = 4, 48000
+ROLE = dict(zip(("p1", "p2"), a.roles.split(",")))
+TONE = {"Wav One": 500, "Wav Two": 700, "Wav Three": 900, "Deck Song": 2500}  # preview-sound-stick.py
+
+
+def sh(cmd, check=True):
+    return subprocess.run(cmd, shell=True, check=check, capture_output=True, text=True)
+
+
+class Unit:
+    """One Engine in a network of its own, on the common bridge."""
+
+    def __init__(self, name, number, stock, args="", host="SC6000"):
+        self.host = host
+        self.name, self.ns, self.ip = name, KEY + name, "169.254.58.%d" % (10 + number)
+        self.dir = W / (a.board + "-" + name)
+        self.env = {**os.environ, "SFX_NETNS": self.ns, "SFX_UNIT": str(number), "SFX_TAG": "-" + name, "SFX_HOLD": "1", "SFX_NO_DRAW": "1",
+                    "SFX_STOCK": "1" if stock else "0", "SFX_ARGS": args, "SFX_SECONDS": "900", "SFX_PPM": str(number * 7)}
+        if a.stick:
+            self.env["SFX_STICK"] = a.stick
+        self.role = ""
+        if a.layout == "4decks" and name in ROLE:
+            self.role = ROLE[name]
+            # what engine-ui-guard finds out before each start on a unit
+            self.env["SFX_BEFORE"] = "mkdir -p /run/enginex-assignments; printf %%s %s > /run/enginex-assignments/role" % self.role
+            self.env["SFX_SETTINGS"] = "four_deck_waveform=1\\nfour_deck_role=%s\\n" % ROLE[name] + "".join(x + "\\n" for x in a.settings.split(",") if x)
+        self.proc = None
+
+    def cable(self):
+        sh("ip netns add %s" % self.ns)
+        sh("ip link add name port-%s netns %s type veth peer name eth0 netns %s && ip -n %s link set port-%s master sw0 up" % (self.name, SWITCH, self.ns, SWITCH, self.name))
+        sh("ip -n %s addr add %s/16 brd 169.254.255.255 dev eth0 && ip -n %s link set eth0 up" % (self.ns, self.ip, self.ns))
+        sh("ip -n %s route add default dev eth0" % self.ns)
+        if a.delay:
+            sh("tc -n %s qdisc add dev eth0 root netem delay %dms" % (self.ns, a.delay))
+
+    def pids(self, engine=False):
+        """Everything that runs in this unit's network, or its Engine alone."""
+        found = [int(x) for x in sh("ip netns pids %s" % self.ns, check=False).stdout.split()]
+        if engine:
+            found = [x for x in found if sh("readlink /proc/%d/exe" % x, check=False).stdout.strip().endswith("/usr/Engine/Engine")]
+        return found
+
+    def stop(self, power_cut=False):
+        """The Engine ends as a service stop ends it, or everything at once."""
+        for x in self.pids(engine=not power_cut):
+            try:
+                os.kill(x, signal.SIGKILL if power_cut else signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            self.proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            for x in self.pids():
+                os.kill(x, signal.SIGKILL)
+            self.proc.wait(timeout=30)
+
+    def start(self):
+        log = open(W / ("unit-%s.log" % self.name), "w")
+        # a unit announces itself by its host name, and a player knows a mixer by it
+        self.proc = subprocess.Popen(["unshare", "--uts", "sh", "-c", 'hostname "$1"; shift; exec bash "$@"', "sh", self.host, str(HERE / "stem-fx-sandbox.sh"), str(W), a.board], env=self.env, stdout=log, stderr=log, start_new_session=True)
+
+    def js(self, code):
+        """The value of an expression in this unit's screen."""
+        box = {}
+
+        def ask():
+            try:
+                with open("/run/netns/" + self.ns) as f:
+                    os.setns(f.fileno(), os.CLONE_NEWNET)  # this thread only
+                with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:9120/run", data=code.encode()), timeout=70) as r:
+                    box.update(json.load(r))
+            except Exception as e:
+                box["error"] = repr(e)
+        t = threading.Thread(target=ask)
+        t.start()
+        t.join()
+        if box.get("error"):
+            raise RuntimeError("%s: %s: %s" % (self.name, code[:90], box["error"]))
+        return box.get("value")
+
+    def get(self, *paths):
+        return dict(zip(paths, self.js("%s.map(get)" % json.dumps(paths))))
+
+    def pcm(self):
+        """The recording lies in the unit's own mounts: seen through its Engine."""
+        if not getattr(self, "engine", None) or not os.path.exists("/proc/%d" % self.engine):
+            self.engine = self.pids(engine=True)[0]
+        return "/proc/%d/root/tmp/pcm.raw" % self.engine
+
+    def frames(self):
+        return os.path.getsize(self.pcm()) // (4 * OUTPUTS)
+
+    def heard(self, start, seconds, hz):
+        """How loud a tone is on each output pair, in dB of full scale."""
+        n = int(RATE * seconds)
+        with open(self.pcm(), "rb") as f:
+            f.seek(start * 4 * OUTPUTS)
+            x = np.frombuffer(f.read(n * 4 * OUTPUTS), dtype="<i4").reshape(-1, OUTPUTS).astype(np.float64) / 2147483648.0
+        w = np.hanning(len(x))
+        # the card may be opened at twice the rate its clock runs at here: the tone is where it is
+        level = np.max([np.abs((np.exp(-2j * np.pi * hz * np.arange(len(x)) / r) * w) @ x) * 2 / w.sum() for r in (RATE, 2 * RATE)], axis=0)
+        return [round(20 * float(np.log10(max(level[2 * i:2 * i + 2].max(), 1e-6))), 1) for i in range(OUTPUTS // 2)]
+
+
+def until(get, ok, seconds, every=0.3):
+    end = time.time() + seconds
+    while True:
+        try:
+            v = get()
+        except RuntimeError:
+            v = None
+        if v is not None and ok(v):
+            return v
+        if time.time() > end:
+            return v
+        time.sleep(every)
+
+
+def both(units, f):
+    """The same for several units at once."""
+    out, ts = {}, []
+    for u in units:
+        t = threading.Thread(target=lambda u=u: out.__setitem__(u.name, f(u)))
+        t.start()
+        ts.append(t)
+    for t in ts:
+        t.join()
+    return out
+
+
+# --- what a DJ does ------------------------------------------------------------------------------------------------------------------------
+
+WATCH = """(function () {
+    if (probe.shots.wired) return 1
+    const pc = Planck.librarianController.previewController
+    probe.shots.wired = 1; probe.shots.no = []
+    pc.rejected.connect(function (r) { probe.shots.no.push(String(r)) })
+    return 1 })()"""
+KNOWS = """(function () { const e = Planck.engineConnect; return { channels: e.numberOfMixerChannels, mixer: String(e.mixerUuid),
+    page: get('/Client/EngineConnect/StartConnectTo'), uuid: get('/Client/EngineConnect/MixerUuid'), me: get('/Network/NetworkId'),
+    isPlayer: Config.device.isPlayer, decks: Config.audio.numberOfDecks, role: typeof root.scFourDeckRole === 'string' ? root.scFourDeckRole : null,
+    fader: [1, 2, 3, 4].map(function (n) { return get('/Engine/Deck' + n + '/ExternalMixerVolume') }), deckFader: [1, 2, 3, 4].map(function (n) { return get('/Engine/Deck' + n + '/DeckFaderVolume') }),
+    left: get('/GUI/Decks/DeckLeft/Layer'), right: get('/GUI/Decks/DeckRight/Layer'),
+    safety: get('/Client/Librarian/Preview/Safety/Deck'), active: get('/GUI/Decks/Deck/ActiveDeck'), layer: get('/GUI/Decks/Deck/Layer'),
+    head: get('/Engine/Mixer/HeadphoneChannel/Preview'), preview: get('/Client/Librarian/Preview/Enabled') } })()"""
+
+
+def ready(u):
+    up = until(lambda: u.js("1") or u.proc.poll(), lambda v: v is not None, 120, 1) if u.proc.poll() is None else None
+    up = up and u.proc.poll() is None
+    if not up:
+        return False
+    time.sleep(2)
+    u.js("dismiss()")
+    u.js(WATCH)
+    return True
+
+
+def open_list(u):
+    pick = ("(() => { const s = Planck.librarianController.browserSourceControllerPtr(), m = s.model(); for (let i = 0; i < m.rowCount(); i++)"
+            " if (/%s$/.test(String(m.data(m.index(i, 0), 257)))) { s.select(m.index(i, 0)); return 1 } return 0 })()")
+    for name in ("SamplerDemoDevice", "STICK"):
+        u.js(pick % name)
+        until(lambda: u.js("Planck.librarianController.devicesController.getCurrentDevicePath()"), lambda v: v.endswith(name), 8)
+    u.js("(tr('/GUI/ShowBrowseView').state = true, tapText('Tones'))")
+    return until(lambda: u.js("find(o => o.objectName === 'EmbeddedTracklistRowDelegate' && shown(o)).length"), lambda n: n > 3, 15)
+
+
+ROW = """(function (title) {
+    const list = find(o => o.objectName === 'Browser_TrackList')[0]
+    const row = find(o => o.objectName === 'EmbeddedTracklistRowDelegate' && find(t => t.text === title && 'font' in t, o).length, list)[0]
+    return [list, row] })"""
+
+
+def preview(u, title, seconds=1.0):
+    """Selects a track and presses its headphone. Returns how loud its tone is on each output, and why it was refused, if it was."""
+    u.js("(probe.shots.no = [], (function () { const r = %s(%s); if (!r[1]) return 'no row'; r[1].forceActiveFocus(); r[0].currentRowIndex = r[1].index; return 'ok' })())" % (ROW, json.dumps(title)))
+    time.sleep(0.4)
+    did = u.js("(function () { const r = %s(%s); const b = find(o => o.objectName === 'Preview_Button', r[1])[0]; if (!b) return 'no button'; b.pressed(); return 'pressed' })()" % (ROW, json.dumps(title)))
+    time.sleep(1.5)
+    at = u.frames()
+    time.sleep(seconds + 0.3)
+    out = {"did": did, "plays": u.js("Planck.librarianController.previewController.isPlaying"), "refused": u.js("probe.shots.no"),
+           "safety": u.get("/Client/Librarian/Preview/Safety/Deck"), "dB": u.heard(at, seconds, TONE[title])}
+    u.js("(Planck.librarianController.previewController.stopPreview(), 1)")
+    time.sleep(0.3)
+    return out
+
+
+LAYERS = ("/GUI/Decks/Deck/Layer", "/GUI/Decks/DeckLeft/Layer", "/GUI/Decks/DeckRight/Layer")
+
+
+def layer(u, n):
+    """The layer the player's panel and list belong to: 1 = A, 2 = B. In the 4-deck layout each half of the screen has one."""
+    u.js("%s.forEach(function (p) { const t = tr(p); if (t && t.index !== undefined) t.index = %d })" % (json.dumps(LAYERS), n - 1))
+    time.sleep(0.5)
+    return u.get(*LAYERS)
+
+
+def fader(mixer, ch, v):
+    return mixer.js("(function () { const t = tr('/Mixer/CH%dfaderPosition'); if (!t) return null; t.unnormalized = %s; return get('/Mixer/CH%dfaderPosition') })()" % (ch, v, ch))
+
+
+def say(case, **what):
+    line = json.dumps({"case": case, "software": "official" if a.stock else "ours", "layout": a.layout, "first": a.first, **what}, ensure_ascii=False)
+    print(line, flush=True)
+    with open(W / "connect.jsonl", "a") as f:
+        f.write(line + "\n")
+
+
+def case_look(players, mixer):
+    say("look", players=both(players, lambda u: u.js(KNOWS)),
+        mixer=mixer and mixer.get("/Network/NetworkId", "/Mixer/NumberOfChannels", *["/Mixer/CH%dfaderPosition" % n for n in (1, 2, 3, 4)],
+                                  *["/Mixer/ChannelAssignment%d" % n for n in (1, 2, 3, 4)]))
+
+
+def case_preview(players, mixer, note="as it stands"):
+    for n in (1, 2):
+        at = both(players, lambda u: layer(u, n))
+        say("preview", note=note, layer="AB"[n - 1], at=at, heard=both(players, lambda u: preview(u, "Wav Two")))
+
+
+def mixer_id(mixer):
+    return mixer.get("/Network/NetworkId")["/Network/NetworkId"]["string"]
+
+
+def case_page(players, mixer):
+    """The mixer's Engine Connect button is held: it writes its own id into StartConnectTo of the players."""
+    both(players, lambda u: u.js("(tr('/Client/EngineConnect/StartConnectTo').string = %s, 1)" % json.dumps(mixer_id(mixer))))
+    time.sleep(3)
+    say("page", shown=both(players, lambda u: u.js("find(o => /^[1-4]$|^None$/.test(o.text) && 'font' in o && shown(o)).map(o => o.text)")), players=both(players, lambda u: u.js(KNOWS)))
+
+
+CHANNELS = {"p1": (2, 1), "p2": (3, 4)}
+
+
+def case_assign(players, mixer):
+    put = """(function (mixer, ch, layer) { const p = Planck.getProperty('/RemoteState/' + mixer + '/RemoteProperties/Mixer/ChannelAssignment' + ch)
+        if (!p || !p.translator) return 'nothing there'
+        p.translator.string = Planck.engineConnect.generateChannelAssignmentString(tr('/Network/NetworkId').string, layer); return 'written' })"""
+    case_lost(players, mixer)
+    me = mixer_id(mixer)
+    did = both(players, lambda u: [u.js("%s(%s, %d, %d)" % (put, json.dumps(me), ch, n + 1)) for n, ch in enumerate(CHANNELS[u.name])])
+    time.sleep(1.5)
+    say("assign", did=did)
+    case_look(players, mixer)
+    case_preview(players, mixer, "assigned, all faders down")
+
+
+def case_faders(players, mixer):
+    for up in ("A", "B", "both"):
+        for u in players:
+            for n, ch in enumerate(CHANNELS[u.name]):
+                fader(mixer, ch, 1 if up in ("AB"[n], "both") else 0)
+        time.sleep(1)
+        case_look(players, mixer)
+        case_preview(players, mixer, "fader up: " + up)
+    for ch in (1, 2, 3, 4):
+        fader(mixer, ch, 0)
+
+
+def case_playing(players, mixer):
+    both(players, lambda u: u.js("load('/media/STICK/Music/deck-song.wav', 1)"))
+    both(players, lambda u: until(lambda: u.js("deck(1)"), lambda v: v["loaded"], 30, 0.5))
+    both(players, lambda u: u.js("(tr('/Engine/Deck1/Play').state = true, 1)"))
+    time.sleep(1.5)
+    at = {u.name: u.frames() for u in players}
+    time.sleep(1.3)
+    say("playing", deck1={u.name: u.heard(at[u.name], 1.0, TONE["Deck Song"]) for u in players})
+    both(players, open_list)
+    case_preview(players, mixer, "Layer A plays")
+    both(players, lambda u: u.js("(tr('/Engine/Deck1/Play').state = false, 1)"))
+
+
+def answered(players, seconds=30):
+    """How long each player took to know the mixer's channels, or None: the assignment page is empty then."""
+    def one(u):
+        t = time.time()
+        v = until(lambda: u.js("Planck.engineConnect.numberOfMixerChannels"), lambda n: n > 0, seconds, 0.25)
+        return round(time.time() - t, 1) if v else None
+    return both(players, one)
+
+
+def case_cycle(players, mixer):
+    for n in range(a.rounds):
+        sh("ip -n %s link set sw0 down" % SWITCH)  # the switch is in the mixer
+        mixer.stop(power_cut=True)
+        time.sleep(8)
+        gone = both(players, lambda u: u.js(KNOWS))
+        sh("ip -n %s link set sw0 up" % SWITCH)
+        mixer.start()
+        up = ready(mixer)
+        say("cycle", round=n + 1, mixer_up=up, while_off={k: [v["uuid"], v["channels"]] for k, v in gone.items()})
+        case_lost(players, mixer)
+    case_page(players, mixer)
+    case_preview(players, mixer, "after the mixer was off and on")
+
+
+def case_restart(players, mixer):
+    for n in range(a.rounds):
+        for u in players:
+            u.stop()
+            u.start()
+        up = both(players, ready)
+        say("restart", round=n + 1, up=up)
+        case_lost(players, mixer)
+    both(players, open_list)
+    case_page(players, mixer)
+    case_preview(players, mixer, "after the players' restart")
+
+
+def ask_again(u):
+    """What cures an empty assignment page: the question is taken back and asked anew."""
+    u.js("(function () { const m = tr('/Client/EngineConnect/MixerUuid').string; if (!m) return 0; ['Unregister', 'Register'].forEach(function (k) {"
+         " const t = tr('/RemoteState/' + m + '/' + k); t.string = ''; t.string = '/Mixer/NumberOfChannels' }); return 1 })()")
+
+
+def case_lost(players, mixer):
+    """Does the player get the mixer's channels by itself, and if not, when it asks again?"""
+    by_itself = answered(players, 10)
+    late = [u for u in players if by_itself[u.name] is None]
+    for u in late:
+        ask_again(u)
+    say("lost", mixer_known=both(players, lambda u: u.get("/Client/EngineConnect/MixerUuid")["/Client/EngineConnect/MixerUuid"]["string"] == mixer_id(mixer)),
+        seconds=by_itself, asked_again=answered(late, 5) if late else {})
+
+
+def case_rule(players, mixer):
+    """Where a preview goes, by the faders the player has been told of (a real mixer writes them into ExternalMixerVolume)."""
+    decks = {u.name: [int(d) for d in ROLE[u.name]] if a.layout == "4decks" else [1, 2] for u in players}
+    for up in ("none", "A", "B", "both"):
+        def tell(u):
+            for n, d in enumerate(decks[u.name]):
+                u.js("(tr('/Engine/Deck%d/ExternalMixerVolume').value = %d, 1)" % (d, up in ("AB"[n], "both")))
+        both(players, tell)
+        case_preview(players, mixer, "faders up: " + up)
+    both(players, lambda u: [u.js("(tr('/Engine/Deck%d/ExternalMixerVolume').value = 0, 1)" % d) for d in decks[u.name]])
+
+
+SAFETY = "/Client/Librarian/Preview/Safety/Deck"
+
+
+def case_check(players, mixer):
+    """Every situation a preview can start or go on in, by what both outputs play: PASS or FAIL. Ours only; the faders need a mixer."""
+    res = {u.name: [] for u in players}
+
+    def one(u):
+        own = [int(d) for d in u.role] if u.role else [1, 2]
+        layers = (0, 1) if len(own) > 1 else (0,)
+        js = u.js
+        row = "(function () { const r = %s('%%s'); r[1].forceActiveFocus(); r[0].currentRowIndex = r[1].index; return 1 })()" % ROW
+        press = "(find(o => o.objectName === 'Preview_Button', %s('%%s')[1])[0].pressed(), 1)" % ROW
+        busy = [False, False]
+
+        def result(ok, text, detail):
+            res[u.name].append(bool(ok))
+            print("%s %s role %s: %s | %s" % ("PASS" if ok else "FAIL", u.name, u.role or "stock", text, detail), flush=True)
+
+        def on(n):
+            if len(own) > 1:
+                js("%s.forEach(function (p) { const t = tr(p); if (t && t.index !== undefined) t.index = %d })" % (json.dumps(LAYERS), n))
+                time.sleep(0.2)
+
+        def start(title, wait=0.9):
+            js("(probe.shots.no = [], 1)")
+            js(row % title)
+            time.sleep(0.25)
+            at = u.frames()
+            js(press % title)
+            time.sleep(wait)
+            return at
+
+        def now(title, seconds=0.5):
+            at = u.frames()
+            time.sleep(seconds + 0.25)
+            return [v > -40 for v in u.heard(at, seconds, TONE[title])]
+
+        def loud(at, seconds):
+            """ms of any sound on each output from a frame on"""
+            n = int(RATE * seconds)
+            with open(u.pcm(), "rb") as f:
+                f.seek(at * 4 * OUTPUTS)
+                x = np.abs(np.frombuffer(f.read(n * 4 * OUTPUTS), dtype="<i4").reshape(-1, OUTPUTS).astype(np.int64))
+            x = x[:len(x) // 48 * 48].reshape(-1, 48, OUTPUTS).max(1) > 1 << 20
+            return [int(x[:, 2 * i:2 * i + 2].any(1).sum()) for i in range(OUTPUTS // 2)]
+
+        def stop():
+            js("(Planck.librarianController.previewController.stopPreview(), 1)")
+            time.sleep(0.25)
+
+        def play(n, yes):
+            js("(tr('/Engine/Deck%d/Play').state = %s, 1)" % (own[n], "true" if yes else "false"))
+            busy[n] = yes
+            time.sleep(0.4)
+
+        def faders(a_up, b_up):
+            js("(tr('/Engine/Deck1/ExternalMixerVolume').value = %s, tr('/Engine/Deck2/ExternalMixerVolume').value = %s, 1)" % (a_up, b_up))
+            time.sleep(0.1)
+
+        def want(n, up=(0, 0)):
+            """The output a preview belongs on when the list is on layer n; None: refused."""
+            return next((k for k in ([n, 1 - n] if len(own) > 1 else [0]) if not busy[k] and up[k] < 0.1), None)
+
+        def expect(text, n, up=(0, 0), title="Wav Two"):
+            on(n)
+            start(title)
+            got, k = now(title), want(n, up)
+            why = js("probe.shots.no")
+            stop()
+            result(got == [k == 0, k == 1] and (k is not None or len(why) == 1), "%s, list on Layer %s" % (text, "AB"[n]),
+                   "heard on %s, meant %s%s" % ([x for x, g in zip("AB", got) if g], "refused" if k is None else "AB"[k], ", said " + str(why) if why else ""))
+
+        # the first sound, and song after song
+        for n in layers:
+            on(n)
+            ms = loud(start("Wav Two", 1.2), 1.0)
+            result(ms[n] > 300 and ms[1 - n] == 0, "idle, list on Layer %s: from the first sample" % "AB"[n], "ms on A, B: %s" % ms)
+            at = u.frames()
+            for t in ("Wav One", "Wav Three", "Wav Two", "Wav One"):
+                start(t, 0.15)
+            time.sleep(0.8)
+            ms = loud(at, 1.8)
+            result(ms[n] > 300 and ms[1 - n] == 0 and now("Wav One")[n], "four songs quickly", "ms on A, B: %s" % ms)
+            stop()
+        if len(own) > 1:
+            on(0)
+            start("Wav Two")
+            at = u.frames()
+            on(1)
+            time.sleep(0.6)
+            ms, still = loud(at, 0.6), now("Wav Two")
+            start("Wav One")
+            result(ms[1] == 0 and still == [True, False] and now("Wav One") == [False, True], "the layer changes meanwhile: goes on where it is, the next song on the new layer", "ms %s" % ms)
+            stop()
+        # decks that play
+        for n in layers:
+            js("load('/media/STICK/Music/deck-song.wav', %d)" % own[n])
+        until(lambda: [js("deck(%d)" % own[n])["loaded"] for n in layers], all, 30, 0.4)
+        open_list(u)
+        for n in layers:
+            on(n)
+            start("Wav Two")
+            was = now("Wav Two")
+            play(n, True)
+            time.sleep(0.2)
+            result(was[n] and now("Wav Two") == [False, False], "PLAY on the preview's own deck ends it", "before %s" % was)
+            for k in layers:
+                expect("Layer %s plays" % "AB"[n], k)
+            play(n, False)
+        if len(own) > 1:
+            play(0, True)
+            play(1, True)
+            for k in layers:
+                expect("both layers play", k)
+            play(0, False)
+            play(1, False)
+        # a mixer is there, and tells of its faders: by layer (Engine's own mixer does not send them, so they are put where a mixer writes them)
+        if not mixer:
+            return
+        result(js("Planck.engineConnect.numberOfMixerChannels") == 4, "the mixer's channels are known", "")
+        for up in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            faders(*up)
+            for k in layers:
+                expect("faders A, B at %s" % (up,), k, up)
+        for n in layers:
+            faders(0, 0)
+            on(n)
+            start("Wav Two")
+            was = now("Wav Two")
+            faders(*((1, 0) if n == 0 else (0, 1)))
+            time.sleep(0.2)
+            result(was[n] and now("Wav Two") == [False, False], "the fader of Layer %s goes up meanwhile: it ends" % "AB"[n], "before %s" % was)
+        faders(0, 0)
+    errors = both(players, lambda u: _guard(one, u))
+    say("check", role={u.name: u.role for u in players}, passed={k: sum(v) for k, v in res.items()}, failed={k: v.count(False) for k, v in res.items()},
+        broke={k: v for k, v in errors.items() if v})
+
+
+def _guard(f, u):
+    try:
+        f(u)
+    except Exception as e:
+        return repr(e)[:300]
+
+
+CASES = {"check": case_check, "lost": case_lost, "rule": case_rule, "cycle": case_cycle, "restart": case_restart, "look": case_look, "preview": case_preview, "page": case_page, "assign": case_assign, "faders": case_faders, "playing": case_playing}
+
+
+def main():
+    if a.js:
+        name, code = a.js.split(":", 1)
+        print(json.dumps(Unit(name, 1, True).js(code), ensure_ascii=False, indent=1))
+        return 0
+    players = [Unit("p%d" % (n + 1), n + 1, a.stock) for n in range(a.players)]
+    mixer = Unit("mx", 9, True, "-simulateMixer %d" % a.channels, "DN-X1850Prime") if a.channels else None
+    units = players + ([mixer] if mixer else [])
+    (W / "stop").unlink(missing_ok=True)
+    (W / "connect.jsonl").unlink(missing_ok=True)
+    try:
+        sh("ip netns add %s && ip -n %s link add name sw0 type bridge && ip -n %s link set sw0 up" % (SWITCH, SWITCH, SWITCH))
+        for u in units:
+            shutil.rmtree(u.dir, ignore_errors=True)
+            u.cable()
+        groups = {"together": [units], "mixer": [[mixer], players], "players": [players, [mixer]]}[a.first] if mixer else [units]
+        up = {}
+        for g in groups:
+            for u in g:
+                u.start()
+            up.update(both(g, ready))
+        say("up", up=up)
+        if not all(up.values()):
+            return 1
+        both(players, open_list)
+        for c in a.cases or ["look", "preview", "page", "assign", "faders", "playing", "cycle", "restart"]:
+            try:
+                CASES[c](players, mixer)
+            except Exception as e:
+                say(c, error=repr(e))
+        while a.hold and not (W / "stop").exists():
+            time.sleep(1)
+        return 0
+    finally:
+        for u in units:
+            if u.proc and u.proc.poll() is None:
+                shutil.copy(u.dir / "engine.log", W / ("engine-%s.log" % u.name)) if (u.dir / "engine.log").is_file() else None
+                u.stop(power_cut=True)
+            sh("ip netns del %s" % u.ns, check=False)
+        sh("ip netns del %s" % SWITCH, check=False)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

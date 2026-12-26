@@ -150,6 +150,13 @@ func hasValidAZ01Image(path string) bool {
 }
 
 func (s *Server) setUpdateProgress(p float64, errMsg string, done bool) {
+	// #451: an update that failed or rolled back was only on the screen; the log download
+	// (and the copy the next boot shows) now says so as well.
+	if errMsg != "" {
+		log.Printf("stream-sync: update: %s (at %.0f%%)", errMsg, p*100)
+	} else if done && p >= 1 {
+		log.Printf("stream-sync: update: installed")
+	}
 	s.updateMu.Lock()
 	defer s.updateMu.Unlock()
 	s.updateCache.Progress = p
@@ -439,262 +446,14 @@ func (s *Server) installedRelease() string {
 	return releasesig.InstalledRelease(s.installedVersion(), tags)
 }
 
-var githubWebBase = "https://github.com"
+var reReleaseSuffix = regexp.MustCompile(`^r[1-9]\d?$`)
 
-type githubReleaseAsset struct {
-	Name string `json:"name"`
-	URL  string `json:"browser_download_url"`
-}
-
-type githubReleaseResp struct {
-	Tag        string               `json:"tag_name"`
-	URL        string               `json:"html_url"`
-	Draft      bool                 `json:"draft"`
-	Prerelease bool                 `json:"prerelease"`
-	Assets     []githubReleaseAsset `json:"assets"`
-}
-
-func (r githubReleaseResp) hasSignedUpdateImage(prefix string) bool {
-	if prefix == "" {
-		return false
+// installedReRelease is the "r3" of an installed v5.4.0.5-r3, "" for the version's first release.
+func (s *Server) installedReRelease(version string) string {
+	if tail, ok := strings.CutPrefix(strings.TrimPrefix(s.installedRelease(), "v"), version+"-"); ok && reReleaseSuffix.MatchString(tail) {
+		return tail
 	}
-	var hasImg, hasSums, hasSig bool
-	for _, a := range r.Assets {
-		if strings.HasPrefix(a.Name, prefix+"-") && strings.HasSuffix(a.Name, "-Update.img") && strings.HasPrefix(a.URL, "https://") {
-			hasImg = true
-		}
-		if a.Name == releasesig.SumsAssetName {
-			hasSums = true
-		}
-		if a.Name == releasesig.SigAssetName {
-			hasSig = true
-		}
-	}
-	return hasImg && hasSums && hasSig
-}
-
-func (s *Server) fetchJSONCandidates(ctx context.Context, hc *http.Client, rawURL string, h http.Header, decode func(io.Reader) bool) (lastStatus int, sawInvalidBody, sawTransportErr, ok bool) {
-	candidates := s.githubCandidateURLs(ctx, rawURL)
-	for i, cand := range candidates {
-		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), h)
-		if err != nil {
-			lastStatus = 0
-			sawTransportErr = true
-			if hasFallback {
-				continue
-			}
-			return lastStatus, sawInvalidBody, sawTransportErr, false
-		}
-		if resp.StatusCode != http.StatusOK {
-			lastStatus = resp.StatusCode
-			resp.Body.Close()
-			if hasFallback {
-				continue
-			}
-			return lastStatus, sawInvalidBody, sawTransportErr, false
-		}
-		decodedOK := decode(io.LimitReader(resp.Body, 4<<20))
-		resp.Body.Close()
-		if !decodedOK {
-			sawInvalidBody = true
-			lastStatus = 0
-			if hasFallback {
-				continue
-			}
-			return lastStatus, sawInvalidBody, sawTransportErr, false
-		}
-		return http.StatusOK, false, false, true
-	}
-	return lastStatus, sawInvalidBody, sawTransportErr, false
-}
-
-var releaseHrefRE = regexp.MustCompile(`href="([^"]+)"`)
-
-func extractReleaseTagFromPath(urlPath string) string {
-	const marker = "/releases/tag/"
-	idx := strings.Index(urlPath, marker)
-	if idx < 0 {
-		return ""
-	}
-	tag := urlPath[idx+len(marker):]
-	if q := strings.IndexAny(tag, "?#/"); q >= 0 {
-		tag = tag[:q]
-	}
-	if decoded, err := url.PathUnescape(tag); err == nil {
-		tag = decoded
-	}
-	return strings.TrimSpace(tag)
-}
-
-func (s *Server) fetchWebExpandedAssets(ctx context.Context, hc *http.Client, repo, tag string) ([]githubReleaseAsset, bool) {
-	webBase := strings.TrimRight(githubWebBase, "/")
-	rawAssetsURL := webBase + "/" + repo + "/releases/expanded_assets/" + url.PathEscape(tag)
-	cands := s.githubCandidateURLs(ctx, rawAssetsURL)
-	for i, cand := range cands {
-		hasFallback := i < len(cands)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, rawAssetsURL, cand.url, i, len(cands), nil)
-		if err != nil {
-			if hasFallback {
-				continue
-			}
-			return nil, false
-		}
-		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		status := resp.StatusCode
-		resp.Body.Close()
-		if rerr != nil || status != http.StatusOK {
-			if hasFallback {
-				continue
-			}
-			return nil, false
-		}
-		needle := "/" + repo + "/releases/download/"
-		seen := make(map[string]bool)
-		var out []githubReleaseAsset
-		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
-			href := string(m[1])
-			idx := strings.Index(href, needle)
-			if idx < 0 {
-				continue
-			}
-			rest := href[idx+len(needle):]
-			parts := strings.SplitN(rest, "/", 2)
-			if len(parts) != 2 {
-				continue
-			}
-			name := parts[1]
-			if q := strings.IndexAny(name, "?#"); q >= 0 {
-				name = name[:q]
-			}
-			if decoded, derr := url.PathUnescape(name); derr == nil {
-				name = decoded
-			}
-			if name == "" || strings.Contains(name, "/") || seen[name] {
-				continue
-			}
-			seen[name] = true
-			out = append(out, githubReleaseAsset{
-				Name: name,
-				URL:  webBase + needle + parts[0] + "/" + parts[1],
-			})
-		}
-		if len(out) > 0 {
-			return out, true
-		}
-		return nil, true
-	}
-	return nil, false
-}
-
-func (s *Server) checkReleaseWebFallback(ctx context.Context, hc *http.Client, repo, prefix string) (githubReleaseResp, bool) {
-	webBase := strings.TrimRight(githubWebBase, "/")
-	if !strings.HasPrefix(webBase, "https://") {
-		return githubReleaseResp{}, false
-	}
-	latestWebURL := webBase + "/" + repo + "/releases/latest"
-	cands := s.githubCandidateURLs(ctx, latestWebURL)
-	var latestTag string
-	for i, cand := range cands {
-		hasFallback := i < len(cands)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, latestWebURL, cand.url, i, len(cands), nil)
-		if err != nil {
-			if hasFallback {
-				continue
-			}
-			break
-		}
-		finalPath := ""
-		if resp.Request != nil && resp.Request.URL != nil {
-			finalPath = resp.Request.URL.Path
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-		status := resp.StatusCode
-		resp.Body.Close()
-		if status == http.StatusOK {
-			latestTag = extractReleaseTagFromPath(finalPath)
-			if latestTag == "" {
-				latestTag = extractReleaseTagFromPath(string(body))
-			}
-			if latestTag != "" {
-				break
-			}
-		}
-		if !hasFallback {
-			break
-		}
-	}
-	if latestTag != "" {
-		if assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, latestTag); ok {
-			rel := githubReleaseResp{
-				Tag:    latestTag,
-				URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(latestTag),
-				Assets: assets,
-			}
-			if prefix == "" || rel.hasSignedUpdateImage(prefix) {
-				return rel, true
-			}
-		}
-	}
-	if prefix == "" {
-		return githubReleaseResp{}, false
-	}
-	// If latest web tag had no assets, inspect recent release tags on the HTML releases page.
-	listWebURL := webBase + "/" + repo + "/releases"
-	cands = s.githubCandidateURLs(ctx, listWebURL)
-	var tags []string
-	for i, cand := range cands {
-		hasFallback := i < len(cands)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, listWebURL, cand.url, i, len(cands), nil)
-		if err != nil {
-			if hasFallback {
-				continue
-			}
-			break
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-		status := resp.StatusCode
-		resp.Body.Close()
-		if status != http.StatusOK {
-			if hasFallback {
-				continue
-			}
-			break
-		}
-		needle := "/" + repo + "/releases/tag/"
-		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
-			href := string(m[1])
-			if !strings.Contains(href, needle) {
-				continue
-			}
-			t := extractReleaseTagFromPath(href)
-			if t != "" && !slices.Contains(tags, t) {
-				tags = append(tags, t)
-				if len(tags) >= 8 {
-					break
-				}
-			}
-		}
-		break
-	}
-	for _, t := range tags {
-		if t == latestTag {
-			continue
-		}
-		assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, t)
-		if !ok {
-			continue
-		}
-		cand := githubReleaseResp{
-			Tag:    t,
-			URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(t),
-			Assets: assets,
-		}
-		if cand.hasSignedUpdateImage(prefix) {
-			return cand, true
-		}
-	}
-	return githubReleaseResp{}, false
+	return ""
 }
 
 func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
@@ -739,36 +498,13 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
 		return v
 	}
-
-	// If /releases/latest points to an asset-less release (e.g. a tag whose asset build failed),
-	// fall back to recent signed releases that actually ship this model's *-Update.img.
-	if prefix != "" && (!dataBundleBoards[prefix] || !s.isGen2Locked()) && len(rel.Assets) == 0 {
-		var list []githubReleaseResp
-		listURL := base + "/repos/" + repo + "/releases?per_page=10"
-		if listStatus, listInvalid, listTransportErr, ok := s.fetchJSONCandidates(ctx, hc, listURL, h, func(body io.Reader) bool {
-			var items []githubReleaseResp
-			if json.NewDecoder(body).Decode(&items) != nil {
-				return false
-			}
-			list = items
-			return true
-		}); ok {
-			for _, cand := range list {
-				if cand.Draft || cand.Prerelease || strings.TrimSpace(cand.Tag) == "" {
-					continue
-				}
-				if cand.hasSignedUpdateImage(prefix) {
-					rel = cand
-					break
-				}
-			}
-		} else if webAllowed && (listStatus == http.StatusForbidden || listStatus == http.StatusTooManyRequests || (listTransportErr && !listInvalid)) {
-			if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok && len(webRel.Assets) > 0 {
-				rel = webRel
-			}
-		}
+	// A successful JSON response without a tag is not evidence that
+	// the installed version is current. Retry it like other failures.
+	if strings.TrimSpace(rel.Tag) == "" {
+		v.Error = "missing release tag"
+		v.checked = time.Now().Add(time.Minute - updateCacheFor)
+		return v
 	}
-
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
 	if prefix != "" {
@@ -797,22 +533,33 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 const defaultDeviceCompatiblePath = "/sys/firmware/devicetree/base/compatible"
 
 // deviceCompatiblePath lists the board's device-tree compatible strings.
+var deviceCompatiblePath = sysfsCompatiblePath
+
+const sysfsCompatiblePath = "/sys/firmware/devicetree/base/compatible"
+
+// The deck's own device tree does not change while it runs, and deviceCompatible has dozens of callers, several
+// in every answer to the UI pack's poll (about a sixth of its CPU): the sysfs file is read until it gives a
+// value, then that value is kept. A test that points deviceCompatiblePath elsewhere reads its file every time.
 var (
-	deviceCompatiblePath = defaultDeviceCompatiblePath
-	deviceCompatibleOnce sync.Once
-	deviceCompatibleMemo []string
+	deviceCompatibleMu     sync.Mutex
+	deviceCompatibleCached []string
+	readDeviceCompatible   = os.ReadFile
 )
 
 func deviceCompatible() []string {
-	if deviceCompatiblePath == defaultDeviceCompatiblePath {
-		deviceCompatibleOnce.Do(func() {
-			if b, err := os.ReadFile(defaultDeviceCompatiblePath); err == nil {
-				deviceCompatibleMemo = strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
-			}
-		})
-		return deviceCompatibleMemo
+	path := deviceCompatiblePath
+	if path != sysfsCompatiblePath {
+		return parseCompatible(readDeviceCompatible(path))
 	}
-	b, err := os.ReadFile(deviceCompatiblePath)
+	deviceCompatibleMu.Lock()
+	defer deviceCompatibleMu.Unlock()
+	if deviceCompatibleCached == nil {
+		deviceCompatibleCached = parseCompatible(readDeviceCompatible(path))
+	}
+	return slices.Clone(deviceCompatibleCached)
+}
+
+func parseCompatible(b []byte, err error) []string {
 	if err != nil {
 		return nil
 	}
@@ -861,8 +608,32 @@ var noTrackSkipKeyBoards = map[string]bool{
 	"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true,
 }
 
+// sharedFXBoards have two effect units for all channels (Engine's sendEffectSlots) and no effect of a channel's own.
+var sharedFXBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true}
+
 // az04Boards run the 64-bit AZ04 Engine (Stems stays stock).
 var az04Boards = map[string]bool{"PRIME4G2": true, "SYSTEMONE": true}
+
+// dvsBoards have an input for a turntable that the software hears by itself (tools/ui-mod/dvs_rt.h has the same list).
+// PRIME GO, PRIME GO+ and PRIME 2 mix AUX in after Engine and capture only the finished mix; SC LIVE 2 and the Mixstreams
+// have no such input; the players have none at all.
+var dvsBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "PRIME4G2": true, "SCLIVE4": true, "SYSTEMONE": true}
+
+// dvsMicBoards take Deck 2's turntable on their two microphone inputs, MIC 1 left and MIC 2 right (dvs_rt_mic_pair): both are silent
+// for as long as Deck 2 has DVS on.
+var dvsMicBoards = map[string]bool{"SYSTEMONE": true, "SCLIVE4": true}
+
+// dvsDecks is how many decks, from Deck 1 on, a turntable can play on a board: SC LIVE 4 and SYSTEM ONE have one line input for it
+// (AUX), and that is Deck 1's (dvs_rt_capture_pair_for_board); Deck 2's goes to their microphones.
+func dvsDecks(board string) int {
+	switch {
+	case !dvsBoards[board]:
+		return 0
+	case dvsMicBoards[board]:
+		return 2
+	}
+	return 4
+}
 
 // motorizedBoards use motorized platters (HighSpeedMotorAssignment / timecode) rather
 // than capacitive jog wheels with HighSpeedJogWheelAssignment.invert (#213).

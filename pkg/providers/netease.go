@@ -24,6 +24,17 @@ type Netease struct {
 	Cookie     string
 	UserID     int64
 }
+
+// CacheNamespace names the account whose lists these are, "" without a login.
+func (n *Netease) CacheNamespace() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.UserID == 0 || n.Cookie == "" {
+		return ""
+	}
+	return "id:" + strconv.FormatInt(n.UserID, 10)
+}
+
 type QRLogin struct {
 	Key  string `json:"key"`
 	URL  string `json:"url"`
@@ -210,7 +221,7 @@ func (n *Netease) Playlists(ctx context.Context) ([]Playlist, error) {
 	withSaved := func() ([]Playlist, error) {
 		wg.Wait()
 		for _, a := range albums {
-			all = append(all, Playlist{albumPrefix + strconv.FormatInt(a.ID, 10), "【专辑】" + a.Name, a.Size})
+			all = append(all, Playlist{albumPrefix + strconv.FormatInt(a.ID, 10), AlbumListMark + a.Name, a.Size})
 		}
 		if albumErr != nil && len(albums) > 0 {
 			return all, albumErr
@@ -290,7 +301,7 @@ func (n *Netease) favoriteRadios(ctx context.Context) ([]Playlist, error) {
 			return all, err
 		}
 		for _, v := range r.DJRadios {
-			all = append(all, Playlist{radioPrefix + strconv.FormatInt(v.ID, 10), "【电台】" + v.Name, v.ProgramCount})
+			all = append(all, Playlist{radioPrefix + strconv.FormatInt(v.ID, 10), RadioListMark + v.Name, v.ProgramCount})
 		}
 		if !r.HasMore {
 			break

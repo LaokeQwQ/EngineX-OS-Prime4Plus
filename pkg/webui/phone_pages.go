@@ -27,107 +27,113 @@ func phoneLang(r *http.Request) int {
 // phoneText is every phrase in English, Simplified and Traditional Chinese and
 // Spanish. Some hold markup; none holds user input.
 var phoneText = map[string][4]string{
-	"spAudio":         {"Spotify login, playlists and search remain available. Direct Spotify audio is temporarily disabled. To play tracks, connect Deezer, NetEase, Beatport, Apple Music or SoundCloud on this PRIME 4+ for matching playback.", "Spotify 登录、歌单与搜索仍可用。原生音频暂时停用；播放前请在本机登录 Deezer、网易云、Beatport、Apple Music 或 SoundCloud，以匹配播放曲目。", "Spotify 登入、歌單與搜尋仍可用。原生音訊暫時停用；播放前請在本機登入 Deezer、網易雲、Beatport、Apple Music 或 SoundCloud，以比對播放曲目。", "El acceso, las listas y la búsqueda de Spotify siguen disponibles. El audio directo está desactivado temporalmente. Conecta Deezer, NetEase, Beatport, Apple Music o SoundCloud para reproducir las coincidencias."},
-	"amHelperTitle":   {"Download Helper Status", "下载助手状态", "下載助手狀態", "Estado del asistente de descarga"},
-	"amHelperReady":   {"Online · Signed in", "在线 · 已登录", "在線 · 已登入", "En línea · Sesión iniciada"},
-	"amHelperOffline": {"Offline — check the helper connection", "离线，请检查助手连接", "離線，請檢查助手連線", "Sin conexión; revisa la conexión del asistente"},
-	"amHelperSetup":   {"Not configured. Enter your enginex-amd helper URL and token below.", "尚未配置下载助手，可在下方直接填写助手地址和 Token。", "尚未設定下載助手，可在下方直接填寫助手網址與 Token。", "Sin configurar. Introduce abajo la URL y el token del asistente enginex-amd."},
-	"amHelperTokPh":   {"Helper Token (optional)", "助手 Token（可选）", "助手 Token（選填）", "Token del asistente (opcional)"},
-	"amHelperSave":    {"Save Helper", "保存助手", "儲存助手", "Guardar asistente"},
-	"amHelperSignIn":  {"Online · Sign in required", "在线 · 需要登录", "在線 · 需要登入", "En línea · Se requiere iniciar sesión"},
-	"amHelperBusy":    {"Online · Signing in — refresh to check progress", "在线 · 正在登录，请刷新查看进度", "在線 · 正在登入，請重新整理查看進度", "En línea · Iniciando sesión; actualiza para ver el progreso"},
-	"amHelperCode":    {"Online · Enter your six-digit verification code", "在线 · 请输入六位验证码", "在線 · 請輸入六位驗證碼", "En línea · Introduce el código de verificación de seis dígitos"},
-	"amHelperOpen":    {"Open helper login page / QR code", "打开助手登录页／二维码", "開啟助手登入頁／QR Code", "Abrir la página de acceso o el código QR del asistente"},
-	"amHelperRetry":   {"Helper sign-in failed. Check the connection and credentials, then retry.", "助手登录失败，请检查连接和账号信息后重试。", "助手登入失敗，請檢查連線與帳號資訊後重試。", "No se pudo iniciar sesión en el asistente. Revisa la conexión y las credenciales e inténtalo de nuevo."},
-	"amHelperUser":    {"Apple ID", "Apple ID", "Apple ID", "Apple ID"},
-	"amHelperSubmit":  {"Sign in to helper", "登录助手", "登入助手", "Iniciar sesión en el asistente"},
-	"amHelperVerify":  {"Verify code", "验证", "驗證", "Verificar código"},
-	"amPrivacy":       {"Login details are sent only to Apple Music or your configured helper. The console never saves the helper password.", "登录信息仅发送给 Apple Music 或已配置的助手；本机不保存助手登录密码。", "登入資訊僅傳送給 Apple Music 或已設定的助手；本機不儲存助手登入密碼。", "Los datos de acceso se envían solo a Apple Music o al asistente configurado. El equipo nunca guarda la contraseña del asistente."},
-	"expired":         {"This QR code has expired", "二维码已失效", "QR Code 已失效", "Este código QR ha caducado"},
-	"expiredHint":     {"Open the QR code on your PRIME 4+ again.", "请在本机屏幕上重新打开二维码。", "請在本機螢幕上重新開啟 QR Code。", "Vuelve a abrir el código QR en tu PRIME 4+."},
-	"done":            {"Connected", "已连接", "已連接", "Conectado"},
-	"doneHint":        {"Go back to your PRIME 4+. The QR code closes by itself and your playlists appear.", "回到本机即可：二维码会自动关闭，歌单随后出现。", "回到本機即可：QR Code 會自動關閉，歌單隨後出現。", "Vuelve al PRIME 4+. El código QR se cierra solo y aparecen tus listas de reproducción."},
-	"retry":           {"Try again", "重试", "重試", "Reintentar"},
-	"connect":         {"Connect", "连接", "連接", "Conectar"},
-	"howTo":           {"Show me how", "查看教程", "查看教學", "Ver cómo se hace"},
-	"privacy":         {"Everything you enter stays on this PRIME 4+.", "填写的内容只保存在这台 PRIME 4+ 本机上。", "填寫的內容只儲存在這台 PRIME 4+ 本機上。", "Todo lo que introduces se queda en este PRIME 4+."},
-	"open":            {"Connect %s", "连接 %s", "連接 %s", "Conectar %s"},
-	"wdIntro":         {"Add the WebDAV servers to browse on PRIME 4+. Each one is its own entry in Sources, under its name.", "添加要在本机上浏览的 WebDAV 服务器，每个服务器以它的名称在来源里单独列出。", "新增要在本機上瀏覽的 WebDAV 伺服器，每個伺服器以它的名稱在來源裡單獨列出。", "Añade los servidores WebDAV que quieres explorar en PRIME 4+. Cada uno aparece en Fuente con su nombre."},
-	"nasIntro":        {"Add the NAS (SMB) servers to browse on PRIME 4+. Each one is its own entry in Sources, under its name.", "添加要在本机上浏览的 NAS（SMB）服务器，每个服务器以它的名称在来源里单独列出。", "新增要在本機上瀏覽的 NAS（SMB）伺服器，每個伺服器以它的名稱在來源裡單獨列出。", "Añade los servidores NAS (SMB) que quieres explorar en PRIME 4+. Cada uno aparece en Fuente con su nombre."},
-	"nasURL":          {"Address (smb://host/share/folder)", "地址（smb://主机/共享/文件夹）", "位址（smb://主機/共享/資料夾）", "Dirección (smb://servidor/recurso/carpeta)"},
-	"nasBadURL":       {"Enter the server address with smb://", "请填写以 smb:// 开头的服务器地址", "請填寫以 smb:// 開頭的伺服器位址", "Escribe la dirección del servidor con smb://"},
-	"wdName":          {"Name (optional)", "名称（可选）", "名稱（選填）", "Nombre (opcional)"},
-	"wdURL":           {"Address (https://host/folder)", "地址（https://主机/文件夹）", "位址（https://主機/資料夾）", "Dirección (https://servidor/carpeta)"},
-	"wdUser":          {"Username", "用户名", "使用者名稱", "Usuario"},
-	"wdPassword":      {"Password", "密码", "密碼", "Contraseña"},
-	"wdKeep":          {"Password (empty keeps it while the address stays the same)", "密码（地址不变时留空则不变）", "密碼（位址不變時留空則不變）", "Contraseña (vacía la conserva si la dirección no cambia)"},
-	"wdAdd":           {"Add server", "添加服务器", "新增伺服器", "Añadir servidor"},
-	"wdSave":          {"Save", "保存", "儲存", "Guardar"},
-	"wdRemove":        {"Remove", "移除", "移除", "Eliminar"},
-	"wdSaved":         {"Saved", "已保存", "已儲存", "Guardado"},
-	"wdSavedHint":     {"Go back to your PRIME 4+. The QR code closes by itself.", "回到本机即可：二维码会自动关闭。", "回到本機即可：QR Code 會自動關閉。", "Vuelve al PRIME 4+. El código QR se cierra solo."},
-	"wdBadURL":        {"Enter the server address with http:// or https://", "请填写以 http:// 或 https:// 开头的服务器地址", "請填寫以 http:// 或 https:// 開頭的伺服器位址", "Escribe la dirección del servidor con http:// o https://"},
-	"wdDuplicate":     {"This server is already added", "这个服务器已经添加过", "這個伺服器已經新增過", "Este servidor ya está añadido"},
-	"wdFull":          {"No more servers can be added", "不能再添加更多服务器", "無法再新增更多伺服器", "No se pueden añadir más servidores"},
-	"wdGone":          {"This server is no longer in the list", "这个服务器已不在列表中", "這個伺服器已不在列表中", "Este servidor ya no está en la lista"},
-	"wdNotDAV":        {"This address is not a WebDAV server", "这个地址不是 WebDAV 服务器", "這個位址不是 WebDAV 伺服器", "Esta dirección no es un servidor WebDAV"},
-	"wdFailed":        {"Could not save", "未能保存", "未能儲存", "No se ha podido guardar"},
-	"badForm":         {"Please fill in one of the fields", "请至少填写一项", "請至少填寫一項", "Rellena al menos uno de los campos"},
-	"deezerFLAC":      {"Enter your Deezer ARL to recognise your account and playlists automatically and enable lossless FLAC downloads.", "填入您的 Deezer ARL 即可自动识别账号歌单并启用 FLAC 无损下载。", "填入您的 Deezer ARL 即可自動識別帳號歌單並啟用 FLAC 無損下載。", "Introduce tu ARL de Deezer para reconocer tu cuenta y tus listas automáticamente y activar las descargas FLAC sin pérdidas."},
-	"deezerARL":       {"Log in with your ARL (recommended)", "用 ARL 登录（推荐）", "用 ARL 登入（推薦）", "Inicia sesión con tu ARL (recomendado)"},
-	"deezerARLPh":     {"Paste your ARL (192 characters)", "粘贴 ARL（192 个字符）", "貼上 ARL（192 個字元）", "Pega tu ARL (192 caracteres)"},
-	"deezerStep1":     {"On a computer, open deezer.com and log in.", "在电脑上打开 deezer.com 并登录。", "在電腦上開啟 deezer.com 並登入。", "En un ordenador, abre deezer.com e inicia sesión."},
-	"deezerOpen":      {"Open deezer.com", "打开 deezer.com", "開啟 deezer.com", "Abrir deezer.com"},
-	"deezerStep2":     {"Press F12 (Mac: Option+Command+I). Go to <b>Application</b> (Firefox and Safari: <b>Storage</b>) → <b>Cookies</b> → <b>https://www.deezer.com</b>.", "按 F12（Mac：Option+Command+I），打开 <b>Application</b>（Firefox、Safari 叫 <b>存储/Storage</b>）→ <b>Cookies</b> → <b>https://www.deezer.com</b>。", "按 F12（Mac：Option+Command+I），開啟 <b>Application</b>（Firefox、Safari 叫 <b>儲存空間/Storage</b>）→ <b>Cookies</b> → <b>https://www.deezer.com</b>。", "Pulsa F12 (Mac: Option+Command+I). Ve a <b>Application</b> (Firefox y Safari: <b>Storage</b>) → <b>Cookies</b> → <b>https://www.deezer.com</b>."},
-	"deezerStep3":     {"Copy the <b>Value</b> of the row named <b>arl</b> and paste it above. Send it to this phone with any chat or notes app.", "复制名为 <b>arl</b> 那一行的 <b>Value</b>，粘贴到上面。可以用聊天或备忘录 App 发到这台手机。", "複製名為 <b>arl</b> 那一列的 <b>Value</b>，貼到上面。可以用聊天或備忘錄 App 傳到這支手機。", "Copia el <b>Value</b> de la fila llamada <b>arl</b> y pégalo arriba. Pásalo a este teléfono con cualquier app de mensajería o de notas."},
-	"deezerNote":      {"Phone browsers cannot show this cookie, so this step needs a computer. FLAC needs a paid Deezer plan; free accounts get MP3.", "手机浏览器看不到这个 Cookie，所以这一步要用电脑。FLAC 需要 Deezer 付费会员，免费账号只有 MP3。", "手機瀏覽器看不到這個 Cookie，所以這一步要用電腦。FLAC 需要 Deezer 付費方案，免費帳號只有 MP3。", "Los navegadores del teléfono no muestran esta cookie, así que este paso necesita un ordenador. FLAC requiere un plan de pago de Deezer; las cuentas gratuitas obtienen MP3."},
-	"deezerUser":      {"Or link your profile (public playlists, no downloads)", "或者只绑定资料页（公开歌单，不能下载）", "或者只綁定個人頁面（公開歌單，不能下載）", "O vincula tu perfil (listas públicas, sin descargas)"},
-	"deezerUserPh":    {"Profile link, share link or user ID", "资料页链接、分享链接或用户 ID", "個人頁面連結、分享連結或使用者 ID", "Enlace del perfil, enlace compartido o ID de usuario"},
-	"deezerUserHow":   {"In the Deezer app open <b>Favourites</b>, tap your name, then <b>Share</b> → <b>Copy link</b>. Only public playlists show up.", "在 Deezer App 打开<b>收藏</b>，点你的名字，再点<b>分享</b> → <b>复制链接</b>。只显示公开歌单。", "在 Deezer App 開啟<b>收藏</b>，點你的名字，再點<b>分享</b> → <b>複製連結</b>。只顯示公開歌單。", "En la app de Deezer abre <b>Favoritos</b>, toca tu nombre y luego <b>Compartir</b> → <b>Copiar enlace</b>. Solo aparecen las listas públicas."},
-	"deezerBadARL":    {"That ARL is invalid or expired", "这个 ARL 无效或已过期", "這個 ARL 無效或已過期", "Ese ARL no es válido o ha caducado"},
-	"deezerBadUser":   {"No Deezer profile found", "没有找到这个 Deezer 资料页", "找不到這個 Deezer 個人頁面", "No se ha encontrado ningún perfil de Deezer"},
-	"deezerNoLists":   {"Could not read that profile's public playlists", "无法读取这个资料页的公开歌单", "無法讀取這個個人頁面的公開歌單", "No se han podido leer las listas públicas de ese perfil"},
-	"scIntro":         {"Enter your SoundCloud username or profile URL. Your likes and playlists appear on PRIME 4+ a few seconds later. No password, no Artist Pro and no API app needed.", "填写 SoundCloud 用户名或主页链接，几秒后点赞和歌单就会出现在本机上。不用密码，不用 Artist Pro，也不用申请 API。", "填寫 SoundCloud 使用者名稱或主頁連結，幾秒後按讚和歌單就會出現在本機上。不用密碼，不用 Artist Pro，也不用申請 API。", "Introduce tu nombre de usuario o la URL de tu perfil de SoundCloud. Tus me gusta y tus listas aparecen en PRIME 4+ unos segundos después. No hace falta contraseña, ni Artist Pro, ni una app de API."},
-	"scUserPh":        {"Enter your SoundCloud username or profile URL", "SoundCloud 用户名或主页链接", "SoundCloud 使用者名稱或主頁連結", "Nombre de usuario o URL del perfil de SoundCloud"},
-	"scHow":           {"In the SoundCloud app open your profile, tap <b>⋯</b> → <b>Share</b> → <b>Copy link</b>. Or use the name after soundcloud.com/ in your profile address.", "在 SoundCloud App 打开你的主页，点 <b>⋯</b> → <b>分享</b> → <b>复制链接</b>。也可以直接填主页地址里 soundcloud.com/ 后面的名字。", "在 SoundCloud App 開啟你的主頁，點 <b>⋯</b> → <b>分享</b> → <b>複製連結</b>。也可以直接填主頁網址裡 soundcloud.com/ 後面的名字。", "En la app de SoundCloud abre tu perfil y toca <b>⋯</b> → <b>Compartir</b> → <b>Copiar enlace</b>. O usa el nombre que va después de soundcloud.com/ en la dirección de tu perfil."},
-	"scAdvanced":      {"Advanced (private playlists only)", "高级（只有私密歌单才需要）", "進階（只有私人歌單才需要）", "Avanzado (solo para listas privadas)"},
-	"scTokenHow":      {"On a computer, log in at soundcloud.com, press F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b> and copy the value of <b>oauth_token</b> (it looks like 2-123456-…).", "在电脑上登录 soundcloud.com，按 F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b>，复制 <b>oauth_token</b> 的值（形如 2-123456-…）。", "在電腦上登入 soundcloud.com，按 F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b>，複製 <b>oauth_token</b> 的值（形如 2-123456-…）。", "En un ordenador, inicia sesión en soundcloud.com, pulsa F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b> y copia el valor de <b>oauth_token</b> (tiene la forma 2-123456-…)."},
-	"scTokenPh":       {"oauth_token (optional)", "oauth_token（可选）", "oauth_token（選填）", "oauth_token (opcional)"},
-	"scAppHow":        {"Own API app (optional): SoundCloud only lets Artist Pro accounts register apps at soundcloud.com/you/apps. If you have one, enter its Client ID and Secret.", "自有 API 应用（可选）：SoundCloud 只允许 Artist Pro 账号在 soundcloud.com/you/apps 注册应用。有的话填它的 Client ID 和 Secret。", "自有 API 應用（選填）：SoundCloud 只允許 Artist Pro 帳號在 soundcloud.com/you/apps 註冊應用。有的話填它的 Client ID 和 Secret。", "App de API propia (opcional): SoundCloud solo permite registrar apps en soundcloud.com/you/apps a las cuentas Artist Pro. Si tienes una, introduce su Client ID y su Secret."},
-	"scNote":          {"Only tracks SoundCloud lets you play in full are listed; Go+ previews are skipped.", "只列出 SoundCloud 允许完整播放的曲目，Go+ 试听片段会跳过。", "只列出 SoundCloud 允許完整播放的曲目，Go+ 試聽片段會略過。", "Solo se muestran las pistas que SoundCloud te deja reproducir completas; los fragmentos de Go+ se omiten."},
-	"scFailed":        {"Could not connect SoundCloud", "无法连接 SoundCloud", "無法連線 SoundCloud", "No se ha podido conectar SoundCloud"},
-	"scFailedHint":    {"Check the username or link. A pasted oauth_token may have expired.", "请检查用户名或链接；粘贴的 oauth_token 可能已过期。", "請檢查使用者名稱或連結；貼上的 oauth_token 可能已過期。", "Revisa el nombre de usuario o el enlace. Si pegaste un oauth_token, puede haber caducado."},
-	"bpIntro":         {"Log in with your Beatport account. PRIME 4+ keeps only the login token, never the password. Essential plays 128k streams, Advanced downloads 128k AAC, Professional downloads FLAC or 256k AAC.", "用 Beatport 账号登录。本机只保存登录令牌，不保存密码。Essential 播放 128k 流，Advanced 下载 128k AAC，Professional 下载 FLAC 或 256k AAC。", "用 Beatport 帳號登入。本機只儲存登入權杖，不儲存密碼。Essential 播放 128k 串流，Advanced 下載 128k AAC，Professional 下載 FLAC 或 256k AAC。", "Inicia sesión con tu cuenta de Beatport. PRIME 4+ solo guarda el token de sesión, nunca la contraseña. Essential reproduce streams a 128k, Advanced descarga AAC a 128k y Professional descarga FLAC o AAC a 256k."},
-	"bpUser":          {"Email or username", "邮箱或用户名", "電子郵件或使用者名稱", "Correo electrónico o nombre de usuario"},
-	"bpPassword":      {"Password", "密码", "密碼", "Contraseña"},
-	"bpAdvanced":      {"Advanced: paste a token", "高级：粘贴 Token", "進階：貼上 Token", "Avanzado: pegar un token"},
-	"bpTokenPh":       {"Token JSON or access token", "Token JSON 或 Access Token", "Token JSON 或 Access Token", "JSON del token o access token"},
-	"bpFailed":        {"Could not log in to Beatport", "无法登录 Beatport", "無法登入 Beatport", "No se ha podido iniciar sesión en Beatport"},
-	"bpFailedHint":    {"Check the email and password, or the token.", "请检查账号密码或 Token。", "請檢查帳號密碼或 Token。", "Revisa el correo y la contraseña, o el token."},
-	"spStep1":         {"Step 1: log in to Spotify and tap <b>Agree</b>.", "第 1 步：登录 Spotify，点<b>同意</b>。", "第 1 步：登入 Spotify，點<b>同意</b>。", "Paso 1: inicia sesión en Spotify y toca <b>Aceptar</b>."},
-	"spDeviceHint":    {"Confirm this device on Spotify. PRIME 4+ will sign in automatically.", "在 Spotify 确认此设备，本机随后会自动登录。", "在 Spotify 確認此裝置，本機隨後會自動登入。", "Confirma este dispositivo en Spotify. PRIME 4+ iniciará sesión automáticamente."},
-	"spOpen":          {"Open Spotify login", "打开 Spotify 登录", "開啟 Spotify 登入", "Abrir el inicio de sesión de Spotify"},
-	"spStep2":         {"Step 2: Spotify then opens a page starting with <b>127.0.0.1</b> that cannot load. That is expected. Copy the whole address from the address bar, come back to this tab, and paste it here.", "第 2 步：之后会打开一个以 <b>127.0.0.1</b> 开头、显示无法访问的页面，这是正常的。复制地址栏里的完整地址，回到这个页面粘贴到下面。", "第 2 步：之後會開啟一個以 <b>127.0.0.1</b> 開頭、顯示無法連線的頁面，這是正常的。複製網址列裡的完整網址，回到這個頁面貼到下面。", "Paso 2: después Spotify abre una página que empieza por <b>127.0.0.1</b> y que no carga. Es lo esperado. Copia la dirección completa de la barra de direcciones, vuelve a esta pestaña y pégala aquí."},
-	"spPaste":         {"Paste & Connect", "粘贴并连接", "貼上並連接", "Pegar y conectar"},
-	"spPastePh":       {"http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…"},
-	"spHelp":          {"Email code or a \"new device\" page on the way? Finish them; this page waits 30 minutes. On iPhone, long-press the address bar and choose Copy. Only the part with code= matters.", "中途要邮箱验证码或「新设备」确认？照做即可，这个页面会等 30 分钟。iPhone 上长按地址栏选「拷贝」。只要包含 code= 的那部分。", "中途要電子郵件驗證碼或「新裝置」確認？照做即可，這個頁面會等 30 分鐘。iPhone 上長按網址列選「拷貝」。只要包含 code= 的那部分。", "¿Te pide un código por correo o aparece una página de \"nuevo dispositivo\"? Complétalos; esta página espera 30 minutos. En iPhone, mantén pulsada la barra de direcciones y elige Copiar. Solo importa la parte con code=."},
-	"spLinksFailed":   {"Could not read these Spotify playlist links (public playlists/albums only)", "读取不了这些 Spotify 歌单链接（只支持公开歌单/专辑）", "讀取不了這些 Spotify 歌單連結（只支援公開歌單/專輯）", "No se han podido leer estos enlaces de listas de Spotify (solo listas o álbumes públicos)"},
-	"spLinks":         {"No account? Paste public playlist or album links instead:", "没有账号？可以直接粘贴公开歌单/专辑链接：", "沒有帳號？可以直接貼上公開歌單/專輯連結：", "¿Sin cuenta? Pega en su lugar enlaces de listas o álbumes públicos:"},
-	"spBadPaste":      {"No code= found in what you pasted", "粘贴的内容里没有 code=", "貼上的內容裡沒有 code=", "No se ha encontrado code= en lo que has pegado"},
-	"spOtherLogin":    {"That address belongs to another login. Open Spotify login again from this page.", "这个地址属于另一次登录，请在本页重新打开 Spotify 登录。", "這個網址屬於另一次登入，請在本頁重新開啟 Spotify 登入。", "Esa dirección pertenece a otro inicio de sesión. Vuelve a abrir el inicio de sesión de Spotify desde esta página."},
-	"amIntro":         {"Paste the link of any Apple Music playlist or album: no account needed. In the Music app tap <b>···</b> → <b>Share</b> → <b>Copy Link</b>.", "粘贴任意 Apple Music 歌单或专辑的链接，不需要账号。在“音乐”App 里点 <b>···</b> → <b>分享</b> → <b>拷贝链接</b>。", "貼上任意 Apple Music 歌單或專輯的連結，不需要帳號。在「音樂」App 裡點 <b>···</b> → <b>分享</b> → <b>拷貝連結</b>。", "Pega el enlace de cualquier lista o álbum de Apple Music: no hace falta cuenta. En la app Música toca <b>···</b> → <b>Compartir</b> → <b>Copiar enlace</b>."},
-	"amLinks":         {"Playlist or album links, one per line", "歌单或专辑链接，每行一个", "歌單或專輯連結，每行一個", "Enlaces de listas o álbumes, uno por línea"},
-	"amAudio":         {"enginex-amd downloads Apple Music lossless ALAC and converts it to FLAC for PRIME 4+. Sign in to the download helper on this page; playlist/library browsing uses the separate form.", "enginex-amd 下载 Apple Music 无损 ALAC 并转换为本机可用的 FLAC。请在本页登录下载助手；歌单和资料库浏览使用另一表单。", "enginex-amd 下載 Apple Music 無損 ALAC 並轉換為本機可用的 FLAC。請在本頁登入下載助手；歌單和資料庫瀏覽使用另一表單。", "enginex-amd descarga ALAC sin pérdidas de Apple Music y lo convierte a FLAC para PRIME 4+. Inicia sesión en el asistente aquí; la navegación de listas y biblioteca usa un formulario separado."},
-	"amLibrary":       {"Your library (optional)", "你的资料库（可选）", "你的資料庫（選填）", "Tu biblioteca (opcional)"},
-	"amLibraryHow":    {"On a computer, open music.apple.com in Chrome or Safari and sign in. Open the developer tools → Application (Storage) → Cookies → music.apple.com. Copy the whole value of <b>media-user-token</b> and paste it here.", "在电脑上用 Chrome 或 Safari 打开 music.apple.com 并登录。打开开发者工具 → Application（存储/Storage）→ Cookies → music.apple.com，复制 <b>media-user-token</b> 的完整值，粘贴到这里。", "在電腦上用 Chrome 或 Safari 開啟 music.apple.com 並登入。開啟開發者工具 → Application（儲存空間/Storage）→ Cookies → music.apple.com，複製 <b>media-user-token</b> 的完整值，貼到這裡。", "En un ordenador, abre music.apple.com en Chrome o Safari e inicia sesión. Abre las herramientas de desarrollo → Application (Storage) → Cookies → music.apple.com. Copia el valor completo de <b>media-user-token</b> y pégalo aquí."},
-	"amStorefront":    {"Store region (automatic from the links)", "商店地区（默认取链接里的地区）", "商店地區（預設取連結裡的地區）", "Región de la tienda (se detecta a partir de los enlaces)"},
-	"amAdvanced":      {"Your own Apple developer token", "自己的 Apple 开发者令牌", "自己的 Apple 開發者權杖", "Tu propio token de desarrollador de Apple"},
-	"amDevHow":        {"Optional. Without one PRIME 4+ uses the token of Apple's web player. With your own MusicKit token, this page also offers Sign in with Apple Music.", "可选。不填时本机使用 Apple 网页播放器的令牌。填入自己的 MusicKit 令牌后，本页还会出现“用 Apple Music 登录”。", "選填。不填時本機使用 Apple 網頁播放器的權杖。填入自己的 MusicKit 權杖後，本頁還會出現「用 Apple Music 登入」。", "Opcional. Sin él, PRIME 4+ usa el token del reproductor web de Apple. Con tu propio token de MusicKit, esta página ofrece también Iniciar sesión con Apple Music."},
-	"amSignIn":        {"Sign in with Apple Music", "用 Apple Music 登录", "用 Apple Music 登入", "Iniciar sesión con Apple Music"},
-	"amFallback":      {"Apple did not allow sign-in here. On a computer or phone, open music.apple.com, sign in, then run this bookmarklet (it copies your token) and paste the token below:", "Apple 不允许在这里登录。请在 music.apple.com 登录后运行下面的书签脚本（会复制你的令牌），再把令牌粘贴到下方：", "Apple 不允許在這裡登入。請在 music.apple.com 登入後執行下面的書籤腳本（會複製你的權杖），再把權杖貼到下方：", "Apple no ha permitido iniciar sesión aquí. En un ordenador o teléfono, abre music.apple.com, inicia sesión, ejecuta este bookmarklet (copia tu token) y pega el token abajo:"},
-	"amFailed":        {"Apple Music did not accept this", "Apple Music 没有接受", "Apple Music 沒有接受", "Apple Music no ha aceptado esto"},
-	"amFailedHint":    {"Check that each link opens in Apple Music and that the token was copied whole.", "请确认每个链接都能在 Apple Music 里打开，令牌也复制完整。", "請確認每個連結都能在 Apple Music 裡開啟，權杖也複製完整。", "Comprueba que cada enlace se abre en Apple Music y que el token se ha copiado entero."},
-	"spRefused":       {"Spotify refused this login. A code works only once: open Spotify login again.", "Spotify 拒绝了这次登录。code 只能用一次，请重新打开 Spotify 登录。", "Spotify 拒絕了這次登入。code 只能用一次，請重新開啟 Spotify 登入。", "Spotify ha rechazado este inicio de sesión. Un código solo sirve una vez: vuelve a abrir el inicio de sesión de Spotify."},
+	"spAudio":           {"Spotify login, playlists and search remain available. Direct Spotify audio is temporarily disabled. To play tracks, connect Deezer, NetEase, Beatport, Apple Music or SoundCloud on this deck for matching playback.", "Spotify 登录、歌单与搜索仍可用。原生音频暂时停用；播放前请在碟机登录 Deezer、网易云、Beatport、Apple Music 或 SoundCloud，以匹配播放曲目。", "Spotify 登入、歌單與搜尋仍可用。原生音訊暫時停用；播放前請在碟機登入 Deezer、網易雲、Beatport、Apple Music 或 SoundCloud，以比對播放曲目。", "El acceso, las listas y la búsqueda de Spotify siguen disponibles. El audio directo está desactivado temporalmente. Conecta Deezer, NetEase, Beatport, Apple Music o SoundCloud para reproducir las coincidencias."},
+	"amHelperTitle":     {"Download Helper Status", "下载助手状态", "下載助手狀態", "Estado del asistente de descarga"},
+	"amHelperReady":     {"Online · Signed in", "在线 · 已登录", "在線 · 已登入", "En línea · Sesión iniciada"},
+	"amHelperOffline":   {"Offline — check the helper connection", "离线，请检查助手连接", "離線，請檢查助手連線", "Sin conexión; revisa la conexión del asistente"},
+	"amHelperSetup":     {"Not configured. Enter your enginex-amd helper URL and token below.", "尚未配置下载助手，可在下方直接填写助手地址和 Token。", "尚未設定下載助手，可在下方直接填寫助手網址與 Token。", "Sin configurar. Introduce abajo la URL y el token del asistente enginex-amd."},
+	"amHelperTokPh":     {"Helper Token (optional)", "助手 Token（可选）", "助手 Token（選填）", "Token del asistente (opcional)"},
+	"amHelperSave":      {"Save Helper", "保存助手", "儲存助手", "Guardar asistente"},
+	"amHelperSignIn":    {"Online · Sign in required", "在线 · 需要登录", "在線 · 需要登入", "En línea · Se requiere iniciar sesión"},
+	"amHelperBusy":      {"Online · Signing in — refresh to check progress", "在线 · 正在登录，请刷新查看进度", "在線 · 正在登入，請重新整理查看進度", "En línea · Iniciando sesión; actualiza para ver el progreso"},
+	"amHelperCode":      {"Online · Enter your six-digit verification code", "在线 · 请输入六位验证码", "在線 · 請輸入六位驗證碼", "En línea · Introduce el código de verificación de seis dígitos"},
+	"amHelperOpen":      {"Open helper login page / QR code", "打开助手登录页／二维码", "開啟助手登入頁／QR Code", "Abrir la página de acceso o el código QR del asistente"},
+	"amHelperRetry":     {"Helper sign-in failed. Check the connection and credentials, then retry.", "助手登录失败，请检查连接和账号信息后重试。", "助手登入失敗，請檢查連線與帳號資訊後重試。", "No se pudo iniciar sesión en el asistente. Revisa la conexión y las credenciales e inténtalo de nuevo."},
+	"amHelperUser":      {"Apple ID", "Apple ID", "Apple ID", "Apple ID"},
+	"amHelperSubmit":    {"Sign in to helper", "登录助手", "登入助手", "Iniciar sesión en el asistente"},
+	"amHelperVerify":    {"Verify code", "验证", "驗證", "Verificar código"},
+	"amPrivacy":         {"Login details are sent only to Apple Music or your configured helper. The deck never saves the helper password.", "登录信息仅发送给 Apple Music 或已配置的助手；碟机不保存助手登录密码。", "登入資訊僅傳送給 Apple Music 或已設定的助手；碟機不儲存助手登入密碼。", "Los datos de acceso se envían solo a Apple Music o al asistente configurado. El deck nunca guarda la contraseña del asistente."},
+	"expired":           {"This QR code has expired", "二维码已失效", "QR Code 已失效", "Este código QR ha caducado"},
+	"expiredHint":       {"Open the QR code on the deck again.", "请在碟机屏幕上重新打开二维码。", "請在碟機螢幕上重新開啟 QR Code。", "Vuelve a abrir el código QR en el deck."},
+	"done":              {"Connected", "已连接", "已連接", "Conectado"},
+	"doneHint":          {"Go back to the deck. The QR code closes by itself and your playlists appear.", "回到碟机即可：二维码会自动关闭，歌单随后出现。", "回到碟機即可：QR Code 會自動關閉，歌單隨後出現。", "Vuelve al deck. El código QR se cierra solo y aparecen tus listas de reproducción."},
+	"retry":             {"Try again", "重试", "重試", "Reintentar"},
+	"connect":           {"Connect", "连接", "連接", "Conectar"},
+	"howTo":             {"Show me how", "查看教程", "查看教學", "Ver cómo se hace"},
+	"privacy":           {"Everything you enter stays on this deck.", "填写的内容只保存在这台碟机上。", "填寫的內容只儲存在這台碟機上。", "Todo lo que introduces se queda en este deck."},
+	"open":              {"Connect %s", "连接 %s", "連接 %s", "Conectar %s"},
+	"wdIntro":           {"Add the WebDAV servers to browse on the deck. Each one is its own entry in Sources, under its name.", "添加要在碟机上浏览的 WebDAV 服务器，每个服务器以它的名称在来源里单独列出。", "新增要在碟機上瀏覽的 WebDAV 伺服器，每個伺服器以它的名稱在來源裡單獨列出。", "Añade los servidores WebDAV que quieres explorar en el deck. Cada uno aparece en Fuente con su nombre."},
+	"nasIntro":          {"Add the NAS (SMB) servers to browse on the deck. Each one is its own entry in Sources, under its name.", "添加要在碟机上浏览的 NAS（SMB）服务器，每个服务器以它的名称在来源里单独列出。", "新增要在碟機上瀏覽的 NAS（SMB）伺服器，每個伺服器以它的名稱在來源裡單獨列出。", "Añade los servidores NAS (SMB) que quieres explorar en el deck. Cada uno aparece en Fuente con su nombre."},
+	"nasURL":            {"Address (smb://host/share/folder)", "地址（smb://主机/共享/文件夹）", "位址（smb://主機/共享/資料夾）", "Dirección (smb://servidor/recurso/carpeta)"},
+	"nasBadURL":         {"Enter the server address with smb://", "请填写以 smb:// 开头的服务器地址", "請填寫以 smb:// 開頭的伺服器位址", "Escribe la dirección del servidor con smb://"},
+	"wdName":            {"Name (optional)", "名称（可选）", "名稱（選填）", "Nombre (opcional)"},
+	"wdURL":             {"Address (https://host/folder)", "地址（https://主机/文件夹）", "位址（https://主機/資料夾）", "Dirección (https://servidor/carpeta)"},
+	"wdUser":            {"Username", "用户名", "使用者名稱", "Usuario"},
+	"wdPassword":        {"Password", "密码", "密碼", "Contraseña"},
+	"wdKeep":            {"Password (empty keeps it while the address stays the same)", "密码（地址不变时留空则不变）", "密碼（位址不變時留空則不變）", "Contraseña (vacía la conserva si la dirección no cambia)"},
+	"wdAdd":             {"Add server", "添加服务器", "新增伺服器", "Añadir servidor"},
+	"wdSave":            {"Save", "保存", "儲存", "Guardar"},
+	"wdRemove":          {"Remove", "移除", "移除", "Eliminar"},
+	"wdSaved":           {"Saved", "已保存", "已儲存", "Guardado"},
+	"wdSavedHint":       {"Go back to the deck. The QR code closes by itself.", "回到碟机即可：二维码会自动关闭。", "回到碟機即可：QR Code 會自動關閉。", "Vuelve al deck. El código QR se cierra solo."},
+	"wdBadURL":          {"Enter the server address with http:// or https://", "请填写以 http:// 或 https:// 开头的服务器地址", "請填寫以 http:// 或 https:// 開頭的伺服器位址", "Escribe la dirección del servidor con http:// o https://"},
+	"wdDuplicate":       {"This server is already added", "这个服务器已经添加过", "這個伺服器已經新增過", "Este servidor ya está añadido"},
+	"wdFull":            {"No more servers can be added", "不能再添加更多服务器", "無法再新增更多伺服器", "No se pueden añadir más servidores"},
+	"wdGone":            {"This server is no longer in the list", "这个服务器已不在列表中", "這個伺服器已不在列表中", "Este servidor ya no está en la lista"},
+	"wdNotDAV":          {"This address is not a WebDAV server", "这个地址不是 WebDAV 服务器", "這個位址不是 WebDAV 伺服器", "Esta dirección no es un servidor WebDAV"},
+	"wdFailed":          {"Could not save", "未能保存", "未能儲存", "No se ha podido guardar"},
+	"badForm":           {"Please fill in one of the fields", "请至少填写一项", "請至少填寫一項", "Rellena al menos uno de los campos"},
+	"deezerFLAC":        {"Enter your Deezer ARL to recognise your account and playlists automatically and enable lossless FLAC downloads.", "填入您的 Deezer ARL 即可自动识别账号歌单并启用 FLAC 无损下载。", "填入您的 Deezer ARL 即可自動識別帳號歌單並啟用 FLAC 無損下載。", "Introduce tu ARL de Deezer para reconocer tu cuenta y tus listas automáticamente y activar las descargas FLAC sin pérdidas."},
+	"deezerARL":         {"Log in with your ARL (recommended)", "用 ARL 登录（推荐）", "用 ARL 登入（推薦）", "Inicia sesión con tu ARL (recomendado)"},
+	"deezerARLPh":       {"Paste your ARL (192 characters)", "粘贴 ARL（192 个字符）", "貼上 ARL（192 個字元）", "Pega tu ARL (192 caracteres)"},
+	"deezerStep1":       {"On a computer, open deezer.com and log in.", "在电脑上打开 deezer.com 并登录。", "在電腦上開啟 deezer.com 並登入。", "En un ordenador, abre deezer.com e inicia sesión."},
+	"deezerOpen":        {"Open deezer.com", "打开 deezer.com", "開啟 deezer.com", "Abrir deezer.com"},
+	"deezerStep2":       {"Press F12 (Mac: Option+Command+I). Go to <b>Application</b> (Firefox and Safari: <b>Storage</b>) → <b>Cookies</b> → <b>https://www.deezer.com</b>.", "按 F12（Mac：Option+Command+I），打开 <b>Application</b>（Firefox、Safari 叫 <b>存储/Storage</b>）→ <b>Cookies</b> → <b>https://www.deezer.com</b>。", "按 F12（Mac：Option+Command+I），開啟 <b>Application</b>（Firefox、Safari 叫 <b>儲存空間/Storage</b>）→ <b>Cookies</b> → <b>https://www.deezer.com</b>。", "Pulsa F12 (Mac: Option+Command+I). Ve a <b>Application</b> (Firefox y Safari: <b>Storage</b>) → <b>Cookies</b> → <b>https://www.deezer.com</b>."},
+	"deezerStep3":       {"Copy the <b>Value</b> of the row named <b>arl</b> and paste it above. Send it to this phone with any chat or notes app.", "复制名为 <b>arl</b> 那一行的 <b>Value</b>，粘贴到上面。可以用聊天或备忘录 App 发到这台手机。", "複製名為 <b>arl</b> 那一列的 <b>Value</b>，貼到上面。可以用聊天或備忘錄 App 傳到這支手機。", "Copia el <b>Value</b> de la fila llamada <b>arl</b> y pégalo arriba. Pásalo a este teléfono con cualquier app de mensajería o de notas."},
+	"deezerNote":        {"Phone browsers cannot show this cookie, so this step needs a computer. FLAC needs a paid Deezer plan; free accounts get MP3.", "手机浏览器看不到这个 Cookie，所以这一步要用电脑。FLAC 需要 Deezer 付费会员，免费账号只有 MP3。", "手機瀏覽器看不到這個 Cookie，所以這一步要用電腦。FLAC 需要 Deezer 付費方案，免費帳號只有 MP3。", "Los navegadores del teléfono no muestran esta cookie, así que este paso necesita un ordenador. FLAC requiere un plan de pago de Deezer; las cuentas gratuitas obtienen MP3."},
+	"deezerUser":        {"Or link your profile (public playlists, no downloads)", "或者只绑定资料页（公开歌单，不能下载）", "或者只綁定個人頁面（公開歌單，不能下載）", "O vincula tu perfil (listas públicas, sin descargas)"},
+	"deezerUserPh":      {"Profile link, share link or user ID", "资料页链接、分享链接或用户 ID", "個人頁面連結、分享連結或使用者 ID", "Enlace del perfil, enlace compartido o ID de usuario"},
+	"deezerUserHow":     {"In the Deezer app open <b>Favourites</b>, tap your name, then <b>Share</b> → <b>Copy link</b>. Only public playlists show up.", "在 Deezer App 打开<b>收藏</b>，点你的名字，再点<b>分享</b> → <b>复制链接</b>。只显示公开歌单。", "在 Deezer App 開啟<b>收藏</b>，點你的名字，再點<b>分享</b> → <b>複製連結</b>。只顯示公開歌單。", "En la app de Deezer abre <b>Favoritos</b>, toca tu nombre y luego <b>Compartir</b> → <b>Copiar enlace</b>. Solo aparecen las listas públicas."},
+	"deezerBadARL":      {"That ARL is invalid or expired", "这个 ARL 无效或已过期", "這個 ARL 無效或已過期", "Ese ARL no es válido o ha caducado"},
+	"deezerBadUser":     {"No Deezer profile found", "没有找到这个 Deezer 资料页", "找不到這個 Deezer 個人頁面", "No se ha encontrado ningún perfil de Deezer"},
+	"deezerNoLists":     {"Could not read that profile's public playlists", "无法读取这个资料页的公开歌单", "無法讀取這個個人頁面的公開歌單", "No se han podido leer las listas públicas de ese perfil"},
+	"deezerFamilyTitle": {"Choose your Deezer profile", "选择你的 Deezer 资料页", "選擇你的 Deezer 個人頁面", "Elige tu perfil de Deezer"},
+	"deezerFamilyHint":  {"This Deezer Family ARL has multiple profiles. Tap the one whose playlists should appear on the deck.", "这个 Deezer 家庭版 ARL 包含多个资料页。请点击要在碟机上同步歌单的资料页。", "這個 Deezer 家庭方案 ARL 包含多個個人頁面。請點選要在播放機上同步歌單的個人頁面。", "Este ARL de Deezer Family tiene varios perfiles. Toca el que quieres mostrar en el deck."},
+	"deezerProfileBtn":  {"Profile %s", "资料页 %s", "個人頁面 %s", "Perfil %s"},
+	"deezerBack":        {"Use a different ARL or profile link", "改用其他 ARL 或资料页链接", "改用其他 ARL 或個人頁面連結", "Usar otro ARL o enlace de perfil"},
+	"deezerBadProfile":  {"That profile is not part of this Deezer login session", "该资料页不属于当前 Deezer 登录会话", "該個人頁面不屬於目前的 Deezer 登入工作階段", "Ese perfil no pertenece a esta sesión de Deezer"},
+	"scIntro":           {"Enter your SoundCloud username or profile URL. Your likes and playlists appear on the deck a few seconds later. No password, no Artist Pro and no API app needed.", "填写 SoundCloud 用户名或主页链接，几秒后点赞和歌单就会出现在碟机上。不用密码，不用 Artist Pro，也不用申请 API。", "填寫 SoundCloud 使用者名稱或主頁連結，幾秒後按讚和歌單就會出現在碟機上。不用密碼，不用 Artist Pro，也不用申請 API。", "Introduce tu nombre de usuario o la URL de tu perfil de SoundCloud. Tus me gusta y tus listas aparecen en el deck unos segundos después. No hace falta contraseña, ni Artist Pro, ni una app de API."},
+	"scUserPh":          {"Enter your SoundCloud username or profile URL", "SoundCloud 用户名或主页链接", "SoundCloud 使用者名稱或主頁連結", "Nombre de usuario o URL del perfil de SoundCloud"},
+	"scHow":             {"In the SoundCloud app open your profile, tap <b>⋯</b> → <b>Share</b> → <b>Copy link</b>. Or use the name after soundcloud.com/ in your profile address.", "在 SoundCloud App 打开你的主页，点 <b>⋯</b> → <b>分享</b> → <b>复制链接</b>。也可以直接填主页地址里 soundcloud.com/ 后面的名字。", "在 SoundCloud App 開啟你的主頁，點 <b>⋯</b> → <b>分享</b> → <b>複製連結</b>。也可以直接填主頁網址裡 soundcloud.com/ 後面的名字。", "En la app de SoundCloud abre tu perfil y toca <b>⋯</b> → <b>Compartir</b> → <b>Copiar enlace</b>. O usa el nombre que va después de soundcloud.com/ en la dirección de tu perfil."},
+	"scAdvanced":        {"Advanced (private playlists only)", "高级（只有私密歌单才需要）", "進階（只有私人歌單才需要）", "Avanzado (solo para listas privadas)"},
+	"scTokenHow":        {"On a computer, log in at soundcloud.com, press F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b> and copy the value of <b>oauth_token</b> (a JWT starting with <code>eyJ…</code>, or legacy <code>2-123456-…</code>). Browser JWT tokens expire periodically and cannot auto-refresh here; for SoundCloud Go+ playback, use Engine's built-in <b>SoundCloud</b> source.", "在电脑上登录 soundcloud.com，按 F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b>，复制 <b>oauth_token</b> 的值（以 <code>eyJ…</code> 开头的 JWT 或旧版 <code>2-123456-…</code>）。浏览器 JWT 令牌会定期过期且无法自动刷新；如需播放 SoundCloud Go+ 曲目，请使用系统自带的 <b>SoundCloud</b> 音源。", "在電腦上登入 soundcloud.com，按 F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b>，複製 <b>oauth_token</b> 的值（以 <code>eyJ…</code> 開頭的 JWT 或舊版 <code>2-123456-…</code>）。瀏覽器 JWT 權杖會定期過期且無法自動更新；如需播放 SoundCloud Go+ 曲目，請使用系統內建的 <b>SoundCloud</b> 音源。", "En un ordenador, inicia sesión en soundcloud.com, pulsa F12 → <b>Application</b> → <b>Cookies</b> → <b>https://soundcloud.com</b> y copia el valor de <b>oauth_token</b> (un JWT que empieza por <code>eyJ…</code>, o el formato anterior <code>2-123456-…</code>). Los tokens JWT del navegador caducan periódicamente y no se renuevan aquí; para reproducir pistas de SoundCloud Go+, usa la fuente integrada <b>SoundCloud</b> de Engine."},
+	"scTokenPh":         {"oauth_token (optional)", "oauth_token（可选）", "oauth_token（選填）", "oauth_token (opcional)"},
+	"scAppHow":          {"Own API app (optional): SoundCloud only lets Artist Pro accounts register apps at soundcloud.com/you/apps. If you have one, enter its Client ID and Secret.", "自有 API 应用（可选）：SoundCloud 只允许 Artist Pro 账号在 soundcloud.com/you/apps 注册应用。有的话填它的 Client ID 和 Secret。", "自有 API 應用（選填）：SoundCloud 只允許 Artist Pro 帳號在 soundcloud.com/you/apps 註冊應用。有的話填它的 Client ID 和 Secret。", "App de API propia (opcional): SoundCloud solo permite registrar apps en soundcloud.com/you/apps a las cuentas Artist Pro. Si tienes una, introduce su Client ID y su Secret."},
+	"scNote":            {"Free tracks and DJ sets play directly. SoundCloud Go+ tracks on the web API are preview-only or DRM-encrypted (never decrypted); use Engine's built-in SoundCloud source for Go+, or connect another streaming service.", "免费曲目和 DJ Set 可直接播放。SoundCloud Go+ 曲目在网页接口仅提供试听或加密流（不解密 DRM）；播放 Go+ 请使用系统自带的 SoundCloud 音源，或连接其他流媒体。", "免費曲目和 DJ Set 可直接播放。SoundCloud Go+ 曲目在網頁介面僅提供試聽或加密串流（不解密 DRM）；播放 Go+ 請使用系統內建的 SoundCloud 音源，或連線其他串流服務。", "Las pistas gratuitas y sesiones de DJ se reproducen directamente. Las pistas de SoundCloud Go+ en la API web son solo vista previa o están cifradas (sin descifrar DRM); usa el SoundCloud integrado de Engine para Go+ o conecta otro servicio."},
+	"scFailed":          {"Could not connect SoundCloud", "无法连接 SoundCloud", "無法連線 SoundCloud", "No se ha podido conectar SoundCloud"},
+	"scFailedHint":      {"Check the username or link. A pasted oauth_token may have expired.", "请检查用户名或链接；粘贴的 oauth_token 可能已过期。", "請檢查使用者名稱或連結；貼上的 oauth_token 可能已過期。", "Revisa el nombre de usuario o el enlace. Si pegaste un oauth_token, puede haber caducado."},
+	"scExpiredHint":     {"That oauth_token is expired or rejected by SoundCloud. Copy a fresh oauth_token from soundcloud.com, or use Engine's built-in SoundCloud source for Go+.", "该 oauth_token 已过期或被 SoundCloud 拒绝。请从 soundcloud.com 重新复制最新的 oauth_token，或使用系统自带的 SoundCloud 音源播放 Go+。", "該 oauth_token 已過期或被 SoundCloud 拒絕。請從 soundcloud.com 重新複製最新的 oauth_token，或使用系統內建的 SoundCloud 音源播放 Go+。", "Ese oauth_token ha caducado o fue rechazado por SoundCloud. Copia un oauth_token reciente desde soundcloud.com o usa el SoundCloud integrado de Engine para Go+."},
+	"bpIntro":           {"Log in with your Beatport account. The deck keeps only the login token, never the password. Essential plays 128k streams, Advanced downloads 128k AAC, Professional downloads FLAC or 256k AAC.", "用 Beatport 账号登录。碟机只保存登录令牌，不保存密码。Essential 播放 128k 流，Advanced 下载 128k AAC，Professional 下载 FLAC 或 256k AAC。", "用 Beatport 帳號登入。碟機只儲存登入權杖，不儲存密碼。Essential 播放 128k 串流，Advanced 下載 128k AAC，Professional 下載 FLAC 或 256k AAC。", "Inicia sesión con tu cuenta de Beatport. El deck solo guarda el token de sesión, nunca la contraseña. Essential reproduce streams a 128k, Advanced descarga AAC a 128k y Professional descarga FLAC o AAC a 256k."},
+	"bpUser":            {"Email or username", "邮箱或用户名", "電子郵件或使用者名稱", "Correo electrónico o nombre de usuario"},
+	"bpPassword":        {"Password", "密码", "密碼", "Contraseña"},
+	"bpAdvanced":        {"Advanced: paste a token", "高级：粘贴 Token", "進階：貼上 Token", "Avanzado: pegar un token"},
+	"bpTokenPh":         {"Token JSON or access token", "Token JSON 或 Access Token", "Token JSON 或 Access Token", "JSON del token o access token"},
+	"bpFailed":          {"Could not log in to Beatport", "无法登录 Beatport", "無法登入 Beatport", "No se ha podido iniciar sesión en Beatport"},
+	"bpFailedHint":      {"Check the email and password, or the token.", "请检查账号密码或 Token。", "請檢查帳號密碼或 Token。", "Revisa el correo y la contraseña, o el token."},
+	"spStep1":           {"Step 1: log in to Spotify and tap <b>Agree</b>.", "第 1 步：登录 Spotify，点<b>同意</b>。", "第 1 步：登入 Spotify，點<b>同意</b>。", "Paso 1: inicia sesión en Spotify y toca <b>Aceptar</b>."},
+	"spDeviceHint":      {"Confirm this device on Spotify. The deck will sign in automatically.", "在 Spotify 确认此设备，播放器随后会自动登录。", "在 Spotify 確認此裝置，播放器隨後會自動登入。", "Confirma este dispositivo en Spotify. El deck iniciará sesión automáticamente."},
+	"spOpen":            {"Open Spotify login", "打开 Spotify 登录", "開啟 Spotify 登入", "Abrir el inicio de sesión de Spotify"},
+	"spStep2":           {"Step 2: Spotify then opens a page starting with <b>127.0.0.1</b> that cannot load. That is expected. Copy the whole address from the address bar, come back to this tab, and paste it here.", "第 2 步：之后会打开一个以 <b>127.0.0.1</b> 开头、显示无法访问的页面，这是正常的。复制地址栏里的完整地址，回到这个页面粘贴到下面。", "第 2 步：之後會開啟一個以 <b>127.0.0.1</b> 開頭、顯示無法連線的頁面，這是正常的。複製網址列裡的完整網址，回到這個頁面貼到下面。", "Paso 2: después Spotify abre una página que empieza por <b>127.0.0.1</b> y que no carga. Es lo esperado. Copia la dirección completa de la barra de direcciones, vuelve a esta pestaña y pégala aquí."},
+	"spPaste":           {"Paste & Connect", "粘贴并连接", "貼上並連接", "Pegar y conectar"},
+	"spPastePh":         {"http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…", "http://127.0.0.1:8080/oauth/spotify/callback?code=…"},
+	"spHelp":            {"Email code or a \"new device\" page on the way? Finish them; this page waits 30 minutes. On iPhone, long-press the address bar and choose Copy. Only the part with code= matters.", "中途要邮箱验证码或「新设备」确认？照做即可，这个页面会等 30 分钟。iPhone 上长按地址栏选「拷贝」。只要包含 code= 的那部分。", "中途要電子郵件驗證碼或「新裝置」確認？照做即可，這個頁面會等 30 分鐘。iPhone 上長按網址列選「拷貝」。只要包含 code= 的那部分。", "¿Te pide un código por correo o aparece una página de \"nuevo dispositivo\"? Complétalos; esta página espera 30 minutos. En iPhone, mantén pulsada la barra de direcciones y elige Copiar. Solo importa la parte con code=."},
+	"spLinksFailed":     {"Could not read these Spotify playlist links (public playlists/albums only)", "读取不了这些 Spotify 歌单链接（只支持公开歌单/专辑）", "讀取不了這些 Spotify 歌單連結（只支援公開歌單/專輯）", "No se han podido leer estos enlaces de listas de Spotify (solo listas o álbumes públicos)"},
+	"spLinks":           {"No account? Paste public playlist or album links instead:", "没有账号？可以直接粘贴公开歌单/专辑链接：", "沒有帳號？可以直接貼上公開歌單/專輯連結：", "¿Sin cuenta? Pega en su lugar enlaces de listas o álbumes públicos:"},
+	"spBadPaste":        {"No code= found in what you pasted", "粘贴的内容里没有 code=", "貼上的內容裡沒有 code=", "No se ha encontrado code= en lo que has pegado"},
+	"spOtherLogin":      {"That address belongs to another login. Open Spotify login again from this page.", "这个地址属于另一次登录，请在本页重新打开 Spotify 登录。", "這個網址屬於另一次登入，請在本頁重新開啟 Spotify 登入。", "Esa dirección pertenece a otro inicio de sesión. Vuelve a abrir el inicio de sesión de Spotify desde esta página."},
+	"amIntro":           {"Paste the link of any Apple Music playlist or album: no account needed. In the Music app tap <b>···</b> → <b>Share</b> → <b>Copy Link</b>.", "粘贴任意 Apple Music 歌单或专辑的链接，不需要账号。在“音乐”App 里点 <b>···</b> → <b>分享</b> → <b>拷贝链接</b>。", "貼上任意 Apple Music 歌單或專輯的連結，不需要帳號。在「音樂」App 裡點 <b>···</b> → <b>分享</b> → <b>拷貝連結</b>。", "Pega el enlace de cualquier lista o álbum de Apple Music: no hace falta cuenta. En la app Música toca <b>···</b> → <b>Compartir</b> → <b>Copiar enlace</b>."},
+	"amLinks":           {"Playlist or album links, one per line", "歌单或专辑链接，每行一个", "歌單或專輯連結，每行一個", "Enlaces de listas o álbumes, uno por línea"},
+	"amAudio":           {"enginex-amd downloads Apple Music lossless ALAC and converts it to FLAC for the deck. Sign in to the download helper on this page; playlist/library browsing uses the separate form.", "enginex-amd 下载 Apple Music 无损 ALAC 并转换为碟机可用的 FLAC。请在本页登录下载助手；歌单和资料库浏览使用另一表单。", "enginex-amd 下載 Apple Music 無損 ALAC 並轉換為碟機可用的 FLAC。請在本頁登入下載助手；歌單和資料庫瀏覽使用另一表單。", "enginex-amd descarga ALAC sin pérdidas de Apple Music y lo convierte a FLAC para el deck. Inicia sesión en el asistente aquí; la navegación de listas y biblioteca usa un formulario separado."},
+	"amLibrary":         {"Your library (optional)", "你的资料库（可选）", "你的資料庫（選填）", "Tu biblioteca (opcional)"},
+	"amLibraryHow":      {"On a computer, open music.apple.com in Chrome or Safari and sign in. Open the developer tools → Application (Storage) → Cookies → music.apple.com. Copy the whole value of <b>media-user-token</b> and paste it here.", "在电脑上用 Chrome 或 Safari 打开 music.apple.com 并登录。打开开发者工具 → Application（存储/Storage）→ Cookies → music.apple.com，复制 <b>media-user-token</b> 的完整值，粘贴到这里。", "在電腦上用 Chrome 或 Safari 開啟 music.apple.com 並登入。開啟開發者工具 → Application（儲存空間/Storage）→ Cookies → music.apple.com，複製 <b>media-user-token</b> 的完整值，貼到這裡。", "En un ordenador, abre music.apple.com en Chrome o Safari e inicia sesión. Abre las herramientas de desarrollo → Application (Storage) → Cookies → music.apple.com. Copia el valor completo de <b>media-user-token</b> y pégalo aquí."},
+	"amStorefront":      {"Store region (automatic from the links)", "商店地区（默认取链接里的地区）", "商店地區（預設取連結裡的地區）", "Región de la tienda (se detecta a partir de los enlaces)"},
+	"amAdvanced":        {"Your own Apple developer token", "自己的 Apple 开发者令牌", "自己的 Apple 開發者權杖", "Tu propio token de desarrollador de Apple"},
+	"amDevHow":          {"Optional. Without one the deck uses the token of Apple's web player. With your own MusicKit token, this page also offers Sign in with Apple Music.", "可选。不填时碟机使用 Apple 网页播放器的令牌。填入自己的 MusicKit 令牌后，本页还会出现“用 Apple Music 登录”。", "選填。不填時碟機使用 Apple 網頁播放器的權杖。填入自己的 MusicKit 權杖後，本頁還會出現「用 Apple Music 登入」。", "Opcional. Sin él, el deck usa el token del reproductor web de Apple. Con tu propio token de MusicKit, esta página ofrece también Iniciar sesión con Apple Music."},
+	"amSignIn":          {"Sign in with Apple Music", "用 Apple Music 登录", "用 Apple Music 登入", "Iniciar sesión con Apple Music"},
+	"amFallback":        {"Apple did not allow sign-in here. On a computer or phone, open music.apple.com, sign in, then run this bookmarklet (it copies your token) and paste the token below:", "Apple 不允许在这里登录。请在 music.apple.com 登录后运行下面的书签脚本（会复制你的令牌），再把令牌粘贴到下方：", "Apple 不允許在這裡登入。請在 music.apple.com 登入後執行下面的書籤腳本（會複製你的權杖），再把權杖貼到下方：", "Apple no ha permitido iniciar sesión aquí. En un ordenador o teléfono, abre music.apple.com, inicia sesión, ejecuta este bookmarklet (copia tu token) y pega el token abajo:"},
+	"amFailed":          {"Apple Music did not accept this", "Apple Music 没有接受", "Apple Music 沒有接受", "Apple Music no ha aceptado esto"},
+	"amFailedHint":      {"Check that each link opens in Apple Music and that the token was copied whole.", "请确认每个链接都能在 Apple Music 里打开，令牌也复制完整。", "請確認每個連結都能在 Apple Music 裡開啟，權杖也複製完整。", "Comprueba que cada enlace se abre en Apple Music y que el token se ha copiado entero."},
+	"spRefused":         {"Spotify refused this login. A code works only once: open Spotify login again.", "Spotify 拒绝了这次登录。code 只能用一次，请重新打开 Spotify 登录。", "Spotify 拒絕了這次登入。code 只能用一次，請重新開啟 Spotify 登入。", "Spotify ha rechazado este inicio de sesión. Un código solo sirve una vez: vuelve a abrir el inicio de sesión de Spotify."},
 }
 
 func tr(lang int, key string) string {
@@ -190,19 +196,27 @@ func phonePage(w http.ResponseWriter, r *http.Request, body string) {
 }
 
 // phoneAction is where a page posts back, keeping the token and the language.
-func phoneAction(r *http.Request, flow *loginFlow) string {
-	q := url.Values{"t": {flow.token}, "lang": {phoneLangs[phoneLang(r)].id}}
-	return "/m/" + flow.Provider + "?" + q.Encode()
+func (s *Server) phoneAction(r *http.Request, flow *loginFlow) string {
+	s.mu.Lock()
+	tok, provider := flow.token, flow.Provider
+	s.mu.Unlock()
+	q := url.Values{"t": {tok}, "lang": {phoneLangs[phoneLang(r)].id}}
+	return "/m/" + provider + "?" + q.Encode()
 }
 
-func phoneMessage(w http.ResponseWriter, r *http.Request, flow *loginFlow, title, hint string) {
+func (s *Server) phoneMessage(w http.ResponseWriter, r *http.Request, flow *loginFlow, title, hint string) {
 	lang := phoneLang(r)
 	body := "<h2>" + html.EscapeString(title) + "</h2>"
 	if hint != "" {
 		body += "<p>" + html.EscapeString(hint) + "</p>"
 	}
-	if flow != nil && flow.token != "" {
-		body += `<a class="b" href="` + html.EscapeString(phoneAction(r, flow)) + `">` + tr(lang, "retry") + `</a>`
+	if flow != nil {
+		s.mu.Lock()
+		hasTok := flow.token != ""
+		s.mu.Unlock()
+		if hasTok {
+			body += `<a class="b" href="` + html.EscapeString(s.phoneAction(r, flow)) + `">` + tr(lang, "retry") + `</a>`
+		}
 	}
 	phonePage(w, r, body)
 }
@@ -224,6 +238,35 @@ func deezerPhonePage(lang int, action string) string {
 		`<h3>` + tr(lang, "deezerUser") + `</h3><form method="post" action="` + a + `"><input name="user" placeholder="` + tr(lang, "deezerUserPh") + `" autocomplete="off" autocapitalize="off"><button>` + tr(lang, "connect") + `</button></form>` +
 		`<details><summary>` + tr(lang, "howTo") + `</summary><p>` + tr(lang, "deezerUserHow") + `</p></details>` +
 		`<small>` + tr(lang, "privacy") + `</small>`
+}
+
+func deezerFamilyPage(lang int, action string, profiles []providers.DeezerProfile) string {
+	a := html.EscapeString(action)
+	resetURL := action
+	if u, err := url.Parse(action); err == nil {
+		q := u.Query()
+		q.Set("reset", "1")
+		u.RawQuery = q.Encode()
+		resetURL = u.String()
+	} else {
+		resetURL += "&reset=1"
+	}
+	var b strings.Builder
+	b.WriteString(phoneHeading(lang, "deezer") +
+		`<h3>` + tr(lang, "deezerFamilyTitle") + `</h3>` +
+		`<p class="note">` + tr(lang, "deezerFamilyHint") + `</p>`)
+	for _, p := range profiles {
+		label := strings.TrimSpace(p.Name)
+		if label != "" {
+			label = label + " (" + p.ID + ")"
+		} else {
+			label = strings.Replace(tr(lang, "deezerProfileBtn"), "%s", p.ID, 1)
+		}
+		b.WriteString(`<form method="post" action="` + a + `"><input type="hidden" name="profile" value="` + html.EscapeString(p.ID) + `"><button>` + html.EscapeString(label) + `</button></form>`)
+	}
+	b.WriteString(`<a class="b alt" href="` + html.EscapeString(resetURL) + `">` + tr(lang, "deezerBack") + `</a>` +
+		`<small>` + tr(lang, "privacy") + `</small>`)
+	return b.String()
 }
 
 func soundCloudPhonePage(lang int, action string) string {

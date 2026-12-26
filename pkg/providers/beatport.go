@@ -24,21 +24,31 @@ import (
 const (
 	defaultBeatportAPI = "https://api.beatport.com/v4"
 	// BeatportClientID is the public client of Beatport's own API documentation page.
-	BeatportClientID    = "ryZ8LuyQVPqbK2mBX2Hwt4qSMtnWuTYSqBPO92yQ"
-	beatportTokenMargin = 300 * time.Second
-	beatportChartPrefix = "chart:"
-	beatportListLimit   = 2000
+	BeatportClientID      = "ryZ8LuyQVPqbK2mBX2Hwt4qSMtnWuTYSqBPO92yQ"
+	beatportTokenMargin   = 300 * time.Second
+	beatportChartPrefix   = "chart:"
+	beatportCuratedPrefix = "curated:"
+	beatportListLimit     = 2000
 	// Beatport's edge turns away Go's default client name.
 	beatportUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
 )
 
-var errBeatportNoDownload = errors.New("beatport: no download for this subscription")
+var (
+	errBeatportNoDownload = errors.New("beatport: no download for this subscription")
+	// ErrBeatportSubscriptionRequired is returned when Beatport refuses both
+	// file download and HLS stream playback (HTTP 403) because the account has
+	// no active Beatport Streaming plan (Essential, Advanced, or Professional) (#459).
+	ErrBeatportSubscriptionRequired = errors.New("Beatport Streaming subscription required to play tracks (Essential, Advanced, or Professional)")
+)
 
 // BeatportToken is an account login. Expiry is zero when unknown (a pasted token).
 type BeatportToken struct {
 	Access  string    `json:"access_token"`
 	Refresh string    `json:"refresh_token,omitempty"`
 	Expiry  time.Time `json:"expiry,omitzero"`
+	// LoginID stays with one login through its renewals and is never sent to Beatport,
+	// whose token names no account.
+	LoginID string `json:"login_id,omitempty"`
 }
 
 // ParseBeatportToken reads a pasted token: the JSON Beatport's token endpoint
@@ -73,10 +83,25 @@ type Beatport struct {
 	HTTP    *http.Client
 	Path    string
 
-	refreshMu sync.Mutex
 	mu        sync.Mutex
+	refreshCh chan struct{} // lazily allocated 1-slot semaphore for context-cancellable token refresh (#451)
 	loaded    bool
 	tok       BeatportToken
+}
+
+func (b *Beatport) lockRefresh(ctx context.Context) (func(), error) {
+	b.mu.Lock()
+	if b.refreshCh == nil {
+		b.refreshCh = make(chan struct{}, 1)
+	}
+	ch := b.refreshCh
+	b.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (b *Beatport) base() string {
@@ -94,6 +119,10 @@ func (b *Beatport) load() {
 	b.loaded = true
 	if data, err := os.ReadFile(b.Path); b.Path != "" && err == nil {
 		json.Unmarshal(data, &b.tok)
+		if b.tok.Access != "" && b.tok.LoginID == "" { // saved by an earlier version
+			b.tok.LoginID = RandomID()
+			SaveJSON(b.Path, b.tok) // best effort: without it the next start names it anew
+		}
 	}
 }
 
@@ -123,9 +152,13 @@ func (b *Beatport) SetToken(t BeatportToken) error {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	t.LoginID = RandomID() // another login, perhaps another account
 	b.loaded, b.tok = true, t
 	return SaveJSON(b.Path, t)
 }
+
+// CacheNamespace names the login whose lists these are, "" when it is not known.
+func (b *Beatport) CacheNamespace() string { return b.Token().LoginID }
 
 // Forget drops the login, in memory and on disk.
 func (b *Beatport) Forget() error {
@@ -243,7 +276,8 @@ func (b *Beatport) requestToken(ctx context.Context, form url.Values) (BeatportT
 
 // access returns a usable access token, renewing it 300 s before it expires. stale is
 // one the API just refused; it is renewed unless another caller already did.
-// b.mu is released before the refresh HTTP call so Ready/Token/SetToken/Forget never block.
+// Network refresh I/O is serialized by refreshMu while mu is released so Ready(),
+// Token(), SetToken(), Forget(), and local Offline Library / UI status never block (#451).
 func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 	b.mu.Lock()
 	b.load()
@@ -258,8 +292,11 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 		return tok.Access, nil
 	}
 
-	b.refreshMu.Lock()
-	defer b.refreshMu.Unlock()
+	unlock, err := b.lockRefresh(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 
 	b.mu.Lock()
 	b.load()
@@ -280,9 +317,22 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 		return tok.Access, nil
 	}
 
-	t, err := b.requestToken(ctx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
+	renewCtx, cancel := renewalContext(ctx)
+	defer cancel()
+	t, err := b.requestToken(renewCtx, url.Values{"client_id": {BeatportClientID}, "grant_type": {"refresh_token"}, "refresh_token": {tok.Refresh}})
 	if err != nil {
-		if !refused && time.Now().Before(tok.Expiry) {
+		// If a concurrent SetToken() installed a newer login while refresh was in flight,
+		// use it instead of failing with a stale refresh error or 400/401 login-expired.
+		b.mu.Lock()
+		cur := b.tok
+		b.mu.Unlock()
+		if cur.Access != tok.Access {
+			if cur.Access == "" {
+				return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
+			}
+			return cur.Access, nil
+		}
+		if !refused && !tok.Expiry.IsZero() && time.Now().Before(tok.Expiry) {
 			return tok.Access, nil // still valid; the next request tries again
 		}
 		var st StatusError
@@ -294,11 +344,12 @@ func (b *Beatport) access(ctx context.Context, stale string) (string, error) {
 	if t.Refresh == "" {
 		t.Refresh = tok.Refresh
 	}
+	t.LoginID = tok.LoginID
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.tok.Access != tok.Access || b.tok.Refresh != tok.Refresh {
-		// Another caller replaced or cleared the token while refresh was in flight.
+	// Do not clobber a concurrent SetToken() or Forget() that landed while refreshing.
+	if b.tok.Access != tok.Access {
 		if b.tok.Access == "" {
 			return "", fmt.Errorf("beatport: not logged in: %w", StatusError(401))
 		}
@@ -422,20 +473,133 @@ type bpList struct {
 	Count int    `json:"track_count"`
 }
 
-// Playlists lists the account's own playlists, then Beatport's newest charts, so a
-// new account still has something to browse.
+// Verify checks that the current token is accepted by Beatport in a single
+// request without paginating every playlist or querying catalog charts (#451).
+func (b *Beatport) Verify(ctx context.Context) error {
+	var r struct {
+		Results []bpList `json:"results"`
+	}
+	return b.get(ctx, "/my/playlists/", url.Values{"per_page": {"1"}, "page": {"1"}}, &r)
+}
+
+// AccountCanStream checks Beatport's /my/account/ metadata to tell whether the
+// logged-in account has full-track streaming enabled (#459). When the endpoint
+// is unavailable or omits the fields, known is false so callers stay permissive.
+func (b *Beatport) AccountCanStream(ctx context.Context) (canStream bool, known bool) {
+	var r struct {
+		FullTrackPlayback *bool           `json:"full_track_playback"`
+		Subscription      json.RawMessage `json:"subscription"`
+	}
+	if err := b.get(ctx, "/my/account/", nil, &r); err != nil {
+		return false, false
+	}
+	if r.FullTrackPlayback != nil {
+		return *r.FullTrackPlayback, true
+	}
+	sub := strings.TrimSpace(string(r.Subscription))
+	if sub == "" {
+		return false, false
+	}
+	if sub == "null" || sub == `""` || sub == "{}" || sub == "false" {
+		return false, true
+	}
+	return true, true
+}
+
+// BeatportGenre is one entry in Beatport's /catalog/genres/ directory.
+type BeatportGenre struct {
+	ID   string
+	Name string
+}
+
+// Playlists lists only the account's own Beatport playlists (#459).
+// Beatport catalog charts, curated playlists, and genres are exposed through
+// their own browse sections instead of replacing My Playlists.
 func (b *Beatport) Playlists(ctx context.Context) ([]Playlist, error) {
 	var out []Playlist
-	mine := beatportPages(ctx, b, "/my/playlists/", url.Values{}, 50, beatportListLimit, func(p bpList) {
+	err := beatportPages(ctx, b, "/my/playlists/", url.Values{}, 50, beatportListLimit, func(p bpList) {
 		out = append(out, Playlist{strconv.FormatInt(p.ID, 10), p.Name, p.Count})
 	})
-	if mine != nil {
-		return out, mine
+	return out, err
+}
+
+// Charts returns Beatport's latest DJ charts, optionally filtered to one genre (#459).
+func (b *Beatport) Charts(ctx context.Context, genreID string) ([]Playlist, error) {
+	q := url.Values{"order_by": {"-publish_date"}}
+	if genreID != "" {
+		if !validBeatportID(genreID) {
+			return nil, errors.New("beatport: invalid genre ID")
+		}
+		q.Set("genre_id", genreID)
 	}
-	charts := beatportPages(ctx, b, "/catalog/charts/", url.Values{"order_by": {"-publish_date"}}, 30, 30, func(p bpList) {
-		out = append(out, Playlist{beatportChartPrefix + strconv.FormatInt(p.ID, 10), "【榜单】" + p.Name, p.Count})
+	var out []Playlist
+	err := beatportPages(ctx, b, "/catalog/charts/", q, 30, 60, func(p bpList) {
+		out = append(out, Playlist{beatportChartPrefix + strconv.FormatInt(p.ID, 10), p.Name, p.Count})
 	})
-	return out, charts
+	return out, err
+}
+
+// CuratedPlaylists returns Beatport editorial/curated playlists (#459).
+func (b *Beatport) CuratedPlaylists(ctx context.Context) ([]Playlist, error) {
+	var out []Playlist
+	err := beatportPages(ctx, b, "/catalog/playlists/", url.Values{"order_by": {"-publish_date"}}, 30, 60, func(p bpList) {
+		out = append(out, Playlist{beatportCuratedPrefix + strconv.FormatInt(p.ID, 10), p.Name, p.Count})
+	})
+	var status StatusError
+	if len(out) == 0 && errors.As(err, &status) && status == http.StatusNotFound {
+		err = beatportPages(ctx, b, "/curation/playlists", url.Values{}, 30, 60, func(p bpList) {
+			out = append(out, Playlist{beatportCuratedPrefix + strconv.FormatInt(p.ID, 10), p.Name, p.Count})
+		})
+	}
+	return out, err
+}
+
+// Genres returns Beatport's catalog genres (#459).
+func (b *Beatport) Genres(ctx context.Context) ([]BeatportGenre, error) {
+	var out []BeatportGenre
+	type bpGenre struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	err := beatportPages(ctx, b, "/catalog/genres/", url.Values{}, 100, 200, func(g bpGenre) {
+		if g.ID > 0 && g.Name != "" {
+			out = append(out, BeatportGenre{ID: strconv.FormatInt(g.ID, 10), Name: g.Name})
+		}
+	})
+	return out, err
+}
+
+// TopTracks returns Beatport Top 100 tracks overall or for one genre (#459).
+func (b *Beatport) TopTracks(ctx context.Context, genreID string) ([]Track, error) {
+	if genreID != "" {
+		if !validBeatportID(genreID) {
+			return nil, errors.New("beatport: invalid genre ID")
+		}
+		out, err := b.trackPages(ctx, "/catalog/genres/"+genreID+"/top/100/")
+		var status StatusError
+		if len(out) == 0 && errors.As(err, &status) && status == http.StatusNotFound {
+			var fallback []Track
+			err = beatportPages(ctx, b, "/catalog/tracks/", url.Values{"genre_id": {genreID}, "is_available_for_streaming": {"true"}, "order_by": {"-publish_date"}}, 100, 100, func(t bpTrack) {
+				if t.ID != 0 {
+					fallback = append(fallback, t.track())
+				}
+			})
+			return fallback, err
+		}
+		return out, err
+	}
+	out, err := b.trackPages(ctx, "/catalog/tracks/top/100/")
+	var status StatusError
+	if len(out) == 0 && errors.As(err, &status) && status == http.StatusNotFound {
+		var fallback []Track
+		err = beatportPages(ctx, b, "/catalog/tracks/", url.Values{"is_available_for_streaming": {"true"}, "order_by": {"-publish_date"}}, 100, 100, func(t bpTrack) {
+			if t.ID != 0 {
+				fallback = append(fallback, t.track())
+			}
+		})
+		return fallback, err
+	}
+	return out, err
 }
 
 func validBeatportID(id string) bool {
@@ -459,6 +623,12 @@ func (b *Beatport) Tracks(ctx context.Context, id string) ([]Track, error) {
 			return nil, errors.New("beatport: invalid chart ID")
 		}
 		return b.trackPages(ctx, "/catalog/charts/"+chart+"/tracks/")
+	}
+	if curated, ok := strings.CutPrefix(id, beatportCuratedPrefix); ok {
+		if !validBeatportID(curated) {
+			return nil, errors.New("beatport: invalid curated playlist ID")
+		}
+		return b.trackPages(ctx, "/catalog/playlists/"+curated+"/tracks/")
 	}
 	if !validBeatportID(id) {
 		return nil, errors.New("beatport: invalid playlist ID")

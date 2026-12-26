@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -612,6 +613,16 @@ func TestLiveWAVPrefillsRequestedBuffer(t *testing.T) {
 	}
 }
 
+// stalledBacklog is the most a listener that read nothing for a while may get: the 500 ms queue, the capped send buffer
+// (the kernel doubles it), the 32 KB receive buffer (doubled), what is live during the read and 100 ms of slack.
+func stalledBacklog() int {
+	limit := 96000 + 2*16384 + 64<<10 + 150*192 + 100*192
+	if runtime.GOARCH == "amd64" {
+		limit += 96 << 10 // x86 kernels keep more in the two socket buffers (260 to 302 KB in all were seen); unbounded it is 480 KB
+	}
+	return limit
+}
+
 // A listener that stalls (Wi-Fi) must not come back to seconds of backlog: what it
 // can read at once stays near buffer+200 ms plus the capped socket buffers. The old
 // handler queued 64 chunks (1.5 s) plus an unbounded kernel send buffer.
@@ -626,7 +637,7 @@ func TestLiveWAVStalledListenerLatencyIsBounded(t *testing.T) {
 	backlog := readFor(t, conn, 150*time.Millisecond)
 	// queue (<= 500 ms = 96000 B) + capped send buffer (kernel doubles it) + 32 KB receive
 	// buffer (doubled) + live during the read + ~100 ms of scheduling/accounting slack.
-	if limit := 96000 + 2*16384 + 64<<10 + 150*192 + 100*192; len(backlog) > limit {
+	if limit := stalledBacklog(); len(backlog) > limit {
 		t.Fatalf("backlog after a 2.5 s stall: %d bytes (%.0f ms), want <= %d", len(backlog), float64(len(backlog))/192, limit)
 	}
 	more := readFor(t, conn, 300*time.Millisecond)
@@ -717,7 +728,7 @@ func TestLiveWAVSurvivesA15SecondStall(t *testing.T) {
 	}
 	time.Sleep(15 * time.Second) // the outage: nothing read
 	backlog := readFor(t, conn, 150*time.Millisecond)
-	if limit := 96000 + 2*16384 + 64<<10 + 150*192 + 100*192; len(backlog) > limit {
+	if limit := stalledBacklog(); len(backlog) > limit {
 		t.Fatalf("backlog after a 15 s stall: %d bytes (%.0f ms), want <= %d", len(backlog), float64(len(backlog))/192, limit)
 	}
 	more := readFor(t, conn, 500*time.Millisecond)

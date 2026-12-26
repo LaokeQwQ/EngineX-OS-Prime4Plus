@@ -118,6 +118,7 @@ function fixture(board, mode, orientation, saved, delay = 0) {
     c.viewStateController = vsc;
     ctx.scViewCtrl = vsc;
     ctx.root = ctx;
+    ctx.scRequest = () => new ctx.XMLHttpRequest(); // the built pack asks its request helper
     // One state per property, shared by every engine's object for it; each object has
     // its own translator. trigger() is a pulse on the caller's translator: its
     // "triggered" and its true state exist only inside the call, in the caller's

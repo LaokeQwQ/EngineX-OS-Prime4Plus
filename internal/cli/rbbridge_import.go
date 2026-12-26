@@ -29,10 +29,12 @@ import (
 // has something to apply. The edisksd hook stops the job under the same unit name before it
 // unmounts the volume.
 
-// defaultOnDemand enables CDJ direct-read mode on 32-bit ARM decks where libengine-ui-hook.so
-// provides on-demand load and browse hooks; 64-bit AZ04 (arm64) keeps full background fill until
-// an AArch64 hook exists.
-var defaultOnDemand = runtime.GOARCH == "arm"
+// defaultOnDemand: a deck reads a track's analysis from rekordbox's files when it is listed or loaded, as a CDJ does.
+// The hook answers those reads on every Engine, 32-bit and 64-bit (rekordbox_browse.h, rekordbox_stage.h).
+var defaultOnDemand = readsOnDemand(runtime.GOARCH)
+
+// readsOnDemand: every deck does, a 32-bit or a 64-bit one; any other computer builds the whole library.
+func readsOnDemand(goarch string) bool { return goarch == "arm" || goarch == "arm64" }
 
 func rbOnDemandEnabled() bool {
 	switch os.Getenv("ENGINEX_RB_ONDEMAND") {

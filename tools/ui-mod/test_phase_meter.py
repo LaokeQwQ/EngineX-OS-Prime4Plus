@@ -389,7 +389,7 @@ const PlanckGUI = { views: { getPhaseMeter: d => (d === 1 ? pm : null) } };
 var scLineMask = 0, scConsoleLine = false, scConsoleAsked = false, scShareLive = false, scShareAsked = false;
 var scShadowDisplayOnly = false, scShadowDebug = false, scShadowLead = 0, scShadowActiveDeck = 0;
 var scShadowMineRole = "", scShadowMine = [], scShadowOwn = [], scShadowSent = [], scShadowPrev = {}, scShadowSampleSpare = {};
-var scShadowDeckProperties = {}, scShadowCueCache = {}, scShadowTextAt = {}, scShadowAt = {}, scShadowPhaseMeters = {};
+var scShadowDeckProperties = {}, scShadowCueCache = {}, scShadowTextAt = {}, scShadowAt = {}, scPhaseMeterKept = {};
 var scShadowPostRequest = null, scShadowPostAt = 0, scShadowFullAt = 0, scShadowPollAt = now, scShadowLinkAt = now, scShadowLinkId = "L1";
 var scShadowPostPending = false, scShadowPostFull = true, scShadowBusyAt = 0, scShadowRoleDirty = true, scShadowEmptyObject = {};
 var scShadowTickTimer = { interval: 40 };

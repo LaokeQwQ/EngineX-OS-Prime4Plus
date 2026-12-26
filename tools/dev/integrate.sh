@@ -111,6 +111,33 @@ shadow_instant_check() {
     shadow_instant_passed_head=$(git -C "$worktree" rev-parse HEAD)
 }
 
+# A track rekordbox analysed is never analysed again, and its large waveform is rekordbox's: in the real Engine.
+rb_reanalysis_check() {
+    local host=$1 head work inner
+    head=$(git -C "$worktree" rev-parse --short HEAD)
+    work="/var/tmp/rb-integrate-${head}-${run_id}"
+    inner="set -eu; export SHADOW_TWIN_WORK='${work}'; trap 'python3 tools/shadow-twin/twin.py down --purge >/dev/null 2>&1 || true; rm -rf \"\$SHADOW_TWIN_WORK\"' EXIT; enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles,onelib --seconds 20"
+    remote_run "$host" "$inner"
+}
+
+# The same for two players: a load over Engine Link, and the shadow deck of a rekordbox track.
+rb_linked_check() {
+    local host=$1 head work inner
+    head=$(git -C "$worktree" rev-parse --short HEAD)
+    work="/var/tmp/rl-integrate-${head}-${run_id}"
+    inner="set -eu; export SHADOW_TWIN_WORK='${work}'; trap 'python3 tools/shadow-twin/twin.py down --purge >/dev/null 2>&1 || true; rm -rf \"\$SHADOW_TWIN_WORK\"' EXIT; enginex-run sandbox -- sh -c 'set -eu; export SHADOW_TWIN_WORK=\"${work}\"; python3 tools/shadow-twin/twin.py up --local --mode auto && python3 tools/shadow-twin/check_load_times.py --groups sticks --waves-only'"
+    remote_run "$host" "$inner"
+}
+
+# Three minutes of a hurried DJ on a player and on a console: drives pulled and ejected, lists opened and left, freed memory poisoned.
+browse_storm_check() {
+    local host=$1 head work inner
+    head=$(git -C "$worktree" rev-parse --short HEAD)
+    work="/var/tmp/bs-integrate-${head}-${run_id}"
+    inner="set -eu; trap 'rm -rf \"${work}\"' EXIT; bash tools/dev/browse-storm-short.sh '${work}'"
+    remote_run "$host" "$inner"
+}
+
 remote_run() {
     local host=$1 inner=$2
     shift 2
@@ -207,20 +234,33 @@ PY
 
 targeted_tests() {
     local host=$1; shift
-    local go_pkgs=() py_tests=() file dir test shadow_instant=0
+    local go_pkgs=() py_tests=() file dir test shadow_instant=0 rb_reanalysis=0 rb_linked=0 browse_storm=0
     for file in "$@"; do
         case $file in
             go.mod|go.sum) go_pkgs+=(./...) ;;
             *.go) dir=${file%/*}; [[ $dir == "$file" ]] && dir=.; go_pkgs+=("./$dir") ;;
             tools/ui-mod/build_packs.py) py_tests+=(tools/az01-packer/test_ui_mod.py tools/az01-packer/test_ui_perf.py) ;;
             tools/az01-packer/*.py) [[ $file == tools/az01-packer/test_* ]] && py_tests+=("$file") || py_tests+=(tools/az01-packer/test_az01_packer.py) ;;
-            tools/stems/*.py) py_tests+=(tools/stems/test_worker.py) ;;
+            tools/stems/*.py) py_tests+=(tools/stems/test_worker.py tools/stems/test_official_backend.py) ;;
             */test_*.py) py_tests+=("$file") ;;
             test_*.py) py_tests+=("$file") ;;
         esac
         case $file in
             pkg/webui/shadow*.go|pkg/webui/rekordbox_ondemand*.go|pkg/webui/rekordbox_analysis*.go|pkg/bridge/ondemand*.go|tools/ui-mod/shadow_analysis.h|tools/ui-mod/rekordbox_stage.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_instant_analysis.py|tools/shadow-twin/twin.py)
                 shadow_instant=1 ;;
+        esac
+        case $file in
+            pkg/webui/rekordbox_*.go|pkg/bridge/*.go|pkg/enginedb/performance.go|pkg/rekordbox/*.go|tools/ui-mod/rekordbox_*.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_rb_no_reanalysis.py|tools/shadow-twin/rb_stick.py|tools/shadow-twin/twin.py)
+                [[ $file == *_test.go ]] || rb_reanalysis=1 ;;
+        esac
+        case $file in
+            pkg/webui/rekordbox_*.go|pkg/webui/shadow*.go|tools/ui-mod/rekordbox_*.h|tools/ui-mod/engine_ui_hook.c|tools/shadow-twin/check_load_times.py|tools/shadow-twin/check_link_ondemand.py|tools/shadow-twin/twin.py)
+                [[ $file == *_test.go ]] || rb_linked=1 ;;
+        esac
+        case $file in
+            tools/ui-mod/test_*) ;;
+            tools/ui-mod/*.py|tools/ui-mod/*.qml|tools/ui-mod/*.h|tools/ui-mod/*.c|tools/az01-packer/browse*storm*|tools/dev/browse-storm-short.sh|tools/az01-packer/ui-monkey*|tools/az01-packer/fake-edisksd.py|tools/az01-packer/qobject-poison.c)
+                browse_storm=1 ;;
         esac
     done
     mapfile -t go_pkgs < <(printf '%s\n' "${go_pkgs[@]}" | sort -u | sed '/^$/d')
@@ -231,10 +271,13 @@ targeted_tests() {
         for test in "${py_tests[@]}"; do inner+="; python3 '$test'"; done
         remote_run "$host" "$inner"
     fi
-    if ((shadow_instant)); then
+    if ((shadow_instant || rb_reanalysis || rb_linked || browse_storm)); then
         local sbox_host
-        sbox_host=$(pick_sandbox_host) || { echo "no ARM shadow-twin sandbox host available for check_instant_analysis.py" >&2; return 1; }
-        shadow_instant_check "$sbox_host"
+        sbox_host=$(pick_sandbox_host) || { echo "no ARM shadow-twin sandbox host available for the checks in the real Engine" >&2; return 1; }
+        if ((shadow_instant)); then shadow_instant_check "$sbox_host"; fi
+        if ((rb_reanalysis)); then rb_reanalysis_check "$sbox_host"; fi
+        if ((rb_linked)); then rb_linked_check "$sbox_host"; fi
+        if ((browse_storm)); then browse_storm_check "$sbox_host"; fi
     fi
 }
 
@@ -449,9 +492,15 @@ for branch in "${branches[@]}"; do
     fi
 done
 
+if [[ -n ${ENGINEX_TEST_HOSTS:-} ]]; then
+    # Every suite, spread over these hosts; stops here when a test fails that does not fail on the target.
+    full_host=$ENGINEX_TEST_HOSTS
+    (cd "$worktree" && SSHCTL="$SSHCTL" python3 tools/dev/suites.py HEAD --base "origin/$TARGET")
+else
 full_host=$(pick_host 1)
 full_inner='set -eu; test -z "$(gofmt -l .)"; go vet ./...; go test -race -timeout 30m ./...; idx=$(mktemp); rm -f "$idx"; git init -q; GIT_INDEX_FILE="$idx" git add -A; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/az01-packer; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/splash; GIT_INDEX_FILE="$idx" python3 -m unittest discover -s tools/stems; rm -f "$idx"; rm -rf .git; bash tests/test_rootfs_overlay.sh'
 remote_run "$full_host" "$full_inner"
+fi
 if [[ "$shadow_instant_passed_head" != "$(git -C "$worktree" rev-parse HEAD)" ]]; then
     if sbox_host=$(pick_sandbox_host); then
         shadow_instant_check "$sbox_host"

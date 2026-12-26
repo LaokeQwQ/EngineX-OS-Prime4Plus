@@ -19,6 +19,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -44,6 +46,8 @@ type dropDrive struct {
 	Free  int64  `json:"free"`
 	Total int64  `json:"total"`
 	Path  string `json:"path"`
+	// Queued are the library edits that wait for the drive's next insertion (queued_edits.go).
+	Queued *queuedEdits `json:"queued,omitempty"`
 }
 
 func readSysfsTrim(path string) string {
@@ -199,7 +203,13 @@ func (s *Server) dropDrives() []dropDrive {
 	return out
 }
 
-func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) { respond(w, s.dropDrives()) }
+func (s *Server) dropDrivesGet(w http.ResponseWriter, r *http.Request) {
+	drives := s.dropDrives()
+	for i := range drives {
+		drives[i].Queued = driveQueue(drives[i])
+	}
+	respond(w, drives)
+}
 
 const maxFATNameBytes = 255
 
@@ -262,8 +272,10 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 }
 
 // plainName accepts one visible path component that FAT/exFAT can store.
-func plainName(n string) bool {
-	if n == "" || len(n) > maxFATNameBytes || n[0] == '.' || strings.TrimSpace(n) != n || strings.HasSuffix(n, ".") || isWindowsReservedBase(n) {
+func plainName(n string) bool { return plainNameWithin(n, 200) }
+
+func plainNameWithin(n string, limit int) bool {
+	if n == "" || len(n) > limit || n[0] == '.' || strings.TrimSpace(n) != n {
 		return false
 	}
 	for _, r := range n {
@@ -291,73 +303,9 @@ func dropFileName(sent string) string {
 		}
 		return r
 	}, name)
-	name = strings.TrimLeftFunc(name, isDotOrSpace)
-	name = strings.TrimRightFunc(name, unicode.IsSpace)
-	rawExt := filepath.Ext(name)
-	ext := strings.TrimRightFunc(rawExt, unicode.IsSpace)
-	stem := strings.TrimSuffix(name, rawExt)
-	stem = trimDotSpace(stem)
-	if stem == "" {
-		return ""
-	}
-	maxStem := maxFATNameBytes - len(ext)
-	if maxStem <= 0 {
-		return ""
-	}
-	if len(stem) > maxStem {
-		stem = trimRightDotSpace(truncateUTF8Bytes(stem, maxStem))
-		if stem == "" {
-			return ""
-		}
-	}
-	if isWindowsReservedBase(stem) {
-		stem = "_" + stem
-		if len(stem) > maxStem {
-			stem = trimRightDotSpace(truncateUTF8Bytes(stem, maxStem))
-			if stem == "" {
-				return ""
-			}
-		}
-	}
-	return stem + ext
-}
-
-// dropPlaylist normalizes and sanitizes a user-supplied Wi-Fi Drop playlist folder
-// name while strictly rejecting path traversal, path separators, or hidden names.
-func dropPlaylist(raw string) string {
-	if raw == "" {
-		return dropDir
-	}
-	if strings.ContainsAny(raw, `/\`) || strings.HasPrefix(strings.TrimSpace(raw), ".") {
-		return ""
-	}
-	name := norm.NFC.String(raw)
-	name = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
-		if strings.ContainsRune(`:*?"<>|`, r) {
-			return '_'
-		}
-		return r
-	}, name)
-	name = trimRightDotSpace(strings.TrimSpace(name))
-	if name == "" || strings.HasPrefix(name, ".") {
-		return ""
-	}
-	if len(name) > maxFATNameBytes {
-		name = trimRightDotSpace(truncateUTF8Bytes(name, maxFATNameBytes))
-	}
-	if name == "" || strings.HasPrefix(name, ".") {
-		return ""
-	}
-	if isWindowsReservedBase(name) {
-		name = "_" + name
-		if len(name) > maxFATNameBytes {
-			name = trimRightDotSpace(truncateUTF8Bytes(name, maxFATNameBytes))
-		}
-	}
-	return name
+	name = strings.TrimLeft(strings.TrimSpace(name), ".")
+	ext := filepath.Ext(name)
+	return portableAudioStem(strings.TrimSuffix(name, ext), 255-len(ext)) + ext
 }
 
 // dropFolder creates <drive>/Wi-Fi Drop/<playlist>, refusing symlinks on the way.
@@ -383,25 +331,40 @@ func dropFolder(drive, playlist string) (string, error) {
 	return dir, nil
 }
 
-type dropWriter struct {
-	f                  *os.File
-	drive              string
-	written, nextCheck int64
-}
+// dropPart is the name of a file while it arrives.
+const dropPart = ".wifi-drop-*.part"
 
-func (d *dropWriter) Write(b []byte) (int, error) {
-	if d.written+int64(len(b)) > maxDropFile {
-		return 0, errDropLarge
+// dropRunning are the parts of this program's own uploads.
+var dropRunning sync.Map
+
+// sweepDropParts removes the parts of uploads that a power cut or a pulled drive has ended: hidden files that nobody else removes, as
+// large as the song was so far. Ten minutes old at least, for a program that is just being replaced. A drive is looked through once in ten
+// minutes at most: a phone sends many songs one after the other.
+func (s *Server) sweepDropParts(drive string, now time.Time) {
+	if last, ok := s.dropSwept.Load(drive); ok && now.Sub(last.(time.Time)) < 10*time.Minute {
+		return
 	}
-	if d.written >= d.nextCheck {
-		if free, _, _, err := freeSpace(d.drive); err != nil || free-int64(len(b)) < dropReserve {
-			return 0, errDropFull
+	s.dropSwept.Store(drive, now)
+	folders, _ := os.ReadDir(filepath.Join(drive, dropDir))
+	for _, folder := range folders {
+		if !folder.IsDir() {
+			continue
 		}
-		d.nextCheck += dropCheck
+		dir := filepath.Join(drive, dropDir, folder.Name())
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			if part, _ := filepath.Match(dropPart, f.Name()); !part || !f.Type().IsRegular() {
+				continue
+			}
+			path := filepath.Join(dir, f.Name())
+			if _, mine := dropRunning.Load(path); mine {
+				continue
+			}
+			if st, err := f.Info(); err == nil && now.Sub(st.ModTime()) > 10*time.Minute {
+				os.Remove(path)
+			}
+		}
 	}
-	n, err := d.f.Write(b)
-	d.written += int64(n)
-	return n, err
 }
 
 var (
@@ -410,11 +373,18 @@ var (
 )
 
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
-// name is taken. Total filename length never exceeds 255 UTF-8 bytes even with
-// the collision suffix. Nothing is left behind on failure.
-func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
-	tmp, err := os.CreateTemp(dir, ".wifi-drop-*.part")
+// name is taken. Nothing is left behind on failure.
+func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
+	tmp, err := os.CreateTemp(dir, dropPart)
 	if err != nil {
+		return "", dropStorageError(err)
+	}
+	dropRunning.Store(tmp.Name(), true)
+	defer dropRunning.Delete(tmp.Name())
+	defer os.Remove(tmp.Name())
+	volume, release, err := retainDropVolume(tmp)
+	if err != nil {
+		tmp.Close()
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
@@ -474,12 +444,40 @@ type dropResult struct {
 	Error    string   `json:"error,omitempty"`
 }
 
+// stopUploadOnShutdown ends r's upload when its server starts to shut down (Turn Off, restart, update): the read
+// fails at once and saveDrop removes its temporary file while the process is still there. Without it the stop
+// waited for its deadline and the half-written file stayed on the DJ's drive (#508). The returned function ends
+// the watch; stopped tells whether the shutdown cut the upload.
+func (s *Server) stopUploadOnShutdown(r *http.Request, rc *http.ResponseController) (end func(), stopped *atomic.Bool) {
+	stopped = new(atomic.Bool)
+	srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
+	if !ok {
+		return func() {}, stopped
+	}
+	if _, watched := s.dropServers.LoadOrStore(srv, true); !watched {
+		srv.RegisterOnShutdown(func() { s.dropStopOnce.Do(func() { close(s.dropStop) }) })
+	}
+	quit, gone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(gone)
+		select {
+		case <-s.dropStop:
+			stopped.Store(true)
+			_ = rc.SetReadDeadline(time.Now())
+		case <-quit:
+		}
+	}()
+	return func() { close(quit); <-gone }, stopped
+}
+
 // drop is POST /api/drop?drive=<name>&playlist=<name> with multipart files.
 func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 	// stream-sync's 30 s ReadTimeout is for API calls, not a large WAV over Wi-Fi.
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(time.Now().Add(2 * time.Hour))
 	_ = rc.SetWriteDeadline(time.Now().Add(2 * time.Hour))
+	endWatch, stopped := s.stopUploadOnShutdown(r, rc)
+	defer endWatch()
 	q := r.URL.Query()
 	var d *dropDrive
 	for _, v := range s.dropDrives() {
@@ -517,6 +515,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
+	s.sweepDropParts(d.Path, time.Now())
 	res := dropResult{Saved: []string{}}
 	status := 200
 	for {
@@ -533,7 +532,7 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name := dropFileName(part.FileName())
-		if !plainName(name) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
+		if !plainNameWithin(name, 255) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
 			part.Close()
 			status, res.Error = 400, "not an audio file: "+name
 			break
@@ -557,6 +556,9 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if status != 200 {
+		if stopped.Load() {
+			status, res.Error = 503, "the deck is turning off or restarting; upload the file again"
+		}
 		w.Header().Set("Connection", "close")
 	}
 	w.Header().Set("Content-Type", "application/json")

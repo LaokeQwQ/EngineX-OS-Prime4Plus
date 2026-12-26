@@ -3,7 +3,7 @@
 //
 //	mode A: the deck is on the LAN with SSH open -> stream the Data-Bundle over SSH.
 //	mode B: the deck is in fastboot (USB)         -> build a /data image and flash it.
-//	mode C: Firmware Update Mode with AZ update interface -> build a 64 MiB /data image, write-part it over USB (#116).
+//	mode C: Firmware Update Mode with AZ update interface -> build a 96 MiB /data image, write-part it over USB (#116).
 package main
 
 import (
@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/Cd1s/EngineX-OS/internal/installer/azimg"
+	"github.com/Cd1s/EngineX-OS/internal/installer/proto"
 	"github.com/Cd1s/EngineX-OS/internal/installer/proto/fastboot"
 	"github.com/Cd1s/EngineX-OS/internal/installer/usb"
 )
@@ -66,6 +68,7 @@ type options struct {
 	Uninstall                     bool
 	RestoreStock                  bool
 	SetupBackend                  bool
+	Detect                        bool
 	HTTP                          *http.Client
 	USB                           usb.Backend
 	AirDAddr, EAASAddr            string        // StageLinQ and EAAS UDP listen addresses
@@ -209,34 +212,7 @@ var gen1Boards = map[string]model{
 	"jc11": {"PRIME4", "Denon DJ PRIME 4"}, "jc16": {"PRIME2", "Denon DJ PRIME 2"}, "nh08": {"MIXSTREAMPRO", "Numark Mixstream Pro"},
 }
 
-// boardAliases maps marketing names some fastboot builds report as "product" (#129).
-var boardAliases = map[string]string{"prime4plus": "jc11s", "prime4+": "jc11s"}
-
-func boardCode(code string) string {
-	code = strings.ToLower(strings.TrimSpace(code))
-	code = strings.TrimPrefix(code, "inmusic,")
-	if a, ok := boardAliases[strings.ReplaceAll(code, " ", "")]; ok {
-		return a
-	}
-	if _, ok := gen2Boards[code]; ok {
-		return code
-	}
-	if _, ok := gen1Boards[code]; ok {
-		return code
-	}
-	// Fastboot product strings often include SoC/platform prefixes, e.g. "rk3288-az05-jp11s".
-	// Match on the last token after '-' or '_'.
-	if idx := strings.LastIndexAny(code, "-_/"); idx >= 0 {
-		sub := strings.TrimPrefix(code[idx+1:], "inmusic,")
-		if _, ok := gen2Boards[sub]; ok {
-			return sub
-		}
-		if _, ok := gen1Boards[sub]; ok {
-			return sub
-		}
-	}
-	return code
-}
+func boardCode(code string) string { return proto.BoardCode(code) }
 
 func lookupBoard(code string) (m model, gen2, ok bool) {
 	c := boardCode(code)
@@ -285,8 +261,9 @@ func parseAirD(b []byte) (a announce, err error) {
 
 type deck struct {
 	IP, Name, Board  string
-	Announced, Known bool // Known: a deck we can act on (its board code is ours, or it answers like EngineX)
-	FromEAAS         bool // unauthenticated discovery hint; never a board identity
+	Announced, Known bool   // Known: a deck we can act on (its board code is ours, or it answers like EngineX)
+	UIBoard          string // unverified console model: display and mismatch checks only
+	FromEAAS         bool   // unauthenticated discovery hint; never a board identity
 }
 
 func isLocalIP(ip string) bool {
@@ -306,11 +283,8 @@ func isLocalIP(ip string) bool {
 }
 
 // listenAirD collects the decks that announce themselves for o.AirDWait.
-func listenAirD(o *options) map[string]announce {
-	return listenAirDCtx(context.Background(), o)
-}
-
-func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
+func listenAirD(o *options) map[string]announce { return listenAirDContext(context.Background(), o) }
+func listenAirDContext(ctx context.Context, o *options) map[string]announce {
 	found := map[string]announce{}
 	lc := net.ListenConfig{Control: setReuseControl}
 	pc, err := lc.ListenPacket(ctx, "udp4", o.AirDAddr)
@@ -319,7 +293,7 @@ func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
 		return found
 	}
 	defer pc.Close()
-	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	stop := context.AfterFunc(ctx, func() { pc.Close() })
 	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
 	// Hold any UDP datagram so Windows WSAEMSGSIZE on oversized broadcasts never aborts discovery.
@@ -330,7 +304,11 @@ func listenAirDCtx(ctx context.Context, o *options) map[string]announce {
 			return found
 		}
 		a, err := parseAirD(buf[:n])
-		if err != nil || strings.Contains(a.Action, "EXIT") {
+		if err != nil {
+			continue
+		}
+		if strings.Contains(a.Action, "EXIT") {
+			delete(found, from.(*net.UDPAddr).IP.String())
 			continue
 		}
 		if udpAddr, ok := from.(*net.UDPAddr); ok {
@@ -346,11 +324,8 @@ func isEAAS(b []byte) bool {
 }
 
 // listenEAAS collects candidate IPs, not verified decks or model identities.
-func listenEAAS(o *options) map[string]bool {
-	return listenEAASCtx(context.Background(), o)
-}
-
-func listenEAASCtx(ctx context.Context, o *options) map[string]bool {
+func listenEAAS(o *options) map[string]bool { return listenEAASContext(context.Background(), o) }
+func listenEAASContext(ctx context.Context, o *options) map[string]bool {
 	found := map[string]bool{}
 	lc := net.ListenConfig{Control: setReuseControl}
 	pc, err := lc.ListenPacket(ctx, "udp4", o.EAASAddr)
@@ -359,7 +334,7 @@ func listenEAASCtx(ctx context.Context, o *options) map[string]bool {
 		return found
 	}
 	defer pc.Close()
-	stop := context.AfterFunc(ctx, func() { _ = pc.Close() })
+	stop := context.AfterFunc(ctx, func() { pc.Close() })
 	defer stop()
 	pc.SetReadDeadline(time.Now().Add(o.AirDWait))
 	// Hold any UDP datagram: Windows reports WSAEMSGSIZE on truncation, which
@@ -401,56 +376,64 @@ func localSubnets() []string {
 	return out
 }
 
-// isDeckUI probes the current UI, then reads a pre-5.3.0.5 deck during an upgrade, or
+// probeDeckUI probes the current UI, then reads a pre-5.3.0.5 deck during an upgrade, or
 // (403/401 when the console asks for its access code) the login page on / is the Stream Sync one (#164).
 // Older releases are probed only when the current endpoint is absent.
-func isDeckUI(c *http.Client, host string, port int) bool {
-	return isDeckUICtx(context.Background(), c, host, port)
-}
-
-func isDeckUICtx(ctx context.Context, c *http.Client, host string, port int) bool {
+func probeDeckUI(ctx context.Context, c *http.Client, host string, port int) (string, bool) {
+	get := func(path string) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d%s", host, port, path), nil)
+		if err != nil {
+			return nil, err
+		}
+		return c.Do(req)
+	}
 	for _, prefix := range []string{"/v1/enginex", migration.APIPrefix} {
-		req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d%s/ui", host, port, prefix), nil)
+		resp, err := get(prefix + "/ui")
 		if err != nil {
-			return false
+			return "", false
 		}
-		resp, err := c.Do(req)
-		if err != nil {
-			return false
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusOK && bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
-			return true
+		if resp.StatusCode == http.StatusOK && readErr == nil {
+			var ui struct {
+				Board, Language string
+				OK              bool
+			}
+			if json.Unmarshal(body, &ui) == nil {
+				if _, _, ok := lookupBoard(ui.Board); ok {
+					return boardCode(ui.Board), true
+				}
+				if ui.Language != "" || ui.OK {
+					return "", true
+				}
+			}
+			continue
 		}
 		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
 			continue
 		}
-		pageReq, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://%s:%d/", host, port), nil)
+		page, err := get("/")
 		if err != nil {
-			return false
-		}
-		page, err := c.Do(pageReq)
-		if err != nil {
-			return false
+			return "", false
 		}
 		html, _ := io.ReadAll(io.LimitReader(page.Body, 2048))
 		page.Body.Close()
 		if page.StatusCode == http.StatusOK && bytes.Contains(html, []byte("<title>Stream Sync</title>")) {
-			return true
+			return "", true
 		}
 	}
-	return false
+	return "", false
+}
+
+func isDeckUI(c *http.Client, host string, port int) bool {
+	_, ok := probeDeckUI(context.Background(), c, host, port)
+	return ok
 }
 
 // scanLAN probes every host of the /24s with 64 workers.
 // shortcut: only EngineX's web UI is probed, so a deck without it is found by StageLinQ
 // alone; SSH banners are not scanned, as a bare port 22 says nothing about a deck.
-func scanLAN(o *options) []string {
-	return scanLANCtx(context.Background(), o)
-}
-
-func scanLANCtx(ctx context.Context, o *options) []string {
+func scanLAN(ctx context.Context, o *options) map[string]string {
 	prefixes := o.Subnets
 	if prefixes == nil {
 		prefixes = localSubnets()
@@ -459,30 +442,27 @@ func scanLANCtx(ctx context.Context, o *options) []string {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	jobs := make(chan string)
 	var mu sync.Mutex
-	var hits []string
+	hits := map[string]string{}
 	var wg sync.WaitGroup
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for h := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				if isDeckUICtx(ctx, c, h, o.UIPort) {
+				if board, ok := probeDeckUI(ctx, c, h, o.UIPort); ok {
 					mu.Lock()
-					hits = append(hits, h)
+					hits[h] = board
 					mu.Unlock()
 				}
 			}
 		}()
 	}
-feed:
+send:
 	for _, p := range prefixes {
 		for i := 1; i < 255; i++ {
 			select {
 			case <-ctx.Done():
-				break feed
+				break send
 			case jobs <- fmt.Sprintf("%s.%d", p, i):
 			}
 		}
@@ -505,10 +485,15 @@ func discover(ctx context.Context, o *options) []deck {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		for ip, a := range listenAirDCtx(ctx, o) {
+		for ip, a := range listenAirDContext(ctx, o) {
 			mu.Lock()
 			d := get(ip)
-			d.Announced, d.Name = true, a.Source
+			d.Announced, d.Name = true, strings.Map(func(r rune) rune {
+				if r < 32 || r == 127 {
+					return -1
+				}
+				return r
+			}, a.Source)
 			if _, _, ok := lookupBoard(a.Software); ok { // decks announce their board code as the software name
 				d.Board, d.Known = boardCode(a.Software), true
 			}
@@ -517,7 +502,7 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for ip := range listenEAASCtx(ctx, o) {
+		for ip := range listenEAASContext(ctx, o) {
 			mu.Lock()
 			d := get(ip)
 			d.Announced = true
@@ -530,15 +515,23 @@ func discover(ctx context.Context, o *options) []deck {
 	}()
 	go func() {
 		defer wg.Done()
-		for _, ip := range scanLANCtx(ctx, o) {
+		for ip, board := range scanLAN(ctx, o) {
 			mu.Lock()
-			get(ip).Known = true
+			d := get(ip)
+			d.Known, d.UIBoard = true, board
 			mu.Unlock()
 		}
 	}()
 	wg.Wait()
 	var out []deck
 	for _, d := range byIP {
+		if m, _, ok := lookupBoard(d.UIBoard); ok {
+			if d.Name == "" || d.Name == "Unverified EAAS device" {
+				d.Name = m.Name
+			} else if d.Board == "" && boardCode(d.Name) != d.UIBoard {
+				d.Name += " [" + m.Name + "]"
+			}
+		}
 		out = append(out, *d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].IP < out[j].IP })
@@ -1097,6 +1090,7 @@ func installCmd(top string) string {
 
 func parseCompatible(out string) (code string, m model, gen2, ok bool) {
 	for _, c := range strings.Split(out, "\x00") {
+		c = strings.ToLower(strings.TrimSpace(c))
 		if strings.HasPrefix(c, "inmusic,") {
 			if m, gen2, ok = lookupBoard(c); ok {
 				return boardCode(c), m, gen2, true
@@ -1137,6 +1131,9 @@ func modeA(ctx context.Context, o *options, d deck) error {
 	code, m, gen2, ok := parseCompatible(out)
 	if !ok {
 		return fmt.Errorf("%s: 未知型号 / unknown board %q", label, strings.TrimSpace(out))
+	}
+	if (d.Board != "" && boardCode(d.Board) != code) || (d.UIBoard != "" && d.UIBoard != code) {
+		return fmt.Errorf("%s: LAN model mismatch with device tree (%s); nothing flashed", label, code)
 	}
 	if o.RestoreStock && !gen2 {
 		return prepareStockRestore(ctx, o, cl, d, code, m)
@@ -1309,6 +1306,9 @@ func usbDeck(ctx context.Context, o *options, ids map[string]string) (board, lin
 func isDeckUSB(line string) bool {
 	lower := strings.ToLower(line)
 	id := vidPID.FindString(lower)
+	if id == "15e4:e008" || strings.HasSuffix(strings.TrimSpace(lower), " hub") {
+		return false
+	}
 	return IsRockchipUSBLoader(lower) || gen1USB[id] != "" || gen2USB[id] != "" || id == "2207:0006" || id == "18d1:4ee0" ||
 		strings.Contains(lower, "inmusic") || strings.Contains(lower, "prime 4") || strings.Contains(lower, "sc live") || strings.Contains(lower, "mixstream")
 }
@@ -1317,7 +1317,7 @@ func isDeckUSB(line string) bool {
 func diagnoseUSB(ctx context.Context, o *options) {
 	var hits []string
 	for _, line := range strings.Split(o.ListUSB(ctx), "\n") {
-		if isDeckUSB(line) {
+		if isDeckUSB(line) && !slices.Contains(hits, strings.TrimSpace(line)) {
 			hits = append(hits, strings.TrimSpace(line))
 		}
 	}
@@ -1384,7 +1384,7 @@ func modeAB(ctx context.Context, o *options, d deck) error {
 	}
 	deadline := time.Now().Add(o.WaitUSB)
 	for {
-		if found, err := tryUSB(ctx, o, d.Board); found {
+		if found, err := tryUSBWithHint(ctx, o, d.Board, d.UIBoard); found {
 			return err
 		} else if err != nil {
 			if ctx.Err() != nil {
@@ -1463,13 +1463,19 @@ func confirm(o *options, zh, en string) error {
 
 // readLine reads one answer line through one shared reader, so a second question gets the next line.
 func readLine(o *options) string {
+	line, _ := readLineEOF(o)
+	return line
+}
+
+func readLineEOF(o *options) (string, bool) {
 	br, ok := o.In.(*bufio.Reader)
 	if !ok {
 		br = bufio.NewReader(o.In)
 		o.In = br
 	}
-	line, _ := br.ReadString('\n')
-	return strings.TrimSpace(line)
+	line, err := br.ReadString('\n')
+	trimmed := strings.TrimSpace(line)
+	return trimmed, trimmed == "" && err != nil
 }
 
 var stockVersionRE = regexp.MustCompile(`\d+(?:\.\d+){1,3}`)
@@ -1480,18 +1486,39 @@ func stockBaseOK(answer string) bool {
 	return v != "" && !releasesig.NewerVersion("5.4.0", v)
 }
 
-// confirmStockBase (#311): a 2nd-gen first install writes EngineX's data over official Engine OS 5.4.0 or newer,
+// confirmStockBase (#311, #516): a 2nd-gen first install writes EngineX's data over official Engine OS 5.4.0 or newer,
 // and a deck in update mode cannot report its version. A deck still on older stock firmware did not boot after the
 // install, so a first install asks for the version Settings → About / Update shows and stops below 5.4.0.
+// Blank lines (such as an accidental extra Enter after "yes") re-prompt instead of reporting the deck as older than 5.4.0.
 func confirmStockBase(o *options) error {
 	if o.Yes {
 		return nil
 	}
 	o.say("首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）：",
 		"Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):")
-	if !stockBaseOK(readLine(o)) {
-		return errors.New("碟机原厂系统低于 5.4.0 或版本号无法识别：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
-			"the deck's stock firmware is older than 5.4.0 or the version was not recognised: update it to official Engine OS 5.4.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
+	var answer string
+	for tries := 0; tries < 3; tries++ {
+		var eof bool
+		answer, eof = readLineEOF(o)
+		if answer != "" || eof {
+			break
+		}
+		if tries < 2 {
+			o.say("未检测到输入：请直接输入版本号（例如 5.4.0）并按回车，不要留空：",
+				"No version entered — type the version number (for example 5.4.0) and press Enter:")
+		}
+	}
+	if answer == "" {
+		return errors.New("未输入版本号：安装器无法从引导模式自动读取碟机版本，请手动输入「设置 → 关于 / 更新」显示的版本号（例如 5.4.0），或确认已在 5.4.0+ 后加 --yes 运行；没有刷写任何东西 / " +
+			"no version entered: the installer cannot read the deck's version in update mode, so type the version Settings → About / Update shows (for example 5.4.0), or run with --yes if already on 5.4.0+; nothing flashed")
+	}
+	if stockVersionRE.FindString(answer) == "" {
+		return fmt.Errorf("无法识别版本号 %q：请输入类似 5.4.0 的版本号；没有刷写任何东西 / "+
+			"version %q was not recognised: type a version like 5.4.0; nothing flashed", answer, answer)
+	}
+	if !stockBaseOK(answer) {
+		return errors.New("碟机原厂系统低于 5.4.0：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / " +
+			"the deck's stock firmware is older than 5.4.0: update it to official Engine OS 5.4.0 or newer with Denon DJ's updater first, then run this installer again; nothing flashed")
 	}
 	return nil
 }
@@ -1678,7 +1705,10 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 const (
 	azID         = "1cc5:2027"
 	azPrime4G2ID = "15e4:d014"
-	azDataSize   = 64 << 20 // the fresh /data image SBDJUK flashed on a SYSTEM ONE (#116)
+	// 96 MiB is the minimum fresh transfer image.  The actual size is raised from
+	// the verified bundle when a future payload needs it; a 64 MiB image has only
+	// about 14,287 free 4 KiB blocks before injection and is unsafe for r5.
+	azDataSize = 96 << 20
 )
 
 // azNames match the USB product string when nothing else names the deck; most specific first.
@@ -1785,21 +1815,30 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 	}
 	tag := vidPID.FindString(line)
 	o.say("USB Firmware Update Mode（"+tag+"）识别到 "+m.Name, "Firmware Update Mode ("+tag+") found "+m.Name)
+	if o.Backup != "" {
+		return errors.New("Firmware Update Mode uses a fresh data image; --userdata-backup is only supported by fastboot Mode B, nothing flashed")
+	}
 	b, err := obtainBundle(ctx, o, m.Prefix)
 	if err != nil {
 		return err
 	}
-	img, fresh, err := buildImage(ctx, o, b, azDataSize, "data-enginex.img", "data")
+	imageSize, err := azDataImageSize(ctx, b)
+	if err != nil {
+		return fmt.Errorf("size the fresh data image: %w", err)
+	}
+	if imageSize > az04DataPartitionBytes {
+		return fmt.Errorf("fresh data image needs %d bytes, above the verified AZ04 data partition of %d bytes; nothing flashed", imageSize, az04DataPartitionBytes)
+	}
+	// Mode C is a destructive transfer of a fresh /data image.  A supplied
+	// userdata backup belongs to fastboot Mode B; accepting it here recreated
+	// the old 64 MiB/one-block-short failure when that backup was reused.
+	img, _, err := buildImage(ctx, o, b, imageSize, "data-enginex.img", "data")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(img))
-	if fresh {
-		if err = confirmFreshData(o, "data"); err == nil {
-			err = confirmStockBase(o)
-		}
-	} else {
-		err = confirm(o, "即将把 "+img+" 刷入 data 分区，必须是这台碟机的 data 备份。", "This flashes "+img+" to data; it must be a backup of this deck's data.")
+	if err = confirmFreshData(o, "data"); err == nil {
+		err = confirmStockBase(o)
 	}
 	if err != nil {
 		return err
@@ -1821,12 +1860,8 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 func run(ctx context.Context, o *options) error {
 	ignoreSIGPIPE()
 	o.defaults()
-	if o.Mirror != "" {
-		mode, err := normalizeMirrorMode(o.Mirror)
-		if err != nil {
-			return err
-		}
-		o.Mirror = mode
+	if o.Detect {
+		return detectOnly(ctx, o)
 	}
 	if o.SetupBackend {
 		return setupBackend(ctx, o)
@@ -1852,6 +1887,14 @@ func run(ctx context.Context, o *options) error {
 	n := 0
 	var eaas []deck
 	devices := discover(ctx, o)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	for _, d := range devices {
+		if d.UIBoard != "" && d.Board != "" && d.Board != d.UIBoard {
+			return fmt.Errorf("conflicting LAN models for %s: StageLinQ %s, console %s; nothing flashed", d.IP, d.Board, d.UIBoard)
+		}
+	}
 	if o.RestoreStock {
 		var candidates []deck
 		for _, d := range devices {
@@ -1905,6 +1948,57 @@ func run(ctx context.Context, o *options) error {
 	return errors.Join(errs...)
 }
 
+// detectOnly never claims an interface, installs drivers, dials SSH or selects a package.
+func detectOnly(ctx context.Context, o *options) error {
+	fmt.Fprintf(o.Out, "EngineX %s %s/%s: detection only, no installation\n", installerVersion, goos, runtime.GOARCH)
+	devices, usbErr := o.enumerateUSB(ctx)
+	for _, info := range devices {
+		id := fmt.Sprintf("%04x:%04x", info.VID, info.PID)
+		if id == "15e4:e008" {
+			fmt.Fprintln(o.Out, "USB 15e4:e008 PRIME 4+ hub (ignored)")
+			continue
+		}
+		board := gen2USB[id]
+		if board == "" {
+			board = gen1USB[id]
+		}
+		m, _, known := lookupBoard(board)
+		if !known && id != azID && id != "18d1:4ee0" && !strings.HasPrefix(id, "2207:") {
+			continue
+		}
+		fmt.Fprintf(o.Out, "USB %s %s: %d interface(s), %d update/recovery candidate(s)\n", id, m.Name, len(info.Interfaces), len(updateCandidates([]usb.DeviceInfo{info})))
+		for _, it := range uniqueInterfaces(info.Interfaces) {
+			fmt.Fprintf(o.Out, "  interface %d alt %d class %02x/%02x/%02x\n", it.Number, it.Alternate, it.Class, it.Subclass, it.Protocol)
+		}
+	}
+	candidates := updateCandidates(devices)
+	if len(candidates) > 1 {
+		fmt.Fprintln(o.Out, ambiguousUSB(candidates))
+	}
+	if len(candidates) == 0 {
+		fmt.Fprintln(o.Out, "No supported USB update interface. Select Firmware Update Mode on the deck.")
+	}
+	decks := discover(ctx, o)
+	if len(decks) == 0 {
+		fmt.Fprintln(o.Out, "No LAN announcements or EngineX consoles found.")
+	}
+	for _, d := range decks {
+		code := d.Board
+		if code == "" {
+			code = d.UIBoard
+		}
+		label := "model unknown"
+		if m, _, ok := lookupBoard(code); ok {
+			label = m.Name
+		}
+		if d.Board != "" && d.UIBoard != "" && d.Board != d.UIBoard {
+			label = "model conflict"
+		}
+		fmt.Fprintf(o.Out, "LAN %s: %s (StageLinQ=%q console=%q EAAS=%t; unverified)\n", d.IP, label, d.Board, d.UIBoard, d.FromEAAS)
+	}
+	return errors.Join(usbErr, ctx.Err())
+}
+
 func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Bundle, "bundle", "", "*-Update.img or Data-Bundle.tar.gz to install (use a signed matching-version package beside this installer when present; otherwise default: latest release; a package in the folder is reused only when its SHA-256 matches)")
 	fs.StringVar(&o.Bundle, "image", "", "alias for -bundle: *-Update.img to install")
@@ -1915,7 +2009,8 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Repo, "repo", defaultGitHubRepo, "GitHub repository to download from")
 	fs.StringVar(&o.Mirror, "mirror", defaultMirrorMode, "GitHub download mirror mode: auto (China IP GH-Proxy acceleration + fallback), gh-proxy, or off")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")
-	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.4.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
+	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.3.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
+	fs.BoolVar(&o.Detect, "detect", false, "list USB and LAN model evidence without opening USB, logging in or installing")
 	fs.BoolVar(&o.SetupBackend, "setup-backend", false, "set the backend address on a running deck (asks for its console code; no firmware write)")
 	fs.BoolVar(&o.Uninstall, "uninstall", false, "remove the EngineX data bundle from a 2nd-generation deck over SSH and return to stock")
 }
@@ -1927,13 +2022,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	err := run(ctx, o)
-	if err == nil && !o.SetupBackend && !o.Uninstall && !o.RestoreStock {
+	if err == nil && !o.Detect && !o.SetupBackend && !o.Uninstall && !o.RestoreStock {
 		o.say("开机后可运行 --setup-backend 设置后端地址。", "After the deck boots, run --setup-backend to configure its backend address.")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "错误 / Error:", err)
 	}
-	if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes { // double-clicked: keep the window
+	if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes && os.Getenv("ENGINEX_LAUNCHER") != "1" { // double-clicked: keep the window
 		fmt.Print("\n按回车退出 / Press Enter to exit")
 		bufio.NewReader(os.Stdin).ReadString('\n')
 	}

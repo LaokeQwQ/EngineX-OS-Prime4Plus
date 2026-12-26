@@ -101,11 +101,11 @@ func newRbxShadowSource(t *testing.T) *rbxShadowSource {
 	media := t.TempDir()
 	shadowMediaRoot = media
 	oldDir := rbxAnalysisDir
-	oldEvery := perfGenEvery
+	oldEvery := perfGenEveryNs.Swap(0)
 	rbxAnalysisDir = t.TempDir()
-	perfGenEvery = 0
 	t.Cleanup(func() {
-		shadowBeaconOn, shadowMediaRoot, rbxAnalysisDir, perfGenEvery = true, "/media", oldDir, oldEvery
+		shadowBeaconOn, shadowMediaRoot, rbxAnalysisDir = true, "/media", oldDir
+		perfGenEveryNs.Store(oldEvery)
 	})
 	drive := filepath.Join(media, "USB")
 	file := filepath.Join(drive, rbxCacheDir, "0123abcd.flac")

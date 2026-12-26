@@ -1,4 +1,4 @@
-# DMX Studio 1.2.0
+# DMX Studio 1.2.1
 
 Official, source-included Mod for EngineX OS. MIT licensed. Community requests:
 [#134](https://github.com/Cd1s/EngineX-OS/issues/134),
@@ -14,7 +14,7 @@ or network interface. The bundled helper is a static Go binary
 (`bin/enginex-mod-helper-armv7` for `linux/arm` `GOARM=7` on all gen-1 and
 gen-2 armhf decks, and `bin/enginex-mod-helper-arm64` for PRIME 4 G2 / SYSTEM
 ONE), selected in `start.sh` via `uname -m`. No dependencies are installed.
-Uploading 1.2.0 in the web console replaces an installed 1.0.0 or 1.1.0 in
+Uploading 1.2.1 in the web console replaces an installed older version in
 place (keeps its enabled state and settings).
 The loader invokes `sh start.sh start` / `sh start.sh stop`. Start detaches a
 `nohup` helper and checks readiness; stop verifies the saved PID's command line

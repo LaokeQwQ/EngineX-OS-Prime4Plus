@@ -49,9 +49,14 @@ func pollUI(t *testing.T, s *Server) (string, time.Duration) {
 	return w.Body.String(), time.Since(start)
 }
 
+// waitLimit is far more than a busy host needs to run a goroutine, and short enough that a condition that never
+// comes does not use up the time of the tests after it.
+const waitLimit = 2 * time.Minute
+
+// waitFor waits for ok, which another goroutine makes true.
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(waitLimit); !ok(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}

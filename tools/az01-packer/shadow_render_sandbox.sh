@@ -64,7 +64,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.split('?',1)[0]!='/tile.png': self.send_error(404);return
         self.send_response(200);self.send_header('Content-Type','image/png');self.end_headers();self.wfile.write(png)
-http.server.HTTPServer(('127.0.0.1',8080),Handler).serve_forever()
+http.server.HTTPServer(('',8080),Handler).serve_forever()
 PY
 mock=$!
 trap 'kill "$mock" 2>/dev/null || true' EXIT

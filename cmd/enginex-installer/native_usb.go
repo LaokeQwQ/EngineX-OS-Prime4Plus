@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,9 +51,37 @@ func usbLine(info usb.DeviceInfo) string {
 	return fmt.Sprintf("%04x:%04x %s", info.VID, info.PID, info.Product)
 }
 
+// Only coalesce identical reports within one attachment. Never use the
+// product name, serial or port to collapse two devices or alternate settings.
+func uniqueInterfaces(all []usb.Interface) []usb.Interface {
+	if len(all) < 2 {
+		return all
+	}
+	out := make([]usb.Interface, 0, len(all))
+	for _, it := range all {
+		duplicate := slices.ContainsFunc(out, func(prev usb.Interface) bool {
+			return prev.Number == it.Number && prev.Alternate == it.Alternate &&
+				prev.Class == it.Class && prev.Subclass == it.Subclass && prev.Protocol == it.Protocol &&
+				slices.Equal(prev.Endpoints, it.Endpoints)
+		})
+		if !duplicate {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func ambiguousUSB(candidates []usbCandidate) error {
+	var targets []string
+	for _, c := range candidates {
+		targets = append(targets, fmt.Sprintf("%04x:%04x interface %d alt %d", c.info.VID, c.info.PID, c.it.Number, c.it.Alternate))
+	}
+	return fmt.Errorf("multiple deck update interfaces found: %s; connect only the deck to install; nothing flashed", strings.Join(targets, "; "))
+}
+
 func extractEndpoints(interfaces []usb.Interface, target usb.Interface, az bool) (proto.Endpoints, error) {
 	var eps proto.Endpoints
-	for _, it := range interfaces {
+	for _, it := range uniqueInterfaces(interfaces) {
 		if it.Number != target.Number || it.Alternate != target.Alternate || !updateInterface(it, az) {
 			continue
 		}
@@ -90,41 +119,34 @@ func openUSB(ctx context.Context, o *options, c usbCandidate) (usb.Device, error
 
 // tryUSB claims only a single supported update interface. RockUSB remains diagnostic.
 func tryUSB(ctx context.Context, o *options, board string) (found bool, err error) {
+	return tryUSBWithHint(ctx, o, board, "")
+}
+
+func tryUSBWithHint(ctx context.Context, o *options, board, hint string) (found bool, err error) {
 	devices, err := o.enumerateUSB(ctx)
 	if err != nil {
 		return false, err
 	}
-	var candidates []usbCandidate
-	for _, info := range devices {
-		id := fmt.Sprintf("%04x:%04x", info.VID, info.PID)
-		az := id == azID || id == azPrime4G2ID
-		rock := goos == "windows" && (id == "2207:320a" || id == "2207:350b")
-		if !az && !rock && gen1USB[id] == "" && gen2USB[id] == "" && id != "18d1:4ee0" && !(goos == "windows" && id == "2207:0006") {
-			continue
-		}
-		interfaces := info.Interfaces
-		if len(interfaces) == 0 {
-			if !strings.EqualFold(info.Driver, "WinUSB") {
-				continue
-			}
-			// WinUSB reports descriptors on Open; verify interface 0 there.
-			interfaces = []usb.Interface{{}}
-		}
-		for _, it := range interfaces {
-			if len(info.Interfaces) != 0 && !(rock && it.Class == 0xff) && !updateInterface(it, az) {
-				continue
-			}
-			candidates = append(candidates, usbCandidate{info: info, it: it, az: az, rock: rock})
-		}
-	}
+	candidates := updateCandidates(devices)
 	if len(candidates) == 0 {
 		return false, nil
 	}
 	if len(candidates) != 1 {
-		return true, errors.New("multiple deck update interfaces found; connect only the deck to install")
+		return true, ambiguousUSB(candidates)
 	}
 	c := candidates[0]
 	if c.az {
+		// A console response may veto a mismatch but must never choose the
+		// image for a generic update interface (especially an EAAS hint).
+		if hint != "" {
+			selected, err := azResolve(o, board, usbLine(c.info))
+			if err != nil {
+				return true, err
+			}
+			if m, _, ok := lookupBoard(hint); ok && selected.Prefix != m.Prefix {
+				return true, errors.New("console and USB model mismatch; nothing flashed")
+			}
+		}
 		if o.RestoreStock {
 			return true, errors.New("2nd-gen stock restore uses LAN/SSH --uninstall; nothing flashed")
 		}
@@ -178,6 +200,17 @@ func tryUSB(ctx context.Context, o *options, board string) (found bool, err erro
 		product = fallback.Code
 	}
 	s.board = boardCode(product)
+	id := fmt.Sprintf("%04x:%04x", c.info.VID, c.info.PID)
+	expected := gen2USB[id]
+	if expected == "" {
+		expected = gen1USB[id]
+	}
+	if expected != "" && s.board != expected {
+		return true, fmt.Errorf("USB ID %s (%s) and fastboot product %q disagree; nothing flashed", id, expected, product)
+	}
+	if hint != "" && hint != s.board {
+		return true, errors.New("console and fastboot model mismatch; nothing flashed")
+	}
 	if _, _, known := lookupBoard(board); known && boardCode(board) != s.board {
 		return true, errors.New("LAN board and selected USB deck disagree; nothing flashed")
 	}
@@ -293,26 +326,17 @@ func reconnectAZTarget(ctx context.Context, o *options, target *usbCandidate) er
 		devices, err := o.enumerateUSB(ctx)
 		if err == nil {
 			var matches []usbCandidate
-			for _, info := range devices {
-				if info.VID != target.info.VID || info.PID != target.info.PID {
-					continue
-				}
-				interfaces := info.Interfaces
-				if len(interfaces) == 0 {
-					if !strings.EqualFold(info.Driver, "WinUSB") {
-						continue
-					}
-					interfaces = []usb.Interface{{}}
-				}
-				for _, it := range interfaces {
-					if len(info.Interfaces) != 0 && !updateInterface(it, true) {
-						continue
-					}
-					matches = append(matches, usbCandidate{info: info, it: it, az: true})
+			for _, c := range updateCandidates(devices) {
+				if c.az && c.info.VID == target.info.VID && c.info.PID == target.info.PID {
+					matches = append(matches, c)
 				}
 			}
 			if len(matches) == 1 {
 				next := matches[0]
+				if target.info.Serial != "" && next.info.Serial != target.info.Serial ||
+					target.info.Location != "" && next.info.Location != target.info.Location {
+					return errors.New("USB attachment changed during reconnect; nothing retried")
+				}
 				if len(next.info.Interfaces) != 0 && len(next.it.Endpoints) != 0 {
 					eps, epErr := extractEndpoints(next.info.Interfaces, next.it, true)
 					if epErr != nil {
@@ -327,7 +351,7 @@ func reconnectAZTarget(ctx context.Context, o *options, target *usbCandidate) er
 				return nil
 			}
 			if len(matches) > 1 {
-				return errors.New("multiple deck update interfaces found; connect only the deck to install")
+				return ambiguousUSB(matches)
 			}
 		}
 		if time.Now().After(deadline) {
@@ -437,4 +461,34 @@ func usbFlash(ctx context.Context, o *options, s *updateSession, path string) er
 		return fmt.Errorf("%w (use a short direct data-rated USB cable without hubs/adapters, power-cycle back into Firmware Update Mode, and run enginex-installer again from the start)", lastErr)
 	}
 	return lastErr
+}
+
+func updateCandidates(devices []usb.DeviceInfo) []usbCandidate {
+	var candidates []usbCandidate
+	for _, info := range devices {
+		id := fmt.Sprintf("%04x:%04x", info.VID, info.PID)
+		az := id == azID || id == azPrime4G2ID
+		rock := goos == "windows" && (id == "2207:320a" || id == "2207:350b")
+		if !az && !rock && gen1USB[id] == "" && gen2USB[id] == "" && id != "18d1:4ee0" && !(goos == "windows" && id == "2207:0006") {
+			continue
+		}
+		if strings.EqualFold(info.Driver, "usbccgp") {
+			continue
+		}
+		interfaces := info.Interfaces
+		if len(interfaces) == 0 {
+			if !strings.EqualFold(info.Driver, "WinUSB") {
+				continue
+			}
+			// WinUSB reports descriptors on Open; verify interface 0 there.
+			interfaces = []usb.Interface{{}}
+		}
+		for _, it := range uniqueInterfaces(interfaces) {
+			if len(info.Interfaces) != 0 && !(rock && it.Class == 0xff) && !updateInterface(it, az) {
+				continue
+			}
+			candidates = append(candidates, usbCandidate{info: info, it: it, az: az, rock: rock})
+		}
+	}
+	return candidates
 }

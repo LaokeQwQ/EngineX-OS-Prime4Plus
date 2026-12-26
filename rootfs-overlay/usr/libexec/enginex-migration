@@ -97,20 +97,13 @@ migrate_values() {
     mv_accounts=/data/StreamingAccounts.json
     if [ -f "$mv_accounts" ] && [ ! -L "$mv_accounts" ] && grep -Eq "${legacy_unit}-(token|refresh)" "$mv_accounts" 2>/dev/null; then
         mv_tmp=/data/.enginex-accounts.$$
-        if ! cp -p "$mv_accounts" "$mv_tmp" ||
-            ! migrate_accounts_sed "$mv_accounts" > "$mv_tmp" ||
-            [ ! -s "$mv_tmp" ]; then
-            rm -f "$mv_tmp"
-            return 1
-        fi
-        mv_want=$(migrate_accounts_sed "$mv_accounts" | wc -c | tr -d '[:space:]')
-        mv_got=$(wc -c < "$mv_tmp" | tr -d '[:space:]')
-        if [ -z "$mv_want" ] || [ "$mv_want" != "$mv_got" ]; then
-            rm -f "$mv_tmp"
-            return 1
-        fi
+        cp -p "$mv_accounts" "$mv_tmp" || return 1
+        # Only complete synthetic credential values are changed, including nested JSON strings.
+        sed -e 's|\(["\\]\)'"$legacy_unit"'-token\(["\\]\)|\1enginex\2|g' \
+            -e 's|\(["\\]\)'"$legacy_unit"'-refresh\(["\\]\)|\1enginex\2|g' "$mv_accounts" > "$mv_tmp" || return 1
+        # migrate_values is tested with ||, so errexit does not protect its writes.
         if cmp -s "$mv_accounts" "$mv_tmp"; then
-            rm -f "$mv_tmp"
+            rm -f "$mv_tmp" || return 1
         else
             mv "$mv_tmp" "$mv_accounts" || { rm -f "$mv_tmp"; return 1; }
         fi
@@ -120,23 +113,17 @@ migrate_values() {
         mv_old="$mv_dir/$legacy_alsa"
         [ -d "$mv_dir" ] && [ ! -L "$mv_dir" ] && [ -f "$mv_old" ] && [ ! -L "$mv_old" ] || continue
         grep -Eq "$legacy_unit|enginex_alsa_boot_hook" "$mv_old" || continue
-        if [ ! -e "$mv_dir/99-enginex.conf" ]; then
-            mv_tmp="$mv_dir/.enginex-alsa.$$"
-            if ! cp -p "$mv_old" "$mv_tmp" ||
-                ! migrate_alsa_sed "$mv_old" > "$mv_tmp" ||
-                [ ! -s "$mv_tmp" ]; then
-                rm -f "$mv_tmp"
-                return 1
-            fi
-            mv_want=$(migrate_alsa_sed "$mv_old" | wc -c | tr -d '[:space:]')
-            mv_got=$(wc -c < "$mv_tmp" | tr -d '[:space:]')
-            if [ -z "$mv_want" ] || [ "$mv_want" != "$mv_got" ]; then
-                rm -f "$mv_tmp"
-                return 1
-            fi
-            mv "$mv_tmp" "$mv_dir/99-enginex.conf" || { rm -f "$mv_tmp"; return 1; }
+        mv_tmp="$mv_dir/.enginex-alsa.$$"
+        cp -p "$mv_old" "$mv_tmp" || return 1
+        sed -e "s|$legacy_data|/data/enginex|g" -e "s|$legacy_unit|enginex|g" "$mv_old" > "$mv_tmp" || return 1
+        # Never remove the legacy boot hook or stamp this migration on a failed publish.
+        mv_final="$mv_dir/99-enginex.conf"
+        if [ ! -e "$mv_final" ] && [ ! -L "$mv_final" ]; then
+            mv "$mv_tmp" "$mv_final" || { rm -f "$mv_tmp"; return 1; }
         fi
-        rm -f "$mv_old"
+        rm -f "$mv_tmp" || return 1
+        [ ! -L "$mv_final" ] && [ -f "$mv_final" ] && [ -s "$mv_final" ] || return 1
+        rm -f "$mv_old" || return 1
     done
     : > "$new/.migrated-5.3.0.5"
 }

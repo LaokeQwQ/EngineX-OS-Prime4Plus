@@ -1,6 +1,7 @@
 package enginedb
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,6 +17,34 @@ type ImportRow struct {
 	ActiveLoops           int64
 	LastEditTime          int64
 	Genre, Comment, Label string
+}
+
+// LeftWithoutCues reports that the row is as Engine stores a track it had read without cues and nobody has worked on: no
+// hot cue, no loop, no loop active on load, the main cue where the import or Engine put it, and the grid not moved.
+func (r ImportRow) LeftWithoutCues() bool {
+	if r.ActiveLoops != 0 || !loopsAreCompletelyEmpty(r.Loops) {
+		return false
+	}
+	if len(r.QuickCues) > 0 {
+		slots, trailer, ok := cueSlots(r.QuickCues)
+		if !ok || len(trailer) != 17 || trailer[8] != 0 && !bytes.Equal(trailer[:8], trailer[9:]) {
+			return false
+		}
+		for _, s := range slots {
+			if len(s) != 1+12 || s[0] != 0 || cuePos(s) >= 0 {
+				return false
+			}
+		}
+	}
+	if len(r.Beats) == 0 {
+		return true
+	}
+	raw, err := QUncompress(r.Beats, 8<<20)
+	if err != nil {
+		return false
+	}
+	def, adj, ok := beatGrids(raw)
+	return ok && bytes.Equal(def, adj)
 }
 
 // ImportRow reads the row of track id in the batch's transaction. ok is false when the library has

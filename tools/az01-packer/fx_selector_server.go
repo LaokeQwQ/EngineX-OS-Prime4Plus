@@ -28,5 +28,5 @@ func main() {
 			s.ServeHTTP(w, r)
 		})
 	}
-	log.Fatal(http.ListenAndServe("127.0.0.1:8080", h))
+	log.Fatal(http.ListenAndServe(":8080", h))
 }

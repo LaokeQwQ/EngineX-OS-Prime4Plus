@@ -206,6 +206,10 @@ func (s *Server) consoleAskLoop(conn *net.UDPConn) {
 // consoleSendGet is the console QML's held request: "asked" is what it believes now, the answer comes when
 // that changes or after consoleAskHold. Loopback only (/v1/).
 func (s *Server) consoleSendGet(w http.ResponseWriter, r *http.Request) {
+	s.observeLinkHeader(r)
+	if id := s.ownLinkUUID(); id != "" {
+		w.Header().Set("X-EngineX-Link", id)
+	}
 	sh := s.shadow
 	believed := r.URL.Query().Get("asked") == "1"
 	// Share Decks (#329): the QML also says the session it believes; a new session while it is asked is news too
@@ -267,7 +271,41 @@ func remoteIP(r *http.Request) string {
 // peer's slot is a player's, and what two players show each other must not depend on a console. One console
 // at a time (the first keeps the lanes while it is heard); a deck missing from its newest answer is let go.
 func (sh *shadowState) takeConsole(ip string, decks []deckState, now time.Time) {
-	if sh.consoleIP != "" && sh.consoleIP != ip && len(sh.consoleDecks) > 0 {
+	link := ""
+	var seq int64
+	for _, d := range decks {
+		if link == "" {
+			if normalized := normalizeLinkUUID(d.Link); len(normalized) >= 8 {
+				link = normalized
+			}
+		}
+		seq = max(seq, d.Seq)
+	}
+	if len(sh.consoleDecks) > 0 && sh.consoleIP != "" {
+		if sh.consoleLink != "" && link != "" {
+			if sh.consoleLink != link {
+				return
+			}
+		} else if sh.consoleIP != ip {
+			return
+		}
+	}
+	if link != "" {
+		if preferred := sh.rememberPeerLinkLocked(link, ip, now); preferred != "" {
+			ip = preferred
+		}
+		if len(sh.consoleDecks) > 0 && ip != sh.consoleIP {
+			sh.consoleIP = ip
+			for n, p := range sh.consoleDecks {
+				p.ip = ip
+				sh.consoleDecks[n] = p
+			}
+		}
+	}
+	if sh.consoleAt.IsZero() || now.Sub(sh.consoleAt) > 2*time.Second {
+		sh.consoleSeq = 0
+	}
+	if seq != 0 && sh.consoleSeq != 0 && seq <= sh.consoleSeq && seq > sh.consoleSeq-int64(10*time.Second) {
 		return
 	}
 	changed := false
@@ -278,14 +316,28 @@ func (sh *shadowState) takeConsole(ip string, decks []deckState, now time.Time) 
 		}
 	}
 	if len(decks) > 0 {
-		sh.consoleIP = ip
+		if link != "" {
+			sh.consoleLink = link
+		}
+		if ip != sh.consoleIP {
+			sh.consoleIP = ip
+			for n, p := range sh.consoleDecks {
+				p.ip = ip
+				sh.consoleDecks[n] = p
+			}
+		}
+		if seq != 0 {
+			sh.consoleSeq = seq
+		}
+		sh.consoleAt = now
 	}
 	for _, d := range decks {
 		if d.Deck < 1 || d.Deck > 4 {
 			continue
 		}
 		d.Sent, d.Rate = 0, 0
-		p := peerDeck{deckState: d, ip: ip, at: now, anchorPos: d.PositionMS, anchorAt: now}
+		p := peerDeck{deckState: d, ip: sh.consoleIP, at: now, anchorPos: d.PositionMS, anchorAt: now}
+		p.Link = d.Link
 		if old, ok := sh.consoleDecks[d.Deck]; ok && samePeerPicture(old, d, now) {
 			p.anchorPos, p.anchorAt = old.anchorPos, old.anchorAt
 		} else {
@@ -294,7 +346,7 @@ func (sh *shadowState) takeConsole(ip string, decks []deckState, now time.Time) 
 		sh.consoleDecks[d.Deck] = p
 	}
 	if len(sh.consoleDecks) == 0 {
-		sh.consoleIP = ""
+		sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	}
 	if changed {
 		sh.bump()

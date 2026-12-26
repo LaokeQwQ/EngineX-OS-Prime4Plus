@@ -54,8 +54,17 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, "helper did not become ready")
 		os.Exit(1)
+	case "play": // helper play hello.wav: into the DJ's headphones (sound.go)
+		if len(os.Args) < 3 {
+			fmt.Fprintln(os.Stderr, "usage: helper play <file.wav>")
+			os.Exit(2)
+		}
+		if err := playWAV(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: helper serve|health")
+		fmt.Fprintln(os.Stderr, "usage: helper serve|health|play <file.wav>")
 		os.Exit(2)
 	}
 }

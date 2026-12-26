@@ -372,6 +372,7 @@ func applyBuiltStockRepairs(ctx context.Context, b *enginedb.Batch, built []buil
 		t.Built = item.rec.Sig
 		t.Written = digest
 		t.Perf = rbstate.PerfApplied
+		t.CuesOwed, t.CuesKept = false, false
 		t.FastCues, t.FastLoops, t.FastActive, t.FastKnown = nil, nil, 0, false
 		if len(item.rec.Art) > 0 {
 			if aerr := b.PutArtwork(ctx, c.ID, item.rec.Art); aerr != nil {
@@ -421,6 +422,7 @@ func resetRemainingToImportStub(ctx context.Context, b *enginedb.Batch, remainin
 		t.Perf = rbstate.PerfNone
 		t.Built = rbstate.TrackSig{}
 		t.Written = nil
+		t.CuesOwed, t.CuesKept = false, false
 		tagsInSync := len(t.MetaDigest) > 0 && bytes.Equal(t.MetaDigest, enginedb.MetadataDigest(c.Genre, c.Comment, c.Label))
 		if c.LastEditTime == t.Edit || tagsInSync {
 			t.Edit, t.Synced = newEdit, newDigest

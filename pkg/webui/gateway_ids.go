@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path"
@@ -34,14 +35,21 @@ import (
 //     gateway-ids-2.json; a reservation counts only when both are written.
 //   - loadCeiling is the only place that sets the counter. At every start it is the
 //     greatest of: every valid copy of the ceiling ({"ceiling": N} and nothing else,
-//     0 < N <= maxTrackID), the gateway file's counter and IDs, and every gateway ID
-//     still referenced (Engine's library rows and our own files named by an ID, the
-//     analysis and cover cache). The copies are rewritten when they do not both hold it.
-//     So a gateway file or copies that are missing, emptied, older than the library or
-//     wrong in any other way can only waste IDs, never repeat one.
+//     0 < N <= maxTrackID) and the gateway file's counter and IDs. The IDs still
+//     referenced (Engine's library rows and our own files named by an ID, the analysis
+//     and cover cache) check it: one just above it means that our files are behind, and
+//     the counter jumps past every one of them. The copies are rewritten when they do
+//     not both hold it. So a gateway file or copies that are missing, emptied, older than
+//     the library or wrong in any other way can only waste IDs, never repeat one.
 //   - A value above maxTrackID is never handed out, so it bounds nothing and is ignored.
 //   - While the IDs in use cannot be read no new ID is handed out; they are read again
 //     until they can be (retryBound).
+//
+// New IDs come from idFirst up, where TIDAL has no tracks, and every player starts at a place of its own there (#513): a drive carries rows
+// from one player to the next, and the ID on them must not be another song's here. The start is drawn once, at random, and lives on as
+// the ceiling. It is not made from the player's serial number: after a Factory Reset the counter would begin there again, while a drive
+// still holds rows under those IDs. Two players that hand out n IDs each meet with a chance of about n in 100 million. An ID further up is
+// another player's and moves nothing. The IDs of earlier versions, below idFirst, keep their tracks.
 //
 // All of this is start-up work (one read of the uri column of each library database):
 // browsing and playing hand out IDs below the ceiling and write both copies once per
@@ -52,7 +60,18 @@ const (
 	idBlock = 1024
 	// maxTrackID: Engine's TIDAL IDs stay below 2^31, like the gateway's album IDs.
 	maxTrackID = 1<<31 - 1
+	// idFirst is where new IDs begin. TIDAL's own are in the hundreds of millions.
+	idFirst = 1_900_000_000
+	// idRoom is what a start leaves above itself: more than ten years of an ID for 5,000 new tracks a day and two starts.
+	idRoom = 1 << 25
+	// idNear is how far above our own files an ID in use still says that they are behind.
+	idNear = 1 << 20
+	// idJump is how far past the IDs in use a new start goes at most.
+	idJump = 1 << 24
 )
+
+// idRandom draws a number in 0..n-1. A test sets it.
+var idRandom = rand.Int64N
 
 // idsPaths are the two copies of the ceiling; none without a state dir.
 func (g *tidalGateway) idsPaths() []string {
@@ -136,14 +155,14 @@ func (g *tidalGateway) loadCeiling(tableMax int64) {
 	}
 	g.next = max(g.next, tableMax, slices.Max(copies))
 	in := idsInUse{library: engineLibraryDir(), cache: rbxAnalysisDir}
-	floor, err := in.floor(g.next)
+	bound, err := in.bound(g.next)
 	if err != nil {
 		g.idsUnknown = true
 		log.Printf("stream-sync: the gateway IDs in use cannot be read (%v): no new track IDs until they can", err)
 		go g.retryBound(in, copies, idRetry)
 		return
 	}
-	g.setBound(floor, copies)
+	g.setBound(bound, copies)
 }
 
 // setBound starts the counter at bound, the greatest ID that can be in use, and rewrites
@@ -157,7 +176,7 @@ func (g *tidalGateway) setBound(bound int64, copies []int64) {
 	if err := g.reserve(bound); err != nil {
 		log.Printf("stream-sync: gateway ID ceiling copies not rewritten (%T); the next reservation writes them", err)
 	}
-	log.Printf("stream-sync: gateway ID ceiling set from the IDs in use: new track IDs start above %d", bound)
+	log.Printf("stream-sync: gateway ID ceiling set: new track IDs start above %d", bound)
 }
 
 // retireWebDAVLocked removes all WebDAV rows (when only == nil) or only the IDs in
@@ -193,9 +212,9 @@ func (g *tidalGateway) retryBound(in idsInUse, copies []int64, wait time.Duratio
 		g.mu.Lock()
 		next := g.next
 		g.mu.Unlock()
-		if floor, err := in.floor(next); err == nil {
+		if bound, err := in.bound(next); err == nil {
 			g.mu.Lock()
-			g.setBound(max(floor, g.next), copies)
+			g.setBound(max(bound, g.next), copies)
 			needRetireAll := g.webdavGridFix < 1
 			var candidates map[int64]int64
 			retired := false
@@ -226,8 +245,8 @@ func (g *tidalGateway) retryBound(in idsInUse, copies []int64, wait time.Duratio
 	}
 }
 
-// countID is top raised to n when n can be a track ID this gateway hands out
-// (1..maxTrackID); a larger value can never collide with a new ID and is ignored.
+// countID is top raised to n when n can be a track ID (1..maxTrackID); a larger value
+// can never collide with a new ID and is ignored.
 func countID(top, n int64) int64 {
 	if n > 0 && n <= maxTrackID {
 		return max(top, n)
@@ -247,8 +266,13 @@ func (g *tidalGateway) nextID() int64 {
 	if g.idsUnknown || g.next >= maxTrackID {
 		return 0
 	}
+	for g.tracks[g.next+1].track.ID != "" { // another player's row that plays here (adoptRow)
+		g.next++
+	}
 	if g.next >= g.ceiling {
-		ceiling := min(g.next+idBlock, maxTrackID)
+		// What a run reserves and does not use is lost, so it starts small.
+		g.idReserve = min(max(2*g.idReserve, idBlock/8), idBlock)
+		ceiling := min(g.next+g.idReserve, maxTrackID)
 		if err := g.reserve(ceiling); err != nil {
 			if !g.ceilingFailing {
 				log.Printf("stream-sync: gateway ID ceiling not saved (%T): no new track IDs until it is", err)
@@ -266,24 +290,61 @@ func (g *tidalGateway) nextID() int64 {
 // Engine's library directory (Database2) and the analysis and cover cache.
 type idsInUse struct{ library, cache string }
 
-// floor is the highest gateway track ID that can still be referenced: least (what our
-// own files say), Engine's library (a row whose uri is streaming://TIDAL/Track/<id>, in
-// any of its databases) and the analysis and cover cache, whose files are named by an
-// ID. A library database or cache that exists but cannot be read is an error.
-func (in idsInUse) floor(least int64) (int64, error) {
-	floor := least
-	for _, name := range []string{"stm.db", "m.db", "hm.db", "sm.db"} {
-		n, err := libraryMaxStreamingID(filepath.Join(in.library, name))
-		if err != nil {
-			return 0, fmt.Errorf("%s: %w", name, err)
+// numbers are the IDs from idFirst up that can still be referenced: Engine's library (a
+// row whose uri is streaming://TIDAL/Track/<id>, in any of its databases) and the
+// analysis and cover cache, whose files are named by an ID. TIDAL's own tracks and the
+// IDs of earlier versions lie below. A library database or cache that exists but cannot
+// be read is an error.
+func (in idsInUse) numbers() ([]int64, error) {
+	var ids []int64
+	use := func(n int64) {
+		if n >= idFirst && n <= maxTrackID {
+			ids = append(ids, n)
 		}
-		floor = max(floor, n)
 	}
-	n, err := cachedMaxID(in.cache)
+	for _, name := range []string{"stm.db", "m.db", "hm.db", "sm.db"} {
+		if err := libraryStreamingIDs(filepath.Join(in.library, name), use); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	if err := cachedIDs(in.cache, use); err != nil {
+		return nil, fmt.Errorf("analysis cache: %w", err)
+	}
+	return ids, nil
+}
+
+// bound is where the counter starts: ours, what our own files say, unless they say
+// nothing about the range from idFirst up or an ID in use sits just above it. Then our
+// files are new or behind, and the counter starts at a new place past every ID in use.
+func (in idsInUse) bound(ours int64) (int64, error) {
+	ids, err := in.numbers()
 	if err != nil {
-		return 0, fmt.Errorf("analysis cache: %w", err)
+		return 0, err
 	}
-	return max(floor, n), nil
+	behind := func(from int64) bool {
+		return slices.ContainsFunc(ids, func(n int64) bool { return n > from && n-from <= idNear })
+	}
+	if ours >= idFirst && !behind(ours) {
+		return ours, nil
+	}
+	const last = maxTrackID - idRoom
+	top := ours
+	for _, n := range ids {
+		top = max(top, n)
+	}
+	switch {
+	case top < idFirst: // the first start with this range
+		return idFirst + idRandom(last-idFirst), nil
+	case top < last:
+		return top + 1 + idRandom(min(idJump, last-top)), nil
+	}
+	start := int64(last) // no room above an ID of another player: anywhere with none ahead
+	for range 100 {
+		if start = idFirst + idRandom(last-idFirst); start > ours && !behind(start) {
+			break
+		}
+	}
+	return max(start, ours), nil
 }
 
 // idFloorLibrary is Engine's library directory (Database2) the floor reads; "" is the
@@ -375,73 +436,71 @@ func libraryShortAnalyzedWebDAV(libDir string, candidates map[int64]int64) map[i
 
 const streamingTrackURI = "streaming://TIDAL/Track/"
 
-// libraryMaxStreamingID is the highest gateway ID one of Engine's library databases
-// names (read-only; Engine stays the only writer). A missing database, or one without
-// a Track uri column, names none.
-func libraryMaxStreamingID(file string) (int64, error) {
+// libraryStreamingIDs gives use every ID of the TIDAL slot one of Engine's library
+// databases names (read-only; Engine stays the only writer). A missing database, or one
+// without a Track uri column, names none.
+func libraryStreamingIDs(file string, use func(int64)) error {
 	st, err := os.Stat(file)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if !st.Mode().IsRegular() {
-		return 0, errors.New("not a database file")
+		return errors.New("not a database file")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: file}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(2000)")
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer db.Close()
 	var cols int
 	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('Track') WHERE name = 'uri'`).Scan(&cols); err != nil {
-		return 0, err
+		return err
 	}
 	if cols == 0 {
-		return 0, nil
+		return nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT uri FROM Track WHERE uri LIKE 'streaming://TIDAL/Track/%'`)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer rows.Close()
-	var top int64
 	for rows.Next() {
 		var uri string
 		if err := rows.Scan(&uri); err != nil {
-			return 0, err
+			return err
 		}
 		if len(uri) <= len(streamingTrackURI) || !strings.EqualFold(uri[:len(streamingTrackURI)], streamingTrackURI) {
 			continue
 		}
 		if id, err := strconv.ParseInt(path.Base(uri[len(streamingTrackURI):]), 10, 64); err == nil {
-			top = countID(top, id)
+			use(id)
 		}
 	}
-	return top, rows.Err()
+	return rows.Err()
 }
 
-// cachedMaxID is the highest ID in the analysis and cover cache: its files named
+// cachedIDs gives use every ID in the analysis and cover cache: its files named
 // <id>.bin and <id>.cover, and the ID each file of its names index holds. A names entry
 // that cannot be read is removed (a cache that cannot be checked is cleared); a cache
 // directory that cannot be listed is an error.
-func cachedMaxID(dir string) (int64, error) {
+func cachedIDs(dir string, use func(int64)) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, nil
+		return nil
 	}
 	if err != nil {
-		return 0, err
+		return err
 	}
-	var top int64
 	for _, e := range entries {
 		for _, ext := range []string{".bin", ".cover"} {
 			if base, ok := strings.CutSuffix(e.Name(), ext); ok {
 				if id, err := strconv.ParseInt(base, 10, 64); err == nil {
-					top = countID(top, id)
+					use(id)
 				}
 			}
 		}
@@ -456,16 +515,16 @@ func cachedMaxID(dir string) (int64, error) {
 	sizes, err := os.ReadDir(names)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return top, nil
+			return nil
 		}
-		return top, clear(names, err)
+		return clear(names, err)
 	}
 	for _, sz := range sizes {
 		group := filepath.Join(names, sz.Name())
 		files, err := os.ReadDir(group)
 		if err != nil {
 			if cerr := clear(group, err); cerr != nil {
-				return 0, cerr
+				return cerr
 			}
 			continue
 		}
@@ -474,16 +533,16 @@ func cachedMaxID(dir string) (int64, error) {
 			b, err := os.ReadFile(p)
 			if err != nil {
 				if cerr := clear(p, err); cerr != nil {
-					return 0, cerr
+					return cerr
 				}
 				continue
 			}
 			if id, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil {
-				top = countID(top, id)
+				use(id)
 			}
 		}
 	}
-	return top, nil
+	return nil
 }
 
 // blankSecrets overwrites the credentials of the gateway file as read (raw) in place:

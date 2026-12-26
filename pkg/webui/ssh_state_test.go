@@ -67,11 +67,12 @@ func TestSSHStoppedIsNotReportedRunning(t *testing.T) {
 	}
 }
 
-// BH-GC2-9: first-generation EngineX images run the key-only
-// enginex-sshd.service (Conflicts=sshd.service, PasswordAuthentication
-// no). The console restarted the stock sshd, which stopped that unit, wrote
-// the port for the wrong unit, and "set" a password that could never log in.
-// A key upload alone never started SSH.
+// BH-GC2-9: first-generation EngineX images run their own
+// enginex-sshd.service (Conflicts=sshd.service, keys only by default). The
+// console restarted the stock sshd, which stopped that unit, wrote the port for
+// the wrong unit, and "set" a password that could never log in. A key upload
+// alone never started SSH. #494: a password is now taken there too, and it
+// goes to the same unit, never to the stock sshd.
 func TestSSHGen1ManagesEngineXsKeyOnlyUnit(t *testing.T) {
 	asDeck(t, "inmusic,jp07")
 	u := &unitRunner{state: "inactive"}
@@ -91,8 +92,10 @@ func TestSSHGen1ManagesEngineXsKeyOnlyUnit(t *testing.T) {
 	if _, err := os.Stat(sshPortDropInPath); !os.IsNotExist(err) {
 		t.Fatal("a port drop-in for the stock sshd on a first-generation deck")
 	}
-	if w := sshCall(s, http.MethodPost, `{"password":"secret"}`); w.Code != http.StatusBadRequest || u.ran("sh -c printf 'root:%s\\n' \"$1\" | chpasswd sh secret") {
-		t.Fatalf("password on a key-only deck: %d %s", w.Code, w.Body.String())
+	u.cmds = nil
+	if w := sshCall(s, http.MethodPost, `{"password":"secret"}`); w.Code != http.StatusOK || !u.ran("systemctl restart enginex-sshd") ||
+		u.ran("systemctl restart sshd") || u.ran("systemctl unmask sshd") || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("password on a first-generation deck: %d %s %q", w.Code, w.Body.String(), u.cmds)
 	}
 	u.cmds = nil
 	if w := sshCall(s, http.MethodPost, `{"authorizedKey":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEngineXTestKey test"}`); w.Code != http.StatusOK {

@@ -1558,12 +1558,12 @@ func TestRewriteANLZCuesPreservesUnchangedEntriesOnEdit(t *testing.T) {
 		t.Fatal("parseRawCueEntries failed on PCO2:1")
 	}
 	var origHC2, gotHC2 []byte
-	for _, e := range origHot {
+	for _, e := range origHot.entries {
 		if e.cue.HotCue == 2 {
 			origHC2 = e.raw
 		}
 	}
-	for _, e := range gotHot {
+	for _, e := range gotHot.entries {
 		if e.cue.HotCue == 2 {
 			gotHC2 = e.raw
 		}

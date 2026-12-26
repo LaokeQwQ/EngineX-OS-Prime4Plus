@@ -7,7 +7,11 @@ for dir in /opt/homebrew/bin /usr/local/bin /Library/Frameworks/Python.framework
   esac
 done
 export PATH
-sh ./run-home-worker.sh "$@"
+if [ "$#" -eq 0 ] && [ -t 0 ]; then
+  sh ./run-home-worker.sh --switch
+else
+  sh ./run-home-worker.sh "$@"
+fi
 status=$?
 if [ "$status" -ne 0 ]; then
   printf "Press Enter to close..."

@@ -142,6 +142,28 @@ func TestEveryModHasAFeature(t *testing.T) {
 	}
 }
 
+// Two helpers on one port would answer each other's panel; the Maestro build and the
+// official DMX Studio can be installed side by side.
+func TestEveryModHasItsOwnPort(t *testing.T) {
+	seen := map[int]string{}
+	for mod, port := range ports {
+		if other, ok := seen[port]; ok {
+			t.Errorf("%s and %s share port %d", mod, other, port)
+		}
+		seen[port] = mod
+	}
+}
+
+func TestOwnHelperKeepsSimilarIDsApart(t *testing.T) {
+	maestro := [][]byte{[]byte("/mods/maestro-dmx-studio/bin/enginex-mod-helper-armv7"), []byte("maestro-dmx-studio"), []byte("serve"), []byte("/mods/maestro-dmx-studio")}
+	if ownHelper(maestro, "dmx-studio") {
+		t.Fatal("stopping dmx-studio would stop the Maestro helper")
+	}
+	if !ownHelper(maestro, "maestro-dmx-studio") {
+		t.Fatal("Maestro helper not recognised")
+	}
+}
+
 func TestSlowActionResponse(t *testing.T) {
 	body := `{"action":"slow"}`
 	raw := "POST /action HTTP/1.1\r\nHost: 127.0.0.1:17834\r\nContent-Type: application/json\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body

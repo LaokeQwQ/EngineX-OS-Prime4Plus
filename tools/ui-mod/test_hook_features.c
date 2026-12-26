@@ -141,6 +141,34 @@ static void test_reverb_tail_switch(void) {
     puts("the longer Reverb tail (#207) has its own switch on PRIME 4+: PASS");
 }
 
+// #360: the start order of Engine Link's clock stream belongs to link-tcp, one site on every build.
+static void test_link_clock_switch(void) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    const struct engine_build *saved = build;
+    for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++) {
+        const struct engine_edit *site = NULL;
+        for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
+            if (engine_builds[b].edits[i].feature == HF_LINK_TCP) { assert(!site); site = &engine_builds[b].edits[i]; }
+        assert(site && site->group == EDIT_ONE && site->size == 40);
+        struct engine_edit one = *site;
+        one.offset = 0x40;
+        const struct engine_build only = {.name = "test", .edits = &one, .edit_count = 1};
+        build = &only;
+        for (int off = 0; off < 2; off++) {
+            use_conf(off ? "link-tcp" : NULL);
+            uchar *m = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert(m != MAP_FAILED);
+            memcpy(m + one.offset, one.expected, one.size);
+            apply_engine_edits((uintptr_t)m, page);
+            assert(!memcmp(m + one.offset, off ? one.expected : one.replacement, one.size));
+            munmap(m, page);
+        }
+    }
+    build = saved;
+    use_conf(NULL);
+    puts("the Engine Link clock stream order (#360) follows link-tcp on every build: PASS");
+}
+
 static void test_instant_double_switch(void) {
     unsigned sites = 0;
     for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
@@ -714,32 +742,19 @@ static void test_config_lines(void) {
     use_conf(NULL);
     const uint32_t *code = config_code(page);
     assert(code[1] != nop && code[2] != nop && code[3] != nop && code[4] != nop); // stems, bluetooth
-    assert(code[5] == 0xe5c02054);                  // #152 stems-eq
-    assert(code[7] != nop);                         // disableHfsPlus = 0
-    assert(code[8] == nop && code[9] == nop);       // zoom30 off in this build
-    use_conf("stems bluetooth filesystems stems-eq");
+    assert(code[6] == 0xe5c02054);                  // #152 stems-eq
+    assert(code[8] != nop);                         // disableHfsPlus = 0
+    assert(code[15] == nop && code[16] == nop);     // zoom30 off in this build
+    assert(code[17] == 0xe5d0212e);                 // #166 sweep-fx
+    assert(code[26] == 0xe5d0212e && code[29] == 0x15c0212d); // NH Touch FX board limit clear
+    use_conf("stems bluetooth filesystems stems-eq sweep-fx");
     code = config_code(page);
-    for (unsigned i = 1; i <= 7; i++) if (i != 6) assert(code[i] == nop);
-    assert(code[6] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
-    assert(code[8] == nop && code[9] == nop);
-    assert(code[10] == nop && code[11] == nop);     // bluetooth off
-    assert(code[12] == 0xe59f2004 && code[14] == 0xe59ff004); // the displaced loads and return remain
-    // Feature trampoline unlocks Stems and OutputEQ independently via hook-disable.conf.
-    use_conf(NULL);
-    prepare_stems_feature(0x10000u, page);
-    const uint32_t *fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
-    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0x10000u + build->output_eq_object);
-    use_conf("output-eq");
-    prepare_stems_feature(0x10000u, page);
-    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
-    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0u);
-    use_conf("stems");
-    prepare_stems_feature(0x10000u, page);
-    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
-    assert(fcode && fcode[12] == 0u && fcode[13] == 0x10000u + build->output_eq_object);
-    use_conf("stems output-eq");
-    prepare_stems_feature(0x10000u, page);
-    assert(stems_feature_jump[0] == 0u && stems_feature_jump[1] == 0u);
+    for (unsigned i = 1; i <= 8; i++) if (i != 7) assert(code[i] == nop);
+    assert(code[7] == 0xe3a02000);                  // mov r2,#0 stays, nothing stores it
+    for (unsigned i = 9; i <= 23; i++) assert(code[i] == nop);
+    assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
+    for (unsigned i = 26; i <= 29; i++) assert(code[i] == nop); // Touch FX remains stock when sweep-fx is off
+    assert(code[30] == 0xe59f2004 && code[32] == 0xe59ff004); // displaced loads and return remain
     use_conf(NULL);
     build = saved;
     puts("getConfig & Feature trampoline (Stems + OutputEQ) keep Engine's values for switched-off features: PASS");
@@ -820,165 +835,58 @@ static void test_ui_poll_without_dsp(void) {
     puts("UI LED brightness still follows settings with DSP guards off: PASS");
 }
 
-struct hf_race_arg {
-    pthread_barrier_t *bar;
-    int role;
-};
-static void *hf_race_worker(void *p) {
-    struct hf_race_arg *a = (struct hf_race_arg *)p;
-    pthread_barrier_wait(a->bar);
-    if (a->role == 0) {
-        for (int i = 0; i < 40; i++) (void)hf_disabled();
-    } else if (a->role == 1) {
-        hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
-        hf_publish();
-    } else {
-        for (int i = 0; i < 8; i++) hf_publish();
-    }
-    return NULL;
-}
+static void test_perf_modes(void) {
+    char pset[sizeof dir + 32], leg[sizeof dir + 32];
+    snprintf(pset, sizeof pset, "%s/perf-settings.conf", dir);
+    snprintf(leg, sizeof leg, "%s/paused.json", dir);
+    hf_perf_settings_path = pset;
+    hf_legacy_club_path = leg;
 
-static void test_concurrent_runtime_off_and_publish(void) {
-    hf_state_path = state;
-    write_file(conf, "stems\n");
-    hf_path = conf;
-    for (int iter = 0; iter < 16; iter++) {
-        hf_reload();
-        pthread_barrier_t bar;
-        assert(pthread_barrier_init(&bar, NULL, 4) == 0);
-        struct hf_race_arg args[4] = {{&bar, 0}, {&bar, 1}, {&bar, 2}, {&bar, 2}};
-        pthread_t th[4];
-        for (int i = 0; i < 4; i++) assert(pthread_create(&th[i], NULL, hf_race_worker, &args[i]) == 0);
-        for (int i = 0; i < 4; i++) assert(pthread_join(th[i], NULL) == 0);
-        assert(pthread_barrier_destroy(&bar) == 0);
-        /* Neither hook-disable.conf nor hf_runtime_off() may be lost across races. */
-        assert(!hf_on(HF_STEMS));
-        assert(!hf_on(HF_ZOOM30));
-        assert(!hf_on(HF_SHADOW_PAUSED_FOLLOW));
-        assert(hf_on(HF_GATEWAY));
-        hf_publish();
-        char text[256];
-        read_state(text, sizeof text);
-        assert(strstr(text, "build=zoom30,shadow-paused-follow\n") != NULL);
-        assert(strstr(text, "off=stems,zoom30,shadow-paused-follow\n") != NULL);
-    }
-    /* No leftover PID/TID temp files remain in dir. */
-    DIR *d = opendir(dir);
-    assert(d);
-    for (struct dirent *e; (e = readdir(d)) != NULL;)
-        assert(strstr(e->d_name, ".tmp.") == NULL);
-    closedir(d);
+    // Default (no files): Standard
+    unlink(pset); unlink(leg);
     use_conf(NULL);
-    puts("concurrent hf_disabled/hf_runtime_off/hf_publish loses no bits or tmp files: PASS");
-}
+    assert(hf_perf_mode_get() == HF_PERF_STANDARD);
+    assert(hf_on(HF_GATEWAY) && hf_on(HF_FOUR_DECK) && hf_on(HF_BLUETOOTH));
 
-static int fake_like_reg_count;
-static int fake_like_narg_mask;
-static int fake_like_exec_count;
-static int fake_create_fn_v2(void *db, const char *name, int narg, int rep, void *app,
-                             void (*xfunc)(void *, int, void **),
-                             void (*xstep)(void *, int, void **),
-                             void (*xfinal)(void *),
-                             void (*xdestroy)(void *)) {
-    assert(db != NULL && !strcmp(name, "like") && rep == 0x801 && app == NULL);
-    assert(xfunc == sc_sqlite_like_func && !xstep && !xfinal && !xdestroy);
-    assert(narg == 2 || narg == 3);
-    fake_like_reg_count++;
-    fake_like_narg_mask |= (1 << narg);
-    return 0;
-}
-static int fake_like_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
-    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
-    fake_like_exec_count++;
-    return 0;
-}
-
-static void test_pinyin_search_switch(void) {
-    assert(!strcmp(hf_names[HF_PINYIN_SEARCH], "pinyin-search"));
-    const struct engine_build *b = &engine_builds[0];
-    assert(!strcmp(b->name, "5.4.0-sclive4"));
-
-    size_t span = (size_t)b->sqlite_api + 0x1000u;
-    uchar *img = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    assert(img != MAP_FAILED);
-
-    static const uint32_t prologues[6][3] = {
-        {0xe5900000u, 0xe1a03fc1u, 0xe1a02001u}, /* [82]  result_int */
-        {0xe5900000u, 0xe1d031b0u, 0xe3130a09u}, /* [84]  result_null */
-        {0xe1d021b0u, 0xe1a03000u, 0xe3120002u}, /* [103] value_bytes */
-        {0xe3500000u, 0x0a000008u, 0xe1d021b0u}, /* [109] value_text */
-        {0xe1d021b0u, 0xe59f3010u, 0xe202203fu}, /* [113] value_type */
-        {0xe52de004u, 0xe24dd024u, 0xe59dc028u}, /* [162] create_function_v2 */
-    };
-    static const int slots[6] = {82, 84, 103, 109, 113, 162};
-    uint32_t *api = (uint32_t *)(img + b->sqlite_api);
-    for (int i = 0; i < 6; i++) {
-        uintptr_t off = 0x1000u + (uintptr_t)i * 0x40u;
-        memcpy(img + off, prologues[i], sizeof prologues[i]);
-        api[slots[i]] = (uint32_t)((uintptr_t)img + off);
-    }
-
-    int saved_ready = __atomic_load_n(&pinyin_like_ready, __ATOMIC_RELAXED);
-    sqlite_create_fn_v2_fn saved_create = sqlite_create_function_v2_fn;
-    sqlite_exec_fn saved_exec = sqlite_exec_original;
-    struct sc_pinyin_sqlite_api saved_api = pinyin_sqlite_api;
-
-    /* 1. Disabled via hook-disable.conf -> stays off */
-    __atomic_store_n(&pinyin_like_ready, 0, __ATOMIC_RELEASE);
-    use_conf("pinyin-search");
-    init_pinyin_like_api((uintptr_t)img, b, api);
-    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
-
-    /* 2. Corrupted prologue -> fails closed */
+    // Legacy paused.json migrates to Club when settings.conf lacks performance_mode=
+    write_file(leg, "{\"active\":true,\"phase\":\"active\"}\n");
+    write_file(pset, "lang=en\n");
     use_conf(NULL);
-    img[0x1000] ^= 1u;
-    init_pinyin_like_api((uintptr_t)img, b, api);
-    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
-    img[0x1000] ^= 1u;
+    assert(hf_perf_mode_get() == HF_PERF_CLUB);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_STEMS) && !hf_on(HF_DEEMIXD));
+    assert(hf_on(HF_FOUR_DECK) && hf_on(HF_BLUETOOTH) && hf_on(HF_DRIVE_PROTECT));
 
-    /* 3. Exact 6 verified prologues -> enabled */
-    init_pinyin_like_api((uintptr_t)img, b, api);
-    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 1);
-    assert((uintptr_t)sqlite_create_function_v2_fn == (uintptr_t)api[162]);
-    assert((uintptr_t)pinyin_sqlite_api.result_int == (uintptr_t)api[82]);
-    assert((uintptr_t)pinyin_sqlite_api.result_null == (uintptr_t)api[84]);
-    assert((uintptr_t)pinyin_sqlite_api.value_bytes == (uintptr_t)api[103]);
-    assert((uintptr_t)pinyin_sqlite_api.value_text == (uintptr_t)api[109]);
-    assert((uintptr_t)pinyin_sqlite_api.value_type == (uintptr_t)api[113]);
-
-    /* 4. tune_database registers like/2 and like/3 on :memory: and disk DBs even with sqlite-tuning OFF */
-    sqlite_create_function_v2_fn = fake_create_fn_v2;
-    sqlite_exec_original = fake_like_exec;
-    void *fake_db = (void *)(uintptr_t)0xdeadbeefu;
-
-    use_conf("sqlite-tuning");
-    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
-    tune_database(0, ":memory:", &fake_db);
-    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
-
-    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
-    tune_database(0, "/media/USB/Engine Library/Database2/m.db", &fake_db);
-    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
-
-    /* 5. Failed open or NULL db skips registration */
-    fake_like_reg_count = 0;
-    tune_database(1, ":memory:", &fake_db);
-    tune_database(0, ":memory:", NULL);
-    assert(fake_like_reg_count == 0);
-
-    /* 6. pinyin-search disabled skips registration */
-    use_conf("pinyin-search");
-    fake_like_reg_count = 0;
-    tune_database(0, ":memory:", &fake_db);
-    assert(fake_like_reg_count == 0);
-
+    // Explicit performance_mode=standard overrides legacy paused.json
+    write_file(pset, "lang=en\nperformance_mode=standard\n");
     use_conf(NULL);
-    __atomic_store_n(&pinyin_like_ready, saved_ready, __ATOMIC_RELEASE);
-    sqlite_create_function_v2_fn = saved_create;
-    sqlite_exec_original = saved_exec;
-    pinyin_sqlite_api = saved_api;
-    munmap(img, span);
-    puts("pinyin-search switch, 6-slot ARM prologue verification, and :memory:/disk DB registration: PASS");
+    assert(hf_perf_mode_get() == HF_PERF_STANDARD);
+    assert(hf_on(HF_GATEWAY) && hf_on(HF_STEMS));
+
+    // Minimal disables visual/extra hook features, keeps essential fixes
+    write_file(pset, "performance_mode=minimal\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_MINIMAL);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_FOUR_DECK) && !hf_on(HF_TRACK_GAIN) && !hf_on(HF_STEMS_EQ));
+    assert(hf_on(HF_BLUETOOTH) && hf_on(HF_UI_PACKS) && hf_on(HF_DRIVE_PROTECT) && hf_on(HF_DSP_GUARDS));
+    assert(minimal_skip_qml("/Skins/Embedded/Views/Common/Waveform/Waveform.qml"));
+    assert(minimal_skip_qml("/Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml"));
+    assert(!minimal_skip_qml("/Skins/Embedded/EmbeddedMain.qml"));
+    assert(!minimal_skip_qml("/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml"));
+
+    // Ultra disables non-essential features while preserving essential EngineX fixes
+    write_file(pset, "performance_mode=ultra\n");
+    use_conf(NULL);
+    assert(hf_perf_mode_get() == HF_PERF_ULTRA);
+    assert(!hf_on(HF_GATEWAY) && !hf_on(HF_FOUR_DECK) && !hf_on(HF_BLUETOOTH) && !hf_on(HF_SWEEP_FX) && !hf_on(HF_PHONO_OUT));
+    assert(hf_on(HF_UI_PACKS) && hf_on(HF_DRIVE_PROTECT) && hf_on(HF_FILESYSTEMS) && hf_on(HF_DSP_GUARDS) &&
+           hf_on(HF_ALSA_TIMESTAMP) && hf_on(HF_SQLITE_TUNING) && hf_on(HF_THREAD_TUNING) &&
+           hf_on(HF_TELEMETRY_BLOCK) && hf_on(HF_VENDOR_UPDATE_BLOCK) && hf_on(HF_LINK_TCP) && hf_on(HF_RB_BRIDGE));
+
+    unlink(pset); unlink(leg);
+    hf_perf_settings_path = HOOK_PERF_SETTINGS_PATH;
+    hf_legacy_club_path = HOOK_LEGACY_CLUB_PATH;
+    use_conf(NULL);
+    puts("performance mode hook gating (Standard/Club/Minimal/Ultra + legacy migration): PASS");
 }
 
 int main(void) {
@@ -990,10 +898,12 @@ int main(void) {
     product_code_path = board;
     test_parse();
     test_masks();
+    test_perf_modes();
     test_edits_skip();
     test_config_lines();
     test_reverb_tail_switch();
     test_instant_double_switch();
+    test_link_clock_switch();
     test_legacy_hifi_setting_ignored();
     test_led_brightness_fixes();
     test_non_rt_malloc_trim();

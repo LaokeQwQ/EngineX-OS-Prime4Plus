@@ -51,6 +51,35 @@ func TestMountPathStartsTheBackgroundImport(t *testing.T) {
 	}
 }
 
+// A deck reads on demand, a 64-bit one as a 32-bit one: the mount window writes the rows and lists, and nothing is left for
+// a job. Until 2026-12-22 PRIME 4 G2 and SYSTEM ONE imported every track's analysis in the background.
+func TestDecksReadOnDemand(t *testing.T) {
+	for goarch, want := range map[string]bool{"arm": true, "arm64": true, "amd64": false} {
+		if got := readsOnDemand(goarch); got != want {
+			t.Errorf("%s reads on demand: %v", goarch, got)
+		}
+	}
+	defaultOnDemand = true
+	defer func() { defaultOnDemand = false }()
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	old := startImport
+	startImport = func(mount string) error { t.Errorf("a background import of %s was started", mount); return nil }
+	defer func() { startImport = old }()
+	var out bytes.Buffer
+	if err := RBBridge([]string{"--mount-path", root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var r bridge.MountResult
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Background || r.Added != 5 || !r.PlaylistsChanged || !r.Pending.None() {
+		t.Fatalf("result %q %v", &out, err)
+	}
+	head, err := rbstate.ReadHeader(filepath.Join(root, "Engine Library", "Database2"))
+	if err != nil || head.Mode != rbstate.ModeOnDemand {
+		t.Fatalf("the library is not marked as read on demand: %+v %v", head, err)
+	}
+}
+
 func TestStartImportRunsAnIdleSystemdUnit(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "args")

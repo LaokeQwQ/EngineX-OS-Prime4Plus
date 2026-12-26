@@ -149,18 +149,23 @@ func TestS10IncompleteRefreshCannotReplay(t *testing.T) {
 				if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable {
 					t.Errorf("incomplete rotation returned HTTP %d", got)
 				}
+				want := 1
 				if tc.name == "empty-pair" || tc.name == "echo-without-access" {
 					checkRuleMarker(t, dir, "fixture-refresh")
+					want = 2 // in doubt: asked with once more at the next start, refused, and then never again
 				} else {
 					requireS10Spent(t, dir, "fixture-refresh")
 				}
 				app.Close()
 				s.Close()
 				_, app = ruleGateway(t, dir, up)
-				if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable {
-					t.Errorf("after restart got HTTP %d", got)
+				for range 2 {
+					if got := s10Request(t, app, route, "fixture-access", "fixture-refresh"); got != http.StatusServiceUnavailable {
+						t.Errorf("after restart got HTTP %d", got)
+					}
 				}
-				if n := issuer.sent("fixture-refresh"); n != 1 {
+				requireS10Spent(t, dir, "fixture-refresh")
+				if n := issuer.sent("fixture-refresh"); n != want {
 					t.Errorf("issuer received the answered grant %d times", n)
 				}
 				requireS10OldLogin(t, dir)

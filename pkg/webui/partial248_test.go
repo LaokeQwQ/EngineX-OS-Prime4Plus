@@ -229,10 +229,12 @@ func TestGatewayPartial248AlbumAndPublicChartRoutes(t *testing.T) {
 			}
 			s := New(Config{UIDir: dir, StateDir: t.TempDir(), Factory: func(string, bool, string) (providers.Provider, error) { return nil, errors.New("unconfigured") }}, nil)
 			defer s.Close()
+			whose := session
 			if scope == "netease" {
 				s.sessions[session] = &Session{ID: session, Provider: scope, Ready: true, p: &providers.Netease{Cookie: "fixture", UserID: 1}, expires: time.Now().Add(time.Hour)}
+				whose = cloudCacheSession(session, s.sessions[session].p)
 			}
-			_, _ = s.tidal.browse.get(context.Background(), browseKey(scope, session, operation, id), func(context.Context) (browseData, error) { return data, context.DeadlineExceeded })
+			_, _ = s.tidal.browse.get(context.Background(), browseKey(scope, whose, operation, id), func(context.Context) (browseData, error) { return data, context.DeadlineExceeded })
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest("GET", path, nil)
 			r.RemoteAddr = "127.0.0.1:1234"

@@ -73,10 +73,13 @@ func newRbxEnv(t *testing.T, paths map[uint32]string) *rbxEnv {
 	ui := t.TempDir()
 	os.WriteFile(filepath.Join(ui, "settings.conf"), []byte("scope=rekordbox\nprolink_share=1\nrekordbox_share=/Users/dj/Music\n"), 0o644)
 	state := t.TempDir()
-	snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: time.Now()}}})
+	// The computer stays on the link for the whole test: stamped "now", it left after prolink.DeviceTimeout,
+	// which a busy host spends building a test's fixtures. A test of a computer that leaves sets its own times.
+	stays := time.Now().Add(time.Hour)
+	snap, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.1", PacketType: 0x29, LastSeen: stays}}})
 	os.WriteFile(filepath.Join(state, "prolink.json"), snap, 0o644)
 	e.s = New(Config{AccessToken: "code", UIDir: ui, StateDir: state, MediaRoot: media, DeezerURL: fakeDeezer(t).URL}, nil)
-	e.s.rbxPresence = map[string]*rbxPresence{"127.0.0.1": {checked: time.Now(), seen: time.Now()}}
+	e.s.rbxPresence = map[string]*rbxPresence{"127.0.0.1": {checked: time.Now(), seen: stays}}
 	mounts, _ := json.Marshal([]RemoteMount{{ID: "m", Name: "Music", MountPoint: e.share, Enabled: true}})
 	os.WriteFile(e.s.mountsConfigPath(), mounts, 0o644)
 	srv := httptest.NewServer(e.s)
@@ -99,6 +102,7 @@ func newRbxEnv(t *testing.T, paths map[uint32]string) *rbxEnv {
 		return &prolink.NFSClient{IP: ip, Portmap: silent.LocalAddr().(*net.UDPAddr).Port, Timeout: 50 * time.Millisecond}
 	}
 	t.Cleanup(rbxAnalysisJobs.Wait) // Analysis requests can still be using the fakes.
+	t.Cleanup(e.s.Close)            // first: its export retry went on into the tests that follow, and read what they set
 	return e
 }
 
@@ -130,18 +134,16 @@ func TestRekordboxSourceNamesTheComputerAndListsItsLibrary(t *testing.T) {
 	if ui.RekordboxName != "dj-macbook" || !strings.Contains(strings.Join(ui.Sources, ","), "rekordbox") || !strings.Contains(strings.Join(ui.LoggedIn, ","), "rekordbox") {
 		t.Fatalf("status: %+v", ui)
 	}
-	var lists tidalList
-	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
-	var got []string
-	for _, raw := range lists.Items {
-		var p tidalPlaylist
-		json.Unmarshal(raw, &p)
-		got = append(got, p.Title)
-	}
-	if strings.Join(got, "|") != "Tracks|Sets / Warm up" {
+	// The top is one level: the folder is a row that opens, and its playlist is not listed
+	// until the DJ is inside it, under its own name.
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "Tracks|▸ Sets" {
 		t.Fatalf("lists: %v", got)
 	}
-	if _, names := e.trackIDs(t, "Sets / Warm up"); strings.Join(names, "|") != "Second" {
+	e.open(t, "▸ Sets")
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|Warm up" {
+		t.Fatalf("inside the folder: %v", got)
+	}
+	if _, names := e.trackIDs(t, "Warm up"); strings.Join(names, "|") != "Second" {
 		t.Fatalf("playlist tracks: %v", names)
 	}
 
@@ -220,12 +222,9 @@ func TestRekordboxPresenceUsesPlayerTimeout(t *testing.T) {
 // An announcing prep computer with LINK off must not hide another library,
 // whichever computer has the lower player number in mergedDevices.
 func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
-	serve := func(ip string, port uint16) {
+	serve := func(port uint16) string {
 		t.Helper()
-		ln, err := net.Listen("tcp4", ip+":12523")
-		if err != nil {
-			t.Fatal(err)
-		}
+		ip, ln := ownPort(t, 12523)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -245,9 +244,9 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 			}
 		}()
 		t.Cleanup(func() { ln.Close(); <-done })
+		return ip
 	}
-	serve("127.0.0.24", 0)
-	serve("127.0.0.25", 12524)
+	unready, ready := serve(0), serve(12524)
 	for _, tc := range []struct {
 		name    string
 		off, on byte
@@ -262,8 +261,8 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 			poll := func() *rbxHost {
 				t.Helper()
 				b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{
-					{Name: "rekordbox", Number: tc.off, Address: "127.0.0.24", PacketType: 0x29, LastSeen: time.Now()},
-					{Name: "rekordbox", Number: tc.on, Address: "127.0.0.25", PacketType: 0x29, LastSeen: time.Now()},
+					{Name: "rekordbox", Number: tc.off, Address: unready, PacketType: 0x29, LastSeen: time.Now()},
+					{Name: "rekordbox", Number: tc.on, Address: ready, PacketType: 0x29, LastSeen: time.Now()},
 				}})
 				if err := os.WriteFile(filepath.Join(s.cfg.StateDir, "prolink.json"), b, 0o644); err != nil {
 					t.Fatal(err)
@@ -279,11 +278,11 @@ func TestRekordboxPresenceWithTwoComputers(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 				host = poll()
 			}
-			if host == nil || host.IP != "127.0.0.25" {
+			if host == nil || host.IP != ready {
 				t.Fatalf("ready computer hidden: host=%+v", host)
 			}
 			for range 3 {
-				if host := poll(); host == nil || host.IP != "127.0.0.25" {
+				if host := poll(); host == nil || host.IP != ready {
 					t.Fatalf("presence changed while both kept announcing: %+v", host)
 				}
 			}
@@ -320,10 +319,7 @@ func TestRekordboxPresenceDropsOnlyExpiredIdleIPs(t *testing.T) {
 func TestRekordboxPresenceRequiresAnOfferedLibrary(t *testing.T) {
 	e := newRbxEnv(t, nil)
 	t.Setenv("ENGINEX_PROLINK_STATE", filepath.Join(t.TempDir(), "missing.json"))
-	ln, err := net.Listen("tcp4", "127.0.0.23:12523")
-	if err != nil {
-		t.Fatal(err)
-	}
+	computer, ln := ownPort(t, 12523)
 	var offered atomic.Uint32
 	var queries atomic.Int32
 	done := make(chan struct{})
@@ -351,7 +347,7 @@ func TestRekordboxPresenceRequiresAnOfferedLibrary(t *testing.T) {
 	t.Cleanup(s.Close)
 	status := func(server *Server) bool {
 		t.Helper()
-		b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: "127.0.0.23", PacketType: 0x29, LastSeen: time.Now()}}})
+		b, _ := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{{Name: "rekordbox", Number: 17, Address: computer, PacketType: 0x29, LastSeen: time.Now()}}})
 		if err := os.WriteFile(filepath.Join(cfg.StateDir, "prolink.json"), b, 0o644); err != nil {
 			t.Fatal(err)
 		}

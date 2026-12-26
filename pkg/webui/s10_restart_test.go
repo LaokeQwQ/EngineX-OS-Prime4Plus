@@ -85,10 +85,14 @@ func TestBatchS10RestartWhileRefreshing(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = cmd.Wait()
-	status := makeRequest(dir, up.URL)
-	_, statErr := os.Stat(file)
-	if status != 503 || submits.Load() != 1 || statErr != nil {
-		t.Fatalf("after restart: HTTP %d, issuer submissions %d, stored pair present %t", status, submits.Load(), statErr == nil)
+	// The grant is in doubt: it is asked with once more. TIDAL refuses it, so it had been
+	// replaced; that is no sign-out, the login stays, and it is never sent again.
+	for range 3 {
+		status := makeRequest(dir, up.URL)
+		_, statErr := os.Stat(file)
+		if status != 503 || submits.Load() != 2 || statErr != nil {
+			t.Fatalf("after restart: HTTP %d, issuer submissions %d, stored pair present %t", status, submits.Load(), statErr == nil)
+		}
 	}
 }
 
@@ -167,7 +171,8 @@ func TestS10RestartWhileRefreshingProxiedGrant(t *testing.T) {
 	}
 	_ = cmd.Wait()
 
-	// Fresh process: both direct grant refresh and ordinary API 401 must suppress replay.
+	// Fresh process: the grant in doubt is sent once more and refused. Neither that nor any
+	// later request, over a direct grant refresh or an ordinary API 401, signs the deck out or sends it again.
 	if status := sendGrant(dir, up.URL); status != http.StatusServiceUnavailable {
 		t.Fatalf("after proxied crash, grant status = %d, want 503", status)
 	}
@@ -189,7 +194,7 @@ func TestS10RestartWhileRefreshingProxiedGrant(t *testing.T) {
 	resp.Body.Close()
 
 	stored, err := os.ReadFile(file)
-	if resp.StatusCode != http.StatusServiceUnavailable || submits.Load() != 1 || err != nil || string(stored) != initial {
+	if resp.StatusCode != http.StatusServiceUnavailable || submits.Load() != 2 || err != nil || string(stored) != initial {
 		t.Fatalf("after proxied restart: api HTTP %d, submits=%d, err=%v, stored=%q", resp.StatusCode, submits.Load(), err, stored)
 	}
 }
@@ -383,7 +388,8 @@ func TestS10SaveRotatedPairFailureKeepsMarkerAndSuppressesReplay(t *testing.T) {
 				t.Fatalf("tidal-auth.json changed on failed save: %q err=%v", authBytes, err)
 			}
 
-			// Restarted process (storage healthy again) must NOT replay the consumed gen1-refresh.
+			// The restarted process (storage healthy again) cannot know that gen1-refresh was consumed: it asks
+			// once more, is refused, and neither signs out nor asks again.
 			s2 := New(Config{AccessToken: "code", StateDir: dir, UIDir: t.TempDir(), TidalAPIURL: up.URL, TidalAuthURL: up.URL}, nil)
 			defer s2.Close()
 			srv2 := httptest.NewServer(s2)
@@ -395,8 +401,8 @@ func TestS10SaveRotatedPairFailureKeepsMarkerAndSuppressesReplay(t *testing.T) {
 			if code := send(srv2, "grant"); code != http.StatusServiceUnavailable {
 				t.Fatalf("post-restart grant status = %d, want 503", code)
 			}
-			if got := submits.Load(); got != 1 {
-				t.Fatalf("total refresh submits = %d, want 1", got)
+			if got := submits.Load(); got != 2 {
+				t.Fatalf("total refresh submits = %d, want 2", got)
 			}
 
 			// Fresh device_code login persists gen2 and clears the marker cleanly.

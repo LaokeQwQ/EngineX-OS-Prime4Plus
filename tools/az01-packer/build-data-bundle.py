@@ -15,6 +15,7 @@ Run on the build host after build-release.sh's suite and UI-pack steps:
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -23,7 +24,10 @@ import tarfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from az01_packer import MIGRATE, LEGACY_SHELL  # one migration snippet for the image and the bundle
+from az01_packer import MIGRATE, LEGACY_SHELL, MIGRATION_SOURCE, SETTINGS_SCHEMA, migration_helper_problem  # one migration snippet for the image and the bundle
+if not (MIGRATE and LEGACY_SHELL):  # az01_packer degrades to '' on a damaged checkout; never build a bundle without the helper
+    _why = migration_helper_problem(MIGRATION_SOURCE.read_text()) if MIGRATION_SOURCE.is_file() else 'file absent'
+    raise SystemExit(f'missing migration helper: {MIGRATION_SOURCE} ({_why})')
 
 # ENGINEX_CUSTOM is only set by tests: then dest is not the deck's /data, nothing to migrate.
 # Engine-start helpers (--restore-tz, --convert-mounted) run after boot-activate already migrated.
@@ -35,6 +39,77 @@ MIGRATE_IF_DEFAULT = (
 
 VERSION_RE = re.compile(r'^\d+(\.\d+){2,4}$')  # same range as az01_packer.py
 APPLETS = ('stream-sync', 'rb-bridge', 'enginex-deemixd', 'stems-processor', 'engine-guardian')
+
+# Mode-C fresh ext4 /data image budget (cmd/enginex-installer/main.go azDataSize = 96 MiB).
+# A fresh image of that size (one ext4 block group, 4 MiB journal) has 22,007 free blocks of 4 KiB, 85.97 MiB: the Go test
+# TestTheBuildKnowsHowMuchAFreshImageHolds holds this number to the installer's own image. 8 MiB of them stay free (77.97 MiB for
+# the package), and the deck's own update downloads 64 MiB compressed at the most.
+MODE_C_IMAGE_BYTES = 96 << 20
+MODE_C_USABLE_BYTES = 22007 * 4096
+MODE_C_MIN_MARGIN_BYTES = 8 << 20
+MODE_C_MAX_ALLOC_BYTES = MODE_C_USABLE_BYTES - MODE_C_MIN_MARGIN_BYTES
+BUNDLE_MAX_COMPRESSED_BYTES = 64 << 20
+_MODE_C_HOST_ONLY = frozenset({
+    'host-install-userdata.py',
+    'legacy_names.py',
+    'host-install-fastboot.sh',
+    'host-install-usbupdate.py',
+    'README-INSTALL.txt',
+    'ui-packs.tar',
+})
+
+
+def mode_c_allocated_bytes(files: dict) -> int:
+    """Return conservative 4 KiB-block ext4 allocation (data + dir blocks) for Mode-C injection."""
+    blk = 0
+    dirs: set[str] = {
+        'enginex',
+        'enginex/bundle',
+        'enginex/bundle/bin',
+        'enginex/bundle/lib',
+        'enginex/ui',
+        'system/var/overlay/lib/alsa/conf.d',
+        'system/var-lib/alsa/conf.d',
+    }
+    for name, (data, _) in files.items():
+        if name in _MODE_C_HOST_ONLY:
+            continue
+        blk += (len(data) + 4095) // 4096
+        if name == '99-enginex.conf':
+            blk += 2 * ((len(data) + 4095) // 4096)
+    ui_tar = files.get('ui-packs.tar', (b'', 0))[0]
+    if ui_tar:
+        with tarfile.open(fileobj=io.BytesIO(ui_tar), mode='r:') as utf:
+            for m in utf.getmembers():
+                if m.isdir():
+                    dirs.add('enginex/ui/' + m.name.strip('/'))
+                elif m.isfile():
+                    blk += (m.size + 4095) // 4096
+                    parent = m.name.rsplit('/', 1)[0] if '/' in m.name else ''
+                    if parent:
+                        dirs.add('enginex/ui/' + parent.strip('/'))
+    # Small metadata files injected by installer (version.txt, gen2-unlocked, .pack-version, .pack-id)
+    # plus ~1 block per directory and a small extent-tree/dir-index pad.
+    blk += 8 + len(dirs)
+    return blk * 4096
+
+
+def check_mode_c_budget(files: dict, prefix: str, compressed_bytes: int | None = None) -> int:
+    """Fail the build if a Gen-2/AZ04 bundle exceeds the Mode-C ext4 or OTA compressed budget."""
+    alloc = mode_c_allocated_bytes(files)
+    if alloc > MODE_C_MAX_ALLOC_BYTES:
+        fail(
+            f'{prefix}: unpacked Mode-C ext4 allocation {alloc / (1 << 20):.2f} MiB exceeds '
+            f'budget {MODE_C_MAX_ALLOC_BYTES / (1 << 20):.2f} MiB '
+            f'({MODE_C_IMAGE_BYTES >> 20} MiB Mode-C image, {MODE_C_USABLE_BYTES / (1 << 20):.2f} MiB usable, '
+            f'{MODE_C_MIN_MARGIN_BYTES >> 20} MiB minimum margin)'
+        )
+    if compressed_bytes is not None and compressed_bytes > BUNDLE_MAX_COMPRESSED_BYTES:
+        fail(
+            f'{prefix}: compressed bundle {compressed_bytes / (1 << 20):.2f} MiB exceeds '
+            f'OTA download cap {BUNDLE_MAX_COMPRESSED_BYTES >> 20} MiB'
+        )
+    return alloc
 
 WRAPPER = '#!/bin/sh\nexec "$(dirname "$0")/enginex-suite" {} "$@"\n'
 
@@ -124,7 +199,7 @@ reclaim_rebuildable() {
         reap_path tree "$rs_p" "$rs_m"
     done
     for rs_p in "$rs_d"/ui/.settings-* "$rs_d"/ui/.ui-scale-* "$rs_d"/ui/qml-cache \
-        "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 \
+        "$rs_d"/bin/enginex-suite.*.tmp "$rs_d"/cache/browse-v1 "$rs_d"/cache/engine \
         "$rs_d"/Stream/.part-* "$rs_d"/Stream/.deemix-*.part "$rs_d"/settings-copy/.settings-copy-*; do
         [ -e "$rs_p" ] || continue
         reap_path tree "$rs_p" "$rs_m"
@@ -133,7 +208,11 @@ reclaim_rebuildable() {
         [ -e "$rs_p" ] || continue
         reap_path tree "$rs_p" "$rs_m"
     done
-    if ! rs_room && [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
+    if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+            while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
+    fi
+    if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
         rs_lat=$(cat "$rs_d/ui/boot-report-latest" 2>/dev/null || :)
         ls -tr "$rs_d/logs" 2>/dev/null | grep -E '^EngineX-boot-report-.*\.txt$' |
             awk '{ a[NR] = $0 } END { for (i = 1; i <= NR - 2; i++) print a[i] }' |
@@ -163,6 +242,21 @@ SWAP_UNDO = r"""# BH-G2-4: install.sh moves every part it replaces (and copies o
 # place. An .install-old that is still there means an install failed or lost power half-way:
 # put that generation back. Older installers parked a part as <part>.replaced and deleted it on
 # the next run; a part that is missing gets it back instead.
+su_bridge() {
+    [ -f "$su_old/alsa-path" ] && [ -e "$su_old/bundle" ] || return 0
+    su_alsa=$(cat "$su_old/alsa-path")
+    [ -f "$su_alsa" ] && [ ! -L "$su_alsa" ] || return 0
+    grep -q '/bundle/lib/libengine-ui-hook\.so"' "$su_alsa" || return 0
+    su_hook="$dest/.boot-loader/libengine-ui-hook.so"
+    if [ ! -s "$su_hook" ] || [ -L "$su_hook" ]; then
+        su_lib="$su_old/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] || su_lib="$dest/bundle/lib/libengine-ui-hook.so"
+        [ -s "$su_lib" ] && [ ! -L "$dest/.boot-loader" ] || return 1
+        mkdir -p "$dest/.boot-loader" && cp "$su_lib" "$su_hook.new" && mv -f "$su_hook.new" "$su_hook" || return 1
+    fi
+    sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$su_hook\"|" "$su_alsa" > "$su_alsa.bridge" || return 1
+    { sync -f "$dest" 2>/dev/null || sync; } && mv -f "$su_alsa.bridge" "$su_alsa"
+}
 swap_undo() {
     # A stage an interrupted install left: a whole bundle copy taking room on /data.
     for su_stage in "$dest"/.bundle.*; do
@@ -171,7 +265,11 @@ swap_undo() {
     su_old="$dest/.install-old"
     su_have=0
     [ ! -d "$su_old" ] || [ -L "$su_old" ] || su_have=1
-    for su_part in bundle ui/packs ui/icons; do
+    # #451: the moves below leave a moment with no $dest/bundle, and the ALSA file may already
+    # name the hook inside it: a power cut or kill then boots the stock Engine. Name a hook
+    # outside the bundle first; the ALSA copy restored below names the bundle again.
+    [ "$su_have" = 0 ] || su_bridge || :
+    for su_part in bundle ui/packs ui/icons ui/keyboard_layouts; do
         if [ "$su_have" = 1 ] && [ -e "$su_old/$su_part" ]; then
             rm -rf "$dest/$su_part.undo"
             [ ! -e "$dest/$su_part" ] || mv "$dest/$su_part" "$dest/$su_part.undo"
@@ -184,17 +282,20 @@ swap_undo() {
         rm -rf "$dest/$su_part.undo" "$dest/$su_part.replaced"
     done
     if [ "$su_have" = 1 ]; then
+        # Same /data volume: restore by rename, not a second fallible copy
+        # that would truncate a live marker or the only ALSA boot entry.
         for su_f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
             if [ -f "$su_old/files/$su_f" ]; then
-                cp -p "$su_old/files/$su_f" "$dest/$su_f"
+                mv -f "$su_old/files/$su_f" "$dest/$su_f"
             elif [ -e "$su_old/files/$su_f.absent" ]; then
                 rm -f "$dest/$su_f"
             fi
         done
         if [ -f "$su_old/alsa-path" ]; then
             su_alsa=$(cat "$su_old/alsa-path")
+            rm -f "$su_alsa.bridge"
             if [ -f "$su_old/files/alsa.conf" ]; then
-                cp -p "$su_old/files/alsa.conf" "$su_alsa"
+                mv -f "$su_old/files/alsa.conf" "$su_alsa"
             elif [ -e "$su_old/files/alsa.absent" ]; then
                 rm -f "$su_alsa"
             fi
@@ -203,6 +304,96 @@ swap_undo() {
     fi
     rm -rf "$dest/.install-done"
 }"""
+
+# A host key of this deck's own (#494), in place of the firmware's key in its read-only /etc/ssh. One is
+# made once in /data/enginex (kept
+# across updates and reboots, never in an image or a bundle) and bind-mounted over the stock pair, so the
+# stock sshd and its stock config serve it and hold no other. Not sshd -h: the stock config still loads
+# the firmware key beside it, and sshd hands every key it holds to the client (UpdateHostKeys), which then
+# trusts the firmware key for this deck too. Returns non-zero when the deck keeps the stock key.
+SSH_HOST_KEY = r'''ssh_host_key() { # <dir> <stock private key>
+    hk=$1/ssh_host_ed25519_key stock=$2
+    for f in "$hk" "$hk.pub"; do [ ! -L "$f" ] || rm -f "$f" || return 1; done
+    # ssh-keygen refuses a private key others can read: a changed mode must not cost the deck its key.
+    [ ! -f "$hk" ] || chmod 600 "$hk" || return 1
+    if ! { [ -s "$hk" ] && [ -s "$hk.pub" ] &&
+            [ "$(ssh-keygen -y -P '' -f "$hk" 2>/dev/null | cut -d' ' -f1,2)" = "$(cut -d' ' -f1,2 "$hk.pub")" ]; }; then
+        rm -f "$hk.new" "$hk.new.pub"
+        { (umask 077 && ssh-keygen -q -t ed25519 -N '' -C '' -f "$hk.new") && chmod 644 "$hk.new.pub" &&
+            mv -f "$hk.new.pub" "$hk.pub" && mv -f "$hk.new" "$hk"; } >/dev/null 2>&1 ||
+            { rm -f "$hk.new" "$hk.new.pub"; return 1; }
+    fi
+    # The public half first; a pair that would not match is taken back.
+    { cmp -s "$hk.pub" "$stock.pub" || mount --bind "$hk.pub" "$stock.pub"; } 2>/dev/null &&
+        { cmp -s "$hk" "$stock" || mount --bind "$hk" "$stock"; } 2>/dev/null && return 0
+    ! cmp -s "$hk.pub" "$stock.pub" || umount "$stock.pub" 2>/dev/null || :
+    return 1
+}'''
+
+# Engine stores provider accounts as strings of JSON in a top-level object.
+# Keep unrelated members on compact/multi-line layouts; leave other shapes alone.
+EDIT_TIDAL = r'''edit_tidal() (
+    export T='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
+    # #451: the stand-in engine-ui-guard parks (no tokens) at a power-off or reboot from the deck.
+    export P='"{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\"}"'
+    [ ! -L "$accounts" ] || exit 1
+    src=$accounts
+    if [ ! -e "$src" ]; then
+        [ "$1" = seed ] || exit 0
+        src=/dev/null
+    fi
+    body=$(LC_ALL=C awk -v action="$1" -v parked="${2:-}" '
+        function strip(t, x,   i) {
+            while ((i = index(t, x)))
+                t = substr(t, 1, i - 1) substr(t, i + length(x))
+            return t
+        }
+        { s = s $0 "\n"; if (length(s) > 1048576) { too_big = 1; exit } }
+        END {
+            if (too_big) exit 1
+            if (s ~ /^[ \t\r\n]*$/) s = "{}"
+            if (!sub(/^[ \t\r\n]*[{][ \t\r\n]*/, "", s)) exit 1
+            while (s !~ /^[}][ \t\r\n]*$/) {
+                if (n++ && !sub(/^[ \t\r\n]*,[ \t\r\n]*/, "", s)) exit 1
+                if (!match(s, /^"[^"\\]*"[ \t\r\n]*:[ \t\r\n]*/)) exit 1
+                key = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                if (!match(s, /^"([^"\\]|\\.)*"|^null/)) exit 1
+                value = substr(s, 1, RLENGTH)
+                s = substr(s, RLENGTH + 1)
+                sub(/^[ \t\r\n]*/, "", s)
+                if (key ~ /^"TIDAL"/) {
+                    if (seen++) exit 1
+                    if (action == "remove") {
+                        if (value != ENVIRON["T"] && !(parked == "parked" && value == ENVIRON["P"])) exit
+                        changed = 1
+                        continue
+                    }
+                    # A token a sign-out emptied ("" or null) is no token, as in engine-ui-guard (#451).
+                    left = strip(strip(value, "\\\"accessToken\\\":\\\"\\\""), "\\\"refreshToken\\\":\\\"\\\"")
+                    left = strip(strip(left, "\\\"accessToken\\\":null"), "\\\"refreshToken\\\":null")
+                    if (index(left, "accessToken") || index(left, "refreshToken")) exit
+                    value = ENVIRON["T"]
+                    changed = 1
+                }
+                out = out (out ? "," : "") key value
+            }
+            if (!seen && action == "seed") {
+                out = "\"TIDAL\": " ENVIRON["T"] (out ? "," out : "")
+                changed = 1
+            }
+            if (changed) print "{" out "}"
+        }' "$src") || exit 1
+    [ -n "$body" ] || exit 0
+    tmp=$(mktemp "$accounts.tmp.XXXXXX") || exit 1
+    trap 'rm -f "$tmp"' 0
+    [ "$src" = /dev/null ] || cp -p "$src" "$tmp" || exit 1
+    printf '%s\n' "$body" > "$tmp" || exit 1
+    # BusyBox writers may report success on short writes. Verify before publishing.
+    check=$(cat "$tmp") || exit 1
+    [ "$check" = "$body" ] && mv "$tmp" "$accounts"
+)'''
+
 
 BOOT_ACTIVATE = r'''#!/bin/sh
 # One-shot boot activator for SC LIVE 4 (inmusic,jp21) and read-only root decks (#61).
@@ -253,9 +444,22 @@ hook_off() {
     sed 's/#.*//' "$dest/hook-disable.conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx -- "$1"
 }
 
+# A full /data leaves the boot guard's marker only in /run. Keep the
+# fallback equivalent to persistent safe mode until the next boot.
 safe_mode() {
     [ -e "$dest/ui/safe-mode" ] || [ -e "${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/safe-mode" ]
 }
+
+# The official Engine waits for the boot run of this script (start_wait in engine_ui_hook.c): "restart" makes it end at once, right before systemd is
+# asked for ours, so that nobody waits the 2 to 4 s it takes to stop; "stay" lets it go on. Said as early as it is known.
+start_answer() {
+    [ "$start_run" = 1 ] || return 0
+    start_file=${ENGINEX_RUN_DIR:-/run}/enginex-start-answer
+    { echo "$1" > "$start_file.new" && mv -f "$start_file.new" "$start_file"; } 2>/dev/null || :
+}
+start_run=0
+[ "$#" != 0 ] || start_run=1
+! safe_mode || start_answer stay
 
 # stream-sync hosts embedded deemixd and feature-gated Pro DJ Link in-process (3-in-1);
 # both honor hook-disable.conf live without standalone systemd daemons.
@@ -269,7 +473,49 @@ if [ "$#" = 0 ] && [ -d "$dest/.install-old" ] && [ ! -L "$dest/.install-old" ];
     [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
     exit 0
 fi
+# Keep the previous generation until the stock base upgrade is confirmed at boot. If the updater
+# failed, or power was lost before it ran, the new bundle must not stay committed on the old base.
+# Per-start helpers must not migrate a pending generation either.
+if [ "$#" != 0 ] && [ -f "$dest/.base-upgrade-pending" ]; then
+    exit 0
+fi
+if [ "$#" = 0 ] && [ -f "$dest/.base-upgrade-pending" ] &&
+    [ -d "$dest/.install-done" ] && [ ! -L "$dest/.install-done" ]; then
+    # Both OTA and SSH may call this immediately after install.sh returns.
+    # Only a *successful return* from the updater defers same-boot activation.
+    if [ -f "$dest/.install-done/flash-boot" ]; then
+        flash_boot=$(cat "$dest/.install-done/flash-boot")
+        boot_id=$(cat /proc/sys/kernel/random/boot_id)
+        [ -n "$flash_boot" ] && [ -n "$boot_id" ] || exit 1
+        if [ "$boot_id" = "$flash_boot" ]; then
+            echo "base upgrade pending; reboot to activate" >&2
+            exit 0
+        fi
+    fi
+    bu_rc=0
+    bu_diag=$("$bin_dir/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+    if [ "$bu_rc" -eq 10 ]; then
+        rm -f "$dest/.base-upgrade-pending"
+        rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    elif [ "$bu_rc" -eq 0 ]; then
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
+        [ ! -f "$bundle_dir/boot-activate.sh" ] || exec sh "$bundle_dir/boot-activate.sh"
+        exit 0
+    else
+        echo "cannot confirm stock base (exit $bu_rc); leaving both generations pending" >&2
+        exit 1
+    fi
+fi
 @MIGRATE_IF_DEFAULT@
+@SETTINGS_SCHEMA@
+# A settings.conf an older release wrote with an older default (settings schema, az01_packer.py): once, before the
+# hooked Engine starts. Its one line goes to Engine's journal (the start-up report) and to syslog.
+ss_log=$(migrate_settings_schema "$dest/ui" 2>&1) || :
+if [ -n "$ss_log" ]; then
+    echo "boot-activate: $ss_log" >&2
+    ! command -v logger >/dev/null 2>&1 || logger -p user.notice -t enginex-boot-activate "$ss_log" 2>/dev/null || :
+fi
 # The guard belongs to this invocation; daemons it starts must take their own lock later.
 unset ENGINEX_LEAVE_LOCKED ENGINEX_LEAVE_PID ENGINEX_SPACE_CHECKED
 
@@ -352,28 +598,12 @@ restore_gen2_timezone() {
                         if (in_sec && !wrote) { print "TZEnvVar=" tz; wrote = 1 }
                         in_sec = 0; print; next
                     }
-                    in_sec && /^TZEnvVar[[:space:]]*=/ {
-                        if (!wrote) { print "TZEnvVar=" tz; wrote = 1 }
-                        next
-                    }
-                    { print }
-                    END {
-                        if (!seen_sec) {
-                            if (NR > 0) print ""
-                            print "[TimeDateSettings]"
-                            print "TZEnvVar=" tz
-                        } else if (!wrote) {
-                            print "TZEnvVar=" tz
-                        }
-                    }
-                ' "$conf"
-            else
-                printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz"
-            fi
-        }
-        if ! { render_conf > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
-            rm -f "$tmp" 2>/dev/null || :
-            return 0
+                }
+            ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+            # BusyBox awk says 0 for output it could not write: every line of the original, or the copy is not used
+            [ "$(wc -l < "$tmp")" -ge "$(wc -l < "$conf")" ] || { rm -f "$tmp"; return 0; }
+        else
+            printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
         fi
         want_bytes=$(render_conf 2>/dev/null | wc -c | tr -d '[:space:]')
         got_bytes=$(wc -c < "$tmp" 2>/dev/null | tr -d '[:space:]')
@@ -513,6 +743,8 @@ convert_mounted() {
 # and the DJ cannot load a track in the stock UI that the restart then takes away (BH-F52-6).
 # Once per boot; a later restart finds the sticks converted by the hook at their mount.
 if [ "${1:-}" = "--convert-mounted" ]; then
+    # #571: this start is Computer Mode, no drive is in. The DJ software's start after it does this.
+    [ ! -e "${ENGINEX_COMPUTER_MODE_RUN:-/run/enginex/computer-mode}" ] || exit 0
     mark=${ENGINEX_CONVERT_MARK:-/run/enginex-boot-converted}
     [ ! -e "$mark" ] || exit 0
     : > "$mark" 2>/dev/null || :
@@ -566,11 +798,11 @@ leave_old_names() {
 }
 leave_old_names
 
-# #244: EngineX-Installer's mode C writes a 64 MiB /data (it cannot ask the deck how big the
+# #244: EngineX-Installer's mode C writes a fresh payload-sized /data (at least 96 MiB) (it cannot ask the deck how big the
 # partition is) and the stock boot formats only an empty partition, so the kernel grows /data to
 # its partition once, in the background; on a /data that already fills it, this only reads.
 # Written before the gate below: a skipped activation still grows /data, or stock Engine is left
-# on 64 MiB (its Folder view lists no tracks, updates and Stems fail).
+# on an undersized image (its Folder view lists no tracks, updates and Stems fail).
 if [ -x "$bin_dir/enginex-suite" ]; then
     mkdir -p /run/systemd/system
     cat <<EOF > /run/systemd/system/enginex-data-grow.service
@@ -606,6 +838,7 @@ case $build_id in
     *)
         msg="boot-activate: stock Engine build ID (${build_id:-unknown}) is not 5.4.0; skipping EngineX OS activation so 5.4.0 QML is not injected into older Engine"
         echo "$msg" >&2
+        start_answer stay
         ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
         if [ -f /run/systemd/system/enginex-data-grow.service ] &&
             [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && systemctl daemon-reload >/dev/null 2>&1; then
@@ -630,6 +863,9 @@ cat <<EOF > /run/systemd/system/engine.service.d/99-enginex.conf
 [Unit]
 Wants=enginex-stream-sync.service engine-guardian.service
 After=enginex-stream-sync.service
+# engine-ui-guard ends a crash loop: three crashes take the Mods out, three more end in safe mode, with the official Engine of every start
+# before them 8 starts. systemd gives up at the 6th within 10 s, and the unit stayed dark until its plug was pulled.
+StartLimitBurst=12
 
 [Service]
 LimitCORE=0
@@ -644,9 +880,12 @@ ExecStart=
 ExecStart=$bin_dir/engine-ui-guard service /usr/Engine/Scripts/runengine
 Environment="QT_LOGGING_CONF=/data/logging.ini"
 Environment=HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M
+Environment=XDG_CACHE_HOME=/data/enginex/cache/engine
 Environment=QML_DISABLE_DISK_CACHE=1
 EnvironmentFile=-/data/enginex/ui-scale.env
 ExecStartPre=/bin/mkdir -p -m 0700 /tmp/enginex-engine-home
+ExecStartPre=-/bin/mkdir -p -m 0700 /data/enginex/cache/engine
+ExecStartPre=-$bin_dir/enginex-sd-highspeed boot
 ExecStartPre=-$bundle_dir/boot-activate.sh --restore-tz
 ExecStartPre=-$bin_dir/engine-ui-guard pre
 ExecStartPre=-$bundle_dir/boot-activate.sh --convert-mounted
@@ -695,24 +934,16 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
     fi
 fi
 
-# Apply Gigabit Ethernet once at boot so eth0 is not stuck at 100 Mbps before Engine restarts.
-if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_ETH_SPEED_BIN:-}" ]; then
-    eth_bin=${ENGINEX_ETH_SPEED_BIN:-/usr/bin/az01-ethernet-speed}
-    if [ -x "$eth_bin" ]; then
-        "$eth_bin" 1000 >/dev/null 2>&1 || :
-    elif command -v az01-ethernet-speed >/dev/null 2>&1; then
-        az01-ethernet-speed 1000 >/dev/null 2>&1 || :
-    fi
-fi
-
-# Official PRIME 4+ (JC11S) setup-prerequisites.sh pins Audio I2S DMA (ffb20000) to CPU 3
-# (chrt -f 99) and GPU+USB+eth0 to CPU 1, leaving CPU 2 free of stock RT IRQs (#298).
+# PRIME 4 G2 and SYSTEM ONE have eight cores and a kernel that enforces AllowedCPUs. Everything of ours stays on core 3 by its own CPUAffinity; only
+# enginex-dvsd leaves it for the four fast cores, because Engine's sound output is on core 3 (#506, tools/dvs/dvs_cores.h).
+background_cpus=3
+[ "$(cat "${ENGINEX_CPU_PRESENT:-/sys/devices/system/cpu/present}" 2>/dev/null)" != 0-7 ] || background_cpus=3-7
 cat <<EOF > /run/systemd/system/enginex-background.slice
 [Unit]
 Description=EngineX background work on CPU2
 
 [Slice]
-AllowedCPUs=2
+AllowedCPUs=$background_cpus
 CPUWeight=10
 IOWeight=10
 MemoryHigh=160M
@@ -939,7 +1170,8 @@ After=local-fs.target
 Type=simple
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
-ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 2
+EnvironmentFile=-/data/enginex/cloud.env
+ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
 Restart=always
 RestartSec=3
 Slice=enginex-background.slice
@@ -968,6 +1200,17 @@ if [ -s "$dest/authorized_keys" ] && [ -x "$sshd_bin" ]; then
         { mkdir -p -m 700 "$root_ssh" && cp "$dest/authorized_keys" "$root_ssh/authorized_keys" && chmod 600 "$root_ssh/authorized_keys"; } 2>/dev/null ||
             mount --bind "$dest/authorized_keys" "$root_ssh/authorized_keys" 2>/dev/null || :
     fi
+fi
+
+# SSH host key of this deck's own, also when SSH is off: the console can turn it on later (#494). Tests
+# opt in with ENGINEX_SSH_HOST_KEY (never the build host's own /etc/ssh).
+@SSH_HOST_KEY@
+if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_SSH_HOST_KEY:-}" ]; then
+    ssh_host_key "$dest" "${ENGINEX_SSH_HOST_KEY:-/etc/ssh/ssh_host_ed25519_key}" || {
+        msg="boot-activate: warning: no SSH host key of this deck's own; sshd uses the firmware's shared key"
+        echo "$msg" >&2
+        ! command -v logger >/dev/null 2>&1 || logger -p user.warning -t enginex-boot-activate "$msg" 2>/dev/null || :
+    }
 fi
 
 # SSH as set in the Web Console (state/ssh-config.json, BH-GC2-9, BH-GF4-15): "off" keeps
@@ -1004,42 +1247,21 @@ fi
 
 # Seed /data/StreamingAccounts.json with a stored-credential TIDAL entry (#56, #159)
 # so Engine 5.3.0 logs in to the local gateway at boot instead of waiting for Profile SSO.
+# #451: not while engine-ui-guard has the stand-in parked (ui/.tidal-parked, a power-off or
+# reboot from the deck). The boot run of this script starts inside the stock Engine's first
+# run (the ALSA hook), and that Engine would send restored tokens to TIDAL and sign the
+# account out; engine-ui-guard pre gives them back before the hooked Engine starts.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-/data/StreamingAccounts.json}
-if ! safe_mode && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
-    export T='"TIDAL": "{\"provider\":\"TIDAL\",\"providerType\":\"TIDAL\",\"accessToken\":\"enginex\",\"refreshToken\":\"enginex\"}"'
-    ba_accounts_swap() {
-        ba_tmp="$accounts.tmp"
-        if { "$1" > "$ba_tmp"; } 2>/dev/null && [ -s "$ba_tmp" ] &&
-            ba_want=$("$1" 2>/dev/null | wc -c | tr -d '[:space:]') &&
-            ba_got=$(wc -c < "$ba_tmp" 2>/dev/null | tr -d '[:space:]') &&
-            [ -n "$ba_want" ] && [ "$ba_want" = "$ba_got" ]; then
-            mv "$ba_tmp" "$accounts" 2>/dev/null || rm -f "$ba_tmp" 2>/dev/null || :
-        else
-            rm -f "$ba_tmp" 2>/dev/null || :
-        fi
-    }
-    ba_accounts_retoken() {
-        awk '{
-            if ($0 ~ /"TIDAL"[[:space:]]*:/ && $0 !~ /accessToken/) {
-                comma = ($0 ~ /,[[:space:]]*$/) ? "," : ""
-                print "    " ENVIRON["T"] comma
-            } else {
-                print
-            }
-        }' "$accounts"
-    }
-    ba_accounts_add() {
-        if grep -q '"' "$accounts" 2>/dev/null; then
-            awk '!d && (i = index($0, "{")) { $0 = substr($0, 1, i) "\n    " ENVIRON["T"] "," substr($0, i + 1); d = 1 } 1' "$accounts"
-        else
-            printf '{\n    %s\n}\n' "$T"
-        fi
-    }
-    if grep -Eq '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null && ! grep -E '"TIDAL"[[:space:]]*:' "$accounts" 2>/dev/null | grep -q 'accessToken'; then
-        ba_accounts_swap ba_accounts_retoken
-    elif ! grep -q '"TIDAL"' "$accounts" 2>/dev/null; then
-        ba_accounts_swap ba_accounts_add
-    fi
+if ! safe_mode && [ ! -e "$dest/ui/.tidal-parked" ] && [ -d "${accounts%/*}" ] && ! hook_off gateway && ! hook_off sso && ! grep -qx 'scope=tidal' "$dest/ui/settings.conf" 2>/dev/null; then
+@EDIT_TIDAL@
+    edit_tidal seed || :
+fi
+
+# #160: record the 4-deck satellite link role on Gen2/AZ04 consoles when four_deck_waveform=1.
+if ! safe_mode && grep -qx 'four_deck_waveform=1' "$dest/ui/settings.conf" 2>/dev/null; then
+    role=$(sed -n 's/^four_deck_role=//p' "$dest/ui/settings.conf" 2>/dev/null | tail -n 1)
+    case $role in 12|13|24|34|1|2) ;; *) role=12 ;; esac
+    mkdir -p /run/enginex-assignments && echo "$role" > /run/enginex-assignments/role
 fi
 
 # Sticks mounted before this ran never went through the edisksd hook.
@@ -1062,8 +1284,10 @@ if [ "$(cat "${ENGINEX_PID1_COMM:-/proc/1/comm}" 2>/dev/null)" = systemd ] && sy
         : > "${ENGINEX_TZ_NEWER_MARKER:-/run/enginex-tz-newer}" 2>/dev/null || :
     fi
     if ! safe_mode; then
+        start_answer restart
         systemctl restart --no-block engine.service || systemctl restart engine.service || :
     else
+        start_answer stay
         "$bin_dir/engine-ui-guard" pre
     fi
 else
@@ -1146,6 +1370,11 @@ else
 fi
 cd "$src"
 sha256sum -c SHA256SUMS >/dev/null || { echo "bundle damaged: SHA256SUMS mismatch" >&2; exit 1; }
+# swap_undo would discard the only previous generation while a flash is pending.
+if [ -f "$dest/.base-upgrade-pending" ] && [ -d "$dest/.install-done" ]; then
+    echo "base upgrade pending; reboot before installing again" >&2
+    exit 1
+fi
 # BH-G2-1: on a deck, only a bundle built for its CPU (the ELF machine of its own Engine, not
 # uname: a 64-bit kernel can run the armhf userland) and, when the bundle names one, its model.
 compat=${ENGINEX_COMPATIBLE:-/sys/firmware/devicetree/base/compatible}
@@ -1169,7 +1398,7 @@ case " $boards" in *" inmusic,"*)
         [ "$deck" = "$(cat model)" ] ||
             { echo "bundle is for $(cat model), this deck is ${deck:-not a second-generation model}" >&2; exit 1; }
     fi
-    # #244: a /data that mode C left at 64 MiB has no room for the copy staged below.
+    # #244: a /data that an older mode C left undersized has no room for the copy staged below.
     if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 16384 ]; then
         reclaim_rebuildable "$dest" "$src" 16384
     fi
@@ -1191,7 +1420,7 @@ case " $boards" in *" inmusic,"*)
         fi
     fi ;;
 esac
-for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/.install-old" "$dest/.install-done"; do
+for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/keyboard_layouts" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
     [ ! -L "$path" ] || { echo "refusing symlink: $path" >&2; exit 1; }
 done
 mkdir -p "$dest/ui"
@@ -1205,14 +1434,166 @@ printf '%s\n' "$$" > "$stage/.pid" 2>/dev/null || :
 trap 'rm -rf "$stage"' 0
 trap 'exit 1' HUP INT TERM # route signals through exit trap so stage cleanup / swap_undo always run
 mkdir "$stage/bundle" "$stage/ui"
-cp -R bin lib SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh "$stage/bundle/"
-[ ! -f release-tag ] || cp release-tag "$stage/bundle/"
-[ ! -f model ] || cp model "$stage/bundle/"
-tar -C "$stage/ui" -xf ui-packs.tar
+# Compare before writing.  BusyBox carries cmp on all three stock families,
+# but invoke its applet explicitly when the symlink is absent; an unavailable
+# comparator is an install error, never a silent dedupe skip.
+cmp_file() {
+    if command -v cmp >/dev/null 2>&1; then cmp "$@" >/dev/null 2>&1; return $?; fi
+    for sf_bb in /usr/bin/busybox /bin/busybox; do
+        [ -x "$sf_bb" ] || continue
+        "$sf_bb" cmp "$@" >/dev/null 2>&1
+        return $?
+    done
+    # Test/sandbox roots may expose neither the cmp symlink nor BusyBox. The
+    # stock images do, but keep the fallback explicit and fail-safe.
+    [ "$#" = 2 ] || return 125
+    sf_a=$(sha256sum "$1" | awk '{print $1}') || return 125
+    sf_b=$(sha256sum "$2" | awk '{print $1}') || return 125
+    [ "$sf_a" = "$sf_b" ]
+}
+# The old and new generations never edit installed bundle or UI files in place
+# (they only add, rename and remove names), so an unchanged member can share the
+# installed inode: the new name costs no data blocks and the old name stays a
+# valid rollback copy. A refused link (another filesystem, a link limit, a
+# policy) only costs space, so it falls back to a copy.
+stage_file() {
+    sf_src=$1
+    sf_dst=$2
+    sf_old=$3
+    mkdir -p "$(dirname "$sf_dst")" || exit 1
+    if [ -f "$sf_old" ] && [ ! -L "$sf_old" ] &&
+        [ "$(stat -c %a "$sf_old" 2>/dev/null || echo x)" = "$(stat -c %a "$sf_src" 2>/dev/null || echo y)" ]; then
+        if cmp_file "$sf_src" "$sf_old"; then
+            ln "$sf_old" "$sf_dst" 2>/dev/null && return 0
+            rm -f "$sf_dst"
+        else
+            sf_rc=$?
+            [ "$sf_rc" = 1 ] || exit 1
+        fi
+    fi
+    cp -p "$sf_src" "$sf_dst" || exit 1
+}
+for sf_src in bin/* lib/*; do
+    [ -f "$sf_src" ] || continue
+    stage_file "$sf_src" "$stage/bundle/$sf_src" "$dest/bundle/$sf_src"
+done
+for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh release-tag model; do
+    [ -f "$sf_name" ] || continue
+    cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
+done
+# UI packs (#451): thousands of small files, most of them unchanged between
+# releases.  With room on /data for the whole pack plus 32 MiB, tar extracts it
+# once, as before: a second copy only lives until the commit below deletes the
+# previous generation, and linking costs time a DJ waits for.  Short of room,
+# the pack is staged as a link tree over the installed generation, so the peak
+# is the changed files plus one chunk:
+# - one cp -al of the installed packs/icons/keyboard_layouts gives every old file
+#   a second name in the stage at no data cost; names the archive does not have,
+#   and anything but plain files and directories, are pruned in batches;
+# - tar extracts chunks of at most 256 4 KiB blocks (1 MiB; a larger file is a
+#   chunk of its own) into a scratch directory with -T lists; the copies whose
+#   type, mode, size and SHA-256 match their link are deleted (stat and sha256sum
+#   run in batches), and one cp -al moves the rest over their unlinked names.  A
+#   file cp -al could not link, either way, ends up as a copy.
+# No command runs once per file, and every extracted file keeps the archive's
+# mode and mtime (a linked one keeps the installed file's mtime; the QML cache
+# is rebuilt after every install anyway).  A fresh install, or names outside a
+# plain character set (xargs, tar -T and the awk joins below split on blanks and
+# treat quotes and globs specially), extracts the archive once.  The joins test
+# FILENAME, not NR == FNR, which breaks when the first list is empty.
+ui_tar=$src/ui-packs.tar
+ui_work=$stage/.ui-work
+ui_x=$ui_work/x
+ui_name='^[A-Za-z0-9_+@,=~][A-Za-z0-9._+@,=~/-]*$'
+mkdir "$ui_work"
+ui_dedupe=
+if [ -d "$dest/ui/packs" ] && [ ! -L "$dest/ui/packs" ] && tar -tvf "$ui_tar" > "$ui_work/list" &&
+    awk -v blocks="${ENGINEX_UI_CHUNK_BLOCKS:-256}" -v w="$ui_work" -v re="$ui_name" '
+    function bad() { exit 1 }
+    BEGIN { chunk = 0 }
+    {
+        if (NF != 6 || $3 !~ /^[0-9]+$/) bad()
+        t = substr($1, 1, 1); n = $6
+        if (t == "d") sub(/\/$/, "", n)
+        if (n !~ re || n ~ /(^|\/)\.\.?(\/|$)/ || n ~ /\/\//) bad()
+        top = n; sub(/\/.*/, "", top)
+        if (!(top in parts)) { parts[top] = 1; print top > (w "/parts") }
+        if (t == "d") { print n > (w "/dirs"); next }
+        if (t != "-") bad()
+        print n > (w "/files")
+        b = int(($3 + 4095) / 4096)
+        total += b
+        if (used > 0 && used + b > blocks) { close(w "/chunk." chunk); chunk++; used = 0 }
+        used += b
+        print n > (w "/chunk." chunk)
+    }
+    END { if (!NR) bad(); printf "%d\n", total * 4 > (w "/kib") }' "$ui_work/list" &&
+    { [ -n "${ENGINEX_UI_CHUNK_BLOCKS:-}" ] || [ "$(avail_kib "$dest")" -lt $(($(cat "$ui_work/kib") + 32768)) ]; }; then
+    ui_dedupe=1
+    while IFS= read -r ui_part; do
+        case $ui_part in packs|icons|keyboard_layouts) ;; *) continue ;; esac
+        [ -d "$dest/ui/$ui_part" ] && [ ! -L "$dest/ui/$ui_part" ] || continue
+        cp -al "$dest/ui/$ui_part" "$stage/ui/$ui_part" 2>/dev/null || :
+    done < "$ui_work/parts"
+    (cd "$stage/ui" && find . ! -name .) | sed 's|^\./||' > "$ui_work/linked"
+    awk -v re="$ui_name" '$0 !~ re || $0 ~ /(^|\/)\.\.?(\/|$)/ || $0 ~ /\/\// { exit 1 }' "$ui_work/linked" || ui_dedupe=
+fi
+if [ -n "$ui_dedupe" ]; then
+    : > "$ui_work/dirs.all"; [ ! -f "$ui_work/dirs" ] || cat "$ui_work/dirs" > "$ui_work/dirs.all"
+    : > "$ui_work/want"; [ ! -f "$ui_work/files" ] || sort -u "$ui_work/files" > "$ui_work/want"
+    (cd "$stage/ui" && find . ! -type d) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { w[$0]; next } !($0 in w)' "$ui_work/want" "$ui_work/have" > "$ui_work/stale"
+    (cd "$stage/ui" && find . ! -type d ! -type f) | sed 's|^\./||' >> "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rm -f < "$ui_work/stale") || exit 1; fi
+    (cd "$stage/ui" && find . -depth -type d ! -name .) | sed 's|^\./||' > "$ui_work/have"
+    awk 'FILENAME == ARGV[1] { d[$0]; next } !($0 in d)' "$ui_work/dirs.all" "$ui_work/have" > "$ui_work/stale"
+    if [ -s "$ui_work/stale" ]; then (cd "$stage/ui" && xargs rmdir < "$ui_work/stale") 2>/dev/null || :; fi
+    if [ -s "$ui_work/dirs.all" ]; then (cd "$stage/ui" && xargs mkdir -p < "$ui_work/dirs.all") || exit 1; fi
+    for ui_chunk in "$ui_work"/chunk.*; do
+        [ -f "$ui_chunk" ] || continue
+        rm -rf "$ui_x"; mkdir "$ui_x"
+        tar -xf "$ui_tar" -C "$ui_x" -T "$ui_chunk" || exit 1
+        (cd "$ui_x" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/new" || exit 1
+        # A name without a link (new, or one cp -al refused) is changed by definition.
+        (cd "$stage/ui" && xargs stat -c '%f %s %n' < "$ui_chunk") > "$ui_work/old" 2>/dev/null || :
+        awk 'FILENAME == ARGV[1] { m[$3] = $1 " " $2; next } ($3 in m) && m[$3] == $1 " " $2 { print $3 }' \
+            "$ui_work/new" "$ui_work/old" > "$ui_work/cand"
+        : > "$ui_work/same"
+        if [ -s "$ui_work/cand" ]; then
+            (cd "$ui_x" && xargs sha256sum < "$ui_work/cand") > "$ui_work/new" || exit 1
+            (cd "$stage/ui" && xargs sha256sum < "$ui_work/cand") > "$ui_work/old" 2>/dev/null || :
+            awk 'FILENAME == ARGV[1] { h[$2] = $1; next } ($2 in h) && h[$2] == $1 { print $2 }' \
+                "$ui_work/new" "$ui_work/old" > "$ui_work/same"
+        fi
+        awk 'FILENAME == ARGV[1] { s[$0]; next } !($0 in s)' "$ui_work/same" "$ui_chunk" > "$ui_work/changed"
+        if [ -s "$ui_work/same" ]; then (cd "$ui_x" && xargs rm -f < "$ui_work/same") || exit 1; fi
+        if [ -s "$ui_work/changed" ]; then
+            # Drop the old names first: cp then creates new ones and never writes
+            # into an installed (rollback) inode, even on the copy fallback.
+            (cd "$stage/ui" && xargs rm -f < "$ui_work/changed") || exit 1
+            cp -al "$ui_x"/* "$stage/ui/" 2>/dev/null || cp -a "$ui_x"/* "$stage/ui/" || exit 1
+        fi
+    done
+    rm -rf "$ui_x"
+    # Every file of the archive is in the stage, and nothing else is.
+    (cd "$stage/ui" && find . -type f) | sed 's|^\./||' | sort > "$ui_work/have"
+    cmp_file "$ui_work/want" "$ui_work/have" || { echo "ui-packs.tar: staged UI files do not match the archive" >&2; exit 1; }
+else
+    rm -rf "$stage/ui"; mkdir "$stage/ui"
+    tar -C "$stage/ui" -xf "$ui_tar" || exit 1
+fi
+rm -rf "$ui_work"
 [ -d "$stage/ui/packs" ] || { echo "ui-packs.tar has no packs/" >&2; exit 1; }
 # Keep the whole previous generation until the commit below; any failure before it puts it back.
-trap 'trap "" HUP INT TERM; swap_undo; rm -rf "$stage"' 0
-old="$dest/.install-old"
+# Recovery trusts every file in .install-old. Do not publish even a partial
+# backup (e.g. after ENOSPC) until the marker and ALSA copies all succeeded.
+# #451: a power cut must not publish an empty file either. ext4 commits a new
+# file's name within seconds but its data only on writeback, so after a cut the
+# name can come back with no data: an empty ALSA file restored from the rollback
+# copy, or an ALSA file naming an empty hook, boots the stock Engine. Each step
+# below that makes new files reachable from the boot path syncs them first.
+durable() { sync -f "$dest" 2>/dev/null || sync; }
+old="$stage/rollback"
 mkdir -p "$old/ui" "$old/files/ui"
 for f in version.txt ui/.pack-version ui/.pack-id gen2-unlocked; do
     if [ -f "$dest/$f" ]; then cp -p "$dest/$f" "$old/files/$f"; else : > "$old/files/$f.absent"; fi
@@ -1228,7 +1609,29 @@ if [ -f "$alsa_file" ]; then
 else
     : > "$old/files/alsa.absent"
 fi
-for part in bundle ui/packs ui/icons; do
+durable  # the rollback copies, and the staged generation the swap below publishes
+mv "$old" "$dest/.install-old"
+old="$dest/.install-old"
+trap 'swap_undo; rm -rf "$stage"' 0
+# Mark the base upgrade before moving the old generation. A power cut at the commit-to-flash
+# boundary leaves this record and .install-done for the next boot to verify or undo.
+if [ -n "${need_base_upgrade:-}" ]; then
+    boot_id=$(cat /proc/sys/kernel/random/boot_id)
+    [ -n "$boot_id" ] || exit 1
+    printf '%s\n' "$boot_id" > "$old/flash-boot.new"
+    printf '5.4.0\n%s\n' "$base_upgrade_img" > "$dest/.base-upgrade-pending.new"
+    mv "$dest/.base-upgrade-pending.new" "$dest/.base-upgrade-pending"
+fi
+# Keep an independent ALSA boot loader reachable across the bundle swap (#397), so an
+# interruption between moving the old bundle out and moving the new one in can still roll back.
+loader="$dest/.boot-loader"
+mkdir -p "$loader" "$alsa_dest"
+cp lib/libengine-ui-hook.so "$loader/.libengine-ui-hook.so.new"
+mv "$loader/.libengine-ui-hook.so.new" "$loader/libengine-ui-hook.so"
+durable  # the loader hook, before the ALSA file names it
+sed "s|lib \"[^\"]*/bundle/lib/libengine-ui-hook\\.so\"|lib \"$loader/libengine-ui-hook.so\"|" 99-enginex.conf > "$alsa_dest/.99-enginex.conf.new"
+mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
+for part in bundle ui/packs ui/icons ui/keyboard_layouts; do
     [ -d "$stage/$part" ] || continue
     if [ -e "$dest/$part" ]; then mv "$dest/$part" "$old/$part"; else : > "$old/$part.absent"; fi
     mv "$stage/$part" "$dest/$part"
@@ -1243,7 +1646,11 @@ if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; th
 elif [ -f release-tag ] && [ "$(cat "$old/bundle/release-tag" 2>/dev/null)" != "$(cat release-tag)" ]; then
     clear_fallback=1
 fi
-if [ -z "${ENGINEX_CUSTOM:-}" ]; then
+rm -rf "$dest/ui/qml-cache" "$dest/cache/engine"
+rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/.rgb-prune-fp" "$dest/ui/.mp3-guard-fp"
+if [ -n "${ENGINEX_ENGINE_DATA_DIR:-}" ]; then
+    rm -rf "$ENGINEX_ENGINE_DATA_DIR/.cache/qml"
+elif [ -z "${ENGINEX_CUSTOM:-}" ]; then
     rm -rf "/data/AppDataUser/AIR Music Technology/Engine/.cache/qml"
 fi
 cp version.txt "$dest/ui/.pack-version"
@@ -1251,67 +1658,31 @@ sha256sum < ui-packs.tar | cut -d' ' -f1 > "$dest/ui/.pack-id"
 cp version.txt "$dest/version.txt"
 # Opens the *-Update.img upgrade path (screen OTA / USB stick); gen2-locked still wins.
 printf '1\n' > "$dest/gen2-unlocked"
+durable  # the new generation, before the previous one may go
 mv "$old" "$dest/.install-done"  # commit: from here the new generation stays
 trap 'rm -rf "$stage"' 0
-rm -rf "$dest/.install-done"
-if [ "$clear_fallback" = 1 ]; then
-    rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
-        "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
-fi
-# Purge stale QML bytecode, browse caches, FX handshake temp files, and rekordbox staging dirs
-# on every install/upgrade so Qt never loads stale .qmlc from the previous build.
-rm -rf "$dest/ui/qml-cache" "$dest/ui/mods-overlay/qml-cache" "$dest/cache/browse-v1" "$dest"/rb-stage/.rb-src-*
-rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/fx-selector.ack.tmp" "$dest/ui/fx-selector.ready"
-if [ -f "$dest/ui/settings.conf" ] && [ ! -L "$dest/ui/settings.conf" ]; then
-    s_conf="$dest/ui/settings.conf"
-    sanitize_settings() {
-        tr -d '\000' < "$s_conf" | awk '
-            /^[[:space:]]*#/ || /^[[:space:]]*$/ { print; next }
-            !/^[A-Za-z0-9_.-]+=/ { next }
-            {
-                key = substr($0, 1, index($0, "=") - 1)
-                val = substr($0, index($0, "=") + 1)
-                gsub(/\r+$/, "", val)
-                if (key == "phono_a" || key == "phono_b" || key == "four_deck_waveform" ||
-                    key == "four_deck_role" || key == "paired_view" || key == "console_decks" ||
-                    key == "share_decks" || key == "mixstream_fx" || key == "deck_bar_action" ||
-                    key == "pitch_bend_beat_jump" || key == "line_in_aux") next
-                if (key == "color_fx_slot" && val == "reverb") next
-                print key "=" val
-            }
-        '
-    }
-    if sanitize_settings > "$s_conf.tmp" 2>/dev/null; then
-        s_want=$(sanitize_settings 2>/dev/null | wc -c | tr -d '[:space:]')
-        s_got=$(wc -c < "$s_conf.tmp" 2>/dev/null | tr -d '[:space:]')
-        if [ -n "$s_want" ] && [ "$s_want" = "$s_got" ]; then
-            if cmp -s "$s_conf" "$s_conf.tmp"; then
-                rm -f "$s_conf.tmp"
-            else
-                mv "$s_conf.tmp" "$s_conf" || rm -f "$s_conf.tmp"
-            fi
-        else
-            rm -f "$s_conf.tmp"
-        fi
-    else
-        rm -f "$s_conf.tmp"
-    fi
-fi
-[ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
-rm -f "$alsa_dest/$legacy_alsa"
-@MIGRATE_IF_DEFAULT@
-echo "EngineX OS $(cat version.txt) installed in $dest"
 if [ -n "${need_base_upgrade:-}" ]; then
     rm -rf "$stage"
     sync
     az_bin=${ENGINEX_AZ01_UPDATE:-/usr/sbin/az01-update}
     echo "EngineX OS $(cat version.txt): applying official Engine OS 5.4.0 base update..." >&2
     if ! env -u LD_PRELOAD "$az_bin" --file "$base_upgrade_img"; then
-        rm -f "$base_upgrade_img" "$base_upgrade_img.part"
-        echo "official Engine OS 5.4.0 base update failed; EngineX $(cat version.txt) will activate once official 5.4.0 is installed" >&2
+        mv "$dest/.install-done" "$dest/.install-old"
+        swap_undo
+        echo "official Engine OS 5.4.0 base update failed; previous installation restored" >&2
         exit 1
     fi
+    mv "$dest/.install-done/flash-boot.new" "$dest/.install-done/flash-boot"
+    echo "EngineX OS $(cat version.txt) staged in $dest; reboot to confirm base upgrade"
+    exit 0
 fi
+# A base upgrade runs migration in boot-activate.sh only after confirmation.
+# Until then the previous generation must retain its original ALSA name and data path.
+rm -rf "$dest/.install-done" "$dest/.boot-loader"
+[ "$alsa_file" = "$alsa_dest/99-enginex.conf" ] || mv "$alsa_file" "$alsa_dest/99-enginex.conf"
+rm -f "$alsa_dest/$legacy_alsa"
+@MIGRATE_IF_DEFAULT@
+echo "EngineX OS $(cat version.txt) installed in $dest"
 '''
 
 UNINSTALL = r'''#!/bin/sh
@@ -1340,7 +1711,7 @@ done
 version=$(cat "$dest/bundle/version.txt")
 ui_id=$(awk '$2 == "ui-packs.tar" {print $1}' "$dest/bundle/SHA256SUMS")
 if [ "$(cat "$dest/ui/.pack-id" 2>/dev/null)" = "$ui_id" ]; then
-    rm -rf "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/.pack-version" "$dest/ui/.pack-id"
+    rm -rf "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/keyboard_layouts" "$dest/ui/.pack-version" "$dest/ui/.pack-id"
 fi
 [ "$(cat "$dest/version.txt" 2>/dev/null)" != "$version" ] || rm -f "$dest/version.txt"
 rm -f "$dest/gen2-unlocked"
@@ -1360,26 +1731,14 @@ fi
 # fails until the user signs out. A real TIDAL sign-in (any other token) stays.
 accounts=${ENGINEX_STREAMING_ACCOUNTS:-}
 [ -n "$accounts" ] || [ -n "${ENGINEX_CUSTOM:-}" ] || accounts=/data/StreamingAccounts.json
-if [ -n "$accounts" ] && grep -q 'accessToken[^,}]*enginex' "$accounts" 2>/dev/null; then
-    uninstall_accounts_clean() {
-        awk '{ s = s $0 "\n" }
-            END {
-                if (!match(s, /"TIDAL"[ \t]*:[ \t]*"[{][^}]*accessToken[^,}]*enginex[^}]*[}]"/)) { printf "%s", s; exit }
-                head = substr(s, 1, RSTART - 1); tail = substr(s, RSTART + RLENGTH)
-                if (match(tail, /^[ \t\n]*,/)) tail = substr(tail, RLENGTH + 1) # the next entry keeps its place
-                else sub(/,[ \t\n]*$/, "", head)                               # it was the last one
-                sub(/[ \t]+$/, "", head)
-                if (head ~ /\n$/ && tail ~ /^[ \t]*\n/) sub(/^[ \t]*\n/, "", tail)
-                printf "%s%s", head, tail
-            }' "$accounts"
-    }
-    if { uninstall_accounts_clean > "$accounts.tmp"; } 2>/dev/null && [ -s "$accounts.tmp" ] &&
-        ua_want=$(uninstall_accounts_clean 2>/dev/null | wc -c | tr -d '[:space:]') &&
-        ua_got=$(wc -c < "$accounts.tmp" 2>/dev/null | tr -d '[:space:]') &&
-        [ -n "$ua_want" ] && [ "$ua_want" = "$ua_got" ]; then
-        mv "$accounts.tmp" "$accounts" 2>/dev/null || rm -f "$accounts.tmp" 2>/dev/null || :
+# #451: a deck uninstalled while engine-ui-guard had the stand-in parked keeps it without tokens;
+# only then is the exact parked value ours to remove too.
+if [ -n "$accounts" ]; then
+@EDIT_TIDAL@
+    if [ -e "$dest/ui/.tidal-parked" ]; then
+        edit_tidal remove parked && rm -f "$dest/ui/.tidal-parked" || :
     else
-        rm -f "$accounts.tmp" 2>/dev/null || :
+        edit_tidal remove || :
     fi
 fi
 if [ -z "${ENGINEX_CUSTOM:-}" ] && [ -e /run/enginex-engine-script ]; then
@@ -1442,21 +1801,7 @@ if [ -z "${ENGINEX_CUSTOM:-}" ]; then
           "$udev_dir/61-enginex-sd-highspeed.rules" "$udev_dir/65-enginex-power.rules" "$udev_dir/66-enginex-block-tune.rules"
 fi
 # Bytecode is disposable and must not outlive the resource pack that produced it.
-rm -rf "$dest/ui/qml-cache"
-# Return hardware fan control cleanly to the kernel (step_wise) on uninstall.
-if [ -z "${ENGINEX_CUSTOM:-}" ] || [ -n "${ENGINEX_SYS_ROOT:-}" ]; then
-    _u_sys=${ENGINEX_SYS_ROOT:-/sys}
-    for _u_z in "$_u_sys"/class/thermal/thermal_zone*; do
-        [ -d "$_u_z" ] || continue
-        if [ -r "$_u_z/type" ]; then
-            IFS= read -r _u_zt < "$_u_z/type" 2>/dev/null || _u_zt=
-            [ "$_u_zt" = reserve-thermal ] && continue
-        fi
-        if [ -w "$_u_z/policy" ]; then
-            printf 'step_wise\n' > "$_u_z/policy" 2>/dev/null || :
-        fi
-    done
-fi
+rm -rf "$dest/ui/qml-cache" "$dest/cache/engine"
 case ${ENGINEX_CUSTOM:-/data/enginex} in
     /data/enginex|${legacy_data}) engine_data=${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine} ;;
     *) engine_data=${ENGINEX_ENGINE_DATA_DIR:-} ;;
@@ -1467,16 +1812,50 @@ echo "EngineX OS $version removed from $dest"
 
 
 # Every standalone bundle script carries the same migration readers.
-BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
+BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL).replace('@SSH_HOST_KEY@', SSH_HOST_KEY)
 INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
-UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL)
+UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@EDIT_TIDAL@', EDIT_TIDAL)
 
 def fail(msg):
     raise SystemExit(f'build-data-bundle: {msg}')
 
 
-def ui_packs_tar(path):
-    """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/."""
+SPLASH_CLIPS_DIR = Path(__file__).resolve().parents[2] / 'tools/ui-mod/icons/splash/clips'
+
+
+def default_boot_clip(prefix):
+    """Per-platform boot film clip under tools/ui-mod/icons/splash/clips/ (pure file swap)."""
+    if prefix == 'SYSTEMONE':
+        return SPLASH_CLIPS_DIR / 'az04-systemone.mp4'
+    if prefix == 'PRIME4G2':
+        return SPLASH_CLIPS_DIR / 'az04-prime4g2.mp4'
+    return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
+
+
+def start_film_files(src, members, upright):
+    """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. SYSTEM ONE's start picture stands
+    upright, so it has its own."""
+    clip = SPLASH_CLIPS_DIR / ('az04-systemone-start.mp4' if upright else 'gen2-start.mp4')
+    pictures = {m.name.lstrip('./'): m for m in members}
+    new, badge = (pictures.get(f'icons/splash/{n}') for n in ('800x1280/version_grey.png' if upright else '1280x800/version_new.png', 'version.png'))
+    if not (clip.is_file() and new and badge):
+        return {}
+    spec = importlib.util.spec_from_file_location('start_overlay', Path(__file__).resolve().parents[2] / 'tools/bootvid/start_overlay.py')
+    overlay = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(overlay)
+    where = 'icons/splash/800x1280' if upright else 'icons/splash/1280x800'
+    return {f'{where}/start.mp4': clip.read_bytes(),
+            f'{where}/start.ovl': overlay.build(src.extractfile(new).read(), src.extractfile(badge).read(), upright)}
+
+
+def ui_packs_tar(path, prefix=None, boot_clip=None):
+    """The UI packs as a plain tar (BusyBox tar on the device), checked for packs/.
+
+    When prefix is set and the pack includes icons/splash/, drops opposite-orientation
+    splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
+    az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4,
+    and the start film beside it (start_film_files).
+    """
     with tarfile.open(path) as src:
         members = src.getmembers()
         for m in members:
@@ -1485,10 +1864,51 @@ def ui_packs_tar(path):
                 fail(f'{path}: unsafe member {m.name!r}')
         if not any([p for p in m.name.split('/') if p not in ('', '.')][:1] == ['packs'] for m in members):
             fail(f'{path} has no packs/ directory')
+
+        has_splash = any(m.name.lstrip('./').startswith('icons/splash/') for m in members)
+        drop_prefixes = ('icons/splash/clips',)
+        drop_exact = set()
+        clip_arc = None
+        clip_bytes = None
+        if prefix and has_splash:
+            is_port = (prefix == 'SYSTEMONE')
+            drop_prefixes = (
+                'icons/splash/clips',
+                'icons/splash/1280x800' if is_port else 'icons/splash/800x1280',
+            )
+            drop_exact.add(
+                'packs/shared/Skins/Embedded/img/SplashScreen.png'
+                if is_port else 'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'
+            )
+            clip_path = Path(boot_clip) if boot_clip else default_boot_clip(prefix)
+            if boot_clip and not clip_path.is_file():
+                fail(f'--boot-clip not found: {clip_path}')
+            if clip_path.is_file():
+                clip_arc = f'icons/splash/{"800x1280" if is_port else "1280x800"}/intro.mp4'
+                clip_bytes = clip_path.read_bytes()
+
         out = io.BytesIO()
+        wrote_clip = False
         with tarfile.open(fileobj=out, mode='w', format=tarfile.PAX_FORMAT) as dst:
             for m in members:
+                norm = m.name.lstrip('./')
+                if norm in drop_exact or any(norm == p or norm.startswith(p + '/') for p in drop_prefixes):
+                    continue
+                if clip_arc and norm == clip_arc:
+                    info = tarfile.TarInfo(clip_arc)
+                    info.size, info.mode = len(clip_bytes), 0o644
+                    dst.addfile(info, io.BytesIO(clip_bytes))
+                    wrote_clip = True
+                    continue
                 dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+            if clip_arc and not wrote_clip:
+                info = tarfile.TarInfo(clip_arc)
+                info.size, info.mode = len(clip_bytes), 0o644
+                dst.addfile(info, io.BytesIO(clip_bytes))
+            for name, data in (start_film_files(src, members, prefix == 'SYSTEMONE') if prefix and has_splash else {}).items():
+                info = tarfile.TarInfo(name)
+                info.size, info.mode = len(data), 0o644
+                dst.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
 
@@ -1586,7 +2006,7 @@ Back up /data first and use an image made from your own backup:
 Never flash an empty or someone else's userdata image.
 
 Decks without fastboot (SYSTEM ONE, PRIME 4 G2: Firmware Update Mode shows up
-as USB 1cc5:2027) take a NEW, EMPTY 64 MiB /data image; music, settings and the
+as USB 1cc5:2027) take a NEW, EMPTY payload-sized /data image (at least 96 MiB); music, settings and the
 library on the internal /data are erased. EngineX-Installer does all of this;
 by hand (needs pyusb, see host-install-usbupdate.py):
 
@@ -1622,8 +2042,11 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, apfs_fuse=None, usb_audio=None):
-    """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount."""
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, dvsd=None, bootvid=None, boot_clip=None):
+    """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount.
+    apfs_fuse: static apfs-fuse for read-only APFS sticks (armhf; AZ04 kernels have no FUSE); the edisksd hook
+    runs it from bin/apfs-fuse (default: next to --hook, if present).
+    apfs_shadow: static arm64 apfs-shadow for read-only APFS on AZ04 (opt-in, off by default)."""
     if no_edisksd_hook and edisksd_hook:
         fail('--edisksd-hook and --no-edisksd-hook exclude each other')
     if prefix not in PREFIXES:
@@ -1647,12 +2070,29 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         lklfuse = Path(hook).parent / 'lklfuse'
     if require_lklfuse and prefix not in AZ04 and not lklfuse:
         fail(f'missing lklfuse for armhf Gen-2 bundle {prefix}')
+    if apfs_fuse is not None and prefix in AZ04:
+        fail(f'--apfs-fuse is only supported for armhf Gen-2 models: {prefix} kernels have no FUSE')
+    if apfs_fuse is None and prefix not in AZ04 and not no_edisksd_hook and (Path(hook).parent / 'apfs-fuse').is_file():
+        apfs_fuse = Path(hook).parent / 'apfs-fuse'
+    if apfs_fuse is not None and no_edisksd_hook:
+        fail('--apfs-fuse needs the edisksd hook, which runs it')
+    # Read-only APFS on AZ04 (opt-in, off by default): the AZ04 kernel has no FUSE, so the edisksd hook
+    # runs apfs-shadow from the bundle (cmd/apfs-shadow). The armhf models use apfs-fuse instead.
+    if apfs_shadow is not None and prefix not in AZ04:
+        fail(f'--apfs-shadow is only for PRIME 4 G2 / SYSTEM ONE, not {prefix}')
+    if apfs_shadow is None and prefix in AZ04 and not no_edisksd_hook and (Path(hook).parent / 'apfs-shadow').is_file():
+        apfs_shadow = Path(hook).parent / 'apfs-shadow'
+    if apfs_shadow and not edisksd_hook:
+        fail('apfs-shadow needs the edisksd hook that starts it')
     # The live stream's SHOUTcast mode: stream-sync runs enginex-aacenc from its own directory (tools/aacenc).
     if aacenc is None and (Path(hook).parent / 'enginex-aacenc').is_file():
         aacenc = Path(hook).parent / 'enginex-aacenc'
-    # Read-only APFS support: edisksd_hook.c checks /data/enginex/bundle/bin/apfs-fuse.
-    if apfs_fuse is None and (Path(hook).parent / 'apfs-fuse').is_file():
-        apfs_fuse = Path(hook).parent / 'apfs-fuse'
+    if avdec is None and (Path(hook).parent / 'enginex-avdec').is_file():
+        avdec = Path(hook).parent / 'enginex-avdec'
+    if dvsd is None and (Path(hook).parent / 'enginex-dvsd').is_file():
+        dvsd = Path(hook).parent / 'enginex-dvsd'
+    if bootvid is None and (Path(hook).parent / 'enginex-bootvid').is_file():
+        bootvid = Path(hook).parent / 'enginex-bootvid'
     parts = [(suite, 'bin/enginex-suite'), (hook, 'lib/libengine-ui-hook.so')]
     if edisksd_hook:
         parts.append((edisksd_hook, 'lib/libedisksd-hook.so'))
@@ -1662,14 +2102,30 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         if not Path(lklfuse).is_file():
             fail(f'missing lklfuse binary: {lklfuse}')
         parts.append((lklfuse, 'bin/lklfuse'))
-    if aacenc:
-        if not Path(aacenc).is_file():
-            fail(f'missing enginex-aacenc binary: {aacenc}')
-        parts.append((aacenc, 'bin/enginex-aacenc'))
     if apfs_fuse:
         if not Path(apfs_fuse).is_file():
             fail(f'missing apfs-fuse binary: {apfs_fuse}')
         parts.append((apfs_fuse, 'bin/apfs-fuse'))
+    if aacenc:
+        if not Path(aacenc).is_file():
+            fail(f'missing enginex-aacenc binary: {aacenc}')
+        parts.append((aacenc, 'bin/enginex-aacenc'))
+    if avdec:
+        if not Path(avdec).is_file():
+            fail(f'missing enginex-avdec binary: {avdec}')
+        parts.append((avdec, 'bin/enginex-avdec'))
+    if dvsd:
+        if not Path(dvsd).is_file():
+            fail(f'missing enginex-dvsd binary: {dvsd}')
+        parts.append((dvsd, 'bin/enginex-dvsd'))
+    if apfs_shadow:
+        if not Path(apfs_shadow).is_file():
+            fail(f'missing apfs-shadow binary: {apfs_shadow}')
+        parts.append((apfs_shadow, 'bin/apfs-shadow'))
+    if bootvid:
+        if not Path(bootvid).is_file():
+            fail(f'missing enginex-bootvid binary: {bootvid}')
+        parts.append((bootvid, 'bin/enginex-bootvid'))
     for path, name in parts:
         data = Path(path).read_bytes()
         if data[:4] != b'\x7fELF':
@@ -1677,7 +2133,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         # An armhf hook in a 64-bit Engine (or the reverse) is never loaded: refuse it here.
         if int.from_bytes(data[18:20], 'little') != machine:
             fail(f'{path} is not a {"AArch64" if machine == EM_AARCH64 else "32-bit ARM"} ELF, needed for {prefix}')
-        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse') and not is_static_elf(data):
+        if name in ('bin/fsck.hfsplus', 'bin/apfs-fuse', 'bin/apfs-shadow', 'bin/enginex-bootvid') and not is_static_elf(data):
             fail(f'{path} must be statically linked for {prefix}')
         if name == 'bin/lklfuse' and b'libfuse3.so' in data:
             fail(f'{path} must link libfuse3 statically for {prefix}')
@@ -1686,32 +2142,21 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         files[f'bin/{applet}'] = (WRAPPER.format(applet).encode(), 0o755)
     repo_root = Path(__file__).resolve().parents[2]
     files['bin/enginex-migration'] = (LEGACY_SHELL.encode(), 0o755)
-    files['bin/engine-ui-guard'] = ((repo_root / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
-    files['bin/enginex-sd-highspeed'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
-    files['bin/enginex-perf-tune'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
-    usb_audio_path = Path(usb_audio) if usb_audio is not None else (repo_root / 'rootfs-overlay/usr/sbin/enginex-usb-audio')
-    if not usb_audio_path.is_file():
-        fail(f'missing enginex-usb-audio script: {usb_audio_path}')
-    files['bin/enginex-usb-audio'] = (usb_audio_path.read_bytes(), 0o755)
-    files['ui-packs.tar'] = (ui_packs_tar(ui_packs), 0o644)
+    files['bin/engine-ui-guard'] = ((Path(__file__).resolve().parents[2] /
+                                  'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
+    files['bin/enginex-sd-highspeed'] = ((Path(__file__).resolve().parents[2] /
+                                          'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
+    files['bin/enginex-perf-tune'] = ((Path(__file__).resolve().parents[2] /
+                                       'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
+    files['ui-packs.tar'] = (ui_packs_tar(ui_packs, prefix=prefix, boot_clip=boot_clip), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)
     # The release this bundle belongs to (v<version>, or v<version>-rN for a same-version
     # re-release): stream-sync compares a release's tag with it, see installedRelease.
     files['release-tag'] = (f'{release_tag}\n'.encode(), 0o644)
-    ntp_dropin = (repo_root / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
-    block_tune_udev = (repo_root / 'rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules').read_text()
-    sd_highspeed_udev = (repo_root / 'rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules').read_text()
-    files['boot-activate.sh'] = (
-        BOOT_ACTIVATE
-        .replace('@SWAP_UNDO@', SWAP_UNDO)
-        .replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
-        .replace('@TIMESYNCD_DROPIN@', ntp_dropin)
-        .replace('@BLOCK_TUNE_UDEV@', block_tune_udev)
-        .replace('@SD_HIGHSPEED_UDEV@', sd_highspeed_udev)
-        .encode(),
-        0o755,
-    )
+    ntp_dropin = (Path(__file__).resolve().parents[2] / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
+    files['boot-activate.sh'] = (BOOT_ACTIVATE.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
+                                 .replace('@SETTINGS_SCHEMA@', SETTINGS_SCHEMA).replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
     files['99-enginex.conf'] = (ALSA_CONF.encode(), 0o644)
     files['alsa-dir'] = (f'{alsa_dir(prefix)}\n'.encode(), 0o644)
     files['install.sh'] = (INSTALL.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).encode(), 0o755)
@@ -1726,6 +2171,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     files['host-install-usbupdate.py'] = ((here / 'host-install-usbupdate.py').read_bytes(), 0o755)
     sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  {name}\n' for name, (data, _) in sorted(files.items()))
     files['SHA256SUMS'] = (sums.encode(), 0o644)
+    mode_c_alloc = check_mode_c_budget(files, prefix)
 
     out.mkdir(parents=True)
     bundle = out / f'{top}.tar.gz'
@@ -1741,6 +2187,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
             info.size, info.mode = len(data), mode
             tar.addfile(info, io.BytesIO(data))
     bundle_bytes = bundle.read_bytes()
+    check_mode_c_budget(files, prefix, compressed_bytes=len(bundle_bytes))
     digest = hashlib.sha256(bundle_bytes).hexdigest()
     img_path = out / f'{prefix}-{version}-EngineX-OS-{MODEL_NAMES[prefix]}-Update.img'
     img_path.write_bytes(build_gen2_img(bundle_bytes, prefix, version))
@@ -1753,7 +2200,7 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
     (out / 'host-install-fastboot.sh').chmod(0o755)
     (out / 'host-install-usbupdate.py').write_bytes(files['host-install-usbupdate.py'][0])
     (out / 'host-install-usbupdate.py').chmod(0o755)
-    return {'bundle': str(bundle), 'image': str(img_path), 'sha256': digest, 'files': len(files)}
+    return {'bundle': str(bundle), 'image': str(img_path), 'sha256': digest, 'files': len(files), 'mode_c_allocated_bytes': mode_c_alloc}
 
 
 def main(argv=None):
@@ -1765,9 +2212,13 @@ def main(argv=None):
     p.add_argument('--fsck-hfsplus', type=Path, help='static fsck.hfsplus (AZ04 default: next to --hook, if present)')
     p.add_argument('--lklfuse', type=Path, help='static-libfuse lklfuse for armhf Gen-2 (default: next to --hook, if present)')
     p.add_argument('--require-lklfuse', action='store_true', help='fail if lklfuse is missing for armhf Gen-2 models')
+    p.add_argument('--apfs-fuse', type=Path, help='static apfs-fuse for read-only APFS sticks (default: next to --hook, if present)')
+    p.add_argument('--dvsd', type=Path, help='standalone GPL-3.0 enginex-dvsd timecode decoder (default: next to --hook, if present)')
+    p.add_argument('--apfs-shadow', type=Path, help='static arm64 apfs-shadow for AZ04 read-only APFS (opt-in; default: next to --hook, if present)')
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
-    p.add_argument('--apfs-fuse', type=Path, help='static apfs-fuse for read-only APFS support (default: next to --hook, if present)')
-    p.add_argument('--usb-audio', type=Path, help='enginex-usb-audio helper script (default: rootfs-overlay/usr/sbin/enginex-usb-audio)')
+    p.add_argument('--avdec', type=Path, help='enginex-avdec, the streaming all-format audio decoder front end (default: next to --hook, if present)')
+    p.add_argument('--bootvid', type=Path, help='static enginex-bootvid H.264 start-up video player (default: next to --hook, if present)')
+    p.add_argument('--boot-clip', type=Path, help='override model-specific intro.mp4 boot film clip (default: tools/ui-mod/icons/splash/clips/<model>.mp4)')
     p.add_argument('--no-edisksd-hook', action='store_true',
                    help='leave the mount hook out (no rekordbox conversion or library heal when a stick is inserted)')
     p.add_argument('--ui-packs', required=True, type=Path, help='build_packs.py packs.tar(.gz)')
@@ -1775,7 +2226,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.apfs_fuse, a.usb_audio), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.dvsd, a.bootvid, a.boot_clip), sys.stdout, indent=2)
     print()
 
 

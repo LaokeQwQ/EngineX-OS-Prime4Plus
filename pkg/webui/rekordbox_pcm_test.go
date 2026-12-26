@@ -85,18 +85,20 @@ func rekordboxPCM(form string, bits int, floating bool) []byte {
 	return out.Bytes()
 }
 
+// The codec and the ending are the ones Engine 5.4.0 takes: as "wav" or "aiff" it kept the file without an ending and found no reader for it (#570,
+// no-internet-driver.py wav). What the file really is stays in the MIME type.
 func TestRekordboxPCMStream(t *testing.T) {
 	for _, tc := range []struct {
 		name, mime, codec, suffix string
 		data                      []byte
 	}{
-		{"16.WAV", "audio/wav", "wav", ".wav", rekordboxPCM("WAVE", 16, false)},
-		{"24.wav", "audio/wav", "wav", ".wav", rekordboxPCM("WAVE", 24, false)},
-		{"float.wav", "audio/wav", "wav", ".wav", rekordboxPCM("WAVE", 32, true)},
-		{"16.AIF", "audio/aiff", "aiff", ".aif", rekordboxPCM("AIFF", 16, false)},
-		{"24.aiff", "audio/aiff", "aiff", ".aiff", rekordboxPCM("AIFF", 24, false)},
-		{"16.aifc", "audio/aiff", "aiff", ".aifc", rekordboxPCM("AIFC", 16, false)},
-		{"24.aifc", "audio/aiff", "aiff", ".aifc", rekordboxPCM("AIFC", 24, false)},
+		{"16.WAV", "audio/wav", "mp3", ".mp3", rekordboxPCM("WAVE", 16, false)},
+		{"24.wav", "audio/wav", "mp3", ".mp3", rekordboxPCM("WAVE", 24, false)},
+		{"float.wav", "audio/wav", "mp3", ".mp3", rekordboxPCM("WAVE", 32, true)},
+		{"16.AIF", "audio/aiff", "mp3", ".mp3", rekordboxPCM("AIFF", 16, false)},
+		{"24.aiff", "audio/aiff", "mp3", ".mp3", rekordboxPCM("AIFF", 24, false)},
+		{"16.aifc", "audio/aiff", "mp3", ".mp3", rekordboxPCM("AIFC", 16, false)},
+		{"24.aifc", "audio/aiff", "mp3", ".mp3", rekordboxPCM("AIFC", 24, false)},
 		{"control.mp3", "audio/mpeg", "mp3", ".mp3", bytes.Repeat([]byte("ID3 control"), 20)},
 		{"control.flac", "audio/flac", "flac", ".flac", bytes.Repeat([]byte("fLaC control"), 20)},
 		{"control.m4a", "audio/mp4", "mp4a.40.2", ".mp4", bytes.Repeat([]byte("ftypM4A control"), 20)},

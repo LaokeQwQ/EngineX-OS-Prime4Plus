@@ -783,11 +783,15 @@ func TestUnblockRadiosKeepsStoredWiFiChoice(t *testing.T) {
 }
 
 func TestLongTracksSkipAnalysis(t *testing.T) {
-	if !tooLongToAnalyse(providers.Track{DurationMS: 2 * 60 * 60 * 1000}, "/x/a.mp3") {
-		t.Fatal("two-hour set would be analysed")
+	// Streaming O(1)-RAM BeatGridX supports 1h-2h DJ sets and all formats (.mp4/.m4a/.mp3/.flac).
+	if tooLongToAnalyse(providers.Track{DurationMS: 2 * 60 * 60 * 1000}, "/x/set.mp3") {
+		t.Fatal("two-hour set should be analyzed with streaming BeatGridX")
 	}
-	if tooLongToAnalyse(providers.Track{DurationMS: 5 * 60 * 1000}, "/missing/a.flac") {
-		t.Fatal("ordinary track skipped")
+	if tooLongToAnalyse(providers.Track{DurationMS: 5 * 60 * 1000}, "/missing/a.mp4") {
+		t.Fatal("mp4/m4a track skipped")
+	}
+	if !tooLongToAnalyse(providers.Track{DurationMS: 7 * 60 * 60 * 1000}, "/x/extreme.flac") {
+		t.Fatal("pathological >6h track would be analysed")
 	}
 }
 
@@ -849,20 +853,25 @@ func TestRelayCollectsSoundCloudAndDeckChecksIt(t *testing.T) {
 
 func TestStrayEthernetDefaultOnlyWhenWiFiHasARoute(t *testing.T) {
 	wifi := "default via 192.168.1.6 dev wlan0 \n"
-	if got, ok := strayEthernetDefault("0.0.0.0 dev eth0 scope link \n" + wifi + "169.254.0.0/16 dev eth0 scope link src 169.254.1.2\n"); !ok || got != "0.0.0.0" {
-		t.Fatal(got, ok)
+	for _, cable := range []string{"eth0", "enu1u2"} { // the built-in socket, and an adapter in a USB socket (#577)
+		if got, dev, ok := strayEthernetDefault("0.0.0.0 dev " + cable + " scope link \n" + wifi + "169.254.0.0/16 dev " + cable + " scope link src 169.254.1.2\n"); !ok || got != "0.0.0.0" || dev != cable {
+			t.Fatal(got, dev, ok)
+		}
+		if got, dev, ok := strayEthernetDefault("default dev " + cable + " scope link \n" + wifi); !ok || got != "default" || dev != cable {
+			t.Fatal(got, dev, ok)
+		}
+		if _, _, ok := strayEthernetDefault(wifi + "169.254.0.0/16 dev " + cable + " scope link\n"); ok {
+			t.Fatal("removed nothing stray")
+		}
+		if _, _, ok := strayEthernetDefault("0.0.0.0 dev " + cable + " scope link \n"); ok {
+			t.Fatal("would cut the only route")
+		}
+		if _, _, ok := strayEthernetDefault("default via 10.0.0.1 dev " + cable + " \n" + wifi); ok {
+			t.Fatal("touched a real Ethernet gateway")
+		}
 	}
-	if got, ok := strayEthernetDefault("default dev eth0 scope link \n" + wifi); !ok || got != "default" {
-		t.Fatal(got, ok)
-	}
-	if _, ok := strayEthernetDefault(wifi + "169.254.0.0/16 dev eth0 scope link\n"); ok {
-		t.Fatal("removed nothing stray")
-	}
-	if _, ok := strayEthernetDefault("0.0.0.0 dev eth0 scope link \n"); ok {
-		t.Fatal("would cut the only route")
-	}
-	if _, ok := strayEthernetDefault("default via 10.0.0.1 dev eth0 \n" + wifi); ok {
-		t.Fatal("touched a real Ethernet gateway")
+	if _, dev, ok := strayEthernetDefault("default dev tailscale0 scope link \n" + wifi); ok {
+		t.Fatal("a tunnel is no cable:", dev)
 	}
 }
 
@@ -1235,5 +1244,496 @@ func TestSpotifyConnectEndpoints(t *testing.T) {
 	var savedTok providers.Token
 	if err := json.Unmarshal(savedBytes, &savedTok); err != nil || savedTok.AccessToken != "test-connect-token" {
 		t.Fatalf("token mismatch: %+v", savedTok)
+	}
+}
+
+func TestDeezerFamilyMultiProfileQRFlow(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	pub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/user/200/playlists" {
+			io.WriteString(w, `{"error":{"type":"DataException","message":"private","code":800}}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer pub.Close()
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("method") {
+		case "deezer.getUserData":
+			io.WriteString(w, `{"results":{"checkForm":"tok-family","USER":{"USER_ID":"100","BLOG_NAME":"Admin <1>","MULTI_ACCOUNT":{"ENABLED":true,"IS_SUB_ACCOUNT":false}}}}`)
+		case "deezer.getChildAccounts":
+			io.WriteString(w, `{"results":[
+				{"USER_ID":"100","BLOG_NAME":"Admin <1>","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},
+				{"USER_ID":"200","BLOG_NAME":"DJ Kid","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},
+				{"USER_ID":"300","BLOG_NAME":"Locked Kid","EXTRA_FAMILY":{"IS_LOGGABLE_AS":false}}
+			]}`)
+		case "deezer.pageProfile":
+			var req struct {
+				UserID string `json:"USER_ID"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.UserID != "200" {
+				t.Fatalf("pageProfile USER_ID=%q, want 200", req.UserID)
+			}
+			io.WriteString(w, `{"error":[],"results":{"TAB":{"playlists":{"data":[{"PLAYLIST_ID":"9001","TITLE":"Kid Private Crate","NB_SONG":3}]}}}}`)
+		default:
+			t.Fatalf("unexpected gateway method %s", r.URL.Query().Get("method"))
+		}
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state, DeezerURL: pub.URL, DeezerGatewayURL: gw.URL}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	token := ui.logins["deezer"].token
+
+	// Submitting a Family master ARL shows the profile picker and never leaks the ARL in HTML.
+	pickerResp, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{"arl": {masterARL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickerBodyBytes, _ := io.ReadAll(pickerResp.Body)
+	pickerResp.Body.Close()
+	pickerBody := string(pickerBodyBytes)
+	if pickerResp.StatusCode != http.StatusOK {
+		t.Fatalf("picker status=%d body=%s", pickerResp.StatusCode, pickerBody)
+	}
+	if strings.Contains(pickerBody, masterARL) {
+		t.Fatal("picker HTML leaked raw ARL")
+	}
+	for _, want := range []string{"Choose your Deezer profile", `value="100"`, "Admin &lt;1&gt; (100)", `value="200"`, "DJ Kid (200)"} {
+		if !strings.Contains(pickerBody, want) {
+			t.Fatalf("picker HTML missing %q:\n%s", want, pickerBody)
+		}
+	}
+	if strings.Contains(pickerBody, "Locked Kid") {
+		t.Fatalf("picker HTML included non-loggable profile:\n%s", pickerBody)
+	}
+
+	// Switching language via GET keeps the Family picker and translates it without leaking the ARL.
+	zhResp, err := http.Get(srv.URL + "/m/deezer?t=" + token + "&lang=zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zhBodyBytes, _ := io.ReadAll(zhResp.Body)
+	zhResp.Body.Close()
+	zhBody := string(zhBodyBytes)
+	if !strings.Contains(zhBody, "选择你的 Deezer 资料页") || strings.Contains(zhBody, masterARL) {
+		t.Fatalf("unexpected zh-Hans picker HTML:\n%s", zhBody)
+	}
+
+	// Deck status stays waiting while the user chooses a profile.
+	stResp, err := http.Get(srv.URL + "/v1/enginex/login?provider=deezer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stBodyBytes, _ := io.ReadAll(stResp.Body)
+	stResp.Body.Close()
+	if !strings.Contains(string(stBodyBytes), `"status":"waiting"`) || strings.Contains(string(stBodyBytes), masterARL) {
+		t.Fatalf("expected waiting status without ARL during picker, got %s", stBodyBytes)
+	}
+
+	// Rejecting a profile outside the session does not save or consume the token.
+	badResp, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{"profile": {"300"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badBodyBytes, _ := io.ReadAll(badResp.Body)
+	badResp.Body.Close()
+	if !strings.Contains(string(badBodyBytes), "not part of this Deezer login session") {
+		t.Fatalf("expected deezerBadProfile message, got %s", badBodyBytes)
+	}
+	if _, err := os.Stat(filepath.Join(state, "deezer-owner.json")); !os.IsNotExist(err) {
+		t.Fatalf("deezer-owner.json created after rejected profile: %v", err)
+	}
+
+	// Choosing profile 200 saves UserID 200 + masterARL, clears pending flow state, and finishes login.
+	okResp, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{"profile": {"200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	okBodyBytes, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	if !strings.Contains(string(okBodyBytes), "Connected") || strings.Contains(string(okBodyBytes), masterARL) {
+		t.Fatalf("unexpected final phone response: %s", okBodyBytes)
+	}
+	owner := ui.savedDeezerOwner()
+	if owner.UserID != "200" || owner.ARL != masterARL || !ui.deezerARLReady() {
+		t.Fatalf("saved owner=%+v arlReady=%v, want UserID=200 and ARL preserved", owner, ui.deezerARLReady())
+	}
+	ui.mu.Lock()
+	pendingARL := ui.logins["deezer"].deezerARL
+	pendingProfiles := ui.logins["deezer"].deezerProfiles
+	sess := ui.sessions[ui.logins["deezer"].session]
+	ui.mu.Unlock()
+	if pendingARL != "" || pendingProfiles != nil {
+		t.Fatalf("pending flow state not cleared: arl=%q profiles=%v", pendingARL, pendingProfiles)
+	}
+	lists, err := sess.p.Playlists(context.Background())
+	if err != nil || len(lists) != 1 || lists[0].ID != "9001" {
+		t.Fatalf("child profile playlists=%+v err=%v", lists, err)
+	}
+	doneResp, err := http.Get(srv.URL + "/v1/enginex/login?provider=deezer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneBytes, _ := io.ReadAll(doneResp.Body)
+	doneResp.Body.Close()
+	if !strings.Contains(string(doneBytes), `"status":"done"`) {
+		t.Fatalf("expected done status, got %s", doneBytes)
+	}
+}
+
+func TestDeezerFamilyResetClearsPendingARL(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("method") {
+		case "deezer.getUserData":
+			io.WriteString(w, `{"results":{"checkForm":"tok","USER":{"USER_ID":"100","BLOG_NAME":"Admin","MULTI_ACCOUNT":{"ENABLED":true,"IS_SUB_ACCOUNT":false}}}}`)
+		case "deezer.getChildAccounts":
+			io.WriteString(w, `{"results":[{"USER_ID":"100","BLOG_NAME":"Admin","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},{"USER_ID":"200","BLOG_NAME":"Partner","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}}]}`)
+		}
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state, DeezerGatewayURL: gw.URL}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	token := ui.logins["deezer"].token
+
+	r1, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{"arl": {masterARL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+
+	resetResp, err := http.Get(srv.URL + "/m/deezer?t=" + token + "&reset=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resetBytes, _ := io.ReadAll(resetResp.Body)
+	resetResp.Body.Close()
+	resetBody := string(resetBytes)
+	if !strings.Contains(resetBody, "Log in with your ARL") || strings.Contains(resetBody, masterARL) {
+		t.Fatalf("unexpected reset page:\n%s", resetBody)
+	}
+
+	postAfterReset, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{"profile": {"200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterBytes, _ := io.ReadAll(postAfterReset.Body)
+	postAfterReset.Body.Close()
+	if !strings.Contains(string(afterBytes), "not part of this Deezer login session") {
+		t.Fatalf("profile post should fail after reset, got %s", afterBytes)
+	}
+	if _, err := os.Stat(filepath.Join(state, "deezer-owner.json")); !os.IsNotExist(err) {
+		t.Fatalf("deezer-owner.json unexpectedly created: %v", err)
+	}
+}
+
+func TestDeezerCombinedARLAndUserBypassesPicker(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	var childCalls atomic.Int32
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("method") {
+		case "deezer.getUserData":
+			io.WriteString(w, `{"results":{"checkForm":"tok","USER":{"USER_ID":"100","BLOG_NAME":"Admin","MULTI_ACCOUNT":{"ENABLED":true,"IS_SUB_ACCOUNT":false}}}}`)
+		case "deezer.getChildAccounts":
+			childCalls.Add(1)
+			io.WriteString(w, `{"results":[{"USER_ID":"100","BLOG_NAME":"Admin","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},{"USER_ID":"200","BLOG_NAME":"Partner","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}}]}`)
+		}
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state, DeezerGatewayURL: gw.URL}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	token := ui.logins["deezer"].token
+
+	okResp, err := http.PostForm(srv.URL+"/m/deezer?t="+token, url.Values{
+		"arl":  {masterARL},
+		"user": {"https://www.deezer.com/profile/200"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	okBytes, _ := io.ReadAll(okResp.Body)
+	okResp.Body.Close()
+	if !strings.Contains(string(okBytes), "Connected") {
+		t.Fatalf("expected direct completion, got %s", okBytes)
+	}
+	owner := ui.savedDeezerOwner()
+	if owner.UserID != "200" || owner.ARL != masterARL {
+		t.Fatalf("saved owner=%+v, want UserID=200 and ARL", owner)
+	}
+	if childCalls.Load() != 0 {
+		t.Fatalf("combined arl+user should not call getChildAccounts, got %d", childCalls.Load())
+	}
+}
+
+func TestDeezerProfileLinkUpdatePreservesARLAndAllowsPrivateProfile(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	pub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Profile 200 has no public playlists (DataException 800).
+		io.WriteString(w, `{"error":{"type":"DataException","message":"private","code":800}}`)
+	}))
+	defer pub.Close()
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("method") {
+		case "deezer.getUserData":
+			io.WriteString(w, `{"results":{"checkForm":"tok","USER":{"USER_ID":"100","BLOG_NAME":"Admin","MULTI_ACCOUNT":{"ENABLED":true,"IS_SUB_ACCOUNT":false}}}}`)
+		case "deezer.getChildAccounts":
+			io.WriteString(w, `{"results":[{"USER_ID":"100","BLOG_NAME":"Admin","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},{"USER_ID":"200","BLOG_NAME":"Partner","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}}]}`)
+		}
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state, DeezerURL: pub.URL, DeezerGatewayURL: gw.URL}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	// Without a saved ARL, a private-only profile is still refused.
+	r0, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0.Body.Close()
+	tok0 := ui.logins["deezer"].token
+	noARLResp, err := http.PostForm(srv.URL+"/m/deezer?t="+tok0, url.Values{"user": {"https://www.deezer.com/profile/200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noARLBytes, _ := io.ReadAll(noARLResp.Body)
+	noARLResp.Body.Close()
+	if !strings.Contains(string(noARLBytes), "public playlists") {
+		t.Fatalf("expected deezerNoLists without ARL, got %s", noARLBytes)
+	}
+
+	// Log in with the Family ARL + profile 100 first.
+	r1, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+	tok1 := ui.logins["deezer"].token
+	p1, err := http.PostForm(srv.URL+"/m/deezer?t="+tok1, url.Values{"arl": {masterARL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1.Body.Close()
+	p2, err := http.PostForm(srv.URL+"/m/deezer?t="+tok1, url.Values{"profile": {"100"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2.Body.Close()
+
+	ui.mu.Lock()
+	dp := ui.sessions[ui.logins["deezer"].session].p.(*providers.Deezer)
+	ui.mu.Unlock()
+	ns100 := dp.CacheNamespace()
+
+	// Later submitting only the private sub-profile link preserves the saved ARL and updates the namespace.
+	r2, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	tok2 := ui.logins["deezer"].token
+	keepResp, err := http.PostForm(srv.URL+"/m/deezer?t="+tok2, url.Values{"user": {"https://www.deezer.com/profile/200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keepBytes, _ := io.ReadAll(keepResp.Body)
+	keepResp.Body.Close()
+	if !strings.Contains(string(keepBytes), "Connected") {
+		t.Fatalf("profile update with saved ARL failed: %s", keepBytes)
+	}
+	owner := ui.savedDeezerOwner()
+	if owner.UserID != "200" || owner.ARL != masterARL || !ui.deezerARLReady() {
+		t.Fatalf("saved owner=%+v arlReady=%v, want UserID=200 and ARL preserved", owner, ui.deezerARLReady())
+	}
+	ns200 := dp.CacheNamespace()
+	if ns200 == ns100 || strings.Contains(ns200, masterARL) || !strings.HasPrefix(ns200, "200:") {
+		t.Fatalf("unexpected CacheNamespace transition: %q -> %q", ns100, ns200)
+	}
+}
+
+func TestDeezerForgetOwnerClearsStateSessionAndPendingFamilyFlow(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	pub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"error":{"type":"DataException","message":"private","code":800}}`)
+	}))
+	defer pub.Close()
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("method") {
+		case "deezer.getUserData":
+			io.WriteString(w, `{"results":{"checkForm":"tok","USER":{"USER_ID":"100","BLOG_NAME":"Admin","MULTI_ACCOUNT":{"ENABLED":true,"IS_SUB_ACCOUNT":false}}}}`)
+		case "deezer.getChildAccounts":
+			io.WriteString(w, `{"results":[{"USER_ID":"100","BLOG_NAME":"Admin","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}},{"USER_ID":"200","BLOG_NAME":"Partner","EXTRA_FAMILY":{"IS_LOGGABLE_AS":true}}]}`)
+		}
+	}))
+	defer gw.Close()
+
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state, DeezerURL: pub.URL, DeezerGatewayURL: gw.URL}, nil)
+	defer ui.Close()
+	srv := httptest.NewServer(ui)
+	defer srv.Close()
+
+	// Save initial login, then open a second QR flow stopped at the Family picker.
+	r1, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1.Body.Close()
+	tok1 := ui.logins["deezer"].token
+	p1, _ := http.PostForm(srv.URL+"/m/deezer?t="+tok1, url.Values{"arl": {masterARL}})
+	p1.Body.Close()
+	p2, _ := http.PostForm(srv.URL+"/m/deezer?t="+tok1, url.Values{"profile": {"100"}})
+	p2.Body.Close()
+
+	r2, err := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2.Body.Close()
+	tok2 := ui.logins["deezer"].token
+	p3, _ := http.PostForm(srv.URL+"/m/deezer?t="+tok2, url.Values{"arl": {masterARL}})
+	p3.Body.Close()
+
+	ui.mu.Lock()
+	sessID := ui.logins["deezer"].session
+	sess := ui.sessions[sessID]
+	dp := sess.p.(*providers.Deezer)
+	ui.mu.Unlock()
+
+	if err := ui.forgetOwner("deezer"); err != nil {
+		t.Fatalf("forgetOwner: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "deezer-owner.json")); !os.IsNotExist(err) {
+		t.Fatalf("deezer-owner.json still exists: %v", err)
+	}
+	if owner := ui.savedDeezerOwner(); owner.UserID != "" || owner.ARL != "" {
+		t.Fatalf("savedDeezerOwner not cleared: %+v", owner)
+	}
+	if ui.deezerARLReady() || dp.Ready() || dp.CacheNamespace() != "" || sess.Ready {
+		t.Fatalf("session state not cleared: arlReady=%v pReady=%v ns=%q sessReady=%v", ui.deezerARLReady(), dp.Ready(), dp.CacheNamespace(), sess.Ready)
+	}
+	ui.mu.Lock()
+	pendingARL := ui.logins["deezer"].deezerARL
+	pendingProfiles := ui.logins["deezer"].deezerProfiles
+	ui.mu.Unlock()
+	if pendingARL != "" || pendingProfiles != nil {
+		t.Fatalf("pending Family flow not cleared: arl=%q profiles=%v", pendingARL, pendingProfiles)
+	}
+
+	// Submitting a profile button from the cleared flow is refused.
+	postForgotten, err := http.PostForm(srv.URL+"/m/deezer?t="+tok2, url.Values{"profile": {"200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgottenBytes, _ := io.ReadAll(postForgotten.Body)
+	postForgotten.Body.Close()
+	if !strings.Contains(string(forgottenBytes), "not part of this Deezer login session") {
+		t.Fatalf("expected deezerBadProfile after forgetOwner, got %s", forgottenBytes)
+	}
+
+	// Re-login via profile 100 and then delete the owner session over HTTP DELETE /api/sessions/{id}.
+	p4, _ := http.PostForm(srv.URL+"/m/deezer?t="+tok2, url.Values{"arl": {masterARL}})
+	p4.Body.Close()
+	p5, _ := http.PostForm(srv.URL+"/m/deezer?t="+tok2, url.Values{"profile": {"100"}})
+	p5.Body.Close()
+	delReq, _ := http.NewRequest("DELETE", srv.URL+"/api/sessions/"+sessID, nil)
+	delReq.Header.Set("Authorization", "Bearer code")
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /api/sessions: %d", delResp.StatusCode)
+	}
+	if ui.deezerARLReady() || ui.savedDeezerOwner().ARL != "" {
+		t.Fatal("ARL remained active after DELETE /api/sessions")
+	}
+
+	// After logout, linking a private-only profile does not revive any deleted ARL.
+	r3, _ := http.Post(srv.URL+"/v1/enginex/login?provider=deezer", "", nil)
+	r3.Body.Close()
+	tok3 := ui.logins["deezer"].token
+	afterLogout, err := http.PostForm(srv.URL+"/m/deezer?t="+tok3, url.Values{"user": {"200"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterLogoutBytes, _ := io.ReadAll(afterLogout.Body)
+	afterLogout.Body.Close()
+	if !strings.Contains(string(afterLogoutBytes), "public playlists") || ui.savedDeezerOwner().ARL != "" {
+		t.Fatalf("unexpected post-logout link behavior: %s owner=%+v", afterLogoutBytes, ui.savedDeezerOwner())
+	}
+}
+
+func TestRelayCollectPreservesSavedDeezerARLWhenOmitted(t *testing.T) {
+	const masterARL = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	state := t.TempDir()
+	ui := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: state}, nil)
+	defer ui.Close()
+
+	dp := &providers.Deezer{}
+	if err := ui.saveDeezerOwner(dp, deezerOwner{UserID: "100", ARL: masterARL}); err != nil {
+		t.Fatal(err)
+	}
+	sess := &Session{ID: "dz-owner", Provider: "deezer", p: dp, Ready: true, tracks: map[string]providers.Track{}}
+	ui.mu.Lock()
+	ui.sessions[sess.ID] = sess
+	ui.mu.Unlock()
+
+	err := ui.relayCollect(sess, relaySession{
+		Status: "done",
+		Deezer: &struct {
+			UserID string `json:"userId"`
+			ARL    string `json:"arl"`
+		}{UserID: "200", ARL: ""},
+	})
+	if err != nil {
+		t.Fatalf("relayCollect: %v", err)
+	}
+	owner := ui.savedDeezerOwner()
+	if owner.UserID != "200" || owner.ARL != masterARL || !ui.deezerARLReady() {
+		t.Fatalf("saved owner=%+v arlReady=%v, want UserID=200 and ARL preserved", owner, ui.deezerARLReady())
 	}
 }

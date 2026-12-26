@@ -18,7 +18,8 @@
  *      pull after the copy keeps it playing, as on a stock unit.
  *   2. Sooner (sc_dp_is_temp_copy_fd): FileCachingThread calls fdatasync every 2 MiB on the copy.
  *      The copy is a throw-away file Engine makes again after a restart, so with the setting on
- *      that fdatasync returns 0 at once; every other fd (databases, settings, sticks) is synced.
+ *      that fdatasync returns 0 at once; every other fd (databases, settings, sticks) is none of
+ *      its business (fdatasync() in engine_ui_hook.c has one more throw-away file, #508).
  *   3. "Eject anyway" (sc_dp_release_if_fully_cached): EjectDriveJob::forceStop asks a callback
  *      per deck (and per sampler slot, index 4 and up) whether to unload it. With the setting on,
  *      a deck whose track is at most 150 MiB, whose every cachedFileMap entry reached state 4 and
@@ -27,7 +28,15 @@
  *      not unloaded. Anything else (copy not complete, no copy, above 150 MiB, a copy Engine has
  *      not opened yet, a sampler slot) unloads as in stock.
  *      The job then waits for "no deck uses the drive" before it releases and unmounts it; once a
- *      forceStop pass kept every deck it found on the drive (sc_dp_take_pass), that wait ends.
+ *      forceStop pass kept every deck it found on the drive (sc_dp_take_pass), that wait ends, and
+ *      every other file of the drive that Engine reads through a copy is let go of as well
+ *      (sc_dp_release_drive, as stock does for all of them on a pull). A song's Stems are such a file
+ *      of their own: one that stayed open refused all 30 unmounts, "Failed to eject", until the deck
+ *      was unloaded (discussion 554). A Stems copy that is still on its way is waited for, not longer
+ *      than SC_DP_STEMS_WAIT_MS; then the deck unloads as in stock.
+ *      The same for a song that is being listened to in the list, with empty decks too: while the preview
+ *      runs its file stays open, in the official software as well, and every unmount was refused. A copy
+ *      that is not complete yet is let go of as soon as it is (hook_eject_let_go), while Engine still tries.
  *
  * Off (drive_protect=0, hook feature drive-protect off, a build without the three sites, or any
  * site's code not as expected): every path above is stock. Nothing here runs on the audio thread.
@@ -51,6 +60,12 @@
 #define SC_DP_MAX_TRACK_BYTES (150ULL << 20)
 #define SC_DP_MAX_HEADROOM_BYTES (256ULL << 20)
 #define SC_DP_MAP_WALK_LIMIT 4096u
+#ifndef SC_DP_STEMS_WAIT_MS
+#define SC_DP_STEMS_WAIT_MS 3000u
+#endif
+#ifndef SC_DP_LET_GO_MS
+#define SC_DP_LET_GO_MS 30000u /* Engine tries an unmount thirty times, once a second */
+#endif
 
 /* cachedFileMap is a static std::multimap<airCachedFile *, std::pair<std::string, std::function<void()>>>.
  * Offsets inside one _Rb_tree node (libstdc++ CXX11 ABI), checked against the stock code that
@@ -187,11 +202,27 @@ typedef void *(*sc_dp_rb_inc_fn)(void *node);
 #define SC_DP_JOBS 4u
 #define SC_DP_PASS_WINDOW_NS 5000000000ull
 
+/* "/media/CARD/Music/a.m4a" -> "/media/CARD/"; 0 when the file is not in a folder of /media. */
+#ifndef SC_DP_MEDIA
+#define SC_DP_MEDIA "/media/"
+#endif
+#define SC_DP_DRIVE_MAX 280u
+static int sc_dp_drive_of(const char *track, char out[SC_DP_DRIVE_MAX]) {
+    static const char media[] = SC_DP_MEDIA;
+    out[0] = 0;
+    if (!track || strncmp(track, media, sizeof media - 1)) return 0;
+    const char *end = strchr(track + sizeof media - 1, '/');
+    if (!end || end == track + sizeof media - 1 || (size_t)(end + 1 - track) >= SC_DP_DRIVE_MAX) return 0;
+    memcpy(out, track, (size_t)(end + 1 - track));
+    out[end + 1 - track] = 0;
+    return 1;
+}
+
 /* One "Eject anyway" pass per job: how many decks stock wanted to unload and how many were kept.
  * EjectDriveJob::run loops "check preconditions; if still in use and forced, forceStop", and
  * forceStop checks the preconditions itself before it asks about each deck, so the pass a
  * precondition check takes is the deck pass that ran since the job's previous check. */
-struct sc_dp_job { const void *job; uint32_t on_drive, kept; uint64_t ns; };
+struct sc_dp_job { const void *job; uint32_t on_drive, kept; uint64_t ns; char drive[SC_DP_DRIVE_MAX]; };
 static struct sc_dp_job dp_jobs[SC_DP_JOBS];
 static pthread_mutex_t dp_jobs_mtx = PTHREAD_MUTEX_INITIALIZER;
 
@@ -208,22 +239,33 @@ static void sc_dp_note_deck(const void *job, int kept, uint64_t now) {
         for (unsigned i = 1; i < SC_DP_JOBS; i++)
             if (dp_jobs[i].ns < slot->ns) slot = &dp_jobs[i];
     }
-    if (slot->job != job) *slot = (struct sc_dp_job){job, 0, 0, now};
+    if (slot->job != job) *slot = (struct sc_dp_job){job, 0, 0, now, {0}};
     slot->on_drive++;
     slot->kept += kept ? 1u : 0u;
     slot->ns = now;
     pthread_mutex_unlock(&dp_jobs_mtx);
 }
 
+/* The drive of a deck that was kept (sc_dp_drive_of), after sc_dp_note_deck. */
+static void sc_dp_note_drive(const void *job, const char *drive) {
+    pthread_mutex_lock(&dp_jobs_mtx);
+    for (unsigned i = 0; i < SC_DP_JOBS; i++)
+        if (dp_jobs[i].job == job) snprintf(dp_jobs[i].drive, sizeof dp_jobs[i].drive, "%s", drive);
+    pthread_mutex_unlock(&dp_jobs_mtx);
+}
+
 /* At a precondition check of `job`: 1 when the deck pass since its previous check found decks on
- * the drive and kept every one of them, within the last few seconds. Starts the next pass. */
-static int sc_dp_take_pass(const void *job, uint64_t now) {
+ * the drive and kept every one of them, within the last few seconds; drive is then theirs. Starts the
+ * next pass. */
+static int sc_dp_take_pass(const void *job, uint64_t now, char drive[SC_DP_DRIVE_MAX]) {
     int only_kept = 0;
+    drive[0] = 0;
     pthread_mutex_lock(&dp_jobs_mtx);
     for (unsigned i = 0; i < SC_DP_JOBS; i++) {
         struct sc_dp_job *s = &dp_jobs[i];
         if (s->job != job) continue;
         only_kept = s->on_drive && s->kept == s->on_drive && now - s->ns <= SC_DP_PASS_WINDOW_NS;
+        if (only_kept) memcpy(drive, s->drive, sizeof s->drive);
         s->on_drive = s->kept = 0;
         break;
     }
@@ -279,6 +321,44 @@ static int sc_dp_release_if_fully_cached(pthread_mutex_t *map_mtx, void *map_hea
     }
     pthread_mutex_unlock(map_mtx);
     return matched && ready;
+}
+
+/* Every cachedFileMap entry of one drive ("/media/CARD/"): how many of its copies are not complete yet
+ * (kind: only of the files whose names end like that). release: also call each entry's own invoker, as
+ * stock's notifyDeviceChanged does when the drive is pulled; it lets go of an original whose copy is
+ * complete (state 4) and does nothing for the others. */
+static unsigned sc_dp_release_drive(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc, const char *drive, const char *kind, int release) {
+    const size_t n = drive ? strlen(drive) : 0, end = kind ? strlen(kind) : 0;
+    unsigned coming = 0, step = 0;
+    if (!map_mtx || !map_header || !rb_inc || !n || pthread_mutex_lock(map_mtx)) return 0;
+    for (void *node = *(void *const *)((const char *)map_header + DP_RB_LEFT_OFF); node && node != map_header && step < SC_DP_MAP_WALK_LIMIT;
+         step++, node = rb_inc(node)) {
+        size_t len;
+        const char *path = sc_dp_node_path(node, &len);
+        if (!path || len <= n || memcmp(path, drive, n)) continue;
+        void *cf = *(void *const *)((const char *)node + DP_RB_KEY_OFF);
+        void *fun_cf = *(void *const *)((const char *)node + DP_RB_FUN_OFF);
+        void *mgr = *(void *const *)((const char *)node + DP_RB_MGR_OFF);
+        sc_dp_rb_invoker_fn inv = *(const sc_dp_rb_invoker_fn *)((const char *)node + DP_RB_INV_OFF);
+        void *task = cf ? *(void *const *)((const char *)cf + DP_CF_TASK_OFF) : NULL;
+        if (!cf || cf != fun_cf || !mgr || !inv || !task) continue;
+        if (__atomic_load_n((const int *)((const char *)task + DP_TASK_STATE_OFF), __ATOMIC_ACQUIRE) != 4) {
+            coming += len >= end && !memcmp(path + len - end, kind ? kind : "", end);
+            continue;
+        }
+        if (release) inv((char *)node + DP_RB_FUN_OFF);
+    }
+    pthread_mutex_unlock(map_mtx);
+    return coming;
+}
+
+/* On the Eject job's thread, which only sleeps between its tries. 1: every Stems copy of the drive is complete. */
+static int sc_dp_stems_copied(pthread_mutex_t *map_mtx, void *map_header, sc_dp_rb_inc_fn rb_inc, const char *drive) {
+    for (unsigned ms = 0;; ms += 50) {
+        if (!sc_dp_release_drive(map_mtx, map_header, rb_inc, drive, ".stems", 0)) return 1;
+        if (ms >= SC_DP_STEMS_WAIT_MS) return 0;
+        usleep(50000);
+    }
 }
 
 #endif

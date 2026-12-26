@@ -835,7 +835,7 @@ func (s *Server) handlePeerServerSearch(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	tracks, err := conn.p.Search(ctx, q)
-	if err != nil {
+	if err != nil && len(tracks) == 0 {
 		fail(w, http.StatusBadGateway, errors.New("peer server search unavailable"))
 		return
 	}
@@ -1259,7 +1259,7 @@ func (g *tidalGateway) peerServerPlaylistsPage(w http.ResponseWriter, r *http.Re
 	}
 	ip, _, alive := g.s.peerServerEndpoint(k, peerKey, serverID)
 	if !alive {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, errors.New("not available")), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, errors.New("not available")), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
@@ -1270,7 +1270,7 @@ func (g *tidalGateway) peerServerPlaylistsPage(w http.ResponseWriter, r *http.Re
 	}
 	_, err := g.s.peerServerGetJSON(ctx, ip, "/peer/servers/"+k.scope+"/"+serverID+"/playlists", &wire)
 	if err != nil && len(wire.Playlists) == 0 {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(k.scope, err), "", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), k.scope, err), "", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
@@ -1339,9 +1339,7 @@ func (g *tidalGateway) peerServerTracks(w http.ResponseWriter, r *http.Request, 
 	g.enrichRatingsFromDB(r.Context(), tracks)
 	scope := peerServerScope(k, peerKey, serverID)
 	refs := serverRefs(scope, tracks)
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }
 
@@ -1403,6 +1401,24 @@ func (g *tidalGateway) peerServerSearch(ctx context.Context, query, skipScope st
 	wg.Wait()
 }
 
+// peerBodyIdle bounds silence in a transfer from another deck. Its answer may take
+// long (it fetches the file from its server first), but once it sends, a pause this
+// long means the transfer is dead: without a bound the load waits for TCP to give up.
+var peerBodyIdle = 30 * time.Second
+
+type peerBody struct {
+	r    io.Reader
+	idle *time.Timer
+}
+
+func (b peerBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if n > 0 {
+		b.idle.Reset(peerBodyIdle)
+	}
+	return n, err
+}
+
 func (s *Server) downloadPeerServerTrack(ctx context.Context, provider, trackID, destDir string) (string, error) {
 	k, ok := kindOfPeerProvider(provider)
 	if !ok {
@@ -1416,6 +1432,8 @@ func (s *Server) downloadPeerServerTrack(ctx context.Context, provider, trackID,
 	if !alive || !s.isLocalSubnetIP(ip) {
 		return "", errServerGone
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sharePeerURL(ip, "/peer/servers/"+k.scope+"/"+serverID+"/track?id="+url.QueryEscape(rawID)), nil)
 	if err != nil {
 		return "", errors.New("invalid peer server request")
@@ -1450,7 +1468,9 @@ func (s *Server) downloadPeerServerTrack(ctx context.Context, provider, trackID,
 			_ = os.Remove(tmpName)
 		}
 	}()
-	n, err := io.Copy(tmp, io.LimitReader(resp.Body, limit+1))
+	idle := time.AfterFunc(peerBodyIdle, cancel)
+	n, err := io.Copy(tmp, io.LimitReader(peerBody{resp.Body, idle}, limit+1))
+	idle.Stop()
 	if err == nil && n > limit {
 		err = errors.New("peer track exceeds size limit")
 	}

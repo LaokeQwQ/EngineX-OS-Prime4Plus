@@ -36,17 +36,10 @@ var mpaBitrateTab = [2][3][15]int{
 
 var mpaFreqTab = [3]int{44100, 48000, 32000}
 
-// MP3Info describes the first audio frame of an MP3 stream and the start-offset
-// difference between Rekordbox and Engine.
-//
-// Rekordbox decodes a leading Xing/Info frame as audio and never trims LAME
-// gapless delay. Engine uses FFmpeg's MP3 demuxer (libavformat/mp3dec.c), which
-// drops a valid Xing/Info frame and, when mp3_parse_info_tag sees a "LAME",
-// "Lavf", or "Lavc" extension, also skips start_pad + 529 samples.
-//
-// VBRI frames receive StartOffsetSamples = 0: FFmpeg's mp3_parse_vbri_tag skips
-// the VBRI delay field without setting start_skip_samples, and Rekordbox VBRI
-// timing has no measured shift.
+// MP3Info describes the start of an MPEG stream. Engine's MP3 demuxer drops a
+// valid Xing/Info tag and, for LAME/Lavf/Lavc, trims start_pad + 529. The
+// analyzer's StartOffsetSamples and the legacy import offset below do not
+// include a VBRI frame; pkg/offsetengine models its trim separately.
 type MP3Info struct {
 	SampleRate         int
 	Channels           int
@@ -63,15 +56,27 @@ type MP3Info struct {
 	EncoderDelay       int    // 12-bit start_pad
 	EndPadding         int    // 12-bit end_pad
 	StartOffsetSamples int    // what Engine's decoder leaves out at the start; pkg/analyzer's plays it (>= 0)
-	// RekordboxOffsetSamples is rekordbox sample - Engine sample, for every way a
-	// rekordbox position reaches a deck (USB import, Link, a CDJ's copy). Rekordbox
-	// skips the Info/Xing header frame on Lavc/Lavf-tagged MP3s (start_pad + 529,
-	// 1105 for 576) and plays it on LAME-tagged MP3s (1152 + start_pad + 529, 2257
-	// for 576), settled across (LAME vs Lavc) x (CBR Info vs VBR Xing) x (ID3v2 vs
-	// none) at 44.1 and 48 kHz (#318), while StartOffsetSamples remains the decoder
-	// start trimmed by pkg/analyzer.
+	// RekordboxOffsetSamples preserves the pre-offsetengine #318 heuristic
+	// (Lavc/Lavf omit the tag). It is a fallback, not the measured offset:
+	// callers importing positions use offsetengine.RekordboxOffset instead.
 	RekordboxOffsetSamples int
 	OffsetClass            string // "", "xing:<samples>", or "lame:<samples>"
+
+	// Structural facts for pkg/offsetengine. They do not change any value above.
+	RBMapStart      int    // last change of rekordbox's four-field MPEG key in frames 0..3, including the tag
+	RBMapKnown      bool   // complete, consecutive prefix with a common sample clock and at least one audio frame
+	TagFrameSamples int    // samples of the leading Xing/Info/VBRI tag frame (0 when there is none)
+	CRCProtected    bool   // the first frame header has the MPEG CRC flag set
+	TagCRC          string // LAME-style tag CRC: "valid", "valid190" (FFmpeg mp3enc's fixed 190 bytes), "invalid", or "" without an extension
+	VBRIDelay       int    // the VBRI header's delay field (unused by FFmpeg)
+	// JunkBytes: bytes between the ID3v2 tag and the first MPEG frame FFmpeg's resync accepts (a frame whose header
+	// matches the next one under MP3_MASK). FFmpeg then parses no Xing/Info/LAME tag (it looks only at the exact
+	// post-ID3 offset). If the accepted frame is the tag frame, it is decoded as silent audio (trim 0); if the tag
+	// frame's header differs from the audio frames' (Lavc writes stereo mode on a joint-stereo stream), the resync
+	// skips it with the junk (trim = one frame). No gapless delay either way (stock lavf58, E-R8-1).
+	JunkBytes      int
+	JunkTag        string
+	JunkTagSkipped bool // the tag frame lies in the skipped bytes (its header differs from the audio frames)
 }
 
 type mpegHeader struct {
@@ -164,6 +169,17 @@ func decodeMPEGHeader(h uint32) (mpegHeader, bool) {
 		}
 	}
 	return m, true
+}
+
+// LayerIIIFrame reads the bitrate (kbps), sample rate (Hz) and total size
+// (bytes) from one MPEG-1, MPEG-2 or MPEG-2.5 Layer III frame header.
+// It does not scan for sync or validate the audio payload.
+func LayerIIIFrame(h uint32) (kbps, sampleRate, frameSize int, ok bool) {
+	m, ok := decodeMPEGHeader(h)
+	if !ok || m.layer != 3 {
+		return 0, 0, 0, false
+	}
+	return m.bitrate, m.sampleRate, m.frameSize, true
 }
 
 // OpenMP3 inspects the MP3 header at path without decoding audio frames.
@@ -351,11 +367,10 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 				info.Tag = tag
 				vbrFrame = f
 				xingSkip = f.spf
-				off += int64(f.frameSize)
 				if !isCBR && frames != 0 {
 					audioBytes := uint64(headerFilesize)
-					if audioBytes == 0 && size > off {
-						audioBytes = uint64(size - off)
+					if audioBytes == 0 {
+						audioBytes = uint64(size - off - int64(f.frameSize))
 					}
 					vbrKbps = computeVBRKbps(audioBytes, frames, f.spf, f.sampleRate)
 				}
@@ -379,16 +394,16 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 				info.Tag = "VBRI"
 				vbrFrame = f
 				frames = uint32(vbriFrames)
-				off += int64(f.frameSize)
 				vbrKbps = computeVBRKbps(vbriBytes, frames, f.spf, f.sampleRate)
 			}
 		}
 	}
 
-	if _, err := r.Seek(off, io.SeekStart); err != nil {
+	tagSize := int64(vbrFrame.frameSize)
+	if _, err := r.Seek(off+tagSize, io.SeekStart); err != nil {
 		return MP3Info{}, err
 	}
-	rem := size - off
+	rem := size - off - tagSize
 	if rem == 0 && (info.HasXing || info.Tag == "VBRI") {
 		return finalizeMP3Info(info, vbrFrame, vbrKbps, xingSkip, lameSkip, frames, size), nil
 	}
@@ -399,6 +414,13 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 	win := make([]byte, winLen)
 	if _, err := io.ReadFull(r, win); err != nil {
 		return MP3Info{}, err
+	}
+
+	if tagSize != 0 {
+		// Frame zero was already read in full. Use the same bounded window
+		// for the next three frames, before any demuxer resynchronization.
+		info.RBMapStart, info.RBMapKnown = rbMapStart(binary.BigEndian.Uint32(firstHdr[:]), win)
+		off += tagSize
 	}
 
 	for i := 0; i+4 <= len(win) && i < mp3ScanWindow; i++ {
@@ -421,6 +443,37 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 		}
 	}
 	return MP3Info{}, errors.New("mp3: failed to find valid MPEG audio frames")
+}
+
+// rbMapStart walks from a complete leading tag, never scanning through junk.
+// The version, layer, sample-rate index and channel mode bits matter; bitrate,
+// padding, protection and mode extension do not. A mixed clock/layer still
+// records the last restart, but does not justify a single sample offset.
+func rbMapStart(tag uint32, audio []byte) (start int, known bool) {
+	const timing = 3<<19 | 3<<17 | 3<<10
+	const key = timing | 3<<6
+	prev, stable := tag, true
+	for i := 1; i < 4; i++ {
+		if len(audio) == 0 || len(audio) == 128 && string(audio[:3]) == "TAG" {
+			return start, stable && i > 1 // clean short stream, with or without ID3v1
+		}
+		if len(audio) < 4 {
+			return start, false
+		}
+		h := binary.BigEndian.Uint32(audio)
+		frame, ok := decodeMPEGHeader(h)
+		if !ok || frame.frameSize > len(audio) {
+			return start, false
+		}
+		if (prev^h)&key != 0 {
+			start = i
+			if (prev^h)&timing != 0 {
+				stable = false
+			}
+		}
+		prev, audio = h, audio[frame.frameSize:]
+	}
+	return start, stable
 }
 
 func minMPEGFrameSize(lsf, layer, sampleRate int) int {

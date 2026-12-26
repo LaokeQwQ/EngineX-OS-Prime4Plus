@@ -1,0 +1,9 @@
+{
+  "id": "example-tile",
+  "version": "1.0.0",
+  "name": "Example tile",
+  "author": "EngineX tests",
+  "description": "One button in the Control Center. Only used by the tests.",
+  "qmlFiles": { "Tile.qml": "EngineXMods/example-tile/Tile.qml" },
+  "controlCenterTiles": [ { "file": "Tile.qml", "order": 20 } ]
+}

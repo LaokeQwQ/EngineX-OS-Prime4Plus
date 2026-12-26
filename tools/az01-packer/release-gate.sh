@@ -30,6 +30,8 @@
 #     and refuses (in boot2, the phase that runs the new image's online update) an unsigned one, one signed by another key, one whose list was edited
 #     after signing, one whose image differs from the signed SHA-256, and a genuine signed
 #     list of one revision shown under the tag of another (the list names its release tag);
+#     Engine runs on a read-only root, as on a deck (deck-root.sh), and a streamed track's
+#     file under /data must get its row in the deck's own library (#451);
 #  4. second boot after power cut on the same /data and internal Engine library
 #     (boot 2, #140): verifies running-sentinel dirty QML cache purge without false
 #     safe-mode, persisted settings/SSH key/library, full boot splash dismissal +
@@ -46,6 +48,8 @@ SELF=$(realpath "$0")
 REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 . "$REPO/rootfs-overlay/usr/libexec/enginex-migration"
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
+. "$REPO/tools/az01-packer/deck-root.sh"
+. "$REPO/tools/az01-packer/gate-own-import.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -91,6 +95,8 @@ prolink_udp_50000_50002() {
 prolink_udp_closed_and_clean() {
     [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$1/tmp/enginex-prolink.json" ]
 }
+# How many files the hook has for the language, however they stand on the disk (one folder, or English and its differences).
+pack_files() { python3 -I "$REPO/tools/ui-mod/pack_delta.py" count "$1" "$LANG_PACK"; }
 wait_for() { # <seconds> <command...>
     local end=$((SECONDS + $1)); shift
     until "$@" 2>/dev/null; do [ "$SECONDS" -lt "$end" ] || return 1; sleep 2; done
@@ -158,10 +164,24 @@ old_verifies_signatures() {
     xz -dc "$R$N_SHARE/$N_UNIT-suite.xz" 2>/dev/null | grep -ac 'SHA256SUMS.txt.sig' > /dev/null
 }
 
+# Which mock repository the deck asks: the named one, or without a name its own again. The deck saves its settings by itself while we write the
+# same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
+# or brings it back. So look again until it stays as we want it.
+ask_repo() { # <settings.conf> [suffix of the mock repository]
+    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    for n in 1 2 3 4 5 6; do
+        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        [ -z "$want" ] || echo "$want" >> "$1"
+        sleep 0.5
+        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+    done
+    return 1
+}
+
 # A deck refuses an update that does not verify: say why, install nothing (#239).
 refusal() { # <suffix of the mock repo / release> <message the deck shows>
     local sfx=$1 msg=$2 ui=$(data_dir)/ui/settings.conf
-    echo "github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-$sfx" >> "$ui"
+    ask_repo "$ui" "$sfx" || :
     : > "$R/tmp/gate-shim.log"
     curl -sf http://127.0.0.1:8080$N_API/update > "$W/boot2-$sfx-offer.json" || :
     check "boot2: the $sfx release is offered, so the refusal is the signature's" json "$W/boot2-$sfx-offer.json" \
@@ -172,7 +192,7 @@ refusal() { # <suffix of the mock repo / release> <message the deck shows>
     check "boot2: the $sfx release is refused: $msg" json "$W/boot2-$sfx-result.json" "j.get('error') == '$msg' and not j.get('updating')"
     check "boot2: the $sfx release: az01-update never ran, no image kept" \
         bash -c "! grep -q 'az01-update' '$R/tmp/gate-shim.log' && test ! -e '$W/data/az01-update.img' && test ! -e '$W/data/az01-update.img.part'"
-    sed -i "\#^github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-$sfx\$#d" "$ui"
+    ask_repo "$ui" || :
 }
 
 # The deck's data directory after prepare ran: /data/enginex since 5.3.0.3 (#103), the real
@@ -184,11 +204,14 @@ data_dir() {
 
 # --- phase: one boot of one rootfs, PID 1 of its own pid + mount namespace ---
 phase() {
-    local name=$1 R=$W/$1 v
-    [ "$name" != boot2 ] || R=$W/new
+    local name=$1 image=$W/$1 R=$W/root v
+    [ "$name" != boot2 ] || image=$W/new
     local legacy_ota=0
-    names "$R"
     mount --make-rprivate /
+    # Engine runs on a bind of the image that deck_root_readonly makes read-only, as a deck's root is.
+    mkdir -p "$R"
+    mount --bind "$image" "$R"
+    names "$R"
     for d in tmp run dev sys media; do mount -t tmpfs tmpfs "$R/$d"; done
     if [ -d "$R/var/volatile" ]; then
         mount -t tmpfs tmpfs "$R/var/volatile"
@@ -251,6 +274,7 @@ SH
         echo 0 > "$R/proc/sys/$k"
     done
     printf '           CPU0\n' > "$R/proc/interrupts"
+    check "$name: the root file system is read-only, as on a deck" deck_root_readonly "$R"
     in_root $N_LIBEXEC-etc-reset > "$W/$name-boot.log" 2>&1 || fail "$name: etc-reset"
     if in_root $N_LIBEXEC-prepare >> "$W/$name-boot.log" 2>&1; then pass "$name: prepare"
     else fail "$name: prepare"; fi
@@ -344,11 +368,12 @@ SH
         note "new: stale QML cache seeded: $(find "$W/data" -name '*.qmlc' | wc -l) .qmlc files"
         rm -f "$ui/safe-mode" "$ui/boot-count" "$ui/boot-token" "$R/tmp/engine_runguard.lock"
         # The probe stands in for a stock file Engine always creates; it is not in the image.
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
         mkdir -p "$ui/packs/$LANG_PACK/Skins/Common/Items"
         cp "$REPO/tools/az01-packer/gate-ui-probe.qml" "$ui/packs/$LANG_PACK/Skins/Common/Items/QmlWarnings.qml"
+        own_import_file "$W/data"
     elif [ "$name" = boot2 ]; then
-        want=$(find "$ui/packs/$LANG_PACK" -type f ! -name QmlWarnings.qml | wc -l)
+        want=$(pack_files "$ui/packs")
     fi
     # The shipped guard chooses the preload for every new-release Engine attempt.
     [ "$name" = old ] || engine_env=(HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M QML_DISABLE_DISK_CACHE=1
@@ -373,6 +398,15 @@ SH
     fi
     check "$name: stream-sync listens on :8080" wait_for 120 curl -sf -o /dev/null http://127.0.0.1:8080$N_API/ui
     check "$name: UI hook loaded the $LANG_PACK pack" wait_for "$ENGINE_START" grep -aq "packs/$LANG_PACK: [0-9]* files" "$W/$name-engine.log"
+    # A Mod brings copies of the screens of the version its author had. The new version has to know the screens of the one before, or
+    # such a Mod loses what is new on them, or does not come up (tools/ui-mod/page_history.py, pkg/mods).
+    if [ "$name" = old ]; then
+        rm -rf "$W/old-pages"
+        cp -a "$ui/packs/en" "$W/old-pages" || :
+    elif [ "$name" = new ]; then
+        check "new: the screens of $OLDV are known, a Mod made for it keeps working" \
+            python3 -I "$REPO/tools/ui-mod/page_history.py" check "$ui/packs/pages.json.gz" "$ui/packs/en" "$W/old-pages"
+    fi
     in_root $N_ETC/engine-ui-guard post >> "$W/$name-boot.log" 2>&1 || :
 
     # Engine removes a stale /tmp/update-file-url while it starts: a deck owner can only
@@ -403,7 +437,8 @@ SH
         check "new: TrackList artwork has a synchronous placeholder" grep -aqF 'SCPROBE trackart|1|1|' "$log"
         label=$(grep -ao 'SCPROBE entry|[^|]*|Deezer|1|' "$log" | head -1 | cut -d'|' -f2) || :
         check "new: Settings -> Services -> Streaming shows the pack's Deezer row" test -n "$label"
-        check "new: Streaming shows SoundCloud once (stock row hidden)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud|1|" "$log")" -eq 1
+        check "new: Streaming shows stock SoundCloud once (#484)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud|1|" "$log")" -eq 1
+        check "new: Streaming shows SoundCloud (EngineX) once (#484)" test "$(grep -acF "SCPROBE entry|$label|SoundCloud (EngineX)|1|" "$log")" -eq 1
         check "new: Streaming shows Beatport once (stock row hidden)" test "$(grep -acF "SCPROBE entry|$label|Beatport|1|" "$log")" -eq 1
         check "new: Streaming hides stock Tidal" bash -c "! grep -aqF 'SCPROBE entry|$label|Tidal|1|' '$log'"
         check "new: About shows EngineX OS $NEWV" grep -aqF "SCPROBE version|EngineX OS $NEWV " "$log"
@@ -427,6 +462,7 @@ SH
         JP07|JP08|JP13|JP14) check "new: player $PRODUCT has no Color FX channel knobs (no Sweep FX)" bash -c "! grep -aqF 'engine-ui-hook: Color FX channel knobs installed' '$log'" ;;
         *) check "new: Color FX channel knobs installed on console $PRODUCT (SweepFxControl slot patch)" grep -aqF 'engine-ui-hook: Color FX channel knobs installed' "$log" ;;
         esac
+        own_library_import "$log" "$W/data"
         note "new: render probe: $(grep -ao 'SCPROBE [a-z]*|.*|' "$log" | grep -v 'SCPROBE done' | tr '\n' ' ')"
         check "new: Engine build matched (Engine $BASE)" grep -aq "engine-ui-hook: Engine $BASE" "$log"
         check "new: $EXPECT_APPLIED Engine patches applied (TidalAPI gateway, Stems, getConfig...)" \
@@ -434,6 +470,7 @@ SH
         check "new: $EXPECT_DSP DSP guards installed" grep -aq "engine-ui-hook: $EXPECT_DSP DSP guards/transitions installed" "$log"
         check "new: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
         check "new: no QML load errors" bash -c "! grep -aE 'Type [A-Za-z_][A-Za-z0-9_]* unavailable|PropertyChanges does not support creating|state-specific objects|is not a type|is not installed|Cannot assign to non-existent|Expected token|Syntax error|QQmlComponent: Component is not ready|failed to load component|possible QQuickItem::polish\\(\\)|called polish\\(\\) inside updatePolish' '$log'"
+        check "new: Engine finds that numbers too small to be normal count as zero (#506)" bash -c "! grep -aqF 'Flush to zero not applied' '$log'"
         check "new: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
         for v in "${!pid[@]}"; do check "new: $v still running after ${ENGINE_SECONDS}s" kill -0 "${pid[$v]}"; done
         # Fields 41/19 are policy/nice: fair background work must retain progress.
@@ -453,10 +490,14 @@ SH
         local phone
         phone=$(python3 -I -c 'import json,sys,urllib.parse as u; p=u.urlsplit(json.load(open(sys.argv[1]))["target"]); print(p.path + "?" + p.query)' "$W/new-beatport-login.json" 2>/dev/null || :)
         check "new: Beatport phone login page" bash -c "curl -sf 'http://127.0.0.1:8080$phone' | grep -q 'Beatport'"
-        check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK"
+        check "new: UI pack carries the Beatport source" grep -rqs 'id: "beatport"' "$W/data/enginex/ui/packs/$LANG_PACK" "$W/data/enginex/ui/packs/en"
         check "new: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         curl -sf http://127.0.0.1:6595/healthz > "$W/new-deemixd.json" || :
-        check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/new-deemixd.json" ]; then
+            note "new: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "new: embedded deemixd /healthz" json "$W/new-deemixd.json" "j.get('ok') is True"
+        fi
         check "new: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf -X POST "http://127.0.0.1:8080$N_API/prolink?share=1" > "$W/new-prolink-on.json" || :
         check "new: embedded Pro DJ Link opens UDP 50000 and 50002 when prolink_share=1" wait_for 10 prolink_udp_50000_50002 "$R"
@@ -502,6 +543,7 @@ SH
         check "boot2: $EXPECT_DSP DSP guards installed" grep -aq "engine-ui-hook: $EXPECT_DSP DSP guards/transitions installed" "$log"
         check "boot2: SQLite hooks installed" grep -aq 'engine-ui-hook: SQLite open/open_v2 hooks installed' "$log"
         check "boot2: no QML load errors" bash -c "! grep -aE 'Type [A-Za-z_][A-Za-z0-9_]* unavailable|PropertyChanges does not support creating|state-specific objects|is not a type|is not installed|Cannot assign to non-existent|Expected token|Syntax error|QQmlComponent: Component is not ready|failed to load component|possible QQuickItem::polish\\(\\)|called polish\\(\\) inside updatePolish' '$log'"
+        check "boot2: Engine finds that numbers too small to be normal count as zero (#506)" bash -c "! grep -aqF 'Flush to zero not applied' '$log'"
         check "boot2: no Engine crash" bash -c "! grep -aE 'Crash with|Unknown exit code' '$log'"
         for v in "${!pid[@]}"; do check "boot2: $v still running after ${BOOT2_SECONDS}s" kill -0 "${pid[$v]}"; done
         check "boot2: UI-ready cleared the crash count (#140)" \
@@ -512,15 +554,19 @@ SH
         check "boot2: single 3-in-1 stream-sync daemon running (0 standalone rb-bridge/deemixd)" check_single_resident_suite "$R"
         check "boot2: Pro DJ Link UDP 50000-50002 closed when prolink_share=0" test -z "$(prolink_udp_ports "$R")"
         curl -sf http://127.0.0.1:6595/healthz > "$W/boot2-deemixd.json" || :
-        check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        if [ "${GATE_DEEMIXD_LAZY:-0}" = 1 ] && [ ! -s "$W/boot2-deemixd.json" ]; then
+            note "boot2: embedded deemixd is intentionally lazy; /healthz is deferred until first Deezer download"
+        else
+            check "boot2: embedded deemixd /healthz" json "$W/boot2-deemixd.json" "j.get('ok') is True"
+        fi
     fi
     if [ "$name" != old ]; then
         # This image must not be offered the release it was built for (a same-version
         # re-release has the tag v<version>-rN, which is newer than <version> alone).
         # Another repository name is another cache entry; the mock answers it with that release.
-        echo 'github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-installed' >> "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" installed || :
         curl -sf http://127.0.0.1:8080$N_API/update > "$W/$name-update-installed.json" || :
-        sed -i '/^github_repo=LaokeQwQ\/EngineX-OS-Prime4Plus-installed$/d' "$W/data/enginex/ui/settings.conf"
+        ask_repo "$W/data/enginex/ui/settings.conf" || :
         check "$name: the installed release $RELTAG is not offered again" json "$W/$name-update-installed.json" \
             "j.get('currentVersion') == '$NEWV' and j.get('latestVersion') == '$RELTAG' and j.get('updateAvailable') is False"
     fi
@@ -642,11 +688,13 @@ inner() {
             0) pass "image: libraries of $f" ;;
             1) fail "image: libraries of $f"; cat "$W/ldd.txt" ;;
         esac
-    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc)
+    done < <(cd "$REPO/rootfs-overlay" && find . -type f | sed 's|^\.||'; echo /usr/sbin/fsck.hfsplus; echo /usr/local/lib/enginex/enginex-aacenc; echo /usr/local/lib/enginex/enginex-avdec)
     # The live stream's Shoutcast mode: build-release.sh adds the encoder front end; it must be there
     # and open the AAC encoder of this image's own libavcodec (review of the SHOUTcast mode, finding 2).
     check "image: enginex-aacenc opens the stock AAC encoder" chroot "$R" /usr/local/lib/enginex/enginex-aacenc --check
+    check "image: enginex-avdec opens stock libav 58/56/3" chroot "$R" /usr/local/lib/enginex/enginex-avdec --check
     gen2_aacenc_audit
+    gen2_avdec_audit
     check "image: engine script no longer forces 100 Mbps" bash -c "! grep -Eq 'az01-ethernet-speed[[:space:]]+100([^0-9]|\$)' '$R/usr/Engine/Scripts/engine'"
     for f in "$R"/usr/Engine/Scripts/*.sh "$R/usr/Engine/Scripts/engine" "$R/usr/Engine/Scripts/runengine"; do
         check "image: sh -n ${f#"$R"}" chroot "$R" /bin/sh -n "${f#"$R"}"
@@ -710,8 +758,12 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #206: all-in-ones also get the 8 recording-with-streaming sites; players (no recorder) do not.
 # #207: and the Reverb decay site (players have no FX units).
 # #336 S17: +2 InstantDouble remote TrackLength edits on all models.
-# #381: Mixstream Pro MainFxCollection (all 26 Beat FX) edit is strictly board-gated to NH08/NH08S/NH10.
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=22 ;; NH08) applied=32 ;; *) applied=31 ;; esac
+# #381 / Filter Reverb: the two Mixstream edits are strictly board-gated to NH08/NH08S/NH10.
+# #477: replaced 2 static isReadOnly->false edits with 1 onDevicesAdded RO branch edit (-1 net).
+# #391: +2 outer-ring/motor-off jog nudge sites strictly board-gated to players (JP07/JP08/JP13/JP14).
+# #360: +1 Engine Link clock stream start order on all models.
+# NH08: + 2 Mixstream sites; PRIME 4, PRIME 2, PRIME GO: + 3 sites of the start that does not wait for the sound input.
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=34 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

@@ -15,7 +15,6 @@ import json
 import re
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +22,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
+import packs_once
 
 LAB = legacy.lab_path()
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_layout_notes", REPO / "tools/ui-mod/build_packs.py")
@@ -31,6 +31,7 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(bp)
 
 PLAYERS = "Shift + LOOP: Pad 1 jumps back, Pad 2 jumps forward"
+SYSTEM_ONE = "Shift + ROLL: Pad 1 jumps back, Pad 2 jumps forward"
 MIXSTREAM = "On-screen pads: Jump −, Jump +, ½ and ×2"
 DUAL = "Track lists show Genre for every sort, or Year, Date Added or Comment when sorted by it"
 
@@ -58,13 +59,21 @@ class LayoutNotesTest(unittest.TestCase):
         # Directly under the switch, before the next row of the page.
         nxt = view.index('text: "Hide Roll Triplets (1/4T, 1/2T)"')
         self.assertLess(switch, view.index(players), "note above its switch")
-        self.assertLess(view.index(players), nxt, "note below the next row")
-        # PRIME 4+ (JC11S) specialization prunes Mixstream and Pitch Bend -> Beat Jump dead code.
-        self.assertEqual(note(view, MIXSTREAM), "")
-        self.assertNotIn("scIsMixstream", view)
-        self.assertNotIn('text: "Pitch Bend → Beat Jump"', view)
-        for line in ('leftPadding: 24; rightPadding: 24', "wrapMode: Text.WordWrap", "Layout.preferredHeight: implicitHeight", 'color: "#9a9a9a"'):
-            self.assertIn(line, players)
+        self.assertLess(view.index(players), view.index(mixstream))
+        self.assertLess(view.index(mixstream), nxt, "note below the next row")
+        # Shift + LOOP is every non-Mixstream board's mode; the Mixstream line is its own. SYSTEM ONE has no LOOP pad mode button: its second
+        # one is ROLL, and Shift + its Loop On/Off button is Reloop.
+        system_one = note(view, SYSTEM_ONE)
+        self.assertTrue(system_one, "SYSTEM ONE's note is missing")
+        self.assertLess(view.index(players), view.index(system_one))
+        self.assertLess(view.index(system_one), nxt)
+        self.assertIn('visible: !root.scIsMixstream && root.scBoard !== "RMZ2"\n', players)
+        self.assertIn('visible: root.scBoard === "RMZ2"\n', system_one)
+        self.assertIn("visible: root.scIsMixstream\n", mixstream)
+        self.assertIn('["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard)', bp.SERVICES_MAIN)
+        for block in (players, system_one, mixstream):
+            for line in ('leftPadding: 24; rightPadding: 24', "wrapMode: Text.WordWrap", "Layout.preferredHeight: implicitHeight", 'color: "#9a9a9a"'):
+                self.assertIn(line, block)
 
     def test_dual_column_note_follows_its_switch(self):
         view = bp.VIEW_ENTRIES
@@ -76,7 +85,7 @@ class LayoutNotesTest(unittest.TestCase):
 
     def test_each_note_is_translated(self):
         rows = i18n_rows()
-        for text in (PLAYERS, DUAL):
+        for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
             with self.subTest(text=text):
                 self.assertIn(text, rows)
                 cells = rows[text]
@@ -94,16 +103,16 @@ class LayoutNotesTest(unittest.TestCase):
                     self.skipTest(f"{qrc} not found (run on the build host)")
                 with tempfile.TemporaryDirectory(prefix="layout-notes-test-") as tmp:
                     out = Path(tmp) / "packs"
-                    r = subprocess.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(qrc), "--out", str(out)],
+                    r = packs_once.run(["python3", str(REPO / "tools/ui-mod/build_packs.py"), "--qrc", str(qrc), "--out", str(out)],
                                        capture_output=True, text=True)
                     self.assertEqual(r.returncode, 0, r.stderr)
-                    with tarfile.open(out.with_suffix(".tar.gz")) as archive:
-                        for i, lang in enumerate(bp.LANGUAGES):
-                            page = archive.extractfile(f"packs/{lang}/Skins/{skin}/Views/ControlCenter/Tabs/LayoutManagerTab.qml").read().decode()
-                            for text in (PLAYERS, DUAL):
-                                want = text if lang == "en" else rows[text][i]
-                                # Live translation wraps it (Math.scI18n.t): the literal is there either way.
-                                self.assertIn(json.dumps(want, ensure_ascii=False), page, (version, lang, text))
+                    archive = bp.pack_delta.read_archive(out.with_suffix(".tar.gz"))
+                    for i, lang in enumerate(bp.LANGUAGES):
+                        page = archive[f"packs/{lang}/Skins/{skin}/Views/ControlCenter/Tabs/LayoutManagerTab.qml"].decode()
+                        for text in (PLAYERS, SYSTEM_ONE, MIXSTREAM, DUAL):
+                            want = text if lang == "en" else rows[text][i]
+                            # Live translation wraps it (Math.scI18n.t): the literal is there either way.
+                            self.assertIn(json.dumps(want, ensure_ascii=False), page, (version, lang, text))
 
 
 if __name__ == "__main__":

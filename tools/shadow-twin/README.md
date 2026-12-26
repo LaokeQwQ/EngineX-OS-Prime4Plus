@@ -1,6 +1,6 @@
 # `tools/shadow-twin` — Dual-Deck SC5000 (JP07) Shadow-Track Sandbox
 
-`shadow-twin` runs two complete SC5000 (`JP07`) instances (`A` and `B`) side by side on the build host without touching physical decks. Both instances execute the stock ARM32 (`armhf`) Engine 5.3.0 binary, `libengine-ui-hook.so`, `OfflineAnalyzer`, and `stream-sync` inside isolated Linux namespaces, render full 1280×800 OpenGL scenes via `eglfs_kms` + Mesa `llvmpipe` (LLVM 19 NEON JIT), and communicate over a virtual Ethernet (`veth`) link shaped by `tc netem` to match real hardware latency.
+`shadow-twin` runs two complete SC5000 (`JP07`) instances (`A` and `B`) side by side on the build host without touching physical decks. Both instances execute the stock ARM32 (`armhf`) Engine 5.4.0 binary, `libengine-ui-hook.so`, `OfflineAnalyzer`, and `stream-sync` inside isolated Linux namespaces, render full 1280×800 OpenGL scenes via `eglfs_kms` + Mesa `llvmpipe` (LLVM 19 NEON JIT), and communicate over a virtual Ethernet (`veth`) link shaped by `tc netem` to match real hardware latency.
 
 ---
 
@@ -12,7 +12,7 @@
 | Link IP (`eth0` veth) | `192.168.100.1/24` | `192.168.100.2/24` |
 | `four_deck_role` | `13` (owns Deck 1 & 3; shadows Deck 2 & 4) | `24` (owns Deck 2 & 4; shadows Deck 1 & 3) |
 | Default test track | `/data/music/track-a.wav` (128.00 BPM, 90s) | `/data/music/track-b.wav` (132.00 BPM, 90s) |
-| Rootfs stack | Unpacked 5.3.0 `rootfs.ext2` (ro) + `rootfs-overlay` + instance `upper` | Same |
+| Rootfs stack | Unpacked 5.4.0 `rootfs.ext2` (ro) + `rootfs-overlay` + instance `upper` | Same |
 | OpenGL QPA | `eglfs` (`eglfs_kms`, `"headless": "1280x800"`, `/dev/dri/card0`, `llvmpipe`) | Same |
 
 ### Network Link (`veth` + `tc netem`)
@@ -24,6 +24,7 @@
 - Setting `"headless": "1280x800"` in `/usr/Engine/ScreenConfiguration/Default/ScreenConfiguration.json` activates `QEglFSKmsGbmDevice::createHeadlessScreen()` in Qt 6.7.2 (`libQt6EglFsKmsGbmSupport.so.6.7.2`), which creates a 1280×800 GBM surface on `/dev/dri/card0` without acquiring DRM master (`drmModeSetCrtc` / `drmModePageFlip`).
 - Both instances `A` and `B` render simultaneously with Mesa `llvmpipe` (LLVM 19 JIT) and pace `_ZN19QEGLPlatformContext11swapBuffersEP16QPlatformSurface` at 60 Hz (`SBX_HEADLESS_VSYNC=1`).
 - Screenshots grab `root.parent` (`QQuickRootItem`), capturing both `EmbeddedMainWindow` and `QQuickOverlay` (Control Center drawer, `Layout → View`, `Preferences → Display`, and modal dialogs).
+- **The units' panels stand on their side** (every model but SYSTEM ONE): `SHADOW_TWIN_PANEL=270` (players, SC LIVE, PRIME GO) or `90` (PRIME 4, PRIME 2, Mixstream Pro, PRIME 4 G2) gives both instances such a panel, 800x1280, and Engine turns its picture back. Only there it shows that something is placed by the window (`root`) and not by the picture (`#466`). `grabToImage` draws an item once more, upright and whole; `panel_shot.c` takes the frame the panel really gets (`check_read_only_drive.py` uses both).
 - Every screenshot is saved with the active development line and commit hash in its filename (`<name>-<line_slug>-<commit>-<side>.png`) and a bottom-right corner overlay (`<line> @ <commit> | <side> (role <role>) | mode=<mode> | <name>`).
 
 ### Audio Playback Clock Evaluation (`alsa_null_fixture.c`)
@@ -103,3 +104,109 @@ tools/shadow-twin/shadow-twin.sh ping -c 50
 # 9. Stop sandbox and clean up all mounts, namespaces, worktrees, and scratch files
 tools/shadow-twin/shadow-twin.sh down --clean
 ```
+
+### How long a shadow track takes: `check_load_times.py`
+
+The time from a load on unit A to the finished track on unit B, step by step, with limits. Build outside the host's
+slot, then hold the slot for the run only (about 3 minutes for `basic`):
+
+```bash
+export SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_HEADLESS=640x400
+python3 tools/shadow-twin/twin.py build --local
+enginex-run sandbox -- sh -c 'python3 tools/shadow-twin/twin.py up --local --prebuilt --mode auto &&
+    python3 tools/shadow-twin/check_load_times.py --groups basic'       # also: formats, sticks
+SHADOW_TWIN_SETTINGS=waveform=rgb ...                                   # the same with RGB waveforms
+```
+
+Each `LOADTIMES` line is one load, in milliseconds after A's Engine names the track: `A_*` are A's Engine, `go_*`
+`stream-sync` on B (`heard`, the copy's `analysis` and `audio`, `ready`), `B_*` B's screen and Engine (`title`,
+`overview`, `path` handed to Engine, `loaded`, `ready`, `follows`). `tick_*` is the longest gap between two looks at a
+unit's screen thread (`STALLS` lists them all): three times it is added to every limit, and a run with a gap above
+1.5 s is not judged (exit code 2).
+`B_own_analysis` must be 0: the receiving Engine never analyses a track the source has analysed or is analysing.
+
+---
+
+## 4. A rekordbox track is never analysed again (`check_rb_no_reanalysis.py`)
+
+One player with rekordbox sticks it builds itself (`rb_stick.py`: audio, `export.pdb`, `.DAT` / `.EXT` / `.2EX` on FAT32, exFAT or HFS+), loads from the track list as a DJ does. It fails when Engine analyses a track rekordbox has analysed, cannot load one, or calculates a large waveform the stick has.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --groups why,styles --seconds 20   # as tools/dev/integrate.sh runs it
+SHADOW_TWIN_WORK=/var/tmp/rb-check enginex-run sandbox -- python3 tools/shadow-twin/check_rb_no_reanalysis.py --full                             # the whole matrix
+```
+
+`SHADOW_TWIN_BOARD` selects another model: `JP13`, `JP21` (SC LIVE 4), `JP24` (PRIME 4 G2, 64-bit) or `RMZ2` (SYSTEM ONE, 64-bit); `JP07` is the default. The second-generation models draw offscreen, so there are no screenshots of them; `SHADOW_TWIN_CARD=card0` makes the two 64-bit ones draw on that card for screenshots (slow: their Mesa only has softpipe).
+
+---
+
+## 5. What a DJ sees of a rekordbox stick (`check_rb_browse.py`)
+
+The lists and their BPM and keys, sorting, a search, the Stems rows, cues, loops and the waveform of loaded tracks, a stick with thousands of tracks, the stick pulled and put back. The same steps on every board; `--compare` says where two runs differ.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py
+SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_browse.py --tracks 60 --shots
+```
+
+---
+
+## 5b. The playing song stays on its deck (`check_locked_deck.py`)
+
+Presses the buttons of the page Offline Library on a playing deck, with "Lock Playing Deck" on and off (#536). It can also keep one unit of any board up and put questions to its running screen; see the head of the file.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP24 enginex-run sandbox -- python3 tools/shadow-twin/check_locked_deck.py
+```
+
+---
+
+## 5c. A song nobody has analysed, on both screens (`check_shadow_cover.py`)
+
+Loads new songs on player A at a unit's speed and compares the large waveforms of both screens dot by dot, from the load until player B's Engine has its copy: A's own picture has to be there within four seconds of A's, without a gap or a change afterwards.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> python3 tools/shadow-twin/twin.py build --local
+SHADOW_TWIN_WORK=<same> enginex-run sandbox -- python3 tools/shadow-twin/check_shadow_cover.py                # 3-Band; --style rgb for the RGB style
+```
+
+---
+
+## 6. A DJ set on both players (`dj_set.py`)
+
+Plays both players as a DJ does, from a seed: loads from the own and the other player's stick, MASTER handed over, pitch, jog, cues, loops, jumps, slip, reverse, scratches, layers; now and then a stick is changed, the cable is out for ten seconds or a player starts again. Every deviation between a deck and its lane on the other player, a slow load, a second analysis or a lost beat is one `LEAD` line; the last lines count them.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> python3 tools/shadow-twin/twin.py build --local
+SHADOW_TWIN_WORK=<same> enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --minutes 20 --seed 1 --stream   # --stock: the official software
+SHADOW_TWIN_WORK=<same> SHADOW_TWIN_NO_DRAW=0 enginex-run sandbox -- python3 tools/shadow-twin/dj_set.py --stream --only stream-lane   # with pictures
+```
+
+---
+
+## 6. A drive used read-only (`check_read_only_drive.py`)
+
+Two linked players on panels that stand on their side. A USB drive goes in at a drive service on the system bus, Engine asks for the mount, the mount hook asks "Use <drive> read-only?" on the screen, a finger answers. Then: what both players say under the drive, what happens when the player is switched on with the drive in, what going to TIDAL says, and whether one byte of the drive changed. About 6 minutes, `--reuse` afterwards.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/row enginex-run sandbox -- python3 tools/shadow-twin/check_read_only_drive.py --shots
+```
+
+## 7. Can a drive be ejected in every state, and who holds it if not? (`check_eject.py`)
+
+One player with the real Engine, stream-sync, the mount hook and the model's own `umount`, and an exFAT card with the demo library that every
+unit has (13 analysed songs with Stems). The drive service unmounts as edisksd does: it fails when somebody has something of the card open, and
+Engine asks again once a second, 30 times. A sampler reads every process's open files ten times a second.
+
+```sh
+SHADOW_TWIN_WORK=/var/tmp/ej SHADOW_TWIN_BOARD=JP21 enginex-run sandbox -- python3 tools/shadow-twin/check_eject.py --states idle,playing,stems --times 3
+```
+
+For many runs keep one Engine: `--up` starts it, `--attach --states ... --times 20` uses it, `--attach --restart` starts Engine again with the hook that
+lies in the overlay now. `--stock program` is the official program with our screens (every other feature of the hook off, stream-sync stopped),
+`--stock screens` the official screens as well, which take minutes to compile here. `--pair` is a second linked player (state `linked`), `--card kinds` a
+card with one song of each kind of file that nobody has analysed, `--card rekordbox` an export, `--fs vfat` a FAT32 card, `--drive protected` one whose write protection is on, `--drive internal` a built-in drive, `--demo` another model's demo
+library (that of the first players has two songs and no Stems). `--slow-analyzer 12` makes Engine's analyzer about as slow as on a unit.
+States: `idle`, `paused`, `playing`, `one`, `stems`, `just` (right after the loads), `many`, `after` (unloaded before), `preview` (one song plays, another
+is listened to), `listen` (only that), `search`, `slip`, `analysis` (Engine analyses the songs of the decks), `loudness`, `analyze`, `making` (Engine makes
+Stems of the card's songs, with a stand-in for the program that takes them apart), `linked`, and `held`: somebody else keeps a file open, so the Eject has to fail and the log has to say who it was.

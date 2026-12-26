@@ -169,10 +169,13 @@ func TestCLIHealAndStatusJSON(t *testing.T) {
 	}
 	path := filepath.Join(mount, "Engine Library", "Database2", "m.db")
 	before, _ := os.ReadFile(path)
-	beforeDir, _ := os.ReadDir(filepath.Dir(path))
+	beforeEntries, _ := os.ReadDir(filepath.Dir(path))
 	var beforeNames []string
-	for _, e := range beforeDir {
+	for _, e := range beforeEntries {
 		beforeNames = append(beforeNames, e.Name())
+	}
+	if strings.Join(beforeNames, ",") != ".enginex-mp3-grid-stamp,m.db" {
+		t.Fatalf("unexpected Database2 entries before status: %v", beforeNames)
 	}
 	out.Reset()
 	if code := Guardian([]string{"--status", "--heal-mount", mount}, &out, &errOut); code != 0 {
@@ -189,11 +192,6 @@ func TestCLIHealAndStatusJSON(t *testing.T) {
 	}
 	if strings.Join(afterNames, ",") != strings.Join(beforeNames, ",") {
 		t.Fatalf("status created sidecars: before=%v after=%v", beforeNames, afterNames)
-	}
-	for _, name := range afterNames {
-		if strings.HasPrefix(name, "m.db-") {
-			t.Fatalf("unexpected SQLite sidecar in Database2: %s", name)
-		}
 	}
 	out.Reset()
 	if code := Guardian([]string{"--status", "--mount-root", filepath.Dir(mount)}, &out, &errOut); code != 0 {

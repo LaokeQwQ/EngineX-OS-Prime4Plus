@@ -219,7 +219,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             snap = view_snap()
         self.send_json(snap)
 
-ThreadedHTTP(("127.0.0.1", 8080), Handler).serve_forever()
+ThreadedHTTP(("", 8080), Handler).serve_forever()
 PY
 http_pid=$!
 dbus_started=0

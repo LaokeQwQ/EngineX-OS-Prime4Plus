@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"bytes"
 	"encoding/json"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge/bridgetest"
 	"log"
@@ -95,7 +94,7 @@ func TestRekordboxWritebackFinalOnlyFromTheDeck(t *testing.T) {
 	stick := filepath.Join(mediaRoot, "USB1")
 	testfixture.LargeExport(t, stick, 1)
 	bridgetest.Import(t, stick)
-	var out bytes.Buffer
+	var out syncBuffer
 	log.SetOutput(&out)
 	defer log.SetOutput(os.Stderr)
 	for _, tc := range []struct {

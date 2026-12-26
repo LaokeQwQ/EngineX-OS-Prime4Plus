@@ -110,16 +110,22 @@ func assembleANLZ(origHeader []byte, secs [][]byte) []byte {
 	return out
 }
 
+// rebuildANLZ is the file raw, whose header is h long, with secs for its sections. Bytes behind the length its header gives
+// stay.
+func rebuildANLZ(raw []byte, h int, secs [][]byte) []byte {
+	return append(assembleANLZ(raw[:h], secs), raw[be.Uint32(raw[8:]):]...)
+}
+
 func isCompactHotCue(c Cue) bool {
 	return c.HotCue > 0 && c.Name == "" && c.ColorCode == 0
 }
 
 func buildPCOBSection(kind uint32, selected []Cue) []byte {
-	return buildPCOBSectionPreserving(kind, selected, nil, false)
+	return buildPCOBSectionPreserving(kind, selected, cueListRaw{}, false)
 }
 
 func buildPCO2Section(kind uint32, selected []Cue) []byte {
-	return buildPCO2SectionPreserving(kind, selected, nil, false)
+	return buildPCO2SectionPreserving(kind, selected, cueListRaw{}, false)
 }
 
 func sortCueList(kind uint32, selected []Cue) {
@@ -171,45 +177,62 @@ func buildExtPCOBSections(cues []Cue) [][]byte {
 
 type rawANLZCueEntry struct {
 	cue     Cue
+	known   bool // false: ParseAnalysis passes it over (another type, a pad above H). A rewrite keeps it as it is
 	compact bool // PCOB PCPT compact profile (u1 == 0)
 	valid   bool // passes rekordbox layout rules for raw byte reuse
 	raw     []byte
 }
 
-func parseRawCueEntries(sec anlzSection) ([]rawANLZCueEntry, bool) {
-	if sec.tag != "PCOB" && sec.tag != "PCO2" {
-		return nil, false
+// pad is the hot cue number of an entry that is not known, 0 if it has none.
+func (e rawANLZCueEntry) pad() uint32 {
+	if len(e.raw) < 16 || string(e.raw[:4]) != "PCPT" && string(e.raw[:4]) != "PCP2" {
+		return 0
 	}
+	return be.Uint32(e.raw[12:])
+}
+
+// cueListRaw is a cue list as the file has it: the section's header, its entries, and the bytes behind the last one.
+type cueListRaw struct {
+	head    []byte
+	entries []rawANLZCueEntry
+	tail    []byte
+}
+
+func parseRawCueEntries(sec anlzSection) (cueListRaw, bool) {
 	minLen, off, countAt := 24, 24, 18
 	if sec.tag == "PCO2" {
 		minLen, off, countAt = 20, 20, 16
 	}
 	if len(sec.raw) < minLen {
-		return nil, false
+		return cueListRaw{}, false
 	}
 	listType := be.Uint32(sec.raw[12:])
 	n := int(be.Uint16(sec.raw[countAt:]))
 	if n > (len(sec.raw)-off)/12 {
-		return nil, false
+		return cueListRaw{}, false
 	}
 	entries := make([]rawANLZCueEntry, 0, n)
 	for i := 0; i < n; i++ {
 		if len(sec.raw)-off < 12 {
-			return nil, false
+			return cueListRaw{}, false
 		}
 		p := sec.raw[off:]
 		size := int(be.Uint32(p[8:]))
 		if size < 12 || size > len(p) {
-			return nil, false
+			return cueListRaw{}, false
 		}
 		p = p[:size]
 		off += size
+		if magic := string(p[:4]); magic != "PCPT" && magic != "PCP2" {
+			entries = append(entries, rawANLZCueEntry{raw: append([]byte(nil), p...)})
+			continue
+		}
 		c := Cue{}
 		var cueType byte
 		var compact, valid bool
 		if sec.tag == "PCOB" {
 			if size < 56 || string(p[:4]) != "PCPT" {
-				return nil, false
+				return cueListRaw{}, false
 			}
 			cueType = p[28]
 			c.HotCue = be.Uint32(p[12:])
@@ -219,13 +242,16 @@ func parseRawCueEntries(sec anlzSection) ([]rawANLZCueEntry, bool) {
 			c.TimeMS = be.Uint32(p[32:])
 			c.EndMS = be.Uint32(p[36:])
 			compact = be.Uint32(p[20:]) == 0
-			valid = size == 56 && (c.HotCue == 0 || !compact == (status == 0 || status == 4))
+			valid = size > 56 || c.HotCue == 0 || !compact == (status == 0 || status == 4)
 		} else {
 			if size < 40 || string(p[:4]) != "PCP2" {
-				return nil, false
+				return cueListRaw{}, false
 			}
 			c.Extended = true
-			cueType = p[16]
+			if cueType = p[16]; cueType != 1 && cueType != 2 {
+				entries = append(entries, rawANLZCueEntry{raw: append([]byte(nil), p...)})
+				continue
+			}
 			c.HotCue = be.Uint32(p[12:])
 			c.Loop = cueType == 2
 			c.TimeMS = be.Uint32(p[20:])
@@ -236,7 +262,7 @@ func parseRawCueEntries(sec anlzSection) ([]rawANLZCueEntry, bool) {
 			if size > 43 {
 				cn := int(be.Uint32(p[40:]))
 				if cn < 0 || cn%2 != 0 || cn > size-44 {
-					return nil, false
+					return cueListRaw{}, false
 				}
 				c.Name = decodeUTF16BE(p[44 : 44+cn])
 				q := 44 + cn
@@ -247,41 +273,78 @@ func parseRawCueEntries(sec anlzSection) ([]rawANLZCueEntry, bool) {
 					c.Color = [4]byte{255, p[q+1], p[q+2], p[q+3]}
 				}
 				b29 := p[29]
-				valid = b29 == 0x03 || (b29 == 0x01 && size >= 88+cn)
+				valid = b29 > 0x01 || (b29 == 0x01 && size >= 88+cn)
 			}
 		}
-		if cueType != 1 && cueType != 2 {
-			return nil, false
-		}
-		if c.TimeMS == 0xffffffff || (c.Loop && c.EndMS == 0xffffffff) {
-			return nil, false
-		}
-		switch listType {
-		case 0:
-			if c.HotCue != 0 {
-				return nil, false
-			}
-		case 1:
-			if c.HotCue < 1 || c.HotCue > 8 {
-				return nil, false
-			}
-		default:
-			return nil, false
-		}
-		if c.Loop && c.EndMS < c.TimeMS {
-			return nil, false
+		known := (cueType == 1 || cueType == 2) && c.TimeMS != 0xffffffff && !(c.Loop && c.EndMS == 0xffffffff) &&
+			(listType == 0 && c.HotCue == 0 || listType == 1 && c.HotCue >= 1 && c.HotCue <= 8)
+		if known && c.Loop && c.EndMS < c.TimeMS {
+			return cueListRaw{}, false
 		}
 		entries = append(entries, rawANLZCueEntry{
 			cue:     c,
+			known:   known,
 			compact: compact,
 			valid:   valid,
 			raw:     append([]byte(nil), p...),
 		})
 	}
-	if off != len(sec.raw) {
-		return nil, false
+	return cueListRaw{head: sec.raw[:minLen], entries: entries, tail: sec.raw[off:]}, true
+}
+
+// cueListItem is one entry of a cue list to write: one of the cues, or bytes that are kept.
+type cueListItem struct {
+	cue  *Cue
+	keep []byte
+}
+
+// layoutCueList puts the cues (sorted) and the entries nobody here understands into one list. Those stay where they are
+// among the others; in a hot cue list a new cue goes before the pads above its own. Only a pad the DJ has now put a cue on
+// is taken from such an entry.
+func layoutCueList(kind uint32, cues []Cue, old []rawANLZCueEntry) []cueListItem {
+	out := make([]cueListItem, 0, len(cues)+len(old))
+	next := 0
+	upTo := func(n int) {
+		for ; next < n; next++ {
+			out = append(out, cueListItem{cue: &cues[next]})
+		}
 	}
-	return entries, true
+	at := func(from int, match func(Cue) bool) int {
+		for i := from; i < len(cues); i++ {
+			if match(cues[i]) {
+				return i
+			}
+		}
+		return -1
+	}
+	had := map[uint32]bool{}
+	for _, e := range old {
+		if e.known && kind == 1 {
+			had[e.cue.HotCue] = true
+		}
+	}
+	for _, e := range old {
+		if e.known {
+			i := at(next, func(c Cue) bool {
+				return c.HotCue == e.cue.HotCue && (kind == 1 || c.TimeMS == e.cue.TimeMS && c.Loop == e.cue.Loop)
+			})
+			upTo(i + 1)
+			continue
+		}
+		if pad := e.pad(); kind == 1 && pad > 0 {
+			if pad <= 8 && !had[pad] && at(0, func(c Cue) bool { return c.HotCue == pad }) >= 0 {
+				continue
+			}
+			if i := at(0, func(c Cue) bool { return c.HotCue > pad }); i >= 0 {
+				upTo(i)
+			} else {
+				upTo(len(cues))
+			}
+		}
+		out = append(out, cueListItem{keep: e.raw})
+	}
+	upTo(len(cues))
+	return out
 }
 
 func canonicalCueEnd(c Cue) uint32 {
@@ -329,7 +392,13 @@ func rawCueMatchesTarget(tag string, entry rawANLZCueEntry, target Cue) bool {
 	return old.Name == target.Name && old.LoopNumerator == target.LoopNumerator && old.LoopDenominator == target.LoopDenominator && pco2ColorMatches(old, target)
 }
 
-func cueEntriesMatchSet(tag string, entries []rawANLZCueEntry, targets []Cue) bool {
+func cueEntriesMatchSet(tag string, all []rawANLZCueEntry, targets []Cue) bool {
+	entries := make([]rawANLZCueEntry, 0, len(all))
+	for _, e := range all {
+		if e.known {
+			entries = append(entries, e)
+		}
+	}
 	if len(entries) != len(targets) {
 		return false
 	}
@@ -353,7 +422,7 @@ func cueEntriesMatchSet(tag string, entries []rawANLZCueEntry, targets []Cue) bo
 func hasExpectedCueSectionLayout(secs []anlzSection, extended bool) bool {
 	var tags []string
 	for _, s := range secs {
-		if s.tag == "PCOB" || s.tag == "PCO2" {
+		if (s.tag == "PCOB" || s.tag == "PCO2") && s.kind <= 1 {
 			tags = append(tags, fmt.Sprintf("%s:%d", s.tag, s.kind))
 		}
 	}
@@ -372,34 +441,42 @@ func hasExpectedCueSectionLayout(secs []anlzSection, extended bool) bool {
 	return true
 }
 
-func buildPCOBSectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEntry, allowReuse bool) []byte {
+func buildPCOBSectionPreserving(kind uint32, selected []Cue, list cueListRaw, allowReuse bool) []byte {
 	sortCueList(kind, selected)
+	items, pool := layoutCueList(kind, selected, list.entries), list.entries
 	payload := make([]byte, 12)
+	if len(list.head) == 24 {
+		copy(payload, list.head[12:])
+	}
 	be.PutUint32(payload, kind)
-	be.PutUint16(payload[4:], 0)
-	be.PutUint16(payload[6:], uint16(len(selected)))
+	be.PutUint16(payload[6:], uint16(len(items)))
 	memCount := uint32(0xffffffff)
-	if kind == 0 && len(selected) > 0 {
+	if kind == 0 && len(items) > 0 {
 		// Rekordbox writes the last 0-based memory cue index (count - 1), or 0xffffffff when empty.
-		memCount = uint32(len(selected) - 1)
+		memCount = uint32(len(items) - 1)
 	}
 	be.PutUint32(payload[8:], memCount)
 
 	used := make([]bool, len(pool))
-	for i, c := range selected {
+	for i, item := range items {
+		if item.cue == nil {
+			payload = append(payload, item.keep...)
+			continue
+		}
+		c := *item.cue
 		first, last := uint16(0xffff), uint16(0xffff)
 		if kind == 0 {
 			if i > 0 {
 				first = uint16(i - 1)
 			}
-			if i < len(selected)-1 {
+			if i < len(items)-1 {
 				last = uint16(i + 1)
 			}
 		}
 		if allowReuse {
 			reused := false
 			for j, entry := range pool {
-				if !used[j] && entry.valid && len(entry.raw) == 56 && rawCueMatchesTarget("PCOB", entry, c) {
+				if !used[j] && entry.known && entry.valid && rawCueMatchesTarget("PCOB", entry, c) {
 					used[j] = true
 					p := append([]byte(nil), entry.raw...)
 					be.PutUint16(p[24:], first)
@@ -449,6 +526,7 @@ func buildPCOBSectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEn
 		be.PutUint32(p[36:], end)
 		payload = append(payload, p...)
 	}
+	payload = append(payload, list.tail...)
 
 	sec := make([]byte, 12+len(payload))
 	copy(sec, "PCOB")
@@ -458,18 +536,27 @@ func buildPCOBSectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEn
 	return sec
 }
 
-func buildPCO2SectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEntry, allowReuse bool) []byte {
+func buildPCO2SectionPreserving(kind uint32, selected []Cue, list cueListRaw, allowReuse bool) []byte {
 	sortCueList(kind, selected)
+	items, pool := layoutCueList(kind, selected, list.entries), list.entries
 	payload := make([]byte, 8)
+	if len(list.head) == 20 {
+		copy(payload, list.head[12:])
+	}
 	be.PutUint32(payload, kind)
-	be.PutUint16(payload[4:], uint16(len(selected)))
+	be.PutUint16(payload[4:], uint16(len(items)))
 
 	used := make([]bool, len(pool))
-	for _, c := range selected {
+	for _, item := range items {
+		if item.cue == nil {
+			payload = append(payload, item.keep...)
+			continue
+		}
+		c := *item.cue
 		if allowReuse {
 			reused := false
 			for j, entry := range pool {
-				if !used[j] && entry.valid && rawCueMatchesTarget("PCO2", entry, c) {
+				if !used[j] && entry.known && entry.valid && rawCueMatchesTarget("PCO2", entry, c) {
 					used[j] = true
 					payload = append(payload, entry.raw...)
 					reused = true
@@ -570,6 +657,7 @@ func buildPCO2SectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEn
 		}
 		payload = append(payload, p...)
 	}
+	payload = append(payload, list.tail...)
 
 	sec := make([]byte, 12+len(payload))
 	copy(sec, "PCO2")
@@ -582,7 +670,9 @@ func buildPCO2SectionPreserving(kind uint32, selected []Cue, pool []rawANLZCueEn
 // RewriteANLZCues replaces PCOB/PCO2 cue sections in a PMAI ANLZ file in place in the
 // original file's section order while preserving every non-cue section byte-for-byte.
 // Hot cue lists (type 1) are always placed before memory cue lists (type 0).
-// Unchanged valid sections and unchanged entries are kept verbatim when no cue repair is needed.
+// Unchanged valid sections and unchanged entries are kept verbatim when no cue repair is needed. Whatever this code does
+// not understand is kept in any case: entries of other types and hot cue pads above H, cue lists of another kind, and the
+// bytes behind a list's last entry or the file's own end.
 // When onlyIfCueSectionPresent is true and the file has no existing PCOB/PCO2 section,
 // it returns (raw, false, nil).
 func RewriteANLZCues(raw []byte, cues []Cue, extended bool, onlyIfCueSectionPresent bool) ([]byte, bool, error) {
@@ -633,21 +723,26 @@ func RewriteANLZCues(raw []byte, cues []Cue, extended bool, onlyIfCueSectionPres
 		tag  string
 		kind uint32
 	}
-	pools := map[secKey][]rawANLZCueEntry{}
+	pools := map[secKey]cueListRaw{}
 	for _, s := range secs {
-		if s.tag != "PCOB" && s.tag != "PCO2" {
+		if s.tag != "PCOB" && s.tag != "PCO2" || s.kind > 1 {
 			continue
 		}
-		if entries, ok := parseRawCueEntries(s); ok {
-			k := secKey{s.tag, s.kind}
-			pools[k] = append(pools[k], entries...)
+		list, ok := parseRawCueEntries(s)
+		if !ok {
+			return nil, false, fmt.Errorf("anlz: damaged %s cue list", s.tag)
 		}
+		k := secKey{s.tag, s.kind}
+		if have, twice := pools[k]; twice {
+			list = cueListRaw{head: have.head, entries: append(have.entries, list.entries...), tail: append(append([]byte(nil), have.tail...), list.tail...)}
+		}
+		pools[k] = list
 	}
 
 	buildSection := func(tag string, kind uint32, targets []Cue) []byte {
 		k := secKey{tag, kind}
 		pool := pools[k]
-		if keepWhole && len(pool) > 0 && cueEntriesMatchSet(tag, pool, targets) {
+		if keepWhole && len(pool.entries) > 0 && cueEntriesMatchSet(tag, pool.entries, targets) {
 			for _, s := range secs {
 				if s.tag == tag && s.kind == kind {
 					return s.raw
@@ -679,6 +774,10 @@ func RewriteANLZCues(raw []byte, cues []Cue, extended bool, onlyIfCueSectionPres
 	var ordered [][]byte
 	pcobIdx, pco2Idx := 0, 0
 	for _, s := range secs {
+		if s.kind > 1 {
+			ordered = append(ordered, s.raw)
+			continue
+		}
 		switch s.tag {
 		case "PCOB":
 			if pcobIdx < len(pcobPair) {
@@ -715,7 +814,7 @@ func RewriteANLZCues(raw []byte, cues []Cue, extended bool, onlyIfCueSectionPres
 		}
 	}
 
-	out := assembleANLZ(raw[:h], ordered)
+	out := rebuildANLZ(raw, h, ordered)
 	if bytes.Equal(out, raw) {
 		return raw, false, nil
 	}
@@ -921,5 +1020,5 @@ func RewriteANLZGrid(raw []byte, beats []Beat, extended bool) ([]byte, bool, err
 		}
 		ordered = append(ordered[:insertAt], append([][]byte{replacement}, ordered[insertAt:]...)...)
 	}
-	return assembleANLZ(raw[:h], ordered), true, nil
+	return rebuildANLZ(raw, h, ordered), true, nil
 }

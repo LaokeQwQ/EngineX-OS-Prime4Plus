@@ -521,7 +521,7 @@ func TestNASChangeLeavesAStemsFileItCannotReadAlone(t *testing.T) {
 	if err := os.WriteFile(path, stems, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var logs bytes.Buffer
+	var logs syncBuffer
 	log.SetOutput(&logs)
 	defer log.SetOutput(os.Stderr)
 	for _, url := range []string{"http://nas.example:4533", "http://nas.example:4534"} {
@@ -1788,15 +1788,14 @@ func floorLibrary(t *testing.T, ids ...int64) string {
 // libraryRows (re)writes dir's stm.db with a streaming row per gateway ID.
 func libraryRows(t *testing.T, dir string, ids ...int64) {
 	t.Helper()
+	// Written beside it and swapped in: a gateway that reads the numbers in use meanwhile (TestNASIDsComeBackOnceTheIDsInUseCanBeRead, on a
+	// busy machine) finds the old state or the new one, not a library without its rows.
 	file := filepath.Join(dir, "stm.db")
-	if err := os.RemoveAll(file); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", file)
+	made := file + ".new"
+	db, err := sql.Open("sqlite", made)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, uri TEXT, title TEXT)`); err != nil {
 		t.Fatal(err)
 	}
@@ -1804,6 +1803,18 @@ func libraryRows(t *testing.T, dir string, ids ...int64) {
 		if _, err := db.Exec(`INSERT INTO Track (uri, title) VALUES (?, 'row')`, fmt.Sprintf("streaming://TIDAL/Track/%d", id)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(file + ".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(file, file+".old"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Rename(made, file); err != nil {
+		t.Fatal(err)
 	}
 }
 

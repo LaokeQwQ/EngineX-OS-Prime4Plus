@@ -37,7 +37,7 @@ func TestEngineXPrefixReachesRoutes(t *testing.T) {
 		t.Fatalf("UI status: %d %q (digest %s)", code, body, hdr.Get("X-UI-Digest"))
 	}
 	// Admin routes registered on the gateway, and a handler's own validation.
-	for path, key := range map[string]string{"/ssh": `"enabled"`, "/mounts": `[]`, "/automix": `"enabled"`} {
+	for path, key := range map[string]string{"/ssh": `"enabled"`, "/mounts": `[]`, "/bluetooth": `"assignLayer"`} {
 		for _, prefix := range []string{"/v1/enginex"} {
 			code, body, _ := do("GET", prefix+path, "", nil)
 			if code != 200 || !strings.Contains(body, key) || strings.Contains(body, "totalNumberOfItems") {

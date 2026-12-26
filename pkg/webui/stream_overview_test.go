@@ -57,9 +57,13 @@ func writeTestWAV(t *testing.T, path string, secs int) {
 
 func TestStreamOverviewGatewayScope(t *testing.T) {
 	tmp := t.TempDir()
-	oldDir := streamOverviewDir
+	oldDir, oldPIDs := streamOverviewDir, engineAnalysers
 	streamOverviewDir = filepath.Join(tmp, "ov")
-	defer func() { streamOverviewDir = oldDir }()
+	engineAnalysers = func() []int { return nil }
+	defer func() {
+		streamOverviewDir = oldDir
+		engineAnalysers = oldPIDs
+	}()
 
 	wav := filepath.Join(tmp, "deezer.wav")
 	writeTestWAV(t, wav, 5)
@@ -364,6 +368,12 @@ func TestStreamOverviewWaitCancelLogsExit(t *testing.T) {
 	var busy atomic.Bool
 	busy.Store(true)
 	fakeEngineAnalysers(t, 0, time.Second, time.Second, &busy)
+	var looked atomic.Int32 // the worker reads Engine's CPU time once it waits for Engine
+	cpu := analyserCPU
+	analyserCPU = func(pids []int) int64 {
+		looked.Add(1)
+		return cpu(pids)
+	}
 	logs := captureStreamOverviewLogs(t)
 
 	wav := filepath.Join(tmp, "cancel.wav")
@@ -372,7 +382,7 @@ func TestStreamOverviewWaitCancelLogsExit(t *testing.T) {
 	var wg sync.WaitGroup
 	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), ovDir, &wg)
 	q.enqueue(streamOverviewJob{id: 55, provider: "webdav", path: wav})
-	time.Sleep(150 * time.Millisecond)
+	waitFor(t, "the job to wait for Engine", func() bool { return looked.Load() > 0 })
 	q.close()
 	wg.Wait()
 
@@ -499,6 +509,12 @@ func TestStreamOverviewRequeuesPausedJobWithPending(t *testing.T) {
 
 	var busy atomic.Bool
 	fakeEngineAnalysers(t, 0, 0, time.Millisecond, &busy)
+	var looked atomic.Int32 // with no quiet time to wait for, only a decode's watcher reads Engine's CPU time
+	cpu := analyserCPU
+	analyserCPU = func(pids []int) int64 {
+		looked.Add(1)
+		return cpu(pids)
+	}
 	logs := captureStreamOverviewLogs(t)
 
 	wav1 := filepath.Join(tmp, "long1.wav")
@@ -518,16 +534,19 @@ func TestStreamOverviewRequeuesPausedJobWithPending(t *testing.T) {
 	q := newStreamOverviewQueue(resourceguard.New(resourceguard.Config{Disabled: true}), ovDir, &wg)
 	q.enqueue(streamOverviewJob{id: 1, provider: "webdav", path: wav1})
 	q.enqueue(streamOverviewJob{id: 2, provider: "webdav", path: wav2})
-	time.Sleep(25 * time.Millisecond)
+	t.Cleanup(func() { q.close(); wg.Wait() }) // before the fakes go, also when the test fails
+	waitFor(t, "track 1's decode", func() bool { return looked.Load() > 0 })
 	busy.Store(true)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) && !strings.Contains(logs.String(), "result=paused") {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, "track 1 to pause", func() bool { return strings.Contains(logs.String(), "result=paused") })
 	busy.Store(false)
 
-	waitForFile(t, filepath.Join(ovDir, fp1+".ov"), 10*time.Second)
-	waitForFile(t, filepath.Join(ovDir, fp2+".ov"), 10*time.Second)
+	// Decoding 90 s of audio takes a while under the race detector on a busy host: no limit of its own.
+	for _, fp := range []string{fp1, fp2} {
+		waitFor(t, "the sidecar "+fp, func() bool {
+			_, err := os.Stat(filepath.Join(ovDir, fp+".ov"))
+			return err == nil
+		})
+	}
 	q.close()
 	wg.Wait()
 	if !strings.Contains(logs.String(), "result=paused") {

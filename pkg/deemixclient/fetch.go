@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,9 +29,59 @@ const (
 	partsAtOnce = 16
 )
 
+// A media or cover body read that makes no forward progress for this long is
+// cancelled so a half-open CDN connection cannot wedge a track load for 30 min.
+var mediaStallTimeout = 30 * time.Second
+
+type stallReader struct {
+	r       io.Reader
+	timeout time.Duration
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+func newStallReader(r io.Reader, timeout time.Duration, cancel context.CancelFunc) *stallReader {
+	sr := &stallReader{r: r, timeout: timeout}
+	if timeout > 0 {
+		sr.timer = time.AfterFunc(timeout, func() {
+			sr.mu.Lock()
+			stopped := sr.stopped
+			sr.stopped = true
+			sr.mu.Unlock()
+			if !stopped {
+				cancel()
+			}
+		})
+	}
+	return sr
+}
+
+func (s *stallReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if n > 0 && s.timer != nil {
+		s.mu.Lock()
+		if !s.stopped {
+			s.timer.Reset(s.timeout)
+		}
+		s.mu.Unlock()
+	}
+	return n, err
+}
+
+func (s *stallReader) Stop() {
+	if s.timer == nil {
+		return
+	}
+	s.mu.Lock()
+	s.stopped = true
+	s.timer.Stop()
+	s.mu.Unlock()
+}
+
 // Only downloads this pipeline named are ever evicted: Save's and Deemix's <id>.
 // subsonic-<id> is the name Subsonic downloads had up to 5.3.0.5; they are nas-<hash> now.
-var evictable = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+var evictable = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|official-[a-z0-9]+-[A-Za-z0-9._]+\.(ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}\.(flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
 
 // A cache name is one plain file name. It is built from a track ID that came from outside,
 // so a name with a path in it is never joined to the cache directory.
@@ -324,6 +377,10 @@ func wholeParts(urls []string) []part {
 // slow part holds back only its own slot, never a whole batch, and no more than
 // partsAtOnce answers wait in memory.
 func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) error {
+	return c.fetchPartsFor(ctx, f, parts, 0, "")
+}
+
+func (c *Client) fetchPartsFor(ctx context.Context, f io.Writer, parts []part, total int64, etag string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type answer struct {
@@ -343,7 +400,7 @@ func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) erro
 				return
 			}
 			go func() {
-				data, err := c.fetchPart(ctx, p)
+				data, err := c.fetchPart(ctx, p, total, etag)
 				answers[i] <- answer{data, err}
 			}()
 		}
@@ -366,90 +423,133 @@ func (c *Client) fetchParts(ctx context.Context, f io.Writer, parts []part) erro
 	return nil
 }
 
-func (c *Client) fetchPart(ctx context.Context, p part) ([]byte, error) {
-	var wantLen int64
-	if p.from >= 0 {
-		wantLen = p.to - p.from + 1
-		if wantLen <= 0 || wantLen > maxPartBytes {
-			return nil, errors.New("audio: invalid byte range")
-		}
+var byteRange = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)
+
+func mediaRange(s string) (from, to, total int64, ok bool) {
+	m := byteRange.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return
 	}
-	var last error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := waitRetryBackoff(ctx, attempt); err != nil {
-			return nil, err
-		}
+	from, e1 := strconv.ParseInt(m[1], 10, 64)
+	to, e2 := strconv.ParseInt(m[2], 10, 64)
+	total, e3 := strconv.ParseInt(m[3], 10, 64)
+	return from, to, total, e1 == nil && e2 == nil && e3 == nil && from <= to && to < total && total <= maxMediaBytes
+}
+
+// lineCut is a transfer that broke on the way, as opposed to one the host refused.
+type lineCut string
+
+func (e lineCut) Error() string { return string(e) }
+
+func (c *Client) fetchPart(ctx context.Context, p part, total int64, etag string) ([]byte, error) {
+	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, "GET", p.url, nil)
-		if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-			return nil, errors.New("audio: invalid address")
+		data, again, err := c.tryPart(ctx, p, total, etag)
+		if err == nil {
+			providers.LineBack(ctx)
+			return data, nil
 		}
-		want := http.StatusOK
-		if p.from >= 0 {
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.to))
-			want = http.StatusPartialContent
-		}
-		resp, err := c.media().Do(req)
-		if err != nil {
+		// A part the host refuses, garbles or stalls gets three tries. One the line cut gets
+		// as many as fit into the seconds a deck needs to be back on the network.
+		var cut lineCut
+		if !again || attempt >= 2 && !errors.As(err, &cut) || !providers.LinePause(ctx, attempt) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			last = errors.New("audio: transfer failed")
-			continue
-		}
-		if resp.StatusCode != want {
-			resp.Body.Close()
-			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-			if !retryablePartStatus(resp.StatusCode) {
-				return nil, last
-			}
-			continue
-		}
-		if resp.ContentLength > maxPartBytes {
-			resp.Body.Close()
-			return nil, errors.New("audio: part too large")
-		}
-		var data []byte
-		if p.from >= 0 {
-			data = make([]byte, wantLen)
-			_, err = io.ReadFull(resp.Body, data)
-			if err == nil {
-				var extra [1]byte
-				if en, _ := resp.Body.Read(extra[:]); en > 0 {
-					resp.Body.Close()
-					last = errors.New("audio: transfer interrupted")
-					continue
-				}
-			}
-		} else if resp.ContentLength >= 0 {
-			data = make([]byte, resp.ContentLength)
-			_, err = io.ReadFull(resp.Body, data)
-			if err == nil {
-				var extra [1]byte
-				if en, _ := resp.Body.Read(extra[:]); en > 0 {
-					resp.Body.Close()
-					return nil, errors.New("audio: part too large")
-				}
-			}
-		} else {
-			data, err = io.ReadAll(io.LimitReader(resp.Body, maxPartBytes+1))
-		}
-		resp.Body.Close()
-		if int64(len(data)) > maxPartBytes {
-			return nil, errors.New("audio: part too large")
-		}
-		switch {
-		case err != nil || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength):
-			last = errors.New("audio: transfer interrupted")
-		case p.from >= 0 && int64(len(data)) != wantLen:
-			last = errors.New("audio: transfer interrupted")
-		default:
-			return data, nil
+			return nil, err
 		}
 	}
-	return nil, last
+}
+
+// tryPart asks for a part once; again says that another try makes sense.
+func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) (data []byte, again bool, err error) {
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", p.url, nil)
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return nil, false, errors.New("audio: invalid address")
+	}
+	want := http.StatusOK
+	if p.from >= 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", p.from, p.to))
+		if etag != "" {
+			req.Header.Set("If-Range", etag)
+		}
+		want = http.StatusPartialContent
+	}
+	resp, err := c.media().Do(req)
+	if err != nil {
+		return nil, true, transferErr(err, "audio: transfer failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		return nil, true, fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+	}
+	limit := int64(maxPartBytes)
+	if p.from >= 0 {
+		// A stale CDN response can be exactly the right length but repeat
+		// an earlier section. Never splice it into the cached recording.
+		from, to, size, ok := mediaRange(resp.Header.Get("Content-Range"))
+		got := resp.Header.Get("ETag")
+		if !ok || from != p.from || to != p.to || size != total || (etag != "" && got != "" && got != etag) {
+			return nil, true, errors.New("audio: unexpected byte range")
+		}
+		limit = p.to - p.from + 1
+	}
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	data, err = io.ReadAll(io.LimitReader(sr, limit+1))
+	sr.Stop()
+	switch {
+	case err != nil && reqCtx.Err() == nil:
+		return nil, true, transferErr(err, "audio: transfer interrupted")
+	case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength),
+		p.from >= 0 && int64(len(data)) != p.to-p.from+1:
+		return nil, true, errors.New("audio: transfer interrupted")
+	}
+	return data, true, nil
+}
+
+// transferErr says what broke without quoting the address. A timeout has cost its time
+// already, so only a line that is really gone is a lineCut.
+func transferErr(err error, text string) error {
+	var late interface{ Timeout() bool }
+	if errors.As(err, &late) && late.Timeout() {
+		return errors.New(text)
+	}
+	return lineCut(text)
+}
+
+// overCuts runs fetch, which writes to f from its start, again when the line cut it.
+func overCuts(ctx context.Context, f *os.File, fetch func() error) error {
+	for attempt := 0; ; attempt++ {
+		err := fetch()
+		if err == nil {
+			providers.LineBack(ctx)
+			return nil
+		}
+		var cut lineCut
+		if !errors.As(err, &cut) || !providers.LinePause(ctx, attempt) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return err
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+}
+
+// coming tells whoever reads along where the file is and how long it will be.
+func coming(ctx context.Context, f io.Writer, size int64) {
+	if file, ok := f.(*os.File); ok {
+		providers.Incoming(ctx, file.Name(), size)
+	}
 }
 
 // splitBytes is the size of one ranged request; partsAtOnce of them fit in memory.
@@ -458,27 +558,35 @@ const splitBytes = 2 << 20
 // fetchSplit downloads one file as parallel byte ranges. A host that ignores
 // Range just sends it whole, which is kept as it comes.
 func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
 	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		reqCancel()
 		return errors.New("audio: invalid address")
 	}
 	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", splitBytes-1))
 	resp, err := c.media().Do(req)
 	if err != nil {
+		reqCancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("audio: transfer failed")
+		return transferErr(err, "audio: transfer failed")
 	}
-	defer resp.Body.Close()
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	cleanup := func() {
+		sr.Stop()
+		resp.Body.Close()
+		reqCancel()
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
-		n, err := io.Copy(f, io.LimitReader(resp.Body, maxMediaBytes+1))
+		coming(ctx, f, resp.ContentLength)
+		n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+		stalled := reqCtx.Err() != nil
+		cleanup()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errors.New("audio: transfer interrupted")
+			return bodyErr(ctx, err, stalled)
 		}
 		if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
 			return errors.New("audio: incomplete or oversized transfer")
@@ -486,18 +594,21 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		return nil
 	case http.StatusPartialContent:
 	default:
-		return fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+		code := resp.StatusCode
+		cleanup()
+		return fmt.Errorf("audio: HTTP %d", code)
 	}
-	var from, to, total int64
-	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &total); err != nil || from != 0 || to < 0 || to >= total || total > maxMediaBytes {
+	from, to, total, ok := mediaRange(resp.Header.Get("Content-Range"))
+	if !ok || from != 0 {
+		cleanup()
 		return errors.New("audio: unexpected byte range")
 	}
-	n, err := io.Copy(f, io.LimitReader(resp.Body, to+2))
+	coming(ctx, f, total)
+	n, err := io.Copy(f, io.LimitReader(sr, to+2))
+	stalled := reqCtx.Err() != nil
+	cleanup()
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("audio: transfer interrupted")
+		return bodyErr(ctx, err, stalled)
 	}
 	if n != to+1 {
 		return errors.New("audio: transfer interrupted")
@@ -506,7 +617,32 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 	for at := to + 1; at < total; at += splitBytes {
 		parts = append(parts, part{address, at, min(at+splitBytes, total) - 1})
 	}
-	return c.fetchParts(ctx, f, parts)
+	// If-Range requires a strong validator; an untagged host still gets the
+	// same offset, total and body-length checks.
+	etag := resp.Header.Get("ETag")
+	if len(etag) < 2 || etag[0] != '"' || etag[len(etag)-1] != '"' {
+		etag = ""
+	}
+	if err := c.fetchPartsFor(ctx, f, parts, total, etag); err != nil {
+		var cut lineCut
+		if errors.As(err, &cut) {
+			return errors.New(string(cut)) // it had its tries: not the whole file once more
+		}
+		return err
+	}
+	return nil
+}
+
+// bodyErr is a body that did not arrive: cut by the line, unless ctx is over, the host stalled
+// or the file could not be written (a full disk is not a reason to fetch the song again).
+func bodyErr(ctx context.Context, err error, stalled bool) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if stalled || errors.As(err, new(*fs.PathError)) {
+		return errors.New("audio: transfer interrupted")
+	}
+	return transferErr(err, "audio: transfer interrupted")
 }
 
 // SaveSplit stores the file at address as name.flac or name.mp3, fetched as
@@ -525,7 +661,7 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if err = c.fetchSplit(ctx, f, address); err != nil {
+	if err = overCuts(ctx, f, func() error { return c.fetchSplit(ctx, f, address) }); err != nil {
 		return nil, err
 	}
 	if err = f.Sync(); err != nil {
@@ -558,11 +694,16 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	return &Download{Path: final, Quality: q}, nil
 }
 
-// RemoveStaleParts clears unfinished downloads left by a previous run.
+// RemoveStaleParts clears unfinished downloads left by a previous run. Every writer of
+// the cache has its own temporary name: a NAS download, a cloud drive's and a tag
+// rewrite too. Trim counts them against the cache budget and never evicts them.
+// deemixd clears its own (.deemix-*.part) when it starts.
 func (c *Client) RemoveStaleParts() {
-	parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, ".part-*"))
-	for _, p := range parts {
-		os.Remove(p)
+	for _, pattern := range []string{".part-*", ".tmp-download-*", ".cloud-*.part", ".*.tag.tmp"} {
+		parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, pattern))
+		for _, p := range parts {
+			os.Remove(p)
+		}
 	}
 }
 
@@ -572,22 +713,7 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 	if badName(name) {
 		return nil, errBadName
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-		return nil, errors.New("audio: invalid address")
-	}
-	resp, err := c.media().Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio: transfer failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-	}
-	if err = os.MkdirAll(c.DownloadDir, 0o755); err != nil {
+	if err := os.MkdirAll(c.DownloadDir, 0o755); err != nil {
 		return nil, err
 	}
 	f, err := os.CreateTemp(c.DownloadDir, ".part-*")
@@ -595,21 +721,12 @@ func (c *Client) Save(ctx context.Context, name, address string) (*Download, err
 		return nil, err
 	}
 	defer os.Remove(f.Name())
-	n, err := io.Copy(f, io.LimitReader(resp.Body, maxMediaBytes+1))
-	if err == nil {
-		err = f.Sync()
-	}
+	err = overCuts(ctx, f, func() error { return c.fetchWhole(ctx, f, address) })
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("audio: transfer interrupted")
-	}
-	if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
-		return nil, errors.New("audio: incomplete or oversized transfer")
+		return nil, err
 	}
 	dl, err := c.accept(f.Name())
 	if err != nil {
@@ -670,42 +787,58 @@ func (c *Client) rememberActive(path string) {
 	}
 }
 
+// OpenFiles is openFilesInDir for others that clean the folder up. Taking an open file away frees nothing and leaves a player without it.
+func OpenFiles(dir string) map[string]bool { return openFilesInDir(resolvedDir(dir)) }
+
+// openFilesInDir lists the files in dir that any process holds open: this one
+// serving a deck, and Engine or a helper reading a cache file by its path.
 func openFilesInDir(dir string) map[string]bool {
-	fds, err := os.ReadDir("/proc/self/fd")
+	pids, err := os.ReadDir("/proc")
 	if err != nil {
 		return nil
 	}
 	prefix := dir + string(filepath.Separator)
-	var out map[string]bool
-	for _, fd := range fds {
-		target, err := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
-		if err != nil || !strings.HasPrefix(target, prefix) {
+	out := map[string]bool{}
+	for _, pid := range pids {
+		if _, err := strconv.Atoi(pid.Name()); err != nil {
 			continue
 		}
-		if out == nil {
-			out = make(map[string]bool)
+		base := filepath.Join("/proc", pid.Name(), "fd")
+		fds, err := os.ReadDir(base)
+		if err != nil {
+			continue // gone, or another user's
 		}
-		out[target] = true
+		for _, fd := range fds {
+			if target, err := os.Readlink(filepath.Join(base, fd.Name())); err == nil && strings.HasPrefix(target, prefix) {
+				out[target] = true
+			}
+		}
 	}
 	return out
 }
 
-// statfsFreeBytes returns the unprivileged free bytes on the filesystem of dir.
-// Overridable in tests for deterministic MinFree eviction verification.
-var statfsFreeBytes = func(dir string) (int64, bool) {
-	var st syscall.Statfs_t
-	if err := syscall.Statfs(dir, &st); err != nil {
-		return 0, false
-	}
-	return int64(st.Bavail) * int64(st.Bsize), true
-}
+// MarkUsed records that the file at path was just handed out, so that Trim takes
+// it last and the timer leaves it for a while.
+func (c *Client) MarkUsed(path string) { c.rememberActive(path) }
 
 // Trim removes the least recently used downloads while they exceed MaxCache or
 // the volume has less than MinFree left, never evicting open or kept files.
-func (c *Client) Trim(keep ...string) {
-	if c.MaxCache <= 0 && c.MinFree <= 0 {
+// Names that share one file (LinkAs) go together: one alone frees nothing. A file
+// another folder also names (a Stems source, an Offline Library load) is neither
+// counted nor evicted: removing the name here frees nothing and takes the track
+// off its list.
+func (c *Client) Trim(keep ...string) { c.trim(0, keep) }
+
+// TrimIdle is Trim for a timer: it also leaves what was saved or handed out less
+// than grace ago, so that a track on its way to a deck is not taken from under it.
+func (c *Client) TrimIdle(grace time.Duration) { c.trim(grace, nil) }
+
+func (c *Client) trim(grace time.Duration, keep []string) {
+	if c.MaxCache <= 0 {
 		return
 	}
+	c.trimMu.Lock() // two sweeps at once would each count what the other removed
+	defer c.trimMu.Unlock()
 	short := func() bool { return false }
 	if c.MinFree > 0 {
 		short = func() bool {
@@ -720,15 +853,6 @@ func (c *Client) Trim(keep ...string) {
 	// keep may be symlink-resolved (SafePath) while DownloadDir is not: on a deck without SD
 	// it may be the legacy data directory/Stream, a link to /data/enginex since #103. Compare both resolved.
 	dir := resolvedDir(c.DownloadDir)
-	hardProtected := openFilesInDir(dir)
-	if hardProtected == nil {
-		hardProtected = make(map[string]bool)
-	}
-	for _, k := range keep {
-		if canon := canonicalCachePath(k); canon != "" {
-			hardProtected[canon] = true
-		}
-	}
 
 	c.mu.Lock()
 	usedSnapshot := make(map[string]time.Time, len(c.lastUsed))
@@ -737,40 +861,135 @@ func (c *Client) Trim(keep ...string) {
 	}
 	c.mu.Unlock()
 
+	type name struct{ path, canon string }
 	type file struct {
-		path  string
-		canon string
-		size  int64
-		used  time.Time
+		names  []name
+		links  uint64 // names the file has anywhere on the volume
+		size   int64
+		used   time.Time
+		recent bool
+		pinned bool // a name here that is not a cache name
 	}
-	var files []file
-	var total int64
+	var all []*file
+	byInode := map[[2]uint64]*file{}
+	now := time.Now()
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		total += info.Size()
+		var f *file
+		links := uint64(1)
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			key := [2]uint64{uint64(st.Dev), uint64(st.Ino)}
+			links = uint64(st.Nlink)
+			if f = byInode[key]; f == nil {
+				f = &file{}
+				byInode[key] = f
+				all = append(all, f)
+			}
+		} else {
+			f = &file{}
+			all = append(all, f)
+		}
 		canon := filepath.Join(dir, e.Name())
-		path := filepath.Join(c.DownloadDir, e.Name())
-		if evictable.MatchString(e.Name()) && !hardProtected[canon] {
-			used := info.ModTime()
-			if t := usedSnapshot[canon]; t.After(used) {
+		f.names = append(f.names, name{filepath.Join(c.DownloadDir, e.Name()), canon})
+		f.links, f.size = links, info.Size()
+		f.pinned = f.pinned || !evictable.MatchString(e.Name())
+		used := info.ModTime()
+		// A file dated after now (the deck's clock went back) is not recent.
+		if age := now.Sub(used); age >= 0 && age < grace {
+			f.recent = true
+		}
+		if t, ok := usedSnapshot[canon]; ok {
+			if now.Sub(t) < grace {
+				f.recent = true
+			}
+			if t.After(used) {
 				used = t
 			}
-			files = append(files, file{path, canon, info.Size(), used})
+		}
+		if used.After(f.used) {
+			f.used = used
+		}
+	}
+	var total int64
+	files := all[:0]
+	for _, f := range all {
+		if f.links > uint64(len(f.names)) {
+			continue
+		}
+		total += f.size
+		if !f.pinned && !f.recent {
+			files = append(files, f)
+		}
+	}
+	if total <= c.MaxCache && !short() {
+		return
+	}
+	protected := openFilesInDir(dir)
+	if protected == nil {
+		protected = map[string]bool{}
+	}
+	for _, k := range keep {
+		if canon := canonicalCachePath(k); canon != "" {
+			protected[canon] = true
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
+next:
 	for _, f := range files {
 		if (c.MaxCache <= 0 || total <= c.MaxCache) && !short() {
 			return
 		}
-		if os.Remove(f.path) == nil {
-			total -= f.size
+		for _, n := range f.names {
+			if protected[n.canon] {
+				continue next
+			}
+		}
+		gone := true
+		for _, n := range f.names {
+			if err := os.Remove(n.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				gone = false
+				continue
+			}
 			c.mu.Lock()
-			delete(c.lastUsed, f.canon)
+			delete(c.lastUsed, n.canon)
 			c.mu.Unlock()
 		}
+		if gone {
+			total -= f.size
+		}
 	}
+}
+
+func (c *Client) fetchWhole(ctx context.Context, f io.Writer, address string) error {
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
+	if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return errors.New("audio: invalid address")
+	}
+	resp, err := c.media().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return transferErr(err, "audio: transfer failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("audio: HTTP %d", resp.StatusCode)
+	}
+	coming(ctx, f, resp.ContentLength)
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	n, err := io.Copy(f, io.LimitReader(sr, maxMediaBytes+1))
+	sr.Stop()
+	if err != nil {
+		return bodyErr(ctx, err, reqCtx.Err() != nil)
+	}
+	if n > maxMediaBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
+		return errors.New("audio: incomplete or oversized transfer")
+	}
+	return nil
 }

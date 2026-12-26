@@ -93,7 +93,11 @@ func mdnsAnswer(id uint16, legacy bool, b Beacon, ip net.IP) []byte {
 	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
 	rr(appendName(nil, inst...), typeSRV, 0x8001, appendName(srv, host, "local"))
 	var txt []byte
-	for _, s := range []string{"service=" + beaconService, "version=" + strconv.Itoa(b.Version), "backend=" + b.Backend, "host=" + b.Hostname} {
+	words := []string{"service=" + beaconService, "version=" + strconv.Itoa(b.Version), "backend=" + b.Backend, "host=" + b.Hostname}
+	if b.Songs > 0 {
+		words = append(words, "songs="+strconv.Itoa(b.Songs), "songs_at_once="+strconv.Itoa(b.SongsAtOnce), "quality="+strings.Join(b.Qualities, ","))
+	}
+	for _, s := range words {
 		s = s[:min(len(s), 255)]
 		txt = append(append(txt, byte(len(s))), s...)
 	}
@@ -160,6 +164,12 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 					b.Hostname = v
 				case "version":
 					b.Version, _ = strconv.Atoi(v)
+				case "songs":
+					b.Songs, _ = strconv.Atoi(v)
+				case "songs_at_once":
+					b.SongsAtOnce, _ = strconv.Atoi(v)
+				case "quality":
+					b.Qualities = strings.Split(v, ",")
 				}
 			}
 		case typ == typeA && size == 4:

@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -167,30 +168,34 @@ func isLANPeerRequest(r *http.Request) bool {
 var errLinkLANBusy = errors.New("too many concurrent peer requests")
 
 func (s *Server) acquireLANLinkSlot(ctx context.Context) (func(), error) {
+	return s.acquireLANSlot(ctx, &s.rbLinkLANQueued, &s.rbLinkLANSem)
+}
+
+func (s *Server) acquireLANSlot(ctx context.Context, queued *atomic.Int32, slots *chan struct{}) (func(), error) {
 	for {
-		cur := s.rbLinkLANQueued.Load()
+		cur := queued.Load()
 		if cur >= rbLinkMaxQueuedLAN {
 			return nil, errLinkLANBusy
 		}
-		if s.rbLinkLANQueued.CompareAndSwap(cur, cur+1) {
+		if queued.CompareAndSwap(cur, cur+1) {
 			break
 		}
 	}
 	s.rbLinkMu.Lock()
-	if s.rbLinkLANSem == nil {
-		s.rbLinkLANSem = make(chan struct{}, rbLinkMaxConcurrentLAN)
+	if *slots == nil {
+		*slots = make(chan struct{}, rbLinkMaxConcurrentLAN)
 	}
-	sem := s.rbLinkLANSem
+	sem := *slots
 	s.rbLinkMu.Unlock()
 
 	select {
 	case sem <- struct{}{}:
 		return func() {
 			<-sem
-			s.rbLinkLANQueued.Add(-1)
+			queued.Add(-1)
 		}, nil
 	case <-ctx.Done():
-		s.rbLinkLANQueued.Add(-1)
+		queued.Add(-1)
 		return nil, ctx.Err()
 	}
 }
@@ -204,6 +209,9 @@ func (s *Server) ownLinkUUID() string {
 	}
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
+	if id := normalizeLinkUUID(s.shadow.ownLink); id != "" {
+		return id
+	}
 	for _, d := range s.shadow.own {
 		if id := normalizeLinkUUID(d.Link); id != "" {
 			return id
@@ -600,7 +608,8 @@ func (s *Server) peerDecksHasLink(ctx context.Context, endpoint, peerUUID string
 }
 
 // probeLinkOwner checks whether candidate endpoint actually owns stick libUUID (and matches
-// peerUUID when advertised) via a zero-build GET on RekordboxPeerOnDemandRoute.
+// peerUUID when advertised) via a zero-build GET on RekordboxPeerOnDemandRoute. Without a libUUID only the
+// deck itself is looked for, on RekordboxPeerFileRoute.
 func (s *Server) probeLinkOwner(ctx context.Context, endpoint, peerUUID, libUUID, volHint string) rbLinkOwnerResult {
 	s.rbLinkPeerHTTPCount.Add(1)
 	q := url.Values{}
@@ -609,7 +618,11 @@ func (s *Server) probeLinkOwner(ctx context.Context, endpoint, peerUUID, libUUID
 	if volHint != "" {
 		q.Set("vol", volHint)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.linkPeerURL(endpoint, RekordboxPeerOnDemandRoute)+"?"+q.Encode(), nil)
+	route := RekordboxPeerOnDemandRoute
+	if libUUID == "" {
+		route = RekordboxPeerFileRoute
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.linkPeerURL(endpoint, route)+"?"+q.Encode(), nil)
 	if err != nil {
 		return rbLinkOwnerResult{}
 	}

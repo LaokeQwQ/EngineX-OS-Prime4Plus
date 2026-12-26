@@ -105,13 +105,26 @@ func mp4AudioHeader(r io.ReaderAt, start, end int64) (AudioInfo, error) {
 		if stsd.end-stsd.data < 8 {
 			continue
 		}
-		entry := mp4AudioFind(r, mp4AudioBox{data: stsd.data + 8, end: stsd.end}, "mp4a")
+		entries := mp4AudioBox{data: stsd.data + 8, end: stsd.end}
+		entry := mp4AudioFind(r, entries, "mp4a")
+		alac := entry.name == ""
+		if alac {
+			entry = mp4AudioFind(r, entries, "alac")
+		}
 		var a [28]byte
 		if !mp4AudioRead(r, entry, 0, a[:]) {
 			continue
 		}
 		channels := int(binary.BigEndian.Uint16(a[16:]))
 		rate := uint64(binary.BigEndian.Uint32(a[24:]) >> 16)
+		depth := 0
+		if alac {
+			// Apple Lossless says it in its own box: the entry's 16 bits cannot hold a rate over 65,535 Hz.
+			var c [28]byte // version and flags, then ALACSpecificConfig
+			if mp4AudioRead(r, mp4AudioFind(r, mp4AudioBox{data: entry.data + 28, end: entry.end}, "alac"), 0, c[:]) {
+				rate, depth, channels = uint64(binary.BigEndian.Uint32(c[24:])), int(c[9]), int(c[13])
+			}
+		}
 		if rate < 8000 || channels == 0 || channels > 16 || scale == 0 || units == 0 {
 			continue
 		}
@@ -122,6 +135,11 @@ func mp4AudioHeader(r io.ReaderAt, start, end int64) (AudioInfo, error) {
 		samples, rem := bits.Div64(hi, lo, scale)
 		if rem != 0 || samples/rate > 1e7 {
 			continue
+		}
+		if alac {
+			// Lossless: nothing to trim. Without it the deck had no length and no rate from the file, and a rekordbox
+			// stick's ALAC track no large waveform. No timeline: offsetengine reads ALAC's own timing for that.
+			return AudioInfo{Format: "alac", SampleRate: int(rate), Channels: channels, BitDepth: depth, Samples: samples, Duration: float64(samples) / float64(rate)}, nil
 		}
 		// Keep the container's full decoded sample count in trackData. Engine
 		// compares it with the decoder's duration; priming only shifts the

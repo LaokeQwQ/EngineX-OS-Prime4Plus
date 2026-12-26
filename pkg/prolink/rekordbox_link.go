@@ -54,6 +54,13 @@ type RekordboxTrack struct {
 	BPM           float64
 	Key           string
 	DurationMS    int64
+	Rating        int // stars, 0 to 5; a computer is only asked for them when a list is sorted by them (Ratings)
+	// What a list can be sorted by besides (#579). A player's medium has all four in its export. A computer is asked for
+	// genre, comment and the date when a list is sorted by one (Column); rekordbox has no sort order that names the year.
+	Genre, Comment string
+	Year           int
+	Added          string // the day it joined the collection, YYYY-MM-DD
+	Album, Label   string // looked at by a search (#580); a computer is asked for them when its collection is read for one
 }
 
 // RekordboxLink is one dbserver session with a computer running rekordbox. Not for
@@ -174,6 +181,13 @@ func (l *RekordboxLink) where(menu byte) uint32 {
 
 // menu runs a request on the collection's main menu and reads every row it lists.
 func (l *RekordboxLink) menu(kind uint16, args ...uint32) ([]RekordboxItem, error) {
+	var items []RekordboxItem
+	err := l.menuFrom(kind, 0, func(chunk []RekordboxItem) bool { items = append(items, chunk...); return true }, args...)
+	return items, err
+}
+
+// menuFrom is menu from row from on, handing over a chunk at a time until more says stop.
+func (l *RekordboxLink) menuFrom(kind uint16, from int, more func([]RekordboxItem) bool, args ...uint32) error {
 	where := l.where(rbxMainMenu)
 	fields := []dbField{dbNumber(where)}
 	for _, a := range args {
@@ -181,37 +195,39 @@ func (l *RekordboxLink) menu(kind uint16, args ...uint32) ([]RekordboxItem, erro
 	}
 	r, err := l.call(kind, fields...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if r.kind != 0x4000 || len(r.args) < 2 {
-		return nil, fmt.Errorf("prolink: rekordbox answered 0x%04x to 0x%04x", r.kind, kind)
+		return fmt.Errorf("prolink: rekordbox answered 0x%04x to 0x%04x", r.kind, kind)
 	}
 	count := r.args[1].n
 	if count == 0xffffffff { // no results
 		count = 0
 	}
 	count = min(count, rbxMaxRows)
-	var items []RekordboxItem
-	for off := uint32(0); off < count; off += rbxChunk {
+	for off := uint32(from); off < count; off += rbxChunk {
 		n := min(count-off, rbxChunk)
+		items := make([]RekordboxItem, 0, n)
 		h, err := l.call(0x3000, dbNumber(where), dbNumber(off), dbNumber(n), dbNumber(0), dbNumber(count), dbNumber(0))
 		if err != nil {
-			return items, err
+			return err
 		}
 		if h.kind != 0x4001 {
-			return items, fmt.Errorf("prolink: rekordbox answered 0x%04x to a menu render", h.kind)
+			return fmt.Errorf("prolink: rekordbox answered 0x%04x to a menu render", h.kind)
 		}
 		for i := uint32(0); ; i++ {
 			_ = l.c.SetReadDeadline(time.Now().Add(rbxTimeout))
 			m, err := readDBMessageMax(l.r, rbxMaxBlob)
 			if err != nil {
-				return items, err
+				more(items) // what came is kept
+				return err
 			}
 			if m.kind == 0x4201 {
 				break
 			}
 			if i == n || m.kind != 0x4101 || len(m.args) < 7 || m.args[3].tag != 0x26 {
-				return items, errors.New("prolink: malformed rekordbox menu row")
+				more(items)
+				return errors.New("prolink: malformed rekordbox menu row")
 			}
 			clean := func(f dbField) string { return strings.TrimSuffix(strings.TrimPrefix(f.text(), "\ufffa"), "\ufffb") }
 			item := RekordboxItem{Parent: m.args[0].n, ID: m.args[1].n, Kind: m.args[6].n, Label: clean(m.args[3])}
@@ -223,8 +239,11 @@ func (l *RekordboxLink) menu(kind uint16, args ...uint32) ([]RekordboxItem, erro
 			}
 			items = append(items, item)
 		}
+		if !more(items) {
+			break
+		}
 	}
-	return items, nil
+	return nil
 }
 
 // Tracks lists every track of the collection, in rekordbox's own order.
@@ -288,6 +307,54 @@ func (l *RekordboxLink) trackList(kind uint16, args func(sort uint32) []uint32) 
 		}
 	}
 	return tracks, nil
+}
+
+// Ratings are the stars (1 to 5) of a playlist's tracks, or of the whole collection's, by track id.
+// The order "by rating" (sort 5) names them in the row's Parent, as the tempo order does with the
+// tempo; the high byte of the row's kind is 0x0a.
+func (l *RekordboxLink) Ratings(playlist uint32, collection bool) (map[uint32]int, error) {
+	kind, args := uint16(0x1105), []uint32{5, playlist, 0}
+	if collection {
+		kind, args = 0x1004, []uint32{5}
+	}
+	rows, err := l.menu(kind, args...)
+	stars := map[uint32]int{}
+	for _, r := range rows {
+		if r.Kind>>8 == 0x0a && r.Parent >= 1 && r.Parent <= 5 {
+			stars[r.ID] = int(r.Parent)
+		}
+	}
+	return stars, err
+}
+
+// rbxSortColumns are the values of a list's rows that rekordbox gives as the second text of a sort order, asked for
+// only when a list is sorted by one: the genre (order 6, the row kind's high byte 0x06), the comment (7, 0x23) and
+// the date the track was added (17, 0x2e).
+var rbxSortColumns = map[string]struct{ sort, kind uint32 }{
+	"genre":        {6, 0x06},
+	"comment":      {7, 0x23},
+	"dateImported": {0x11, 0x2e},
+}
+
+// Column is one of those values ("genre", "comment" or "dateImported") for every track of a playlist, or of the whole
+// collection, by track id. Tracks without one are not in the map.
+func (l *RekordboxLink) Column(playlist uint32, collection bool, column string) (map[uint32]string, error) {
+	c, ok := rbxSortColumns[column]
+	if !ok {
+		return nil, fmt.Errorf("prolink: rekordbox has no sort order for %q", column)
+	}
+	kind, args := uint16(0x1105), []uint32{c.sort, playlist, 0}
+	if collection {
+		kind, args = 0x1004, []uint32{c.sort}
+	}
+	rows, err := l.menu(kind, args...)
+	values := map[uint32]string{}
+	for _, r := range rows {
+		if (r.Kind&0xffff)>>8 == c.kind && r.Second != "" {
+			values[r.ID] = r.Second
+		}
+	}
+	return values, err
 }
 
 // Path asks where a track's audio file is on the computer.

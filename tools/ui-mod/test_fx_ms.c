@@ -7,7 +7,9 @@
 
 static struct sc_pfx_ms state;
 static unsigned requested_ms;
-static void fresh(void) { memset(&state, 0, sizeof state); sc_ms_prepare(&state); }
+/* The hook never gives the ring back: the test does, before it starts again from a zeroed state. */
+static void unprepared(void) { free(state.l); memset(&state, 0, sizeof state); }
+static void fresh(void) { unprepared(); assert(sc_ms_prepare(&state) && state.r == state.l + SC_MS_RING); }
 static void config_line(struct sc_ms_config *c, const char *text) {
     char line[256]; snprintf(line, sizeof line, "%s", text); sc_ms_setting(c, line);
 }
@@ -70,16 +72,20 @@ static void test_impulses(void) {
 }
 static void test_off_and_neighbours(void) {
     fresh(); static struct sc_pfx_ms before; memcpy(&before, &state, sizeof state);
-    for (unsigned mode = 0; mode <= 11; ++mode) { /* 6 Jet, 7 Filter, 8 Crush, 10 Mobius Saw, 11 Pitch: no ms mode */
+    static float ring[2 * SC_MS_RING]; /* `state` only points at it: OFF writes neither */
+    for (unsigned i = 0; i < 2 * SC_MS_RING; ++i) ring[i] = state.l[i] = (float)(i % 977) * 1e-3f;
+#define UNTOUCHED() (!memcmp(&before, &state, sizeof state) && !memcmp(ring, state.l, sizeof ring))
+    for (unsigned mode = 0; mode <= 6; ++mode) { /* 6: #195 Jet Flanger, no millisecond mode */
         float l = 0.125f, r = -0.25f;
         sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 0, 0.5f, 0);
-        assert(l == 0.125f && r == -0.25f && !memcmp(&before, &state, sizeof state));
-        if (!sc_ms_effect((int)mode)) {
+        assert(l == 0.125f && r == -0.25f && UNTOUCHED());
+        if (mode == 0 || mode == 3 || mode >= 5) {
             sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 4000, 0.5f, 0);
-            assert(l == 0.125f && r == -0.25f && !memcmp(&before, &state, sizeof state));
+            assert(l == 0.125f && r == -0.25f && UNTOUCHED());
         }
     }
-    puts("OFF byte identity; non-delay FX unchanged PASS");
+    puts("OFF byte identity; Slip Roll/Space unchanged PASS");
+#undef UNTOUCHED
 }
 static void test_clicks_and_golden(void) {
     static const int ms_modes[] = {1, 2, 4, 9};
@@ -108,7 +114,7 @@ static void *worker(void *arg) {
     return NULL;
 }
 static void test_thread_handoff(void) {
-    memset(&state, 0, sizeof state);
+    unprepared();
     pthread_t thread; assert(!pthread_create(&thread, NULL, worker, NULL));
     for (unsigned i = 0; i < 100000; ++i) {
         float l = 0.1f, r = -0.1f;

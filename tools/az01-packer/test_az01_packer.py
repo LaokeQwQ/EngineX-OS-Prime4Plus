@@ -198,7 +198,8 @@ class FilesystemTests(unittest.TestCase):
         self.disk = self.root/'test.ext2'
         with self.disk.open('wb') as f:
             f.truncate(16*1024**2)
-        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-F', str(self.disk)], check=True,
+        # 1 KiB blocks, as in the real rootfs: what mke2fs takes by itself for a small image depends on its version.
+        subprocess.run(['mke2fs', '-q', '-t', 'ext2', '-b', '1024', '-F', str(self.disk)], check=True,
                        capture_output=True)
         self.fs = az.ExtFS(self.disk)
         self.fs.write('/etc/shadow', b'root:!:1:0:99999:7:::\n')
@@ -306,6 +307,150 @@ class FilesystemTests(unittest.TestCase):
         subprocess.run(['sh', '-s'], input=script, check=True, capture_output=True)
         for name in ('safe-mode', 'mods-quarantined', 'boot-count', 'boot-token', 'last-crash'):
             self.assertFalse((ui/name).exists(), name)
+
+    def test_prepare_warm_boot_forks_no_cut_or_mkdir_and_keeps_its_checks(self):
+        # Boot Phase 2B: a warm boot (same .version and .pack-id) no longer forks cut or mkdir and reads free space
+        # with one command substitution, while the full-archive SHA-256, the SSH host-key check and the key repair
+        # stay: a cold first start and a corrupted host key behave as before.
+        import io, lzma, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body = b'// warm\nItem {}\n'
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        pack = lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32)
+        seed = self.root/'seed-warm'
+        seed.mkdir()
+        (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
+        (seed/'ui-packs.tar.xz').write_bytes(pack)
+        version = self.root/'version-warm.txt'
+        version.write_text('5.4.0.2\n')
+        data = self.root/'data-warm'
+        shim = self.root/'shim-warm'
+        shim.mkdir()
+        log = self.root/'warm-forks.log'
+        for tool in ('cut', 'mkdir', 'sha256sum', 'chown', 'find'):
+            real = shutil.which(tool)
+            wrapper = shim/tool
+            if tool == 'sha256sum':
+                wrapper.write_text(f'#!/bin/sh\nprintf "sha256sum\\n" >> "{log}"\n_t=$(mktemp)\ncat > "$_t"\n'
+                                   f'wc -c < "$_t" >> "{self.root}/warm-sha.sizes"\n"{real}" < "$_t"\nrm -f "$_t"\n')
+            else:
+                wrapper.write_text(f'#!/bin/sh\nprintf "{tool}\\n" >> "{log}"\nexec "{real}" "$@"\n')
+            wrapper.chmod(0o755)
+        real_keygen = shutil.which('ssh-keygen')
+        (shim/'ssh-keygen').write_text(f'#!/bin/sh\nprintf "ssh-keygen %s\\n" "$*" >> "{log}"\nexec "{real_keygen}" "$@"\n')
+        (shim/'ssh-keygen').chmod(0o755)
+        script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
+            b'/usr/share/enginex', str(seed).encode()).replace(
+            b'/etc/enginex/version.txt', str(version).encode()).replace(
+            b'/usr/bin/ssh-keygen', str(shim/'ssh-keygen').encode())
+        env = {**os.environ, 'PATH': f'{shim}:{os.environ["PATH"]}'}
+        first = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        state = data/'enginex'
+        self.assertEqual((state/'ui/packs/en/Main.qml').read_bytes(), body)
+        self.assertTrue((state/'ssh_host_ed25519_key').is_file())
+        self.assertTrue((state/'ui/.pack-id').is_file())
+        log.unlink()
+        (self.root/'warm-sha.sizes').unlink()
+        warm = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(warm.returncode, 0, warm.stderr)
+        calls = log.read_text().splitlines()
+        self.assertNotIn('cut', calls, 'warm prepare still forks cut')
+        self.assertNotIn('mkdir', calls, 'warm prepare still forks mkdir')
+        self.assertNotIn('find', calls)
+        self.assertNotIn('chown', calls)
+        self.assertEqual(calls.count('sha256sum'), 1, 'the UI archive is still hashed once per boot')
+        self.assertEqual([int(x) for x in (self.root/'warm-sha.sizes').read_text().split()], [len(pack)],
+                         'warm prepare must hash the complete archive')
+        self.assertTrue(any(c.startswith('ssh-keygen -y') for c in calls), 'the host-key check must stay on a warm boot')
+        # A corrupted host key still stops prepare (the check is not skipped on a warm boot).
+        (state/'ssh_host_ed25519_key').write_text('not a key\n')
+        broken = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertNotEqual(broken.returncode, 0, 'a corrupted host key must still fail prepare')
+        # A changed archive (same version) still reinstalls the packs.
+        (state/'ssh_host_ed25519_key').unlink()
+        (state/'ssh_host_ed25519_key.pub').unlink()
+        buf2 = io.BytesIO()
+        with tarfile.open(fileobj=buf2, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body2 = b'// warm2\nItem {}\n'
+            info.size = len(body2)
+            t.addfile(info, io.BytesIO(body2))
+        (seed/'ui-packs.tar.xz').write_bytes(lzma.compress(buf2.getvalue(), check=lzma.CHECK_CRC32))
+        again = subprocess.run(['sh', '-s'], input=script, env=env, capture_output=True)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual((state/'ui/packs/en/Main.qml').read_bytes(), body2)
+
+    def test_prepare_upgrade_clears_stale_qml_cache_markers_and_version_upgrade_mods_overlay(self):
+        import io, lzma, tarfile
+        def make_pack_xz(body):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode='w') as t:
+                info = tarfile.TarInfo('packs/en/Main.qml')
+                info.size = len(body)
+                t.addfile(info, io.BytesIO(body))
+            return lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32)
+
+        seed = self.root/'seed-421'
+        seed.mkdir()
+        (seed/'authorized_keys').write_bytes(self.key.with_suffix('.pub').read_bytes())
+        (seed/'ui-packs.tar.xz').write_bytes(make_pack_xz(b'// v5.4.0.1\nItem {}\n'))
+        version = self.root/'version-421.txt'
+        version.write_text('5.4.0.1\n')
+        data = self.root/'data-421'
+        eng = data/'enginex'
+        ui = eng/'ui'
+        shared_qml = data/'AppDataUser/AIR Music Technology/Engine/.cache/qml'
+        for d in (ui/'packs/en', ui/'qml-cache', shared_qml, ui/'mods-overlay', eng/'state', eng/'mods/m', eng/'mods-state/m'):
+            d.mkdir(parents=True, exist_ok=True)
+        (ui/'packs/en/Main.qml').write_text('// v5.3.0.5\n')
+        (ui/'.pack-version').write_text('5.3.0.5\n')
+        (ui/'.pack-id').write_text('old-pack-id\n')
+        (ui/'qml-cache/stale.qmlc').write_bytes(b'stale')
+        (ui/'qml-cache/.warm').write_text('old-pack-id\n')
+        (shared_qml/'old.qmlc').write_bytes(b'old')
+        (ui/'mods-overlay/OldMod.qml').write_text('OldMod {}')
+        (ui/'fx-selector.request').write_text('1 2 0\n')
+        (ui/'fx-selector.ack').write_text('1 2 0\n')
+        (ui/'.rgb-prune-fp').write_text('old-fp\n')
+        (ui/'.mp3-guard-fp').write_text('old-fp\n')
+        (ui/'engine-cache-oversize').write_text('')
+        keep = {
+            ui/'settings.conf': b'color_fx_slot=wash\nui_scale=100\n',
+            eng/'ui-scale.env': b'ENGINEX_UI_SCALE=0.9\n',
+            eng/'state/keep.json': b'{"token":"keep"}\n',
+            eng/'mods/m/mod.json': b'{"id":"m"}\n',
+            eng/'mods-state/m/s.json': b'{"ok":true}\n',
+        }
+        for p, raw in keep.items():
+            p.write_bytes(raw)
+
+        script = az.PREPARE.replace(b'/data', str(data).encode()).replace(
+            b'/usr/share/enginex', str(seed).encode()).replace(
+            b'/etc/enginex/version.txt', str(version).encode())
+        res = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((ui/'packs/en/Main.qml').read_text(), '// v5.4.0.1\nItem {}\n')
+        for stale in (ui/'qml-cache', shared_qml, ui/'mods-overlay', ui/'fx-selector.request',
+                      ui/'fx-selector.ack', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on firmware version upgrade (#421)')
+        for p, raw in keep.items():
+            self.assertEqual(p.read_bytes(), raw, f'user/config file altered: {p}')
+
+        # Same-version pack rebuild: clear QML cache & transient markers, keep mods-overlay.
+        for path in (ui/'qml-cache/stale.qmlc', ui/'mods-overlay/Compat.qml', ui/'fx-selector.request',
+                     ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('seed')
+        (seed/'ui-packs.tar.xz').write_bytes(make_pack_xz(b'// v5.4.0.1-r2\nItem {}\n'))
+        res2 = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        for stale in (ui/'qml-cache', ui/'fx-selector.request', ui/'.rgb-prune-fp', ui/'.mp3-guard-fp', ui/'engine-cache-oversize'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on same-version rebuild (#421)')
+        self.assertTrue((ui/'mods-overlay/Compat.qml').exists(), 'same-version rebuild keeps mods-overlay')
 
     def test_prepare_sha256_sidecar_binds_content_even_with_older_mtime(self):
         import hashlib, io, lzma, shutil, tarfile
@@ -449,6 +594,70 @@ class FilesystemTests(unittest.TestCase):
             b'/usr/share/enginex', str(seed).encode()).replace(b'/etc/enginex/version.txt', str(version).encode())
         return seed, data, script
 
+    def _ui_archive(self, seed, body):
+        import io, lzma, tarfile
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        (seed/'ui-packs.tar.xz').write_bytes(lzma.compress(buf.getvalue(), check=lzma.CHECK_CRC32))
+
+    def test_prepare_syncs_the_unpacked_ui_before_it_records_it_as_installed(self):
+        # ext4 commits a replaced marker at once but a new file's data only on writeback: a deck switched off in the
+        # first half minute after an update came back with empty pack files and a .pack-id that said "installed".
+        seed, data, script = self._prepare_lab('durable')
+        e = data/'enginex'
+        self._ui_archive(seed, b'first\n')
+        subprocess.run(['sh', '-s'], input=script, check=True, capture_output=True)
+        first_id = (e/'ui/.pack-id').read_text()
+        self._ui_archive(seed, b'second\n')
+        shim, log = self.root/'sync-shim', self.root/'sync.log'
+        shim.mkdir()
+        (shim/'sync').write_text(
+            '#!/bin/sh\n'
+            f'new=$(grep -lx second "{e}"/ui/.install.*/packs/en/Main.qml "{e}"/ui/packs/en/Main.qml 2>/dev/null | head -n 1)\n'
+            f'echo "unpacked=${{new:+yes}} id=$(cat "{e}/ui/.pack-id")" >> "{log}"\n')
+        (shim/'sync').chmod(0o755)
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True,
+                           env=dict(os.environ, PATH=f'{shim}:{os.environ["PATH"]}'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'second\n')
+        self.assertNotEqual((e/'ui/.pack-id').read_text(), first_id)
+        calls = log.read_text().splitlines() if log.exists() else []
+        self.assertIn(f'unpacked=yes id={first_id.strip()}', calls,
+                      'no sync between unpacking the UI packs and recording them as installed')
+
+    def test_prepare_makes_a_new_host_key_in_place_of_an_empty_one(self):
+        # The same power cut leaves the key that was generated a moment before with no data. host_key saw a file
+        # and kept it, so prepare failed on every start from then on and never installed another UI pack.
+        seed, data, script = self._prepare_lab('emptykey')
+        e = data/'enginex'
+        e.mkdir(parents=True)
+        (e/'ssh_host_ed25519_key').write_bytes(b'')
+        (e/'ssh_host_ed25519_key.pub').write_bytes(b'')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
+        self._ui_archive(seed, b'new\n')
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(e/'ssh_host_ed25519_key')],
+                                        capture_output=True).returncode, 0)
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'new\n')
+
+    def test_prepare_installs_the_ui_packs_beside_a_broken_host_key(self):
+        # A damaged key still fails the unit (and keeps SSH off), but must not leave the old release's UI packs
+        # on the new firmware.
+        seed, data, script = self._prepare_lab('badkey')
+        e = data/'enginex'
+        e.mkdir(parents=True)
+        (e/'ssh_host_ed25519_key').write_text('not a key\n')
+        (e/'ssh_host_ed25519_key').chmod(0o600)
+        self._ui_archive(seed, b'new\n')
+        p = subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual((e/'ssh_host_ed25519_key').read_text(), 'not a key\n')
+        self.assertEqual((e/'ui/packs/en/Main.qml').read_bytes(), b'new\n')
+
     def _fake_stat(self, data, capacity_kib, log=None):
         """PATH entry with a `stat -f` of a disk of capacity_kib KiB that holds exactly what is under `data`."""
         shim = self.root/'shim'
@@ -488,9 +697,10 @@ class FilesystemTests(unittest.TestCase):
 
     @staticmethod
     def _cleanup(script, **env):
-        """prepare with a floor no disk meets, so that every candidate of every class is tried."""
+        """prepare with a floor no disk meets, so that every candidate of every class is tried.
+        10**12 KiB (931 TiB): 10**9 (954 GiB) was met by a build host with a 1.6 TB disk."""
         return subprocess.run(['sh', '-s'], input=script, capture_output=True,
-                              env=dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**9), **env))
+                              env=dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**12), **env))
 
     def _seed_deck(self, data):
         """One file of every class prepare may remove (returned, in the order of its list) and of every class it never may."""
@@ -691,7 +901,7 @@ class FilesystemTests(unittest.TestCase):
         (zones/'Europe/Berlin').write_text('tz')
         # nothing can be freed (no class has a file), the floor is out of reach, and every write of data fails (EFBIG
         # stands in for ENOSPC: an empty file can still be made, as on a full ext4)
-        env = dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**9), ENGINEX_ZONEINFO_DIR=str(zones))
+        env = dict(os.environ, ENGINEX_DATA_FLOOR_KIB=str(10**12), ENGINEX_ZONEINFO_DIR=str(zones))
         p = subprocess.run(['sh', '-c', 'trap "" XFSZ; ulimit -f 0; exec sh -s'], input=script, capture_output=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         lines = [l for l in p.stderr.decode().splitlines() if l.startswith('enginex-prepare: internal storage is full')]
@@ -709,6 +919,61 @@ class FilesystemTests(unittest.TestCase):
         self.assertEqual((e/'authorized_keys').read_bytes(), own)
         self.assertEqual((e/'ui/packs/en/Main.qml').read_text(), 'new')
         self.assertIn('Europe/Berlin', conf.read_text())
+
+    def test_prepare_settings_schema_2_turns_the_old_auto_default_into_official_once(self):
+        """clean-state lane: 5.3.0.5 to 5.4.0.1 saved their default stems_target=auto with every save, and 5.4.0.2
+        made Official (Engine) the default, but an updated deck kept auto until a Factory Reset (long-lived deck diff,
+        2026-12-19). enginex-prepare turns that auto into official once (settings schema 2) and says so in its
+        journal; an Auto chosen afterwards stays, other values are never touched, links are refused."""
+        data = self.root/'data-schema'
+        ui = data/'enginex/ui'
+        ui.mkdir(parents=True)
+        conf = ui/'settings.conf'
+        old = ('lang=en\nwaveform=denon\nsources=tidal,deezer\nscope=deezer\nquality=flac\nspotify_source=auto\n'
+               'netease_mode=official\nstems_target=auto\nplayhead=0.33000001311302185\nmaster_limiter=1\n')
+        conf.write_text(old)
+        conf.chmod(0o644)
+        script = az.PREPARE.replace(b'/data', str(data).encode())
+        run = lambda: subprocess.run(['sh', '-s'], input=script, capture_output=True)
+        said = b'Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)'
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=official'))
+        self.assertIn(said, r.stderr)
+        self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        self.assertEqual(stat.S_IMODE(conf.stat().st_mode), 0o644)
+        self.assertEqual(list(ui.glob('*.schema')) + list(ui.glob('.settings-schema.new')), [])
+        # The DJ picks Auto again: it stays, at every later start, and nothing is said.
+        conf.write_text(old)
+        for _ in range(2):
+            r = run()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(conf.read_text(), old)
+            self.assertNotIn(b'settings schema', r.stderr)
+        # Any other value is never touched, also on a deck that has not had the migration yet.
+        for value in ('official', 'lan', 'server', 'local'):
+            with self.subTest(value=value):
+                (ui/'.settings-schema').unlink()
+                conf.write_text(old.replace('stems_target=auto', 'stems_target=' + value))
+                r = run()
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=' + value))
+                self.assertNotIn(b'settings schema', r.stderr)
+                self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        # No settings.conf yet (a fresh install, a deck after a reset): only the marker.
+        (ui/'.settings-schema').unlink()
+        conf.unlink()
+        self.assertEqual(run().returncode, 0)
+        self.assertFalse(conf.exists())
+        self.assertEqual((ui/'.settings-schema').read_text(), '2\n')
+        # A settings.conf that is a link is not followed or replaced.
+        (ui/'.settings-schema').unlink()
+        target = self.root/'elsewhere.conf'
+        target.write_text(old)
+        conf.symlink_to(target)
+        self.assertEqual(run().returncode, 0)
+        self.assertEqual(target.read_text(), old)
+        self.assertTrue(conf.is_symlink())
 
     def test_prepare_keeps_engine_conf_when_awk_cuts_its_output_and_still_says_0(self):
         # BusyBox awk reported 0 for output it could not write; the empty copy then replaced the DJ's Engine.conf
@@ -744,9 +1009,28 @@ class FilesystemTests(unittest.TestCase):
         fetch = (Path(__file__).resolve().parents[2]/'pkg/deemixclient/fetch.go').read_text()
         go = re.search(r'var evictable = regexp\.MustCompile\(`([^`]+)`\)', fetch).group(1)
         self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), az.PREPARE.decode())
+        # The second generation frees the same names (its own script): #513 added official-* to the Go list alone.
+        self.assertIn(go.replace(r'\d', '[0-9]').replace(r'\.', '[.]'), (Path(__file__).parent / 'build-data-bundle.py').read_text())
         report = (Path(__file__).resolve().parents[2]/'pkg/webui/boot_report.go').read_text()
         go = re.search(r'var bootReportName = regexp\.MustCompile\(`([^`]+)`\)', report).group(1)
         self.assertIn(go.replace('(?:', '(').replace(r'\.', '[.]'), az.PREPARE.decode())
+
+    def test_public_image_ships_keys_only_ssh_and_no_password_494(self):
+        # #494: the Web Console can turn a root password on, but a fresh public image has none
+        # and takes keys only (#46): no stored password, sshd_config keeps password login off, and
+        # the root hash is a fresh random one per build. No UsePAM line: the deck's OpenSSH 9.6 has
+        # no PAM, and `sshd -t` warned about the line (the default is no).
+        az.inject(self.fs, None)
+        config = self.fs.read('/usr/share/enginex/sshd_config').decode()
+        for line in ('PasswordAuthentication no', 'AuthenticationMethods publickey',
+                     'PermitRootLogin prohibit-password', 'KbdInteractiveAuthentication no',
+                     'PermitEmptyPasswords no'):
+            self.assertIn(line + '\n', config)
+        self.assertNotIn('UsePAM', config)
+        self.assertNotIn('ssh-shadow', self.fs.entries('/usr/share/enginex'))
+        root = [l for l in self.fs.read('/etc/shadow').decode().splitlines() if l.startswith('root:')]
+        self.assertEqual(len(root), 1)
+        self.assertTrue(root[0].split(':')[1].startswith('$6$'))
 
     def test_public_image_ships_no_key_and_retires_the_old_release_key(self):
         # #46: public images seed no key, sshd needs a non-empty authorized_keys,
@@ -1537,6 +1821,33 @@ class FilesystemTests(unittest.TestCase):
         self.assertIn('TZEnvVar=UTC\n', conf.read_text())
 
 
+class MissingMigrationHelperTests(unittest.TestCase):
+    """A checkout without enginex-migration degrades the import to '' and every use must fail closed."""
+
+    def test_etc_reset_refuses_empty_migration(self):
+        with unittest.mock.patch.object(az, 'MIGRATE', ''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.etc_reset()
+        self.assertIn('missing migration helper', str(cm.exception))
+
+    def test_offline_debloat_refuses_empty_legacy_shell(self):
+        fs = unittest.mock.MagicMock()
+        fs.path = Path(tempfile.gettempdir()) / 'x.img'
+        fs.read.side_effect = az.SafetyError('absent')
+        with unittest.mock.patch.object(az, 'LEGACY_SHELL', ''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.offline_debloat(fs, b'#!/bin/sh\n')
+        self.assertIn('missing migration helper', str(cm.exception))
+
+    def test_inject_refuses_empty_prepare(self):
+        fs = unittest.mock.MagicMock()
+        fs.read.side_effect = az.SafetyError('absent')
+        with unittest.mock.patch.object(az, 'PREPARE', b''):
+            with self.assertRaises(az.SafetyError) as cm:
+                az.inject(fs)
+        self.assertIn('missing migration helper', str(cm.exception))
+
+
 class OverlayOrderingTests(unittest.TestCase):
     OVERLAY = Path(__file__).resolve().parents[2]/'rootfs-overlay'
 
@@ -1596,6 +1907,70 @@ if __name__ == '__main__':
 
 
 class Rename234UpgradeTests(unittest.TestCase):
+    def test_234_failed_publication_keeps_legacy_data_and_retries(self):
+        # migrate_values runs on the left of ||, so even sh -e ignores a bare failed mv.
+        for rel in ('system/var/overlay/lib/alsa/conf.d', 'system/var-lib/alsa/conf.d', 'accounts'):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp) / 'data'
+                new = data / 'enginex'
+                new.mkdir(parents=True)
+                alias = data / legacy.DATA_NAME
+                alias.symlink_to(new)
+                if rel == 'accounts':
+                    src = dst = data / 'StreamingAccounts.json'
+                    old_text = '{"TIDAL":"' + legacy.PROJECT + '-token","Other":"saved"}\n'
+                    expected = '{"TIDAL":"enginex","Other":"saved"}\n'
+                else:
+                    (data / rel).mkdir(parents=True)
+                    src = data / rel / legacy.ALSA_FILE
+                    dst = data / rel / '99-enginex.conf'
+                    old_text = f'lib "{alias}/bundle/lib/hook.so"\n'
+                    expected = f'lib "{new}/bundle/lib/hook.so"\n'
+                src.write_text(old_text)
+                src.chmod(0o600)
+                script = az.MIGRATE.replace('/data', str(data))
+                fail_mv = 'mv() { [ "$2" != "$fail_at" ] || return 1; command mv "$@"; }\n'
+                result = subprocess.run(['sh', '-eu', '-c', fail_mv + script],
+                                        env={**os.environ, 'fail_at': str(dst)}, capture_output=True)
+                self.assertNotEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(src.read_text(), old_text)
+                self.assertFalse((new / '.migrated-5.3.0.5').exists())
+                self.assertTrue(alias.is_symlink())
+                self.assertEqual(list(src.parent.glob('.enginex-*')), [])
+                for _ in range(2):
+                    subprocess.run(['sh', '-eu', '-c', script], check=True)
+                    self.assertEqual(dst.read_text(), expected)
+                    self.assertEqual(dst.stat().st_mode & 0o777, 0o600)
+                    if src != dst:
+                        self.assertFalse(src.exists())
+                    self.assertFalse(alias.is_symlink())
+                    self.assertTrue((new / '.migrated-5.3.0.5').is_file())
+
+    def test_234_alsa_requires_a_usable_replacement(self):
+        for kind in ('current', 'empty', 'directory', 'link'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                data = Path(tmp) / 'data'
+                alsa = data / 'system/var-lib/alsa/conf.d'
+                alsa.mkdir(parents=True)
+                old, new = alsa / legacy.ALSA_FILE, alsa / '99-enginex.conf'
+                old.write_text('enginex_alsa_boot_hook\n')
+                if kind == 'directory':
+                    new.mkdir()
+                elif kind == 'link':
+                    new.symlink_to(old)
+                else:
+                    new.write_text('current\n' if kind == 'current' else '')
+                script = az.MIGRATE.replace('/data', str(data))
+                result = subprocess.run(['sh', '-eu', '-c', script], capture_output=True)
+                if kind == 'current':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(new.read_text(), 'current\n')
+                    self.assertFalse(old.exists())
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(old.read_text(), 'enginex_alsa_boot_hook\n')
+                    self.assertFalse((data / 'enginex/.migrated-5.3.0.5').exists())
+
     def test_234_r5_data_survives_migration_and_repeated_boot(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / 'data'

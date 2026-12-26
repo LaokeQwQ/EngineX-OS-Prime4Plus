@@ -153,18 +153,29 @@ func TestSpotifyBrowseSurvivesARateLimit(t *testing.T) {
 
 // A limit that lasts is said in words, with the wait, not as a raw status.
 func TestRateLimitRowIsHumanReadable(t *testing.T) {
+	long := &providers.RateLimited{RetryAfter: 9*time.Minute + 10*time.Second}
 	for _, c := range []struct {
+		lang string
 		err  error
 		want string
 	}{
-		{&providers.RateLimited{RetryAfter: 9*time.Minute + 10*time.Second}, "Spotify: busy, try again in 10 min / 繁忙，请 10 分钟后再试"},
-		{&providers.RateLimited{RetryAfter: 20 * time.Second}, "Spotify: busy, try again in a minute / 繁忙，请一分钟后再试"},
-		{fmt.Errorf("lists: %w", providers.StatusError(429)), "Spotify: busy, try again in a minute / 繁忙，请一分钟后再试"},
-		{providers.StatusError(403), "Spotify: account not allowed (403) / 账号未获授权"},
+		{"en", long, "Spotify: busy, try again in 10 min"},
+		{"zh-Hans", long, "Spotify: 繁忙，请 10 分钟后再试"},
+		{"zh-Hant", long, "Spotify: 繁忙，請 10 分鐘後再試"},
+		{"es", long, "Spotify: ocupado, inténtalo en 10 min"},
+		{"en", &providers.RateLimited{RetryAfter: 20 * time.Second}, "Spotify: busy, try again in a minute"},
+		{"zh-Hans", &providers.RateLimited{RetryAfter: 20 * time.Second}, "Spotify: 繁忙，请一分钟后再试"},
+		{"es", fmt.Errorf("lists: %w", providers.StatusError(429)), "Spotify: ocupado, inténtalo en un minuto"},
+		{"en", providers.StatusError(403), "Spotify: account not allowed (403)"},
+		{"zh-Hans", providers.StatusError(403), "Spotify: 账号未获授权 (403)"},
+		{"es", providers.StatusError(503), "Spotify: no se pudo cargar (HTTP 503)"},
+		{"es", errors.New("boom"), "Spotify: no se pudo cargar"},
+		{"es", providers.ErrNotWebDAV, "Spotify: no es una dirección WebDAV (prueba /dav/)"},
+		{"", errors.New("boom"), "Spotify: failed to load"},
 	} {
-		got := sourceFailedTitle("spotify", c.err)
+		got := sourceFailedTitle(c.lang, "spotify", c.err)
 		if got != c.want || strings.Contains(strings.ToLower(got), "too many requests") {
-			t.Errorf("%v: %q, want %q", c.err, got, c.want)
+			t.Errorf("%s %v: %q, want %q", c.lang, c.err, got, c.want)
 		}
 	}
 }

@@ -31,6 +31,9 @@ grep -q '^root:\$6\$' "$root/data/enginex/ssh-shadow"
 chroot "$root" pkill -x sshd || true
 command=$(sed -n 's/^ExecStart=\(\/.*\)/\1/p' "$root/run/systemd/system/sshd.service.d/51-port.conf")
 chroot "$root" /bin/sh -c "$command" > "$work/sshd.log" 2>&1 &
+# #494: the host key sshd reads is this deck's own from /data, bound over the firmware's shared one.
+cmp "$root/data/enginex/ssh_host_ed25519_key.pub" "$root/etc/ssh/ssh_host_ed25519_key.pub"
+cmp "$root/data/enginex/ssh_host_ed25519_key" "$root/etc/ssh/ssh_host_ed25519_key"
 printf '[127.0.0.1]:2222 ' > "$work/known_hosts"
 chroot "$root" /usr/bin/ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key >> "$work/known_hosts"
 cat > "$work/askpass" <<'SH'
@@ -60,4 +63,4 @@ password_login
 if touch "$root/etc/ssh299-must-stay-readonly" 2>/dev/null; then
     echo 'FAIL: password setup made /etc writable'; exit 1
 fi
-printf '  Gen2 SSH password on read-only /etc, key login and boot restore: PASS\n'
+printf '  Gen2 SSH password on read-only /etc, key login, per-deck host key and boot restore: PASS\n'

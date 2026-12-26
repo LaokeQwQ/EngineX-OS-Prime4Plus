@@ -29,6 +29,10 @@ type copyUndo struct {
 	Scale              copyFileSnapshot            `json:"scale"`
 	Profile            copyFileSnapshot            `json:"profile"`
 	Role               string                      `json:"role"`
+	// Present only for the parts the copy changes (settings_copy_extras.go).
+	Views       *copyFileSnapshot           `json:"views,omitempty"`
+	MidiPresets map[string]copyFileSnapshot `json:"midiPresets,omitempty"`
+	MidiConfig  *copyFileSnapshot           `json:"midiConfig,omitempty"`
 }
 
 type copyRecord struct {
@@ -40,6 +44,8 @@ type copyRecord struct {
 	Before        []byte                     `json:"before"`
 	After         []byte                     `json:"after"`
 	UI            map[string]json.RawMessage `json:"ui"`
+	Views         copyViews                  `json:"views,omitempty"`
+	Midi          *copyMidi                  `json:"midi,omitempty"`
 	Expected      map[string]json.RawMessage `json:"expected"`
 	PreviousDrive string                     `json:"previousDrive"`
 	Error         string                     `json:"error,omitempty"`
@@ -127,6 +133,7 @@ func (s *Server) restoreCopySnapshot(snap copyUndo) error {
 	return errors.Join(
 		s.restoreCopyNative(snap.Native),
 		uiErr,
+		s.restoreCopyExtras(snap),
 		restoreCopyFile(uiScaleEnvPath, snap.Scale),
 		restoreCopyFile(s.copyProfilePath(), snap.Profile),
 	)
@@ -178,7 +185,13 @@ func (s *Server) copyPreview(bundle copyBundle, in copyControl) (map[string]any,
 	}
 	sort.Strings(nativeKeys)
 	sort.Strings(uiKeys)
-	return map[string]any{"bundleHash": copyBundleHash(bundle), "native": nativeKeys, "ui": uiKeys, "skippedNative": nativeSkipped, "skippedUI": uiSkipped}, nil
+	extras := s.copyExtrasFor(bundle)
+	presets := 0
+	if extras.midi != nil {
+		presets = len(extras.midi.Presets)
+	}
+	return map[string]any{"bundleHash": copyBundleHash(bundle), "native": nativeKeys, "ui": uiKeys, "skippedNative": nativeSkipped, "skippedUI": uiSkipped,
+		"views": len(extras.views), "midi": presets, "skippedViews": extras.skippedViews, "skippedMidi": extras.skippedMidi, "noMidiMapper": extras.noMapper}, nil
 }
 
 func (s *Server) prepareCopy(bundle copyBundle, in copyControl) error {
@@ -213,6 +226,7 @@ func (s *Server) prepareCopy(bundle copyBundle, in copyControl) error {
 		return err
 	}
 	r := copyRecord{ID: time.Now().UTC().Format(time.RFC3339Nano), Phase: "restart", Operation: "copy", Expires: time.Now().Add(90 * time.Second), Before: before, After: after, UI: bundle.UI, Expected: expected, PreviousDrive: in.PreviousDrive, Identity: in.Identity}
+	r.Views, r.Midi = s.chosenCopyExtras(bundle, in)
 	return s.writeCopyJSON("operation.json", r)
 }
 
@@ -309,14 +323,34 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 			snap, err = s.copySnapshot(op.Before, true)
 			snap.OpID, snap.Identity = op.ID, op.Identity
 			if err == nil {
+				var next uiSettings
+				var views []byte
+				if next, _, err = copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible())); err == nil {
+					views, err = s.planCopyViewsLocked(next, op.UI, op.Views)
+				}
+				if err == nil {
+					err = s.snapshotCopyExtras(&snap, views, op.Midi)
+				}
+			}
+			if err == nil {
 				err = s.writeCopyJSON("candidate-undo.json", snap)
 			}
 		}
 		if err == nil {
 			var next uiSettings
+			var views []byte
 			next, _, err = copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible()))
 			if err == nil {
+				views, err = s.planCopyViewsLocked(next, op.UI, op.Views)
+			}
+			if err == nil {
 				err = s.saveUI(next)
+			}
+			if err == nil && views != nil {
+				err = writeAtomic(s.uiDir(), viewsFile, views)
+			}
+			if err == nil {
+				err = s.applyCopyMidi(op.Midi)
 			}
 		}
 		if err == nil {
@@ -407,11 +441,18 @@ func (s *Server) finishCopy(in copyControl) error {
 	if !sameCopyNative(in.Native, op.Expected) {
 		return errors.New("Engine did not accept every preference; restore the previous settings")
 	}
-	if op.Operation == "usb" && len(op.UI) > 0 {
+	if op.Operation == "usb" && (len(op.UI) > 0 || len(op.Views) > 0) {
 		s.uiMu.Lock()
 		next, _, err := copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible()))
-		if err == nil {
+		if err == nil && len(op.UI) > 0 {
 			err = s.saveUI(next)
+		}
+		// Engine runs: without copied views its own autosave follows the new settings; with them it reads views.json again.
+		if err == nil && len(op.Views) > 0 {
+			var views []byte
+			if views, err = s.planCopyViewsLocked(next, op.UI, op.Views); err == nil && views != nil {
+				err = writeAtomic(s.uiDir(), viewsFile, views)
+			}
 		}
 		s.uiMu.Unlock()
 		if err != nil {
@@ -419,6 +460,11 @@ func (s *Server) finishCopy(in copyControl) error {
 		}
 		s.notifyFanMode()
 		s.triggerPerfTuneAsync()
+	}
+	if op.Operation == "usb" {
+		if err := s.applyCopyMidi(op.Midi); err != nil {
+			return err
+		}
 	}
 	if op.Operation == "copy" || op.Operation == "usb" {
 		var undo copyUndo

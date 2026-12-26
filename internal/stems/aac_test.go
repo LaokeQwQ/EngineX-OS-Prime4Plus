@@ -181,6 +181,35 @@ func hookPair(t *testing.T) (*aacLink, *net.UnixConn) {
 	return newLink(conn(fds[0])), conn(fds[1])
 }
 
+// The end of a render is close() and then, straight after it, giveUp() (the defers in proxyWithEncode run in that
+// order). Everything queued must still reach the hook, even when the hook is slow to read: here the queue is far
+// longer than the socket buffer, so the sender is blocked in Write when the render ends. The sender used to skip
+// what was still queued once giveUp() had run, so the tail ('P' packets and the 'E' end record) was lost and Engine
+// encoded that part itself.
+func TestLinkCloseDeliversTheWholeQueueBeforeGiveUp(t *testing.T) {
+	link, hook := hookPair(t)
+	got := make(chan [][]byte, 1)
+	go func() {
+		time.Sleep(150 * time.Millisecond) // the hook is busy
+		got <- <-readHook(hook)
+	}()
+	const packets = 2000
+	link.message(aacSession(44100))
+	for i := 0; i < packets; i++ {
+		link.message(aacPacket(int64(i-1)*1024, 1024, 1500))
+	}
+	link.message(aacEnd(uint64(packets * 1024)))
+	link.close()
+	link.giveUp()
+	msgs := <-got
+	if len(msgs) != packets+2 {
+		t.Fatalf("the hook got %d messages, want %d: the queued tail was dropped by giveUp", len(msgs), packets+2)
+	}
+	if msgs[0][0] != 'S' || msgs[len(msgs)-1][0] != 'E' {
+		t.Fatalf("the hook's stream runs %q ... %q, want S ... E", msgs[0][0], msgs[len(msgs)-1][0])
+	}
+}
+
 // readHook collects what the hook receives until the helper's end closes.
 func readHook(c *net.UnixConn) chan [][]byte {
 	done := make(chan [][]byte, 1)

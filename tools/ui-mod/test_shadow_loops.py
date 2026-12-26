@@ -273,6 +273,8 @@ def _extract_services_shadow_js() -> str:
         "scShadowDisplayFetch",
         "scShadowSameSample",
         "scShadowApplyDisplay",
+        "scShadowStands",
+        "scShadowArrivalLook",
         "scShadowCovers",
         "scShadowBusy",
         "scShadowApplyAll",
@@ -547,6 +549,7 @@ Object.assign(globalThis, {
     scPhaseMeterOf: () => null, scWaveformPositionOf: () => null,
     scShadowLine: () => {}, scShadowLandingTick: () => {}, scShadowMasterBack: () => {},
     scShadowApplyDisplay: () => {}, scShadowCovers: () => [],
+    scShadowArrivals: {}, scShadowArrivalTimer: { running: false, start() { this.running = true; }, stop() { this.running = false; } },
     scTr(path) {
         if (!props[path]) {
             const p = {

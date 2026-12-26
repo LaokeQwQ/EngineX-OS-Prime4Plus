@@ -13,6 +13,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -56,7 +57,14 @@ func (b *Beatport) SaveStream(ctx context.Context, id string, w io.WriteSeeker) 
 		URL string `json:"stream_url"`
 	}
 	if err := b.get(ctx, "/catalog/tracks/"+id+"/stream/", nil, &r); err != nil {
+		var status StatusError
+		if errors.As(err, &status) && status == http.StatusForbidden {
+			return fmt.Errorf("%w: %w", ErrBeatportSubscriptionRequired, err)
+		}
 		return err
+	}
+	if r.URL == "" {
+		return ErrBeatportSubscriptionRequired
 	}
 	text, err := hlsGet(ctx, b.HTTP, r.URL, 1<<20)
 	if err != nil {
@@ -75,22 +83,25 @@ func hlsGet(ctx context.Context, c *http.Client, address string, limit int64) ([
 		return nil, errors.New("beatport: invalid stream address")
 	}
 	req.Header.Set("User-Agent", beatportUserAgent)
-	resp, err := client(c).Do(req)
-	if err != nil {
-		return nil, errors.New("beatport: stream transfer failed")
+	for attempt := 0; ; attempt++ {
+		resp, err := client(c).Do(req)
+		if err == nil {
+			LineBack(ctx)
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return nil, errors.New("beatport: stream refused: HTTP " + strconv.Itoa(resp.StatusCode))
+			}
+			var data []byte
+			data, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			resp.Body.Close()
+			if err == nil && int64(len(data)) <= limit {
+				return data, nil
+			}
+		}
+		if err == nil || !lineGone(ctx, err) || !LinePause(ctx, attempt) {
+			return nil, errors.New("beatport: stream transfer failed")
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, hlsStatusError(resp.StatusCode)
-	}
-	if resp.ContentLength > limit {
-		return nil, errors.New("beatport: stream transfer failed")
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength) {
-		return nil, errors.New("beatport: stream transfer failed")
-	}
-	return data, nil
 }
 
 // hlsAttrs reads an attribute list such as METHOD=AES-128,URI="k",IV=0x01.

@@ -40,7 +40,7 @@ type schedInputs struct {
 	playingDecks  int
 	confirmedIdle bool
 	uiBusy        bool
-	activeJobs    int
+	activeJobs    bool
 }
 
 type autoScheduler struct {
@@ -174,18 +174,21 @@ func uiActivityRecent(path string, now time.Time) bool {
 	return age >= -5*time.Second && age <= schedUIActivityWindow
 }
 
-func activeBackgroundJobs(jobs *Jobs) int {
+func hasActiveBackgroundJobs(jobs *Jobs) bool {
 	if jobs == nil {
-		return 0
+		return false
 	}
-	n := 0
-	for _, j := range jobs.List() {
-		switch j.State {
+	// The scheduler only needs to know whether any job is active. Avoid Jobs.List's
+	// per-tick snapshot allocation and return as soon as the newest active job is found.
+	jobs.mu.Lock()
+	defer jobs.mu.Unlock()
+	for i := len(jobs.order) - 1; i >= 0; i-- {
+		switch jobs.items[jobs.order[i]].State {
 		case "queued", "matching", "downloading", "analyzing", "importing":
-			n++
+			return true
 		}
 	}
-	return n
+	return false
 }
 
 func nextThermalStage(tempValid bool, maxTempC float64, prev string) string {
@@ -228,7 +231,7 @@ func computeSchedTier(in schedInputs, prevTier string, boostUntil, now time.Time
 		}
 		return "idle", nextThermal, time.Time{}, schedSliceIdlePct
 	}
-	if in.uiBusy || in.activeJobs > 0 || (in.hasCPU && in.cpuPct >= schedCPUHighPct) {
+	if in.uiBusy || in.activeJobs || (in.hasCPU && in.cpuPct >= schedCPUHighPct) {
 		quota := schedSliceBoostIdle
 		if liveBusy {
 			quota = schedSlicePlayPct
@@ -310,7 +313,7 @@ func (sc *autoScheduler) step() {
 		playingDecks:  playingDecks,
 		confirmedIdle: confirmedIdle,
 		uiBusy:        uiActivityRecent(uiActPath, now),
-		activeJobs:    activeBackgroundJobs(sc.s.jobs),
+		activeJobs:    hasActiveBackgroundJobs(sc.s.jobs),
 	}
 	tier, nextThermal, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
 

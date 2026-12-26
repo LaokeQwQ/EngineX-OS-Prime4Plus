@@ -516,7 +516,7 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 	if serverHits.Load() != 0 || lanCalls.Load() != 0 || lanHits.Load() != 0 {
 		t.Fatalf("local mode touched remotes: serverHits=%d lanCalls=%d lanHits=%d", serverHits.Load(), lanCalls.Load(), lanHits.Load())
 	}
-	if len(guards) != 1 || guards[0] != resourceguard.DefaultConfig() {
+	if len(guards) != 1 || !guards[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("local mode resource guard = %+v, want [%+v]", guards, resourceguard.DefaultConfig())
 	}
 
@@ -534,5 +534,26 @@ func TestMainHonorsStemsTargetSetting(t *testing.T) {
 	}
 	if len(guards) != 0 {
 		t.Fatalf("lan mode unexpectedly applied resource guard: %+v", guards)
+	}
+}
+
+func TestOfficialEngineIsAcceptedAsNeuralRenderer(t *testing.T) {
+	if !stems.IsNeural(stems.OfficialEngine) {
+		t.Fatal("official Engine renderer must be accepted as high quality")
+	}
+}
+
+func TestParseChildVersions(t *testing.T) {
+	hv, pv := parseChildVersions([]string{"-s", "-hv", "1.0.0", "-pv", "1.6.0"})
+	if hv != "1.0.0" || pv != "1.6.0" {
+		t.Fatalf("parseChildVersions space form = (%q, %q), want (1.0.0, 1.6.0)", hv, pv)
+	}
+	hv, pv = parseChildVersions([]string{"-hv=2.1", "-pv=1.7.0"})
+	if hv != "2.1" || pv != "1.7.0" {
+		t.Fatalf("parseChildVersions eq form = (%q, %q), want (2.1, 1.7.0)", hv, pv)
+	}
+	hv, pv = parseChildVersions([]string{"-s"})
+	if hv != "" || pv != "" {
+		t.Fatalf("parseChildVersions absent = (%q, %q), want empty", hv, pv)
 	}
 }

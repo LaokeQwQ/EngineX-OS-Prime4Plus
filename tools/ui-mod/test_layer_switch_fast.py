@@ -22,6 +22,7 @@ SPEC.loader.exec_module(bp)
 
 sys.path.insert(0, str(ROOT / "tools/az01-packer"))
 import legacy_names as legacy
+import packs_once
 
 LAB = legacy.lab_path() / "5.4.0/qrc"
 LAB = LAB if LAB.is_dir() else None
@@ -287,6 +288,22 @@ Control {
     readonly property TimeInfoInterface timeInfo: deckIndex > 0
         ? PlanckGUI.views.timeInfoViewController.timeInfoViews[deckIndex - 1]
         : null
+        onSideChanged: {
+            front.item.showing = !front.item.showing
+            back.item.showing = !back.item.showing
+            implicitHeight = Qt.binding(_ => (front.item.showing ? front.implicitHeight : back.implicitHeight))
+            implicitWidth = Qt.binding(_ => (front.item.showing ? front.implicitWidth : back.implicitWidth))
+        }
+        front: Loader {
+            anchors.centerIn: parent
+            sourceComponent: contentComponent
+            onItemChanged: if (item) item.showing = true
+        }
+        back: Loader {
+            anchors.centerIn: parent
+            sourceComponent: contentComponent
+            onItemChanged: if (item) item.showing = false
+        }
                 Loader {
                     id: floatText
                     anchors {
@@ -416,6 +433,7 @@ console.log(JSON.stringify({{ ok: true }}));
         )
         self.assertIn("id: bottomPads\n                persistent: true\n", mw)
 
+    @unittest.skipIf(LAB is None, "needs the stock 5.4.0 QML of the firmware lab")
     def test_decks_split_mini_pads_stay_active_without_persistent_multiplication(self):
         dk = patched("Skins/EngineOS/UI/CompositeControls/Decks/Decks.qml")
         loader = dk.split("sourceComponent: DeckPads", 1)[0].rsplit("Loader {", 1)[1]
@@ -438,13 +456,16 @@ console.log(JSON.stringify({{ ok: true }}));
         self.assertNotIn("MixstreamSweepFx", ps)
         self.assertNotIn("scMixstream", ps)
 
+    @unittest.skipIf(LAB is None, "needs the stock 5.4.0 QML of the firmware lab")
     def test_pad_gates_flash_animations_colors_and_mask_when_hidden(self):
         pd = patched("Skins/EngineOS/UI/Controls/Pad.qml")
         self.assertIn(
             "onScPadVisibleChanged: if (!scPadVisible && flashAnimation.running) { flashAnimation.stop(); opacity = Qt.binding(function() { return model.empty ? 1 : 0.3 }) }",
             pd,
         )
-        self.assertIn("property bool shouldFlash: pad.visible && model.flash &&", pd)
+        # A pad out of sight never flashes; which of the two Stems tiles does is decided at the press (#511).
+        self.assertIn("readonly property bool scFlash: pad.visible && model.flash &&", pd)
+        self.assertIn("property bool shouldFlash: false\n                onScFlashChanged: shouldFlash = scFlash && ", pd)
         self.assertEqual(pd.count("Behavior on color {\n                    enabled: pad.visible\n"), 2)
         self.assertIn("visible: pad.visible && model.activeSymbol", pd)
 
@@ -527,12 +548,15 @@ console.log(JSON.stringify({{ ok: true }}));
         self.assertIn("active: control.showMilliseconds && showing", ti)
         self.assertIn("visible: active && control.visible", ti)
         self.assertIn("when: control.visible && showing", ti)
+        # The two sides may come late and in any order: which of them shows is read from `side`, never turned over blindly.
+        self.assertNotIn("showing = !", ti)
+        self.assertEqual(ti.count("showing = flipable.side === Flipable."), 2)
 
     @unittest.skipIf(LAB is None, "5.4.0 QRC lab not present")
     def test_full_pack_build_and_translations(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "packs"
-            subprocess.run(
+            packs_once.run(
                 ["python3", str(BUILD_PACKS), "--qrc", str(LAB), "--out", str(out)],
                 check=True,
                 capture_output=True,

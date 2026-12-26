@@ -83,7 +83,6 @@ cp "$R"/tmp/mx-*.png "$W/" 2>/dev/null || true
 wait "$collection_pid" || { tail -n 8 "$W/$board-collection.log"; tail -n 8 "$W/$board-engine.log"; cat "$W/$board-quit-reason" 2>/dev/null || true; exit 1; }
 cat "$W/$board-collection.log"
 grep -aE 'X166 (CONFIG|TOUCH|CAROUSEL|SWEEP|PADS|STEMSEQ|ERROR|DONE)|X166 PASS\|(native Sweep|Sweep Type|Beat Jump preference)' "$W/$board-engine.log" | cut -c1-200 | head -n 40
-! grep -aq 'X166 ERROR|' "$W/$board-engine.log"
-! grep -aEq '(Pads|SweepFxSelectCarousel|ControlCenterTab)\.qml:[0-9]+: (TypeError|ReferenceError|Error:|Unable to assign)' "$W/$board-engine.log"
+if grep -aE 'X166 ERROR\||(Pads|SweepFxSelectCarousel|ControlCenterTab)\.qml:[0-9]+: (TypeError|ReferenceError|Error:|Unable to assign)' "$W/$board-engine.log" >&2; then exit 1; fi
 grep -aq 'X166 DONE|PASS|' "$W/$board-engine.log"
 echo "$board MIXSTREAM_NATIVE_PASS"

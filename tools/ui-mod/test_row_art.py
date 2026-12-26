@@ -104,6 +104,38 @@ function flush() {
     }
 }
 const root = {scScope: "deezer", scPlainTitle: s => s}
+const scArtLate = {left: 0, at: 0, restart() { this.at = now + 2500 }}
+"""
+
+# A page of ten slow covers: the gateway answers 404 after a second and a half, and each cover comes a little later. The list is not made again.
+LATE = """
+const rows = []
+for (let i = 0; i < 10; i++) rows.push({song: "Song " + i, artist: "A"})
+const urlOf = r => GATEWAY + "song=" + encodeURIComponent(r.song) + "&artist=" + encodeURIComponent(r.artist)
+const shown = new Set(), began = now
+let looks = -1
+function look() { // what the rows' bindings do when scArtMissGen moves
+    if (looks === root.scArtMissGen) return
+    looks = root.scArtMissGen
+    for (const r of rows) {
+        const row = {streamingProviderName: "Deezer", modelData: {albumArt: "", song: r.song, artist: r.artist}}, src = String(binding(row))
+        if (src.indexOf(GATEWAY) !== 0 || shown.has(src)) continue
+        count.art++
+        if (covers.has(src)) shown.add(src)
+        else { count.misses++; statusChanged(row, src, Image.Error) }
+    }
+    flush()
+}
+let last = -1
+for (let ms = 0; ms < 60000; ms += 250) {
+    now = began + ms
+    if (ms === 2000) for (const r of rows.slice(0, 5)) { covers.add(urlOf(r)); gen++ }
+    if (ms === 4500) for (const r of rows.slice(5, 9)) { covers.add(urlOf(r)); gen++ }
+    if (scArtLate.at && now >= scArtLate.at) { scArtLate.at = 0; late(); flush() }
+    look(); look()
+    if (last < 0 && shown.size === 9) last = ms
+}
+console.log(JSON.stringify({shown: shown.size, last, looksAtTheCount: count.gen, art: count.art}))
 """
 
 SCRIPT = """
@@ -120,8 +152,8 @@ function make(r) {
         if (covers.has(src)) loaded.add(src)
         else { count.misses++; status = Image.Error }
     }
-    completed()
-    statusChanged(src, status)
+    completed(row)
+    statusChanged(row, src, status)
     return {src, status}
 }
 function refresh() { const states = rows.map(make); flush(); return states }
@@ -157,16 +189,18 @@ console.log(JSON.stringify(out))
 """
 
 
-def run_rows() -> dict:
+def run_rows(script: str = SCRIPT) -> dict:
     text = patched()
     binding = handler(text, "source")
     status = handler(text, "onStatusChanged")
     completed = handler(text, "Component.onCompleted")
     js = HARNESS + services()
     js += f"function binding(row) {{ return {binding} }}\n"
-    js += f"function statusChanged(source, status) {{ {status} }}\n"
-    js += f"function completed() {{ {completed} }}\n"
-    r = subprocess.run(["node", "-e", js + SCRIPT], capture_output=True, text=True, timeout=30)
+    js += f"function statusChanged(row, source, status) {{ {status} }}\n"
+    js += f"function completed(row) {{ {completed} }}\n"
+    timer = bp.SERVICES_MAIN.split("id: scArtLate", 1)[1].split("onTriggered: {", 1)[1].split("\n\t\t}\n", 1)[0]
+    js += "with (root) { var late = function() { with (scArtLate) {" + timer.replace("restart()", "scArtLate.restart()") + "} } }\n"
+    r = subprocess.run(["node", "-e", js + script], capture_output=True, text=True, timeout=30)
     if r.returncode:
         raise AssertionError(r.stderr)
     return json.loads(r.stdout)
@@ -203,12 +237,74 @@ class RowArtTest(unittest.TestCase):
         self.assertEqual(got["missesSinceLearning"], 7, msg)
         self.assertEqual(got["afterLearning"]["art"], 0, msg)
 
+    def test_a_slow_cover_shows_without_the_list_being_made_again(self):
+        got = run_rows(LATE)
+        msg = json.dumps(got)
+        self.assertEqual(got["shown"], 9, msg)  # the tenth has none
+        self.assertLessEqual(got["last"], 7500, msg)
+        self.assertLessEqual(got["looksAtTheCount"], 8, msg)  # and then it is quiet
+        self.assertLessEqual(got["art"], 40, msg)
+
     def test_another_source_or_ten_minutes_ask_once_more(self):
         got = run_rows()
         msg = json.dumps(got)
         self.assertEqual(got["otherSource"]["misses"], 7, msg)
         self.assertEqual(got["otherSourceNext"]["misses"], 0, msg)
         self.assertEqual(got["tenMinutes"]["misses"], 7, msg)
+
+
+# A deck's picture, played with the pack's own lines: Engine names no cover, the gateway answers a slow one with 404 after a second and a
+# half, and only a request that says so (wait=1) gets it when it has come.
+DECK = r"""
+const Image = {Null: 0, Ready: 1, Loading: 2, Error: 3}, GATEWAY = "http://127.0.0.1:8080/v1/enginex/art?"
+const track = {SongLoaded: {state: true}, SongName: {string: ""}, ArtistName: {string: "A & B"}}
+const root = {scPlainTitle: s => s, scTr: p => track[p.split("/").pop()]}, covers = {}, asked = []
+let status = 0, source = "", shown = ""
+const image = {scArtTick: 0, scArtMissed: "", deckIndex: 1, albumArtPath: "", deckView: null}, albumArt = image
+const microDeck = {deckIndex: 1, loadedDeckAlbumArtPath: "", loadedDeckSongName: ""}
+const {functions, binding, missed} = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+eval("with (root) {" + functions + "}")
+const wanted = eval("(function () { return " + binding + " })"), failed = eval("(function () { with (image) {" + missed + "} })")
+function settle() { // what Qt does until nothing moves: the binding, the request, its answer, the handler
+    for (let n = 0; n < 20; n++) {
+        const next = wanted()
+        if (next === source) return
+        source = next; asked.push(source.replace(GATEWAY, "")); shown = ""
+        const song = /song=([^&]*)/.exec(source)[1], cover = covers[song]
+        const there = cover === "here" || (cover === "slow" && source.endsWith("&wait=1"))
+        status = there ? Image.Ready : Image.Error
+        if (there) shown = song
+        failed()
+    }
+    throw new Error("it never stops asking: " + asked)
+}
+const out = {}
+for (const [name, cover] of [["Slow", "slow"], ["Quick", "here"], ["None", ""], ["Slow", "here"]]) {
+    asked.length = 0; covers[name] = cover; track.SongName.string = name; settle(); out[name + " " + cover] = [shown, asked.length]
+}
+console.log(JSON.stringify(out))
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node runs the patched QML JavaScript")
+class DeckArtTest(unittest.TestCase):
+    def test_a_deck_gets_a_cover_that_is_slow_to_come(self):
+        patched()
+        functions = "".join(m[0] + f"root.{m[1]} = {m[1]}\n" for m in re.finditer(r"(?ms)^\tfunction (scDeckArt\w+)\(.*?\n\t\}\n", bp.SERVICES_MAIN))
+        for rel in ("DeckItem/AlbumArt.qml", "MicroDeck.qml"):
+            with self.subTest(rel):
+                lines = "\n".join(new for _old, new in _EDITS["Skins/EngineOS/UI/CompositeControls/Deck/" + rel]).splitlines()
+                binding = next(line for line in lines if "source: " in line and "root.scDeckArtUrl(" in line).split("source: ", 1)[1]
+                missed = next((line.split("onStatusChanged: ", 1)[1] for line in lines if "onStatusChanged: " in line), "")
+                run = subprocess.run(["node", "-e", DECK], input=json.dumps({"functions": functions, "binding": binding, "missed": missed}),
+                                     capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                got = json.loads(run.stdout)
+                self.assertEqual(got["Slow slow"], ["Slow", 2])
+                self.assertEqual(got["Quick here"], ["Quick", 1])
+                self.assertEqual(got["None "], ["", 2])  # and then it is quiet
+                self.assertEqual(got["Slow here"][0], "Slow")
+
 
 
 if __name__ == "__main__":

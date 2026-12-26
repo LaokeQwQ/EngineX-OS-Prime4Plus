@@ -76,6 +76,18 @@ static char *text(sqlite3 *db, const char *fmt, long long id) {
     return out;
 }
 
+static long long scalar_i64(sqlite3 *db, const char *column, long long id) {
+    char sql[256];
+    sqlite3_stmt *st;
+    snprintf(sql, sizeof sql, "SELECT %s FROM PerformanceData WHERE trackId = ?", column);
+    assert(sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK);
+    assert(sqlite3_bind_int64(st, 1, id) == SQLITE_OK);
+    assert(sqlite3_step(st) == SQLITE_ROW);
+    long long out = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return out;
+}
+
 // A stick at dir/media/<label> whose library is the bridge's schema, with uuid in Information
 // and, with snapshot, the bridge's snapshot naming snapshot as the library.
 static sqlite3 *stick(const char *label, const char *uuid, const char *snapshot) {
@@ -1098,7 +1110,10 @@ int main(int argc, char **argv) {
         // 1. Unstaged track with NO stage directory at all fills on demand over AF_UNIX and creates filled.jsonl with wr + wrnm.
         long long od1 = track(db, "../Contents/OnDemand1.mp3", 1, 1);
         out_id = 0;
+        clock_gettime(CLOCK_MONOTONIC, &a);
         const char *od_res = load_path(db, "../Contents/OnDemand1.mp3", -1, &out_id);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double healthy_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
         assert(starts(od_res, "filled on-demand (") && out_id == od1);
         assert(!strcmp(text(db, ROW, od1), FILLED));
         assert(mock.requests == 1);
@@ -1172,6 +1187,91 @@ int main(int argc, char **argv) {
         pthread_mutex_lock(&mock.mu);
         mock.delay_ms = 0;
         pthread_mutex_unlock(&mock.mu);
+
+        // 7b. r5's 1500 ms on-demand default is back (revert of 1e872d400 at the maintainer's
+        //     order, 2026-12-19). A cold rekordbox stick that answers in 300 ms or 1000 ms still
+        //     hands Engine its RBXA1 cue payload on the first load. Under 5.4.0.4's 75 ms default
+        //     both loads returned "ondemand fetch failed" and the deck showed no hot cues.
+        _Static_assert(SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS == 1500, "on-demand default must stay r5's 1500 ms");
+        {
+            static const struct {
+                const char *path, *key;
+                int delay_ms;
+            } cold[] = {
+                {"../Contents/OnDemandColdStick300.mp3", "contents/ondemandcoldstick300.mp3", 300},
+                {"../Contents/OnDemandColdStick1000.mp3", "contents/ondemandcoldstick1000.mp3", 1000},
+            };
+            char saved_key[sizeof mock.key];
+            pthread_mutex_lock(&mock.mu);
+            snprintf(saved_key, sizeof saved_key, "%s", mock.key);
+            pthread_mutex_unlock(&mock.mu);
+            for (size_t i = 0; i < sizeof cold / sizeof cold[0]; i++) {
+                long long cold_id = track(db, cold[i].path, 1, 1);
+                pthread_mutex_lock(&mock.mu);
+                mock.status = 200;
+                mock.delay_ms = cold[i].delay_ms;
+                snprintf(mock.key, sizeof mock.key, "%s", cold[i].key);
+                pthread_mutex_unlock(&mock.mu);
+                sc_rbs_ondemand_timeout_ms = 0; // 0 selects the compiled default
+                reqs_before = mock.requests;
+                out_id = 0;
+                clock_gettime(CLOCK_MONOTONIC, &a);
+                const char *cold_res = load_path(db, cold[i].path, -1, &out_id);
+                clock_gettime(CLOCK_MONOTONIC, &b);
+                double cold_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+                fprintf(stderr, "rekordbox on-demand cold stick %d ms: %s after %.1f ms (default %d ms)\n",
+                        cold[i].delay_ms, cold_res ? cold_res : "(null)", cold_ms, SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS);
+                assert(starts(cold_res, "filled on-demand (") && out_id == cold_id);
+                assert(!strcmp(text(db, ROW, cold_id), FILLED) && sqlite3_get_autocommit(db) == 1);
+                // The first PerformanceData read must already contain both the
+                // bridge's trackData and overview. If a short on-demand deadline
+                // falls back to Engine, this is zero and Engine starts analysis.
+                assert(scalar_i64(db, "length(trackData)", cold_id) > 0);
+                assert(scalar_i64(db, "length(overviewWaveFormData)", cold_id) > 0);
+                assert(mock.requests == reqs_before + 1);
+                assert(cold_ms >= cold[i].delay_ms - 5 && cold_ms < SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS + 300.0);
+            }
+            sc_rbs_ondemand_timeout_ms = 1500;
+            pthread_mutex_lock(&mock.mu);
+            mock.delay_ms = 0;
+            snprintf(mock.key, sizeof mock.key, "%s", saved_key);
+            pthread_mutex_unlock(&mock.mu);
+        }
+        fprintf(stderr, "rekordbox on-demand healthy: %.1f ms\n", healthy_ms);
+
+        // 7c. The ENGINEX_RB_ONDEMAND_TIMEOUT_MS override takes r5's 15000 ms cap again
+        //     (1e872d400 had cut it to 90 ms); a value past the cap is ignored.
+        {
+            const char *saved_sock_env = sc_rbs_ondemand_sock;
+            const char *saved_url_env = sc_rbs_ondemand_url;
+            pthread_mutex_lock(&sc_rbs_mu);
+            setenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS", "15000", 1);
+            sc_rbs_ondemand_env_init = 0;
+            sc_rbs_ondemand_timeout_ms = 1500;
+            sc_rbs_ondemand_load_env_locked();
+            assert(sc_rbs_ondemand_timeout_ms == 15000);
+            setenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS", "15001", 1);
+            sc_rbs_ondemand_env_init = 0;
+            sc_rbs_ondemand_timeout_ms = 1500;
+            sc_rbs_ondemand_load_env_locked();
+            assert(sc_rbs_ondemand_timeout_ms == 1500);
+            unsetenv("ENGINEX_RB_ONDEMAND_TIMEOUT_MS");
+            sc_rbs_ondemand_sock = saved_sock_env;
+            sc_rbs_ondemand_url = saved_url_env;
+            pthread_mutex_unlock(&sc_rbs_mu);
+        }
+
+        // An absent service is rejected before any socket wait.
+        long long od_absent = track(db, "../Contents/OnDemandAbsent.mp3", 1, 1);
+        const char *saved_sock = sc_rbs_ondemand_sock;
+        sc_rbs_ondemand_sock = "/tmp/enginex-rb-ondemand-absent.sock";
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        assert(!strcmp(load_path(db, "../Contents/OnDemandAbsent.mp3", -1, &out_id), "skipped (nothing staged for this library)"));
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        double absent_ms = (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+        assert(absent_ms < 50.0 && !strcmp(text(db, ROW, od_absent), INSERTED));
+        fprintf(stderr, "rekordbox on-demand absent: %.1f ms\n", absent_ms);
+        sc_rbs_ondemand_sock = saved_sock;
 
         // 8. RT thread safety guard (SCHED_RR): immediate bailout, 0 SQL, 0 IPC.
         long long od_rt = track(db, "../Contents/OnDemandRT.mp3", 1, 1);

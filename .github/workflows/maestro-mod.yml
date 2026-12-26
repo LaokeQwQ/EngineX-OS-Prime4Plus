@@ -1,0 +1,63 @@
+name: Maestro DMX Studio
+on:
+  # Only what the Mod is made of: the shared gateway and UI pack files change in most pull requests.
+  pull_request:
+    paths:
+      - .github/workflows/maestro-mod.yml
+      - docs/mods/src/dmx-studio/**
+      - docs/mods/src/helper/**
+      - docs/mods/src/modkit/**
+      - pkg/lighting/**
+      - pkg/webui/lighting_tag*.go
+      - tools/mods/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mod:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Test deck clock, OSC transport, MIDI and existing DMX
+        run: go test -timeout 120s -race ./docs/mods/src/dmx-studio ./docs/mods/src/helper ./pkg/mods
+      - name: Build the Maestro mod (own id maestro-dmx-studio) for both deck architectures
+        # The catalogue's version plus the run number: a deck upgrades a mod in place (keeping its
+        # settings) only when the new version is numerically newer.
+        run: |
+          version=$(python3 -c 'import sys; sys.path.insert(0, "tools/mods"); import build_official_mods as b; print(next(m["version"] for m in b.MODS if m.get("maestro")))')
+          python3 tools/mods/build_maestro_mod.py --version "$version.${GITHUB_RUN_NUMBER}" --out maestro-dmx-studio.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maestro-dmx-studio
+          path: maestro-dmx-studio.tar.gz
+      - name: Verify native Qt Quick panel
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb python3-pyqt5.qtquick qml-module-qtquick-controls2 qml-module-qtquick-layouts qml-module-qtquick-window2 qml-module-qtquick2
+          QT_QUICK_BACKEND=software xvfb-run -a /usr/bin/python3 tools/mods/check_maestro_panel.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maestro-qml-preview
+          path: maestro-*.png
+  gateway:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.3'
+      - name: Verify gateway ingestion and peer metadata
+        run: go test ./pkg/webui -run 'Test(Light|DeckClock|OwnForPeer|PeerClock|PeerIsAsked|NoLight|SlowLibrary|LibraryMarkers|MaestroMod)'
+      - name: Verify clock producer and Maestro Control Center entry
+        working-directory: tools/az01-packer
+        env:
+          # Other UI tests probe the optional firmware lab during module import.
+          ENGINEX_LAB: ${{ runner.temp }}/enginex-lab
+        run: |
+          node --version
+          python3 -m unittest -v -k test_deck_clock_feed_for_dmx_without_panel -k test_maestro_tab test_ui_mod

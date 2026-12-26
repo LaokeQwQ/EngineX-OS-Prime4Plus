@@ -24,7 +24,10 @@ import (
 
 // engineLoadShifts: Engine 5.3.0 moves a marked row when it loads it with a decoder (an MP3 by
 // 2292 samples) and clears the mark.
-var engineLoadShifts = []float64{0, 2292}
+var engineLoadShifts = []float64{0, EngineLoadShift}
+
+// EngineLoadShift is the furthest Engine's own correction moves a marked row, in samples.
+const EngineLoadShift = 2292
 
 // fastBase is what the insert left in a row: a OneLibrary export's hot cues, loops and
 // active-on-load loops without the file's offset, with Engine's mark.
@@ -265,6 +268,12 @@ func shiftedBy(base, row float64) bool {
 		}
 	}
 	return false
+}
+
+// AtInsertPlace reports that a deck's cue still is where the insert put it (base), or where Engine's own correction moved it:
+// not before the track's start, where some are cut to.
+func AtInsertPlace(base, row float64) bool {
+	return shiftedBy(base, row) || row == 0 && base <= EngineLoadShift
 }
 
 func loopAt(slot []byte) (start, end float64, set []byte) {

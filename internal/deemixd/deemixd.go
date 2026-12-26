@@ -79,6 +79,7 @@ type queueRequest struct {
 	Bitrate    int    `json:"bitrate"`
 	Quality    string `json:"quality"`
 	AllowLossy bool   `json:"allowLossy"`
+	First      bool   `json:"first"` // a deck waits for it: see run
 }
 
 type job struct {
@@ -101,24 +102,22 @@ type daemon struct {
 	stateDir, downloadDir string
 	hc                    *http.Client
 	download              downloadFunc
-	login                 func(context.Context, string) (*deezer.Session, error)
+	sessions              *deezerSessions
 	ctx                   context.Context
-	sem                   chan struct{}
+	sem                   chan struct{}            // the row: one download at a time, in the order they were asked for
+	front                 chan struct{}            // one place beside it, for what a deck waits for
+	raised                map[string]chan struct{} // by job: closed when a deck waits for it
 	mu                    sync.Mutex
 	jobs                  map[string]job
 	order                 []string
 	wg                    sync.WaitGroup
 	cleaned               bool
-	sessionMu             sync.Mutex
-	sessionARL            string
-	session               *deezer.Session
-	sessionWait           map[string]*sessionLoginCall
+	signingIn             bool
 }
 
 func newDaemon(ctx context.Context, stateDir, downloadDir string) *daemon {
-	d := &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, login: deezer.Login}
-	d.download = d.downloadDirect
-	return d
+	sessions := newDeezerSessions()
+	return &daemon{stateDir: stateDir, downloadDir: downloadDir, ctx: ctx, sessions: sessions, download: sessions.track}
 }
 
 func (d *daemon) httpClient() *http.Client {
@@ -133,7 +132,7 @@ func (d *daemon) httpClient() *http.Client {
 // ensureActiveLocked allocates worker/queue state only when the first download is enqueued.
 func (d *daemon) ensureActiveLocked() {
 	if d.sem == nil {
-		d.sem = make(chan struct{}, maxConcurrentDownloads)
+		d.sem, d.front, d.raised = make(chan struct{}, 1), make(chan struct{}, 1), make(map[string]chan struct{})
 	}
 	if d.jobs == nil {
 		d.jobs = make(map[string]job)
@@ -146,7 +145,10 @@ func (d *daemon) reset() {
 		d.hc.CloseIdleConnections()
 		d.hc = nil
 	}
-	d.sem = nil
+	d.sem, d.front, d.raised = nil, nil, nil
+	if d.sessions != nil {
+		d.sessions.drop(nil)
+	}
 	d.jobs = nil
 	d.order = nil
 	d.cleaned = false
@@ -244,6 +246,34 @@ func (e *EmbeddedServer) ActiveAllocations() bool {
 		return false
 	}
 	return e.d.activeAllocations()
+}
+
+// SignIn has the Deezer account ready for the first song, in the background, when a DJ opens a list of it. Nothing is asked
+// while a session is kept, and a failure says nothing: the song's own sign-in will.
+func (e *EmbeddedServer) SignIn() {
+	if e == nil || e.d == nil {
+		return
+	}
+	d := e.d
+	d.mu.Lock()
+	if d.ctx.Err() != nil || d.signingIn {
+		d.mu.Unlock()
+		return
+	}
+	d.signingIn = true
+	d.wg.Add(1)
+	d.mu.Unlock()
+	go func() {
+		defer d.wg.Done()
+		ctx, cancel := context.WithTimeout(d.ctx, 30*time.Second)
+		defer cancel()
+		if arl, err := d.credentials(ctx); err == nil {
+			_, _, _ = d.sessions.get(ctx, arl)
+		}
+		d.mu.Lock()
+		d.signingIn = false
+		d.mu.Unlock()
+	}()
 }
 
 // Shutdown stops the listener, cancels active downloads, releases queue/HTTP buffers,
@@ -525,6 +555,7 @@ func (d *daemon) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /api/queue", d.enqueue)
 	mux.HandleFunc("GET /api/queue/{id}", d.poll)
+	mux.HandleFunc("POST /api/queue/{id}/first", d.raise)
 	return mux
 }
 
@@ -603,18 +634,21 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 	j := job{ID: hex.EncodeToString(nonce[:]), State: "downloading", Progress: 0.1}
 	d.mu.Lock()
 	d.ensureActiveLocked()
-	if !d.cleaned {
-		_ = cleanupPartials(d.downloadDir)
-		d.cleaned = true
+	cleanNeeded := !d.cleaned
+	d.cleaned = true
+	sem, front, raised := d.sem, d.front, make(chan struct{})
+	most := maxPending
+	if req.First {
+		close(raised)
+		most += 4 // a full row does not turn a deck away
 	}
-	sem := d.sem
 	pending := 0
 	for _, x := range d.jobs {
 		if x.State == "downloading" {
 			pending++
 		}
 	}
-	if pending >= maxPending {
+	if pending >= most {
 		d.mu.Unlock()
 		respond(w, 429, map[string]string{"error": "download queue full"})
 		return
@@ -624,16 +658,17 @@ func (d *daemon) enqueue(w http.ResponseWriter, r *http.Request) {
 		for i, id := range d.order {
 			if d.jobs[id].State != "downloading" {
 				delete(d.jobs, id)
+				delete(d.raised, id)
 				d.order = append(d.order[:i], d.order[i+1:]...)
 				break
 			}
 		}
 	}
-	d.jobs[j.ID] = j
+	d.jobs[j.ID], d.raised[j.ID] = j, raised
 	d.order = append(d.order, j.ID)
 	d.mu.Unlock()
 	d.wg.Add(1)
-	go func() { defer d.wg.Done(); d.run(j.ID, trackID, opts, sem) }()
+	go func() { defer d.wg.Done(); d.run(j.ID, trackID, opts, sem, front, raised) }()
 	respond(w, http.StatusAccepted, j)
 }
 
@@ -652,17 +687,48 @@ func (d *daemon) poll(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, j)
 }
 
-func (d *daemon) run(id, trackID string, opts deezer.DownloadOptions, sem chan struct{}) {
+// raise is told when a deck waits for a job that is in the row already (a Stems tap, then LOAD on the same track).
+func (d *daemon) raise(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	raised, ok := d.raised[id]
+	if !ok {
+		respond(w, 404, map[string]string{"error": "unknown job"})
+		return
+	}
+	select {
+	case <-raised:
+	default:
+		close(raised)
+	}
+	respond(w, 200, d.jobs[id])
+}
+
+// run waits for the job's turn and downloads it. Jobs go one at a time, in the order they were asked for. A job a deck waits for has one more
+// place: a LOAD used to stand behind every Stems tap and offline download before it, longer than Engine waits for a track.
+func (d *daemon) run(id, trackID string, opts deezer.DownloadOptions, sem, front, raised chan struct{}) {
+	ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
+	defer cancel()
 	var path string
 	var err error
+	turn := sem
 	select {
 	case sem <- struct{}{}:
-		defer func() { <-sem }()
-		ctx, cancel := context.WithTimeout(d.ctx, 10*time.Minute)
-		defer cancel()
+	case <-raised:
+		select {
+		case sem <- struct{}{}:
+		case front <- struct{}{}:
+			turn = front
+		case <-ctx.Done():
+			turn, err = nil, ctx.Err()
+		}
+	case <-ctx.Done():
+		turn, err = nil, ctx.Err()
+	}
+	if turn != nil {
+		defer func() { <-turn }()
 		path, err = d.fetch(ctx, trackID, opts)
-	case <-d.ctx.Done():
-		err = d.ctx.Err()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -734,86 +800,68 @@ func (d *daemon) fetch(ctx context.Context, trackID string, opts deezer.Download
 	return path, nil
 }
 
-func (d *daemon) cachedSession(ctx context.Context, arl string) (*deezer.Session, bool, error) {
-	for {
-		d.sessionMu.Lock()
-		if d.session != nil && d.sessionARL == arl {
-			s := d.session
-			d.sessionMu.Unlock()
-			return s, true, nil
-		}
-		if call := d.sessionWait[arl]; call != nil {
-			d.sessionMu.Unlock()
-			select {
-			case <-call.done:
-				if call.err != nil && ctx.Err() == nil && errors.Is(call.err, context.Canceled) {
-					continue
-				}
-				return call.s, call.err == nil, call.err
-			case <-ctx.Done():
-				return nil, false, ctx.Err()
-			}
-		}
-		call := &sessionLoginCall{done: make(chan struct{})}
-		if d.sessionWait == nil {
-			d.sessionWait = make(map[string]*sessionLoginCall)
-		}
-		d.sessionWait[arl] = call
-		login := d.login
-		d.sessionMu.Unlock()
+// deezerSessions keeps the account signed in between songs. Every song used to sign in first, one more question to
+// Deezer before a LOAD even began (#475).
+type deezerSessions struct {
+	login    func(context.Context, string) (*deezer.Session, error)
+	download func(*deezer.Session, context.Context, string, string, deezer.DownloadOptions) (string, error)
 
-		if login == nil {
-			login = deezer.Login
-		}
-		s, err := login(ctx, arl)
-
-		d.sessionMu.Lock()
-		if err == nil {
-			if d.session != nil && d.session != s {
-				d.session.CloseIdleConnections()
-			}
-			d.session = s
-			d.sessionARL = arl
-		}
-		if d.sessionWait[arl] == call {
-			delete(d.sessionWait, arl)
-		}
-		call.s = s
-		call.err = err
-		close(call.done)
-		d.sessionMu.Unlock()
-		if err != nil {
-			return nil, false, err
-		}
-		return s, false, nil
-	}
+	mu      sync.Mutex
+	arl     string
+	session *deezer.Session
+	since   time.Time
 }
 
-func (d *daemon) invalidateSession(s *deezer.Session) {
-	d.sessionMu.Lock()
-	if d.session == s {
-		d.session.CloseIdleConnections()
+// sessionKept is how long a sign-in is used again. Deezer's own tokens in it live for hours.
+const sessionKept = 30 * time.Minute
+
+func newDeezerSessions() *deezerSessions {
+	return &deezerSessions{login: deezer.Login, download: (*deezer.Session).DownloadTrack}
+}
+
+// get is the account's session; kept says that it was signed in before this call.
+func (d *deezerSessions) get(ctx context.Context, arl string) (s *deezer.Session, kept bool, err error) {
+	d.mu.Lock()
+	defer d.mu.Unlock() // two songs at once: the second waits for the first one's sign-in
+	if d.session != nil && d.arl == arl && time.Since(d.since) < sessionKept {
+		return d.session, true, nil
+	}
+	d.session = nil
+	if s, err = d.login(ctx, arl); err != nil {
+		return nil, false, err
+	}
+	d.arl, d.session, d.since = arl, s, time.Now()
+	return s, false, nil
+}
+
+func (d *deezerSessions) drop(s *deezer.Session) {
+	d.mu.Lock()
+	if s == nil || d.session == s { // nil: whichever is kept
 		d.session = nil
-		d.sessionARL = ""
 	}
-	d.sessionMu.Unlock()
+	d.mu.Unlock()
 }
 
-func (d *daemon) downloadDirect(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
-	session, reused, err := d.cachedSession(ctx, arl)
+func (d *deezerSessions) track(ctx context.Context, arl, trackID, dst string, opts deezer.DownloadOptions) (string, error) {
+	s, kept, err := d.get(ctx, arl)
 	if err != nil {
 		return "", err
 	}
-	format, err := session.DownloadTrack(ctx, trackID, dst, opts)
-	if err != nil && reused && ctx.Err() == nil && deezer.IsAuthError(err) {
-		d.invalidateSession(session)
-		session, _, err = d.cachedSession(ctx, arl)
-		if err != nil {
-			return "", err
-		}
-		return session.DownloadTrack(ctx, trackID, dst, opts)
+	format, err := d.download(s, ctx, trackID, dst, opts)
+	var line *url.Error
+	var transfer deezer.TransferError
+	if err == nil || ctx.Err() != nil || errors.As(err, &line) || errors.As(err, &transfer) {
+		return format, err // done, or the line's fault: the session is as good as before
 	}
-	return format, err
+	d.drop(s)
+	if !kept {
+		return format, err
+	}
+	// Deezer may have ended the kept session: once more with a new one.
+	if s, _, err = d.get(ctx, arl); err != nil {
+		return "", err
+	}
+	return d.download(s, ctx, trackID, dst, opts)
 }
 
 func readObject(path string) (map[string]json.RawMessage, error) {

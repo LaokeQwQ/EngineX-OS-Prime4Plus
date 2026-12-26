@@ -1,0 +1,156 @@
+# The Stems helper as a DJ meets it: a new computer, the newest Python, a stick plugged in. In December 2026 the newest Python was too new for one
+# package of the model, and nobody could install the helper on Windows any more: no test that runs on our own machines can see that.
+# Runs when the helper changes, and by hand before every release.
+name: Stems helper on real computers
+
+on:
+  push:
+    paths:
+      - 'tools/stems/**'
+      - '.github/workflows/stems-helper.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stems-helper-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        newest: ['can', 'cannot'] # cannot: a day on which the newest Python has no scipy yet and the one before no PyTorch
+    name: windows, the newest Python ${{ matrix.newest }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A stick
+        shell: powershell
+        run: |
+          $f = "$env:RUNNER_TEMP\stick.vhd"
+          @("create vdisk file=`"$f`" maximum=1500 type=expandable", "select vdisk file=`"$f`"", "attach vdisk", "create partition primary", 'format fs=fat32 quick label="DJ STICK"', "assign letter=S") | Set-Content -Encoding ascii "$env:RUNNER_TEMP\stick.txt"
+          diskpart /s "$env:RUNNER_TEMP\stick.txt"
+          $PSVersionTable.PSVersion
+          py.exe -0p
+          $v = @([regex]::Matches((py.exe -0p) -join ' ', '-V:(3\.\d+)') | ForEach-Object { $_.Groups[1].Value })
+          $want = $v[0]
+          if ('${{ matrix.newest }}' -eq 'cannot') {
+            "scipy==0.0.1; python_version == '$($v[0])'", "torch==0.0.1; python_version == '$($v[1])'" | Set-Content -Encoding ascii "$env:RUNNER_TEMP\not-yet.txt"
+            "PIP_CONSTRAINT=$env:RUNNER_TEMP\not-yet.txt" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+            $want = $v[2]
+          }
+          "WANT=$want" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Three songs on it
+        shell: cmd
+        run: python -m pip install -q numpy pywinpty && python tools\stems\real_run.py stick S:\
+      - name: What there is to do, asked by two windows at once (Windows PowerShell 5.1; installs what is needed)
+        shell: cmd
+        run: python tools\stems\real_run.py twice cmd.exe /c tools\stems\run-home-worker.bat -Drive S:\ -List
+      - name: The Python it works with, and nothing left lying about
+        shell: cmd
+        run: dir %USERPROFILE%\.enginex-stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -c "import os, sys; assert '%%d.%%d' %% sys.version_info[:2] == '%WANT%', sys.version; print(os.listdir(os.path.expanduser('~/.enginex-stems'))); assert [n for n in os.listdir(os.path.expanduser('~/.enginex-stems')) if n.startswith('venv')] == ['venv']"
+      - name: Make their Stems
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive S:\
+      - name: The files
+        shell: cmd
+        run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3'
+      - name: The question, and somebody presses Enter
+        shell: cmd
+        run: python tools\stems\real_run.py ask S:\ cmd.exe /c tools\stems\run-home-worker.bat
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: In the network, a unit sends two songs at once
+        shell: cmd
+        run: >-
+          go build -o tools\stems\enginex-stemsd.exe ./cmd/enginex-stemsd &&
+          %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py network S:\ 127.0.0.1:17890 cmd.exe /c tools\stems\run-home-worker.bat demucs
+      - name: Over the internet, for a unit that is somewhere else
+        if: matrix.newest == 'can'
+        shell: cmd
+        run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py somewhere cmd.exe /c tools\stems\run-home-worker.bat -WithTunnel'
+      - name: The same songs in High, as a DJ asks for it (#576)
+        if: matrix.newest == 'can'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -HighQuality -Drive S:\ -Better | Tee-Object -Variable said
+          if (-not ($said -match 'Quality: High')) { throw 'not High' }
+          $made = @(Get-Content 'S:\Engine Library\.enginex\stems\made.tsv' | Select-String -SimpleMatch 'htdemucs_ft')
+          if ($made.Count -ne 3) { throw "$($made.Count) High ones" }
+      - name: The files once more, and the program's own tests
+        shell: cmd
+        run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3 && cd tools\stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -m unittest test_drive_stems'
+
+  mac-and-linux:
+    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+        python: ['3.x', '3.13'] # the newest there is, and one that everything is ready-made for
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          check-latest: true
+      - name: A stick with three songs
+        run: |
+          if [ "$(uname -s)" = Darwin ]; then
+            hdiutil create -size 1500m -fs ExFAT -volname "DJ STICK" -type SPARSE "$RUNNER_TEMP/stick" && hdiutil attach "$RUNNER_TEMP/stick.sparseimage"
+            echo "STICK=/Volumes/DJ STICK" >> "$GITHUB_ENV"; stick="/Volumes/DJ STICK"
+          else
+            truncate -s 1500M "$RUNNER_TEMP/stick" && mkfs.vfat -F 32 "$RUNNER_TEMP/stick" >/dev/null
+            stick="/media/$USER/DJ STICK"; echo "STICK=$stick" >> "$GITHUB_ENV"
+            sudo mkdir -p "$stick" && sudo mount -o "loop,uid=$(id -u),gid=$(id -g),iocharset=utf8" "$RUNNER_TEMP/stick" "$stick"
+          fi
+          python3 --version; python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q numpy pexpect
+          "$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py stick "$stick"
+      - name: What there is to do, asked by two windows at once (installs what is needed)
+        run: |
+          python3 tools/stems/real_run.py twice sh tools/stems/run-home-worker.command --drive "$STICK" --list
+          ls ~/.enginex-stems; test ! -e ~/.enginex-stems/installing
+      - name: Make their Stems
+        run: sh tools/stems/run-home-worker.command --drive "$STICK"
+      - name: The files
+        run: ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
+      - name: The question, and somebody presses Enter
+        run: '"$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py ask "$STICK" sh tools/stems/run-home-worker.command'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: In the network, a unit sends two songs at once
+        run: |
+          go build -o tools/stems/enginex-stemsd ./cmd/enginex-stemsd
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/run-home-worker.command demucs
+      - name: Over the internet, for a unit that is somewhere else
+        if: matrix.python == '3.13'
+        run: ~/.enginex-stems/venv/bin/python tools/stems/real_run.py somewhere sh tools/stems/run-home-worker.command --with-tunnel
+      - name: The same songs in High, as a DJ asks for it (#576)
+        if: matrix.python == '3.13'
+        run: |
+          sh tools/stems/run-home-worker.command --high-quality --drive "$STICK" --better | tee "$RUNNER_TEMP/high.txt"
+          grep -q 'Quality: High' "$RUNNER_TEMP/high.txt"
+          test "$(grep -c htdemucs_ft "$STICK/Engine Library/.enginex/stems/made.tsv")" = 3
+      - name: The files once more, and the program's own tests
+        run: |
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
+          test -z "$(find "$STICK/Engine Library" -name '._*')"
+          cd tools/stems && ~/.enginex-stems/venv/bin/python -m unittest test_drive_stems test_launcher_drive test_launcher_python

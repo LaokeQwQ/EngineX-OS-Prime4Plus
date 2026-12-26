@@ -37,7 +37,7 @@
 #include "sql_match.h"
 
 // What the hook shares with pkg/rbstate. test_rekordbox_stage.py holds them to the Go source.
-#define SC_RBS_RULES 7                         // rbstate.Rules: a line of other rules is another build's
+#define SC_RBS_RULES 9                         // rbstate.Rules: a line of other rules is another build's
 #define SC_RBS_INDEX "index.jsonl"             // the stage's index (rbstate stageIndex)
 #define SC_RBS_SNAPSHOT ".rb-bridge-snapshot"  // beside m.db (rbstate.SnapshotName)
 #define SC_RBS_SNAPSHOT_MAGIC "RBS2 "          // its first line: the magic, then the header's JSON
@@ -642,14 +642,19 @@ static int sc_rbs_find(struct sc_rbs_stage *s, const char *key, int by_rel, off_
 
 // --- the library behind Engine's connection ---------------------------------------------------
 
+// Connection retry intervals are elapsed time. Real time may jump when the
+// player first synchronizes its clock; keep it only for the journal below.
 static long long sc_rbs_mono_ns(void);
+static long long sc_rbs_retry_seconds(void) {
+    return sc_rbs_mono_ns() / 1000000000LL;
+}
 
 struct sc_rbs_conn {
     void *db;
     char main[PATH_MAX];
-    int is_net;        // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
-    int known;         // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
-    long long checked; // monotonic seconds (sc_rbs_mono_ns() / 1000000000LL): a -1 is looked at again after sc_rbs_recheck seconds
+    int is_net;     // 1: Engine Link remote library (net://<peer-uuid>/<vol>/.../m.db)
+    int known;      // local: 1=snapshot uuid, -1=no snapshot; remote: 0=unchecked, 1=ok, -1=bad/ro/unsupported
+    long long checked; // a -1 is looked at again after sc_rbs_recheck seconds
     char uuid[SC_RBS_TEXT];
     unsigned long long touched;
 };
@@ -774,7 +779,7 @@ static struct sc_rbs_conn *sc_rbs_conn_of(void *db, const char *main) {
         snprintf(c->main, sizeof c->main, "%s", main);
     }
     c->touched = ++sc_rbs_clock;
-    const long long now = sc_rbs_mono_ns() / 1000000000LL;
+    const long long now = sc_rbs_retry_seconds();
     if (is_net) {
         if (c->known < 0 && now - c->checked >= sc_rbs_recheck) c->known = 0;
     } else if (!c->known || (c->known < 0 && now - c->checked >= sc_rbs_recheck)) {
@@ -797,7 +802,7 @@ static void sc_rbs_conn_mark_bad(void *db, const char *main) {
     pthread_mutex_lock(&sc_rbs_mu);
     struct sc_rbs_conn *c = sc_rbs_conn_of(db, main);
     c->known = -1;
-    c->checked = sc_rbs_mono_ns() / 1000000000LL;
+    c->checked = sc_rbs_retry_seconds();
     pthread_mutex_unlock(&sc_rbs_mu);
 }
 

@@ -74,7 +74,7 @@ Item {
                                 if (!swMaster && txt === "Master Soft Clipper") swMaster = o
                                 if (!swAutoGain && txt === "Auto-Gain") swAutoGain = o
                                 if (!swSpotify && txt === "Spotify") swSpotify = o
-                                if (!swSoundCloud && txt === "SoundCloud") swSoundCloud = o
+                                if (!swSoundCloud && txt === "SoundCloud (EngineX)") swSoundCloud = o
                                 if (!swDeezer && txt === "Deezer") swDeezer = o
                                 if (!swCue && txt === "Cue Countdown") swCue = o
                                 if (!swRemote && o.parent.objectName === "EngineX_RemoteAccess") swRemote = o

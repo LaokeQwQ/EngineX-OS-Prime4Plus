@@ -1447,3 +1447,58 @@ func TestDisplayPeerTrackOnOwnDrive(t *testing.T) {
 		t.Fatalf("a track that is not on this deck got a key: %+v", got)
 	}
 }
+
+// The lane asks for its small waveform once. Its player had said nothing for a moment right then, the picture was refused, and the
+// strip under the playing deck stayed empty until the next song.
+func TestALanePictureWaitsForAPlayerThatIsSilentForAMoment(t *testing.T) {
+	oldRole := fourDeckRolePath
+	fourDeckRolePath = filepath.Join(t.TempDir(), "role")
+	defer func() { fourDeckRolePath = oldRole }()
+	os.WriteFile(fourDeckRolePath, []byte("13"), 0600)
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+	uiPost(t, srv.URL, "fourDeckWaveform=1&shadowMode=cdj")
+	p := peerDeck{deckState: deckState{Deck: 2, Key: "track-a", Title: "A"}, ip: "192.0.2.1", at: time.Now()}
+	a := testDisplayAsset()
+	a.Artwork = []byte("\x89PNG\r\n\x1a\n")
+	wave, _ := renderShadowWave(a.Overview, 8, 32)
+	s.shadow.display.mu.Lock()
+	s.shadow.display.entries = map[string]*shadowDisplayEntry{displayPeerID(p): {asset: a, wave: wave, overview: wave}}
+	s.shadow.display.mu.Unlock()
+	ask := func(ctx context.Context, what string) int {
+		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/v1/enginex/shadow/"+what, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	q := "?deck=2&key=" + url.QueryEscape(displayTrackKey(p))
+	answers := make(chan int, 2)
+	for _, what := range []string{"waveform.png" + q + "&overview=1", "artwork" + q} {
+		go func() { answers <- ask(t.Context(), what) }()
+	}
+	time.Sleep(400 * time.Millisecond) // not on the lane yet
+	s.shadow.mu.Lock()
+	p.at = time.Now()
+	s.shadow.peerDecks = map[int]peerDeck{2: p}
+	s.shadow.mu.Unlock()
+	for range 2 {
+		if code := <-answers; code != 200 {
+			t.Errorf("a picture of a deck that spoke again: %d", code)
+		}
+	}
+	// Another song's picture never comes, and one nobody wants any more ends at once.
+	if code := ask(t.Context(), "waveform.png?deck=2&key=another"); code != 404 {
+		t.Errorf("another song: %d", code)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if code := ask(ctx, "waveform.png?deck=2&key=another"); code != 0 || time.Since(began) > time.Second {
+		t.Errorf("an unwanted picture: %d after %v", code, time.Since(began))
+	}
+}

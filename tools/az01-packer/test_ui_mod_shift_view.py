@@ -1,6 +1,7 @@
 """#99: exercise the generated hardware handlers and five saved views together."""
 import json
 import legacy_names as legacy
+import packs_once
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,13 +13,14 @@ QRC = legacy.lab_path() / '5.4.0/qrc'
 
 
 class ShiftViewTest(unittest.TestCase):
+    @unittest.skipUnless(QRC.is_dir(), "needs the stock 5.4.0 QML of the firmware lab")
     def test_hardware_cycle_in_every_board_policy_and_restart(self):
         self.assertIsNotNone(shutil.which('node'), 'Node is required for the view fixture')
         if not QRC.is_dir():
             self.skipTest(f'5.4.0 QRC fixture not available: {QRC}')
         with tempfile.TemporaryDirectory() as tmp:
             packs = Path(tmp) / 'packs'
-            built = subprocess.run([
+            built = packs_once.run([
                 'python3', str(REPO / 'tools/ui-mod/build_packs.py'),
                 '--qrc', str(QRC), '--out', str(packs),
             ], capture_output=True, text=True)

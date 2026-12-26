@@ -557,16 +557,19 @@ func TestCDJMediaListsAndLoadsWithItsAnalysis(t *testing.T) {
 	if !strings.Contains(strings.Join(ui.Sources, ","), rekordboxScope) || ui.RekordboxName != "CDJ-3000" {
 		t.Fatalf("source for the CDJ's media: %+v", ui)
 	}
-	var lists tidalList
-	tidalGet(t, e.base, "/v1/users/1/playlists", 200, &lists)
-	var got []string
-	for _, raw := range lists.Items {
-		var p tidalPlaylist
-		json.Unmarshal(raw, &p)
-		got = append(got, p.Title)
-	}
-	if !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|CDJ-3000 #2 USB / Folder / Nested / 同名") {
+	// The medium shows its top level next to its name, and its folders open one at a time.
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks|▸ CDJ-3000 #2 USB / Folder") {
 		t.Fatalf("lists: %v", got)
+	}
+	e.open(t, "▸ CDJ-3000 #2 USB / Folder")
+	e.open(t, "▸ Nested")
+	if got := e.playlistTitles(t); strings.Join(got, "|") != "← Back|同名" {
+		t.Fatalf("inside the folders: %v", got)
+	}
+	e.open(t, "← Back")
+	e.open(t, "← Back")
+	if got := e.playlistTitles(t); !strings.Contains(strings.Join(got, "|"), "CDJ-3000 #2 USB / Tracks") {
+		t.Fatalf("back at the top: %v", got)
 	}
 	// The fixture's CDJ analysed only its WAV; its FLAC gets the same analysis files.
 	key := rbxMediaKey("127.63.0.7", 3)
@@ -608,7 +611,9 @@ func TestCDJMediaListsAndLoadsWithItsAnalysis(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "two.flac")
 	os.WriteFile(src, testfixture.FLAC(), 0o644)
 	rbxHeader(src, &want)
-	p, _ := enginedb.EncodePerformance(want, a)
+	// A CDJ's track is read on demand while the deck waits for it: the exact source grid
+	// (Rules 9 fitting belongs to rb-bridge's background import of a stick in this deck).
+	p, _ := enginedb.EncodePerformanceOnDemand(want, a)
 	if len(blobs) != 5 || len(p.Beats) == 0 || len(p.QuickCues) == 0 || !bytes.Equal(blobs[2], p.Beats) || !bytes.Equal(blobs[3], p.QuickCues) || !bytes.Equal(blobs[1], p.Overview) {
 		t.Fatalf("the CDJ's analysis is not what its ANLZ files give: %d blobs", len(blobs))
 	}
@@ -948,7 +953,7 @@ func TestRekordboxAnalysisCacheEnforcesBudgetAcrossDisjointPlaylists(t *testing.
 	rbxCacheMu.Unlock()
 
 	writeBundle := func(id int64, hexAlias string, age time.Time) {
-		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true)
+		rbxStoreAnalysis(id, tr, a, rbxFingerprint{byte(id)}, true, false)
 		out := rbxAnalysisPath(id)
 		_ = os.Link(out+".perf", filepath.Join(rbxAnalysisDir, hexAlias+".perf"))
 		_ = rbxWriteCache(filepath.Join(rbxAnalysisDir, strconv.FormatInt(id, 10)+".cover"), []byte("cover-bytes"))

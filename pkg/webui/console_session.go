@@ -14,6 +14,7 @@ import (
 
 const (
 	consoleSessionTTL   = 30 * 24 * time.Hour
+	consoleSessionDay   = 24 * time.Hour // a sign-in in use is made longer once a day
 	maxConsoleSessions  = 64
 	consoleSessionsFile = "console-sessions.json"
 	consoleTokenPrefix  = "s."
@@ -22,7 +23,7 @@ const (
 // consoleSessions are the console sign-ins. Each browser that signs in gets a random token in
 // its cookie, so the access code itself crosses the network only on the sign-in form. Only a
 // SHA-256 of each token is kept, in the state directory, so a restart keeps browsers signed
-// in. A sign-in lasts 30 days; the oldest is dropped beyond 64.
+// in. A sign-in lasts for 30 days after its last use; the oldest is dropped beyond 64.
 type consoleSessions struct {
 	mu     sync.Mutex
 	loaded bool
@@ -125,4 +126,48 @@ func (c *consoleSessions) valid(dir, token string) bool {
 		return false
 	}
 	return ok
+}
+
+// renew makes a sign-in that is in use last 30 days from now, once a day. It reports whether it did: the browser's cookie has
+// to last as long.
+func (c *consoleSessions) renew(dir, token string) bool {
+	h, now := consoleTokenHash(token), time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked(dir)
+	exp, ok := c.m[h]
+	if !ok || exp.Sub(now) > consoleSessionTTL-consoleSessionDay {
+		return false
+	}
+	c.m[h] = now.Add(consoleSessionTTL)
+	c.saveLocked(dir)
+	return true
+}
+
+// count is how many browsers are signed in.
+func (c *consoleSessions) count(dir string) int {
+	now, n := time.Now(), 0
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked(dir)
+	for _, exp := range c.m {
+		if !now.After(exp) {
+			n++
+		}
+	}
+	return n
+}
+
+// keepOnly signs every browser out but the one with this token.
+func (c *consoleSessions) keepOnly(dir, token string) {
+	h := consoleTokenHash(token)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.loadLocked(dir)
+	for other := range c.m {
+		if other != h {
+			delete(c.m, other)
+		}
+	}
+	c.saveLocked(dir)
 }

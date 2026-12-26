@@ -31,7 +31,7 @@ func TestConsoleCookieIsASessionNotTheCode(t *testing.T) {
 	}
 	cookieOf := func(w *httptest.ResponseRecorder) string {
 		for _, c := range w.Result().Cookies() {
-			if c.Name == "stream_sync" {
+			if strings.HasPrefix(c.Name, "stream_sync") {
 				return c.Value
 			}
 		}

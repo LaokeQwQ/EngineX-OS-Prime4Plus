@@ -190,11 +190,12 @@ func TestRetryExportWakesOnProlinkWakeSignal(t *testing.T) {
 // our decks asks the CDJ for the link's master again.
 func TestLinkMasterAskedAgainFromAnotherDeck(t *testing.T) {
 	root := t.TempDir()
+	lan := ownNet(t)
 	testfixture.Export(t, root)
-	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 64, 0, 3), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 3}, DBAddr: "127.64.0.3:0", PortmapAddr: "127.64.0.3:0", DiscoveryAddr: "127.64.0.3:0", StatusAddr: "127.64.0.3:0", AnnounceAddr: "127.64.0.3:9", ProbeDuration: 20 * time.Millisecond}}
+	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: lan.ip(3), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 3}, DBAddr: lan.at(3, 0), PortmapAddr: lan.at(3, 0), DiscoveryAddr: lan.at(3, 0), StatusAddr: lan.at(3, 0), AnnounceAddr: lan.at(3, 9), ProbeDuration: 20 * time.Millisecond}}
 	s := New(cfg, nil)
 	defer s.Close()
-	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 64, 0, 4), Port: 50001})
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(4), Port: 50001})
 	if err != nil {
 		t.Skip("beat port:", err)
 	}
@@ -208,7 +209,7 @@ func TestLinkMasterAskedAgainFromAnotherDeck(t *testing.T) {
 		}
 	}
 	prolinkMu.Lock()
-	postedDevices[s] = map[string]prolink.Device{"2": {Number: 2, Name: "CDJ-3000", Address: "127.64.0.4", Master: true, LastSeen: time.Now()}}
+	postedDevices[s] = map[string]prolink.Device{"2": {Number: 2, Name: "CDJ-3000", Address: lan.host(4), Master: true, LastSeen: time.Now()}}
 	prolinkMu.Unlock()
 	asked := func(masterDeck int, want bool) {
 		t.Helper()
@@ -237,16 +238,17 @@ func TestLinkMasterAskedAgainFromAnotherDeck(t *testing.T) {
 // the vacant master; before, our status never claimed it again.
 func TestLinkMasterTakenBackWhenNobodyHoldsIt(t *testing.T) {
 	root := t.TempDir()
+	lan := ownNet(t)
 	testfixture.Export(t, root)
-	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 64, 0, 5), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 5}, DBAddr: "127.64.0.5:0", PortmapAddr: "127.64.0.5:0", DiscoveryAddr: "127.64.0.5:0", StatusAddr: "127.64.0.5:0", AnnounceAddr: "127.64.0.5:9", ProbeDuration: 20 * time.Millisecond}}
+	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: lan.ip(5), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 5}, DBAddr: lan.at(5, 0), PortmapAddr: lan.at(5, 0), DiscoveryAddr: lan.at(5, 0), StatusAddr: lan.at(5, 0), AnnounceAddr: lan.at(5, 9), ProbeDuration: 20 * time.Millisecond}}
 	s := New(cfg, nil)
 	defer s.Close()
-	beat, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 64, 0, 6), Port: 50001})
+	beat, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(6), Port: 50001})
 	if err != nil {
 		t.Skip("beat port:", err)
 	}
 	defer beat.Close()
-	status, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 64, 0, 6), Port: 50002})
+	status, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(6), Port: 50002})
 	if err != nil {
 		t.Skip("status port:", err)
 	}
@@ -311,7 +313,7 @@ func TestLinkMasterTakenBackWhenNobodyHoldsIt(t *testing.T) {
 		t.Helper()
 		ask := packet(0x26, 0x28, 11)
 		ask[0x1f], ask[0x21], ask[0x23], ask[0x27] = 1, 2, 4, 2
-		beat.WriteToUDP(ask, &net.UDPAddr{IP: net.IPv4(127, 64, 0, 5), Port: 50001})
+		beat.WriteToUDP(ask, &net.UDPAddr{IP: lan.ip(5), Port: 50001})
 		// Our playing master deck sends beat packets (0x28) to the same port: read past
 		// them. One read used to get a beat packet, and the test skipped itself on
 		// every machine.
@@ -346,11 +348,12 @@ func TestLinkMasterTakenBackWhenNobodyHoldsIt(t *testing.T) {
 // do is press MASTER on it again; the QML counts those presses (masterPress).
 func TestLinkMasterAskedAgainOnTheSameDeck(t *testing.T) {
 	root := t.TempDir()
+	lan := ownNet(t)
 	testfixture.Export(t, root)
-	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 64, 0, 7), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 7}, DBAddr: "127.64.0.7:0", PortmapAddr: "127.64.0.7:0", DiscoveryAddr: "127.64.0.7:0", StatusAddr: "127.64.0.7:0", AnnounceAddr: "127.64.0.7:9", ProbeDuration: 20 * time.Millisecond}}
+	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: lan.ip(7), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 7}, DBAddr: lan.at(7, 0), PortmapAddr: lan.at(7, 0), DiscoveryAddr: lan.at(7, 0), StatusAddr: lan.at(7, 0), AnnounceAddr: lan.at(7, 9), ProbeDuration: 20 * time.Millisecond}}
 	s := New(cfg, nil)
 	defer s.Close()
-	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 64, 0, 8), Port: 50001})
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(8), Port: 50001})
 	if err != nil {
 		t.Skip("beat port:", err)
 	}
@@ -364,7 +367,7 @@ func TestLinkMasterAskedAgainOnTheSameDeck(t *testing.T) {
 		}
 	}
 	prolinkMu.Lock()
-	postedDevices[s] = map[string]prolink.Device{"2": {Number: 2, Name: "CDJ-3000", Address: "127.64.0.8", Master: true, LastSeen: time.Now()}}
+	postedDevices[s] = map[string]prolink.Device{"2": {Number: 2, Name: "CDJ-3000", Address: lan.host(8), Master: true, LastSeen: time.Now()}}
 	prolinkMu.Unlock()
 	asked := func(presses int, want bool) {
 		t.Helper()
@@ -402,11 +405,12 @@ func TestLinkMasterAskedAgainOnTheSameDeck(t *testing.T) {
 // MASTER pressed on it does.
 func TestLinkPlayersPerDeckAndPausedMaster(t *testing.T) {
 	root := t.TempDir()
+	lan := ownNet(t)
 	testfixture.Export(t, root)
-	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: net.IPv4(127, 64, 0, 21), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 21}, DBAddr: "127.64.0.21:0", PortmapAddr: "127.64.0.21:0", DiscoveryAddr: "127.64.0.21:0", StatusAddr: "127.64.0.21:0", AnnounceAddr: "127.64.0.21:9", ProbeDuration: 20 * time.Millisecond}}
+	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: lan.ip(21), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 21}, DBAddr: lan.at(21, 0), PortmapAddr: lan.at(21, 0), DiscoveryAddr: lan.at(21, 0), StatusAddr: lan.at(21, 0), AnnounceAddr: lan.at(21, 9), ProbeDuration: 20 * time.Millisecond}}
 	s := New(cfg, nil)
 	defer s.Close()
-	computer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 64, 0, 22), Port: 50001})
+	computer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(22), Port: 50001})
 	if err != nil {
 		t.Skip("beat port:", err)
 	}
@@ -415,7 +419,7 @@ func TestLinkPlayersPerDeckAndPausedMaster(t *testing.T) {
 		t.Fatal(err)
 	}
 	prolinkMu.Lock()
-	postedDevices[s] = map[string]prolink.Device{"17": {Number: 17, Name: "rekordbox", Address: "127.64.0.22", Master: true, LastSeen: time.Now()}}
+	postedDevices[s] = map[string]prolink.Device{"17": {Number: 17, Name: "rekordbox", Address: lan.host(22), Master: true, LastSeen: time.Now()}}
 	prolinkMu.Unlock()
 	post := func(press int) {
 		t.Helper()

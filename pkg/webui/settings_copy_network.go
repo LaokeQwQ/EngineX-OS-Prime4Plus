@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -25,6 +26,9 @@ type copyBundle struct {
 	Board      string                     `json:"board"`
 	Native     map[string]json.RawMessage `json:"native"`
 	UI         map[string]json.RawMessage `json:"ui"`
+	// Sent only to a receiver that asks (copyExtrasHeader).
+	Views copyViews `json:"views,omitempty"`
+	Midi  *copyMidi `json:"midi,omitempty"`
 }
 
 type copyPeerRequest struct {
@@ -51,6 +55,8 @@ type copyControl struct {
 	IncludeUI     bool                       `json:"includeEngineX"`
 	ProfileHash   string                     `json:"profileHash"`
 	PreviousDrive string                     `json:"previousDrive"`
+	IncludeViews  bool                       `json:"includeViews"`
+	IncludeMidi   bool                       `json:"includeMidi"`
 }
 
 var copyPeerHTTP = &http.Client{
@@ -171,8 +177,16 @@ func (s *Server) settingsCopyTransfer(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	bundle := p.Bundle
+	bundle := *p.Bundle
 	s.copyIncoming = nil // consumed even if the requester disconnects
+	if r.Header.Get(copyExtrasHeader) == "" {
+		bundle.Views, bundle.Midi = nil, nil
+	}
+	if _, older := copyWaveform(bundle.UI); older != "" && !strings.Contains(r.Header.Get(copyExtrasHeader), "waveforms") {
+		// An older version refuses the whole copy over a style it does not know.
+		bundle.UI = maps.Clone(bundle.UI)
+		bundle.UI["waveform"] = json.RawMessage(strconv.Quote(older))
+	}
 	respond(w, bundle)
 }
 
@@ -229,9 +243,9 @@ func (s *Server) copyAllow(r *http.Request, in copyControl) error {
 		}
 	}
 	s.uiMu.Lock()
-	u := copyUIExport(s.loadUI())
+	u := copyUIForOthers(s.loadUI())
 	s.uiMu.Unlock()
-	p.Bundle = &copyBundle{Version: 1, Board: imagePrefix(deviceCompatible()), Native: in.Native, UI: u}
+	p.Bundle = &copyBundle{Version: 1, Board: imagePrefix(deviceCompatible()), Native: in.Native, UI: u, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}
 	return nil
 }
 
@@ -257,6 +271,7 @@ func (s *Server) copyPoll() error {
 	}()
 	req, _ := http.NewRequest(http.MethodGet, s.copyPeerURL(peer, "/api/settings-copy/transfer"), nil)
 	req.Header.Set("Authorization", "SettingsCopy "+token)
+	req.Header.Set(copyExtrasHeader, copyExtrasValue)
 	response, err := copyPeerHTTP.Do(req)
 	if err != nil {
 		return errors.New("could not reach source deck")

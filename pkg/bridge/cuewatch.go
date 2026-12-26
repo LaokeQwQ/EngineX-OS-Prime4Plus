@@ -521,13 +521,13 @@ func (w *CueWatcher) tick(ctx context.Context, now time.Time) {
 }
 
 func (w *CueWatcher) run(ctx context.Context, mount string, st *cueStick, done chan struct{}) {
-	retry := w.cueEjecting(mount) || journalBusy(mount)
+	retry := w.cueEjecting(mount) || journalBusy(mount) || IsEngineRecording(mount)
 	var moreSettle bool
 	if !retry {
 		ev0, q0 := st.events.Load(), quietState(mount)
 		res, err := w.pass(ctx, mount, WriteBackOptions{Session: &st.session, SettleBatch: cueWatcherSettleBatch, Settled: func() error {
 			time.Sleep(100 * time.Millisecond)
-			if w.cueEjecting(mount) {
+			if w.cueEjecting(mount) || IsEngineRecording(mount) {
 				return errVolumeBusy
 			}
 			if st.events.Load() != ev0 || quietState(mount) != q0 {

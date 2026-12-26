@@ -137,6 +137,69 @@ static void test_offline_library(const struct sc_shadow_sqlite *api) {
     assert(!system(file));
 }
 
+static int file_is(const char *path, const char *want) {
+    char b[64];
+    FILE *in = fopen(path, "rb");
+    if (!in) return 0;
+    size_t n = fread(b, 1, sizeof b, in);
+    fclose(in);
+    return n == strlen(want) && !memcmp(b, want, n);
+}
+
+// The RGB waveform type: the source's own RGB overview is where Engine looks for the copy's before Engine reads the row,
+// so Engine has no reason to decode the track for it (2026-12-22). Only a peer copy's, only in the internal library.
+static void test_rgb_overview(const struct sc_shadow_sqlite *api) {
+    static const unsigned char payload[] = "RBXA1"
+        "\5\0\0\0" "track" "\5\0\0\0" "waves" "\5\0\0\0" "beats" "\4\0\0\0" "cues" "\4\0\0\0" "loop";
+    static const char uuid[] = "584960b4-80ec-4a2e-b942-4eff8ba92835";
+    const char *was_root = sc_shadow_root, *was_library = sc_shadow_library;
+    char dir[] = "/tmp/rgb-overview-XXXXXX", m[96], peer[96], copy[160], analysis[200], rgb[200], dest[256], other[256];
+    assert(mkdtemp(dir));
+    snprintf(m, sizeof m, "%s/m.db", dir);
+    snprintf(peer, sizeof peer, "%s/peer-f012", dir);
+    snprintf(copy, sizeof copy, "%s/missing.wav", peer);
+    snprintf(analysis, sizeof analysis, "%s.analysis", copy);
+    snprintf(rgb, sizeof rgb, "%s" SC_SHADOW_RGB, copy);
+    snprintf(dest, sizeof dest, "%s/OverviewData/%s/3.rgb", dir, uuid);
+    assert(!mkdir(peer, 0700));
+    write_file(analysis, payload, sizeof payload - 1);
+    sc_shadow_root = dir;
+    sc_shadow_library = m;
+    sqlite3 *db = library(m);
+    // No picture from the source (it draws 3-band): nothing is put, and Engine's own pass is not skipped.
+    assert(sc_shadow_analysis_fill(api, db, 3) && access(dest, F_OK) && !sc_shadow_rgb_staged(copy));
+    write_file(rgb, "stored overview", 15);
+    assert(sc_shadow_rgb_staged(copy));
+    // A library whose id is not one never becomes a path.
+    assert(sqlite3_exec(db, "CREATE TABLE Information(uuid TEXT); INSERT INTO Information VALUES('../../../../../../../tmp/elsewhere-xx')", NULL, NULL, NULL) == SQLITE_OK);
+    sc_shadow_analysis_fill(api, db, 3);
+    snprintf(other, sizeof other, "%s/OverviewData", dir);
+    assert(access(other, F_OK));
+    char set[128];
+    snprintf(set, sizeof set, "UPDATE Information SET uuid = '%s'", uuid);
+    assert(sqlite3_exec(db, set, NULL, NULL, NULL) == SQLITE_OK);
+    assert(!sc_shadow_analysis_fill(api, db, 3)); // the row is filled already: the picture goes there all the same
+    assert(file_is(dest, "stored overview"));
+    // Another picture of a track id used before (a copy's id is given again) is replaced; a track of the library keeps its own.
+    write_file(dest, "another song's", 14);
+    snprintf(other, sizeof other, "%s/OverviewData/%s/2.rgb", dir, uuid);
+    write_file(other, "the library's", 13);
+    sc_shadow_analysis_fill(api, db, 3);
+    sc_shadow_analysis_fill(api, db, 2);
+    assert(file_is(dest, "stored overview") && file_is(other, "the library's"));
+    // A link or an empty picture is not taken.
+    assert(!unlink(rgb) && !symlink(other, rgb) && !sc_shadow_rgb_staged(copy));
+    assert(!unlink(dest));
+    sc_shadow_analysis_fill(api, db, 3);
+    assert(access(dest, F_OK));
+    sqlite3_close(db);
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "rm -r '%s'", dir);
+    assert(!system(cmd));
+    sc_shadow_root = was_root;
+    sc_shadow_library = was_library;
+}
+
 int main(void) {
     static const unsigned char payload[] = "RBXA1"
         "\5\0\0\0" "track" "\5\0\0\0" "waves" "\5\0\0\0" "beats"
@@ -332,5 +395,6 @@ int main(void) {
     assert(!unlink(path) && !unlink(stick) && !unlink(sidecar) && !unlink(malformed));
     assert(!rmdir(contents) && !rmdir(cache) && !rmdir(dir));
     test_offline_library(&api);
+    test_rgb_overview(&api);
     return 0;
 }

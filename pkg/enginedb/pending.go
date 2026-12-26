@@ -3,6 +3,13 @@ package enginedb
 // Library edits asked for while Engine has the drive open (inuse.go) wait in
 // Database2/enginex-pending.json. engine-guardian applies them from the mount
 // hook's private pre-mount, before Engine opens the library again.
+//
+// The queue is applied in portions (#505). A large Traktor import does not
+// fit one transaction of an insertion on a slow card, and with one transaction for all of it no
+// insertion got any further than the one before. Each portion is one transaction of m.db; only
+// when it is safely on the drive is the queue shortened by it. A drive pulled out in between
+// therefore has the old queue and finds a part of it applied already: every kind of edit gives
+// the same rows when it is applied twice.
 
 import (
 	"context"
@@ -11,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -19,7 +27,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const PendingFile = "enginex-pending.json"
@@ -49,6 +58,12 @@ type Pending struct {
 	Relocate      []Move                 `json:"relocate,omitempty"`
 	HotCues       []PendingCue           `json:"hotCues,omitempty"`
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
+	// BeatGrids are AI beatgrid repairs (beatgrid_repair.go): only the adjusted grid changes.
+	BeatGrids []PendingBeatgrid `json:"beatGrids,omitempty"`
+	// Traktor imports (traktor_import.go, #505): merged with the row as it is when applied.
+	Traktor []PendingTraktor `json:"traktor,omitempty"`
+	// Last says why edits are still here after an insertion that should have applied them.
+	Last *PendingNote `json:"last,omitempty"`
 }
 
 var pendingMu sync.Mutex
@@ -113,7 +128,7 @@ func writePending(path string, p Pending) error {
 		return err
 	}
 	ok = true
-	return nil
+	return syncPendingDir(path)
 }
 
 // QueuePending adds edits to the drive's queue. root holds "Engine Library".
@@ -139,149 +154,631 @@ func QueuePending(ctx context.Context, root string, add func(*Pending)) error {
 	return writePending(path, p)
 }
 
-// ApplyPending writes the queued edits into m.db and removes the queue. A
-// relocation whose track Engine changed meanwhile, or whose new file is gone,
-// is skipped; so is a Hot Cue edit for a track without cue data. It refuses
-// while another process has the library open.
-func ApplyPending(ctx context.Context, root string) (int, error) {
+// PendingNote says why edits are still queued after an insertion. At is when that was first so.
+type PendingNote struct {
+	At      string `json:"at,omitempty"`
+	Applied int    `json:"applied,omitempty"` // edits that insertion did apply
+	Why     string `json:"why"`               // one of the Pending* keys
+	Detail  string `json:"detail,omitempty"`  // an error's text, for the log and the report
+}
+
+// Why edits stay queued (stable keys for the Web Console).
+const (
+	PendingTime     = "time"      // the insertion's time ran out; the next one goes on there
+	PendingInUse    = "in-use"    // another program has the library open
+	PendingDamaged  = "damaged"   // the library failed its check
+	PendingReadOnly = "read-only" // the drive cannot be written
+	PendingNotReady = "not-ready" // the library's own check did not come to an end
+	PendingBackup   = "backup"    // the safety copy these edits need first could not be made
+	PendingNoTrack  = "no-track"  // the library has no such track any more
+	PendingFailed   = "failed"    // the write failed
+)
+
+// PendingCounts is how many edits of each kind are queued.
+type PendingCounts struct {
+	Relocate      int `json:"relocate,omitempty"`
+	HotCues       int `json:"hotCues,omitempty"`
+	TrackMetadata int `json:"trackMetadata,omitempty"`
+	BeatGrids     int `json:"beatGrids,omitempty"`
+	Traktor       int `json:"traktor,omitempty"`
+}
+
+func (c PendingCounts) Total() int {
+	return c.Relocate + c.HotCues + c.TrackMetadata + c.BeatGrids + c.Traktor
+}
+
+func (p Pending) counts() PendingCounts {
+	return PendingCounts{len(p.Relocate), len(p.HotCues), len(p.TrackMetadata), len(p.BeatGrids), len(p.Traktor)}
+}
+
+// PendingResult is what ApplyPendingEdits did.
+type PendingResult struct {
+	Applied int
+	Left    PendingCounts
+	Why     string // why some are left, one of the Pending* keys
+	Detail  string
+	// Done are the applied edits. A caller that puts an older copy of the library back afterwards
+	// gives them to RequeuePending first.
+	Done Pending
+}
+
+// HasPending reports whether edits are queued for the drive at root (one lstat).
+func HasPending(root string) bool {
+	_, err := os.Lstat(pendingPath(root))
+	return err == nil
+}
+
+// ReadPendingState returns what is queued for the drive at root, and why it still is.
+func ReadPendingState(root string) (PendingCounts, *PendingNote, error) {
 	path := pendingPath(root)
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return 0, nil // nothing queued: a look takes no lock
+	if err := safeFile(path); err != nil {
+		return PendingCounts{}, nil, err
 	}
-	ctx, release, err := HoldForEdit(ctx, root)
+	p, err := readPending(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return PendingCounts{}, nil, nil
+	}
 	if err != nil {
-		return 0, err
+		return PendingCounts{}, nil, fmt.Errorf("pending edits unreadable: %w", err)
+	}
+	return p.counts(), p.Last, nil
+}
+
+// DiscardPending throws the drive's queued edits away and says how many there were. The library
+// is not touched: what was applied stays.
+func DiscardPending(ctx context.Context, root string) (PendingCounts, error) {
+	_, release, err := HoldForEdit(ctx, root)
+	if err != nil {
+		return PendingCounts{}, err
 	}
 	defer release()
 	pendingMu.Lock()
 	defer pendingMu.Unlock()
+	path := pendingPath(root)
 	if err := safeFile(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-		return 0, err
+		return PendingCounts{}, err
 	}
 	p, err := readPending(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return PendingCounts{}, nil
+	}
+	// A queue that cannot be read can still be thrown away: it holds nothing that could be applied.
+	if err := os.Remove(path); err != nil {
+		return PendingCounts{}, err
+	}
+	return p.counts(), syncPendingDir(path)
+}
+
+// RequeuePending puts edits back in front of the queue: the library they were applied to is about
+// to be replaced by an older copy of it.
+func RequeuePending(ctx context.Context, root string, done Pending) error {
+	if done.counts().Total() == 0 {
+		return nil
+	}
+	return QueuePending(ctx, root, func(p *Pending) {
+		p.Relocate = append(done.Relocate, p.Relocate...)
+		p.HotCues = append(done.HotCues, p.HotCues...)
+		p.TrackMetadata = append(done.TrackMetadata, p.TrackMetadata...)
+		p.BeatGrids = append(done.BeatGrids, p.BeatGrids...)
+		p.Traktor = append(done.Traktor, p.Traktor...)
+	})
+}
+
+// NotePending writes into the queue why it was not applied, for the Web Console. The file is
+// written only when the reason is a new one. Without a queue it does nothing.
+func NotePending(ctx context.Context, root, why, detail string) error {
+	if !HasPending(root) {
+		return nil
+	}
+	_, release, err := HoldForEdit(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	path := pendingPath(root)
+	if err := safeFile(path); err != nil {
+		return err
+	}
+	p, err := readPending(path)
+	if err != nil {
+		return err
+	}
+	if p.Last != nil && p.Last.Why == why && p.Last.Detail == detail {
+		return nil
+	}
+	p.Last = newPendingNote(0, why, detail)
+	return writePending(path, p)
+}
+
+func newPendingNote(applied int, why, detail string) *PendingNote {
+	return &PendingNote{At: time.Now().UTC().Format(time.RFC3339), Applied: applied, Why: why, Detail: detail}
+}
+
+// syncPendingDir makes the queue's rename or removal durable, so that a drive pulled out much later
+// does not show edits again that Engine has worked on since.
+func syncPendingDir(path string) error {
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// ErrLibraryDamaged: the library failed SQLite's own check.
+var ErrLibraryDamaged = errors.New("the library is damaged")
+
+// CheckLibrary reads the whole library of the drive at root: ErrLibraryDamaged when it is damaged,
+// another error when that could not be found out.
+func CheckLibrary(ctx context.Context, root string) error {
+	ctx, release, err := HoldForEdit(ctx, root)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// For writing: a transaction that was cut off is rolled back before the library is judged.
+	db, err := OpenLibraryRW(ctx, root, "_pragma=busy_timeout(2000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var chk string
+	rbstate.ReadAhead(ctx, filepath.Join(root, "Engine Library", "Database2", "m.db"))
+	err = db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&chk)
+	var code interface{ Code() int }
+	if errors.As(err, &code) && (code.Code()&0xff == 11 || code.Code()&0xff == 26) { // SQLITE_CORRUPT, SQLITE_NOTADB
+		return fmt.Errorf("%w: %v", ErrLibraryDamaged, err)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("pending edits unreadable: %w", err)
+		return err
 	}
-	if LibraryInUse(root) {
-		return 0, ErrLibraryInUse
+	if chk != "ok" {
+		return fmt.Errorf("%w: %s", ErrLibraryDamaged, chk)
 	}
-	dbPath := filepath.Join(root, "Engine Library", "Database2", "m.db")
-	db, err := OpenLibraryRW(ctx, root, "_pragma=busy_timeout(5000)")
+	return nil
+}
+
+// ApplyPending is ApplyPendingEdits for a caller that only needs the number.
+func ApplyPending(ctx context.Context, root string) (int, error) {
+	r, err := ApplyPendingEdits(ctx, root)
+	return r.Applied, err
+}
+
+var (
+	// pendingPortion is how long a portion gathers edits before it is committed.
+	pendingPortion = time.Second
+	// pendingCommitted, in tests, runs after a portion's commit and before the queue is shortened.
+	pendingCommitted func()
+)
+
+// The order of the phases. Relocations come last: a Traktor import names its row by the path it was
+// queued with, and the copy of the whole library a relocation needs first must not use up the time
+// of the edits that need none. Beat grid repairs need such a copy once.
+const (
+	phaseRows = iota
+	phaseGrids
+	phaseRelocate
+	phaseStreams // Engine's streaming database, a file of its own
+)
+
+type pendingOutcome int
+
+const (
+	pendingApplied pendingOutcome = iota
+	pendingDropped                // there is nothing to write any more
+	pendingKept                   // stays in the queue
+)
+
+// pendingOp is one queued edit.
+type pendingOp struct {
+	phase int
+	put   func(*Pending) // adds the edit to a queue
+	apply func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error)
+}
+
+type pendingRun struct {
+	ctx          context.Context
+	root, path   string
+	dbPath       string
+	ops          []pendingOp
+	at           int         // ops before it are done with
+	kept         []pendingOp // of those, the ones that stay queued
+	res          PendingResult
+	commit       time.Duration // the longest a portion took to commit and to shorten the queue
+	total        time.Duration // the time there was at the start, 0: no limit
+	portions     int
+	changed      bool         // the queue is no longer what it was when it was read
+	note         *PendingNote // the reason in the queue file
+	hasCueTable  bool
+	knowCueTable bool
+}
+
+// ApplyPendingEdits writes the queued edits into the library of the drive at root, as many as ctx's
+// deadline allows, and takes them out of the queue. An edit whose track, file or audited state is
+// gone is dropped; one the library cannot take now stays. It refuses while another process has the
+// library open. An error ends the run; what was committed before it is out of the queue.
+func ApplyPendingEdits(ctx context.Context, root string) (PendingResult, error) {
+	if !HasPending(root) {
+		return PendingResult{}, nil // nothing queued: a look takes no lock
+	}
+	ctx, release, err := HoldForEdit(ctx, root)
 	if err != nil {
-		return 0, err
+		return PendingResult{}, err
+	}
+	defer release()
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	r := &pendingRun{ctx: ctx, root: root, path: pendingPath(root), dbPath: filepath.Join(root, "Engine Library", "Database2", "m.db")}
+	if err := safeFile(r.path); err != nil {
+		return PendingResult{}, err
+	}
+	p, err := readPending(r.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return PendingResult{}, nil
+	}
+	if err != nil {
+		return PendingResult{}, fmt.Errorf("pending edits unreadable: %w", err)
+	}
+	r.ops = r.plan(p)
+	if len(r.ops) == 0 {
+		return r.res, r.removeQueue()
+	}
+	r.note = p.Last
+	if dl, ok := ctx.Deadline(); ok {
+		r.total = max(time.Until(dl), 1)
+	}
+	if st, serr := os.Stat(r.dbPath); serr != nil || st.Size() == 0 {
+		r.res.Why = PendingNotReady // no library yet: opening it would make an empty one
+	} else if LibraryInUse(root) {
+		r.res.Why = PendingInUse
+		err = ErrLibraryInUse
+	} else {
+		err = r.run()
+	}
+	left := r.queue()
+	r.res.Left = left.counts()
+	if r.res.Left.Total() == 0 {
+		r.res.Why, r.res.Detail = "", ""
+		return r.res, err
+	}
+	if r.res.Why == "" {
+		r.res.Why = PendingFailed
+	}
+	if err != nil && r.res.Detail == "" && !errors.Is(err, ErrLibraryInUse) {
+		r.res.Detail = err.Error()
+	}
+	// The queue file already is what is left; after a run that got on its reason may be another one. A
+	// run that changed nothing leaves the file as it is, and the reason to its caller (NotePending).
+	if r.changed && (r.note == nil || r.note.Why != r.res.Why || r.note.Detail != r.res.Detail || r.note.Applied != r.res.Applied) {
+		left.Last = newPendingNote(r.res.Applied, r.res.Why, r.res.Detail)
+		if werr := writePending(r.path, left); werr != nil && err == nil {
+			err = werr
+		}
+	}
+	return r.res, err
+}
+
+// plan lists the queued edits in the order they are applied in.
+func (r *pendingRun) plan(p Pending) []pendingOp {
+	var ops []pendingOp
+	add := func(phase int, put func(*Pending), apply func(context.Context, *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error)) {
+		ops = append(ops, pendingOp{phase, put, apply})
+	}
+	for _, c := range p.HotCues {
+		add(phaseRows, func(q *Pending) { q.HotCues = append(q.HotCues, c) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
+			// A library without PerformanceData keeps its cues in the sidecar file alone: a queued
+			// edit for it has nothing to write here, and an error would hold back the whole queue.
+			if !r.knowCueTable {
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='PerformanceData' COLLATE NOCASE)`).Scan(&r.hasCueTable); err != nil {
+					return 0, nil, err
+				}
+				r.knowCueTable = true
+			}
+			if !r.hasCueTable {
+				return pendingDropped, nil, nil
+			}
+			err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS)
+			var invalid invalidQuickCue
+			if errors.Is(err, sql.ErrNoRows) || errors.As(err, &invalid) {
+				return pendingDropped, nil, nil // missing track or unusable cue, not a failed database operation
+			}
+			return pendingApplied, nil, err
+		})
+	}
+	for _, m := range p.TrackMetadata {
+		add(phaseRows, func(q *Pending) { q.TrackMetadata = append(q.TrackMetadata, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
+			res, err := SetTrackMetadata(ctx, tx, m.TrackID, m.Genre, m.Comment, m.Label)
+			if err != nil {
+				return 0, nil, err
+			}
+			if k, _ := res.RowsAffected(); k != 1 {
+				return pendingKept, nil, nil
+			}
+			return pendingApplied, nil, nil
+		})
+	}
+	for _, e := range p.Traktor {
+		phase := phaseRows
+		if e.DB == STMFile {
+			phase = phaseStreams
+		}
+		add(phase, func(q *Pending) { q.Traktor = append(q.Traktor, e) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
+			k, done, err := applyPendingTraktor(ctx, tx, []PendingTraktor{e}, time.Now())
+			if err != nil || k == 0 {
+				return pendingDropped, done, err
+			}
+			return pendingApplied, done, nil
+		})
+	}
+	for _, g := range p.BeatGrids {
+		add(phaseGrids, func(q *Pending) { q.BeatGrids = append(q.BeatGrids, g) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
+			var current []byte
+			if err := tx.QueryRowContext(ctx, `SELECT beatData FROM PerformanceData WHERE trackId=?`, g.TrackID).Scan(&current); err == nil && TraktorGridImported(r.root, g.TrackID, current) {
+				return pendingDropped, nil, nil // a grid the Traktor import wrote is the DJ's, like a rekordbox one
+			}
+			// A stale, locked, edited or imported row drops its repair; only a database error aborts.
+			_, err := repairBeatgridTx(ctx, tx, g.TrackID, func(b []byte) bool { return BeatDataSHA256(b) == g.AuditedSHA256 }, g.Anchors)
+			switch {
+			case errors.Is(err, sql.ErrNoRows), errors.Is(err, ErrGridLocked), errors.Is(err, ErrGridImported), errors.Is(err, ErrGridChanged),
+				errors.Is(err, ErrGridEdited), errors.Is(err, ErrGridUnreadable), errors.Is(err, ErrGridAnchors):
+				return pendingDropped, nil, nil
+			}
+			return pendingApplied, nil, err
+		})
+	}
+	for _, m := range p.Relocate {
+		add(phaseRelocate, func(q *Pending) { q.Relocate = append(q.Relocate, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
+			if _, err := os.Stat(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+				return pendingDropped, nil, nil
+			}
+			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
+			// unique). That move is dropped; an error would hold back the whole queue for good.
+			res, err := tx.ExecContext(ctx, `UPDATE OR IGNORE Track SET path=?, filename=? WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
+			if err != nil {
+				return 0, nil, err
+			}
+			if k, _ := res.RowsAffected(); k != 1 {
+				return pendingDropped, nil, nil
+			}
+			return pendingApplied, nil, nil
+		})
+	}
+	// The streaming database last, whatever the queue's order: the phases must be in one piece.
+	var rows, streams []pendingOp
+	for _, o := range ops {
+		if o.phase == phaseStreams {
+			streams = append(streams, o)
+		} else {
+			rows = append(rows, o)
+		}
+	}
+	return append(rows, streams...)
+}
+
+// queue is what is still to be applied.
+func (r *pendingRun) queue() Pending {
+	var q Pending
+	for _, o := range r.kept {
+		o.put(&q)
+	}
+	for _, o := range r.ops[r.at:] {
+		o.put(&q)
+	}
+	return q
+}
+
+func (r *pendingRun) keep(why, detail string, ops []pendingOp) {
+	r.kept = append(r.kept, ops...)
+	if r.res.Why == "" {
+		r.res.Why, r.res.Detail = why, detail
+	}
+}
+
+func (r *pendingRun) removeQueue() error {
+	if err := os.Remove(r.path); err != nil {
+		return err
+	}
+	return syncPendingDir(r.path)
+}
+
+// room reports whether the deadline leaves room to gather one more edit and still commit. What a
+// commit takes is measured; the first one gets a third of the time, two seconds at most.
+func (r *pendingRun) room() bool {
+	if r.ctx.Err() != nil {
+		return false
+	}
+	dl, ok := r.ctx.Deadline()
+	if !ok {
+		return true
+	}
+	reserve := r.commit * 3 / 2
+	if r.portions == 0 {
+		reserve = min(r.total/3, 2*time.Second)
+	}
+	return time.Until(dl) > reserve
+}
+
+// outOfTime reports whether err is the end of the run's time and not a fault.
+func (r *pendingRun) outOfTime(err error) bool { return err != nil && r.ctx.Err() != nil }
+
+func (r *pendingRun) run() error {
+	// EXTRA also syncs the directory after the journal's removal, which is what commits. Without it a
+	// drive pulled out just then could roll the portion back and already have the shorter queue.
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=synchronous(EXTRA)"
+	db, err := OpenLibraryRW(r.ctx, r.root, pragmas)
+	if err != nil {
+		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	runRelocate := len(p.Relocate) > 0
-	if runRelocate {
-		if dl, hasDeadline := ctx.Deadline(); hasDeadline {
-			if st, serr := os.Stat(dbPath); serr == nil && st.Size() > 2<<20 && time.Until(dl) < 5*time.Second {
-				// Avoid full-DB VACUUM INTO inside a mount window; defer relocations to an unbounded pass.
-				runRelocate = false
+	for r.at < len(r.ops) {
+		phase, end := r.ops[r.at].phase, r.at+1
+		for end < len(r.ops) && r.ops[end].phase == phase {
+			end++
+		}
+		target, why, detail := db, "", ""
+		switch phase {
+		case phaseGrids:
+			if _, err := os.Lstat(r.dbPath + BeatgridRepairBackupSuffix); errors.Is(err, os.ErrNotExist) {
+				why, detail = r.backup(false, func() error { _, err := beatgridBackup(r.ctx, db, r.dbPath); return err })
+			}
+		case phaseRelocate:
+			why, detail = r.backup(true, func() error { _, err := relocateBackup(r.ctx, db, r.dbPath); return err })
+		case phaseStreams:
+			p := filepath.Join(filepath.Dir(r.dbPath), STMFile)
+			if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+				r.at, r.changed = end, true // no streaming database: nothing these rows could reach
+				if err := r.saved(); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := safeFile(p); err != nil {
+				why, detail = PendingFailed, err.Error()
+			} else if OpenElsewhere(p) != 0 {
+				why = PendingInUse
+			} else if target, err = openLibraryFileRW(r.ctx, r.root, STMFile, pragmas); err != nil {
+				why, detail = PendingFailed, err.Error()
+			} else {
+				defer target.Close()
+				target.SetMaxOpenConns(1)
+			}
+		}
+		if why != "" {
+			r.keep(why, detail, r.ops[r.at:end])
+			r.at = end
+			continue
+		}
+		for r.at < end {
+			if !r.room() {
+				r.res.Why, r.res.Detail = PendingTime, ""
+				return nil
+			}
+			if err := r.portion(target, end); err != nil {
+				if r.outOfTime(err) {
+					r.res.Why, r.res.Detail = PendingTime, ""
+					return nil
+				}
+				if phase == phaseStreams {
+					// A file of its own: its fault does not stop what follows, and is not the library's.
+					log.Printf("enginedb: Traktor import of streamed rows kept for a retry: %v", err)
+					r.keep(PendingFailed, err.Error(), r.ops[r.at:end])
+					r.at = end
+					break
+				}
+				r.res.Why, r.res.Detail = PendingFailed, err.Error()
+				return err
 			}
 		}
 	}
-	if runRelocate {
-		if _, err := relocateBackup(ctx, db, dbPath); err != nil {
-			return 0, fmt.Errorf("backup failed, nothing changed: %w", err)
+	return nil
+}
+
+// backup makes the copy of the library a phase needs before its first edit. It writes the whole
+// library, so inside a short window it is not begun.
+func (r *pendingRun) backup(smallAnyway bool, make func() error) (why, detail string) {
+	if dl, ok := r.ctx.Deadline(); ok && time.Until(dl) < 5*time.Second {
+		st, err := os.Stat(r.dbPath)
+		if !smallAnyway || err != nil || st.Size() > 2<<20 {
+			return PendingTime, ""
 		}
 	}
-	tx, err := db.BeginTx(ctx, nil)
+	if err := make(); err != nil {
+		if r.outOfTime(err) {
+			return PendingBackup, "the copy of the library did not fit the insertion's time"
+		}
+		return PendingBackup, err.Error()
+	}
+	return "", ""
+}
+
+// portion applies edits up to end in one transaction and shortens the queue by them.
+func (r *pendingRun) portion(db *sql.DB, end int) error {
+	start := time.Now()
+	tx, err := db.BeginTx(r.ctx, nil)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer tx.Rollback()
-	n := 0
-	remaining := Pending{}
-	if !runRelocate {
-		remaining.Relocate = append(remaining.Relocate, p.Relocate...)
-	} else {
-		lib := filepath.Join(root, "Engine Library")
-		evalRoot, evalErr := filepath.EvalSymlinks(root)
-		if evalErr != nil {
-			evalRoot = filepath.Clean(root)
+	records := map[string]TraktorRecord{}
+	var applied, kept []pendingOp
+	i := r.at
+	for ; i < end; i++ {
+		if i > r.at && (time.Since(start) > pendingPortion || !r.room()) {
+			break
 		}
-		for _, m := range p.Relocate {
-			if err := ctx.Err(); err != nil {
-				return 0, err
-			}
-			if m.NewPath == "" || strings.ContainsRune(m.NewPath, 0) || filepath.IsAbs(m.NewPath) || strings.HasPrefix(m.NewPath, "/") {
-				continue
-			}
-			target := filepath.Clean(filepath.Join(lib, filepath.FromSlash(m.NewPath)))
-			rel, relErr := filepath.Rel(root, target)
-			if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				continue
-			}
-			st, err := os.Stat(target)
-			if err != nil || !st.Mode().IsRegular() {
-				continue
-			}
-			evalTarget, eerr := filepath.EvalSymlinks(target)
-			if eerr != nil {
-				continue
-			}
-			evalRel, rerr := filepath.Rel(evalRoot, evalTarget)
-			if rerr != nil || evalRel == "." || evalRel == ".." || strings.HasPrefix(evalRel, ".."+string(filepath.Separator)) {
-				continue
-			}
-			var r sql.Result
-			if m.NewPath == m.OldPath {
-				r, err = tx.ExecContext(ctx, `UPDATE Track SET isAvailable=1 WHERE id=? AND path=?`, m.ID, m.OldPath)
-			} else {
-				r, err = tx.ExecContext(ctx, `UPDATE Track SET path=?, filename=?, isAvailable=1 WHERE id=? AND path=?`, m.NewPath, filepath.Base(m.NewPath), m.ID, m.OldPath)
-			}
-			if err != nil {
-				if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-					continue
-				}
-				return 0, err
-			}
-			if k, _ := r.RowsAffected(); k == 1 {
-				n++
-			}
+		if err := r.ctx.Err(); err != nil {
+			return err
 		}
-	}
-	for _, c := range p.HotCues {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		if err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS); err == nil {
-			n++
-		} else if !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errNoHotCueData) {
-			return 0, err
-		}
-	}
-	for _, m := range p.TrackMetadata {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		r, err := tx.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=? WHERE id=?`, m.Genre, m.Comment, m.Label, m.TrackID)
+		out, rec, err := r.ops[i].apply(r.ctx, tx)
 		if err != nil {
-			return 0, err
+			return err
 		}
-		if k, _ := r.RowsAffected(); k == 1 {
-			n++
-		} else {
-			remaining.TrackMetadata = append(remaining.TrackMetadata, m)
+		for k, v := range rec {
+			records[k] = v
+		}
+		switch out {
+		case pendingApplied:
+			applied = append(applied, r.ops[i])
+		case pendingKept:
+			kept = append(kept, r.ops[i])
 		}
 	}
+	commit := time.Now()
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return err
 	}
-	if len(remaining.Relocate) == 0 && len(remaining.HotCues) == 0 && len(remaining.TrackMetadata) == 0 {
-		return n, os.Remove(path)
+	if pendingCommitted != nil {
+		pendingCommitted()
 	}
-	if err := writePending(path, remaining); err != nil {
-		return n, err
+	r.changed = r.changed || i-r.at > len(kept)
+	r.at = i
+	r.res.Applied += len(applied)
+	for _, o := range applied {
+		o.put(&r.res.Done)
 	}
-	return n, nil
+	if len(kept) > 0 {
+		r.keep(PendingNoTrack, "", kept)
+	}
+	if err := updateTraktorRecord(r.root, records); err != nil {
+		log.Printf("enginedb: Traktor import record: %v", err)
+	}
+	err = r.saved()
+	r.portions++
+	r.commit = max(r.commit, time.Since(commit))
+	return err
+}
+
+// saved writes the queue as it is left. Between two portions it says "time": that is the reason a
+// drive pulled out now, or an insertion that is stopped, leaves edits behind.
+func (r *pendingRun) saved() error {
+	if !r.changed {
+		return nil
+	}
+	left := r.queue()
+	if left.counts().Total() == 0 {
+		return r.removeQueue()
+	}
+	r.note = newPendingNote(r.res.Applied, PendingTime, "")
+	left.Last = r.note
+	return writePending(r.path, left)
+}
+
+// SetTrackMetadata writes a deck's genre, comment and label. Sync Manager in Engine DJ Desktop
+// skips a track whose flag is not set (#521). A library without that column takes the three
+// fields alone: failing there refused the edit and held back every other queued one.
+func SetTrackMetadata(ctx context.Context, q sqlExecQuerier, trackID int64, genre, comment, label string) (sql.Result, error) {
+	var flagged bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('Track') WHERE name='isMetadataOfPackedTrackChanged' COLLATE NOCASE)`).Scan(&flagged); err != nil {
+		return nil, err
+	}
+	set := `genre=?, comment=?, label=?`
+	if flagged {
+		set += `, isMetadataOfPackedTrackChanged=1`
+	}
+	return q.ExecContext(ctx, `UPDATE Track SET `+set+` WHERE id=?`, genre, comment, label, trackID)
 }
 
 type sqlExecQuerier interface {
@@ -294,7 +791,14 @@ type sqlExecQuerier interface {
 // 88.2 and 96 kHz files too. 44100 when it is unknown.
 func QuickCueRate(ctx context.Context, q sqlExecQuerier, trackID int64) float64 {
 	var blob []byte
-	if q.QueryRowContext(ctx, `SELECT trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob) != nil || len(blob) == 0 {
+	if q.QueryRowContext(ctx, `SELECT trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob) != nil {
+		return 44100
+	}
+	return quickCueRateFromBlob(blob)
+}
+
+func quickCueRateFromBlob(blob []byte) float64 {
+	if len(blob) == 0 {
 		return 44100
 	}
 	raw, err := QUncompress(blob, 4096)
@@ -308,35 +812,54 @@ func QuickCueRate(ctx context.Context, q sqlExecQuerier, trackID int64) float64 
 	return rate
 }
 
+// An invalid edit or a track without a usable cue layout can be skipped
+// during replay. Keep it distinct from read, write and compression errors.
+type invalidQuickCue string
+
+func (e invalidQuickCue) Error() string { return string(e) }
+
 // SetQuickCue sets one of the 8 Hot Cues of a track in PerformanceData.quickCues:
 // label and colour (#RRGGBB), and the position when posMS is not nil.
 func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int, label, color string, posMS *float64) error {
 	if index < 0 || index > 7 {
-		return errors.New("hot cue index out of range")
+		return invalidQuickCue("hot cue index out of range")
 	}
 	if posMS != nil && (math.IsNaN(*posMS) || math.IsInf(*posMS, 0) || *posMS < 0) {
-		return errors.New("hot cue position must be a finite, non-negative time")
+		return invalidQuickCue("hot cue position must be a finite, non-negative time")
 	}
-	if len(color) != 7 || color[0] != '#' {
-		return errors.New("invalid colour")
+	var hasColor bool
+	var rgb uint64
+	var err error
+	if color != "" {
+		if len(color) != 7 || color[0] != '#' {
+			return invalidQuickCue("invalid colour")
+		}
+		rgb, err = strconv.ParseUint(color[1:], 16, 32)
+		if err != nil {
+			return invalidQuickCue("invalid colour")
+		}
+		hasColor = true
 	}
-	rgb, err := strconv.ParseUint(color[1:], 16, 32)
+	var blob, trackData []byte
+	if posMS == nil {
+		err = q.QueryRowContext(ctx, `SELECT quickCues FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob)
+	} else {
+		// Read the rate with the cue so a failed SQL read cannot silently
+		// substitute 44.1 kHz when positioning a cue on another sample rate.
+		err = q.QueryRowContext(ctx, `SELECT quickCues, trackData FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob, &trackData)
+	}
 	if err != nil {
-		return errors.New("invalid colour")
-	}
-	var blob []byte
-	if err := q.QueryRowContext(ctx, `SELECT quickCues FROM PerformanceData WHERE trackId=?`, trackID).Scan(&blob); err != nil {
 		return err
 	}
 	raw, err := QUncompress(blob, 64<<10)
 	if err != nil || len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
-		return errNoHotCueData
+		return invalidQuickCue("no hot cue data")
 	}
 	out := append([]byte(nil), raw[:8]...)
 	off := 8
 	for i := 0; i < 8; i++ {
 		if off >= len(raw) || off+1+int(raw[off])+12 > len(raw) {
-			return errors.New("truncated hot cue data")
+			return invalidQuickCue("truncated hot cue data")
 		}
 		end := off + 1 + int(raw[off]) + 12
 		if i != index {
@@ -345,26 +868,20 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 			continue
 		}
 		pos := raw[end-12 : end-4]
-		lbl := []byte(label)
-		if len(lbl) > 255 {
-			n := 255
-			for n > 0 && !utf8.RuneStart(lbl[n]) {
-				n--
-			}
-			lbl = lbl[:n]
-			for len(lbl) > 0 && !utf8.Valid(lbl) {
-				lbl = lbl[:len(lbl)-1]
-			}
-		}
+		lbl := cueLabelText(label)
 		out = append(out, byte(len(lbl)))
 		out = append(out, lbl...)
 		if posMS != nil {
 			var b [8]byte
-			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*QuickCueRate(ctx, q, trackID)/1000))
+			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*quickCueRateFromBlob(trackData)/1000))
 			pos = b[:]
 		}
 		out = append(out, pos...)
-		out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
+		if hasColor {
+			out = append(out, 255, byte(rgb>>16), byte(rgb>>8), byte(rgb))
+		} else {
+			out = append(out, raw[end-4:end]...)
+		}
 		off = end
 	}
 	out = append(out, raw[off:]...)
@@ -372,6 +889,16 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 	if err != nil {
 		return err
 	}
-	_, err = q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
-	return err
+	res, err := q.ExecContext(ctx, `UPDATE PerformanceData SET quickCues=? WHERE trackId=?`, enc, trackID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("hot cue update for track %d affected %d rows", trackID, n)
+	}
+	return nil
 }

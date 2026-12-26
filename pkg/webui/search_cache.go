@@ -120,8 +120,9 @@ func searchCall(ctx context.Context, provider, kind string, load func(context.Co
 }
 
 func (g *tidalGateway) searchTracks(ctx context.Context, provider, session string, p trackSearcher, query string) ([]providers.Track, error) {
-	data, err := g.searches.get(ctx, browseKey(provider, session, "search-tracks", query), func(ctx context.Context) (browseData, error) {
-		return g.searches.call(ctx, provider, session, "tracks", func(ctx context.Context) (browseData, error) {
+	whose := cloudCacheSession(session, p)
+	data, err := g.searches.get(ctx, browseKey(provider, whose, "search-tracks", query), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
+		return g.searches.call(ctx, provider, whose, "tracks", func(ctx context.Context) (browseData, error) {
 			tracks, err := p.Search(ctx, query)
 			out := make([]browseTrack, len(tracks))
 			for i, t := range tracks {
@@ -129,7 +130,7 @@ func (g *tidalGateway) searchTracks(ctx context.Context, provider, session strin
 			}
 			return browseData{Tracks: out}, err
 		})
-	})
+	}))
 	tracks := make([]providers.Track, len(data.Tracks))
 	for i, t := range data.Tracks {
 		tracks[i] = t.Track
@@ -139,11 +140,12 @@ func (g *tidalGateway) searchTracks(ctx context.Context, provider, session strin
 }
 
 func (g *tidalGateway) searchLists(ctx context.Context, provider, session string, p playlistSearcher, query string) ([]providers.Playlist, error) {
-	data, err := g.searches.get(ctx, browseKey(provider, session, "search-playlists", query), func(ctx context.Context) (browseData, error) {
-		return g.searches.call(ctx, provider, session, "playlists", func(ctx context.Context) (browseData, error) {
+	whose := cloudCacheSession(session, p)
+	data, err := g.searches.get(ctx, browseKey(provider, whose, "search-playlists", query), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
+		return g.searches.call(ctx, provider, whose, "playlists", func(ctx context.Context) (browseData, error) {
 			lists, err := p.SearchPlaylists(ctx, query)
 			return browseData{Lists: lists}, err
 		})
-	})
+	}))
 	return data.Lists, err
 }

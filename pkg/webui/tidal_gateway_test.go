@@ -128,7 +128,8 @@ func TestTidalGatewayLoginAndHint(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(uiDir, "settings.conf"), []byte("scope="+scope+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := titles(); len(got) != 1 || !strings.Contains(got[0], lanHost()+":8080") || strings.Contains(got[0], "enginex.lan") {
+		// A machine with a LAN address names it; one with none (a rented server) has only the name to give.
+		if got := titles(); len(got) != 1 || !strings.Contains(got[0], lanHost()+":8080") || pickLANHost(nil) != lanHost() && strings.Contains(got[0], "enginex.lan") {
 			t.Fatalf("%s titles=%q", scope, got)
 		}
 	}
@@ -196,7 +197,7 @@ func TestTidalGatewayPlaylistStreamAndImport(t *testing.T) {
 			Item tidalPlaylist `json:"item"`
 		}
 		json.Unmarshal(raw, &p)
-		if p.Item.UUID != p.UUID || strings.Contains(p.Title, "请登录") {
+		if p.Item.UUID != p.UUID || strings.Contains(p.Title, lanHost()) {
 			t.Fatalf("favorite item %s", raw)
 		}
 		if p.Title == "Friend" {
@@ -661,6 +662,7 @@ func TestArtServesAKnownRowOnly(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatal(resp.StatusCode)
 	}
+	waitForCovers(t, ui.tidal)
 }
 
 // #70: a logged-in source whose playlists fail (Spotify 403 for an account the
@@ -1813,7 +1815,8 @@ func TestStageAlbumArtSyncCoalescesRetries(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		g.stageAlbumArtLater(42, tr)
 	}
-	time.Sleep(80 * time.Millisecond)
+	waitFor(t, "the retry's request", func() bool { return maxInFlight.Load() > 0 })
+	time.Sleep(80 * time.Millisecond) // and no second one beside it
 	g.coverRetryMu.Lock()
 	active := len(g.coverRetrying)
 	g.coverRetryMu.Unlock()

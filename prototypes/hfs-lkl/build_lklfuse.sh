@@ -1,6 +1,8 @@
 #!/bin/bash
 # Cross-build armhf lklfuse (LKL 6.12 + patched hfsplus + static libfuse3).
 # Builds inside BUILD_ROOT and writes artifacts to OUTPUT_ROOT; never writes /etc or /usr.
+# `all` keeps the finished program under LKLFUSE_CACHE, by the sha256 of everything it is made of (a build takes the whole Linux
+# source and about eight minutes, and nothing in it changes from one release to the next).
 set -euo pipefail
 
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -20,16 +22,35 @@ MESON_URL=${MESON_URL:-https://github.com/mesonbuild/meson.git}
 MESON_REF=${MESON_REF:-1.7.0}
 SAMURAI_URL=${SAMURAI_URL:-https://github.com/michaelforney/samurai.git}
 SAMURAI_REF=${SAMURAI_REF:-b37524dbb762adfd140e5c306fc4b1aa258971bf}
+CACHE=${LKLFUSE_CACHE:-$HOME/.cache/enginex-lklfuse}
 
 die() { printf 'build_lklfuse: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'EOF'
-Usage: build_lklfuse.sh [all|fetch|libfuse|lklfuse|--help]
+Usage: build_lklfuse.sh [all|fetch|libfuse|lklfuse|key|--help]
   fetch    Clone pinned lkl/linux, libfuse, meson, and samurai into BUILD_ROOT.
   libfuse  Cross-build static libfuse3.a for armhf into BUILD_ROOT/sysroot-armhf.
   lklfuse  Patch LKL 6.12 hfsplus and cross-build stripped armhf lklfuse.
-  all      Run fetch, libfuse, and lklfuse (default).
+  all      Run fetch, libfuse, and lklfuse (default); a program built from the same inputs is taken from LKLFUSE_CACHE.
+  key      Print the name `all` keeps the program under.
 EOF
+}
+
+# A 32-bit ARM program that carries libfuse3 in itself.
+is_lklfuse() {
+    [[ -x $1 ]] && "${CROSS_COMPILE}readelf" -h "$1" 2>/dev/null | grep -q 'Machine:.*ARM' &&
+        ! "${CROSS_COMPILE}readelf" -d "$1" 2>/dev/null | grep -q 'libfuse3'
+}
+
+cache_key() {
+    {
+        echo "lkl $LKL_URL $LKL_REF"
+        echo "libfuse $LIBFUSE_URL $LIBFUSE_REF"
+        echo "cross $CROSS_COMPILE"
+        "${CROSS_COMPILE}gcc" --version | head -n 1
+        "${CROSS_COMPILE}ld" --version | head -n 1
+        (cd "$HERE" && sha256sum build_lklfuse.sh lkl-hfsplus.config patches/[0-9]*.patch)
+    } | sha256sum | cut -c1-16
 }
 
 fetch_repo() {
@@ -147,12 +168,43 @@ EOF
     ls -lh "$OUT/bin/lklfuse" "$OUT/bin/lklfuse.unstripped"
 }
 
+run_all_cached() {
+    local key cdir tmp own=1
+    key=$(cache_key)
+    cdir=$CACHE/$key
+    if [[ -s $cdir/SHA256SUMS ]] && (cd "$cdir" && sha256sum --status -c SHA256SUMS) && is_lklfuse "$cdir/lklfuse"; then
+        mkdir -p "$OUT/bin"
+        install -m 0755 "$cdir/lklfuse" "$OUT/bin/lklfuse"
+        echo "build_lklfuse: cache hit ($cdir)" >&2
+        return 0
+    fi
+    [[ -e $SRC ]] && own=
+    do_fetch
+    do_libfuse
+    do_lklfuse
+    is_lklfuse "$OUT/bin/lklfuse" || die "not a 32-bit ARM program with its own libfuse3: $OUT/bin/lklfuse"
+    if [[ -z $own ]]; then # fetch takes a tree that is there as it is: nobody knows whether it is the pinned one
+        echo "build_lklfuse: not kept, $SRC was there before" >&2
+        return 0
+    fi
+    mkdir -p "$CACHE"
+    tmp=$(mktemp -d "$CACHE/.$key.XXXXXX")
+    install -m 0755 "$OUT/bin/lklfuse" "$tmp/lklfuse"
+    (cd "$tmp" && sha256sum lklfuse > SHA256SUMS)
+    ( # two builds at once: the last one stays, both are the same
+        flock 9
+        rm -rf "$cdir"
+        mv "$tmp" "$cdir"
+    ) 9>"$CACHE/.publish.lock"
+}
+
 cmd=${1:-all}
 case "$cmd" in
     -h|--help) usage ;;
     fetch) do_fetch ;;
     libfuse) do_libfuse ;;
     lklfuse) do_lklfuse ;;
-    all) do_fetch; do_libfuse; do_lklfuse ;;
+    key) cache_key ;;
+    all) run_all_cached ;;
     *) usage >&2; exit 2 ;;
 esac

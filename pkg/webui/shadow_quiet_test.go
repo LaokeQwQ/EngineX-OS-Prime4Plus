@@ -453,6 +453,7 @@ func TestTakePeerMeasuresTheDecksSpeed(t *testing.T) {
 // shadow reply; a deck that sent neither (a CDJ, an older sender) has neither.
 func TestShadowCarriesRangeAndKeyLock(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath
@@ -501,6 +502,7 @@ func TestShadowCarriesRangeAndKeyLock(t *testing.T) {
 // and wakes the QML when either changes.
 func TestShadowDisplayCarriesKeyNameAndLead(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath
@@ -580,6 +582,7 @@ func TestShadowCarriesShadowMaster(t *testing.T) {
 // shadow reply, and a change of it wakes the peer's QML.
 func TestShadowCarriesKeyName(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath
@@ -659,6 +662,7 @@ func TestShadowMasterLeadJSONRoundTrip(t *testing.T) {
 
 func TestShadowReplyTellsLead(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath
@@ -695,6 +699,7 @@ func TestShadowReplyTellsLead(t *testing.T) {
 // header, and a change of any of them wakes the QML.
 func TestShadowReplyTellsDeckDisplayState(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath
@@ -813,6 +818,7 @@ func TestShadowLongPollFollowsALiveModeSwitch(t *testing.T) {
 	shadowQuietPoll = 3 * time.Second
 	defer func() { shadowQuietPoll = old }()
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 	oldRole := fourDeckRolePath

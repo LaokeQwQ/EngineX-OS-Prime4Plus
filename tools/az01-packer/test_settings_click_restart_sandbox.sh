@@ -104,7 +104,7 @@ start_suite() {
     local run_id=$1
     chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home \
         /tmp/enginex-suite stream-sync \
-        --listen 127.0.0.1:8080 \
+        --listen :8080 \
         --https-listen "" \
         --state-dir /data/enginex/state \
         --downloads /data/enginex/Stream \

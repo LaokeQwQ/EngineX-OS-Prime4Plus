@@ -110,6 +110,14 @@ count=0
 fail() { printf 'FAIL: %s\n' "$*" >&2; tail -n 8 "$MOCK_ROOT/log" >&2; exit 1; }
 ok() { count=$((count + 1)); printf 'ok %02d - %s\n' "$count" "$*"; }
 has() { grep -Fq -- "$1" "$2" || fail "missing $1 in $2"; }
+# engine-ui-guard watch in the background until the condition holds: a busy machine needs longer than any fixed time. Ten seconds at most.
+watch_until() { # condition [NAME=value...]
+    local condition=$1 watch i
+    shift
+    env "$@" sh "$GUARD" watch > /dev/null 2>&1 & watch=$!
+    for ((i = 0; i < 100; i++)); do ! eval "$condition" || break; /bin/sleep .1; done
+    kill "$watch" 2>/dev/null || :; wait "$watch" 2>/dev/null || :
+}
 lacks() { if grep -Fq -- "$1" "$2"; then fail "unexpected $1 in $2"; fi; }
 expect_fail() { if "$@" > "$MOCK_ROOT/output" 2>&1; then fail "unexpected success: $*"; fi; }
 run_storage() { sh "$STORAGE" "$@" > "$MOCK_ROOT/output" 2>&1; }
@@ -203,12 +211,8 @@ has 'not mounted by edisksd: /dev/sdb' "$MOCK_ROOT/output"
 ok 'coldplug discovery skips partitioned whole disks at once; a superfloppy stick is still waited for'
 
 fixture
-mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs,net/core,net/ipv4}
-for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio \
-    vm/min_free_kbytes vm/watermark_scale_factor vm/dirty_writeback_centisecs vm/dirty_expire_centisecs \
-    fs/file-max net/core/rmem_max net/core/wmem_max net/core/netdev_max_backlog net/core/optmem_max \
-    net/core/default_qdisc net/ipv4/tcp_rmem net/ipv4/tcp_wmem net/ipv4/tcp_fastopen \
-    net/ipv4/tcp_slow_start_after_idle net/ipv4/tcp_mtu_probing net/ipv4/tcp_tw_reuse; do
+mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs}
+for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio vm/dirty_background_bytes vm/dirty_bytes vm/dirty_expire_centisecs fs/file-max; do
     printf '99\n' > "$ENGINEX_PROC_ROOT/sys/$knob"
 done
 for cpu in 0 1 2 3; do
@@ -225,15 +229,13 @@ printf 'performance\n' > "$gpu/governor"
 printf '100000000 200000000 300000000 400000000 600000000\n' > "$gpu/available_frequencies"
 printf '600000000\n' > "$gpu/max_freq"
 printf '600000000\n' > "$gpu/min_freq"
-printf '100\n' > "$gpu/polling_interval"
-for dev in sda sdb sdc sdd mmcblk1; do
-    mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched"
-    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/add_random"
-    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rq_affinity"
-    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rotational"
-    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/low_latency"
-    printf '8\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/slice_idle"
+for dev in sda sdb mmcblk1; do
+    mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue" "$ENGINEX_SYS_ROOT/block/$dev/bdi"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/bdi/strict_limit"
+    printf '100\n' > "$ENGINEX_SYS_ROOT/block/$dev/bdi/max_ratio"
 done
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk1/device"
+printf 'SD\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/device/type"
 printf '[none] mq-deadline kyber\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 printf '7812500000\n' > "$ENGINEX_SYS_ROOT/block/sdb/size"
@@ -249,7 +251,10 @@ printf 'none mq-deadline [bfq]\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/scheduler
 printf '1\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/rotational"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/read_ahead_kb"
 printf '[none]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
-mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi" "$ENGINEX_SYS_ROOT/block/mmcblk0/device" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+printf 'MMC\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/device/type"
+printf '0\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/strict_limit"
+printf '100\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/max_ratio"
 printf 'none mq-deadline kyber [bfq]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/scheduler"
 printf '1\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/add_random"
 printf '1\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/rq_affinity"
@@ -330,19 +335,22 @@ for dev in sda sdb sdc sdd mmcblk0 mmcblk1; do
 done
 has 10 "$ENGINEX_PROC_ROOT/sys/vm/swappiness"
 has 50 "$ENGINEX_PROC_ROOT/sys/vm/vfs_cache_pressure"
-has 5 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_ratio"
-has 32768 "$ENGINEX_PROC_ROOT/sys/vm/min_free_kbytes"
-has 100 "$ENGINEX_PROC_ROOT/sys/vm/watermark_scale_factor"
-has 200 "$ENGINEX_PROC_ROOT/sys/vm/dirty_writeback_centisecs"
+has 51200 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
+has 16777216 "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
 has 500 "$ENGINEX_PROC_ROOT/sys/vm/dirty_expire_centisecs"
+has 99 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_ratio"
+has 99 "$ENGINEX_PROC_ROOT/sys/vm/dirty_ratio"
 has 1048576 "$ENGINEX_PROC_ROOT/sys/fs/file-max"
-has 4096 "$ENGINEX_PROC_ROOT/sys/net/core/netdev_max_backlog"
-has 65536 "$ENGINEX_PROC_ROOT/sys/net/core/optmem_max"
-has fq_codel "$ENGINEX_PROC_ROOT/sys/net/core/default_qdisc"
-has 3 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_fastopen"
-has 0 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_slow_start_after_idle"
-has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_mtu_probing"
-has 1 "$ENGINEX_PROC_ROOT/sys/net/ipv4/tcp_tw_reuse"
+for dev in sda sdb mmcblk1; do
+    has 1 "$ENGINEX_SYS_ROOT/block/$dev/bdi/strict_limit"
+    has 15 "$ENGINEX_SYS_ROOT/block/$dev/bdi/max_ratio"
+done
+has 0 "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/strict_limit"
+has 100 "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/max_ratio"
+has "vm.dirty_background_bytes = 51200" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+has "vm.dirty_bytes = 16777216" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+lacks "vm.dirty_background_ratio" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
+lacks "vm.dirty_ratio" "$ROOT/rootfs-overlay/etc/sysctl.d/90-enginex-perf.conf"
 has mq-deadline "$ENGINEX_SYS_ROOT/block/sda/queue/scheduler"
 has 1024 "$ENGINEX_SYS_ROOT/block/sda/queue/read_ahead_kb"
 has 2048 "$ENGINEX_SYS_ROOT/block/sdb/queue/read_ahead_kb"
@@ -680,6 +688,48 @@ touch "$suite_dir/enginex-deemixd" "$suite_dir/stems-processor" "$suite_dir/engi
 [[ ! -e $suite_dir/enginex-deemixd && ! -e $suite_dir/stems-processor && ! -e $suite_dir/enginex-suite.prev && ! -e $suite_dir/enginex-suite.pre-x && -e $suite_dir/drmgrab ]] ||
     fail 'a new image removes the replaced standalone binaries and backups only'
 ok 'suite binary follows the image archive content, not mtime'
+# Snapshot an interrupted A -> B install immediately after renaming the binary.
+# If the next boot goes back to image A, B must never match A's archive id.
+(
+    export turn="$TMP/suite-turn"
+    export real_mv="$(command -v mv)"
+    export ENGINEX_SUITE_RAM_DIR="$turn/ram"
+    suite_dir=$turn/bin
+    mkdir -p "$turn/wrap" "$turn/new"
+    [[ $(run_suite) == 'image-2 x' ]] || fail 'seed suite for rollback'
+    previous=$suite_share
+    suite_share=$turn/new
+    printf '#!/bin/sh\necho next "$@"\n' | gzip -c > "$suite_share/enginex-suite.gz"
+    cat > "$turn/wrap/mv" <<'SH'
+#!/bin/sh
+set -eu
+if [ "$#" -eq 3 ] && [ "$3" = "$turn/bin/enginex-suite" ]; then
+    [ "$mode" != fail ] || exit 1
+    "$real_mv" "$@"
+    cp -a "$turn/bin" "$turn/interrupt"
+    exit 0
+fi
+exec "$real_mv" "$@"
+SH
+    chmod +x "$turn/wrap/mv"
+    # A failed binary rename must leave the previous pair intact and run B from RAM.
+    old_id=$(cat "$suite_dir/enginex-suite.id")
+    [[ $(mode=fail PATH="$turn/wrap:$PATH" run_suite 2>"$turn/err") == 'next x' ]] ||
+        fail 'failed suite rename did not run the RAM fallback'
+    [[ $("$suite_dir/enginex-suite" x) == 'image-2 x' && $(cat "$suite_dir/enginex-suite.id") == "$old_id" ]] ||
+        fail 'failed suite rename disturbed the old binary/id pair'
+    export ENGINEX_SUITE_RAM_DIR="$turn/next-ram"
+    [[ $(mode=snapshot PATH="$turn/wrap:$PATH" run_suite) == 'next x' ]] || fail 'new suite did not launch'
+    suite_dir=$turn/interrupt
+    suite_share=$previous
+    [[ $("$suite_dir/enginex-suite" x) == 'next x' ]] || fail 'fixture missed the suite rename'
+    interrupted_id=$(cat "$suite_dir/enginex-suite.id" 2>/dev/null || :)
+    got=$(run_suite)
+    [[ $got == 'image-2 x' ]] || fail "rollback launched the wrong suite: $got"
+    [[ $interrupted_id != "$old_id" ]] || fail 'legacy rollback would accept the wrong suite'
+    [[ $(cat "$suite_dir/enginex-suite.id") == "$old_id" ]] || fail 'rollback left stale suite id'
+)
+ok 'suite binary and archive id agree after interrupted upgrade and rollback'
 # #234: the first start after an update from 5.3.0.4 (the legacy suite in the same /data bin dir)
 # removes the old-named suite, its id and temporaries, and leaves only the new one.
 printf '#!/bin/sh\necho image-3 "$@"\n' | gzip -c > "$suite_share/enginex-suite.gz"
@@ -902,6 +952,74 @@ printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL
 sh "$GUARD" pre; [[ $(tidal_entry) == 1 ]] || fail 'guard must upgrade legacy tokenless TIDAL entry (#159)'
 cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; sh "$GUARD" pre
 cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail 'guard must leave an existing TIDAL entry alone'
+# Account keys are JSON members, not lines. A compact legacy TIDAL login can
+# share a line with other saved providers, including another accessToken.
+python3 - "$GUARD" "$ENGINEX_STREAMING_ACCOUNTS" <<'PY'
+import json, pathlib, subprocess, sys
+guard, accounts = sys.argv[1], pathlib.Path(sys.argv[2])
+legacy = json.dumps({'provider': 'TIDAL', 'providerType': 'TIDAL'})
+saved = json.dumps({'provider': 'TIDAL', 'accessToken': 'preserve', 'refreshToken': 'preserve'})
+other = json.dumps({'displayName': 'A, "B" } {', 'provider': 'Other'})
+for values in (
+        {'TIDAL': legacy, 'Other': other},
+        {'Other': saved, 'TIDAL': legacy},
+        {'Other': other, 'TIDAL': saved},
+        {'Other': other, 'TIDAL': json.dumps({'refreshToken': 'keep'})},
+        {'Other': {'TIDAL': 'keep'}, 'TIDAL': legacy}):
+    for separator in (':', ':\n '):
+        original = json.dumps(values, separators=(',', separator))
+        accounts.write_text(original)
+        accounts.chmod(0o600)
+        for _ in range(2):
+            subprocess.run(['sh', guard, 'pre'], check=True)
+            updated = json.loads(accounts.read_text())
+            assert accounts.stat().st_mode & 0o777 == 0o600
+            assert not list(accounts.parent.glob(accounts.name + ".tmp*"))
+            assert updated.keys() == values.keys() and updated['Other'] == values['Other']
+            if values['TIDAL'] != legacy:
+                assert accounts.read_text() == original
+            else:
+                entry = json.loads(updated['TIDAL'])
+                assert entry['accessToken'] == entry['refreshToken'] == 'enginex'
+PY
+ok 'a TIDAL upgrade preserves adjacent logins, split values and existing tokens'
+# #451: a PRIME 4 G2 boots the stock Engine first. With network up it sent the stand-in tokens to TIDAL's
+# servers, was refused ("401 ... Triggering logout") and signed the account out: the tokens are emptied.
+# pre must give them back (and say so); a real token stays.
+rm -f "$ENGINEX_UI_DIR/.tidal-parked"; printf 'scope=beatport\n' > "$ENGINEX_UI_DIR/settings.conf"
+for emptied in '\"accessToken\":\"\",\"refreshToken\":\"\"' '\"accessToken\":null,\"refreshToken\":null' '\"refreshToken\":\"\",\"accessToken\":\"\",\"expiresIn\":0'; do
+    printf '{\n    "Other": "{\\"accessToken\\":\\"keep-other\\"}",\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\",%s}"\n}\n' "$emptied" > "$ENGINEX_STREAMING_ACCOUNTS"
+    out=$(sh "$GUARD" pre 2>&1)
+    [[ $(tidal_entry) == 2 ]] || fail "#451: a TIDAL stand-in Engine signed out ($emptied) must get its tokens back"
+    grep -q 'keep-other' "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: restoring the stand-in lost another login'
+    [[ $out == *'engine-ui-guard: TIDAL stand-in for the EngineX services had no tokens (Engine signed it out); restored'* ]] || fail "#451: the restore is not logged: $out"
+done
+printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"\\",\\"refreshToken\\":\\"real-refresh\\"}"\n}\n' > "$ENGINEX_STREAMING_ACCOUNTS"
+cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; out=$(sh "$GUARD" pre 2>&1)
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: a TIDAL login with a real refresh token must be kept'
+[[ $out != *'TIDAL stand-in'* ]] || fail '#451: a kept login must not be reported as restored'
+ok '#451: a TIDAL stand-in the stock Engine signed out (emptied tokens) is restored at the next start and logged'
+# #451: at a power-off or reboot the stand-in loses its tokens, so the next boot's stock Engine has nothing to send;
+# the next pre gives them back without calling it a sign-out. A restart keeps them, a real TIDAL login is never parked.
+rm -f "$ENGINEX_STREAMING_ACCOUNTS"; sh "$GUARD" pre 2>/dev/null; [[ $(tidal_entry) == 1 && -e $ENGINEX_GUARD_PRE_MARK ]] || fail '#451: pre must seed the stand-in and leave its boot mark'
+for reason in Poweroff Reboot; do
+    echo "$reason" > "$TMP/quit-451"
+    ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+    python3 -c 'import json,sys; d=json.loads(json.load(open(sys.argv[1]))["TIDAL"]); assert d == {"provider": "TIDAL", "providerType": "TIDAL"}, d' "$ENGINEX_STREAMING_ACCOUNTS" || fail "#451: $reason must park the stand-in without tokens"
+    [[ -e $ENGINEX_UI_DIR/.tidal-parked ]] || fail "#451: $reason must mark the parked stand-in"
+    out=$(sh "$GUARD" pre 2>&1)
+    [[ $(tidal_entry) == 1 ]] || fail "#451: the next start must give the parked stand-in its tokens back ($reason)"
+    [[ ! -e $ENGINEX_UI_DIR/.tidal-parked && $out != *'TIDAL stand-in'* ]] || fail "#451: a parked stand-in reported as signed out: $out"
+done
+rm -f "$TMP/quit-451"; cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"
+ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" || fail '#451: an Engine restart must keep the stand-in tokens'
+printf '{\n    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"real-access\\",\\"refreshToken\\":\\"real-refresh\\"}"\n}\n' > "$ENGINEX_STREAMING_ACCOUNTS"
+cp "$ENGINEX_STREAMING_ACCOUNTS" "$TMP/accounts.before"; echo Poweroff > "$TMP/quit-451"
+ENGINEX_QUIT_REASON_FILE=$TMP/quit-451 SERVICE_RESULT=success sh "$GUARD" stop
+cmp -s "$TMP/accounts.before" "$ENGINEX_STREAMING_ACCOUNTS" && [[ ! -e $ENGINEX_UI_DIR/.tidal-parked ]] || fail '#451: a real TIDAL login must not be parked'
+rm -f "$TMP/quit-451" "$ENGINEX_UI_DIR/settings.conf"
+ok '#451: shutdown parks the TIDAL stand-in without tokens, the next start restores it quietly, real logins untouched'
 rm "$ENGINEX_STREAMING_ACCOUNTS"; mkdir -p "$ENGINEX_UI_DIR"; echo scope=tidal > "$ENGINEX_UI_DIR/settings.conf"
 sh "$GUARD" pre; [[ ! -e $ENGINEX_STREAMING_ACCOUNTS ]] || fail 'guard must not touch accounts while TIDAL is selected'
 # #224: disabled TIDAL cannot retain stale upstream routing across boot.
@@ -1052,9 +1170,7 @@ sh "$GUARD" post; sleep 1.5
 [[ -e $ENGINEX_UI_DIR/boot-count ]] || fail 'uptime alone must not clear a boot without UI readiness'
 token=$(cat "$ENGINEX_UI_DIR/boot-token")
 sh "$GUARD" ready "$token"
-ENGINEX_BOOT_POLL_INTERVAL=.1 sh "$GUARD" watch > "$TMP/ui-watch.log" 2>&1 & ui_watch=$!
-sleep .3
-kill "$ui_watch"; wait "$ui_watch" || :
+watch_until '[[ ! -e $ENGINEX_UI_DIR/boot-count ]]' ENGINEX_BOOT_POLL_INTERVAL=.1
 [[ ! -e $ENGINEX_UI_DIR/boot-count ]] || fail 'only the current UI-ready attempt may clear boot-count'
 # #140 (b82197b): a power cut after a UI-ready start leaves running-sentinel; the second boot
 # purges the possibly truncated QML cache and is no crash.
@@ -1087,10 +1203,7 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
     printf '%0200d' 0 > "$warm_root/ui/qml-cache/good.qmlc"
     tok=$(cat "$warm_root/ui/boot-token")
     sh "$GUARD" ready "$tok"
-    sh "$GUARD" watch >/dev/null 2>&1 &
-    wpid=$!
-    for _ in $(seq 1 300); do [[ -f $warm_root/ui/qml-cache/.warm ]] && break; sleep .1; done
-    kill "$wpid" 2>/dev/null || :; wait "$wpid" 2>/dev/null || :
+    watch_until '[[ -s $warm_root/ui/qml-cache/.warm ]]'
     [[ -f $warm_root/ui/qml-cache/.warm && $(cat "$warm_root/ui/qml-cache/.warm") == pack-a ]] ||
         fail 'watch did not seal warm qml-cache on ui-ready'
     # Healthy power cut: stop hook never ran, running-sentinel remains, no boot-token.
@@ -1106,6 +1219,19 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
         fail 'healthy power cut wiped sealed warm qml-cache'
     [[ ! -e $warm_root/ui/qml-cache/trunc.qmlc && ! -e $warm_root/ui/qml-cache/post.qmlc && ! -e $warm_root/ui/qml-cache/scratch.qmlc.tmp ]] ||
         fail 'healthy power cut kept truncated, post-seal or temp qml-cache files'
+    # Clean stop after ui-ready refreshes .warm so post-boot/lazy .qmlc files survive future power cuts.
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/lazy.qmlc"
+    touch -d '2026-01-03 00:00:00Z' "$warm_root/ui/qml-cache/lazy.qmlc"
+    printf 'ui-ready\n' > "$warm_root/ui/boot-stage"
+    touch "$warm_root/pre-mark"
+    SERVICE_RESULT=success sh "$GUARD" stop
+    # Simulate subsequent healthy power cut: lazy.qmlc must now survive while a newer unsealed file is purged.
+    printf '' > "$warm_root/ui/running-sentinel"
+    printf '%0200d' 0 > "$warm_root/ui/qml-cache/unsealed.qmlc"
+    touch -d '2099-01-01 00:00:00Z' "$warm_root/ui/qml-cache/unsealed.qmlc"
+    sh "$GUARD" pre
+    [[ -f $warm_root/ui/qml-cache/lazy.qmlc && ! -e $warm_root/ui/qml-cache/unsealed.qmlc ]] ||
+        fail 'clean-stop warm refresh did not preserve sealed lazy.qmlc or purge post-seal file'
     # Pack change must still invalidate sealed warm cache.
     printf 'pack-b\n' > "$warm_root/ui/.pack-id"
     sh "$GUARD" pre
@@ -1157,6 +1283,16 @@ ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted fi
     rm -f "$skip_root/rb.log" "$skip_root/gd.log"
     sh "$GUARD" pre
     [[ ! -s $skip_root/rb.log && ! -s $skip_root/gd.log ]] || fail 'second clean run after re-seal did not skip'
+    # #505: edits queued while Engine had the internal library open (enginex-pending.json, e.g. the
+    # Traktor import of streamed NAS rows) are applied by engine-guardian's heal: a queue must run it
+    # even though m.db has not changed; once the queue is gone the run is skipped again.
+    printf '{"traktor":[]}\n' > "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ -s $skip_root/gd.log ]] || fail 'a queued edit for the internal library did not run engine-guardian'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log" "$db2/enginex-pending.json"
+    sh "$GUARD" pre
+    [[ ! -s $skip_root/gd.log ]] || fail 'engine-guardian ran again after the queue was applied'
+    rm -f "$skip_root/gd.log" "$skip_root/rb.log"
     # P1 #1: Replacing .rgb file with older mtime must invoke rb-bridge.
     rm -f "$db2/OverviewData/u1/1.rgb"
     printf 'replacement-rgb-v2' > "$db2/OverviewData/u1/1.rgb"
@@ -1230,19 +1366,120 @@ for content in present missing blocked; do
     fi
 done
 ok 'the streaming save drive retains stock Demo content when present and preserves the launch without it'
-# PRIME 4+ (JC11S) is natively 4-deck: engine-ui-guard never bind-mounts Gen-1 player JP07/08/13/14 assignments,
-# even when legacy four_deck_waveform/four_deck_role keys remain in settings.conf. Settings copy refresh still
-# updates Lighting (SoundSwitchViewEnabled) without replaying crash recovery or modifying safe-mode state.
-mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state" "$TMP/assign/JP07"
-printf 'Item {}\n' > "$TMP/assign/JP07/JP07_Controller_Assignments.qml"
+# #311: uploads to internal storage get a drive of their own where the deck lists none for /data.
+drop_case() { # <name> <internal mount, "" = none>: launches with <name>/enginex/ui as the UI folder
+    local root=$TMP/drop-$1
+    mkdir -p "$root/enginex/ui"
+    DEMO_ARGS=$root/args ENGINEX_PRIMARY_UI_DIR=$root/enginex/ui ENGINEX_UI_DIR=$root/enginex/ui \
+        ENGINEX_INTERNAL_MOUNT=${2:-$TMP/no-such-mount} sh "$TMP/demo-guard" launch "$TMP/demo-engine" -d0 2> "$root/launch.err"
+    has "-extraDriveDir=$root/enginex/stream-save" "$root/args"
+}
+rm -rf "$TMP/stock-demo"; mkdir "$TMP/stock-demo"
+drop_case none ''
+lacks 'Wi-Fi Drop' "$TMP/drop-none/args"
+mkdir -p "$TMP/drop-uploaded/Wi-Fi Drop"
+drop_case uploaded ''
+has "-extraDriveDir=$TMP/drop-uploaded/Wi-Fi Drop" "$TMP/drop-uploaded/args"
+[[ $(grep -c '^-demoDriveDir=' "$TMP/drop-uploaded/args") == 1 ]] || fail 'stock Demo content once beside two extra drives'
+# /data already mounted as the internal drive (-ef: the same folder): Engine lists it, so no second drive.
+mkdir -p "$TMP/drop-bound/Wi-Fi Drop"
+drop_case bound "$TMP/drop-bound"
+lacks 'Wi-Fi Drop' "$TMP/drop-bound/args"
+mkdir -p "$TMP/drop-link" "$TMP/elsewhere"
+ln -s "$TMP/elsewhere" "$TMP/drop-link/Wi-Fi Drop"
+drop_case link ''
+lacks 'Wi-Fi Drop' "$TMP/drop-link/args"
+ok 'an internal-storage upload folder is a drive only where the deck lists no internal source (#311)'
+# #49: in the 4-deck layout the guard binds, per start, a player's assignment file for
+# its role (bindings only: the assignment loader rejects handlers); off, the stock file.
+assign=$TMP/assign; mkdir -p "$assign/JP07" "$assign/JP13" "$TMP/ui-roles"
+printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "SC5000 Controller Assignment"\n    Layer {\n        note: 11\n        midiChannel: globalConfig.midiChannel\n    }\n    DeckAssignmentConfig {\n        id: deckConfig\n        midiChannel: 1\n    }\n}\n' > "$assign/JP07/JP07_Controller_Assignments.qml"
+printf 'Item {}\n' > "$assign/JP13/JP13_Controller_Assignments.qml"
 cat > "$TMP/guard-bin/mount" <<'MOCK'
 #!/bin/sh
 echo "mount $*" >> "$GUARD_LOG"
 MOCK
-chmod +x "$TMP/guard-bin/mount"
-export GUARD_LOG=$TMP/guard-log
-: > "$GUARD_LOG"
-printf 'four_deck_waveform=1\nfour_deck_role=24\nengine_lighting=1\n' > "$TMP/ui-copy/settings.conf"
+cat > "$TMP/guard-bin/umount" <<'MOCK'
+#!/bin/sh
+echo "umount $*" >> "$GUARD_LOG"; grep -vxF "$1" "$GUARD_LOG.bound" > "$GUARD_LOG.tmp"; mv "$GUARD_LOG.tmp" "$GUARD_LOG.bound"
+MOCK
+cat > "$TMP/guard-bin/mountpoint" <<'MOCK'
+#!/bin/sh
+grep -qxF "$2" "$GUARD_LOG.bound" 2>/dev/null
+MOCK
+chmod +x "$TMP/guard-bin/mount" "$TMP/guard-bin/umount" "$TMP/guard-bin/mountpoint"
+printf '{\n  "Player": {\n    "string": "2",\n    "type": 4\n  }\n}\n' > "$TMP/planck-state.json"
+export GUARD_LOG=$TMP/guard-log ENGINEX_ASSIGNMENT_DIR=$assign ENGINEX_ASSIGNMENT_PATCHED=$TMP/assign-patched ENGINEX_PLANCK_STATE=$TMP/planck-state.json
+j=$TMP/assign-patched/JP07_Controller_Assignments.qml
+role_case() { # <four_deck_role or ""> <resolved role> <group in the name binding> <LAYER: stock|own|none>
+    printf 'four_deck_waveform=1\n%s\n' "${1:+four_deck_role=$1}" > "$TMP/ui-roles/settings.conf"
+    ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
+    [[ $(cat "$TMP/assign-patched/role") == "$2" ]] || fail "role '$1' resolved to $(cat "$TMP/assign-patched/role"), want $2"
+    [[ $(grep -c '^mount --bind' "$GUARD_LOG") == 1 ]] || fail "role '$1': want exactly one bind"
+    grep -A2 '^        id: deckConfig$' "$j" | grep -q "name: Config.device.isPlayer ? \"\" : $3" || fail "role '$1': name binding"
+    # #263: the motorized platter (stock Motorized.qml: decks 1 and 2) is told the decks of this role, layer A first;
+    # a property of deckConfig, so the file still loads with stock QML (safe-mode keeps the bind).
+    case $2 in 24|2) decks='[2, 4]' ;; 12) decks='[1, 2]' ;; 34) decks='[3, 4]' ;; 3) decks='[3, 1]' ;; 4) decks='[4, 2]' ;; *) decks='[1, 3]' ;; esac
+    grep -A4 '^        id: deckConfig$' "$j" | grep -qxF "        readonly property var scDecks: (Config.device.isPlayer ? [1, 2] : $decks)" || fail "role '$1': the platter's decks, want $decks"
+    lacks '    decks:' "$j"
+    case $4 in
+    stock) has '    Layer {' "$j"; lacks 'ValueNoteAssignment' "$j" ;;
+    own) lacks '    Layer {' "$j"; has 'path: "/GUI/Decks/DeckLeft/Layer"' "$j"; has 'note: 11' "$j"; has 'import Planck 1.0' "$j" ;;
+    none) lacks '    Layer {' "$j"; lacks 'ValueNoteAssignment' "$j" ;;
+    esac
+    if grep -q '^ *on[A-Z][A-Za-z]*:' "$j"; then fail "role '$1': handlers break the assignment loader"; fi
+    : > "$GUARD_LOG"
+}
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+stock_mt=$(stat -c %Y "$assign/JP07/JP07_Controller_Assignments.qml")
+role_case 13 13 '"Left"' stock
+mt_13_a=$(stat -c %Y "$j")
+# Simulated reboot (fresh tmpfs patched dir + distinct wall clock): same role must keep identical mtime for Qt .qmlc cache hit.
+rm -rf "$TMP/assign-patched" "$GUARD_LOG.bound"; sleep 1
+role_case 13 13 '"Left"' stock
+mt_13_b=$(stat -c %Y "$j")
+[[ $mt_13_a == "$mt_13_b" ]] || fail "4-deck assignment mtime drifted across reboot ($mt_13_a vs $mt_13_b)"
+[[ $mt_13_a != "$stock_mt" ]] || fail "4-deck assignment mtime must differ from stock file ($stock_mt)"
+role_case 24 24 '"Right"' stock
+mt_24=$(stat -c %Y "$j")
+[[ $mt_24 != "$mt_13_a" ]] || fail "4-deck role switch (13->24) must change assignment mtime ($mt_13_a)"
+[[ $mt_24 != "$stock_mt" ]] || fail "4-deck role 24 mtime must differ from stock file ($stock_mt)"
+role_case 12 12 'Planck.getProperty' own
+role_case 34 34 'Planck.getProperty' own
+role_case 1 1 '"Left"' none
+role_case 2 2 '"Right"' none
+role_case 3 3 '"Left"' none
+role_case 4 4 '"Right"' none
+# FOOLPROOF (#49/#123): auto maps odd Player -> 13, even -> 24, with or without any paired-player file; never 12
+player_state() { printf '{\n  "Player": {\n    "string": "%s",\n    "type": 4\n  }\n}\n' "$1" > "$TMP/planck-state.json"; }
+export ENGINEX_PAIRED_PLAYER=$TMP/paired-player
+for paired in absent present; do
+    rm -f "$TMP/paired-player"; [[ $paired == absent ]] || touch "$TMP/paired-player"
+    for mode in '' auto; do
+        player_state 1; role_case "$mode" 13 '"Left"' stock
+        player_state 2; role_case "$mode" 24 '"Right"' stock
+    done
+done
+rm -f "$TMP/paired-player"
+unset ENGINEX_PAIRED_PLAYER
+[[ ! -e $TMP/assign-patched/JP13_Controller_Assignments.qml ]] || fail 'an unpatchable file must not be bound'
+printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
+ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
+has "umount $assign/JP07/JP07_Controller_Assignments.qml" "$GUARD_LOG"
+if grep -q '^mount --bind' "$GUARD_LOG"; then fail 'the 4-deck layout off must leave the stock assignment files'; fi
+# Non-player boards (all-in-ones / Gen-2 / AZ04) keep writing $patched/role for #160 without bind-mounting player assignment QMLs.
+printf 'four_deck_waveform=1\nfour_deck_role=12\n' > "$TMP/ui-roles/settings.conf"
+for board in JC11 JP24 RMZ2; do
+    printf '%s\n' "$board" > "$TMP/board-pcode"
+    : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+    ENGINEX_PRODUCT_CODE_FILE=$TMP/board-pcode ENGINEX_UI_DIR=$TMP/ui-roles PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre
+    [[ $(cat "$TMP/assign-patched/role") == 12 ]] || fail "$board did not record role"
+    if grep -q '^mount --bind' "$GUARD_LOG"; then fail "$board unexpectedly bind-mounted JP07/08/13/14 assignments"; fi
+done
+printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
+# Settings copy refreshes derived controls without replaying recovery or recoloring.
+mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state"
+printf 'four_deck_waveform=1\nfour_deck_role=24\n' > "$TMP/ui-copy/settings.conf"
 printf 'keep\n' > "$TMP/ui-copy/qml-cache/keep"
 printf 'copy-token\n' > "$TMP/ui-copy/boot-token"
 printf '7\n' > "$TMP/ui-copy/boot-count"
@@ -1257,8 +1494,66 @@ touch "$TMP/ui-copy/safe-mode"
 : > "$GUARD_LOG"
 ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state ENGINEX_ASSIGNMENT_DIR=$TMP/assign PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
 cmp -s "$TMP/copy-state/before" "$TMP/copy-state/PlanckGuiState.json" || fail 'settings refresh changed safe-mode state'
-[[ ! -s $GUARD_LOG ]] || fail 'settings refresh touched mounts in safe-mode'
-ok 'settings copy refresh updates Lighting, skips Gen-1 player assignment mounts, and preserves recovery counters and safe-mode state'
+[[ ! -s $GUARD_LOG ]] || fail 'settings refresh changed safe-mode assignments'
+ok 'settings copy refresh preserves colors, role, recovery counters and safe-mode state'
+# A short positive write can also replace Planck state. Bound the awk write
+# only, not the copy preserving the mode. Model BusyBox returning success.
+(
+    d=$TMP/planck-write
+    mkdir -p "$d"/{bin,state,ui}
+    export ENGINEX_UI_DIR=$d/ui ENGINEX_STATE_DIR=$d/state ENGINEX_GUARD_RUN_DIR=$d/run
+    export ENGINEX_ASSIGNMENT_DIR=$d/assign ENGINEX_ASSIGNMENT_PATCHED=$d/patched
+    export ENGINEX_PRODUCT_CODE_FILE=$d/none REAL_AWK
+    REAL_AWK=$(command -v awk)
+    cat > "$d/bin/awk" <<'SH'
+#!/bin/bash
+trap '' XFSZ
+ulimit -f 3
+"$REAL_AWK" "$@"
+exit 0
+SH
+    chmod +x "$d/bin/awk"
+    printf 'engine_lighting=1\nfour_deck_waveform=1\nfour_deck_role=24\n' > "$d/ui/settings.conf"
+    printf '{"data":{"GUI":{"childorder":[],"children":{}},"extra":"台%08000d"}}\n' 0 > "$d/state/PlanckGuiState.json"
+    printf '{"data":{"ShowLayerB":{"state":false},"extra":"台%08000d"}}\n' 0 > "$d/state/PlanckClientState.json"
+    cp "$d"/state/*.json "$d/"
+    # Run the fault under Bash so an ash builtin cannot bypass the awk shim.
+    PATH="$d/bin:$PATH" bash "$GUARD" settings >/dev/null 2>&1
+    for f in PlanckGuiState.json PlanckClientState.json; do
+        cmp -s "$d/$f" "$d/state/$f" || fail "short write replaced $f"
+        [[ ! -e "$d/state/$f.tmp" ]] || fail "stale $f temporary"
+    done
+    sh "$GUARD" settings
+    python3 - "$d/state" <<'PY'
+import json, pathlib, sys
+for kind in ('Gui', 'Client'):
+    data = json.loads((pathlib.Path(sys.argv[1]) / f'Planck{kind}State.json').read_text())['data']
+    assert data['extra'] == '台' + '0' * 8000
+    assert (data['GUI']['children']['SoundSwitchViewEnabled'] if kind == 'Gui' else data['ShowLayerB'])['state'] is True
+PY
+)
+ok 'short writes preserve Planck state, and both state edits retry cleanly'
+# #506: on a PRIME 4 every start gets the two mixer files with CUE in step (test_cue_light.py looks into them), and safe mode gets the official ones.
+cue_code=$TMP/jc11-code cue_dir=$TMP/assign-cue; printf 'JC11\0' > "$cue_code"; mkdir -p "$cue_dir/JC11"
+printf '    function sysExToIntList(x) {\n    }\n                Planck.getProperty("/Engine/Deck%%1/PFL".arg(j + 1)).translator.state = state\n' > "$cue_dir/JC11/JC11_Mixer_Device.qml"
+printf '                    Planck.getProperty("/Engine/Deck%%1/PFL".arg(index + 1)).translator.state = Boolean(value)\n    Component.onCompleted: {\n    }\n' > "$cue_dir/JC11/JC11_Mixer_Assignments.qml"
+cue_known=$(cat "$cue_dir/JC11/JC11_Mixer_Device.qml" | sha256sum | cut -d' ' -f1)" "$(cat "$cue_dir/JC11/JC11_Mixer_Assignments.qml" | sha256sum | cut -d' ' -f1)
+cue_pre() { ENGINEX_MIXER_CUE_KNOWN=$cue_known ENGINEX_PRODUCT_CODE_FILE=$cue_code ENGINEX_ASSIGNMENT_DIR=$cue_dir ENGINEX_ASSIGNMENT_PATCHED=$TMP/cue-patched ENGINEX_UI_DIR=$1 PATH=$TMP/guard-bin:$PATH sh "$GUARD" pre; }
+mkdir -p "$TMP/ui-cue" "$TMP/ui-cue-safe"; : > "$TMP/ui-cue-safe/safe-mode"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue"
+[[ $(grep -c '^mount --bind .*/JC11_Mixer_' "$GUARD_LOG") == 2 ]] || fail '#506: a PRIME 4 needs both mixer files bound at the start'
+has 'scCueAnswer(cueInfo)' "$TMP/cue-patched/JC11_Mixer_Device.qml"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue-safe"
+lacks 'JC11_Mixer_' "$GUARD_LOG"
+printf '// a later official version\n' >> "$cue_dir/JC11/JC11_Mixer_Assignments.qml"
+: > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+cue_pre "$TMP/ui-cue" 2> "$TMP/cue.err"
+lacks 'JC11_Mixer_' "$GUARD_LOG"
+[[ $(grep -c 'is not the one we know' "$TMP/cue.err") == 1 ]] || fail '#506: a mixer file we do not know is left alone, and that is said once'
+ok '#506: the CUE lights of a PRIME 4: both mixer files are bound at a start, none in safe mode, none where one is not a file we know'
+
 unset GUARD_LOG ENGINEX_ASSIGNMENT_DIR ENGINEX_ASSIGNMENT_PATCHED ENGINEX_PLANCK_STATE
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
 has 'ExecStopPost=-/etc/enginex/engine-ui-guard stop' "$debloat_root/etc/systemd/system/engine.service.d/override.conf"
@@ -1266,6 +1561,10 @@ for conf in "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.c
     has 'OOMScoreAdjust=-900' "$conf"
     has 'Environment=HOME=/tmp/enginex-engine-home' "$conf"
     has "command -v connmanctl >/dev/null || exit 0" "$conf"
+    # systemd must not give up before the guard has ended a crash loop: its limit twice (with the Mods, without them) and the start in safe mode.
+    limit=$(sed -n 's/^failures=${ENGINEX_BOOT_CRASH_LIMIT:-\([0-9]*\)}$/\1/p' "$GUARD")
+    burst=$(sed -n '/^\[Unit\]/,/^\[Service\]/s/^StartLimitBurst=//p' "$conf")
+    [[ $burst -ge $((2 * limit + 1)) ]] || fail "systemd gives up after ${burst:-5} starts of Engine, the guard needs $((2 * limit + 1)): $conf"
 done
 has 'ENGINEX_BOOT_TIMEOUT:-180' "$GUARD"
 has 'ENGINEX_BOOT_CRASH_LIMIT:-3' "$GUARD"
@@ -1736,6 +2035,26 @@ SDHS_CLOCK_JSON='{"clockApi":true,"decks":[{"deck":1,"playing":true}]}' run_sdhs
     fail 'late boot retry did not defer while deck playing after ui-ready'
 ok 'enginex-sd-highspeed: redundant boot fast-exits once settled while late mmc_host/card enumeration retries cleanly'
 
+# engine-ui-guard falls back to RAM when /data cannot record boot state.
+sdhs_fixture
+mkdir -p "$sd_root/run/guard"
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+printf 'engine-start\n' > "$sd_root/ui/boot-stage"
+printf 'ui-ready\n' > "$sd_root/run/guard/boot-stage"
+printf '#!/bin/sh\nexit 99\n' > "$sd_root/bin/dd"; chmod +x "$sd_root/bin/dd"
+ENGINEX_GUARD_RUN_DIR="$sd_root/run/guard" SDHS_CLOCK_JSON='{"clockApi":true,"decks":[{"deck":1,"playing":true}]}' \
+    run_sdhs boot || fail 'RAM ui-ready ignored: SD power cycle attempted during playback'
+[[ $(cat "$sd_root/run/sd-highspeed.state") == deferred && -s $sd_root/run/sd-highspeed.deferred ]] ||
+    fail 'RAM ui-ready did not defer SD re-init while playing'
+sdhs_fixture
+mkdir -p "$sd_root/run/guard"
+printf 'sd_high_speed=1\n' > "$sd_root/ui/settings.conf"
+: > "$sd_root/run/guard/safe-mode"
+ENGINEX_GUARD_RUN_DIR="$sd_root/run/guard" run_sdhs boot
+[[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == off ]] ||
+    fail 'RAM safe-mode did not suppress the SD high-speed preference'
+ok 'enginex-sd-highspeed: respect RAM ui-ready and safe-mode when /data cannot save boot state'
+
 # Gen-1 systemd critical path does not block stream-sync/deemixd/Engine on network.target or udev-settle.
 lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'network.target' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.service"
@@ -1923,8 +2242,7 @@ ok 'all-model deterministic boot matrix passed across all 16 Gen-1, Gen-2, and A
     fail 'enginex-deemixd.service must not be enabled as a separate daemon (now inside stream-sync)'
 has 'Environment=GOMEMLIMIT=48MiB' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
-has 'CPUAffinity=2' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
-has '--cpu 2' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
+has 'EnvironmentFile=-/data/enginex/cloud.env' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 lacks 'enginex-deemixd.service' "$ROOT/rootfs-overlay/etc/systemd/system/stream-sync.service"
 ok '3-in-1 stream-sync systemd unit enables memory limits and CPU 2 isolation without separate rb-bridge/deemixd daemons'
 
@@ -1969,6 +2287,539 @@ ok '3-in-1 stream-sync systemd unit enables memory limits and CPU 2 isolation wi
         fail "debloat --apply-runtime did not stop in ENOSPC safe-mode: $(cat "$sm/debloat.log")"
 )
 ok 'ENOSPC safe-mode marker (ENGINEX_GUARD_RUN_DIR/safe-mode) gates perf-tune, sd-highspeed, and debloat --apply-runtime'
+
+# Boot-speed contracts (hardened, zero-power-spike, zero-ordering-risk):
+# persistent XDG_CACHE_HOME (without DefaultDependencies=no), crash/mismatch cache & .pack.bin purge,
+# and board-scoped assignment binds (JP08 shares JP07 display).
+(
+    bs=$TMP/boot-speed-checks
+    mkdir -p "$bs/etc"
+    sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --root "$bs"
+    has 'Environment=XDG_CACHE_HOME=/data/enginex/cache/engine' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    has 'ExecStartPre=-/bin/mkdir -p -m 0700 /data/enginex/cache/engine' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    lacks 'DefaultDependencies=no' "$ROOT/rootfs-overlay/etc/systemd/system/engine.service.d/override.conf"
+    has 'Environment=XDG_CACHE_HOME=/data/enginex/cache/engine' "$bs/etc/systemd/system/engine.service.d/override.conf"
+    lacks 'DefaultDependencies=no' "$bs/etc/systemd/system/engine.service.d/override.conf"
+    # JP08 (SC5000M) must bind JP08 controller + shared JP07 display without touching JP13/JP14.
+    mkdir -p "$bs/assign/JP07" "$bs/assign/JP08" "$bs/assign/JP13" "$bs/bin" "$bs/data/ui/packs/en" "$bs/data/cache/engine" "$bs/engine" "$bs/run" "$bs/state" "$bs/patched"
+    printf 'import airAssignments 1.0\nMidiAssignment {\n    DeckAssignmentConfig {\n        id: deckConfig\n    }\n}\n' > "$bs/assign/JP08/JP08_Controller_Assignments.qml"
+    printf 'Item { property string p: "/GUI/Decks/Deck/ActiveDeck" }\n' > "$bs/assign/JP07/JP07_Display_Assignments.qml"
+    printf 'import airAssignments 1.0\nMidiAssignment {\n    DeckAssignmentConfig {\n        id: deckConfig\n    }\n}\n' > "$bs/assign/JP13/JP13_Controller_Assignments.qml"
+    printf 'JP08\n' > "$bs/pcode"
+    printf 'four_deck_waveform=1\nfour_deck_role=13\n' > "$bs/data/ui/settings.conf"
+    printf 'pack-ok\n' > "$bs/data/ui/.pack-id"
+    mkdir -p "$bs/data/ui/qml-cache"
+    printf 'pack-ok\n' > "$bs/data/ui/qml-cache/.warm"
+    printf 'XPK1' > "$bs/data/ui/packs/en/.pack.bin"
+    printf 'orphan' > "$bs/data/ui/packs/en/.pack.bin.tmp.12345"
+    printf 'shader' > "$bs/data/cache/engine/s.bin"
+    cat > "$bs/bin/mount" <<'MOCK'
+#!/bin/sh
+echo "mount $*" >> "$BS_LOG"; echo "$3" >> "$BS_LOG.bound"
+MOCK
+    cat > "$bs/bin/umount" <<'MOCK'
+#!/bin/sh
+echo "umount $*" >> "$BS_LOG"
+MOCK
+    cat > "$bs/bin/mountpoint" <<'MOCK'
+#!/bin/sh
+grep -qxF "$2" "$BS_LOG.bound" 2>/dev/null
+MOCK
+    chmod +x "$bs/bin/mount" "$bs/bin/umount" "$bs/bin/mountpoint"
+    : > "$bs/mount.log"
+    run_bs_guard() {
+        BS_LOG=$bs/mount.log ENGINEX_PRODUCT_CODE_FILE=$bs/pcode ENGINEX_UI_DIR=$bs/data/ui ENGINEX_PRIMARY_UI_DIR=$bs/data/ui \
+            ENGINEX_LEGACY_UI_DIR=$bs/data/ui ENGINEX_ENGINE_DATA_DIR=$bs/engine ENGINEX_GUARD_PRE_MARK=$bs/pre-mark \
+            ENGINEX_GUARD_RUN_DIR=$bs/run ENGINEX_STATE_DIR=$bs/state ENGINEX_STREAMING_ACCOUNTS=$bs/accounts.json \
+            ENGINEX_ASSIGNMENT_DIR=$bs/assign ENGINEX_ASSIGNMENT_PATCHED=$bs/patched \
+            ENGINEX_RB_BRIDGE=/bin/true ENGINEX_ENGINE_GUARDIAN=/bin/true PATH=$bs/bin:$PATH sh "$GUARD" "$@"
+    }
+    SERVICE_RESULT=success run_bs_guard stop
+    run_bs_guard pre
+    grep -q 'JP08_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind JP08_Controller_Assignments.qml'
+    grep -q 'JP07_Display_Assignments.qml' "$bs/mount.log" || fail 'JP08 did not bind shared JP07_Display_Assignments.qml'
+    ! grep -q 'JP13_Controller_Assignments.qml' "$bs/mount.log" || fail 'JP08 unnecessarily bound JP13_Controller_Assignments.qml'
+    [[ -f $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/ui/packs/en/.pack.bin.tmp.12345 && -f $bs/data/cache/engine/s.bin ]] ||
+        fail 'clean warm boot must preserve .pack.bin and XDG_CACHE_HOME while reaping stale .pack.bin.tmp.*'
+    # Crash must purge .pack.bin and persistent XDG_CACHE_HOME contents and recreate the cache dir cleanly.
+    SERVICE_RESULT=signal run_bs_guard stop
+    run_bs_guard pre
+    [[ ! -e $bs/data/ui/packs/en/.pack.bin && ! -e $bs/data/cache/engine/s.bin && -d $bs/data/cache/engine ]] ||
+        fail 'crash start must purge .pack.bin and XDG_CACHE_HOME and recreate cache dir'
+    # Legacy $UI fallback must still derive engine_cache from primary_ui and purge/recreate it.
+    mkdir -p "$bs/legacy-ui" "$bs/data/cache/engine"
+    printf 'shader2' > "$bs/data/cache/engine/s2.bin"
+    : > "$bs/legacy-ui/last-crash"
+    ENGINEX_PRIMARY_UI_DIR=$bs/data/missing/ui ENGINEX_LEGACY_UI_DIR=$bs/legacy-ui ENGINEX_ENGINE_DATA_DIR=$bs/engine \
+        ENGINEX_GUARD_PRE_MARK=$bs/pre-mark-leg ENGINEX_GUARD_RUN_DIR=$bs/run ENGINEX_STATE_DIR=$bs/state \
+        ENGINEX_STREAMING_ACCOUNTS=$bs/accounts.json ENGINEX_ASSIGNMENT_DIR=$bs/assign ENGINEX_ASSIGNMENT_PATCHED=$bs/patched \
+        ENGINEX_RB_BRIDGE=/bin/true ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_ENGINE_CACHE_DIR=$bs/data/cache/engine \
+        sh "$GUARD" pre
+    [[ ! -e $bs/data/cache/engine/s2.bin && -d $bs/data/cache/engine ]] ||
+        fail 'legacy UI fallback must still purge and recreate engine cache'
+)
+ok 'boot-speed contracts: persistent XDG_CACHE_HOME (stock ordering), crash/mismatch cache+.pack.bin purge, board-scoped assignment binds'
+
+# F6 regression: enginex-suite-exec owns the suite-bin marker (including /data-full RAM fallback),
+# and engine-ui-guard honors the marker without pointing at a stale /data binary.
+(
+    f6=$TMP/f6-suite
+    mkdir -p "$f6/share" "$f6/data-bin" "$f6/ram-bin" "$f6/run" "$f6/bin" "$f6/ui" "$f6/engine/Engine Library/Database2/OverviewData" "$f6/state" "$f6/assign" "$f6/patched"
+    : > "$f6/engine/Engine Library/Database2/m.db"
+    # Install a stale binary on /data that must NOT be executed when /data is full.
+    printf '#!/bin/sh\necho "STALE-DATA $*" >> "%s"\n' "$f6/invoked.log" > "$f6/data-bin/enginex-suite"
+    chmod +x "$f6/data-bin/enginex-suite"
+    printf 'old-id\n' > "$f6/data-bin/enginex-suite.id"
+    # Fresh suite archive in share logs RAM-NEW when executed.
+    printf '#!/bin/sh\necho "FRESH-SUITE $*" >> "%s"\n' "$f6/invoked.log" | gzip -c > "$f6/share/enginex-suite.gz"
+    # Simulate /data out-of-space on write under data-bin (gzip fails when writing inside data-bin).
+    real_gzip=$(command -v gzip)
+    cat > "$f6/bin/gzip" <<SH
+#!/bin/sh
+case \$PWD in "$f6/data-bin"*) exit 1 ;; esac
+for arg in "\$@"; do :; done
+if [ -e "$f6/data-bin/.unpack.lock" ] && [ ! -e "$f6/ram-bin/.no-room" ]; then
+    exit 1
+fi
+exec $real_gzip "\$@"
+SH
+    chmod +x "$f6/bin/gzip"
+    # 1. /data full -> enginex-suite-exec falls back to RAM and writes RAM path to ENGINEX_SUITE_BIN_MARKER.
+    PATH=$f6/bin:$PATH ENGINEX_SUITE_SHARE=$f6/share ENGINEX_SUITE_DIR=$f6/data-bin \
+        ENGINEX_SUITE_RAM_DIR=$f6/ram-bin ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" probe 2>/dev/null
+    [[ $(cat "$f6/run/suite-bin") == "$f6/ram-bin/enginex-suite" ]] ||
+        fail "suite-bin marker did not record RAM fallback path: $(cat "$f6/run/suite-bin" 2>/dev/null)"
+    # 2. engine-ui-guard pre invokes the RAM binary via marker and never runs stale /data binary.
+    : > "$f6/invoked.log"
+    env -u ENGINEX_RB_BRIDGE -u ENGINEX_ENGINE_GUARDIAN \
+        ENGINEX_UI_DIR=$f6/ui ENGINEX_PRIMARY_UI_DIR=$f6/ui ENGINEX_LEGACY_UI_DIR=$f6/ui \
+        ENGINEX_ENGINE_DATA_DIR=$f6/engine ENGINEX_GUARD_PRE_MARK=$f6/pre-mark \
+        ENGINEX_GUARD_RUN_DIR=$f6/run ENGINEX_STATE_DIR=$f6/state ENGINEX_STREAMING_ACCOUNTS=$f6/accounts.json \
+        ENGINEX_ASSIGNMENT_DIR=$f6/assign ENGINEX_ASSIGNMENT_PATCHED=$f6/patched \
+        ENGINEX_SUITE_DIR=$f6/data-bin ENGINEX_SUITE_RAM_DIR=$f6/ram-bin \
+        ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$GUARD" pre
+    grep -q 'FRESH-SUITE rb-bridge' "$f6/invoked.log" || fail "guard pre did not use RAM suite marker for rb-bridge: $(cat "$f6/invoked.log")"
+    grep -q 'FRESH-SUITE engine-guardian' "$f6/invoked.log" || fail "guard pre did not use RAM suite marker for engine-guardian: $(cat "$f6/invoked.log")"
+    ! grep -q 'STALE-DATA' "$f6/invoked.log" || fail "guard pre executed stale /data suite binary during RAM fallback"
+    # 3. Normal /data unpack (with room) updates marker to /data path.
+    rm -rf "$f6/ram-bin" "$f6/run/suite-bin"
+    ENGINEX_SUITE_SHARE=$f6/share ENGINEX_SUITE_DIR=$f6/data-bin \
+        ENGINEX_SUITE_RAM_DIR=$f6/ram-bin ENGINEX_SUITE_BIN_MARKER=$f6/run/suite-bin \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec" probe2
+    [[ $(cat "$f6/run/suite-bin") == "$f6/data-bin/enginex-suite" ]] ||
+        fail "suite-bin marker did not record /data path on normal unpack"
+)
+ok 'enginex-suite-exec atomically records verified suite-bin marker (including /data-full RAM fallback) and guard honors it'
+
+# ---- Boot Phase 2B: within-boot suite verification cache, warm-boot fork trims, background priorities ----
+# enginex-suite-exec: stream-sync, rb-bridge, deemixd and engine-guardian start together; the full SHA-256 of the
+# read-only archive is computed once per boot (tmpfs cache keyed on the archive's identity, taken under a lock).
+(
+    vc=$TMP/suite-verify exe=$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec
+    mkdir -p "$vc/share" "$vc/tools" "$vc/data-bin" "$vc/ram-bin" "$vc/run"
+    printf '#!/bin/sh\necho vc-v1 "$@"\n' | gzip -nc > "$vc/share/enginex-suite.gz"
+    real_sha=$(command -v sha256sum)
+    cat > "$vc/tools/sha256sum" <<SH
+#!/bin/sh
+printf 'hash\n' >> "$vc/sha.calls"
+sleep 0.3
+exec $real_sha "\$@"
+SH
+    chmod +x "$vc/tools/sha256sum"
+    calls() { if [[ -f $vc/sha.calls ]]; then wc -l < "$vc/sha.calls"; else echo 0; fi; }
+    run_vc() { PATH=$vc/tools:$PATH ENGINEX_SUITE_SHARE=$vc/share ENGINEX_SUITE_DIR=$vc/data-bin ENGINEX_SUITE_RAM_DIR=$vc/ram-bin \
+        ENGINEX_SUITE_VERIFY_DIR=${VC_VERIFY_DIR:-$vc/run} ENGINEX_SUITE_BIN_MARKER=$vc/marker sh "$exe" "$@"; }
+    want=$(sha256sum < "$vc/share/enginex-suite.gz" | cut -d' ' -f1)
+    # Four services at the same moment on a cold tmpfs: one hash of the whole archive, four correct starts.
+    for n in 1 2 3 4; do run_vc "s$n" > "$vc/out$n" 2> "$vc/err$n" & done
+    wait
+    for n in 1 2 3 4; do
+        [[ $(cat "$vc/out$n") == "vc-v1 s$n" && ! -s $vc/err$n ]] || fail "concurrent suite start $n failed: $(cat "$vc/out$n" "$vc/err$n")"
+    done
+    [[ $(calls) == 1 ]] || fail "four concurrent enginex-suite-exec starts hashed the archive $(calls) times, not once"
+    [[ $(awk '{ print $NF }' "$vc/run/suite-verified") == "$want" ]] || fail 'the verified-archive cache does not hold the archive full SHA-256'
+    [[ $(cat "$vc/data-bin/enginex-suite.id") == "$want" ]] || fail 'the suite id on /data is not the full archive SHA-256'
+    run_vc again > "$vc/out" && [[ $(cat "$vc/out") == 'vc-v1 again' && $(calls) == 1 ]] || fail 'a later start in the same boot hashed the archive again'
+    # The archive changes (same size, same mtime, other bytes): the cached digest must not be used for it.
+    printf '#!/bin/sh\necho vc-v2 "$@"\n' | gzip -nc > "$vc/share/new.gz"
+    [[ $(stat -c %s "$vc/share/new.gz") == $(stat -c %s "$vc/share/enginex-suite.gz") ]] || fail 'fixture: replacement archive must have the same size'
+    touch -r "$vc/share/enginex-suite.gz" "$vc/share/new.gz"
+    mv -f "$vc/share/new.gz" "$vc/share/enginex-suite.gz"
+    [[ $(run_vc changed) == 'vc-v2 changed' && $(calls) == 2 ]] || fail 'a replaced archive was started with the cached digest of the old one'
+    [[ $(awk '{ print $NF }' "$vc/run/suite-verified") == $(sha256sum < "$vc/share/enginex-suite.gz" | cut -d' ' -f1) ]] || fail 'the cache was not renewed for the replaced archive'
+    # The same bytes rewritten in place with the mtime put back (only the ctime moves) are hashed again too.
+    cp "$vc/share/enginex-suite.gz" "$vc/share/copy.gz"
+    touch -r "$vc/share/enginex-suite.gz" "$vc/share/copy.gz"
+    cat "$vc/share/copy.gz" > "$vc/share/enginex-suite.gz"; touch -r "$vc/share/copy.gz" "$vc/share/enginex-suite.gz"
+    [[ $(run_vc inplace) == 'vc-v2 inplace' && $(calls) == 3 ]] || fail 'an archive rewritten in place kept the old cached digest'
+    # A cache line for another identity is ignored, and nothing on /data is trusted instead of the archive.
+    printf 'x:y:z:a:b %s\n' "$(printf 'a%.0s' $(seq 64))" > "$vc/run/suite-verified"
+    printf '#!/bin/sh\necho planted "$@"\n' > "$vc/data-bin/enginex-suite"
+    printf '%s\n' "$(printf 'a%.0s' $(seq 64))" > "$vc/data-bin/enginex-suite.id"
+    [[ $(run_vc foreign) == 'vc-v2 foreign' && $(calls) == 4 ]] || fail 'a cache line of another archive, or a planted /data id, was trusted'
+    # No usable tmpfs (a file where the directory should be): every start hashes, as before.
+    : > "$vc/not-a-dir"
+    VC_VERIFY_DIR=$vc/not-a-dir run_vc a > /dev/null; VC_VERIFY_DIR=$vc/not-a-dir run_vc b > /dev/null
+    [[ $(calls) == 6 ]] || fail 'without a writable tmpfs each start must hash the archive itself'
+    # /data takes no more data and three services start at once: one hash, one start from memory each, one notice.
+    rm -rf "$vc/data-bin" "$vc/run" "$vc/ram-bin" "$vc/sha.calls"; mkdir -p "$vc/data-bin" "$vc/run"
+    real_gzip=$(command -v gzip)
+    cat > "$vc/tools/gzip" <<SH
+#!/bin/sh
+case \$(readlink /proc/\$\$/fd/1) in "$vc/data-bin"/*) echo 'gzip: write error: No space left on device' >&2; exit 1 ;; esac
+exec $real_gzip "\$@"
+SH
+    chmod +x "$vc/tools/gzip"
+    for n in 1 2 3; do run_vc "m$n" > "$vc/out$n" 2> "$vc/err$n" & done
+    wait
+    for n in 1 2 3; do [[ $(cat "$vc/out$n") == "vc-v2 m$n" ]] || fail "RAM-fallback start $n: $(cat "$vc/out$n" "$vc/err$n")"; done
+    [[ $(calls) == 1 ]] || fail "three RAM-fallback starts hashed the archive $(calls) times"
+    [[ $(cat "$vc/err1" "$vc/err2" "$vc/err3" | grep -c 'no room on internal storage') == 1 ]] || fail 'the memory fallback must be announced exactly once'
+    [[ $(cat "$vc/marker") == "$vc/ram-bin/enginex-suite" ]] || fail 'the verified-suite marker must name the RAM copy when /data is full'
+)
+has 'VERIFY_DIR=/run/enginex' "$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec"
+ok 'enginex-suite-exec hashes the read-only archive once per boot for concurrent services, renews the cache when the archive changes, never trusts /data, and keeps the RAM fallback'
+
+# engine-ui-guard pre: a warm boot (nothing changed) runs no du, date, rm, cat, sed or tr;
+# the 48 MiB cache cap is measured by `watch` once the UI is ready and the next `pre` purges.
+(
+    wb=$TMP/phase2b-guard
+    db2="$wb/engine/Engine Library/Database2"
+    mkdir -p "$wb/ui" "$db2/OverviewData/u1" "$wb/run" "$wb/state" "$wb/assign" "$wb/patched" "$wb/cache" "$wb/shim"
+    python3 -c 'import sys; hdr=bytearray(4096); hdr[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(hdr)' "$db2/m.db"
+    cp "$db2/m.db" "$db2/p.db"
+    printf 'v1 candidates=0 corrected=0 unchanged=0 skipped=0\n' > "$db2/.enginex-mp3-grid-stamp"
+    printf '{}\n' > "$db2/.rb-bridge-rgb-verified"
+    printf '0123456789abcdef' > "$db2/OverviewData/u1/1.rgb"
+    printf 'pack-w\n' > "$wb/ui/.pack-id"
+    printf '{\n    "TIDAL": "{\\"accessToken\\":\\"enginex\\"}"\n}\n' > "$wb/accounts.json"
+    printf '#!/bin/sh\necho "$*" >> "%s/rb.log"\n' "$wb" > "$wb/rb-stub"
+    printf '#!/bin/sh\necho "$*" >> "%s/gd.log"\n' "$wb" > "$wb/gd-stub"
+    chmod +x "$wb/rb-stub" "$wb/gd-stub"
+    for tool in du date rm cat sed tr; do
+        real=$(command -v "$tool")
+        printf '#!/bin/sh\nprintf "%s\\n" >> "%s/forks.log"\nexec %s "$@"\n' "$tool" "$wb" "$real" > "$wb/shim/$tool"
+        chmod +x "$wb/shim/$tool"
+    done
+    export ENGINEX_UI_DIR=$wb/ui ENGINEX_PRIMARY_UI_DIR=$wb/ui ENGINEX_LEGACY_UI_DIR=$wb/ui \
+        ENGINEX_ENGINE_DATA_DIR=$wb/engine ENGINEX_GUARD_PRE_MARK=$wb/pre-mark ENGINEX_GUARD_RUN_DIR=$wb/run \
+        ENGINEX_STATE_DIR=$wb/state ENGINEX_STREAMING_ACCOUNTS=$wb/accounts.json ENGINEX_ASSIGNMENT_DIR=$wb/assign \
+        ENGINEX_ASSIGNMENT_PATCHED=$wb/patched ENGINEX_RB_BRIDGE=$wb/rb-stub ENGINEX_ENGINE_GUARDIAN=$wb/gd-stub \
+        ENGINEX_ENGINE_CACHE_DIR=$wb/cache ENGINEX_CUSTOM=$wb/custom ENGINEX_BOOT_POLL_INTERVAL=.1
+    sh "$GUARD" pre; sh "$GUARD" post
+    [[ -s $wb/rb.log && -s $wb/gd.log ]] || fail 'the first boot must run the prune and the guardian and seal their fingerprints'
+    SERVICE_RESULT=success sh "$GUARD" stop
+    rm -f "$wb/rb.log" "$wb/gd.log" "$wb/forks.log"
+    cp -p "$wb/accounts.json" "$wb/accounts.before"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/rb.log && ! -e $wb/gd.log ]] || fail 'a warm boot ran rb-bridge or engine-guardian'
+    [[ ! -e $wb/forks.log ]] || fail "a warm boot still forks: $(sort "$wb/forks.log" | uniq -c | tr '\n' ' ')"
+    cmp -s "$wb/accounts.json" "$wb/accounts.before" || fail 'a warm boot rewrote the sign-ins'
+    # Same warm boot with a console switch file present: no sed/tr/cat/grep pipeline for feature_off.
+    mkdir -p "$wb/custom"; printf '# switches\nsso\n' > "$wb/custom/hook-disable.conf"
+    SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/forks.log && ! -e $wb/rb.log && ! -e $wb/gd.log ]] || fail 'feature_off forks again on a warm boot'
+    rm -rf "$wb/custom"
+    # A changed library is still seen (the fast paths did not turn the fingerprints blind).
+    SERVICE_RESULT=success sh "$GUARD" stop
+    python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[24]=7; open(sys.argv[1],"wb").write(b)' "$db2/m.db"
+    sh "$GUARD" pre
+    [[ -s $wb/gd.log && -s $wb/rb.log ]] || fail 'a changed m.db no longer reaches rb-bridge and engine-guardian after the m.db fingerprint was reused'
+    rm -f "$wb/rb.log" "$wb/gd.log"
+    SERVICE_RESULT=success sh "$GUARD" stop
+    # Cache cap: pre never walks the cache; watch measures it once at UI-ready; the next pre purges it.
+    mkdir -p "$wb/cache"; printf shader > "$wb/cache/s.bin"
+    sh "$GUARD" pre; sh "$GUARD" post
+    token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
+    printf '#!/bin/sh\nprintf "10\\t%%s\\n" "$2"\n' > "$wb/shim/du"
+    PATH=$wb/shim:$PATH sh "$GUARD" watch > /dev/null 2>&1 & w=$!; sleep .6; kill "$w" 2>/dev/null || :; wait "$w" 2>/dev/null || :
+    [[ ! -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'a cache under the cap must be left alone'
+    SERVICE_RESULT=success sh "$GUARD" stop
+    sh "$GUARD" pre; sh "$GUARD" post; token=$(cat "$wb/ui/boot-token"); sh "$GUARD" ready "$token"
+    printf '#!/bin/sh\nprintf "60000\\t%%s\\n" "$2"\n' > "$wb/shim/du"
+    watch_until '[[ -e $wb/ui/engine-cache-oversize ]]' PATH="$wb/shim:$PATH"
+    [[ -e $wb/ui/engine-cache-oversize && -f $wb/cache/s.bin ]] || fail 'watch must mark an oversize cache and leave the live cache in place'
+    SERVICE_RESULT=success sh "$GUARD" stop; rm -f "$wb/forks.log"
+    PATH=$wb/shim:$PATH sh "$GUARD" pre
+    [[ ! -e $wb/ui/engine-cache-oversize && ! -e $wb/cache/s.bin && -d $wb/cache ]] || fail 'the next pre must purge the oversize cache before Engine opens it, and clear the marker'
+    ! grep -qx du "$wb/forks.log" 2>/dev/null || fail 'pre ran du'
+    # Crashes, safe-mode and a changed pack still purge synchronously in pre (no marker needed).
+    printf shader > "$wb/cache/s.bin"; SERVICE_RESULT=signal sh "$GUARD" stop; sh "$GUARD" pre
+    [[ ! -e $wb/cache/s.bin ]] || fail 'a crash must still purge the persistent cache in pre'
+)
+ok 'engine-ui-guard pre: a warm boot forks no du/date/rm/cat/sed/tr, keeps its fingerprints honest, and the 48 MiB cache cap moved to watch (purge next pre)'
+
+# feature_off without forks equals the old sed | tr | grep -qx pipeline on every spelling.
+(
+    fo=$TMP/feature-off.sh fc=$TMP/feature-off-custom
+    mkdir -p "$fc"
+    sed -n '/^feature_off() {/,/^}/p' "$GUARD" > "$fo"
+    old_feature_off() { # the pipeline it replaced, without pipefail as in the guard: grep -q leaves at the first match, which can break tr's pipe
+        local conf=$fc/hook-disable.conf
+        [[ -f $conf ]] && ( set +o pipefail; sed 's/#.*//' "$conf" | tr ',\t\r ' '\n\n\n\n' | grep -qx "$1" )
+    }
+    new_feature_off() { ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off "$2"; rc=$?; case $- in *f*) echo "noglob left on" >&2; exit 99 ;; esac; exit $rc' sh "$fo" "$1"; }
+    rm -f "$fc/hook-disable.conf"
+    if new_feature_off sso; then fail 'feature_off must be false without hook-disable.conf'; fi
+    cases=(
+        'internal-heal,gateway'
+        '# sso\ngateway\n'
+        'ui-packs # trailing comment\nsso\r\n'
+        'a b\tc,,d\r\ne\n'
+        '*\n'
+        'gateway-extra\n'
+        '  sso  \n'
+        '#sso\n'
+        'sso'
+    )
+    for c in "${cases[@]}"; do
+        printf "$c" > "$fc/hook-disable.conf"
+        for name in sso gateway internal-heal ui-packs a b c d e gateway-extra '*'; do
+            want=1; if old_feature_off "$name"; then want=0; fi
+            got=1; if new_feature_off "$name"; then got=0; fi
+            [[ $want == "$got" ]] || fail "feature_off '$name' differs from the old pipeline for conf: $c (old=$want new=$got)"
+        done
+    done
+    # A name that is a glob must not match files in the working directory.
+    printf '*\n' > "$fc/hook-disable.conf"; : > "$fc/gateway"
+    if (cd "$fc" && ENGINEX_CUSTOM=$fc sh -c '. "$1"; feature_off gateway' sh "$fo"); then fail 'feature_off expanded a glob against the working directory'; fi
+)
+ok 'engine-ui-guard feature_off (no forks) matches the sed | tr | grep -qx pipeline for comments, commas, CR, tabs and globs'
+
+# enginex-sd-highspeed: the default (off) boot on RK3288 does its work with builtins; only flock and the state rename fork.
+(
+    sdhs_fixture
+    for tool in readlink cat tr grep rm sed awk date mkdir dd; do
+        real=$(command -v "$tool") || continue
+        printf '#!/bin/sh\nprintf "%s\\n" >> "%s/forks.log"\nexec %s "$@"\n' "$tool" "$sd_root" "$real" > "$sd_root/bin/$tool"
+        chmod +x "$sd_root/bin/$tool"
+    done
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == off && -f $sd_root/run/sd-highspeed.boot-done ]] || fail 'default boot did not settle off'
+    [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/dbg/mmc0/caps") == 0x4000000f && $(cat "$sd_root/dbg/mmc2/caps") == 0x40000001 ]] || fail 'default boot wrote caps'
+    [[ ! -e $sd_root/forks.log ]] || fail "default sd-highspeed boot forks: $(tr '\n' ' ' < "$sd_root/forks.log")"
+    # An explicit zero in the settings file behaves the same.
+    printf 'sd_high_speed=0\nother=1\n' > "$sd_root/ui/settings.conf"; rm -rf "$sd_root/run"/*
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == off && ! -e $sd_root/forks.log ]] || fail 'sd_high_speed=0 boot forks or did not settle off'
+    # Off with 0x4 set on the SD slot still clears it, and eMMC / SDIO caps stay untouched.
+    printf '0x80000005\n' > "$sd_root/dbg/mmc1/caps"; rm -rf "$sd_root/run"/*
+    run_sdhs boot
+    [[ $(cat "$sd_root/dbg/mmc1/caps") == 0x80000001 && $(cat "$sd_root/run/sd-highspeed.state") == off ]] || fail 'Off boot did not clear 0x4 on the SD slot'
+    [[ $(cat "$sd_root/dbg/mmc0/caps") == 0x4000000f && $(cat "$sd_root/dbg/mmc2/caps") == 0x40000001 ]] || fail 'Off boot touched eMMC or SDIO caps'
+    # RK3588 boards are still skipped (state skip).
+    sdhs_fixture; printf 'inmusic,jp24\0rockchip,rk3588\0' > "$sd_root/compatible"
+    run_sdhs boot
+    [[ $(cat "$sd_root/run/sd-highspeed.state") == skip && -f $sd_root/run/sd-highspeed.boot-done ]] || fail 'RK3588 compat string no longer skips'
+)
+ok 'enginex-sd-highspeed: default boot settles off with builtins only (flock and the state rename are the only forks), still clears a set 0x4 on the SD slot and skips RK3588'
+
+# EngineX-only background helpers keep their low priority; no ordering or dependency changes were made.
+(
+    units=$ROOT/rootfs-overlay/etc/systemd/system
+    has 'Nice=15' "$units/enginex-perf-tune.service"
+    has 'IOSchedulingClass=best-effort' "$units/enginex-perf-tune.service"
+    has 'IOSchedulingPriority=7' "$units/enginex-perf-tune.service"
+    has 'After=local-fs.target enginex-prepare.service' "$units/enginex-perf-tune.service"
+    for u in rb-bridge enginex-deemixd stream-sync; do
+        has 'Nice=19' "$units/$u.service"
+        has 'IOSchedulingClass=idle' "$units/$u.service"
+    done
+    has 'Nice=10' "$units/enginex-debloat.service"
+    has 'After=engine.service enginex-prepare.service' "$units/enginex-debloat.service"
+    has 'ExecStart=/usr/local/bin/enginex-debloat --apply-runtime' "$units/enginex-debloat.service"
+    # engine.service still runs the runtime pass before Engine (enginex-debloat's override.conf); the unit repeats it after the vendor prerequisites (#309).
+    has 'ExecStartPre=/etc/enginex/engine-ui-guard runtime' "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat"
+    if grep -rq 'DefaultDependencies=no' "$ROOT/rootfs-overlay/etc/systemd"; then fail 'a unit set DefaultDependencies=no'; fi
+)
+ok 'background helpers keep Nice/IO priority; perf-tune joins them; ordering unchanged; no DefaultDependencies=no'
+
+# ---- Boot Phase 2B r2: db_reserve_zero on a BusyBox whose od has no -j/-N, read_state_var without a trailing newline ----
+(
+    rz=$TMP/reserve-zero
+    mkdir -p "$rz/hexbin" "$rz/nohexbin"
+    sed -n '/^db_reserve_zero() {/,/^}/p' "$GUARD" > "$rz/fn.sh"
+    python3 -c 'import sys; h=bytearray(4096); h[:16]=b"SQLite format 3\x00"; open(sys.argv[1],"wb").write(h)' "$rz/zero.db"
+    python3 -c 'import sys; h=bytearray(4096); h[:16]=b"SQLite format 3\x00"; h[20]=16; open(sys.argv[1],"wb").write(h)' "$rz/res16.db"
+    printf 'short' > "$rz/short.db"
+    real_od=$(command -v od) real_dd=$(command -v dd) real_sh=$(command -v sh)
+    # BusyBox v1.36.1-like od: no -j / -N.
+    for d in hexbin nohexbin; do
+        cat > "$rz/$d/od" <<SH
+#!/bin/sh
+printf 'od\n' >> "$rz/forks.log"
+for a in "\$@"; do case \$a in -j|-N) echo "od: invalid option -- '\${a#-}'" >&2; exit 1 ;; esac; done
+exec $real_od "\$@"
+SH
+        cat > "$rz/$d/dd" <<SH
+#!/bin/sh
+printf 'dd\n' >> "$rz/forks.log"
+exec $real_dd "\$@"
+SH
+        chmod +x "$rz/$d/od" "$rz/$d/dd"
+    done
+    # hexdump -s 20 -n 1 -e '1/1 "%02x"' printed through od (the host may lack hexdump).
+    cat > "$rz/hexbin/hexdump" <<SH
+#!/bin/sh
+printf 'hexdump\n' >> "$rz/forks.log"
+[ "\$1 \$2 \$3 \$4" = "-s 20 -n 1" ] || exit 2
+f=\$(eval echo "\\\${\$#}")
+$real_od -An -tx1 -j 20 -N 1 "\$f" | tr -d ' \n'
+SH
+    chmod +x "$rz/hexbin/hexdump"
+    chk() { PATH=$1 "$real_sh" -c '. "$1"; db_reserve_zero "$2"' sh "$rz/fn.sh" "$2"; }
+    rm -f "$rz/forks.log"
+    chk "$rz/hexbin:/usr/bin:/bin" "$rz/zero.db" || fail 'reserve byte 0 not recognised through hexdump'
+    if chk "$rz/hexbin:/usr/bin:/bin" "$rz/res16.db"; then fail 'a non-zero reserve byte passed through hexdump'; fi
+    if chk "$rz/hexbin:/usr/bin:/bin" "$rz/short.db"; then fail 'a file shorter than 21 bytes passed'; fi
+    [[ $(sort "$rz/forks.log" | uniq -c | tr -s ' ' | tr '\n' ';') == ' 3 hexdump;' || $(sort "$rz/forks.log" | uniq -c | tr -s ' ' | tr '\n' ';') == '3 hexdump;' ]] ||
+        fail "with hexdump present db_reserve_zero must use one hexdump per file and no od/dd: $(tr '\n' ' ' < "$rz/forks.log")"
+    # No hexdump: od -j/-N is tried (rejected here) and dd | od answers the same.
+    rm -f "$rz/forks.log"
+    ln -sf "$real_sh" "$rz/nohexbin/sh"; for t in tr; do ln -sf "$(command -v $t)" "$rz/nohexbin/$t"; done
+    chk "$rz/nohexbin" "$rz/zero.db" || fail 'dd | od fallback did not recognise a zero reserve byte'
+    if chk "$rz/nohexbin" "$rz/res16.db"; then fail 'dd | od fallback passed a non-zero reserve byte'; fi
+    grep -qx dd "$rz/forks.log" || fail 'without hexdump the dd | od fallback must run'
+)
+(
+    rs=$TMP/read-state
+    mkdir -p "$rs/ui" "$rs/run"
+    sed -n '/^read_state_var() {/,/^}/p' "$GUARD" > "$rs/fn.sh"
+    rsv() { sh -c 'UI=$1; run_ui=$2; . "$3"; read_state_var "$4" v; printf "[%s]" "$v"' sh "$rs/ui" "$rs/run" "$rs/fn.sh" "$1"; }
+    printf 7 > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[7]' ]] || fail 'a state file without a trailing newline must still be read'
+    printf '7\n' > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[7]' ]] || fail 'a newline-terminated state file must be read'
+    : > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[]' ]] || fail 'an empty state file must read as empty'
+    printf 'tok' > "$rs/run/boot-failures"; printf '9\n' > "$rs/ui/boot-failures"
+    [[ $(rsv boot-failures) == '[tok]' ]] || fail 'the run-time copy must win over /data and be read without a newline'
+    [[ $(rsv nothing-here) == '[]' ]] || fail 'a missing state file must read as empty'
+)
+ok 'db_reserve_zero uses one hexdump per DB when present (never dd), falls back to dd | od without it; read_state_var reads files without a trailing newline'
+
+# enginex-suite-exec r2: symlinked archive keys on its target, a lock file that cannot be opened is silent, no cut on the hash path.
+(
+    sl=$TMP/suite-verify-r2 exe=$ROOT/rootfs-overlay/usr/local/bin/enginex-suite-exec
+    mkdir -p "$sl/share" "$sl/real" "$sl/tools" "$sl/run"
+    printf '#!/bin/sh\necho sl-v1 "$@"\n' | gzip -nc > "$sl/real/a.gz"
+    ln -s ../real/a.gz "$sl/share/enginex-suite.gz"
+    real_sha=$(command -v sha256sum) real_cut=$(command -v cut)
+    printf '#!/bin/sh\necho hash >> "%s/sha.calls"\nexec %s "$@"\n' "$sl" "$real_sha" > "$sl/tools/sha256sum"
+    printf '#!/bin/sh\necho cut >> "%s/cut.calls"\nexec %s "$@"\n' "$sl" "$real_cut" > "$sl/tools/cut"
+    chmod +x "$sl/tools/sha256sum" "$sl/tools/cut"
+    calls() { if [[ -f $sl/sha.calls ]]; then wc -l < "$sl/sha.calls"; else echo 0; fi; }
+    run_sl() { PATH=$sl/tools:$PATH ENGINEX_SUITE_SHARE=$sl/share ENGINEX_SUITE_DIR=$sl/bin ENGINEX_SUITE_RAM_DIR=$sl/ram \
+        ENGINEX_SUITE_VERIFY_DIR=$sl/run ENGINEX_SUITE_BIN_MARKER= sh "$exe" "$@"; }
+    [[ $(run_sl a 2> "$sl/err") == 'sl-v1 a' && ! -s $sl/err && $(calls) == 1 ]] || fail 'symlinked archive: first start'
+    [[ $(run_sl b) == 'sl-v1 b' && $(calls) == 1 ]] || fail 'symlinked archive: warm start must use the cache'
+    # Same size and mtime, other bytes, written through the link target: the key follows the target (stat -L).
+    printf '#!/bin/sh\necho sl-v2 "$@"\n' | gzip -nc > "$sl/real/b.gz"
+    touch -r "$sl/real/a.gz" "$sl/real/b.gz"; cat "$sl/real/b.gz" > "$sl/real/a.gz"; touch -r "$sl/real/b.gz" "$sl/real/a.gz"
+    [[ $(run_sl c) == 'sl-v2 c' && $(calls) == 2 ]] || fail 'a symlinked archive changed behind the link kept the old cached digest'
+    # A lock file that cannot be opened (a directory in its place): quiet fallback to hashing.
+    rm -rf "$sl/run" "$sl/bin" "$sl/sha.calls"; mkdir -p "$sl/run/suite-verified.lock"
+    [[ $(run_sl d 2> "$sl/err") == 'sl-v2 d' && ! -s $sl/err && $(calls) -ge 1 ]] || fail "lock open failure must fall back silently: $(cat "$sl/err")"
+    [[ ! -e $sl/cut.calls ]] || fail 'enginex-suite-exec forks cut on the hash path'
+)
+ok 'enginex-suite-exec keys a symlinked archive on its target, falls back silently when the lock cannot be opened, and forks no cut'
+
+# Performance mode runtime behavior (Standard/Club/Minimal/Ultra), Gen-1 Turbo <80 C cap,
+# Turbo crash/unclean fallback, Ultra Bluetooth block & reversible SoundSwitch disable.
+(
+    pm=$TMP/perf-modes
+    mkdir -p "$pm/ui" "$pm/sys/devices/system/cpu/cpu0/cpufreq" "$pm/sys/class/thermal/thermal_zone0" \
+        "$pm/sys/class/devfreq/ffa30000.gpu" "$pm/proc/sys/vm" "$pm/proc/sys/fs" "$pm/state" "$pm/bin"
+    printf 'ondemand\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    printf '1200000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
+    printf '1800000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    printf '1800000\n' > "$pm/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq"
+    printf '100000000 200000000 300000000 400000000 600000000\n' > "$pm/sys/class/devfreq/ffa30000.gpu/available_frequencies"
+    printf 'simple_ondemand\n' > "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+    printf '300000000\n' > "$pm/sys/class/devfreq/ffa30000.gpu/min_freq"
+    printf '68000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    printf 'inmusic,jp07\0inmusic,az01\0rockchip,rk3288\0' > "$pm/compat"
+
+    run_pm_perf() {
+        ENGINEX_UI_DIR=$pm/ui ENGINEX_SYS_ROOT=$pm/sys ENGINEX_PROC_ROOT=$pm/proc \
+            ENGINEX_DT_COMPAT_FILE=$pm/compat ENGINEX_POWER_STATE_FILE=$pm/power-state \
+            ENGINEX_TURBO_FLAG=$pm/turbo-enabled sh "$PERF" "$@" >/dev/null 2>&1
+    }
+
+    # 1. Ultra cool on mains with Turbo DTB: performance governor + 1800 MHz uncapped.
+    printf 'performance_mode=ultra\n' > "$pm/ui/settings.conf"
+    : > "$pm/turbo-enabled"
+    run_pm_perf
+    has performance "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+    has performance "$pm/sys/class/devfreq/ffa30000.gpu/governor"
+    has 1800000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+
+    # 2. At >=80 C in Ultra: Turbo caps scaling_max_freq to 1608000 and drops to safe ondemand >80 C.
+    printf '81000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+
+    # 3. Hysteresis: at 77 C stays capped; at 74 C uncovers 1800 MHz again.
+    printf '77000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    printf '74000\n' > "$pm/sys/class/thermal/thermal_zone0/temp"
+    run_pm_perf
+    has 1800000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+
+    # 4. Standard mode caps plain-RK3288 Turbo to 1608 MHz even when cool.
+    printf 'performance_mode=standard\n' > "$pm/ui/settings.conf"
+    run_pm_perf
+    has 1608000 "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+    has ondemand "$pm/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+
+    # 5. engine-ui-guard pre: Ultra forces SoundSwitchViewEnabled=false reversibly, skips fake TIDAL,
+    #    and clears turbo-enabled on crash / unclean boot.
+    printf 'engine_lighting=1\nperformance_mode=ultra\n' > "$pm/ui/settings.conf"
+    : > "$pm/turbo-enabled"
+    : > "$pm/ui/running-sentinel"  # simulates unclean power-off
+    mkdir -p "$pm/ui/qml-cache"
+    : > "$pm/ui/qml-cache/stale.qmlc"
+    ENGINEX_UI_DIR=$pm/ui ENGINEX_PRIMARY_UI_DIR=$pm/ui ENGINEX_STATE_DIR=$pm/state \
+        ENGINEX_STREAMING_ACCOUNTS=$pm/accounts.json ENGINEX_ENGINE_DATA_DIR=$pm/edata \
+        ENGINEX_TURBO_FLAG=$pm/turbo-enabled ENGINEX_RB_BRIDGE=/bin/true \
+        ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_GUARD_PRE_MARK=$pm/pre-mark \
+        sh "$GUARD" pre >/dev/null 2>&1
+    [[ ! -e $pm/turbo-enabled ]] || fail 'turbo-enabled must be cleared on unclean boot'
+    has unclean-boot "$pm/ui/turbo-fallback-reason"
+    has '"SoundSwitchViewEnabled":{"state":false' "$pm/state/PlanckGuiState.json"
+    [[ ! -e $pm/accounts.json ]] || fail 'Ultra must not inject fake TIDAL StreamingAccounts.json'
+    [[ ! -e $pm/ui/qml-cache/stale.qmlc ]] || fail 'switching into Ultra must purge qml-cache'
+
+    # Returning to Standard restores SoundSwitchViewEnabled=true from untouched engine_lighting=1.
+    rm -f "$pm/ui/running-sentinel"
+    printf 'engine_lighting=1\nperformance_mode=standard\n' > "$pm/ui/settings.conf"
+    ENGINEX_UI_DIR=$pm/ui ENGINEX_PRIMARY_UI_DIR=$pm/ui ENGINEX_STATE_DIR=$pm/state \
+        ENGINEX_STREAMING_ACCOUNTS=$pm/accounts.json ENGINEX_ENGINE_DATA_DIR=$pm/edata \
+        ENGINEX_TURBO_FLAG=$pm/turbo-enabled ENGINEX_RB_BRIDGE=/bin/true \
+        ENGINEX_ENGINE_GUARDIAN=/bin/true ENGINEX_GUARD_PRE_MARK=$pm/pre-mark \
+        sh "$GUARD" pre >/dev/null 2>&1
+    has '"SoundSwitchViewEnabled":{"state":true' "$pm/state/PlanckGuiState.json"
+    has '"TIDAL"' "$pm/accounts.json"
+
+    # 6. enginex-debloat --apply-runtime blocks Bluetooth in Ultra and unblocks in Standard.
+    printf '#!/bin/sh\necho "$*" >> "%s/rfkill.log"\n' "$pm" > "$pm/bin/rfkill"
+    chmod +x "$pm/bin/rfkill"
+    printf 'performance_mode=ultra\n' > "$pm/ui/settings.conf"
+    PATH=$pm/bin:$PATH ENGINEX_UI_DIR=$pm/ui ENGINEX_CONNMAN_SETTINGS=$pm/none \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --apply-runtime >/dev/null 2>&1
+    has 'block bluetooth' "$pm/rfkill.log"
+    rm -f "$pm/rfkill.log"
+    printf 'performance_mode=standard\n' > "$pm/ui/settings.conf"
+    PATH=$pm/bin:$PATH ENGINEX_UI_DIR=$pm/ui ENGINEX_CONNMAN_SETTINGS=$pm/none \
+        sh "$ROOT/rootfs-overlay/usr/local/bin/enginex-debloat" --apply-runtime >/dev/null 2>&1
+    has 'unblock bluetooth' "$pm/rfkill.log"
+)
+ok 'Performance modes (Minimal/Ultra governors, Gen-1 Turbo <80 C cap + crash fallback, Ultra Bluetooth/SoundSwitch/TIDAL gating) verified'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"

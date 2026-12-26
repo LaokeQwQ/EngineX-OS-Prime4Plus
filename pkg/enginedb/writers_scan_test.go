@@ -27,6 +27,7 @@ var writableOpens = map[string]string{
 var lockedWriters = []string{
 	"pkg/enginedb/pending.go", "pkg/enginedb/relocate.go", "pkg/enginedb/mp3grid.go",
 	"pkg/webui/hotcues.go", "pkg/webui/track_metadata.go",
+	"pkg/enginedb/traktor_import.go", // #505
 }
 
 func TestEveryWritableDatabaseOpenIsAccountedFor(t *testing.T) {

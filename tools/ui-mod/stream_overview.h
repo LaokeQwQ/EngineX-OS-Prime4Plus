@@ -585,8 +585,7 @@ static inline int sc_stream_ov_pair_cb(void *arg, int n, char **v, char **names)
 
 // Upgrades an already-analyzed streamed track's overviewWaveFormData in stm.db or
 // a selected storage drive's m.db when OfflineAnalyzer was skipped or ran RGB-only.
-// Scoped to armhf Engine builds (5.3.0 / 5.3.0-sclive4) via the SQLite bind hook;
-// AZ04 (5.3.0-az04) uses Stage 2 OfflineAnalyzer swap only and does not invoke this.
+// Called from the SQLite bind hook (stream_ov_fill in engine_ui_hook.c).
 // Suppresses SQLite triggers on the connection under db_mutex so ONLY main.PerformanceData
 // .overviewWaveFormData changes (leaving Track.lastEditTime and origin fields untouched),
 // and rechecks main.Track (uri, label, path) in the same UPDATE statement.

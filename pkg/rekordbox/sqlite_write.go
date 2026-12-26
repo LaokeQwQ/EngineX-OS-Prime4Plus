@@ -373,6 +373,90 @@ func rewriteOneLibrary(ctx context.Context, dbPath, dstPath string, kc *KeyCache
 	return writeEncryptedOneLibrary(ctx, plainPath, dstPath, salt, kc, tm, nil)
 }
 
+// cueRow is a cue as the cue table stores it.
+type cueRow struct {
+	kind          uint32
+	color, active int
+	name          string
+	num, den      uint16
+	in, out       int64 // ms; out -1: no loop
+}
+
+func newCueRow(c Cue) cueRow {
+	row := cueRow{kind: c.HotCue, name: c.Name, num: c.LoopNumerator, den: c.LoopDenominator, in: int64(c.TimeMS), out: -1}
+	if c.HotCue == 0 {
+		row.color = int(c.ColorID)
+		if row.color == 0 && c.Color != [4]byte{} {
+			row.color = int(NearestMemoryColorID(c.Color))
+		}
+		if row.color > 8 {
+			row.color = 0
+		}
+	} else {
+		row.color = int(c.ColorCode)
+		if row.color == 0 && c.Color != [4]byte{} {
+			row.color = int(NearestCueColorCode(c.Color))
+		}
+	}
+	if c.Loop && c.Active {
+		row.active = 1
+	}
+	if c.Loop && c.EndMS > c.TimeMS {
+		row.out = int64(c.EndMS)
+	}
+	return row
+}
+
+// storedCue is a row of the cue table as it is.
+type storedCue struct {
+	id    int64
+	kind  int64
+	cue   Cue
+	known bool // false: the reader passes it over (a pad above H, no time, deleted). It stays as it is
+	whole bool // it has a number in each of the seek columns; an earlier build of ours left them empty
+}
+
+func storedCues(ctx context.Context, tx *sql.Tx, contentID uint32, seek []string) ([]storedCue, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT rowid AS "enginex_rowid", * FROM cue WHERE content_id = ?`, contentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		return nil, err
+	}
+	rec := sqlDriverRecord{values: make([]driver.Value, len(names)), index: make(map[string]int, len(names))}
+	values, into := make([]any, len(names)), make([]any, len(names))
+	for i, name := range names {
+		rec.index[normalized(name)] = i
+		into[i] = &values[i]
+	}
+	var out []storedCue
+	for rows.Next() {
+		if err = rows.Scan(into...); err != nil {
+			return nil, err
+		}
+		for i, v := range values {
+			rec.values[i] = v
+		}
+		c := storedCue{whole: true}
+		c.id, _ = rec.sint("enginex_rowid")
+		c.kind, _ = rec.sint("kind")
+		c.cue, c.known = parseSQLiteCue(rec)
+		if gone, _ := rec.sint("rb_local_deleted"); gone != 0 {
+			c.known = false
+		}
+		for _, name := range seek {
+			c.whole = c.whole && rec.raw(name) != nil
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// applyCueUpdatesSQLite gives each track its new cues. Only the rows of cues that changed are touched: the others keep what
+// rekordbox has in columns nobody here knows, and so do rows the reader passes over.
 func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[uint32][]Cue) error {
 	u := url.URL{Scheme: "file", Path: plainPath}
 	db, err := sql.Open("sqlite", u.String())
@@ -407,7 +491,7 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 		colNames = append(colNames, "in150FramePerSec", "out150FramePerSec")
 	}
 	// Populate OneLibrary MPEG/block seek anchor columns with 0 instead of NULL when present.
-	var zeroCols []string
+	var zeroCols, seek []string
 	for _, name := range []string{
 		"inMpegFrameNumber", "outMpegFrameNumber",
 		"inMpegAbs", "outMpegAbs",
@@ -416,7 +500,7 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 		"inNumberOfSampleInBlock", "outNumberOfSampleInBlock",
 	} {
 		if actual := exactCueCols[normalized(name)]; actual != "" {
-			zeroCols = append(zeroCols, quoteSQLiteIdentifier(actual))
+			zeroCols, seek = append(zeroCols, quoteSQLiteIdentifier(actual)), append(seek, name)
 		}
 	}
 	colNames = append(colNames, zeroCols...)
@@ -451,8 +535,9 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 	defer tx.Rollback()
 
 	for _, contentID := range contentIDs {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM cue WHERE content_id = ?`, contentID); err != nil {
-			return fmt.Errorf("onelibrary: delete cues for %d: %w", contentID, err)
+		stored, err := storedCues(ctx, tx, contentID, seek)
+		if err != nil {
+			return fmt.Errorf("onelibrary: read cues for %d: %w", contentID, err)
 		}
 		cues := make([]Cue, len(updates[contentID]))
 		copy(cues, updates[contentID])
@@ -468,37 +553,44 @@ func applyCueUpdatesSQLite(ctx context.Context, plainPath string, updates map[ui
 			}
 			return cues[i].EndMS < cues[j].EndMS
 		})
+		want := make(map[cueRow]bool, len(cues)) // true: a row has it already
+		newPad := map[int64]bool{}
 		for _, c := range cues {
-			var colorIdx int
-			if c.HotCue == 0 {
-				colorIdx = int(c.ColorID)
-				if colorIdx == 0 && c.Color != [4]byte{} {
-					colorIdx = int(NearestMemoryColorID(c.Color))
-				}
-				if colorIdx > 8 {
-					colorIdx = 0
-				}
-			} else {
-				colorIdx = int(c.ColorCode)
-				if colorIdx == 0 && c.Color != [4]byte{} {
-					colorIdx = int(NearestCueColorCode(c.Color))
-				}
+			want[newCueRow(c)] = false
+			newPad[int64(c.HotCue)] = c.HotCue > 0
+		}
+		for _, old := range stored {
+			if old.known {
+				newPad[old.kind] = false
 			}
-			active := 0
-			if c.Loop && c.Active {
-				active = 1
+		}
+		for _, old := range stored {
+			if old.known {
+				row := newCueRow(old.cue)
+				if _, ok := want[row]; ok && old.whole {
+					want[row] = true
+					continue
+				}
+			} else if !newPad[old.kind] { // the DJ has put no cue on its pad
+				continue
 			}
-			inUsec := int64(c.TimeMS) * 1000
-			outUsec := int64(-1)
-			in150 := (int64(c.TimeMS)*150 + 500) / 1000
-			out150 := int64(-1)
-			if c.Loop && c.EndMS > c.TimeMS {
-				outUsec = int64(c.EndMS) * 1000
-				out150 = (int64(c.EndMS)*150 + 500) / 1000
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cue WHERE rowid = ?`, old.id); err != nil {
+				return fmt.Errorf("onelibrary: delete a cue of %d: %w", contentID, err)
 			}
-			args := []any{contentID, c.HotCue, colorIdx, c.Name, active}
+		}
+		for _, c := range cues {
+			row := newCueRow(c)
+			if want[row] {
+				continue
+			}
+			inUsec, outUsec := row.in*1000, int64(-1)
+			in150, out150 := (row.in*150+500)/1000, int64(-1)
+			if row.out >= 0 {
+				outUsec, out150 = row.out*1000, (row.out*150+500)/1000
+			}
+			args := []any{contentID, row.kind, row.color, row.name, row.active}
 			if hasBeatLoop {
-				args = append(args, c.LoopNumerator, c.LoopDenominator)
+				args = append(args, row.num, row.den)
 			}
 			args = append(args, inUsec, outUsec)
 			if has150FPS {

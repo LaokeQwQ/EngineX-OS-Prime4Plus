@@ -1,3 +1,5 @@
+//go:build !maestrohelper
+
 package main
 
 import (
@@ -11,7 +13,6 @@ import (
 	sequencer "github.com/Cd1s/EngineX-OS/docs/mods/src/sampler-sequencer"
 )
 
-// features maps each official Mod id to its constructor.
 var features = map[string]func(modkit.Env) (modkit.Feature, error){
 	"dmx-studio":             dmxstudio.New,
 	"jog-logo-studio":        joglogo.New,
@@ -20,4 +21,15 @@ var features = map[string]func(modkit.Env) (modkit.Feature, error){
 	"minimal-club-mode":      clubmode.New,
 	"midi-controller-mapper": midimapper.New,
 	"cpu-ram-monitor":        cpuram.New,
+}
+
+var ports = map[string]int{
+	"dmx-studio":             17834,
+	"jog-logo-studio":        17835,
+	"sampler-pad-studio":     17836,
+	"minimal-club-mode":      17837,
+	"midi-controller-mapper": 17838,
+	"sampler-sequencer":      17839,
+	"cpu-ram-monitor":        17840,
+	"usb-4ch-mixer":          17844,
 }

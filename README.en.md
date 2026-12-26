@@ -22,8 +22,8 @@
 
 ---
 
-> **Upstream Project Reference**  
-> This repository is a **dedicated Denon DJ PRIME 4+ (`inmusic,jc11s` / `PRIME4PLUS`) fork** of **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** (built on EngineX OS `5.4.0.2` / official Engine OS `5.4.0`).  
+> **Upstream Project Reference**<br>
+> This repository is a **dedicated Denon DJ PRIME 4+ (`inmusic,jc11s` / `PRIME4PLUS`) fork** of **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** (built on EngineX OS `5.4.0.2` / official Engine OS `5.4.0`).<br>
 > For complete documentation of upstream EngineX OS core features (4-Part Stems, 7 streaming services & Offline Library, Rekordbox USB direct bridge & Pro DJ Link, WebDAV/NAS, `:8080` Web Console, 4-language UI, 21 real-time DSP guards, etc.), please refer to the upstream repository **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** and user guide **[enginexdj.com](https://enginexdj.com)**.
 >
 > **⚠️ Denon DJ PRIME 4+ (`JC11S`, 32-bit ARMv7 / RK3288) ONLY**: Non-PRIME 4+ model overrides and multi-model packaging targets have been pruned. Do not flash artifacts from this repository onto other hardware.

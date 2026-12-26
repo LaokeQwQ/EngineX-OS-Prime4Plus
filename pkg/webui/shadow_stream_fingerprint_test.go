@@ -30,9 +30,7 @@ func TestShadowStreamedFingerprintReadOncePerDownload(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
-	oldEvery := perfGenEvery
-	perfGenEvery = 0
-	defer func() { perfGenEvery = oldEvery }()
+	defer perfGenEveryNs.Store(perfGenEveryNs.Swap(0))
 	load := func(key string) deckState {
 		d := deckState{Deck: 2, Key: key, Path: audio, Title: streamRowTitle, streamURI: uri, loadedAt: time.Now().Add(-2 * shadowStreamAnalysisWait)}
 		s.shadow.mu.Lock()

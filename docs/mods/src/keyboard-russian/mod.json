@@ -1,0 +1,15 @@
+{
+  "id": "keyboard-russian",
+  "name": "Russian Keyboard",
+  "version": "1.0.0",
+  "author": "EngineX Official",
+  "category": "keyboard",
+  "description": "Adds the Russian on-screen keyboard layout to EngineX OS.",
+  "official": true,
+  "license": "GPL-3.0-or-later",
+  "qmlFiles": {
+    "keyboard_layouts/ru_RU/main.qml": "keyboard_layouts/ru_RU/main.qml",
+    "keyboard_layouts/ru_RU/numbers.qml": "keyboard_layouts/ru_RU/numbers.qml",
+    "keyboard_layouts/ru_RU/symbols.qml": "keyboard_layouts/ru_RU/symbols.qml"
+  }
+}

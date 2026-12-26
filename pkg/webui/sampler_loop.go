@@ -101,80 +101,17 @@ func (s *Server) samplesDir() string {
 	return filepath.Join(s.uiDir(), "samples")
 }
 
-func pathWithinRoot(realPath, root string) bool {
-	if root == "" {
-		return false
-	}
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		resolvedRoot = filepath.Clean(root)
-	}
-	absRoot, err := filepath.Abs(resolvedRoot)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(absRoot, realPath)
-	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-func (s *Server) resolveSamplerTrackPath(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", errors.New("trackPath cannot be empty")
-	}
-	cleanRaw := filepath.Clean(raw)
-	mediaBase := filepath.Clean(s.mediaRoot())
-	streamBase := filepath.Clean(s.offlineStreamDir())
-	if !strings.HasPrefix(cleanRaw, mediaBase+string(filepath.Separator)) && !strings.HasPrefix(cleanRaw, streamBase+string(filepath.Separator)) {
-		// Still allow symlinked roots (e.g. /var -> /private/var) after resolving roots below.
-		if rm, err := filepath.EvalSymlinks(mediaBase); err == nil {
-			mediaBase = filepath.Clean(rm)
-		}
-		if rs, err := filepath.EvalSymlinks(streamBase); err == nil {
-			streamBase = filepath.Clean(rs)
-		}
-		if !strings.HasPrefix(cleanRaw, mediaBase+string(filepath.Separator)) && !strings.HasPrefix(cleanRaw, streamBase+string(filepath.Separator)) {
-			return "", errors.New("track file must be inside media or stream directory")
-		}
-	}
-	realPath, err := filepath.EvalSymlinks(cleanRaw)
-	if err != nil {
-		return "", errors.New("track file not found")
-	}
-	realPath, err = filepath.Abs(realPath)
-	if err != nil {
-		return "", errors.New("track file not found")
-	}
-	realPath = filepath.Clean(realPath)
-	if rm, err := filepath.EvalSymlinks(mediaBase); err == nil {
-		mediaBase = filepath.Clean(rm)
-	}
-	if rs, err := filepath.EvalSymlinks(streamBase); err == nil {
-		streamBase = filepath.Clean(rs)
-	}
-	allowed := strings.HasPrefix(realPath, mediaBase+string(filepath.Separator)) || strings.HasPrefix(realPath, streamBase+string(filepath.Separator))
-	if !allowed {
-		return "", errors.New("track file must be inside media or stream directory")
-	}
-	if !regularAudioFile(realPath) {
-		return "", errors.New("track file must be a regular audio file")
-	}
-	return realPath, nil
-}
-
-func dirWritableProbe(dir string) bool {
+func sampleDirWritable(dir string) bool {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return false
 	}
-	f, err := os.CreateTemp(dir, ".writable-*")
+	f, err := os.CreateTemp(dir, ".loop-probe-*")
 	if err != nil {
 		return false
 	}
-	name := f.Name()
-	_, werr := f.WriteString("ok")
-	cerr := f.Close()
-	_ = os.Remove(name)
-	return werr == nil && cerr == nil
+	defer os.Remove(f.Name())
+	_, err = f.WriteString("ok")
+	return f.Close() == nil && err == nil
 }
 
 // determineSampleOutputPath determines where the looped sample WAV should be written.
@@ -194,7 +131,7 @@ func (s *Server) determineSampleOutputPath(trackPath string, deck, pad int) stri
 		if len(parts) > 0 && parts[0] != "" {
 			volRoot := filepath.Join(mediaRoot, parts[0])
 			candDir := filepath.Join(volRoot, "Samples from loops")
-			if dirWritableProbe(candDir) {
+			if sampleDirWritable(candDir) {
 				return filepath.Join(candDir, filename)
 			}
 		}
@@ -202,7 +139,7 @@ func (s *Server) determineSampleOutputPath(trackPath string, deck, pad int) stri
 
 	// Candidate 2: standard EngineX samples directory
 	enginexDir := samplerDataDir
-	if dirWritableProbe(enginexDir) {
+	if sampleDirWritable(enginexDir) {
 		return filepath.Join(enginexDir, filename)
 	}
 
@@ -239,50 +176,51 @@ func (s *Server) checkSamplerFreeSpace(outDir string, samples int64) error {
 }
 
 func (s *Server) sliceLoop(ctx context.Context, trackPath, outPath string, inSample, outSample int64, sampleRate int) error {
-	run := func(runCtx context.Context) error {
-		return s.sliceLoopAtomic(runCtx, trackPath, outPath, inSample, outSample, sampleRate)
-	}
-	if s.jobs != nil && s.jobs.p.Guard != nil {
-		return s.jobs.p.Guard.Run(ctx, func(_ *resourceguard.Throttle) error {
-			return run(ctx)
-		})
-	}
-	return run(ctx)
-}
-
-func (s *Server) sliceLoopAtomic(ctx context.Context, trackPath, outPath string, inSample, outSample int64, sampleRate int) error {
-	outDir := filepath.Dir(outPath)
-	if err := s.checkSamplerFreeSpace(outDir, outSample-inSample); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tmpFile, err := os.CreateTemp(outDir, ".loop-*.wav")
+	dir := filepath.Dir(outPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".loop-*.wav")
 	if err != nil {
 		return err
 	}
-	tmpPath := tmpFile.Name()
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Close(); err != nil {
 		return err
 	}
-	defer os.Remove(tmpPath)
-
-	commit := func() error {
-		if f, err := os.Open(tmpPath); err == nil {
-			_ = f.Sync()
-			_ = f.Close()
-		}
-		if err := chmodSamplerFile(tmpPath, 0o644); err != nil {
-			return err
-		}
-		return os.Rename(tmpPath, outPath)
+	// ffmpeg -y and os.WriteFile both truncate their destination. Never
+	// let a decoder touch a working pad until the new loop is complete.
+	if err := s.renderLoop(ctx, trackPath, name, inSample, outSample, sampleRate); err != nil {
+		return err
 	}
+	if err := chmodStreamPerm(name, 0o644); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(name, outPath)
+}
 
+func (s *Server) renderLoop(ctx context.Context, trackPath, outPath string, inSample, outSample int64, sampleRate int) error {
 	wav, err := sampler.ReadWAVRange(ctx, trackPath, inSample, outSample, sampleRate)
 	if err == nil {
-		if err := wav.Write(tmpPath); err != nil {
-			return err
-		}
-		return commit()
+		return wav.Write(outPath)
 	}
 	if !errors.Is(err, sampler.ErrNotPCM) {
 		return err

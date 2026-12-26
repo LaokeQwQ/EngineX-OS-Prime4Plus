@@ -66,10 +66,13 @@ def bindings(text: str) -> dict:
     shown = re.search(r"\n\s*text: (.*)\n", text)
     roles = re.search(r"readonly property var rolesToShow: (\[.*?\])", text, re.S)
     assert visible and shown and roles, "SortRole.qml layout changed"
-    return {"display": block_after(text, "readonly property string displayData:"), "visible": visible.group(1),
-            "text": shown.group(1), "roles": roles.group(1)}
+    ours = "readonly property string scRbxId:" in text  # stock asks nobody
+    asked = {n: re.search(r"readonly property string %s: ([^{\n].*)\n" % n, text).group(1) if ours else '""' for n in ("scRbxWant", "scRbxText")}
+    return {"display": block_after(text, "readonly property string displayData:"), "visible": visible.group(1), "text": shown.group(1),
+            "roles": roles.group(1), "id": block_after(text, "readonly property string scRbxId:") if ours else '{ return "" }', "asked": asked}
 
 
+LINKED = {"uri": "streaming://TIDAL/Track/77", "genre": None, "year": None, "dateImported": None, "comment": None}
 # Each case: the switch, the list's sort role, the row, and what the column must do.
 CASES = [
     # off: stock
@@ -93,6 +96,12 @@ CASES = [
     dict(name="on, song edit drag", on=True, role="title", drag=True, visible=False, display="House"),
     dict(name="on, file list", on=True, role="title", files=True, visible=False, display=""),
     dict(name="on, outside Browse", on=True, role="title", browse=False, visible=False, display="House"),
+    # the list of a linked player: its rows carry none of the four, the gateway is asked (#579)
+    dict(name="linked player, genre sort", on=False, role="genre", linked={"genre:77": "Techno"}, row=LINKED, visible=True, display="Techno"),
+    dict(name="linked player, year sort", on=True, role="year", linked={"genre:77": "Techno", "year:77": "1994"}, row=LINKED, visible=True, display="1994"),
+    dict(name="linked player, not answered yet", on=False, role="comment", linked={}, row=LINKED, visible=True, display=""),
+    dict(name="linked player, title sort: nothing to ask", on=False, role="title", linked={"genre:77": "Techno"}, row=LINKED, visible=False, display=""),
+    dict(name="a list of TIDAL's own is not asked", on=False, role="genre", linked={"genre:77": "Techno"}, scope="tidal", row=dict(LINKED, genre="House"), visible=True, display="House"),
 ]
 
 HARNESS = r"""
@@ -102,13 +111,17 @@ for (const c of cases) {
     const row = {modelData, isDownloading: false, isPreparingDownload: false, isRenderingStems: false}
     for (const k of ["isDownloading", "isPreparingDownload", "isRenderingStems"]) if (c.row && k in c.row) row[k] = c.row[k]
     const env = {
-        row, role: c.role, root: {scDualColumn: c.on}, trackList: {sortRole: c.role, isFileSystemList: !!c.files},
+        row, role: c.role, root: {scDualColumn: c.on, scScope: c.linked ? c.scope || "rekordbox" : "", scRbxValues: c.linked || {}, scRbxValuesRev: 0},
+        trackList: {sortRole: c.role, isFileSystemList: !!c.files, isStreamingCollection: !!c.linked},
         inBrowseView: c.browse !== false, CollectionNamePreparelist: 7, currentCollection: c.prepare ? 7 : 1,
         songEditCheck: {checked: !!c.drag}, dragHandle: {isDragged: !!c.drag},
     }
     let r
     with (env) {
         env.rolesToShow = eval(b.roles)
+        env.scRbxId = eval("(function() " + b.id + ")()")
+        env.scRbxWant = eval(b.asked.scRbxWant)
+        env.scRbxText = eval(b.asked.scRbxText)
         const displayData = eval(b.display)
         const visible = !!eval(b.visible)
         const parent = {displayData}

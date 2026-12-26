@@ -49,7 +49,7 @@ if [ "$EXIT_CODE" -eq 0 ]; then
     exit 1
 fi
 
-if ! echo "$OUTPUT" | grep -q "ERROR: tier2.sh must run on an x86 host"; then
+if ! grep -q "ERROR: tier2.sh must run on an x86 host" <<< "$OUTPUT"; then
     echo "FAIL: tier2.sh did not print expected architecture error message" >&2
     echo "Output was: $OUTPUT" >&2
     exit 1
@@ -88,7 +88,7 @@ if [ "$EXIT_CODE" -eq 0 ]; then
     exit 1
 fi
 
-if ! echo "$OUTPUT" | grep -q "ERROR: tier2.sh must run on an x86 host"; then
+if ! grep -q "ERROR: tier2.sh must run on an x86 host" <<< "$OUTPUT"; then
     echo "FAIL: tier2.sh did not reject armv7l host" >&2
     exit 1
 fi
@@ -120,12 +120,12 @@ OUTPUT=$(PATH="$SHIM_DIR:$PATH" "$TIER2" --help 2>&1)
 EXIT_CODE=$?
 set -e
 
-if echo "$OUTPUT" | grep -q "ERROR: tier2.sh must run on an x86 host"; then
+if grep -q "ERROR: tier2.sh must run on an x86 host" <<< "$OUTPUT"; then
     echo "FAIL: tier2.sh falsely rejected x86_64 host" >&2
     exit 1
 fi
 
-if ! echo "$OUTPUT" | grep -q "Usage:"; then
+if ! grep -q "Usage:" <<< "$OUTPUT"; then
     echo "FAIL: tier2.sh did not print usage on --help" >&2
     exit 1
 fi

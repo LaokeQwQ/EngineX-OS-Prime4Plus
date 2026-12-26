@@ -25,6 +25,8 @@ type healLog struct {
 
 	queuedRan  bool
 	queued     int
+	queuedLeft int    // edits still waiting
+	queuedWhy  string // and why: the reason a run left them, or why there was no run
 	queuedErr  error
 	queuedTook time.Duration
 
@@ -87,12 +89,23 @@ func (h healLog) line() string {
 
 	// Queued Web Console edits come first.
 	switch {
+	case !h.queuedRan && h.queuedWhy != "":
+		fmt.Fprintf(&b, "; queued-edits: not run (%s)", oneLine(h.queuedWhy))
+		putOff("queued-edits", oneLine(h.queuedWhy))
 	case !h.queuedRan:
 		b.WriteString("; queued-edits: not run")
 	case h.queuedErr != nil:
 		fmt.Fprintf(&b, "; queued-edits: failed (%s) (%s)", oneLine(h.queuedErr.Error()), logDuration(h.queuedTook))
 	default:
-		fmt.Fprintf(&b, "; queued-edits: applied=%d (%s)", h.queued, logDuration(h.queuedTook))
+		fmt.Fprintf(&b, "; queued-edits: applied=%d", h.queued)
+		if h.queuedLeft > 0 {
+			fmt.Fprintf(&b, " left=%d", h.queuedLeft)
+		}
+		fmt.Fprintf(&b, " (%s)", logDuration(h.queuedTook))
+		if h.queuedLeft > 0 {
+			b.WriteString(" " + oneLine(h.queuedWhy))
+			putOff("queued-edits", oneLine(h.queuedWhy))
+		}
 		changed += h.queued
 	}
 	fmt.Fprintf(&b, "; reserve: fixed=%d", len(h.report.ReserveFixed))

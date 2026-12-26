@@ -196,4 +196,4 @@ def dump():
 
 
 threading.Thread(target=dump, daemon=True).start()
-Server(("127.0.0.1", 8080), Handler).serve_forever()
+Server(("", 8080), Handler).serve_forever()

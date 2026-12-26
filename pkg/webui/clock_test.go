@@ -258,6 +258,89 @@ func TestDeckClockEndpointAndLoopbackGuard(t *testing.T) {
 	}
 }
 
+func TestDeckClockWantedByEitherMaestroModID(t *testing.T) {
+	for _, id := range []string{"maestro-dmx-studio", "dmx-studio"} {
+		uiDir := t.TempDir()
+		s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+		state := `{"mods":{"` + id + `":{"enabled":true}}}`
+		if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(state), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !s.deckClockWanted(time.Now()) {
+			t.Errorf("enabled %s should want the deck clock", id)
+		}
+		s.Close()
+	}
+	uiDir := t.TempDir()
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(`{"mods":{"jog-logo-studio":{"enabled":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s.deckClockWanted(time.Now()) {
+		t.Error("another mod must not switch the deck clock on")
+	}
+}
+
+// The Control Center's MaestroDMX tab follows this field of the settings poll.
+func TestMaestroModFieldNamesTheEnabledMod(t *testing.T) {
+	uiDir := t.TempDir()
+	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	state := func(mods string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(`{"mods":{`+mods+`}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlay := func(file string) {
+		t.Helper()
+		path := filepath.Join(uiDir, "mods-overlay", "EngineXMods", file)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("Item {}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when, id string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/v1/enginex/ui", nil)
+		req.RemoteAddr = "127.0.0.1:4010"
+		s.ServeHTTP(rec, req)
+		var v struct {
+			MaestroMod *string `json:"maestroMod"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		if id == "" && v.MaestroMod != nil || id != "" && (v.MaestroMod == nil || *v.MaestroMod != id) {
+			t.Fatalf("%s: maestroMod is %v, want %q", when, v.MaestroMod, id)
+		}
+	}
+	want("no Mod", "")
+	state(`"maestro-dmx-studio":{"enabled":true}`)
+	want("enabled, but refused by this firmware (no overlay)", "")
+	overlay("maestro-dmx-studio/Panel.qml")
+	want("enabled", "maestro-dmx-studio")
+	state(`"maestro-dmx-studio":{"enabled":true,"quarantined":true}`)
+	want("quarantined", "")
+	state(`"maestro-dmx-studio":{"enabled":false}`)
+	want("off", "")
+	overlay("dmx-studio/Panel.qml")
+	state(`"dmx-studio":{"enabled":true}`)
+	want("the official DMX Studio", "")
+	overlay("dmx-studio/MaestroNative.qml")
+	want("an early Maestro build under the shared id", "dmx-studio")
+	state(`"dmx-studio":{"enabled":true},"maestro-dmx-studio":{"enabled":true}`)
+	want("both", "maestro-dmx-studio")
+	if err := os.WriteFile(filepath.Join(uiDir, "safe-mode"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want("safe mode", "")
+}
+
 func TestDeckClockIncludesProlinkAndModEnabledFlag(t *testing.T) {
 	uiDir := t.TempDir()
 	s := New(Config{UIDir: uiDir, StateDir: t.TempDir()}, nil)

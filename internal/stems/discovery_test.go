@@ -565,3 +565,9 @@ func TestLANHealthTrimsTrailingSlashEndpoint(t *testing.T) {
 		t.Fatalf("FindLAN with trailing-slash cached endpoint = (%q, %v), want (%q, true)", endpoint, ok, srv.URL)
 	}
 }
+
+func TestChooseLANAcceptsOfficialEngine(t *testing.T) {
+	if !IsNeural(OfficialEngine) {
+		t.Fatal("official engine should be a high-quality LAN backend")
+	}
+}

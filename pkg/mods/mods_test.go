@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,11 +125,14 @@ func TestScriptEnvironment(t *testing.T) {
 // Every shipped official package must install and validate; tailscale-remote is a built-in system Mod.
 func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
-	if err != nil || len(paths) != 9 {
+	// Older files that units in the field still fetch; docs/mods/test_mods.py holds them in place.
+	paths = slices.DeleteFunc(paths, func(path string) bool { return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz" })
+	if err != nil || len(paths) != 19 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
-	mgr := NewManager("", filepath.Join(t.TempDir(), "ui"))
-	mgr.runScript = func(Mod, string) error { return nil }
+	deck := testCompatibilityDeck(t)
+	deck.host = modHost{"5.4.0", "jc11"}
+	mgr := deck.manager
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -152,13 +157,60 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			}
 			continue
 		}
+		if strings.HasPrefix(name, "automix-go-") { // for the PRIME GO alone: any other unit, this one too, refuses it
+			_, err := mgr.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+			primeGo := testCompatibilityDeck(t)
+			primeGo.host = modHost{"5.4.0", "jp11"}
+			mod, err := primeGo.manager.InstallArchive(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if !mod.Valid || mod.Official || mod.Enabled || mod.Category != "audio" || mod.Script != "start.sh" || mod.QMLCount != 1 || name != mod.ID+"-"+mod.Version+".tar.gz" {
+				t.Fatalf("%s: unexpected mod %+v", name, mod)
+			}
+			if err := primeGo.manager.SetModEnabled(mod.ID, true); err != nil || len(primeGo.actions) != 1 {
+				t.Fatalf("%s enable: %v %v", name, err, primeGo.actions)
+			}
+			continue
+		}
+		if strings.HasPrefix(name, "xdj-az-ui-theme-") {
+			player := testCompatibilityDeck(t)
+			player.host = modHost{"5.4.0", "jp07"}
+			_, err := player.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+		}
+		if strings.HasPrefix(name, "settings-polish-") || strings.HasPrefix(name, "practice-mode-") {
+			oldDeck := testCompatibilityDeck(t)
+			oldDeck.host = modHost{"5.3.0", "jp20"}
+			_, err := oldDeck.manager.InstallArchive(bytes.NewReader(data))
+			requireCompatibilityErr(t, err)
+
+			jp20 := testCompatibilityDeck(t)
+			jp20.host = modHost{"5.4.0", "jp20"}
+			spMod, err := jp20.manager.InstallArchive(bytes.NewReader(data))
+			if err != nil {
+				t.Fatalf("%s on 5.4.0 jp20: %v", name, err)
+			}
+			if err := jp20.manager.SetModEnabled(spMod.ID, true); err != nil {
+				t.Fatalf("%s enable on 5.4.0 jp20: %v", name, err)
+			}
+		}
 		mod, err := mgr.InstallArchive(bytes.NewReader(data))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		// settings-polish is a community Mod (#219): its own manifest is not marked official.
-		if !mod.Valid || mod.Official != !strings.HasPrefix(name, "settings-polish-") || mod.Enabled || mod.Drive != "internal" || mod.QMLCount < 1 || mod.Category == "" ||
-			name != mod.ID+"-"+mod.Version+".tar.gz" {
+		// Community Mods, including the XDJ-AZ theme (#457), are never official.
+		isCommunity := strings.HasPrefix(name, "maestro-dmx-studio-") ||
+			strings.HasPrefix(name, "settings-polish-") ||
+			strings.HasPrefix(name, "xdj-az-ui-theme-") ||
+			strings.HasPrefix(name, "prime4-steady-leds-") ||
+			strings.HasPrefix(name, "splash-manager-") ||
+			strings.HasPrefix(name, "practice-mode-")
+		isSplashManager := strings.HasPrefix(name, "splash-manager-")
+		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
+			name != mod.ID+"-"+mod.Version+".tar.gz" ||
+			(isSplashManager && mod.Script != "start.sh") || (!isSplashManager && mod.QMLCount < 1) {
 			t.Fatalf("%s: unexpected mod %+v", name, mod)
 		}
 		if err := mgr.SetModEnabled(mod.ID, true); err != nil {
@@ -166,7 +218,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 8 {
+	if err != nil || len(list) != 17 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {
@@ -330,6 +382,53 @@ func TestMods_EnableDisableAndOverlay(t *testing.T) {
 	}
 }
 
+func TestKeyboardModAssetsAndAvailabilitySurvivePackReplacement(t *testing.T) {
+	mediaRoot, uiDir, active := t.TempDir(), t.TempDir(), t.TempDir()
+	modDir := filepath.Join(mediaRoot, "DRIVE", "mods", "keyboard-hebrew")
+	if err := os.MkdirAll(filepath.Join(modDir, "keyboard_layouts", "he_IL"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := Manifest{
+		ID: "keyboard-hebrew", Name: "Hebrew", Version: "1.0.0", Official: true,
+		QMLFiles: map[string]string{"keyboard_layouts/he_IL/main.qml": "keyboard_layouts/he_IL/main.qml"},
+		Assets:   map[string]string{"font.ttf": "keyboard_layouts/he_IL/font.ttf"},
+	}
+	data, _ := json.Marshal(manifest)
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "keyboard_layouts", "he_IL", "main.qml"), []byte("KeyboardLayout {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modDir, "font.ttf"), []byte("font"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(mediaRoot, uiDir)
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("default layouts: %v", got)
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 2 || got[1] != "he_IL" {
+		t.Fatalf("enabled layouts: %v", got)
+	}
+	if err := mgr.ApplyActiveOverlay(active); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"keyboard_layouts/he_IL/main.qml", "keyboard_layouts/he_IL/font.ttf"} {
+		if _, err := os.Stat(filepath.Join(uiDir, "mods-overlay", p)); err != nil {
+			t.Fatalf("overlay %s: %v", p, err)
+		}
+	}
+	if err := mgr.SetModEnabled("keyboard-hebrew", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
+		t.Fatalf("disabled layouts: %v", got)
+	}
+}
+
 func TestMods_Security_PathTraversal(t *testing.T) {
 	mediaRoot := t.TempDir()
 	uiDir := t.TempDir()
@@ -442,6 +541,7 @@ func TestMods_Security_BracketBalancing(t *testing.T) {
 		{"valid_nested", "Item { Rectangle { width: (10 + 20) } }\n", true},
 		{"valid_strings_with_braces", "Item { Text { text: \"Hello (world) {test}\" } }\n", true},
 		{"valid_comments_with_braces", "Item {\n // { ( unmatched in single-line comment\n /* ( unmatched in multi-line */\n}\n", true},
+		{"valid_patterns_with_braces", "Item {\n property var a: /}/\n property var b: [/[/{(]/g, /\"/]\n text: `${/`/.test(a)}`\n}\n", true},
 		{"invalid_unclosed_brace", "Item {\n", false},
 		{"invalid_extra_brace", "Item { }\n}\n", false},
 		{"invalid_unbalanced_paren", "Item { (\n}\n", false},
@@ -473,6 +573,70 @@ func TestMods_Security_BracketBalancing(t *testing.T) {
 				t.Errorf("case %s: got valid=%v, want %v (error: %q)", tc.name, target.Valid, tc.valid, target.Error)
 			}
 		})
+	}
+}
+
+// Two files of one Mod for the same screen: the packer advises against it, and the unit takes the one whose name comes later. Laying out
+// the screens ended there with an error, and then no Mod had its screens.
+func TestTwoFilesForOnePlace(t *testing.T) {
+	mediaRoot, uiDir := t.TempDir(), t.TempDir()
+	modsDir := filepath.Join(mediaRoot, "USB", "mods")
+	createTestMod(t, modsDir, "zz-good", "Skins/Good.qml", "Item {}\n")
+	dir := createTestMod(t, modsDir, "twice", "Skins/Twice.qml", "Item { x: 2 }\n")
+	if err := os.WriteFile(filepath.Join(dir, "b.qml"), []byte("Item { x: 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(Manifest{ID: "twice", QMLFiles: map[string]string{"view.qml": "Skins/Twice.qml", "b.qml": "Skins/./Twice.qml"}})
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewManager(mediaRoot, uiDir)
+	if err := errors.Join(mgr.SetModEnabled("zz-good", true), mgr.SetModEnabled("twice", true), mgr.ApplyActiveOverlay("")); err != nil {
+		t.Fatal(err)
+	}
+	overlay := filepath.Join(uiDir, "mods-overlay")
+	for page, want := range map[string]string{"Skins/Good.qml": "Item {}\n", "Skins/Twice.qml": "Item { x: 2 }\n"} {
+		if got, err := os.ReadFile(filepath.Join(overlay, page)); err != nil || string(got) != want {
+			t.Errorf("%s: %q, %v", page, got, err)
+		}
+	}
+	before, err := os.Stat(overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 5 { // and an ordinary start finds it as it should be
+		if err := mgr.ApplyActiveOverlay(""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after, err := os.Stat(overlay); err != nil || !os.SameFile(before, after) {
+		t.Errorf("made again although nothing had changed (%v)", err)
+	}
+}
+
+// A screen is put in place whole or not at all: what cannot be written leaves the one that was there.
+func TestAScreenIsCopiedWholeOrNotAtAll(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "new.qml"), filepath.Join(dir, "ui/Main.qml")
+	if err := errors.Join(os.WriteFile(src, []byte("Item { new: 1 }"), 0o644), os.MkdirAll(filepath.Dir(dst), 0o755), os.WriteFile(dst, []byte("Item { old: 1 }"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile(dir, dst); err == nil { // reading fails in the middle of the copy
+		t.Error("a directory was copied")
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "Item { old: 1 }" {
+		t.Errorf("after a copy that failed: %q", got)
+	}
+	before, _ := os.Stat(dst)
+	if err := copyFile(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(dst)
+	if got, _ := os.ReadFile(dst); string(got) != "Item { new: 1 }" || os.SameFile(before, after) {
+		t.Errorf("written into the file that Engine may be reading: %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "ui/*")); len(left) != 1 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 
@@ -719,6 +883,45 @@ func TestInstallArchiveUpgradesNewerVersionInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(base, "mods", "dmx-studio.old")); !os.IsNotExist(err) {
 		t.Fatalf("backup left behind: %v", err)
+	}
+}
+
+func TestSplashManagerUpgradesOver102InPlace(t *testing.T) {
+	base := t.TempDir()
+	mgr := NewManager("", filepath.Join(base, "ui"))
+	var actions []string
+	mgr.runScript = func(mod Mod, action string) error {
+		actions = append(actions, mod.ID+":"+mod.Version+":"+action)
+		return nil
+	}
+	v102 := testArchive(t, map[string]string{
+		"mod.json": `{"id":"splash-manager","version":"1.0.2","author":"DJ MR. BROWN","category":"ui","script":"start.sh"}`,
+		"start.sh": "#!/bin/sh\necho old\n",
+	}, "")
+	if _, err := mgr.InstallArchive(bytes.NewReader(v102)); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SetModEnabled("splash-manager", true); err != nil {
+		t.Fatal(err)
+	}
+	actions = nil
+	v103, err := os.ReadFile("../../docs/mods/packages/splash-manager-1.0.3.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mod, err := mgr.InstallArchive(bytes.NewReader(v103))
+	if err != nil {
+		t.Fatalf("upgrade 1.0.3 over 1.0.2: %v", err)
+	}
+	if mod.Version != "1.0.3" || !mod.Enabled || !mod.Valid || mod.Official || mod.Script != "start.sh" {
+		t.Fatalf("upgraded mod: %+v", mod)
+	}
+	if strings.Join(actions, ",") != "splash-manager:1.0.2:stop,splash-manager:1.0.3:start" {
+		t.Fatalf("upgrade actions: %v", actions)
+	}
+	list, err := mgr.Discover()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("mods after upgrade: %+v %v", list, err)
 	}
 }
 

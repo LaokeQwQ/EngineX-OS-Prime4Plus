@@ -153,7 +153,7 @@ func (f *fakeRekordbox) serve(c net.Conn) {
 			start, n := m.args[1].n, m.args[2].n
 			c.Write(compactWire(m.tx, 0x4001, dbNumber(0x3000), dbNumber(n)))
 			for _, it := range pending[start : start+n] {
-				c.Write(compactWire(m.tx, 0x4101, it.fields()...))
+				c.Write(compactWire(m.tx, 0x4101, it.row(false)...))
 			}
 			c.Write(compactWire(m.tx, 0x4201, dbNumber(0x3000), dbNumber(0)))
 		case 0x2204, 0x2004, 0x2904, 0x2104, 0x2b04, 0x2c04, 0x2003:
@@ -323,6 +323,68 @@ func TestRekordboxLinkReadsAnalysisBlobs(t *testing.T) {
 	}
 }
 
+// rekordbox 7.3 (#434): the requests a CDJ makes for the scrolling waveform, the preview and
+// both cue lists reach the right menu with the right arguments, and a track rekordbox has
+// nothing for (status 50) answers with no data and no error, so the caller may ask the next.
+func TestRekordboxLinkAsksTheCDJWaveformAndCueRequests(t *testing.T) {
+	detail := bytes.Repeat([]byte{0x25}, 450)
+	preview := bytes.Repeat([]byte{0x31}, 900)
+	legacy := make([]byte, 36)
+	legacy[1], legacy[2] = 1, 1
+	f := newFakeRekordbox(t, nil)
+	f.blobs = map[uint16][]byte{0x2904: detail, 0x2004: preview, 0x2104: legacy, 0x2b04: nil}
+	l, err := dialRekordbox(context.Background(), net.IPv4(127, 0, 0, 1), f.port(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if b, err := l.WaveformDetail(9); err != nil || !bytes.Equal(b, detail) {
+		t.Fatalf("detail: %d bytes %v", len(b), err)
+	}
+	if b, err := l.WaveformPreview(9); err != nil || !bytes.Equal(b, preview) {
+		t.Fatalf("preview: %d bytes %v", len(b), err)
+	}
+	if b, err := l.Cues(9); err != nil || !bytes.Equal(b, legacy) {
+		t.Fatalf("plain cue list: %d bytes %v", len(b), err)
+	}
+	if b, err := l.CuesExtended(9); err != nil || len(b) != 0 {
+		t.Fatalf("coloured cue list with nothing in it: %d bytes %v", len(b), err)
+	}
+	// The session goes on after the empty answer.
+	if b, err := l.WaveformDetail(9); err != nil || len(b) != len(detail) {
+		t.Fatalf("after the empty answer: %d bytes %v", len(b), err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// The scrolling waveform asks the main menu; the others the data menu, the preview with
+	// its type (4) before the track.
+	want := map[uint16][]uint32{
+		0x2904: {5<<24 | 1<<16 | 4<<8 | 1, 9, 0},
+		0x2004: {5<<24 | 8<<16 | 4<<8 | 1, 4, 9, 0},
+		0x2104: {5<<24 | 8<<16 | 4<<8 | 1, 9},
+		0x2b04: {5<<24 | 8<<16 | 4<<8 | 1, 9, 0},
+	}
+	seen := map[uint16]bool{}
+	for _, m := range f.seen {
+		args, ok := want[m.kind]
+		if !ok {
+			continue
+		}
+		seen[m.kind] = true
+		if len(m.args) != len(args) {
+			t.Fatalf("0x%04x asked with %d arguments, want %d", m.kind, len(m.args), len(args))
+		}
+		for i, a := range args {
+			if m.args[i].n != a {
+				t.Fatalf("0x%04x argument %d is %#x, want %#x", m.kind, i, m.args[i].n, a)
+			}
+		}
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("requests seen: %v", seen)
+	}
+}
+
 // A track row names its artwork in argument 8; 0x2003 on the data menu hands out the picture.
 func TestRekordboxLinkReadsTrackArtwork(t *testing.T) {
 	jpeg := []byte("\xff\xd8\xff\xe0 cover")
@@ -441,6 +503,40 @@ func TestRekordboxTracksJoinArtistTempoAndKeyByIDInTheListsOrder(t *testing.T) {
 	f.mu.Unlock()
 	if lists != 4 { // plain, artist, tempo/key and duration: never one request per row
 		t.Fatalf("%d track list requests", lists)
+	}
+}
+
+// #579: the stars are in the order "by rating", in the row's parent. A track without any is not named with one.
+func TestRekordboxRatingsAreAskedWithTheRatingOrder(t *testing.T) {
+	f := newFakeRekordbox(t, map[uint16][]dbItem{0x1004: {{id: 1, kind: 4, label: "A"}}, 0x1105: {{id: 1, kind: 4, label: "A"}}})
+	f.sorted = map[uint32][]dbItem{5: {{parent: 0, id: 3, kind: 0x0a04, label: "C"}, {parent: 2, id: 1, kind: 0x0a04, label: "A"}, {parent: 5, id: 2, kind: 0x0a04, label: "B"},
+		{parent: 12800, id: 4, kind: 0x0d04, label: "another column"}, {parent: 200, id: 5, kind: 0x0a04, label: "no number of stars"}}}
+	l, err := dialRekordbox(context.Background(), net.IPv4(127, 0, 0, 1), f.port(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	want := map[uint32]int{1: 2, 2: 5}
+	if got, err := l.Ratings(9, false); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("a playlist's stars: %v %v", got, err)
+	}
+	if got, err := l.Ratings(0, true); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("the collection's stars: %v %v", got, err)
+	}
+	var lists [][]uint32
+	f.mu.Lock()
+	for _, m := range f.seen {
+		if m.kind == 0x1105 || m.kind == 0x1004 {
+			var args []uint32
+			for _, a := range m.args[1:] {
+				args = append(args, a.n)
+			}
+			lists = append(lists, args)
+		}
+	}
+	f.mu.Unlock()
+	if !reflect.DeepEqual(lists, [][]uint32{{5, 9, 0}, {5}}) {
+		t.Fatalf("asked as %v", lists)
 	}
 }
 

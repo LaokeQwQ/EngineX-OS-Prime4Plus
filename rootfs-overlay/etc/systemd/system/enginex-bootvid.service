@@ -1,0 +1,26 @@
+[Unit]
+Description=EngineX optional early-boot /dev/fb0 startup video player (Gen-1, opt-in)
+# Strictly disabled by default until verified on a physical Gen-1 deck.
+# To test on a physical Gen-1 deck: touch /data/enginex/early-bootvid.enabled && systemctl enable enginex-bootvid.service
+ConditionPathExists=/data/enginex/early-bootvid.enabled
+ConditionPathExists=!/data/enginex/ui/safe-mode
+ConditionPathExists=/dev/fb0
+ConditionPathExists=/data/enginex/ui/icons/splash/1280x800/intro.mp4
+After=local-fs.target data.mount enginex-prepare.service
+Before=engine.service
+
+[Service]
+Type=simple
+# The Web Console switch "Start-up film" (#475) stops this early player too.
+ExecCondition=/bin/sh -c '! grep -qsx boot_film=0 /data/enginex/ui/settings.conf'
+# Writes ONLY to /dev/fb0 (never opens /dev/dri) so Engine never hits a DRM-master freeze.
+# Exits automatically on /run/enginex/bootvid.stop (touched by libengine-ui-hook.so on Engine's
+# first eglSwapBuffers), on SIGTERM, on clip EOF, or after --max-sec 20.
+ExecStartPre=/bin/rm -f /run/enginex/bootvid.stop /run/enginex/bootvid.pts
+ExecStart=/usr/local/lib/enginex/enginex-bootvid fbdev /data/enginex/ui/icons/splash/1280x800/intro.mp4 --fb /dev/fb0 --rot auto --max-sec 20 --stop-file /run/enginex/bootvid.stop --pts-file /run/enginex/bootvid.pts
+KillMode=process
+TimeoutStopSec=2
+Nice=2
+
+[Install]
+WantedBy=multi-user.target

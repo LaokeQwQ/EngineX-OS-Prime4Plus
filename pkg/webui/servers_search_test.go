@@ -177,8 +177,8 @@ func TestServersOmniSourceWaitsForTheSelectedSourceOnly(t *testing.T) {
 			t.Fatalf("selecting the slow server: HTTP %d", code)
 		}
 		got, took := timed(t, r, "intro")
-		if !slices.Equal(got, []string{"intro@Fast"}) {
-			t.Errorf("first answer: %v, want the fast extra's hit", got)
+		if !slices.Equal(got, []string{"Search failed — search again@", "intro@Fast"}) {
+			t.Errorf("first answer: %v, want the fast extra's hit, and that the selected server did not answer", got)
 		}
 		if took < searchTimeout-300*time.Millisecond || took >= late {
 			t.Errorf("the answer came %v after the start, want with the selected server's own budget (%v), not with the stuck extra's", took, searchTimeout)

@@ -267,6 +267,36 @@ func TestAutoSchedulerTiersThermalSliceAndSafeMode(t *testing.T) {
 	}
 }
 
+func TestActiveBackgroundJobsOnlyReportsWhetherAnyJobIsRunning(t *testing.T) {
+	if hasActiveBackgroundJobs(nil) {
+		t.Fatal("nil jobs reported active")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		states []string
+		want   bool
+	}{
+		{name: "empty"},
+		{name: "finished jobs", states: []string{"done", "error"}},
+		{name: "newest active", states: []string{"done", "queued"}, want: true},
+		{name: "older active", states: []string{"analyzing", "done", "error"}, want: true},
+		{name: "every active state", states: []string{"queued", "matching", "downloading", "analyzing", "importing"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := &Jobs{items: make(map[string]Job), order: make([]string, 0, len(tc.states))}
+			for i, state := range tc.states {
+				id := string(rune('a' + i))
+				jobs.items[id] = Job{ID: id, State: state}
+				jobs.order = append(jobs.order, id)
+			}
+			if got := hasActiveBackgroundJobs(jobs); got != tc.want {
+				t.Fatalf("hasActiveBackgroundJobs(%v) = %v, want %v", tc.states, got, tc.want)
+			}
+		})
+	}
+}
+
 func strconvU64(v uint64) string {
 	if v == 0 {
 		return "0"

@@ -45,7 +45,7 @@ func TestConsoleQRPointsWherePhonesCanReach(t *testing.T) {
 	if got := (&Server{cfg: Config{PublicURL: "https://deck.example.org"}}).qrTarget(r); got != "https://deck.example.org" {
 		t.Errorf("configured public URL: %s", got)
 	}
-	if hintTitle("netease") == "" || lanHost() == "" {
+	if hintTitle("en") == "" || lanHost() == "" {
 		t.Fatal("empty hint")
 	}
 }

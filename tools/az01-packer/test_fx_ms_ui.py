@@ -115,7 +115,7 @@ assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
         has_stems_m = re.search(r"onScHasStemsEqChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN)
         has_stems_handler = has_stems_m.group(1) if has_stems_m else ""
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply", "scSetTransitionFx", "onEnabledChanged", "scSetCrossfaderReverse"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -145,12 +145,13 @@ root.scSameItems = () => true;
 root.scMidiInitBridge = () => {{}};
 root.scHookTimeZonePicker = () => {{}};
 root.scProbeCueClocks = () => {{}};
+root.scMediaRoSync = () => {{}};
 root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
     scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
-    scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
+    scStemsEqApplied: false, scStemsEqWatched: false, scStemsEqLooks: [0, 0, 0, 0], scStemsEqNew: [false, false, false, false], scStemsEqTimer: {{restart() {{}}, stop() {{}}}}, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
@@ -223,19 +224,46 @@ assert.equal(transitionFx.enabled, true, 'JC11S Fader Echo active');
 assert.equal(visible['Stems EQ Mode'](), true, 'JC11S Stems EQ shown');
 for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 1, 'JC11S Stems EQ state');
 assert.equal(scStemsEqMode, true);
-assert.equal(visible['Color FX Style'](), true, 'JC11S Color FX Style follows the channel-knob marker');
-assert.equal(visible['PX Delay Time Mode'](), false, 'JC11S PX Delay hidden when selector unavailable');
-assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay ms hidden when selector unavailable');
-assert.equal(scFxTimeMode, 'ms');
-assert.equal(scFxTimeMs, 364);
-scFeaturesOff = ['dsp-guards'];
-assert.equal(visible['Master Soft Clipper'](), false, 'JC11S Master Soft Clipper hidden when dsp-guards off');
-scFeaturesOff = [];
-assert.equal(visible['Master Soft Clipper'](), true, 'JC11S Master Soft Clipper restored');
-// The channel knobs do not use the PX delay time: a delay style does not bring those rows back.
-scPioneerFx = 'dub_echo';
-assert.equal(visible['PX Delay Time Mode'](), false, 'JC11S PX Delay hidden on dub_echo without selector');
-assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay ms hidden on dub_echo without selector');
+for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, 'late scPlayer resets Stems EQ to Off');
+
+// 2. Mixer consoles without native PX selector (PRIME 2, PRIME GO, Mixstream, SC LIVE 4, PRIME 4+, AZ04).
+// Color FX Style follows the hook's channel-knob marker only: the armhf all-in-ones (5.3.0 and Gen-2) have it, AZ04 does not.
+for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, true], ['NH08', true, true], ['JP21', true, true], ['JC11S', true, true], ['JP24', true, false], ['RMZ2', true, false]]) {{
+    resetUnit(board, {{isPlayer: false, hasStemsLevel: hasStems, hasNHFx: board === 'NH08'}});
+    scApply({{
+        player: false, fxSelectorAvailable: false, colorFxAvailable: colorFx,
+        upfaderEcho: true, stemsEqMode: true,
+        pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
+    }});
+    assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
+    // PRIME 4 G2 and SYSTEM ONE have Fader FX buttons: a saved Fader Echo armed the effect at every start with the button dark.
+    const ownKeys = ['JP24', 'RMZ2'].includes(board);
+    assert.equal(transitionFx.enabled, !ownKeys, board + (ownKeys ? ' Fader FX start off, as in stock' : ' Fader Echo active'));
+    const kept = [], call = root.scCall;
+    root.scCall = q => kept.push(q);
+    transitionFx.enabled = ownKeys; // the unit's own button, or the stock tile
+    onEnabledChanged();
+    assert.deepEqual(kept, ownKeys ? [] : ['upfaderEcho=0'], board + ' what is kept for the next start');
+    transitionFx.enabled = !ownKeys;
+    onEnabledChanged();
+    assert.deepEqual(kept, ownKeys ? [] : ['upfaderEcho=0', 'upfaderEcho=1'], board);
+    root.scCall = call;
+    assert.equal(visible['Stems EQ Mode'](), hasStems, board + ' Stems EQ gate');
+    for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, hasStems ? 1 : 0, board + ' Stems EQ state');
+    assert.equal(scStemsEqMode, true);
+    assert.equal(visible['Global Color FX Style'](), colorFx, board + ' Color FX Style follows the channel-knob marker');
+    assert.equal(visible['Color FX Button'](), colorFx, board + ' Color FX Button follows the channel-knob marker (Per Sweep FX needs no global style)');
+    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden when Off');
+    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden when Off');
+    assert.equal(scFxTimeMode, 'ms');
+    assert.equal(scFxTimeMs, 364);
+    // The channel knobs do not use the PX delay time: a delay style does not bring those rows back.
+    scPioneerFx = 'dub_echo';
+    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay hidden on dub_echo');
+    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden on dub_echo');
+}}
 
 // Fallback console without stock TransitionFx tile or hardware Fader FX buttons keeps Fader Echo row:
 resetUnit('JC11S', {{hasTransitionFx: false, hasHardwareFaderFxButtons: false}});
@@ -307,10 +335,10 @@ assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
         props = {}
         for line in bp.SERVICES_MAIN.splitlines():
             m = re.match(r"\s*readonly property \w+ (sc\w+):\s*(.+)$", line)
-            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView"):
+            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
                 props[m.group(1)] = m.group(2).strip()
         stems_handler = re.search(r"onScStemsEqModeChanged:\s*\{([\s\S]*?)\n\t\}", bp.SERVICES_MAIN).group(1)
-        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scWatchStemsEq", "scApply"))
+        helpers = "\n".join(function(bp.SERVICES_MAIN, n) for n in ("scFxMsInteger", "scFxMsApply", "scParseSettingsConf", "scSyncStemsEqChannel", "scStemsEqCentre", "scStemsEqLookAgain", "scStemsEqLoaded", "scWatchStemsEq", "scKeyboardLayoutId", "scKeyboardLayoutList", "scKeyboardLayoutHas", "scNormalizeReadOnlyMedia", "scDvsNormalize", "scApply"))
         prop_defs = "\n".join(
             f"Object.defineProperty(root, {k!r}, {{get() {{ return ({v}); }}, configurable: true}});"
             for k, v in props.items()
@@ -356,12 +384,13 @@ root.scSameItems = () => true;
 root.scMidiInitBridge = () => {{}};
 root.scHookTimeZonePicker = () => {{}};
 root.scProbeCueClocks = () => {{}};
+root.scMediaRoSync = () => {{}};
 root.scT = s => s;
 root.scOff = name => root.scFeaturesOff.indexOf(name) >= 0;
 Object.assign(root, {{
     scPlayer: false, scUiLoaded: false, scFxMsWanted: -1, scFeaturesOff: [],
     scMasterLimiter: false, scAutoGain: false, scUpfaderEcho: false,
-    scStemsEqApplied: false, scStemsEqWatched: false, scBeatJumpPads: false,
+    scStemsEqApplied: false, scStemsEqWatched: false, scStemsEqLooks: [0, 0, 0, 0], scStemsEqNew: [false, false, false, false], scStemsEqTimer: {{restart() {{}}, stop() {{}}}}, scBeatJumpPads: false,
     scPioneerFx: 'off', scFxTimeMode: 'beats', scFxTimeMs: 500,
     scFxSelectorAvailable: false, scFxMasterBypassed: false, scColorFxAvailable: false,
     scVersion: '', scBuildTag: '', scLang: 'en', scWave: 'denon', scQuality: 'flac',
@@ -532,6 +561,84 @@ assert.equal(persisted, 540, 'preserved newer knob step persisted after expiry')
 """
         result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(shutil.which("node"), "node required")
+class PxBeats342(unittest.TestCase):
+    """#342: a PX effect borrows the Flanger; it starts at its own beats, not at the Flanger's 16 (an echo after eight seconds)."""
+
+    def test_each_px_effect_starts_at_its_own_beats(self):
+        qml = bp.FX_CONTROLLER
+        table = re.search(r"readonly property var scFxBeats: (\[[^\]]*\])", qml)
+        busy = re.search(r"onScFxBusyChanged: (.*)", qml)
+        self.assertTrue(table and busy, "no beats for the PX effects")
+        self.assertIn("onScFxSelectedChanged: scFxBeatsDue = true", qml)
+        self.assertRegex(qml, r'readonly property bool scFxOneUnit: \["JP20", "JP21"\]\.indexOf\(Config\.device\.name\) >= 0')
+        tick = qml[qml.index("onTriggered: {", qml.index("id: scFxBeatsStep")) + len("onTriggered: {"):]
+        tick = tick[:tick.index("\n        }\n    }")]
+        script = r"""
+const assert = require('assert');
+const divisions = [1/16, 1/8, 1/4, 1/2, 3/4, 1, 2, 4, 8, 16, 32];
+let at = 9, calls = 0, drop = 0, late = 0, clock = 0, shown = [], perView = 1;
+// `late`: Engine shows a step only that many ticks after it was made (a JP20 in the sandbox did).
+function step(d) { ++calls; if (drop && calls % drop === 0) return; at = Math.max(0, Math.min(10, at + d)); shown.push([clock + late, at]); }
+const beats = { get value() { let v = shown.length ? shown[0][2] : at; for (const s of shown) if (s[0] <= clock) v = s[1]; return divisions[v]; },
+    incValue() { for (let n = 0; n < perView; ++n) step(1); }, decValue() { for (let n = 0; n < perView; ++n) step(-1); } };
+const Planck = { getProperty(path) { return { translator: { set state(on) { if (on) step(path.endsWith('/IncrementBeats') ? 1 : -1); } } }; } };
+const root = { scFxTimeMode: 'beats' };
+const scCtrl = { scFxStock: Array.from({ length: 26 }, (_, i) => i === 4 ? 'Flanger' : 'FX' + i), scFxSelected: -1, scFxBusy: false,
+    scFxTypeName: 'Flanger', scFxTimeParameter: beats, scFxBeats: TABLE,
+    scFxPath: '/Engine/Mixer/Channel1/DJFx/', scFxOneUnit: false };
+let running = false;
+const scFxBeatsStep = { left: 0, wait: 0, from: 0, start() { running = true; } };
+const stop = () => { running = false; };
+let scFxBeatsDue = false, scFxBusy = false, scFxQueued = -1;
+const busyChanged = () => { BUSY };
+const tick = () => { ++clock; let { left, wait, from } = scFxBeatsStep; try { TICK } finally { Object.assign(scFxBeatsStep, { left, wait, from }); } };
+// as scFxCommit does it: busy, the selection, not busy; then Engine's timer
+function choose(index, type) {
+    scFxBusy = scCtrl.scFxBusy = true; busyChanged();
+    if (scCtrl.scFxSelected !== index) { scCtrl.scFxSelected = index; scFxBeatsDue = true; }
+    if (type) scCtrl.scFxTypeName = type;
+    scFxBusy = scCtrl.scFxBusy = false; busyChanged();
+    shown = [[-1, at, at]]; clock = 0;
+    let ticks = 0;
+    while (running && ticks < 60) { tick(); ++ticks; }
+    assert(!running, 'the steps end');
+    return divisions[at]; // what Engine has, not only what it shows
+}
+at = 9; assert.equal(choose(26), 1, 'Spiral');
+at = 9; assert.equal(choose(27), 1, 'Pitch Echo');
+at = 9; assert.equal(choose(28), 1/4, 'Slip Roll');
+at = 9; assert.equal(choose(29), 1/4, 'Dub Echo');
+at = 0; assert.equal(choose(30), 1, 'Space');
+at = 0; assert.equal(choose(31), 4, 'Jet Flanger');
+at = 7; assert.equal(choose(-1), 16, 'the stock Flanger after a PX effect: its own 16');
+late = 3; at = 9; assert.equal(choose(28), 1/4, 'steps that show late are not made twice');
+at = 9; assert.equal(choose(26), 1); late = 0;
+// SC LIVE 2 and SC LIVE 4: the view's step moves the one shared effect once per channel (real Engine: 16 -> 4, 16 -> 1).
+for (const channels of [2, 4]) {
+    scCtrl.scFxOneUnit = true; choose(-1); perView = channels;
+    const start = [9, 9, 9, 9, 0, 0], want = [1, 1, 1/4, 1/4, 1, 4];
+    want.forEach((beats, i) => { at = start[i]; assert.equal(choose(26 + i), beats, `effect ${i + 1} with ${channels} channels on one unit`); });
+}
+perView = 1; scCtrl.scFxOneUnit = false;
+choose(-1);
+drop = 3; at = 9; assert.equal(choose(28), 1/4, 'a step Engine drops is made again'); drop = 0;
+at = 2; calls = 0; choose(28); assert.equal(calls, 0, 'the same effect again keeps what the DJ set');
+at = 4; calls = 0; choose(-1, 'Echo'); assert.equal(calls, 0, 'another stock effect has its own beats from stock');
+scCtrl.scFxTypeName = 'Flanger';
+root.scFxTimeMode = 'ms';
+at = 9; calls = 0; choose(26); assert.equal(calls, 0, 'Time in ms: the beat parameter carries the milliseconds');
+at = 9; assert.equal(choose(28), 1/4, 'Slip Roll has no millisecond mode');
+root.scFxTimeMode = 'beats';
+at = 9; scFxQueued = 27; calls = 0; choose(29); assert.equal(calls, 0, 'a newer choice waits: nothing is stepped for this one');
+scFxQueued = -1; assert.equal(choose(27), 1);
+console.log('ok');
+"""
+        script = script.replace("TABLE", table.group(1)).replace("BUSY", busy.group(1)).replace("TICK", tick)
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, timeout=30)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "ok"), result.stderr[-1500:])
 
 
 if __name__ == "__main__":

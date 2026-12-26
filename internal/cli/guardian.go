@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -236,6 +235,9 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			r.ReserveFixed, err = dbhealer.NormalizeMountReserveContext(mountCtx, m)
 			cancelMount()
 			r.Healthy = err == nil
+			// The internal library comes this way at every start of Engine, and no other: an edit
+			// queued for it waited for ever (#505).
+			newGuardianEdits(hold, m, &hl, commandStart, *deadline).beforeEngine(err, errOut)
 			if err == nil && *fixGrids {
 				runMP3Fix(guardianRemaining(commandStart, *deadline), false)
 			}
@@ -252,6 +254,9 @@ func Guardian(args []string, out, errOut io.Writer) int {
 		default:
 			if enginedb.LibraryInUse(m) {
 				r.Mount, r.CheckedAt, err = m, time.Now().UTC(), enginedb.ErrLibraryInUse
+				if enginedb.HasPending(m) {
+					newGuardianEdits(hold, m, &hl, commandStart, *deadline).put(enginedb.PendingInUse, "")
+				}
 				break
 			}
 			mountCtx, cancelMount := makeBudgetCtx()
@@ -263,12 +268,16 @@ func Guardian(args []string, out, errOut io.Writer) int {
 				DeferSnapshot:                 true,
 				ExtractEmbeddedArtworkContext: enginedb.ExtractEmbeddedArtworkContext,
 			}
-			r, err = dbhealer.HealMountWithOptions(mountCtx, m, opts)
-			budgetExpired = mountCtx.Err() != nil
-			cancelMount()
-			if err == nil && sigCtx.Err() != nil {
-				err = sigCtx.Err()
+			edits := newGuardianEdits(hold, m, &hl, commandStart, *deadline)
+			opts.QueuedEdits = edits.hooks()
+			if *dataOnly {
+				r, err = dbhealer.HealMountWithOptions(mountCtx, m, opts)
+				budgetExpired = mountCtx.Err() != nil
+			} else {
+				r, err = dbhealer.HealMountWithOptions(hold, m, opts)
 			}
+			cancelMount()
+			edits.settle(r, err)
 			if err != nil {
 				hl.mp3Why = "the heal failed"
 				break
@@ -276,38 +285,6 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			if budgetExpired {
 				hl.mp3Why = "the mount budget ended"
 				break
-			}
-			// Replay edits the Web Console queued while Engine had this library
-			// open (Relocate, Hot Cues, Track Metadata) only after recovery has
-			// restored any damaged m.db so acknowledged edits are never lost.
-			if !r.ReadOnly && !r.BaseHealDeferred {
-				pendingCtx := hold
-				cancelPending := func() {}
-				if *deadline > 0 {
-					remaining := guardianRemaining(commandStart, *deadline)
-					if remaining <= 0 {
-						budgetExpired = true
-					} else {
-						pendingCtx, cancelPending = context.WithTimeout(hold, remaining)
-					}
-				}
-				if !budgetExpired {
-					queuedStart := time.Now()
-					n, perr := enginedb.ApplyPending(pendingCtx, m)
-					hl.queuedRan, hl.queued, hl.queuedErr, hl.queuedTook = true, n, perr, time.Since(queuedStart)
-					if errors.Is(perr, enginedb.ErrLibraryInUse) {
-						err = perr
-					}
-				}
-				cancelPending()
-				if err != nil {
-					hl.mp3Why = "the heal failed"
-					break
-				}
-				if budgetExpired {
-					hl.mp3Why = "the mount budget ended"
-					break
-				}
 			}
 			if r.BaseHealDeferred {
 				hl.mp3Why = "the base heal was deferred"

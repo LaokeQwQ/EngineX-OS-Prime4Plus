@@ -29,7 +29,8 @@ static inline unsigned sc_dsp_rate_from_output(unsigned output_rate, int gen1_pl
 {
     if (!output_rate)
         return SC_DSP_DEFAULT_RATE;
-    return gen1_player && output_rate >= 2 ? output_rate / 2 : output_rate;
+    /* A player doubles Engine's rate on the way out; with Output Resampler on 48 kHz Direct (#464) it does not. */
+    return gen1_player && output_rate > 48000u ? output_rate / 2 : output_rate;
 }
 
 struct sc_lim {
@@ -136,6 +137,66 @@ static inline void sc_lim_planar(struct sc_lim *s, float *l, float *r, unsigned 
             r[i] = sc_lim_clip(r[i] * g);
     }
     s->env = env;
+}
+
+/* #506: a mix that is too loud for what comes after it is turned down, and stays down, so that the limiter above bends its first peak and not every beat.
+ * The loudest peak of the last four seconds decides (a bar is over in two, so between two kicks nothing moves): it may be SC_ROOM_TOP, full scale, where the
+ * limiter's curve takes a third of a dB off the highest tips and nobody hears it. Down within some 15 ms; up again by 2 dB a second when those four seconds have
+ * become quieter. It never goes below SC_ROOM_LEAST: the way in question carries at most five times full scale, and a single broken sample beyond all that must
+ * not switch the music off, nor bring the gain to 0, which means "not started". A mix that never gets there passes bit-exact, and nothing is delayed. Same rules as above: no lookahead, no allocation, no libm. */
+#define SC_ROOM_TOP 1.0f
+#define SC_ROOM_LEAST 0.1f   /* -20 dB */
+#define SC_ROOM_DOWN 200.0f  /* 1/s: a time constant of 5 ms */
+#define SC_ROOM_UP 0.23026f  /* 1/s: 2 dB a second */
+enum { SC_ROOM_PARTS = 8 };  /* half a second each */
+
+struct sc_room {
+    float gain;                 /* 0: not started, which is 1 */
+    float top[SC_ROOM_PARTS];   /* the greatest sample of each half second */
+    unsigned part, frames;      /* the one that is being filled, and how much of it */
+};
+
+static inline float sc_room_gain(const struct sc_room *s) { return s->gain > 0.0f ? s->gain : 1.0f; }
+
+static inline float sc_room_want(float most) { return most < SC_ROOM_TOP / SC_ROOM_LEAST ? SC_ROOM_TOP / most : SC_ROOM_LEAST; }
+
+static inline void sc_room_planar(struct sc_room *s, float *l, float *r, unsigned frames, unsigned rate)
+{
+    if (!s || !l || !r || !rate)
+        return;
+    float gain = sc_room_gain(s), top = s->top[s->part], most = SC_ROOM_TOP;
+    for (unsigned k = 0; k < SC_ROOM_PARTS; k++)
+        if (s->top[k] > most) most = s->top[k];
+    const float down = SC_ROOM_DOWN / (float)rate, up = 1.0f + SC_ROOM_UP / (float)rate;
+    float want = sc_room_want(most);
+    for (unsigned i = 0; i < frames; i++) {
+        const float a = l[i] < 0.0f ? -l[i] : l[i], b = r[i] < 0.0f ? -r[i] : r[i], peak = a > b ? a : b;
+        if (peak > top && peak <= 3.0e38f) { /* infinite, or not a number: silence after the limiter */
+            top = peak;
+            if (peak > most) {
+                most = peak;
+                want = sc_room_want(most);
+            }
+        }
+        if (gain > want)
+            gain += (want - gain) * down;
+        else if (gain < want) {
+            gain *= up;
+            if (gain > want) gain = want;
+        }
+        if (gain != 1.0f) {
+            l[i] *= gain;
+            r[i] *= gain;
+        }
+    }
+    s->gain = gain;
+    s->top[s->part] = top;
+    s->frames += frames;
+    if (s->frames >= rate / 2u) {
+        s->frames = 0u;
+        s->part = (s->part + 1u) % SC_ROOM_PARTS;
+        s->top[s->part] = 0.0f;
+    }
 }
 
 /* #64 Auto-Gain: brings quiet material up toward a -4.4 dBFS peak before the

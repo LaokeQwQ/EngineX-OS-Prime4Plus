@@ -88,7 +88,11 @@ while repeatedly publishing the same record does not. A fallback marker always
 wins over readiness. Stock fallback has no Engine `LD_PRELOAD`, no QML pack and
 no custom assignments. Engine's pre-start runtime tuning and later performance
 tuning are skipped; the separate network preparation keeps Wi-Fi reachable.
-Mods use the existing quarantine. The gen2 ALSA activator
+Mods use the existing quarantine. When the failed starts had Mod files in the
+interface, the guard first quarantines the Mods and starts EngineX once more
+(#514). The step needs a theme in use and leaves none behind, so it can happen
+only once: the next timeout or crash loop goes to stock. It is skipped when the
+quarantine marker cannot be written. The gen2 ALSA activator
 still starts diagnostics after reboot, but without a preload its patch
 constructor stays inactive and it does not restart a stock fallback Engine.
 

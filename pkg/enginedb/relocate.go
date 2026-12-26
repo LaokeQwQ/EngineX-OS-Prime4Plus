@@ -173,6 +173,33 @@ func Relocate(ctx context.Context, opts RelocateOptions) (RelocateResult, error)
 	return res, nil
 }
 
+// vacuumInto writes a copy of db to dst. SQLite leaves an incomplete file behind a VACUUM INTO
+// cut by a full drive or a pull, so the copy is made under another name and renamed when whole:
+// a backup name never names a partial copy. A copy a pull left behind goes first: each is as
+// large as the library. The caller holds the volume's lock.
+func vacuumInto(ctx context.Context, db *sql.DB, dst string) error {
+	// The mount label is taken literally, brackets included: no glob.
+	if entries, err := os.ReadDir(filepath.Dir(dst)); err == nil {
+		for _, ent := range entries {
+			if ent.Type().IsRegular() && strings.HasPrefix(ent.Name(), filepath.Base(dst)+".tmp-") {
+				_ = os.Remove(filepath.Join(filepath.Dir(dst), ent.Name()))
+			}
+		}
+	}
+	tmp := fmt.Sprintf("%s.tmp-%d", dst, time.Now().UnixNano())
+	_, err := db.ExecContext(ctx, `VACUUM INTO ?`, tmp)
+	if err == nil {
+		err = syncFilePath(tmp)
+	}
+	if err == nil {
+		err = os.Rename(tmp, dst)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
+}
+
 // relocateBackup keeps the first backup (m.db.bak.relocate) and the one made
 // before the latest relocation (m.db.bak.relocate.last); every run used to add
 // another full copy of m.db in Database2.
@@ -196,28 +223,23 @@ func relocateBackup(ctx context.Context, db *sql.DB, dbPath string) (string, err
 	}
 	first := dbPath + ".bak.relocate"
 	if _, err := os.Lstat(first); errors.Is(err, os.ErrNotExist) {
-		if err := vacuumAtomic(first); err != nil {
-			return "", err
-		}
-		return first, nil
+		return first, vacuumInto(ctx, db, first)
 	}
 	last := first + ".last"
-	if err := vacuumAtomic(last); err != nil {
+	if err := vacuumInto(ctx, db, last); err != nil {
 		return "", err
 	}
-	// Timestamped copies older builds left beside it. Use ReadDir + Match on entry
-	// names only so glob metacharacters ([ ] * ?) in mount labels never break cleanup.
+	// Timestamped copies older builds left beside it.
+	// Treat the mount label literally, including any brackets in its name.
 	dir := filepath.Dir(first)
-	basePrefix := filepath.Base(first) + "."
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, ent := range entries {
-			name := ent.Name()
-			if !strings.HasPrefix(name, basePrefix) {
+			suffix, ok := strings.CutPrefix(ent.Name(), filepath.Base(first)+".")
+			if !ok || len(suffix) == 0 || suffix[0] < '0' || suffix[0] > '9' {
 				continue
 			}
-			suffix := strings.TrimPrefix(name, basePrefix)
-			if len(suffix) > 0 && suffix[0] >= '0' && suffix[0] <= '9' {
-				_ = os.Remove(filepath.Join(dir, name))
+			if st, err := ent.Info(); err == nil && st.Mode().IsRegular() {
+				_ = os.Remove(filepath.Join(dir, ent.Name()))
 			}
 		}
 	}
@@ -343,35 +365,74 @@ func match(missing []missingTrack, files []driveFile, taken map[string]bool) []M
 		}
 		return pick[0], true
 	}
-	var moves []Move
-	for _, t := range missing {
+	// pick is the one free file a track's names point at, the closest names first.
+	pick := func(t missingTrack) (driveFile, int, bool) {
 		old := filepath.Base(filepath.FromSlash(t.path))
 		if t.name != "" {
 			old = t.name
 		}
-		var f driveFile
-		var tier int
-		var ok bool
 		oldNFC := norm.NFC.String(old)
-		if f, ok = free(byName[oldNFC], t.bytes); ok {
-			tier = TierExact
-		} else if f, ok = free(byLower[strings.ToLower(oldNFC)], 0); ok {
-			tier = TierNoCase
-		} else {
-			ext := strings.ToLower(filepath.Ext(old)) + "\x00"
-			for _, key := range []string{clean(stem(old)), clean(t.title), clean(t.artist + t.title)} {
-				if key == "" {
-					continue
-				}
-				if f, ok = free(byClean[ext+key], 0); ok {
-					tier = TierCleaned
-					break
-				}
+		if f, ok := free(byName[oldNFC], t.bytes); ok {
+			return f, TierExact, true
+		}
+		if f, ok := free(byLower[strings.ToLower(oldNFC)], 0); ok {
+			return f, TierNoCase, true
+		}
+		ext := strings.ToLower(filepath.Ext(old)) + "\x00"
+		for _, key := range []string{clean(stem(old)), clean(t.title), clean(t.artist + t.title)} {
+			if key == "" {
+				continue
+			}
+			if f, ok := free(byClean[ext+key], 0); ok {
+				return f, TierCleaned, true
 			}
 		}
-		if ok {
-			claimed[f.rel] = true
-			moves = append(moves, Move{ID: t.id, Title: t.title, OldPath: t.path, NewPath: "../" + f.rel, Tier: tier})
+		return driveFile{}, 0, false
+	}
+	var moves []Move
+	done := map[int64]bool{}
+	move := func(t missingTrack, f driveFile, tier int) {
+		claimed[f.rel], done[t.id] = true, true
+		moves = append(moves, Move{ID: t.id, Title: t.title, OldPath: t.path, NewPath: "../" + f.rel, Tier: tier})
+	}
+	// Name and size first, for every track: a looser match must not take such a file.
+	for _, t := range missing {
+		if t.bytes > 0 {
+			if f, tier, ok := pick(t); ok && tier == TierExact {
+				move(t, f, tier)
+			}
+		}
+	}
+	// Then a file goes to the one track that names it most closely. Two that name it equally
+	// well leave it: a wrong pick puts one song's cues on another.
+	type claim struct {
+		t    missingTrack
+		f    driveFile
+		tier int
+		tied bool
+	}
+	best := map[string]*claim{}
+	var order []string
+	for _, t := range missing {
+		if done[t.id] {
+			continue
+		}
+		f, tier, ok := pick(t)
+		if !ok {
+			continue
+		}
+		switch c := best[f.rel]; {
+		case c == nil:
+			best[f.rel], order = &claim{t: t, f: f, tier: tier}, append(order, f.rel)
+		case tier < c.tier:
+			*c = claim{t: t, f: f, tier: tier}
+		case tier == c.tier:
+			c.tied = true
+		}
+	}
+	for _, rel := range order {
+		if c := best[rel]; !c.tied {
+			move(c.t, c.f, c.tier)
 		}
 	}
 	sort.SliceStable(moves, func(i, j int) bool { return moves[i].ID < moves[j].ID })

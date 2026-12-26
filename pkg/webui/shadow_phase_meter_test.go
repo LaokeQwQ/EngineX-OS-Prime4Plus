@@ -125,7 +125,7 @@ func TestShadowPhaseAgeMSCarriedThroughPeerPipeline(t *testing.T) {
 
 	// Composing for QML 120 ms after receipt reports total age (~300 ms).
 	srv := &Server{shadow: rx}
-	out, _, _, _ := srv.shadowLegacy("13", tRecv.Add(120*time.Millisecond), false)
+	out, _, _, _, _ := srv.shadowLegacy("13", tRecv.Add(120*time.Millisecond), false)
 	if len(out) != 1 {
 		t.Fatalf("shadowLegacy len = %d, want 1", len(out))
 	}

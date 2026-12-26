@@ -486,8 +486,7 @@ func TestExportRebindPlayingStatusHandoffFirmwareAndDBServerMetadata(t *testing.
 		},
 		Number: func() byte { return 4 },
 	}
-	dbs.tracks = map[uint32]rekordbox.Track{1: dbs.Library.Tracks[0]}
-	metaItems, err := dbs.query(dbMessage{kind: 0x2002, args: []dbField{dbNumber(0x01010301), dbNumber(1)}})
+	metaItems, err := dbs.list(dbMessage{kind: 0x2002, args: []dbField{dbNumber(0x01010301), dbNumber(1)}}, false)
 	if err != nil {
 		t.Fatalf("DBServer 0x2002 query: %v", err)
 	}
@@ -566,12 +565,12 @@ func TestDBServerConcurrentListenAndMenuMRUEviction(t *testing.T) {
 		}
 	}
 
-	for _, slot := range []uint32{1, 2, 3, 4} {
+	for slot := uint32(1); slot <= dbMenusKept; slot++ {
 		queryAllTracks(slot)
 	}
-	// Repeat slot 1 to promote it to MRU ([2, 3, 4, 1]), then open slot 5 -> evicts slot 2 ([3, 4, 1, 5]).
+	// Repeat slot 1 to promote it to MRU ([2, 3, ... 1]), then open one more -> evicts slot 2.
 	queryAllTracks(1)
-	queryAllTracks(5)
+	queryAllTracks(dbMenusKept + 1)
 
 	tx++
 	_, _ = c.Write(dbRequest(tx, 0x3000, menuKey(1), 0, 2, 0, 2, 0))

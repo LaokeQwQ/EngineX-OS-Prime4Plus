@@ -38,6 +38,11 @@ func TestSelfHostedRedirectsStayOnTheOrigin(t *testing.T) {
 	other := &seen{}
 	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		other.add(r)
+		if strings.HasSuffix(r.URL.Path, ".mp3") {
+			w.Header().Set("Content-Type", "audio/mpeg")
+			w.Write([]byte("ID3"))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{}`))
 	}))

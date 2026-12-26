@@ -37,6 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "folders_ahead.h"
+
 #ifndef LIB_ROOT
 #define LIB_ROOT "/data/enginex/hfs-libraries"
 #endif
@@ -73,7 +75,10 @@
 #define KILL_REAP_MS INT64_C(1000)
 #endif
 #define HFSPLUS_MAGIC 0x482b
+#define EXT4_SUPER_MAGIC_VALUE 0xef53
 #define FUSE_SUPER_MAGIC 0x65735546
+#define FAT_SUPER_MAGIC 0x4d44UL
+#define EXFAT_SUPER_MAGIC_VALUE 0x2011bab0UL
 // apfs-fuse is started with -o subtype=apfs: mountinfo shows "fuse.apfs".
 #define APFS_FUSE_FSTYPE "fuse.apfs"
 #define HOOK_BUDGET_MS INT64_C(20000)
@@ -297,6 +302,10 @@ static int volume_identity(const char *source,char out[80]) {
 #define VOLUME_IDENTITY volume_identity
 #endif
 
+// Set by seed_library, which syncs its whole stage once before it renames it. One fsync per file took
+// longer than the mount allows with a library of thousands of small files (3000 waveform files: over
+// 20 s, and no view at the end). Only ever used under view_lock.
+static int sync_once;
 // Keep the I/O buffer out of recursive directory-walk frames.
 static __attribute__((noinline)) int copy_file_data(int in,int out,int64_t deadline) {
     char buf[8192];ssize_t n;
@@ -309,7 +318,7 @@ static __attribute__((noinline)) int copy_file_data(int in,int out,int64_t deadl
             if(wrote<=0){if(!wrote)errno=EIO;return -1;}pos+=wrote;
         }
     }
-    return fsync(out);
+    return sync_once?0:fsync(out);
 }
 
 // No links, special files or traversal are accepted in seeded Engine metadata.
@@ -345,7 +354,7 @@ static int copy_tree(int src,int dst,int64_t deadline,unsigned depth,uint64_t *b
         }
         close(in);if(rc)break;
     }
-    if(!rc&&dst>=0&&fsync(dst))rc=-1;
+    if(!rc&&dst>=0&&!sync_once&&fsync(dst))rc=-1;
     int saved=errno;closedir(dir);errno=saved;return rc;
 }
 static void remove_tree(int parent,const char *name) {
@@ -503,26 +512,29 @@ static int dir_bytes_bounded(int dirfd,int64_t deadline,unsigned depth,uint64_t 
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
-// stick whose view is up. *total (when asked): bytes of all that may go, stopping
-// once stop_at (if non-zero) is reached or deadline expires.
-static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t stop_at,char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
+// stick whose view is up. Count whole generations only until we cover the
+// deficit. Continue comparing dates for the LRU, within the same seed budget.
+static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
+                             char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
     struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;int timed_out=0;
     while((e=readdir(d))) {
-        if(budget(deadline)){timed_out=1;break;}
+        if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
         struct owned_view *live=find_view(NULL,e->d_name);if(live){free(live);continue;}
         int id=openat(dirfd(d),e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(id<0)continue;
         DIR *g=fdopendir(id);if(!g){close(id);continue;}struct dirent *l;
         while((l=readdir(g))) {
-            if(budget(deadline)){timed_out=1;break;}
+            if(budget(deadline))break;
             struct stat st;char path[PATH_MAX];
             if(!seeded_ok(l->d_name)||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
             if(snprintf(path,sizeof path,"%s/%s/%s",cache,e->d_name,l->d_name)>=(int)sizeof path)continue;
-            if(total&&(!stop_at||*total<stop_at)) {
+            if(total&&*total<deficit) {
                 int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
                 if(fd>=0) {
-                    if(dir_bytes_bounded(fd,deadline,0,stop_at,total)&&errno==ETIMEDOUT){close(fd);timed_out=1;break;}
+                    uint64_t n=0;
+                    if(!copy_tree(fd,-1,deadline,0,&n))
+                        *total = n >= deficit - *total ? deficit : *total + n;
                     close(fd);
                 }
             }
@@ -531,9 +543,7 @@ static int oldest_generation(const char *cache,const char *identity,uint64_t *to
         closedir(g);
         if(timed_out)break;
     }
-    closedir(d);
-    if(timed_out){errno=ETIMEDOUT;return -1;}
-    return *name_out?0:-1;
+    closedir(d);return *name_out&&!budget(deadline)?0:-1;
 }
 // /data keeps HFS_CACHE_RESERVE free after a seed of `bytes`: Engine's own
 // settings, EngineX state and OTA downloads live there too (BH-G1-6). Unused
@@ -547,18 +557,14 @@ static int have_room(const char *cache,const char *identity,uint64_t bytes,int64
         if(need<bytes)break;
         if(avail>=need)return 0;
         if(private_ns)break;
-        if(!checked) {
-            uint64_t total=0,deficit=need-avail;
-            errno=0;
-            if(oldest_generation(cache,identity,&total,deficit,id,name,deadline)){if(errno==ETIMEDOUT)return -1;break;}
-            if(total<deficit)break;
-            checked=1;
-        } else {
-            errno=0;
-            if(oldest_generation(cache,identity,NULL,0,id,name,deadline)){if(errno==ETIMEDOUT)return -1;break;}
-        }
+        uint64_t total=0,deficit=need-avail;
+        int rc=oldest_generation(cache,identity,checked?NULL:&total,deficit,id,name,deadline);
+        if(budget(deadline))return -1; // never begin an eviction on a timed-out scan
+        if(rc||(!checked&&total<deficit))break;
+        checked=1;
         int fd=open(cache,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)break;
         int g=openat(fd,id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        if(g>=0&&budget(deadline)){close(g);close(fd);errno=ETIMEDOUT;return -1;}
         if(g>=0){remove_tree(g,name);close(g);unlinkat(fd,id,AT_REMOVEDIR);note("reclaimed an unused HFS library of",id,0);}
         close(fd);if(g<0)break;
     }
@@ -653,17 +659,17 @@ static int seed_library(const char *target,const char *identity,char library[PAT
         if(!rc){snprintf(seeded_as,sizeof seeded_as,"%s",name);touch_library(library);}
         return rc;
     }
-    if(errno!=ENOENT||have_room(cache,identity,bytes,deadline)){if(src>=0)close(src);return -1;}
+    if(errno!=ENOENT||have_room(cache,identity,bytes,deadline)){int saved=errno;if(src>=0)close(src);errno=saved;return -1;}
     if(snprintf(stage,sizeof stage,"%s/.seed-XXXXXX",root)>=(int)sizeof stage){if(src>=0)close(src);errno=ENAMETOOLONG;return -1;}
     if(!mkdtemp(stage)){if(src>=0)close(src);return -1;}
     int dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC),rc=dst<0?-1:0;
     if(!rc&&src>=0) {
         int meta=-1;
         if(mkdirat(dst,"Database2",0700)||(meta=openat(dst,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)rc=-1;
-        else rc=copy_tree(src,meta,deadline,0,NULL);
+        else{sync_once=1;rc=copy_tree(src,meta,deadline,0,NULL);sync_once=0;}
         if(meta>=0)close(meta);
     }
-    if(!rc&&fsync(dst))rc=-1;
+    if(!rc&&syncfs(dst))rc=-1; // all of the stage, before the rename makes it the library
     if(dst>=0)close(dst);
     if(src>=0)close(src);
     if(!rc)rc=rename(stage,library);
@@ -793,21 +799,22 @@ static int mirror_artwork(int lib,const char *library,const char *source,int64_t
         unlinkat(dst,e->d_name,0);
         int linked=0;
         for(int i=0;!linked&&i<nsib;i++)linked=same_size(sib[i],e->d_name,st.st_size)&&!linkat(sib[i],e->d_name,dst,e->d_name,0);
-        if(linked)continue;
+        if(linked){copied=1;continue;}
         struct statvfs v;
         if(!private_ns||fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<HFS_CACHE_RESERVE+(uint64_t)st.st_size){complete=0;break;}
         int in=openat(src,e->d_name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         unlinkat(dst,".mirror.tmp",0);
         int out=in<0?-1:openat(dst,".mirror.tmp",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         int rc=out<0?-1:mirror_copy(in,out,deadline);
-        if(!rc&&out>=0&&fdatasync(out))rc=-1;
+        // A delayed write error must not publish a full-size but incomplete cover.
+        if(!rc&&fdatasync(out))rc=-1;
         if(out>=0&&close(out))rc=-1;
         if(in>=0)close(in);
         if(rc||renameat(dst,".mirror.tmp",dst,e->d_name)){unlinkat(dst,".mirror.tmp",0);complete=0;break;}
         copied=1;
     }
     if(d){if(errno&&complete)complete=0;closedir(d);}
-    if(copied)fsync(dst);
+    if(copied&&fsync(dst))complete=0;
     for(int i=0;i<nsib;i++)close(sib[i]);
     close(src);close(dst);return complete?0:1;
 }
@@ -832,7 +839,8 @@ static int bind_native(struct owned_view *v,const char *backing,const char *libr
         if(S_ISDIR(st.st_mode)&&!strcmp(e->d_name,"Database2"))continue;
         int mirror=0; // a partial Artwork mirror stays under the bind, for a later insert
         if(S_ISDIR(st.st_mode)&&!strcmp(e->d_name,"Artwork")) {
-            if(!mirror_artwork(lib,library,source,deadline))continue; // the cached library's own, writable
+            // Half of the time left: covers that take longer go on at the next insert, the view does not wait for them.
+            if(!mirror_artwork(lib,library,source,now_ms()+(deadline-now_ms())/2))continue; // the cached library's own, writable
             struct stat a;mirror=!fstatat(lib,"Artwork",&a,AT_SYMLINK_NOFOLLOW)&&S_ISDIR(a.st_mode);
         }
         // The view's record keeps "Engine Library/<name>" in NAME_MAX bytes: an entry
@@ -1013,6 +1021,32 @@ static int has_export(const char *target) {
         found=export_in(pioneer,e->d_name[0]=='.');closedir(pioneer);
     }
     closedir(d);return found;
+}
+// A rekordbox drive whose Engine library is rb-bridge's to write: there is none yet, or rb-bridge
+// made it (its snapshot is beside m.db, its state database in older builds). An m.db without either
+// is Engine DJ's own library, which rb-bridge leaves alone: such a drive plays from it read-only as
+// it always did, and a large one is not copied at every insert. One this small is the empty library
+// Engine makes on a drive it finds none on (80 to 160 KB), which rb-bridge replaces.
+#define ENGINE_EMPTY_DB_MAX (1<<20)
+static int converts(const char *target) {
+    if(!has_export(target))return 0;
+    const char *ours[]={".rb-bridge-snapshot",".rb-bridge-state.db"};
+    char p[PATH_MAX];struct stat st;
+    if(path_join(p,sizeof p,target,"Engine Library/Database2/m.db")||lstat(p,&st)||st.st_size<=ENGINE_EMPTY_DB_MAX)return 1;
+    for(unsigned i=0;i<sizeof ours/sizeof *ours;i++)
+        if(snprintf(p,sizeof p,"%s/Engine Library/Database2/%s",target,ours[i])<(int)sizeof p&&!lstat(p,&st))return 1;
+    return 0;
+}
+static int is_fat(const struct statfs *f){return (unsigned long)f->f_type==FAT_SUPER_MAGIC||(unsigned long)f->f_type==EXFAT_SUPER_MAGIC_VALUE;}
+static int slow_view_marker(const char *target,char out[PATH_MAX]);
+// A rekordbox drive on FAT32 or exFAT that cannot be written: an SD card with its lock on, a stick
+// with a switch, or the DJ's "Read-only media". rb-bridge and the loads write rekordbox's tracks,
+// cues, loops and waveforms into the drive's Engine Library, so without a place for it such a drive
+// showed no tracks, or no cues. It gets the library view of a read-only HFS+ drive.
+static int fat_readonly(const char *target) {
+    struct statfs f;char marker[PATH_MAX];
+    return !statfs(target,&f)&&is_fat(&f)&&(f.f_flags&ST_RDONLY)&&converts(target)&&
+           (slow_view_marker(target,marker)||access(marker,F_OK));
 }
 static uint64_t pid_starttime_any_state(pid_t pid,int *missing) {
     if(missing)*missing=0;
@@ -1283,6 +1317,68 @@ static const char *apfs_fuse_path(void) {
 #ifndef APFS_FUSE_MOUNT_TIMEOUT_MS
 #define APFS_FUSE_MOUNT_TIMEOUT_MS INT64_C(10000)
 #endif
+// Read-only APFS where the kernel has no FUSE (AZ04: PRIME 4 G2, SYSTEM ONE). apfs-shadow
+// (cmd/apfs-shadow) serves the volume through the kernel's own ext4: a metadata image on /data whose
+// file extents point at the APFS blocks, glued to the stick with dm-linear. It is a lab prototype:
+// it runs only from the data bundle and only when the opt-in file exists, and never when apfs-fuse
+// is there. Like apfs-fuse it mounts on the stage and stays until the volume is unmounted, so the
+// rest of the APFS flow (record, library view, Eject, pull) is shared.
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifndef APFS_SHADOW_BUNDLE
+#define APFS_SHADOW_BUNDLE "/data/enginex/bundle/bin/apfs-shadow"
+#endif
+#ifndef APFS_SHADOW_OPT_IN
+#define APFS_SHADOW_OPT_IN "/data/enginex/apfs-shadow.enable"
+#endif
+#ifndef APFS_SHADOW_META_DIR
+#define APFS_SHADOW_META_DIR "/data/enginex/apfs-shadow"
+#endif
+// The mapper name apfs-shadow gives every device it creates (internal/shadowmount MapperPrefix).
+#define APFS_SHADOW_MAPPER_PREFIX "enginex-apfs-"
+// Opt-in policy for AZ04 shadow APFS (off by default):
+// 1. If settings.conf has apfs_shadow=<val>, that setting is authoritative (1/true = on, else off).
+// 2. Otherwise fall back to the lab marker file /data/enginex/apfs-shadow.enable.
+// Fails closed (off) on read error or missing executable binary.
+static const char *apfs_shadow_enabled_cfg(const char *settings_path,const char *opt_in,const char *bin) {
+    if(!bin||access(bin,X_OK)!=0)return NULL;
+    if(settings_path&&*settings_path) {
+        FILE *f=fopen(settings_path,"re");
+        if(f) {
+            char *line=NULL;size_t cap=0;int found=0,on=0;
+            while(getline(&line,&cap,f)>=0) {
+                line[strcspn(line,"\r\n")]=0;
+                if(strncmp(line,"apfs_shadow=",12))continue;
+                const char *val=line+12;
+                found=1;
+                on=(!strcmp(val,"1")||!strcasecmp(val,"true"));
+            }
+            if(!feof(f)){found=1;on=0;}
+            free(line);fclose(f);
+            if(found)return on?bin:NULL;
+        } else if(errno!=ENOENT) {
+            return NULL;
+        }
+    }
+    return (opt_in&&!access(opt_in,F_OK))?bin:NULL;
+}
+#ifndef APFS_SHADOW_PATH
+static const char *apfs_shadow_path(void){return apfs_shadow_enabled_cfg(MEDIA_SETTINGS,APFS_SHADOW_OPT_IN,APFS_SHADOW_BUNDLE);}
+#define APFS_SHADOW_PATH apfs_shadow_path
+#endif
+// A Go runtime reserves several hundred MiB of address space before it allocates anything; its heap
+// is bounded inside the program (memory limit, and limits on what it reads from the volume).
+#ifndef APFS_SHADOW_AS_LIMIT_BYTES
+#define APFS_SHADOW_AS_LIMIT_BYTES (1024ULL * 1024ULL * 1024ULL)
+#endif
+// The driver for this deck: apfs-fuse where it exists, else apfs-shadow when opted in.
+static const char *apfs_driver(int *shadow) {
+    const char *drv=APFS_FUSE_PATH();
+    *shadow=0;
+    if(!drv&&(drv=APFS_SHADOW_PATH()))*shadow=1;
+    return drv;
+}
 #ifndef GEN1_ROOTFS_MARKER
 #define GEN1_ROOTFS_MARKER "/etc/enginex/release-tag"
 #endif
@@ -1297,6 +1393,9 @@ static const char *apfs_fuse_path(void) {
 #endif
 #ifndef SYS_DEV_BLOCK_DIR
 #define SYS_DEV_BLOCK_DIR "/sys/dev/block"
+#endif
+#ifndef SYS_BLOCK_DIR
+#define SYS_BLOCK_DIR "/sys/block"
 #endif
 #ifndef HOOK_UNAME
 #define HOOK_UNAME uname
@@ -1628,18 +1727,49 @@ static int hfs_dev_present_probe(const char *target,const char *ctx_source) {
 #ifndef HFS_DEV_PRESENT
 #define HFS_DEV_PRESENT hfs_dev_present_probe
 #endif
+// A shadow APFS mount is ext4 on a mapper that apfs-shadow named.
+static int apfs_shadow_mapper_name(const char *name){return name&&!strncmp(name,APFS_SHADOW_MAPPER_PREFIX,sizeof APFS_SHADOW_MAPPER_PREFIX-1);}
+static int apfs_shadow_mount(const char *target) {
+    char majmin[32]="",path[96],name[160];
+    if(mountinfo_lookup(target,NULL,0,majmin,sizeof majmin,NULL,0)||!*majmin)return 0;
+    if(snprintf(path,sizeof path,"/sys/dev/block/%s/dm/name",majmin)>=(int)sizeof path)return 0;
+    int fd=open(path,O_RDONLY|O_CLOEXEC);if(fd<0)return 0;
+    ssize_t n=read(fd,name,sizeof name-1);close(fd);
+    if(n<=0)return 0;
+    name[n]=0;
+    return apfs_shadow_mapper_name(name);
+}
 // The mount tests replace these; a bind mount is never HFS+ nor a block device.
 #ifndef HFS_READONLY
-// Also an APFS volume mounted read-only through apfs-fuse: it gets the same writable library view.
+// Also an APFS volume mounted read-only through apfs-fuse or apfs-shadow: it gets the same writable
+// library view. A shadow mount is ext4 on a mapper that apfs-shadow named.
 static int hfs_readonly(const char *target) {
     struct statfs f;struct statvfs v;char ft[64]="";
     if(!statfs(target,&f)&&f.f_type==FUSE_SUPER_MAGIC)return !mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,APFS_FUSE_FSTYPE);
+    if(!statfs(target,&f)&&f.f_type==EXT4_SUPER_MAGIC_VALUE)return !statvfs(target,&v)&&(v.f_flag&ST_RDONLY)&&apfs_shadow_mount(target);
     if(statfs(target,&f)||f.f_type!=HFSPLUS_MAGIC||statvfs(target,&v)||!(v.f_flag&ST_RDONLY))return 0;
     if(!mountinfo_fstype(target,ft,sizeof ft)&&!strcmp(ft,"ufsd"))return 0;
     return 1;
 }
 #define HFS_READONLY hfs_readonly
 #endif
+static int needs_view(const char *target){return HFS_READONLY(target)||fat_readonly(target);}
+// The name a drive's library has in the cache. A FAT or exFAT volume has a 32-bit serial, and cards
+// come formatted from the factory with the same one, so the creation time of its PIONEER folder is
+// added: rekordbox makes that once. Its time within the quarter hour, because FAT keeps local time
+// and the kernel's idea of the time zone can change.
+static int view_identity(const char *target,const char *source,char out[80]) {
+    struct statfs f;
+    if(VOLUME_IDENTITY(source,out))return -1;
+    if(statfs(target,&f)||!is_fat(&f))return 0;
+    const char *names[]={"PIONEER",".PIONEER"};
+    for(unsigned i=0;i<2;i++) {
+        char p[PATH_MAX];struct statx st;size_t n=strlen(out);
+        if(path_join(p,sizeof p,target,names[i])||statx(AT_FDCWD,p,AT_SYMLINK_NOFOLLOW,STATX_BTIME,&st)||!(st.stx_mask&STATX_BTIME))continue;
+        snprintf(out+n,80-n,"-%03x%08x",(unsigned)((uint64_t)st.stx_btime.tv_sec%900),(unsigned)st.stx_btime.tv_nsec);break;
+    }
+    return 0;
+}
 #ifndef HFS_RW_MOUNTED
 static int hfs_rw_mounted(const char *target) {
     struct statfs f;struct statvfs v;char ft[64]="";
@@ -2458,7 +2588,7 @@ int mnt_table_parse_file(struct libmnt_table *tb,const char *filename) {
 }
 static int after_mount_at(const char *mount_path,const char *label_target,const char *src,int mode,int64_t deadline) {
     if(!volume(label_target)||safe_path(mount_path,0))return 0;
-    int hfs_ro=HFS_READONLY(mount_path);
+    int hfs_ro=needs_view(mount_path);
     if(!hfs_ro)release_post(); // no read-only view to overlay: the visible mount tree is already final
     if(mode==MOUNT_POST&&!hfs_ro)return 0; // private pre-mount already handled conversion/heal; no root rescan needed
     int pioneer=mode!=MOUNT_POST?has_export(mount_path):0;
@@ -2481,8 +2611,16 @@ static int after_mount_at(const char *mount_path,const char *label_target,const 
         note("unsafe pioneer contents rejected on",label_target,errno);return 0;
     }
     if(hfs_ro&&(pioneer||heal||mode!=MOUNT_PRE)) {
-        char identity[80];
-        if(VOLUME_IDENTITY(src,identity)||prepare_view(label_target,identity,deadline)){note("HFS view unavailable on",label_target,errno);return 0;}
+        char identity[80],marker[PATH_MAX];int64_t now=now_ms(),view_dl=deadline;
+        // A FAT or exFAT drive whose library does not fit into half of the mount's time stays as it is, read-only
+        // with its own library, and is not tried again until reboot: a library that large has been filled already.
+        int fat=!HFS_READONLY(mount_path),whole=deadline-now>HOOK_BUDGET_MS/2;
+        if(fat&&mode!=MOUNT_POST)view_dl=now+(deadline-now)/2;
+        if(view_identity(mount_path,src,identity)||prepare_view(label_target,identity,view_dl)) {
+            int err=errno;note("HFS view unavailable on",label_target,err);
+            if(fat&&err==ETIMEDOUT&&whole&&!slow_view_marker(mount_path,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
+            return 0;
+        }
     }
     release_post(); // the visible tree is final; a bridge or guardian run below must not hold edisksd's monitor
     int done=0;
@@ -2528,6 +2666,13 @@ static int slow_marker(const char *target,char out[PATH_MAX]) {
     if(snprintf(out,PATH_MAX,"%s/slow-%016llx",RUN_ROOT,(unsigned long long)h)>=PATH_MAX){errno=ENAMETOOLONG;return -1;}
     return 0;
 }
+// The same for the library of a read-only FAT or exFAT drive that could not be copied to /data in time.
+static int slow_view_marker(const char *target,char out[PATH_MAX]) {
+    char slow[PATH_MAX];
+    if(secure_runtime()||slow_marker(target,slow))return -1;
+    if(snprintf(out,PATH_MAX,"%s-view",slow)>=PATH_MAX){errno=ENAMETOOLONG;return -1;}
+    return 0;
+}
 // The same for a database too large to heal inside the budget, keyed by the
 // size of the volume and of m.db. Not by f_fsid, the device number on FAT,
 // exFAT and HFS+: the same stick in the other port waited again (BH2-A1-2).
@@ -2548,6 +2693,37 @@ static int heal_marker(const char *target,char out[PATH_MAX]) {
 // A mount that waited longer than this for view_lock (another stick was being
 // converted) did not get its whole conversion window.
 #define LOCK_WAIT_SLACK_MS INT64_C(1000)
+// #508: the folders of the drive being mounted, read before Engine asks for them (folders_ahead.h). Open from before the first
+// mount to the end of the reading, so that what the private pre-mount read is still there at the visible one: the kernel drops
+// its cache of a drive at the last close.
+static __thread int ahead_fd=-1;
+static volatile int ahead_unmounts; // of whichever drive: reading ahead takes seconds and is worth no more bookkeeping
+static int ahead_open(const char *source) {
+    struct fa_volume v;
+    int fd=source&&*source=='/'?open(source,O_RDONLY|O_CLOEXEC|O_NONBLOCK):-1;
+    if(fd>=0&&fa_volume_of(fd,&v)){close(fd);fd=-1;}
+    return fd;
+}
+static void ahead_start(void){folders_ahead_start(ahead_fd,&ahead_unmounts);}
+// A second-generation unit starts with the stock drive service; ours takes over a moment later, with the drives of the start mounted.
+static unsigned ahead_of_mounted(const char *mountinfo) {
+    FILE *f=fopen(mountinfo,"re");
+    if(!f)return 0;
+    char *line=NULL;size_t room=0;unsigned started=0;
+    while(getline(&line,&room,f)>0) {
+        char target[PATH_MAX],type[32],source[256];const char *rest=strstr(line," - ");
+        if(!rest||sscanf(line,"%*s %*s %*s %*s %4095s",target)!=1||sscanf(rest+3,"%31s %255s",type,source)!=2)continue;
+        if(!volume(target)||(strcmp(type,"exfat")&&strcmp(type,"vfat"))||(ahead_fd=ahead_open(source))<0)continue;
+        ahead_start();close(ahead_fd);ahead_fd=-1;started++;
+    }
+    free(line);fclose(f);return started;
+}
+__attribute__((constructor)) static void ahead_at_start(void) {
+    char exe[PATH_MAX];ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);
+    if(n<=0)return;
+    exe[n]=0;const char *name=strrchr(exe,'/');
+    if(name&&!strcmp(name,"/edisksd"))ahead_of_mounted("/proc/self/mountinfo"); // not what the hook runs: LD_PRELOAD goes on to them
+}
 // In a forked child: the volume mounted in a mount namespace of its own. Nothing mounted
 // here reaches edisksd's (and Engine's) namespace.
 static int private_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),const char *target) {
@@ -2659,10 +2835,10 @@ static int has_unfinished_import(const char *mount_path,const char *marker_path)
         return 1;
     }
 }
-static int library_cache_for_source(const char *source,char out[PATH_MAX]) {
+static int library_cache_for_source(const char *target,const char *source,char out[PATH_MAX]) {
     char identity[80],cache[PATH_MAX],root[PATH_MAX],newest[NAME_MAX+1]="";
     struct stat best={0};
-    if(!source||VOLUME_IDENTITY(source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return -1;
+    if(!source||view_identity(target,source,identity)||lib_root(cache)||path_join(root,sizeof root,cache,identity))return -1;
     DIR *d=opendir(root);if(!d)return -1;
     struct dirent *e;
     while((e=readdir(d))) {
@@ -2675,14 +2851,17 @@ static int library_cache_for_source(const char *source,char out[PATH_MAX]) {
     return 0;
 }
 static void restore_carry_previous_at(const char *mount_path,const char *label_target);
+// Set around the pre-mount of a drive the DJ uses read-only (#466, #477): only a rekordbox drive has
+// something done before it is shown, nothing is healed on it, and an Engine DJ drive stays read-only.
+static int media_ro;
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
     // A library carry-over cut short is undone before a conversion could start a new library.
     if(hfs_rw_approved!=HFS_RW_NONE)restore_carry_previous_at(mount_path,label_target);
     int pioneer=has_export(mount_path);
-    if(!pioneer&&!has_engine_db(mount_path))return 0;
+    if(media_ro?!converts(mount_path):!pioneer&&!has_engine_db(mount_path))return 0;
     char marker[PATH_MAX],cache_library[PATH_MAX];
     const char *import_state=mount_path;
-    if(HFS_READONLY(mount_path)&&!library_cache_for_source(src,cache_library))import_state=cache_library;
+    if(needs_view(mount_path)&&!library_cache_for_source(mount_path,src,cache_library))import_state=cache_library;
     int known=0,r=0;
     if(!pioneer) {
         if(!secure_runtime()&&!heal_marker(mount_path,marker))known=!access(marker,F_OK);
@@ -2712,8 +2891,8 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
     if(!pid) {
         private_ns=1;seeded_as[0]=0;
-        int pm=private_mount(ctx,real,target);
-        if(pm)_exit(pm==-2?PREMOUNT_MOUNT_FAILED:0);
+        if(private_mount(ctx,real,target))_exit(0);
+        ahead_start(); // the conversion and the heal look into the same folders
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
         // the visible mount would repeat on a cold cache inside the same budget.
@@ -3287,11 +3466,13 @@ static int apfs_requested(struct libmnt_context *ctx,const char *source) {
     if(has&&*ft)return has_opt_token(ft,"apfs");
     return apfs_probe_signature(source);
 }
-static void apfs_apply_limits(void) {
+static void apfs_apply_limits(int shadow) {
     setenv("MALLOC_ARENA_MAX","1",1);
     hfs_gen2_cap_rlimit(RLIMIT_STACK,LKLFUSE_STACK_LIMIT_BYTES);
 #if APFS_FUSE_AS_LIMIT_BYTES > 0
-    hfs_gen2_cap_rlimit(RLIMIT_AS,APFS_FUSE_AS_LIMIT_BYTES);
+    hfs_gen2_cap_rlimit(RLIMIT_AS,shadow?APFS_SHADOW_AS_LIMIT_BYTES:APFS_FUSE_AS_LIMIT_BYTES);
+#else
+    (void)shadow;
 #endif
     struct sched_param sp={.sched_priority=0};
     (void)sched_setscheduler(0,SCHED_OTHER,&sp);
@@ -3306,8 +3487,12 @@ static int apfs_build_opts(char *out,size_t outsz,const char *orig_opts,unsigned
 }
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
 // 0: the APFS volume is mounted on target, pre-vis + view setup completed, and post_lock has been released.
-static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window) {
-    const char *drv=APFS_FUSE_PATH();
+// want_ro: the DJ uses the drive read-only (#466). APFS is never written either way, so this decides
+// only what a read-only HFS+ drive's setting decides too: a rekordbox drive has its library on /data,
+// nothing is healed, and Engine DJ's own drive stays read-only.
+static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole_window,int want_ro) {
+    int shadow=0;
+    const char *drv=apfs_driver(&shadow);
     const char *source=mnt_context_get_source(ctx),*target=mnt_context_get_target(ctx);
     if(!drv){errno=ENOENT;return -1;}
     if(!source||!target||!volume(target)||safe_path(target,0)||source[0]!='/'||strchr(source,',')||strchr(source,'\\')){errno=EINVAL;return -1;}
@@ -3339,14 +3524,18 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     if(!pid) {
         setpgid(0,0);unsetenv("LD_PRELOAD");
         setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
-        apfs_apply_limits();
+        apfs_apply_limits(shadow);
         int dn=open("/dev/null",O_RDWR|O_CLOEXEC);
         if(dn>=0){dup2(dn,0);dup2(dn,1);dup2(dn,2);if(dn>2)close(dn);}
         if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0))_exit(126);
         // -d 1: errors only, and apfs-fuse stays in the foreground (it daemonizes only at -d 0),
         // so this pid is the driver.
         char *const argv[]={(char *)drv,"-d","1","-o",apfs_opts,"--",(char *)source,stage,NULL};
-        execv(argv[0],argv);_exit(127);
+        // apfs-shadow reads only noexec from the options; its mount is always ro,nosuid,nodev.
+        char *const shadow_argv[]={(char *)drv,"mount","--meta-dir",APFS_SHADOW_META_DIR,"-o",apfs_opts,"--",(char *)source,stage,NULL};
+        if(shadow)execv(shadow_argv[0],shadow_argv);
+        else execv(argv[0],argv);
+        _exit(127);
     }
     setpgid(pid,pid);
     int64_t m_now=now_ms(),m_dl=(m_now>INT64_MAX-APFS_FUSE_MOUNT_TIMEOUT_MS)?INT64_MAX:(m_now+APFS_FUSE_MOUNT_TIMEOUT_MS);
@@ -3384,7 +3573,7 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
         if(pre_pid<0) {
             close(up[0]);close(up[1]);pre=0;
         } else if(!pre_pid) {
-            seeded_as[0]=0;private_ns=1;
+            seeded_as[0]=0;private_ns=1;media_ro=want_ro;
             if(unshare(CLONE_NEWNS)||mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(0);
             mkdir(UTAB_DIR,0755);
             if(mount("edisksd-hook",UTAB_DIR,"tmpfs",MS_NODEV|MS_NOSUID|MS_NOEXEC,"mode=0755,size=64k"))
@@ -3440,10 +3629,14 @@ static int apfs_mount_flow(struct libmnt_context *ctx,int64_t deadline,int whole
     (void)umount2(anchor,UMOUNT_NOFOLLOW);
     rmdir(anchor);
     mnt_context_set_syscall_status(ctx,0);
-    note("APFS volume mounted read-only through apfs-fuse on",target,0);
+    note(shadow?"APFS volume mounted read-only through apfs-shadow on":"APFS volume mounted read-only through apfs-fuse on",target,0);
     clear_eject(EJECTED,target);clear_eject(EJECTING,target);
-    after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
-    if(pre==4)start_import(target);
+    if(!want_ro||(pre&&converts(target))) {
+        after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
+        if(pre==4)start_import(target);
+    } else {
+        release_post();
+    }
     return 0;
 }
 static void pending_mount_add(const char *path,int delta);
@@ -3511,7 +3704,248 @@ static int hfs_gen2_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mou
     hfs_gen2_remove_record(rec->target);
     return 0;
 }
+// Bound per-device dirty writeback on hot-plugged removable USB/SD drives (strict_limit=1,
+// max_ratio=15 -> ~2.4 MiB of the 16 MiB global vm.dirty_bytes cap) so slow FAT USB sticks
+// cannot accumulate tens/hundreds of MiB of recording writeback that starves track reads and
+// stalls Stop Recording. Best-effort and never alters mount return status.
+static void write_sysfs_str(const char *path,const char *val) {
+    int fd=open(path,O_WRONLY|O_TRUNC|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)return;
+    size_t n=strlen(val);
+    ssize_t w=write(fd,val,n);
+    (void)w;
+    close(fd);
+}
+static int media_disk(const char *source,char disk[64]) {
+    if(!source||strncmp(source,"/dev/",5))return 0;
+    const char *dev=source+5;
+    if(!*dev||strchr(dev,'/')||strstr(dev,".."))return 0;
+    int is_sd_mmc=0;
+    if(dev[0]=='s'&&dev[1]=='d'&&dev[2]>='a'&&dev[2]<='z') {
+        size_t i=2;
+        while(dev[i]>='a'&&dev[i]<='z'&&i<64-1)i++;
+        for(size_t j=i;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
+        memcpy(disk,dev,i);disk[i]=0;
+    } else if(!strncmp(dev,"mmcblk",6)&&dev[6]>='0'&&dev[6]<='9') {
+        size_t i=6;
+        while(dev[i]>='0'&&dev[i]<='9'&&i<64-1)i++;
+        if(dev[i]&&dev[i]!='p')return 0;
+        if(dev[i]=='p'){
+            if(!dev[i+1])return 0;
+            for(size_t j=i+1;dev[j];j++)if(dev[j]<'0'||dev[j]>'9')return 0;
+        }
+        memcpy(disk,dev,i);disk[i]=0;
+        is_sd_mmc=1;
+    } else {
+        return 0;
+    }
+    if(is_sd_mmc) {
+        char tp[PATH_MAX],buf[16];
+        if(snprintf(tp,sizeof tp,"%s/%s/device/type",SYS_BLOCK_DIR,disk)>=(int)sizeof tp)return 0;
+        int fd=open(tp,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        if(fd<0)return 0;
+        ssize_t n=read(fd,buf,sizeof(buf)-1);
+        close(fd);
+        if(n<2||strncmp(buf,"SD",2)||(n>2&&buf[2]!='\n'&&buf[2]!='\r'&&buf[2]!=0))return 0;
+    }
+    return 1;
+}
+#ifndef WRITEBACK_GATEWAY_PORT
+#define WRITEBACK_GATEWAY_PORT 8080
+#endif
+#ifndef MEDIA_SETTINGS
+#define MEDIA_SETTINGS "/data/enginex/ui/settings.conf"
+#endif
+#ifndef MEDIA_PROMPT_PORT
+#define MEDIA_PROMPT_PORT WRITEBACK_GATEWAY_PORT
+#endif
+#ifndef MEDIA_PROMPT_TIMEOUT_MS
+#define MEDIA_PROMPT_TIMEOUT_MS 12000
+#endif
+static int wait_fd(int fd,short events,int64_t deadline);
+enum media_ro_mode { MEDIA_RO_NONE=0, MEDIA_RO_NORMAL=1, MEDIA_RO_ASK=2, MEDIA_RO_ALWAYS=3 };
+static enum media_ro_mode media_ro_policy(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return MEDIA_RO_NONE;
+    FILE *f=fopen(MEDIA_SETTINGS,"re");
+    if(!f)return errno==ENOENT?MEDIA_RO_NORMAL:MEDIA_RO_ALWAYS;
+    char *line=NULL;
+    size_t cap=0;
+    enum media_ro_mode mode=MEDIA_RO_NORMAL; // only a DJ who wants the question waits for it (#466)
+    while(getline(&line,&cap,f)>=0) {
+        line[strcspn(line,"\r\n")]=0;
+        if(strncmp(line,"read_only_media=",16))continue;
+        const char *val=line+16;
+        if(!strcmp(val,"1")||!strcasecmp(val,"true")||!strcasecmp(val,"always"))mode=MEDIA_RO_ALWAYS;
+        else if(!strcasecmp(val,"ask"))mode=MEDIA_RO_ASK;
+        else if(!strcmp(val,"0")||!strcasecmp(val,"false")||!strcasecmp(val,"normal"))mode=MEDIA_RO_NORMAL;
+    }
+    if(!feof(f))mode=MEDIA_RO_ALWAYS;
+    free(line);
+    fclose(f);
+    return mode;
+}
+__attribute__((unused)) static int media_read_only(const char *source) {
+    return media_ro_policy(source)==MEDIA_RO_ALWAYS;
+}
+// #466: what the DJ answered for this drive the last time. Engine asks for the mount of a drive that is in at power-on before the deck's page is up,
+// so nobody can be asked about it, and it was used as normal, and written to, without a word. A file named after the drive: "Read-only".
+#ifndef MEDIA_RO_DIR
+#define MEDIA_RO_DIR "/data/enginex/media-ro"
+#endif
+// The volume's own number and its size: cards come formatted from the factory with the same number.
+static int media_ro_file(const char *source,char out[PATH_MAX]) {
+    char id[80];off64_t size=0;
+    if(!MEDIA_RO_DIR[0]||VOLUME_IDENTITY(source,id))return -1;
+    if(!strncmp(id,"signature-",10))strcpy(id,"no-number"); // that is made of sectors which change with every song put on the drive: its size alone
+    int fd=open(source,O_RDONLY|O_CLOEXEC);
+    if(fd>=0){size=lseek64(fd,0,SEEK_END);close(fd);}
+    return snprintf(out,PATH_MAX,"%s/%s-%llx",MEDIA_RO_DIR,id,size>0?(unsigned long long)size:0ULL)<PATH_MAX?0:-1;
+}
+static int media_ro_answered(const char *source) {
+    char p[PATH_MAX];struct stat st;
+    return !media_ro_file(source,p)&&!lstat(p,&st)&&S_ISREG(st.st_mode);
+}
+static void media_ro_keep(const char *source,int ro) {
+    char p[PATH_MAX];
+    if(media_ro_file(source,p))return;
+    if(!ro){if(unlink(p)&&errno!=ENOENT)note("the answer for the drive is not forgotten:",p,errno);return;}
+    int fd=make_dirs(MEDIA_RO_DIR)?-1:open(p,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);
+    if(fd<0){note("the answer for the drive is not kept:",p,errno);return;}
+    fsync(fd);close(fd);
+}
+// #466 follow-up: in "ask" mode, ask the deck UI (via stream-sync's loopback gateway)
+// before the filesystem is mounted or opened by Engine. Returns 1 for read-only, 0 for normal.
+// Nobody answers (no page yet, no service, the time is up): as the DJ answered for this drive the last time.
+static int prompt_media_ro(const char *target,const char *source) {
+    const char *name=volume(target);int port=MEDIA_PROMPT_PORT;
+    const int last=media_ro_answered(source);
+    if(!name||port<=0||port>65535)return last;
+    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/media/prompt?drive=");
+    for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
+        if(len+4>=sizeof req)return last;
+        if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
+        else len+=(size_t)snprintf(req+len,sizeof req-len,"%%%02X",*c);
+    }
+    int w=snprintf(req+len,sizeof req-len,"%s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUser-Agent: edisksd-hook\r\n"
+                   "Content-Length: 0\r\nConnection: close\r\n\r\n",last?"&last=ro":"",port);
+    if(w<0||(size_t)w>=sizeof req-len)return last;
+    len+=(size_t)w;
+    int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(fd<0)return last;
+    struct sockaddr_in a;memset(&a,0,sizeof a);
+    a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    int64_t deadline=now_ms()+MEDIA_PROMPT_TIMEOUT_MS,sent_by=now_ms()+1000;
+    if(sent_by>deadline)sent_by=deadline;
+    int soerr=0,ro=last;socklen_t sl=sizeof soerr;
+    if((connect(fd,(struct sockaddr *)&a,sizeof a)&&errno!=EINPROGRESS)||wait_fd(fd,POLLOUT,sent_by)||
+       getsockopt(fd,SOL_SOCKET,SO_ERROR,&soerr,&sl)||soerr)goto out;
+    for(size_t off=0;off<len;) {
+        ssize_t r=send(fd,req+off,len-off,MSG_NOSIGNAL);
+        if(r>0){off+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR)&&!wait_fd(fd,POLLOUT,sent_by))continue;
+        goto out;
+    }
+    char disk[64],sys_disk[PATH_MAX];
+    int watch_sysfs=0;
+    if(media_disk(source,disk)&&snprintf(sys_disk,sizeof sys_disk,"%s/%s",SYS_BLOCK_DIR,disk)<(int)sizeof sys_disk) {
+        struct stat st;
+        watch_sysfs=!lstat(sys_disk,&st);
+    }
+    char resp[2048];size_t got=0;
+    while(got<sizeof resp-1) {
+        int64_t step=now_ms()+500;
+        if(step>deadline)step=deadline;
+        if(wait_fd(fd,POLLIN,step)) {
+            if(errno==ETIMEDOUT&&now_ms()<deadline) {
+                if(watch_sysfs){struct stat st;if(lstat(sys_disk,&st)&&errno==ENOENT)goto out;}
+                continue;
+            }
+            goto out;
+        }
+        ssize_t r=recv(fd,resp+got,sizeof resp-1-got,0);
+        if(r>0){got+=(size_t)r;continue;}
+        if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
+        break;
+    }
+    resp[got]=0;
+    int code=0;
+    if(sscanf(resp,"HTTP/1.%*d %d",&code)==1&&code==200) {
+        const char *body=strstr(resp,"\r\n\r\n");
+        if(body&&strstr(body+4,"\"choice\":\"ro\""))ro=1;
+        else if(body&&strstr(body+4,"\"choice\":\"normal\""))ro=0;
+        if(body&&ro!=last&&strstr(body+4,"\"reason\":\"reply\""))media_ro_keep(source,ro);
+    }
+out:
+    close(fd);return ro;
+}
+// One plug-in, one question (#466). The library of a large rekordbox drive is made in the background, and then the drive is taken out and put in again by
+// rb-bridge --remount: that asked the DJ once more, in the middle of the set, and held the drive back for it. A mount that failed is asked for again too.
+// As the drive went in the first time, so it stays until it is pulled. The kernel numbers every disk it finds; one that is plugged in again has a new number.
+static pthread_mutex_t plugged_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct { char source[64]; unsigned long long number; int ro; } plugged[16];
+static unsigned long long disk_number(const char *source) {
+    char disk[64],p[PATH_MAX],buf[32];
+    if(!media_disk(source,disk)||strlen(source)>=sizeof plugged->source||snprintf(p,sizeof p,"%s/%s/diskseq",SYS_BLOCK_DIR,disk)>=(int)sizeof p)return 0;
+    int fd=open(p,O_RDONLY|O_CLOEXEC);
+    if(fd<0)return 0;
+    ssize_t n=read(fd,buf,sizeof buf-1);
+    close(fd);
+    buf[n>0?n:0]=0;
+    return strtoull(buf,NULL,10);
+}
+static int ask_media_ro(const char *target,const char *source) {
+    unsigned long long number=disk_number(source);
+    int at=0,ro=-1;
+    pthread_mutex_lock(&plugged_lock);
+    for(int i=0;number&&i<(int)(sizeof plugged/sizeof *plugged);i++)
+        if(plugged[i].number==number&&!strcmp(plugged[i].source,source))ro=plugged[i].ro;
+    pthread_mutex_unlock(&plugged_lock);
+    if(ro>=0)return ro;
+    ro=prompt_media_ro(target,source);
+    if(!number||disk_number(source)!=number)return ro; // no number, or pulled meanwhile
+    pthread_mutex_lock(&plugged_lock);
+    for(int i=0;i<(int)(sizeof plugged/sizeof *plugged);i++) { // its own place from before, or the oldest
+        if(!strcmp(plugged[i].source,source)){at=i;break;}
+        if(plugged[i].number<plugged[at].number)at=i;
+    }
+    snprintf(plugged[at].source,sizeof plugged[at].source,"%s",source);
+    plugged[at].number=number;plugged[at].ro=ro;
+    pthread_mutex_unlock(&plugged_lock);
+    return ro;
+}
+static int force_media_ro(struct libmnt_context *ctx) {
+    int (*get)(struct libmnt_context *,unsigned long *)=REAL_MNT_CONTEXT_GET_MFLAGS();
+    int (*set)(struct libmnt_context *,unsigned long)=REAL_MNT_CONTEXT_SET_MFLAGS();
+    unsigned long flags=0;
+    if(!get||!set||get(ctx,&flags)||set(ctx,flags|MS_RDONLY)||
+       get(ctx,&flags)||!(flags&MS_RDONLY))return -EROFS;
+    return 0;
+}
+static void tune_removable_bdi(const char *source) {
+    char disk[64];
+    if(!media_disk(source,disk))return;
+    char p[PATH_MAX];
+    if(snprintf(p,sizeof p,"%s/%s/bdi/strict_limit",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"1\n");
+    if(snprintf(p,sizeof p,"%s/%s/bdi/max_ratio",SYS_BLOCK_DIR,disk)<(int)sizeof p)
+        write_sysfs_str(p,"15\n");
+}
 static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    // Copies: libmount may put new strings in their place while it mounts (as in unmount_dispatch_inner).
+    char vtb[PATH_MAX],srcb[PATH_MAX];
+    const char *vt=mnt_context_get_target(ctx);
+    const char *src=mnt_context_get_source(ctx);
+    if(vt&&snprintf(vtb,sizeof vtb,"%s",vt)<(int)sizeof vtb)vt=vtb;
+    if(src&&snprintf(srcb,sizeof srcb,"%s",src)<(int)sizeof srcb)src=srcb;
+    // #466: decide read-only policy before taking view_lock or touching the stick
+    // (no HFS repair, private mount, library import or conversion before the DJ answers).
+    int want_ro=0;
+    if(vt&&volume(vt)) {
+        enum media_ro_mode pol=media_ro_policy(src);
+        if(pol==MEDIA_RO_ALWAYS)want_ro=1;
+        else if(pol==MEDIA_RO_ASK)want_ro=ask_media_ro(vt,src);
+    }
     int64_t start=now_ms(),deadline=deadline_from(start);
     char pending_target[PATH_MAX]="";
     const char *pt=mnt_context_get_target(ctx);
@@ -3524,9 +3958,9 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
-    const char *vt=mnt_context_get_target(ctx);
-    if(vt&&volume(vt)&&APFS_FUSE_PATH()&&apfs_requested(ctx,mnt_context_get_source(ctx))) {
-        if(!apfs_mount_flow(ctx,deadline,whole_window)) {
+    int apfs_shadow=0;
+    if(vt&&volume(vt)&&apfs_driver(&apfs_shadow)&&apfs_requested(ctx,src)) {
+        if(!apfs_mount_flow(ctx,deadline,whole_window,want_ro)) {
             release_post();clear_preparing();in_hook=0;
             seeded_hint[0]=0;carry_from[0]=0;
             reap_abandoned();
@@ -3534,9 +3968,41 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
             if(*pending_target)pending_mount_add(pending_target,-1);
             return 0;
         }
-        // Without apfs-fuse the kernel has no apfs: the stock mount fails as before (ENODEV).
-        note("apfs-fuse mount failed on",vt,errno);
+        // Without a driver the kernel has no apfs: the stock mount fails as before (ENODEV).
+        note(apfs_shadow?"apfs-shadow mount failed on":"apfs-fuse mount failed on",vt,errno);
     }
+    if(want_ro) {
+        int rc=force_media_ro(ctx),pre=0;
+        if(!rc) {
+            media_ro=1;pre=premount(ctx,real,deadline-POST_RESERVE_MS,whole_window);media_ro=0;
+            pthread_mutex_lock(&post_lock);holding_post=1;
+            rc=real(ctx);
+        }
+        int saved=errno;
+        if(!rc&&mnt_context_get_status(ctx)==1) {
+            struct statvfs st;
+            if(statvfs(vt,&st)||!(st.f_flag&ST_RDONLY)) {
+                umount2(vt,MNT_DETACH|UMOUNT_NOFOLLOW);
+                mnt_context_set_syscall_status(ctx,-EROFS);
+                rc=-EROFS;
+            } else {
+                clear_eject(EJECTED,vt);
+                clear_eject(EJECTING,vt);
+                // Nothing goes to the drive: rekordbox's tracks and the deck's cues are in the view's library.
+                if(pre&&converts(vt)) {
+                    after_mount(ctx,MOUNT_POST,deadline);
+                    if(pre==4)start_import(vt);
+                }
+            }
+        }
+        release_post();clear_preparing();in_hook=0;
+        seeded_hint[0]=0;
+        reap_abandoned();
+        pthread_mutex_unlock(&view_lock);
+        errno=rc==-EROFS?EROFS:saved;
+        return rc;
+    }
+    if(vt&&volume(vt))tune_removable_bdi(src);
     hfs_rw_approved=hfs_prepare_mount(ctx,&hfs_bk,deadline-POST_RESERVE_MS);
     // After the volume check: a full check of a pulled stick can use most of the window, which says no
     // more about the library's size than a wait for view_lock does (review D).
@@ -3682,9 +4148,15 @@ int mkdir(const char *path,mode_t mode) {
 #ifndef REAL_MNT_CONTEXT_MOUNT
 #define REAL_MNT_CONTEXT_MOUNT() ((int (*)(struct libmnt_context *))dlsym(RTLD_NEXT,"mnt_context_mount"))
 #endif
+static int mount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
+    ahead_fd=volume(mnt_context_get_target(ctx))?ahead_open(mnt_context_get_source(ctx)):-1;
+    int rc=hooked_mount(ctx,real),saved=errno;
+    if(ahead_fd>=0){if(!rc&&mnt_context_get_status(ctx)==1)ahead_start();close(ahead_fd);ahead_fd=-1;}
+    errno=saved;return rc;
+}
 int mnt_context_mount(struct libmnt_context *ctx) {
     int (*real)(struct libmnt_context *)=REAL_MNT_CONTEXT_MOUNT();if(!real){errno=ENOSYS;return -ENOSYS;}
-    return hooked_mount(ctx,real);
+    return mount_dispatch(ctx,real);
 }
 
 // A view entry: a name in the stick's root, or one inside its Engine Library
@@ -3819,9 +4291,6 @@ static int cues_in_sync(const char *target) {
 // the pass starts at once and not after rb-bridge's start (259-469 ms on a deck). 1: stream-sync
 // took the pass (done; failed; or still running when the budget ran out, so no time is left for
 // another); 0: nothing took it, and rb-bridge runs it as before.
-#ifndef WRITEBACK_GATEWAY_PORT
-#define WRITEBACK_GATEWAY_PORT 8080
-#endif
 static int wait_fd(int fd,short events,int64_t deadline) {
     for(;;) {
         int64_t left=deadline-now_ms();
@@ -3959,7 +4428,7 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     if(rc){errno=saved;return rc;}
     if(gone)hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
     else if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,LKLFUSE_WAIT_EXIT_MS)) {
-        note("apfs-fuse did not exit within wait budget, terminating on",target,ETIMEDOUT);
+        note("APFS driver did not exit within wait budget, terminating on",target,ETIMEDOUT);
         if(hfs_gen2_pid_alive((pid_t)rec->pid,rec->pid_starttime))
             (void)kill((pid_t)rec->pid,SIGTERM);
         if(hfs_gen2_wait_exit((pid_t)rec->pid,rec->pid_starttime,1000))hfs_gen2_kill_and_reap((pid_t)rec->pid,rec->pid_starttime);
@@ -3967,10 +4436,32 @@ static int apfs_unmount(struct libmnt_context *ctx,const struct hfs_gen2_mount *
     hfs_gen2_remove_record(target);
     errno=saved;return 0;
 }
+// A successful eject must not hide a delayed FAT write error. Flush
+// only this volume, after cue write-back and before the final unmount.
+#ifndef FAT_EJECT_SYNC
+#define FAT_EJECT_SYNC syncfs
+#endif
+#ifndef FAT_EJECT_TYPE
+#define FAT_EJECT_TYPE(t) ((t)==FAT_SUPER_MAGIC)
+#endif
+static int flush_fat_eject(const char *target) {
+    struct statfs info;
+    if(statfs(target,&info)||!FAT_EJECT_TYPE(info.f_type))return 0;
+    int fd=open(target,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return errno;
+    int rc;
+    do rc=FAT_EJECT_SYNC(fd);while(rc<0&&errno==EINTR);
+    int err=rc<0?errno:0;
+    close(fd);
+    return err;
+}
+
 static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct libmnt_context *),int *pulled) {
-    const char *target=mnt_context_get_target(ctx);
-    if(!volume(target))return real(ctx);
-    char lib[PATH_MAX];
+    // Our own copy: for a mount with a line in utab (edisksd's all have one) libmount frees the string it gave here and takes
+    // a new one, also when the unmount is refused, and the marks below are taken back by this path (2.39.3, the decks').
+    const char *given=mnt_context_get_target(ctx);
+    char target[PATH_MAX],lib[PATH_MAX];
+    if(!volume(given)||snprintf(target,sizeof target,"%s",given)>=(int)sizeof target)return real(ctx);
     int target_err=safe_path(target,0)?errno:0;
     if(target_err&&target_err!=ENOTCONN){errno=target_err;return -target_err;}
     if(!target_err) {
@@ -4025,6 +4516,12 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
             }
         } else if(eager) {
             writeback_cues_on_eject(target);
+            int err=flush_fat_eject(target);
+            if(err) {
+                note("cannot flush FAT volume before eject",target,err);
+                clear_eject(EJECTED,target);clear_eject(EJECTING,target);
+                errno=err;return -err;
+            }
         }
         in_hook=1;int rc=real(ctx),saved=errno;if(eager&&(rc||mnt_context_get_status(ctx)!=1))clear_eject(EJECTED,target);in_hook=0;errno=saved;return rc;
     }
@@ -4037,10 +4534,105 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
     free(v);
     pthread_mutex_unlock(&post_lock);in_hook=0;pthread_mutex_unlock(&view_lock);errno=saved;return rc;
 }
+// Who keeps a drive that does not let go (discussion 554): Engine asks for the unmount once a second, 30 times, and all it writes down
+// is "target is busy". One line for each program that has something of the drive open says the rest: the program, since when the
+// drive is refused, and the file. At the first refusal, when it is somebody else or another file, and every ten seconds.
+#ifndef HOLDER_PROC
+#define HOLDER_PROC "/proc"
+#endif
+#define HOLDERS 3
+#define HOLDERS_BUDGET_MS 400
+#define HOLDERS_AGAIN_MS 10000
+#define HOLDERS_PAUSE_MS 5000 // Engine tries once a second: after such a pause it is another Eject
+struct holder {int pid;unsigned more;char name[32],path[512];};
+static pthread_mutex_t holder_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {char target[PATH_MAX];uint64_t who;int64_t since,last,said;} refused;
+// The part of an open file's path behind the drive's folder; NULL: it is not on this drive.
+static const char *on_drive(const char *path,const char *target) {
+    size_t n=strlen(target);
+    return strncmp(path,target,n)||(path[n]&&path[n]!='/')?NULL:path[n]&&path[n+1]?path+n+1:"its folder";
+}
+static void holder_hit(struct holder *h,const char *path) {
+    if(h->path[0]){h->more++;return;}
+    snprintf(h->path,sizeof h->path,"%s",path);
+}
+// What the process has open on the drive. maps: files that are only mapped, which takes longer to read.
+static void holder_look(int pid,const char *target,int maps,struct holder *h) {
+    char p[PATH_MAX],to[PATH_MAX];const char *hit;
+    if(maps) {
+        snprintf(p,sizeof p,"%s/%d/maps",HOLDER_PROC,pid);
+        FILE *f=fopen(p,"re");if(!f)return;
+        while(!h->path[0]&&fgets(to,sizeof to,f)) {
+            char *at=strchr(to,'/');if(!at)continue;
+            at[strcspn(at,"\n")]=0;
+            if((hit=on_drive(at,target)))holder_hit(h,hit);
+        }
+        fclose(f);return;
+    }
+    snprintf(p,sizeof p,"%s/%d/fd",HOLDER_PROC,pid);
+    DIR *d=opendir(p);
+    for(struct dirent *e;d&&(e=readdir(d));) {
+        if(e->d_name[0]=='.')continue;
+        snprintf(p,sizeof p,"%s/%d/fd/%.20s",HOLDER_PROC,pid,e->d_name);
+        ssize_t n=readlink(p,to,sizeof to-1);
+        if(n>0&&(to[n]=0,hit=on_drive(to,target)))holder_hit(h,hit);
+    }
+    if(d)closedir(d);
+    for(int i=0;i<2;i++) {
+        snprintf(p,sizeof p,"%s/%d/%s",HOLDER_PROC,pid,i?"root":"cwd");
+        ssize_t n=readlink(p,to,sizeof to-1);
+        if(n>0&&(to[n]=0,hit=on_drive(to,target)))holder_hit(h,hit);
+    }
+}
+static unsigned find_holders(const char *target,struct holder out[HOLDERS]) {
+    unsigned n=0;int64_t end=now_ms()+HOLDERS_BUDGET_MS;
+    for(int maps=0;maps<2&&!n;maps++) {
+        DIR *d=opendir(HOLDER_PROC);if(!d)return 0;
+        for(struct dirent *e;n<HOLDERS&&(e=readdir(d))&&now_ms()<end;) {
+            char *rest;long pid=strtol(e->d_name,&rest,10);
+            if(e->d_name[0]<'1'||e->d_name[0]>'9'||*rest||pid>INT_MAX)continue;
+            struct holder h={.pid=(int)pid};
+            holder_look(h.pid,target,maps,&h);
+            if(!h.path[0])continue;
+            // As it was started: Engine calls its first thread SceneGraph, and all of our services are one program.
+            char p[PATH_MAX],line[PATH_MAX]="";snprintf(p,sizeof p,"%s/%d/cmdline",HOLDER_PROC,h.pid);
+            FILE *f=fopen(p,"re");
+            size_t got=0;if(f){got=fread(line,1,sizeof line-1,f);line[got]=0;fclose(f);}
+            const char *slash=strrchr(line,'/'),*name=slash?slash+1:*line?line:"?",*does=line+strlen(line)+1;
+            if(!strncmp(name,"enginex-suite",13)&&does<line+got&&*does&&*does!='-')name=does;
+            snprintf(h.name,sizeof h.name,"%.31s",name);
+            out[n++]=h;
+        }
+        closedir(d);
+    }
+    return n;
+}
+static void unmount_refused(const char *target) {
+    struct holder h[HOLDERS];
+    unsigned n=find_holders(target,h);
+    uint64_t who=UINT64_C(14695981039346656037);
+    for(unsigned i=0;i<n;i++)who=hash_bytes(hash_bytes(who,&h[i].pid,sizeof h[i].pid),h[i].path,strlen(h[i].path));
+    int64_t now=now_ms();
+    pthread_mutex_lock(&holder_lock);
+    if(strcmp(refused.target,target)||now-refused.last>HOLDERS_PAUSE_MS){snprintf(refused.target,sizeof refused.target,"%s",target);refused.since=now;refused.said=0;}
+    int say=!refused.said||who!=refused.who||now-refused.said>=HOLDERS_AGAIN_MS;
+    refused.last=now;refused.who=who;if(say)refused.said=now;
+    double s=(double)(now-refused.since)/1000;
+    pthread_mutex_unlock(&holder_lock);
+    if(!say)return;
+    if(!n)fprintf(stderr,"edisksd-hook: %s is still in use after %.0f s: no program has a file of it open\n",target,s);
+    for(unsigned i=0;i<n;i++) {
+        char more[24]="";if(h[i].more)snprintf(more,sizeof more," and %u more",h[i].more);
+        fprintf(stderr,"edisksd-hook: %s is still in use after %.0f s: %s (%d) has open: %s%s\n",target,s,h[i].name,h[i].pid,h[i].path,more);
+    }
+}
 static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt_context *)) {
-    int pulled=0;
+    int pulled=0,eager=!ctx_asked_lazy(ctx);
+    const char *given=mnt_context_get_target(ctx);
+    char target[PATH_MAX]="";if(volume(given))snprintf(target,sizeof target,"%s",given); // libmount takes its own string away (see unmount_dispatch_inner)
     int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
     if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
+    if(eager&&!pulled&&target[0]&&(rc||mnt_context_get_status(ctx)!=1)){in_hook=1;unmount_refused(target);in_hook=0;}
     reap_abandoned();
     errno=saved;return rc;
 }
@@ -4048,5 +4640,6 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
 int mnt_context_umount(struct libmnt_context *ctx) {
     int (*real)(struct libmnt_context *)=dlsym(RTLD_NEXT,"mnt_context_umount");
     if(!real){errno=ENOSYS;return -ENOSYS;}
+    __atomic_fetch_add(&ahead_unmounts,1,__ATOMIC_RELAXED);
     return unmount_dispatch(ctx,real);
 }

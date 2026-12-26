@@ -35,13 +35,18 @@ type StockOverwrittenRow struct {
 // stock Engine analysis (or an aborted empty-cue load stub) wrote over, with zero DJ-made
 // cues, loops, main-cue moves, beatgrid edits, or beatgrid lock.
 //
-// It fails closed (returns false) on any DJ edit, any EngineX rekordbox-converted beatgrid
-// (whose markers have beats_until_next == 1), or any unknown/corrupt blob.
+// It fails closed (returns false) on any DJ edit, any EngineX per-beat rekordbox-converted
+// beatgrid (whose markers have beats_until_next == 1), or any unknown/corrupt blob.
+// Constant-BPM PQT2 tracks compressed to 2 anchors by EncodePerformance share the 2-marker
+// shape, so production callers must gate with IsRepairableStockOverwritten (provenance check).
 func IsStockOverwrittenPerformance(row StockOverwrittenRow) bool {
 	if row.BeatGridLocked {
 		return false
 	}
 	if row.ThirdPartySourceID.Valid && row.ThirdPartySourceID.Int64 != 0 {
+		return false
+	}
+	if engineXCompressedGrid(row.TrackData, row.Beats) {
 		return false
 	}
 	hasFastBase := row.FastKnown && (len(row.FastCues) > 0 || len(row.FastLoops) > 0 || row.FastActive != 0)
@@ -88,6 +93,13 @@ func IsStockOverwrittenPerformance(row StockOverwrittenRow) bool {
 	return cuesAndLoopsMatchFastBase(row.QuickCues, row.Loops, row.FastCues, row.FastLoops, beat0Sample, true)
 }
 
+// StockShapedGrid reports that beats can be a grid Engine's own analysis made: two markers, not edited. A steady grid of
+// rekordbox's has that shape too.
+func StockShapedGrid(beats []byte) bool {
+	_, ok := stockOABeat0Sample(beats)
+	return ok
+}
+
 // stockOABeat0Sample returns (beat0Sample, true) iff beats is an unedited stock Engine
 // OfflineAnalyzer 2-marker constant-BPM beatData blob.
 func stockOABeat0Sample(beats []byte) (float64, bool) {
@@ -110,7 +122,11 @@ func stockOABeat0Sample(beats []byte) (float64, bool) {
 	// Stock Engine OfflineAnalyzer always emits exactly 2 constant-BPM markers:
 	// marker 0 at beat <= 0 (typically -4, bounded to [-64, 0]) with beats_until_next == b1 - b0 > 1,
 	// and marker 1 at track end (beat > 0) with beats_until_next == 0.
-	// EngineX EncodePerformance always emits beat >= 0 and beats_until_next == 1 per marker.
+	// EngineX EncodePerformance emits one marker per beat only when a grid cannot
+	// be represented safely as straight or globally fitted runs. Constant PQTZ /
+	// PQT2 grids and bounded dynamic runs use multi-beat anchors; those converted
+	// rows are excluded from repair by StockRepairProvenanceAllowed (PerfApplied /
+	// Written / HasBuiltANLZ / InFilledJournal).
 	if len(def) != 8+2*24 || big.Uint64(def[:8]) != 2 {
 		return 0, false
 	}
@@ -135,6 +151,40 @@ func stockOABeat0Sample(beats []byte) (float64, bool) {
 		return 0, false
 	}
 	return beat0, true
+}
+
+// engineXCompressedGrid identifies the sparse two-anchor form written by the
+// bridge. Stock OA rows in the repair path normally have a pre-roll anchor; a
+// valid EngineX trackData plus a beat-0 sparse grid is the imported constant
+// grid shape instead.
+func engineXCompressedGrid(trackData, beats []byte) bool {
+	if len(trackData) == 0 || len(beats) == 0 {
+		return false
+	}
+	rawTrack, err := QUncompress(trackData, 4096)
+	if err != nil || len(rawTrack) < 16 {
+		return false
+	}
+	samples := displayFloat(rawTrack[8:], big)
+	if !displayFinite(samples) || samples <= 0 {
+		return false
+	}
+	raw, err := QUncompress(beats, 4096)
+	if err != nil || len(raw) < 17+8+48 {
+		return false
+	}
+	off := 17
+	n := big.Uint64(raw[off:])
+	if n != 2 || len(raw)-off-8 < int(n)*24 {
+		return false
+	}
+	p0 := displayFloat(raw[off+8:], little)
+	b0 := int64(little.Uint64(raw[off+16:]))
+	p1 := displayFloat(raw[off+32:], little)
+	if !displayFinite(p0) || !displayFinite(p1) || b0 < 0 || p1 <= p0 {
+		return false
+	}
+	return true
 }
 
 func isAutoMainAtBeat0(trailer []byte, beat0Sample float64) bool {
@@ -400,7 +450,7 @@ func IsRepairableStockOverwritten(row StockOverwrittenRow, prov StockRepairProve
 }
 
 // StockOACandidate is one candidate row returned by the read-only SQLite prefilter scan
-// for stock-Engine-overwritten rekordbox tracks on non-on-demand (Gen-2 64-bit) mounts.
+// for stock-Engine-overwritten rekordbox tracks on mounts that are not read on demand.
 type StockOACandidate struct {
 	ID           int64
 	Path         string

@@ -19,11 +19,30 @@ type AudioInfo struct {
 	StartOffsetSamples                      int    `json:",omitempty"`
 	RekordboxOffsetSamples                  int    `json:",omitempty"`
 	OffsetClass                             string `json:",omitempty"`
+	// Timeline holds the structural facts pkg/offsetengine decides from; never serialised.
+	Timeline TimelineFacts `json:"-"`
 }
 
-// RekordboxOffset is how many samples a rekordbox position is ahead of the same sound in
-// Engine's decode of this file. The USB import, the Link fill and a CDJ's shadow copy all
-// subtract it, and nothing else: one file has one grid whichever way it reaches the deck.
+// TimelineFacts are the header facts that decide where decoders start a file (pkg/offsetengine).
+type TimelineFacts struct {
+	Parsed          bool   // set by the header parser; a hand-built AudioInfo carries no facts
+	Tag             string // MP3: "Xing", "Info", "VBRI", ""
+	TagFrameSamples int
+	RBMapStart      int  // last MPEG header-key restart in the first four frames, including the tag
+	RBMapKnown      bool // clean prefix suitable for a single sample clock
+	Encoder         string
+	EncoderDelay    int
+	DelayField      bool // a LAME/Lavf/Lavc extension (FFmpeg takes the delay from it)
+	TagCRC          string
+	CRCProtected    bool
+	JunkTag         string // MP3: tag frame found after junk before the first frame (see audioheader.MP3Info)
+	JunkTagSkipped  bool
+	MP4             MP4Timing
+}
+
+// RekordboxOffset returns the legacy import offset, also used when header
+// facts or measured rules are unavailable. Production imports, Link fills
+// and write-backs use offsetengine.RekordboxOffset to resolve the actual trim.
 func (i AudioInfo) RekordboxOffset() int {
 	if i.Format == "mp3" {
 		return i.RekordboxOffsetSamples
@@ -109,6 +128,10 @@ func AudioHeaderReader(r io.ReaderAt, size int64, nameHint string) (AudioInfo, e
 				StartOffsetSamples:     mp3.StartOffsetSamples,
 				RekordboxOffsetSamples: mp3.RekordboxOffsetSamples,
 				OffsetClass:            mp3.OffsetClass,
+				Timeline: TimelineFacts{Parsed: true, Tag: mp3.Tag, TagFrameSamples: mp3.TagFrameSamples, Encoder: mp3.Encoder,
+					RBMapStart: mp3.RBMapStart, RBMapKnown: mp3.RBMapKnown,
+					EncoderDelay: mp3.EncoderDelay, DelayField: mp3.LAMEApplied, TagCRC: mp3.TagCRC, CRCProtected: mp3.CRCProtected,
+					JunkTag: mp3.JunkTag, JunkTagSkipped: mp3.JunkTagSkipped},
 			}, nil
 		}
 		return AudioInfo{}, nil // exported metadata remains authoritative for other codecs

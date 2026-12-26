@@ -89,10 +89,19 @@ func TestShadowCopyGetsTheSourcesRGBOverview(t *testing.T) {
 	if b, err := os.ReadFile(local + ".perf.rgb"); err != nil || !bytes.Equal(b, engineRGB) {
 		t.Fatalf("sidecar %d bytes, %v", len(b), err)
 	}
+	// Beside it as Engine stores one: the hook puts that file at the copy's own place in OverviewData.
+	if b, err := os.ReadFile(local + shadowRGBStored); err != nil {
+		t.Fatal(err)
+	} else if raw, err := enginedb.QUncompress(b, 1<<20); err != nil || !bytes.Equal(raw, engineRGB) {
+		t.Fatalf("stored overview %d bytes, %v", len(b), err)
+	}
 	// An older source answers the unknown format with EXPF: no sidecar, and the old one goes.
 	answer = []byte("EXPF\x01\x00\x00\x00not an overview")
 	saveShadowRGB(context.Background(), local, srv.URL+"/peer/decks/2/perf?key=k")
 	if _, err := os.Stat(local + ".perf.rgb"); !os.IsNotExist(err) {
 		t.Fatal("an EXPF answer was kept as the RGB overview")
+	}
+	if _, err := os.Stat(local + shadowRGBStored); !os.IsNotExist(err) {
+		t.Fatal("the last track's stored overview stayed")
 	}
 }

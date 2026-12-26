@@ -657,9 +657,7 @@ func TestReviewShadowNote6SharedEncodingsAndZeroWorkPositionPost(t *testing.T) {
 
 	// 2. Pro DJ Link 1 s position posts do NOT re-read or re-decode analysis when
 	// the analysis file on disk is unchanged, even past perfGenEvery.
-	oldEvery := perfGenEvery
-	perfGenEvery = 0
-	defer func() { perfGenEvery = oldEvery }()
+	defer perfGenEveryNs.Store(perfGenEveryNs.Swap(0))
 	r := newRbxShadowSource(t)
 	id := r.row(42)
 	r.publish(t, id, 1000)
@@ -808,9 +806,7 @@ func BenchmarkDecksPostPosition(b *testing.B) {
 	})
 
 	b.Run("ProLink_1sPositionPost", func(b *testing.B) {
-		oldEvery := perfGenEvery
-		perfGenEvery = 0 // simulate >= 1 s between position posts so perfGen executes every iteration
-		defer func() { perfGenEvery = oldEvery }()
+		defer perfGenEveryNs.Store(perfGenEveryNs.Swap(0)) // simulate >= 1 s between position posts so perfGen executes every iteration
 		oldDir := rbxAnalysisDir
 		rbxAnalysisDir = b.TempDir()
 		defer func() { rbxAnalysisDir = oldDir }()
@@ -1249,25 +1245,26 @@ func TestReviewShadowR2RejectsEXPFWithUnreadableBeatGrid(t *testing.T) {
 // deck state when analysis finishes, waking a terminal copy without reload or
 // extra polling.
 func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *testing.T) {
+	noOtherTestsDecks(t) // leaves a deck that loads
 	oldBoard := shadowIsPlayerBoard
 	oldWait, oldTries := perfRetryWait, perfRetries
 	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
 	oldStreamMaxFails, oldStreamTimeout := shadowStreamPendingMaxFails, shadowStreamPendingTimeout
-	oldEvery := perfGenEvery
+	oldEvery := perfGenEveryNs.Load()
 	oldMedia, oldData, oldBeacon := shadowMediaRoot, shadowDataRoot, shadowBeaconOn
 	shadowIsPlayerBoard = func() bool { return true }
 	perfRetryWait, perfRetries = time.Millisecond, 1
 	shadowPendingMaxFails, shadowPendingTimeout = 1, 2*time.Second
 	// Streamed copies have their own wait (3 minutes on a deck); the same short one here, so every case goes terminal.
 	shadowStreamPendingMaxFails, shadowStreamPendingTimeout = 1, 2*time.Second
-	perfGenEvery = 0
+	perfGenEveryNs.Store(0)
 	shadowBeaconOn = false
 	t.Cleanup(func() {
 		shadowIsPlayerBoard = oldBoard
 		perfRetryWait, perfRetries = oldWait, oldTries
 		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
 		shadowStreamPendingMaxFails, shadowStreamPendingTimeout = oldStreamMaxFails, oldStreamTimeout
-		perfGenEvery = oldEvery
+		perfGenEveryNs.Store(oldEvery)
 		shadowMediaRoot, shadowDataRoot, shadowBeaconOn = oldMedia, oldData, oldBeacon
 	})
 

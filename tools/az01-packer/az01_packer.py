@@ -19,6 +19,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import struct
@@ -528,15 +529,49 @@ class ExtFS:
         self.cmd(f'symlink "{path}" "{target}"', True)
 
 
-def _migration_source():
-    here = Path(__file__).resolve()
-    candidates = [here.parent / 'enginex-migration']
-    if len(here.parents) > 2:
-        candidates.insert(0, here.parents[2] / 'rootfs-overlay/usr/libexec/enginex-migration')
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return candidates[0]
+def _find_migration_source():
+    here = Path(__file__).resolve().parent
+    local = here / 'enginex-migration'
+    if local.is_file():
+        return local
+    if len(here.parents) >= 2:
+        return here.parents[1] / 'rootfs-overlay/usr/libexec/enginex-migration'
+    return local
+
+
+MIGRATION_SOURCE = _find_migration_source()
+
+
+def migration_helper_problem(text):
+    """Why a migration helper text cannot ship, or None. It must hold code, define migrate_data and parse as sh."""
+    if not any(l.strip() and not l.lstrip().startswith('#') for l in text.splitlines()):
+        return 'blank or comment-only'
+    # Layouts the deck's shell defines: `migrate_data() {`, `migrate_data ()` with the body on the next line, a subshell body,
+    # and the `function` keyword (not POSIX, but the deck's BusyBox ash 1.36 takes it; a dash build host refuses it below).
+    if not re.search(r'^[ \t]*(?:function[ \t]+migrate_data(?:[ \t]*\([ \t]*\))?|migrate_data[ \t]*\([ \t]*\))[ \t]*(?:#[^\n]*)?\s*[{(]', text, re.M):
+        return 'does not define migrate_data'
+    # The deck runs the helper with its /bin/sh (BusyBox ash). The build host checks it with its own `sh -n`, which can only be
+    # stricter in practice (dash); ENGINEX_MIGRATION_SHELL, e.g. "busybox ash", names the deck's shell for the tests.
+    try:
+        r = subprocess.run([*shlex.split(os.environ.get('ENGINEX_MIGRATION_SHELL') or 'sh'), '-n'],
+                           input=text.encode(), capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f'cannot be syntax-checked: {exc}'
+    if r.returncode:
+        return 'does not parse as sh (truncated?)'
+    return None
+
+
+def _load_migration_shell():
+    # Blank, truncated or function-less text degrades to '' like a missing file, so every user fails closed.
+    if not MIGRATION_SOURCE.is_file():
+        return ''
+    text = MIGRATION_SOURCE.read_text()
+    return '' if migration_helper_problem(text) else text
+
+
+LEGACY_SHELL = _load_migration_shell()
+MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 
 
 MIGRATION_SOURCE = _migration_source()
@@ -559,15 +594,15 @@ def load_migrate():
 _PREPARE_TEMPLATE = b'''#!/bin/sh
 set -eu
 umask 077
-# Internal storage can be full. One free-space reading decides: below the floor (the UI packs 18 MiB and the
+# Internal storage can be full. One free-space reading decides: below the floor (the UI packs 12 MiB and the
 # suite 25 MiB that a first start after an update unpacks, the 11 MiB of QML byte-code Engine builds again, 16 MiB
 # that ext4 keeps for itself, the rest in KiB), what our own programs make again by themselves goes first, oldest
 # first, until the floor is met.
 # Never touched: the DJ's music, Engine's library and artwork, settings, sign-ins, SSH keys, the HFS+ library
 # generations and their upper directories, staged libraries of other players, Mods and their data.
 floor=${ENGINEX_DATA_FLOOR_KIB:-@FLOOR@}
-free_kib() { set -- $(stat -f -c '%f %S' /data 2>/dev/null); [ $# = 2 ] && echo $(($1 * ($2 / 1024))); }
-room() { kib=$(free_kib) || return 0; [ "$kib" -ge "$floor" ]; }
+# One statfs reading per call, no command substitution around the function (a warm boot calls this once).
+room() { set -- $(stat -f -c '%f %S' /data 2>/dev/null); [ $# = 2 ] || return 0; kib=$(($1 * ($2 / 1024))); [ "$kib" -ge "$floor" ]; }
 # Only what is ours is removed, and only when nothing else hangs on it: a name with no character outside the alphabet our own
 # names have (mountinfo writes the others as escapes), not a link, no mount point on it or below it (rm -rf would empty a
 # mounted file system before it failed). One mount table is read for all of them, only on this path. A removal that fails
@@ -591,8 +626,8 @@ make_room() {
     # 1. leftovers of interrupted runs
     ls -dtr $e/.prepare.* $e/ui/.install.* $e/bin/enginex-suite.*.tmp $e/Stream/.part-* $e/Stream/.deemix-*.part \
         $e/shadow-v3/*/.fetch-* 2>/dev/null | reap tree
-    # 2. the private QML byte-code cache (Qt compiles it again)
-    echo $e/ui/qml-cache | reap tree
+    # 2. the private QML byte-code and GPU/Qt shader caches (Qt/Mesa build them again)
+    printf '%s\n%s\n' "$e/ui/qml-cache" "$e/cache/engine" | reap tree
     # 3. start-up reports beyond the newest three, never the one the marker names
     room || {
         latest=$(cat $e/ui/boot-report-latest 2>/dev/null || :)
@@ -614,7 +649,7 @@ make_room() {
             while IFS= read -r n; do case " $(echo $named) " in *" $n "*) ;; *) echo "$p/USBANLZ/$n" ;; esac; done | reap tree
     }
     # 5. the stream download cache: the names, the order and the regular files only that Trim in deemixclient uses
-    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+    room || ls -tr $e/Stream 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
         while IFS= read -r n; do echo "$e/Stream/$n"; done | reap file
 }
 low=
@@ -623,7 +658,7 @@ room || { make_room; room || low=${kib:-0}; }
 for path in /data/enginex /data/enginex/authorized_keys /data/enginex/ssh_host_ed25519_key /data/enginex/ssh_host_ed25519_key.pub; do
     [ ! -L "$path" ] || { echo "Refusing persistent SSH symlink: $path" >&2; exit 1; }
 done
-mkdir -p /data/enginex
+[ -d /data/enginex ] || mkdir -p /data/enginex
 chmod 700 /data/enginex
 # A write that cannot be finished for want of room keeps the file it would have replaced: the step goes on and says
 # so once at the end. A failure with room left is not ours to swallow: it stays fatal, as before.
@@ -665,10 +700,14 @@ retire_key() {
     # grep says 1 when nothing is left to write, 2 when it could not read or write
     [ $? -le 1 ] && chmod 600 "$work/authorized_keys" && mv "$work/authorized_keys" /data/enginex/authorized_keys
 }
+# ext4 commits a new name within seconds but a new file's data only on writeback: what a later start trusts on sight
+# (the host key, the UI packs) is synced first, or a deck switched off right after comes back with empty files.
+durable() { sync -f "$1" 2>/dev/null || sync; }
+# An empty key is such a cut-short write and is made again.
 host_key() {
-    [ ! -e /data/enginex/ssh_host_ed25519_key ] || return 0
+    [ ! -s /data/enginex/ssh_host_ed25519_key ] || return 0
     ! hold 'SSH host key' || return 0
-    ensure_work && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" &&
+    ensure_work && /usr/bin/ssh-keygen -q -t ed25519 -N '' -f "$work/ssh_host_ed25519_key" && durable "$work" &&
         mv "$work/ssh_host_ed25519_key" /data/enginex/ssh_host_ed25519_key &&
         mv "$work/ssh_host_ed25519_key.pub" /data/enginex/ssh_host_ed25519_key.pub
 }
@@ -677,7 +716,12 @@ settle 'SSH keys' retire_key
 [ ! -f /data/enginex/authorized_keys ] || chmod 600 /data/enginex/authorized_keys
 settle 'SSH host key' host_key
 host_key_ok() { [ -f /data/enginex/ssh_host_ed25519_key ] && /usr/bin/ssh-keygen -y -P '' -f /data/enginex/ssh_host_ed25519_key >/dev/null; }
-settle 'SSH host key' host_key_ok
+# A damaged key fails this unit (SSH stays off), but only after the UI packs below are installed.
+bad_key=
+settle 'SSH host key' host_key_ok || bad_key=1
+@SETTINGS_SCHEMA@
+# A settings.conf an older release wrote with an older default (settings schema, above): once, before Engine.
+hold 'settings' || migrate_settings_schema "${ENGINEX_UI_DIR:-/data/enginex/ui}" || :
 
 # A firmware update rewrites / but never /data: install the image's UI packs
 # once per release, before Engine starts (engine.service orders after this unit).
@@ -689,7 +733,8 @@ install_ui() {
     [ ! -f /etc/enginex/version.txt ] || { IFS= read -r version < /etc/enginex/version.txt || [ -n "$version" ]; } 2>/dev/null || version=
     [ -n "$version" ] || version=unknown
     # Releases keep their version (5.0.4.1) across rebuilds: commit to the full archive digest.
-    id=$(sha256sum < "$archive" | cut -d' ' -f1)
+    id=$(sha256sum < "$archive") || id=
+    id=${id%% *}
     pack_ver= pack_id=
     [ ! -f "$ui/.pack-version" ] || { IFS= read -r pack_ver < "$ui/.pack-version" || [ -n "$pack_ver" ]; } 2>/dev/null || pack_ver=
     [ ! -f "$ui/.pack-id" ] || { IFS= read -r pack_id < "$ui/.pack-id" || [ -n "$pack_id" ]; } 2>/dev/null || pack_id=
@@ -698,7 +743,7 @@ install_ui() {
         # here hid every hang from it, so a stuck deck never reached safe-mode.
         return 0
     fi
-    for path in "$ui" "$ui/packs" "$ui/icons"; do
+    for path in "$ui" "$ui/packs" "$ui/icons" "$ui/keyboard_layouts"; do
         [ ! -L "$path" ] || { echo "Refusing UI symlink: $path" >&2; return 1; }
     done
     ! hold 'UI packs' || return 0
@@ -709,7 +754,9 @@ install_ui() {
         rm -rf "$stage"
         return 1
     fi
-    for name in packs icons; do
+    # Before .pack-id below says these are installed.
+    durable "$stage"
+    for name in packs icons keyboard_layouts; do
         [ -d "$stage/$name" ] || continue
         rm -rf "$ui/$name.replaced"
         [ ! -e "$ui/$name" ] || mv "$ui/$name" "$ui/$name.replaced" || { rm -rf "$stage"; return 1; }
@@ -727,8 +774,9 @@ install_ui() {
         rm -f "$ui/safe-mode" "$ui/mods-quarantined" "$ui/boot-count" "$ui/boot-token" "$ui/boot-ready" \
             "$ui/last-crash" "$ui/boot-failures" "$ui/boot-window" "$ui/boot-progress" "$ui/boot-stage" "$ui/boot-report-latest"
     fi
-    # A .qmlc cached from the old packs must not be read against the new ones.
-    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml"
+    # A .qmlc or shader cache from the old packs must not be read against the new ones, and transient FX/bridge markers must re-validate.
+    rm -rf "${ENGINEX_ENGINE_DATA_DIR:-/data/AppDataUser/AIR Music Technology/Engine}/.cache/qml" "$ui/qml-cache" "${ui%/ui}/cache/engine"
+    rm -f "$ui/fx-selector.request" "$ui/fx-selector.ack" "$ui/.rgb-prune-fp" "$ui/.mp3-guard-fp" "$ui/engine-cache-oversize"
     put "$ui/.pack-version" "$version" && put "$ui/.pack-id" "$id" &&
         put "${ENGINEX_VERSION_FILE:-/data/enginex/version.txt}" "$version"
 }
@@ -865,19 +913,48 @@ install_ui || { echo "enginex-prepare: UI packs not installed" >&2; room || unwr
 restore_timezone || { echo "enginex-prepare: timezone not restored" >&2; room || unwritten_add 'time zone'; }
 # The one line for the journal and the start-up report (its journal section carries this unit's lines).
 [ -z "$low" ] || echo "enginex-prepare: internal storage is full ($low KiB free); not written: ${unwritten:-nothing}" >&2
+[ -z "$bad_key" ] || { echo "enginex-prepare: the SSH host key is damaged" >&2; exit 1; }
 '''
 # Public half of the key public images up to 5.0.4.1 shipped (#46). Not a secret.
 RETIRED_RELEASE_KEY = b'AAAAC3NzaC1lZDI1NTE5AAAAIC6p0NjBPb0vPCGB3XloshlMtXoYgVc6ig+JQAYnVUSz'
-# What a first start after an update needs on /data, in KiB: the UI packs 18,016 KiB and the suite 24,972 KiB it
-# unpacks, the 10,816 KiB of QML byte-code Engine builds again (all measured in the sandbox on the SC5000 image), about
-# 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still counts as free: 70 MiB, taken as 72.
+# What a first start after an update needs on /data, in KiB: the UI packs 11,988 KiB (29,300 KiB while every
+# language stood whole) and the suite 24,972 KiB it unpacks, the 10,816 KiB of QML byte-code Engine builds again (all
+# measured on the SC5000 image), about 1 MiB of reports and state, and the 16 MiB ext4 keeps for itself that statfs still
+# counts as free: 64 MiB; it stays at 72.
 DATA_FLOOR_KIB = 72 * 1024
-
-
-def build_prepare():
-    return (_PREPARE_TEMPLATE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY)
-            .replace(b'@MIGRATE@', load_migrate().encode())
-            .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode()))
+# Settings schema: what a settings.conf written by an older release means now, applied once per deck before
+# Engine starts, by enginex-prepare (first generation) and boot-activate.sh (second generation, armhf and AZ04).
+# 2 (5.4.0.5, clean-state lane): 5.3.0.5 to 5.4.0.1 had Stems processing "Auto" as their default and wrote
+# stems_target=auto into settings.conf with every save, so a deck updated from them kept it though nobody chose
+# it. 5.4.0.2 made "Official (Engine)" the default (#427) and only a Factory Reset gave it to such a deck; with
+# auto the hook hands Engine's own Stems processor over to EngineX's fallback chain. Once per deck that auto
+# becomes official. The marker makes it once: Auto chosen again afterwards stays. One line in the start-up
+# report says what was changed.
+SETTINGS_SCHEMA = r'''migrate_settings_schema() { # <ui dir>
+    ss_ui=$1 ss_have=
+    [ -d "$ss_ui" ] && [ ! -L "$ss_ui" ] && [ ! -L "$ss_ui/.settings-schema" ] || return 0
+    [ ! -f "$ss_ui/.settings-schema" ] || { IFS= read -r ss_have < "$ss_ui/.settings-schema" || :; } 2>/dev/null
+    case $ss_have in ''|*[!0-9]*) ss_have=0 ;; esac
+    [ "$ss_have" -lt 2 ] || return 0
+    ss_conf=$ss_ui/settings.conf
+    if [ -f "$ss_conf" ] && [ ! -L "$ss_conf" ] && grep -qx 'stems_target=auto' "$ss_conf"; then
+        # A copy of its own, used only when it is whole: as many lines as the original and the new value in it.
+        if sed 's/^stems_target=auto$/stems_target=official/' "$ss_conf" > "$ss_conf.schema" 2>/dev/null &&
+            [ "$(wc -l < "$ss_conf.schema")" -eq "$(wc -l < "$ss_conf")" ] && grep -qx 'stems_target=official' "$ss_conf.schema" &&
+            chmod 644 "$ss_conf.schema" && mv -f "$ss_conf.schema" "$ss_conf"; then
+            echo "enginex-settings: Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)" >&2
+        else
+            rm -f "$ss_conf.schema"
+            echo "enginex-settings: settings schema 2 not applied (settings.conf not written); tried again at the next start" >&2
+            return 1
+        fi
+    fi
+    { printf '2\n' > "$ss_ui/.settings-schema.new" && mv -f "$ss_ui/.settings-schema.new" "$ss_ui/.settings-schema"; } 2>/dev/null ||
+        { rm -f "$ss_ui/.settings-schema.new"; return 1; }
+}'''
+PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
+           .replace(b'@SETTINGS_SCHEMA@', SETTINGS_SCHEMA.encode())
+           .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode())) if MIGRATE else b''
 
 # Engine 4.3.4 left copies of these in the /etc overlay upper layer; they
 # shadow the 5.0.4 lower /etc (telemetry hosts blocking connman's online check,
@@ -916,21 +993,16 @@ def etc_reset(epoch='engine-5.0.4', managed=()):
     for name in managed:
         require(re.fullmatch(r'[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*', name) and '..' not in name.split('/'),
                 'unsafe /etc path for reset: ' + name)
-    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', load_migrate()).replace('@EPOCH@', epoch)
+    require(MIGRATE, f'missing migration helper: {MIGRATION_SOURCE}')
+    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', MIGRATE).replace('@EPOCH@', epoch)
             .replace('@MANAGED@', ''.join(' ' + n for n in sorted(managed))).encode())
 
 
-def __getattr__(name):
-    if name == 'LEGACY_SHELL':
-        return load_legacy_shell()
-    if name == 'MIGRATE':
-        return load_migrate()
-    if name == 'PREPARE':
-        return build_prepare()
-    if name == 'ETC_RESET':
-        return etc_reset()
-    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+ETC_RESET = etc_reset() if MIGRATE else b''
 
+# Keys only by default. A root password set in the Web Console turns password login on with
+# command-line options in a runtime drop-in (pkg/webui/system_admin.go, #494). No UsePAM line: the
+# deck's OpenSSH has no PAM (sshd -t warns "Unsupported option UsePAM") and its default is no.
 SSHD_CONFIG = b'''Port 22
 HostKey /data/enginex/ssh_host_ed25519_key
 AuthorizedKeysFile /data/enginex/authorized_keys
@@ -940,7 +1012,6 @@ PermitEmptyPasswords no
 KbdInteractiveAuthentication no
 AuthenticationMethods publickey
 PubkeyAuthentication yes
-UsePAM no
 AllowUsers root
 PidFile /run/enginex-sshd.pid
 Subsystem sftp /usr/libexec/sftp-server
@@ -1039,7 +1110,8 @@ def offline_debloat(fs, script):
             before[path] = data
         script_path = Path(tmp) / 'enginex-debloat'
         script_path.write_bytes(script)
-        (Path(tmp) / 'enginex-migration').write_text(load_legacy_shell())
+        require(LEGACY_SHELL, f'missing migration helper: {MIGRATION_SOURCE}')
+        (Path(tmp) / 'enginex-migration').write_text(LEGACY_SHELL)
         p = subprocess.run(['sh', str(script_path), '--root', str(root)], capture_output=True, text=True)
         require(p.returncode == 0, 'enginex-debloat --root failed: ' + (p.stdout + p.stderr)[-800:])
         for source in sorted(root.rglob('*')):
@@ -1105,7 +1177,8 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
     if key:  # private builds only; public releases ship no key (#46)
         fs.write('/usr/share/enginex/authorized_keys', key, 0o600)
     fs.write('/usr/share/enginex/sshd_config', SSHD_CONFIG)
-    fs.write('/usr/libexec/enginex-prepare', build_prepare(), 0o755)
+    require(PREPARE, f'missing migration helper: {MIGRATION_SOURCE}')
+    fs.write('/usr/libexec/enginex-prepare', PREPARE, 0o755)
     # legacy/stems-runtime-prepare: the live Stems deployment of 2026-11-03 put it
     # in the /etc upper layer; its /usr/local/bin overlay would shadow the image's
     # stems-processor wrapper.
@@ -1118,9 +1191,10 @@ def inject(fs, key=None, services=(), overlay=None, version=None):
         require(legacy is not None, 'legacy_names.py is required for overlay injection')
         managed = legacy.managed_paths(managed)
     fs.write('/usr/libexec/enginex-etc-reset', etc_reset(epoch, managed), 0o755)
-    # A locked root account is rejected even for public-key auth with UsePAM=no.
+    # A locked root account is rejected even for public-key auth without PAM.
     # A fresh random unreachable password hash unlocks the account; SSH password
-    # and interactive authentication remain explicitly disabled.
+    # and interactive authentication stay off until the owner sets a password in
+    # the Web Console, which bind-mounts its own copy over /etc/shadow (#494).
     shadow = fs.read('/etc/shadow').decode().splitlines()
     require(sum(line.startswith('root:') for line in shadow) == 1, 'ambiguous root account')
     p = subprocess.run(['openssl', 'passwd', '-6', '-stdin'], input=secrets.token_hex(64),

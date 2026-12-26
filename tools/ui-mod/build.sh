@@ -32,15 +32,12 @@ if [ -n "$(printf '%s' "$disable" | tr -d ' ')" ]; then
     set -- "-DENGINEX_HOOK_DISABLE=\"$list\""
     echo "hook features off in this build: $list" >&2
 fi
-arch_flags=
-case "$cross" in
-    arm-linux-gnueabihf-*)
-        arch_flags="-mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard -fno-math-errno -fno-trapping-math"
-        ;;
-esac
-# shellcheck disable=SC2086
-"${cross}gcc" -O2 $arch_flags -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
+# ENGINEX_WAVE_RECORD=1: for sandboxes, every large waveform Engine finishes is written to /tmp/waves (wave_record.h).
+[ -z "${ENGINEX_WAVE_RECORD-}" ] || set -- "$@" -DSC_WAVE_RECORD
+"${cross}gcc" -O2 -Wall -Wextra -Werror=missing-field-initializers -shared -fPIC -funwind-tables -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 "$@" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-z,now -Wl,-z,defs -Wl,-z,max-page-size=4096 -o "$out" engine_ui_hook.c -ldl -lpthread
+# Before strip, for the names. Engine locks all of it in memory on every deck; now 0.9 MB on 32 bits.
+python3 check_static_memory.py "$out" "${ENGINEX_HOOK_STATIC_LIMIT:-1048576}" || { rm -f "$out"; exit 1; }
 "${cross}strip" "$out"
 # One large initialised array turns a zero-filled .bss into file bytes (the Color FX delay banks once made the hook 16 MB, 116 KB before).
 size=$(wc -c < "$out")

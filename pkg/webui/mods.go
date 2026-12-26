@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/pkg/mods"
 )
@@ -42,17 +44,47 @@ type modItemResponse struct {
 	Valid       bool   `json:"valid"`
 	Error       string `json:"error"`
 	QMLCount    int    `json:"qmlCount"`
+	// Quarantined: the Mod is switched on but not loaded. Set by itself, never by the DJ: an overlay file of
+	// the Mod could not be copied, a crash loop put every Mod in quarantine, or the Mod does not fit this
+	// firmware. It stays (across restarts and updates) until the Mod is switched off and on again or the
+	// quarantine is reset, so the console shows it (clean-state lane, 2026-12-19).
+	Quarantined bool `json:"quarantined,omitempty"`
+	// HiddenBy: the running Mods that change the same screen and are the ones to be seen there.
+	HiddenBy []string `json:"hiddenBy,omitempty"`
+	// Carried: its screens were made of an older version and are fitted to this one (pkg/mods, carry.go).
+	Carried *mods.Carried `json:"carried,omitempty"`
+	// HeadphoneSound: the Mod asks to play into the headphones (#534); Sound is the DJ's switch and level for it.
+	HeadphoneSound bool           `json:"headphoneSound,omitempty"`
+	Sound          *mods.ModSound `json:"sound,omitempty"`
+	SoundWaits     bool           `json:"soundWaits,omitempty"` // allowed, but four others play already
 }
 
 type modsListResponse struct {
+	Community           []communityMod    `json:"community,omitempty"`
 	Mods                []modItemResponse `json:"mods"`
 	SafeModeQuarantined bool              `json:"safeModeQuarantined"`
+	// Headphones: whether a Mod can play into them here: "yes", "none" (a player), "off" (the running Engine's hook does not do it).
+	// Only said when a Mod asks for it.
+	Headphones string `json:"headphones,omitempty"`
 }
 
 type modPostRequest struct {
 	ID      string `json:"id,omitempty"`
 	Enabled *bool  `json:"enabled,omitempty"`
 	Action  string `json:"action,omitempty"`
+	On      *bool  `json:"on,omitempty"`    // action "sound"
+	Level   int    `json:"level,omitempty"` // 1 to 10; 0 leaves it
+}
+
+// modHeadphones is Headphones of the list.
+func modHeadphones(mgr *mods.Manager) string {
+	switch {
+	case !mgr.HasHeadphones():
+		return "none"
+	case slices.Contains(runningFeaturesOff(), "mod-sound"):
+		return "off"
+	}
+	return "yes"
 }
 
 func (s *Server) modsManager() *mods.Manager {
@@ -61,6 +93,22 @@ func (s *Server) modsManager() *mods.Manager {
 
 // modsResume re-runs the start script of every enabled mod after a reboot.
 func (s *Server) modsResume() { s.modsManager().StartEnabled() }
+
+// modsSwitchedOff reports whether engine-ui-guard switched the DJ's Mods off and EngineX is up without them (#514). It waits
+// for the main view of this start (boot-ready), so the notice never lands behind the boot picture, and it is silent in safe
+// mode, where the stock interface runs, and when no Mod was on.
+func (s *Server) modsSwitchedOff() bool {
+	dir := s.uiDir()
+	if _, err := os.Stat(filepath.Join(dir, "mods-quarantined")); err != nil || bootMarker(dir, "safe-mode") {
+		return false
+	}
+	token, err := currentBootToken(dir)
+	if err != nil {
+		return false
+	}
+	ready, err := readBootState(dir, "boot-ready", 129)
+	return err == nil && strings.TrimSuffix(string(ready), "\n") == token && s.modsManager().AnyModEnabled()
+}
 
 func (s *Server) activePackDir() string {
 	active := filepath.Join(s.uiDir(), "active")
@@ -81,6 +129,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res := modsListResponse{
+			Community:           communityCatalog,
 			Mods:                make([]modItemResponse, 0, len(discovered)),
 			SafeModeQuarantined: mgr.IsSafeModeQuarantined(),
 		}
@@ -101,7 +150,17 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 				Valid:       m.Valid,
 				Error:       m.Error,
 				QMLCount:    m.QMLCount,
+				Quarantined: m.Quarantined,
+				HiddenBy:    m.HiddenBy,
+				Carried:     m.Carried,
+
+				HeadphoneSound: m.HeadphoneSound,
+				Sound:          m.Sound,
+				SoundWaits:     m.SoundWaits,
 			})
+			if m.HeadphoneSound && res.Headphones == "" {
+				res.Headphones = modHeadphones(mgr)
+			}
 		}
 		respond(w, res)
 
@@ -183,6 +242,14 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.notifyModsChange()
+			respond(w, map[string]any{"ok": true})
+			return
+		}
+		if req.Action == "sound" && req.ID != "" {
+			if err := mgr.SetModSound(req.ID, req.On, req.Level); err != nil {
+				fail(w, http.StatusBadRequest, err)
+				return
+			}
 			respond(w, map[string]any{"ok": true})
 			return
 		}

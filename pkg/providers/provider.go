@@ -6,6 +6,8 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,7 +83,7 @@ func JSON(ctx context.Context, c *http.Client, method, endpoint string, body io.
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
-	resp, err := client(c).Do(req)
+	resp, err := patientDo(client(c), req)
 	if err != nil {
 		// url.Error would print the URL, whose query may hold an API key; keep only the cause.
 		var ue *url.Error
@@ -109,6 +111,30 @@ func JSON(ctx context.Context, c *http.Client, method, endpoint string, body io.
 	}
 	return nil
 }
+
+// renewalContext is what a login is renewed under. SoundCloud, Beatport and Spotify
+// spend the refresh token as they answer, so the answer must be kept even if the
+// request that asked for it is gone (the DJ left the list, or loaded another track).
+func renewalContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+}
+
+// accountName is a short name for an account that tells nothing of its secrets.
+func accountName(kind string, secrets ...string) string {
+	if strings.Join(secrets, "") == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(kind + "\x00" + strings.Join(secrets, "\x00")))
+	return kind + ":" + hex.EncodeToString(sum[:8])
+}
+
+// The marks before the title of a list that is not one of the account's own playlists.
+// They are the same in every language: a screen shows its own word instead.
+const (
+	LikedListMark = "【收藏】"
+	AlbumListMark = "【专辑】"
+	RadioListMark = "【电台】"
+)
 
 // StatusError is a refused request's HTTP status, so callers can tell 401 or 404 apart.
 type StatusError int

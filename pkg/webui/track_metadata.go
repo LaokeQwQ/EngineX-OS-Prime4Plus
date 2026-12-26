@@ -46,7 +46,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("metadata field is too long"))
 		return
 	}
-	driveDir, drive, err := s.resolveTrackMetadataDrive(r.Context(), req)
+	driveDir, drive, trackID, err := s.resolveTrackDrive(r.Context(), req.Drive, req.TrackID, req.TrackURI, req.NetworkPath)
 	if err != nil {
 		if req.StockEdit && (req.Drive == "" || !strings.ContainsAny(req.Drive, `/\\`)) {
 			respond(w, trackMetadataResponse{Drive: req.Drive, TrackID: req.TrackID, Genre: req.Genre, Comment: req.Comment, Label: req.Label, Pending: true})
@@ -55,7 +55,6 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	trackID := req.TrackID
 	if trackID <= 0 {
 		trackID, err = findTrackID(r.Context(), driveDir, req.TrackURI, req.NetworkPath)
 		if err != nil {
@@ -110,7 +109,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.SetMaxOpenConns(1)
-		result, execErr := db.ExecContext(ctx, `UPDATE Track SET genre=?, comment=?, label=? WHERE id=?`, req.Genre, req.Comment, req.Label, trackID)
+		result, execErr := enginedb.SetTrackMetadata(ctx, db, trackID, req.Genre, req.Comment, req.Label)
 		_ = db.Close()
 		if execErr != nil {
 			fail(w, http.StatusConflict, execErr)
@@ -134,19 +133,31 @@ func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
 	return db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&one) == nil && one == 1
 }
 
-func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadataPostReq) (string, string, error) {
-	if req.Drive != "" {
-		dir, err := validateDrive(s.mediaRoot(), req.Drive)
+// resolveTrackDrive finds the drive an edit belongs to. The row id it returns is the request's, or
+// the one found by the deck's names when the request gives no drive; 0 leaves it to findTrackID.
+func (s *Server) resolveTrackDrive(ctx context.Context, drive string, trackID int64, trackURI, networkPath string) (string, string, int64, error) {
+	if drive != "" {
+		dir, err := validateDrive(s.mediaRoot(), drive)
 		if err != nil {
-			return "", "", err
+			return "", "", 0, err
 		}
 		st, err := os.Stat(dir)
 		if err != nil || !st.IsDir() {
-			return "", "", errors.New("drive not found")
+			return "", "", 0, errors.New("drive not found")
 		}
-		return dir, req.Drive, nil
+		return dir, drive, trackID, nil
 	}
-	if req.TrackID > 0 && strings.TrimSpace(req.TrackURI) == "" && strings.TrimSpace(req.NetworkPath) == "" {
+	trackURI, networkPath = strings.TrimSpace(trackURI), strings.TrimSpace(networkPath)
+	if trackURI != "" || networkPath != "" {
+		if trackID <= 0 {
+			if name := s.statedDrive(trackURI, networkPath); name != "" {
+				return filepath.Join(s.mediaRoot(), name), name, 0, nil
+			}
+		}
+		// The id is the deck's: only the row that is the deck's file will do.
+		return s.driveOfDeckTrack(ctx, trackID, trackURI, networkPath)
+	}
+	if trackID > 0 {
 		var matchDir, matchName string
 		for _, entry := range s.mediaEntries() {
 			dir, err := validateDrive(s.mediaRoot(), entry)
@@ -159,30 +170,21 @@ func (s *Server) resolveTrackMetadataDrive(ctx context.Context, req trackMetadat
 				continue
 			}
 			var found int
-			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, req.TrackID).Scan(&found)
+			_ = db.QueryRowContext(ctx, `SELECT 1 FROM Track WHERE id=? LIMIT 1`, trackID).Scan(&found)
 			_ = db.Close()
 			if found != 1 {
 				continue
 			}
 			if matchDir != "" {
-				return "", "", errors.New("track identity matches multiple drives")
+				return "", "", 0, errors.New("track identity matches multiple drives")
 			}
 			matchDir, matchName = dir, entry
 		}
 		if matchDir != "" {
-			return matchDir, matchName, nil
+			return matchDir, matchName, trackID, nil
 		}
 	}
-	for _, entry := range s.mediaEntries() {
-		dir, err := validateDrive(s.mediaRoot(), entry)
-		if err != nil {
-			continue
-		}
-		if _, err := findTrackID(ctx, dir, req.TrackURI, req.NetworkPath); err == nil {
-			return dir, entry, nil
-		}
-	}
-	return "", "", errors.New("track drive not found")
+	return "", "", 0, errors.New("track drive not found")
 }
 
 func (s *Server) mediaEntries() []string {
@@ -194,32 +196,4 @@ func (s *Server) mediaEntries() []string {
 		}
 	}
 	return names
-}
-
-func findTrackID(ctx context.Context, driveDir, trackURI, networkPath string) (int64, error) {
-	dbPath := filepath.Join(driveDir, "Engine Library", "Database2", "m.db")
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
-	if err != nil {
-		return 0, err
-	}
-	defer db.Close()
-	var id int64
-	likeEsc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	for _, identity := range []string{trackURI, networkPath} {
-		identity = strings.TrimSpace(identity)
-		if identity == "" {
-			continue
-		}
-		path := identity
-		if u, err := url.Parse(identity); err == nil && u.Path != "" {
-			path = u.Path
-		}
-		path, _ = url.PathUnescape(path)
-		base := filepath.Base(path)
-		likeBase := "%" + likeEsc.Replace(base)
-		if err := db.QueryRowContext(ctx, `SELECT id FROM Track WHERE path=? OR filename=? OR path LIKE ? ESCAPE '\' ORDER BY id DESC LIMIT 1`, path, base, likeBase).Scan(&id); err == nil {
-			return id, nil
-		}
-	}
-	return 0, errors.New("track identity not found in Engine library")
 }

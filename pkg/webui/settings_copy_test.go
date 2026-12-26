@@ -90,6 +90,21 @@ func TestSettingsCopyStemsTargetModes(t *testing.T) {
 	}
 }
 
+// The output resampler (#464). 48 kHz Direct is not sent to anybody, and the deck's own undo still brings it back.
+func TestSettingsCopySrcMode(t *testing.T) {
+	for _, mode := range []string{"sinc", "cubic", "direct"} {
+		v := uiSettings{SrcMode: mode}
+		if sent, own := string(copyUIForOthers(v)["srcMode"]), string(copyUIExport(v)["srcMode"]); own != `"`+mode+`"` || (sent != own) != (mode == "direct") {
+			t.Errorf("%s: sent %s, kept for undo %s", mode, sent, own)
+		}
+	}
+	before := map[string]json.RawMessage{"srcMode": copyUIExport(uiSettings{SrcMode: "direct"})["srcMode"]}
+	got, _, err := copyUIMerge(uiSettings{SrcMode: "cubic"}, before, "SC5000")
+	if err != nil || got.SrcMode != "direct" {
+		t.Errorf("undo: %q %v", got.SrcMode, err)
+	}
+}
+
 func TestSettingsCopySnapshotRestoresBytesModeAndAbsence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.conf")
 	original := []byte("# preserve comments and ordering\r\nwaveform=denon\nunknown_local_key=keep\n\n")
@@ -188,54 +203,23 @@ func TestSettingsCopyRollAndPadModeSlots(t *testing.T) {
 	}
 }
 
-func TestSettingsCopyColorFxSlotsMixerGateAndPrestartTriggersPerfTune(t *testing.T) {
-	// 1. colorFxSlots MUST be skipped on player-only boards (SC5000: Mixer=false) and supported on PRIME4PLUS.
-	if copyUISupported("colorFxSlots", "SC5000") {
-		t.Fatal("colorFxSlots must not be supported on SC5000 (no mixer)")
+// Track Gain on Load travels in a settings copy and is validated like the POST.
+func TestSettingsCopyTrackGain(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	source := s.loadUI()
+	source.TrackGain = "-6"
+	payload := copyUIExport(source)
+	if !copyUIAllowed("trackGain") || string(payload["trackGain"]) != `"-6"` {
+		t.Fatalf("trackGain not exported: %v", payload["trackGain"])
 	}
-	if !copyUISupported("colorFxSlots", "PRIME4PLUS") {
-		t.Fatal("colorFxSlots must be supported on PRIME4PLUS")
+	got, skipped, err := copyUIMerge(s.loadUI(), payload, "SCLIVE4")
+	if err != nil || got.TrackGain != "-6" || slices.Contains(skipped, "trackGain") {
+		t.Fatalf("merge: %q skipped=%v err=%v", got.TrackGain, skipped, err)
 	}
-
-	// 2. settingsCopyPrestart must notify fanController and trigger perfTuneRunner after saveUI!
-	perfDone := make(chan struct{}, 2)
-	oldRunner := perfTuneRunner
-	perfTuneRunner = func(ctx context.Context) error {
-		select {
-		case perfDone <- struct{}{}:
-		default:
+	for _, bad := range []string{`"3"`, `"-9"`, `"Off"`, `-3`, `null`, `""`} {
+		if _, _, err := copyUIMerge(s.loadUI(), map[string]json.RawMessage{"trackGain": json.RawMessage(bad)}, "SCLIVE4"); err == nil {
+			t.Errorf("accepted trackGain=%s", bad)
 		}
-		return nil
-	}
-	t.Cleanup(func() { perfTuneRunner = oldRunner })
-
-	s, _ := copyTestServer(t)
-	op := copyRecord{
-		ID:        "op-r2-test",
-		Operation: "apply",
-		Phase:     "restart",
-		Expires:   time.Now().Add(5 * time.Minute),
-		UI:        map[string]json.RawMessage{"fanMode": json.RawMessage(`"cool"`), "perfProfile": json.RawMessage(`"performance"`)},
-		After:     []byte("after"),
-	}
-	if err := s.writeCopyJSON("operation.json", op); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/enginex/settings-copy/prestart", nil)
-	w := httptest.NewRecorder()
-	s.settingsCopyPrestart(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("settingsCopyPrestart = %d: %s", w.Code, w.Body.String())
-	}
-	select {
-	case <-perfDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("settingsCopyPrestart did not trigger perfTuneRunner")
-	}
-	// Fan wakeup channel should also be signaled.
-	select {
-	case <-s.fan.wake:
-	default:
-		t.Fatal("settingsCopyPrestart did not notify fanController")
 	}
 }

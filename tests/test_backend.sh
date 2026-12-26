@@ -123,14 +123,15 @@ reject_stems() {
   if bash "$repo/deploy/one-click-backend.sh" --stems "$@" > /data/invalid 2>&1; then
     echo "Accepted invalid --stems arguments: $*" >&2; exit 1
   fi
-  grep -q 'expected hpss, demucs or auto' /data/invalid
+  grep -q 'expected hpss, demucs, auto, engine or none' /data/invalid
 }
 reject_stems wrong
 reject_stems
 reject_stems --public
 bash "$repo/deploy/one-click-backend.sh" --help > /data/help
-grep -Fq -- '--stems hpss|demucs|auto' /data/help
-grep -Fq -- '--stems hpss|demucs|auto|none' /data/help
+grep -Fq -- '--stems hpss|demucs|auto|engine|none' /data/help
+grep -Fq -- '--engine-stems-bin PATH' /data/help
+grep -Fq -- '--engine-stems-sqsh PATH' /data/help
 grep -Fq 'Default: --stems auto' /data/help
 
 # Verify Go bootstrap tarfile extraction works both when filter='data' is supported

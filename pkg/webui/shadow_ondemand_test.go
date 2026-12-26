@@ -440,6 +440,7 @@ func TestShadowOnDemandEvictsInMusicTempTwoDecksAndRebuiltLibrary(t *testing.T) 
 // full band-maxima trailers on BOTH EXPF and native RBXA1, and saveShadowAnalysis
 // 503 retry.
 func TestShadowNeverReanalysesAllSourcesAndTimings(t *testing.T) {
+	noOtherTestsDecks(t) // leaves a deck that loads
 	shadowBeaconOn = false
 	oldWait, oldTries := perfRetryWait, perfRetries
 	perfRetryWait, perfRetries = 5*time.Millisecond, 5

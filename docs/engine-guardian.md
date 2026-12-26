@@ -18,6 +18,9 @@ engine-guardian --status --heal-mount /media/USB
 engine-guardian --status --mount-root /media
 ```
 
+`--normalize-reserve`, the way Engine's start takes for the internal library, also
+writes that library's queued edits, after a check of it.
+
 Commands emit a JSON array and return nonzero for a failed library.
 `--status` always opens databases read-only and does not repair anything.
 Without `--heal-mount`, `--status` discovers libraries at most two levels under
@@ -35,7 +38,12 @@ reserve, track paths, the `m.db` repairs with the playlists, artwork, RGB
 overviews, the `hm.db` cleanup and repairs, the MP3 grid fix), with what the
 step changed and how long it took. A step that did not run says why
 (`not run (...)`), `deferred:` lists what a later mount still has to do and
-why, and a failed heal says `failed (<error>)` in place of `ok`. The JSON
+why, and a failed heal says `failed (<error>)` in place of `ok`. Queued edits
+are written once the library is compared and checked (or restored), before the
+track paths, in portions that each shorten the queue: `queued-edits: applied=1675
+left=3325 (11.8s) the mount's time ended, goes on at the next mount` (#505). The
+track paths may stop `at its own limit`; the steps behind them run all the same,
+and only a library of 4,096 songs or more puts them off, once. The JSON
 report is unchanged. On a deck the mount hook runs the heal as a child of
 `edisksd`, before the volume becomes visible, so the line is in that unit's
 journal: `journalctl -u edisksd -g "engine-guardian: heal"` (the journal is

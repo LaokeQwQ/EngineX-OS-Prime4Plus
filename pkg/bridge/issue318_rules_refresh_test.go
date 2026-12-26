@@ -461,7 +461,9 @@ func TestIssue318OnDemandRulesUpgradeRefillsBridgeRowsAndKeepsDeckRows(t *testin
 	}
 
 	// The next load: the hook fills each reset row with this build's offsets.
-	want := map[int]int{1: 2257, 2: 1105, 3: 1024, 4: 2257, 8: 1024}
+	// Tracks 1 and 2 restart at frame 1; the short track 4 fixture stays on legacy.
+	// Both AAC edits at 1024 produce a 2048-sample player offset, even with a lead-in.
+	want := map[int]int{1: 1105, 2: 1105, 3: 2048, 4: 2257, 8: 2048}
 	for _, i := range []int{1, 2, 3, 4, 8} {
 		p := onDemandPerf(t, mount, uuid, tr(i))
 		if !hookFill(t, mount, uuid, tr(i), p, rbstate.Rules) {

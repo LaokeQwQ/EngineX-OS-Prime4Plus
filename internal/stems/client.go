@@ -25,10 +25,25 @@ import (
 // measured better than a renderer's hpss (#238).
 const Neural = "htdemucs"
 
+// OfficialEngine is the user-supplied official Engine DJ / Engine OS stems processor.
+const OfficialEngine = "engine"
+
+// IsNeural reports whether a renderer provides high-quality neural/official stems.
+func IsNeural(backend string) bool {
+	return backend == Neural || backend == OfficialEngine || backend == "official"
+}
+
 // Offer describes what a remote renderer advertises on /healthz.
 type Offer struct {
-	Backend string
-	AAC2    bool
+	Backend          string
+	AAC2             bool
+	Realtime         bool `json:"realtime,omitempty"`
+	RealtimeProtocol int  `json:"realtime_protocol,omitempty"`
+	// #507: the renderer offers the High Stems quality (htdemucs_ft). Older renderers say nothing: Standard only.
+	// A bool, not the list, so Offer stays comparable (LiveScheduler.SetRenderer compares snapshots).
+	HighQuality     bool `json:"high_quality,omitempty"`
+	QualityProtocol int  `json:"quality_protocol,omitempty"`
+	Stream          bool `json:"-"` // it has StreamPath (WithStream)
 }
 
 // Offers asks the renderer which separator it has free: Neural or "hpss"
@@ -39,41 +54,78 @@ func (c Client) Offers(ctx context.Context) (string, error) {
 	return o.Backend, err
 }
 
-// Probe asks the renderer for both its separator backend and optional protocol extensions (aac2).
+// Probe asks the renderer for both its separator backend and optional protocol extensions (aac2 and live segments).
 func (c Client) Probe(ctx context.Context) (Offer, error) {
+	h, _, err := c.health(ctx)
+	if err != nil {
+		return Offer{}, err
+	}
+	if h.Busy {
+		return Offer{}, errors.New("renderer busy")
+	}
+	return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2,
+		Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol,
+		HighQuality: OffersQuality(offeredQualities(h.Quality, h.QualityProtocol), QualityHigh), QualityProtocol: h.QualityProtocol,
+		Stream: h.stream}, nil
+}
+
+// State is the whole answer, as the console and the unit's screen keep it in stems-lan.json. A busy renderer is there, but not online.
+func (c Client) State(ctx context.Context) (LANState, error) {
+	h, direct, err := c.health(ctx)
+	if err != nil {
+		return LANState{}, err
+	}
+	return LANState{Endpoint: c.Endpoint, Hostname: h.Device, Backend: h.Backend, AAC2: h.AAC2, Realtime: h.Realtime, RealtimeProtocol: h.RealtimeProtocol,
+		Qualities: offeredQualities(h.Quality, h.QualityProtocol), Online: !h.Busy, Relay: true, Direct: direct, Checked: time.Now().UTC()}, nil
+}
+
+// health is what a renderer says of itself; a relay passes it on.
+type health struct {
+	OK               bool     `json:"ok"`
+	Backend          string   `json:"backend"`
+	Device           string   `json:"device"`
+	Busy             bool     `json:"busy"`
+	AAC2             bool     `json:"aac2"`
+	Realtime         bool     `json:"realtime,omitempty"`
+	RealtimeProtocol int      `json:"realtime_protocol,omitempty"`
+	Quality          []string `json:"quality,omitempty"`
+	QualityProtocol  int      `json:"quality_protocol,omitempty"`
+	stream           bool     // StreamHeader
+}
+
+// health: direct is true when the address is the renderer itself (a computer at home behind its own tunnel) and not a relay.
+func (c Client) health(ctx context.Context) (h health, direct bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	for path := "/healthz/stems"; ; {
+	// One connection for both questions: over a phone's hotspot a second one costs as much time as the answers. It is closed at the end, so
+	// no idle socket outlives the probe (#42). The secret follows a redirect only within the backend's origin (#335 round 11).
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	client := http.Client{Transport: tr, CheckRedirect: redirect.SameOrigin}
+	for path := "/healthz/stems"; ; path = "/healthz" {
 		req, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.Endpoint, "/")+path, nil)
 		if err != nil {
-			return Offer{}, err
+			return health{}, false, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Secret)
-		// One-shot probe: no keep-alive, so no idle socket outlives it (#42). The secret
-		// follows a redirect only within the backend's origin (#335 round 11).
-		resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}, CheckRedirect: redirect.SameOrigin}).Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
-			return Offer{}, err
+			return health{}, false, err
 		}
-		var h struct {
-			OK      bool   `json:"ok"`
-			Backend string `json:"backend"`
-			Busy    bool   `json:"busy"`
-			AAC2    bool   `json:"aac2"`
-		}
-		err = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h)
+		var h health
+		body := io.LimitReader(resp.Body, 4096)
+		err = json.NewDecoder(body).Decode(&h)
+		io.Copy(io.Discard, body)
 		resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound && path != "/healthz" {
-			path = "/healthz"
+		direct := path == "/healthz"
+		if resp.StatusCode == http.StatusNotFound && !direct {
 			continue
 		}
 		if resp.StatusCode != http.StatusOK || err != nil || !h.OK {
-			return Offer{}, fmt.Errorf("backend status %d", resp.StatusCode)
+			return health{}, false, fmt.Errorf("backend status %d", resp.StatusCode)
 		}
-		if h.Busy {
-			return Offer{}, errors.New("renderer busy")
-		}
-		return Offer{Backend: cmp.Or(h.Backend, "hpss"), AAC2: h.AAC2}, nil
+		h.stream = resp.Header.Get(StreamHeader) == "1"
+		return h, direct, nil
 	}
 }
 

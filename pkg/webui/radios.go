@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -286,7 +287,7 @@ func GuardWiFiPowerSave(ctx context.Context) {
 	if guardHostCommand("iw") != nil {
 		return
 	}
-	guardWiFiPowerSave(ctx, 5*time.Second, readWiFiInterfaceState, func() bool {
+	guardWiFiPowerSave(ctx, 15*time.Second, readWiFiInterfaceState, func() bool {
 		return onBatteryPower("/sys/class/power_supply")
 	}, readWiFiPowerSave, func(enable bool) error {
 		return setWiFiPowerSave(ctx, enable)
@@ -371,31 +372,37 @@ func guardWiFiPowerSave(ctx context.Context, every time.Duration, state func() w
 	}
 }
 
-// strayEthernetDefault finds a default route on eth0 with no gateway, while wlan0 has
+// cable reports whether dev is a network socket: the built-in one (eth0) or an adapter in a USB
+// socket. The newer units' system names an adapter after its place there (enu1u2, by systemd's
+// rules), the older ones' call it eth0 or eth1. Three of them have no socket of their own (#577).
+func cable(dev string) bool {
+	return strings.HasPrefix(dev, "eth") || strings.HasPrefix(dev, "en")
+}
+
+// strayEthernetDefault finds a default route on a cable with no gateway, while wlan0 has
 // a real one. connman adds it when a cable to a computer or another deck has no DHCP
 // server, and it would take all internet traffic away from Wi-Fi.
-func strayEthernetDefault(routes string) (string, bool) {
-	var stray string
+func strayEthernetDefault(routes string) (target, dev string, found bool) {
 	wifi := false
 	for _, line := range strings.Split(routes, "\n") {
 		f := strings.Fields(line)
 		if len(f) < 3 || (f[0] != "default" && f[0] != "0.0.0.0") {
 			continue
 		}
-		if f[1] == "dev" && f[2] == "eth0" {
-			stray = f[0]
+		if f[1] == "dev" && cable(f[2]) {
+			target, dev = f[0], f[2]
 		}
 		if f[1] == "via" && strings.Contains(line, "dev wlan0") {
 			wifi = true
 		}
 	}
-	return stray, stray != "" && wifi
+	return target, dev, target != "" && wifi
 }
 
 // wifiMetric is what a wlan0 subnet route gets when the cable reaches the same subnet.
 const wifiMetric = "600"
 
-// wifiTwinRoutes finds the subnets eth0 and wlan0 are both connected to. Both routes have
+// wifiTwinRoutes finds the subnets a cable and wlan0 are both connected to. Both routes have
 // the same metric and the first one added wins: with Wi-Fi up first, Engine Link served the
 // other deck its files over Wi-Fi (1.3-1.9 MB/s; the cable beside it carries 14-17 MB/s,
 // measured on two SC5000). For each it returns the route wlan0 must get (add, nil when it
@@ -426,18 +433,18 @@ func wifiTwinRoutes(routes string) (add, del [][]string) {
 		subnets[f[0]] = append(subnets[f[0]], r)
 	}
 	for _, subnet := range order {
-		cable, demoted, wifi := false, false, route{}
+		wired, demoted, wifi := false, false, route{}
 		for _, r := range subnets[subnet] {
 			switch {
-			case r.dev == "eth0" && r.metric == "0":
-				cable = true
+			case cable(r.dev) && r.metric == "0":
+				wired = true
 			case r.dev == "wlan0" && r.metric == "0":
 				wifi = r
 			case r.dev == "wlan0" && r.metric == wifiMetric:
 				demoted = true
 			}
 		}
-		if !cable || wifi.dev == "" {
+		if !wired || wifi.dev == "" {
 			continue
 		}
 		args := []string{subnet, "dev", "wlan0", "scope", "link"}
@@ -457,7 +464,26 @@ func wifiTwinRoutes(routes string) (add, del [][]string) {
 // arpConf is where the kernel keeps each interface's ARP settings.
 const arpConf = "/proc/sys/net/ipv4/conf"
 
-// ownARPAddress makes eth0 and wlan0 speak by ARP for their own address only: they ask
+// arpDevs are the interfaces that have to speak for themselves: every network socket, and wlan0 after them.
+// Without a socket there is nothing to keep apart.
+func arpDevs(conf string) ([]string, error) {
+	entries, err := os.ReadDir(conf)
+	if err != nil {
+		return nil, err
+	}
+	var devs []string
+	for _, e := range entries {
+		if cable(e.Name()) {
+			devs = append(devs, e.Name())
+		}
+	}
+	if len(devs) == 0 {
+		return nil, errors.New("no network socket")
+	}
+	return append(devs, "wlan0"), nil
+}
+
+// ownARPAddress makes the cable and wlan0 speak by ARP for their own address only: they ask
 // for a neighbour's address with their own (arp_announce 2; stock is 0, the address of the
 // packet that waits) and answer only a request for an address they hold themselves
 // (arp_ignore 1; stock is 0, any address of the deck). With the cable first, a packet from
@@ -469,7 +495,11 @@ const arpConf = "/proc/sys/net/ipv4/conf"
 // It also enables loose reverse-path filtering (rp_filter 2) when present so dual-homed
 // StageLinQ and Pro DJ Link UDP traffic is never dropped by strict rp_filter=1.
 func ownARPAddress(conf string) error {
-	for _, dev := range []string{"eth0", "wlan0"} {
+	devs, err := arpDevs(conf)
+	if err != nil {
+		return err
+	}
+	for _, dev := range devs {
 		for _, set := range [][2]string{{"arp_announce", "2"}, {"arp_ignore", "1"}} {
 			if err := os.WriteFile(filepath.Join(conf, dev, set[0]), []byte(set[1]), 0o644); err != nil {
 				return err
@@ -483,12 +513,15 @@ func ownARPAddress(conf string) error {
 	return nil
 }
 
-// ownARPReady reports whether eth0 and wlan0 already carry arp_announce=2,
-// arp_ignore=1, and (when present) rp_filter=2 so steady-state guard passes
-// stay read-only while an interface reset (which restores kernel defaults)
-// is detected before DHCP completes.
+// ownARPReady reports whether the cable and wlan0 already carry arp_announce=2 and
+// arp_ignore=1 so steady-state guard passes stay read-only while an interface
+// reset (which restores kernel defaults 0/0) is detected before DHCP completes.
 func ownARPReady(conf string) bool {
-	for _, dev := range []string{"eth0", "wlan0"} {
+	devs, err := arpDevs(conf)
+	if err != nil {
+		return false
+	}
+	for _, dev := range devs {
 		for _, want := range [][2]string{{"arp_announce", "2"}, {"arp_ignore", "1"}} {
 			b, err := os.ReadFile(filepath.Join(conf, dev, want[0]))
 			if err != nil || strings.TrimSpace(string(b)) != want[1] {
@@ -504,7 +537,7 @@ func ownARPReady(conf string) bool {
 }
 
 // GuardRoutes keeps two things right until ctx ends, whenever connman sets them up again:
-// no gateway-less default route on eth0 (the cable keeps its link-local address, so Link
+// no gateway-less default route on the cable (it keeps its link-local address, so Link
 // and direct connections are unaffected), and the cable before Wi-Fi where both reach the
 // same subnet. The default route stays where connman put it, and Wi-Fi keeps its own
 // route for when the cable is out.
@@ -512,7 +545,7 @@ func GuardRoutes(ctx context.Context) {
 	if guardHostCommand("ip") != nil {
 		return // never the routes of a machine that is not a deck
 	}
-	guardRoutesWithRouteTable(ctx, arpConf, "/proc/net/route", 5*time.Second)
+	guardRoutesWithRouteTable(ctx, arpConf, "/proc/net/route", 15*time.Second)
 }
 
 func guardRoutes(ctx context.Context, conf string, every time.Duration) {
@@ -536,16 +569,16 @@ func guardRoutesWithRouteTable(ctx context.Context, conf, routeTablePath string,
 			err := ownARPAddress(conf)
 			if err == nil {
 				if !own {
-					log.Printf("stream-sync: eth0 and wlan0 ask and answer by ARP for their own address only")
+					log.Printf("stream-sync: the cable and Wi-Fi ask and answer by ARP for their own address only")
 				} else {
-					log.Printf("stream-sync: restored ARP settings on eth0 and wlan0 after interface reset")
+					log.Printf("stream-sync: restored ARP settings on the cable and Wi-Fi after interface reset")
 				}
 				own, said = true, false
 			} else {
 				own = false
 				if !said {
 					said = true
-					log.Printf("stream-sync: eth0 and wlan0 keep the stock ARP settings for now: %v", err)
+					log.Printf("stream-sync: the cable and Wi-Fi keep the stock ARP settings for now: %v", err)
 				}
 			}
 		}
@@ -555,8 +588,8 @@ func guardRoutesWithRouteTable(ctx context.Context, conf, routeTablePath string,
 				switch {
 				case hasLastRoute && bytes.Equal(raw, lastRoute):
 					shouldCheckRoutes = false
-				case !bytes.Contains(raw, []byte("eth0\t")) || !bytes.Contains(raw, []byte("wlan0\t")):
-					// Both strayEthernetDefault and wifiTwinRoutes require eth0 and wlan0 routes.
+				case !cableAndWiFi(raw):
+					// Both strayEthernetDefault and wifiTwinRoutes require routes of a cable and of wlan0.
 					lastRoute = raw
 					hasLastRoute = true
 					shouldCheckRoutes = false
@@ -585,18 +618,28 @@ func guardRoutesWithRouteTable(ctx context.Context, conf, routeTablePath string,
 	}
 }
 
+// cableAndWiFi reports whether the kernel's table (/proc/net/route) has routes of both.
+func cableAndWiFi(table []byte) bool {
+	wired, wifi := false, false
+	for line := range bytes.Lines(table) {
+		dev, _, _ := strings.Cut(string(line), "\t")
+		wired, wifi = wired || cable(dev), wifi || dev == "wlan0"
+	}
+	return wired && wifi
+}
+
 func guardRoutesOnce(ctx context.Context, conf string) bool {
 	out, err := exec.CommandContext(ctx, "ip", "route", "show").Output()
 	if err != nil {
 		return false
 	}
 	ok := true
-	if target, hasStray := strayEthernetDefault(string(out)); hasStray {
-		if err := exec.CommandContext(ctx, "ip", "route", "del", target, "dev", "eth0", "scope", "link").Run(); err != nil {
-			log.Printf("stream-sync: could not remove the stray eth0 route: %v", err)
+	if target, dev, hasStray := strayEthernetDefault(string(out)); hasStray {
+		if err := exec.CommandContext(ctx, "ip", "route", "del", target, "dev", dev, "scope", "link").Run(); err != nil {
+			log.Printf("stream-sync: could not remove the stray %s route: %v", dev, err)
 			ok = false
 		} else {
-			log.Printf("stream-sync: removed a default route on eth0 that took traffic from Wi-Fi")
+			log.Printf("stream-sync: removed a default route on %s that took traffic from Wi-Fi", dev)
 		}
 	}
 	add, del := wifiTwinRoutes(string(out))

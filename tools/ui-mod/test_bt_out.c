@@ -156,6 +156,10 @@ static void reset(unsigned render_hz, unsigned stream_hz) {
     render_rate[4] = render_rate[10] = render_hz;
 #else
     bt_render = render_hz;
+    /* The rate is forced here, not measured. The measurement starts over with it: a window that closes on the real clock in the
+     * middle of a test (a few ms of audio over 0.5 s or more of wall time) has nothing to say about the forced value, and since
+     * a published rate that stops being confirmed goes unknown (bt_measure) it would otherwise clear it. */
+    bt_cand = 0; bt_cand_n = 0; bt_stale_n = 0; bt_unknown = 0; bt_m_ns = 0;
 #endif
     bt_out_pair = 0;
     set_stream(stream_hz);

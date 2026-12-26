@@ -447,6 +447,19 @@ func TestServersSearchEveryEnabledServerWithinTheBudget(t *testing.T) {
 	}
 }
 
+// A search on a server that did not answer was an empty page, as if the song did not exist.
+func TestServerSearchWithoutAnAnswerSaysSo(t *testing.T) {
+	d := newFakeDAV(t, testMP3(120), nil)
+	raw, _ := json.Marshal(nasFile{WebDAV: []savedServer{{Name: "Studio", URL: d.srv.URL + "/music/", Enabled: true}}})
+	r := newWebDAVRig(t, string(raw), "sources=\nscope=\nomni_source=0\n")
+	uiPost(t, r.gw.URL, "scope="+r.status(t).WebDAV[0].Scope)
+	d.srv.Close()
+	items := r.search(t, "intro")
+	if len(items) != 1 || !strings.HasPrefix(fmt.Sprint(items[0]["title"]), "Search failed") {
+		t.Fatalf("the server is away: %v", items)
+	}
+}
+
 // WebDAV rows are outside the NAS slot's generation and root (#335): when the
 // console moves the SMB NAS to another share, WebDAV rows keep playing from their
 // download and keep their Stems entries.
@@ -966,7 +979,7 @@ func TestServersWebDAVCloudreveSaveListDownloadAndLogging(t *testing.T) {
 	}
 
 	// 5. List and download failures log once with query/credentials redacted.
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
 

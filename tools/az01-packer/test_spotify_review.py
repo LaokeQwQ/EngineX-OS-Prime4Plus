@@ -26,6 +26,8 @@ def function(source, name):
 
 
 class SpotifyReviewTest(unittest.TestCase):
+    @unittest.skipUnless("SPOTIFY_REVIEW_QRC_ROOTS" in os.environ or Path(legacy.LAB, "5.4.0/qrc").is_dir(),
+                         "needs the stock 5.4.0 QML of the firmware lab")
     def test_same_named_storage_rows_remain_visible_and_enter_normally(self):
         fixtures = json.loads(os.environ.get("SPOTIFY_REVIEW_QRC_ROOTS", json.dumps([str(legacy.qrc_dir("5.4.0"))])))
         for fixture in fixtures:
@@ -41,7 +43,8 @@ class SpotifyReviewTest(unittest.TestCase):
                 for old, new in patches[rel]:
                     patched = bp.patch(patched, old, new, rel)
                 height = re.search(r"height: (.*)\n\s*visible:", patched).group(1)
-                visible = re.search(r"visible: (.*)\n\s*Component.onCompleted:", patched).group(1)
+                # the B2B USB gate puts the row's enabled: binding between visible: and Component.onCompleted:
+                visible = re.search(r"visible: (.*)\n(?:\s*enabled: .*\n)?\s*Component.onCompleted:", patched).group(1)
                 available = re.search(r"visible: (.*)", bp.AVAILABLE_SOURCE).group(1)
                 kind = function(bp.SERVICES_MAIN, "scSourceTypeText") if "function scSourceTypeText(" in bp.SERVICES_MAIN else ""
                 hidden = function(bp.SOURCE_FOOTER, "scHiddenSourceName") + "\n" + function(bp.SOURCE_FOOTER, "scHiddenSource")
@@ -69,8 +72,8 @@ connectedSource.scHiddenSource=scHiddenSource; connectedSource.model=model; cons
 for(const name of names) {
  for(const typeText of ['Storage','Remote Library','Cloud','Streaming']) {
   const row={name,typeText}; rows=[row];
-  // #323: the Apple Music row of the stock list is stock again: listed and entered like any other stock row.
-  const ours=typeText==='Streaming' && name!=='Apple Music';
+  // #323 / #484: Engine's own Apple Music and SoundCloud rows are stock again: listed and entered like any other stock row.
+  const ours=typeText==='Streaming' && name!=='Apple Music' && name!=='SoundCloud';
   assert.equal(scHiddenSourceName(name,typeText),ours,name+' / '+typeText);
   const model=row;
   assert.equal(HEIGHT,ours?0:108,name+' height / '+typeText);
@@ -89,7 +92,7 @@ for(const name of names) {
 
     def test_pr294_notes_keep_content_without_new_tone(self):
         content = (REPO / "docs/site/content.js").read_text()
-        for marker in ("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务", "Web console → Music → **Spotify audio source**"):
+        for marker in ("Spotify 暂停原生音频，保留登录浏览并匹配其他已登录服务", "Web Console → Music → Spotify → **Spotify audio source**"):
             lines = [line for line in content.splitlines() if marker in line]
             self.assertEqual(len(lines), 1)
             self.assertNotIn('tone: "new"', lines[0])

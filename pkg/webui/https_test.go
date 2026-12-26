@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -266,7 +268,7 @@ func TestConsoleHTTPSToggleLifecycleAndBothListeners(t *testing.T) {
 	}
 
 	for _, prefix := range []string{"/v1/enginex"} {
-		for _, p := range []string{"/ssh", "/mounts", "/automix"} {
+		for _, p := range []string{"/ssh", "/mounts", "/bluetooth"} {
 			hc, hb, _ := get(httpClient, httpSrv.URL, prefix+p, nil)
 			tc, tb, _ := get(tlsClient, httpsBase, prefix+p, nil)
 			if hc != 200 || tc != 200 || hb != tb {
@@ -289,7 +291,7 @@ func TestConsoleHTTPSToggleLifecycleAndBothListeners(t *testing.T) {
 	}
 	var sessionCookie *http.Cookie
 	for _, c := range loginResp.Cookies() {
-		if c.Name == "stream_sync" {
+		if strings.HasPrefix(c.Name, "stream_sync") {
 			sessionCookie = c
 		}
 	}
@@ -367,4 +369,69 @@ func TestConsoleHTTPSRollbackWhenPortUnavailable(t *testing.T) {
 	if persisted {
 		t.Fatal("consoleHttps remained enabled after listener failure")
 	}
+}
+
+// Pauses a toggle after it has detached the old listener, before Shutdown.
+type closingHTTPSListener struct {
+	net.Listener
+	closing chan struct{}
+	resume  chan struct{}
+}
+
+func (ln *closingHTTPSListener) Close() error {
+	close(ln.closing)
+	<-ln.resume
+	return nil
+}
+
+func TestConsoleHTTPSNoRestartDuringClose(t *testing.T) {
+	ui := New(Config{
+		UIDir: t.TempDir(), StateDir: t.TempDir(),
+		HTTPSAddr: "127.0.0.1:0", TLSCertDir: t.TempDir(),
+	}, nil)
+	ln := &closingHTTPSListener{closing: make(chan struct{}), resume: make(chan struct{})}
+	ui.httpsSrv, ui.httpsLn = &http.Server{}, ln
+	done := make(chan struct{})
+	go func() {
+		ui.Close()
+		close(done)
+	}()
+	<-ln.closing
+	// A previously admitted settings request finally reaches applyHTTPS.
+	err := ui.applyHTTPS(true)
+	if ui.httpsActive() {
+		t.Error("reopened HTTPS during Close")
+		ui.stopHTTPS(true) // otherwise Close would wait forever on the new listener
+	}
+	close(ln.resume)
+	<-done
+	if !errors.Is(err, http.ErrServerClosed) {
+		t.Fatalf("enable during Close returned %v, want http.ErrServerClosed", err)
+	}
+	if _, err := os.Stat(filepath.Join(ui.cfg.TLSCertDir, httpsCertFile)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected certificate generation during Close: %v", err)
+	}
+}
+
+func TestConsoleHTTPSAsyncStopCountedBeforeDetach(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ln := &closingHTTPSListener{closing: make(chan struct{}), resume: make(chan struct{})}
+		ui := &Server{httpsSrv: &http.Server{}, httpsLn: ln}
+		go ui.stopHTTPS(false) // disable from the HTTPS connection itself
+		<-ln.closing
+		ui.stopHTTPS(true) // concurrent Close found the listener already detached
+		done := make(chan struct{})
+		go func() {
+			ui.httpsWG.Wait()
+			close(done)
+		}()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Error("Close missed an in-flight asynchronous shutdown")
+		default:
+		}
+		close(ln.resume)
+		<-done
+	})
 }

@@ -142,7 +142,7 @@ if [ "${CROSS_FADER_TEST:-0}" = 1 ]; then
             "$REPO/tools/az01-packer/crossfader-reverse-probe.qml" > "$probe"
         chroot "$R" /usr/bin/env -i PATH=/usr/bin:/bin HOME=/tmp/home /tmp/stream-sync \
             --deemixd= --relay-url= --disable-guard --access-token=x303-sandbox \
-            --listen 127.0.0.1:8080 > "$W/$board-settings-$boot.log" 2>&1 &
+            --listen :8080 > "$W/$board-settings-$boot.log" 2>&1 &
         settings_pid=$!
         for _ in $(seq 50); do
             if curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex/ui; then break; fi

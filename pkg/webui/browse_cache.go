@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,6 +25,9 @@ const (
 	browseMemoryBytes = 4 << 20
 	browseDiskBytes   = 64 << 20
 	browseEntries     = 64
+	// One serial pass, with at most 1/8 of the 32-bit deck's browse budget.
+	browseWarmFiles = browseEntries / 8
+	browseWarmBytes = browseMemoryBytes / 8
 )
 
 // Only metadata crosses this boundary. Providers, cookies, tokens, audio URLs,
@@ -68,6 +72,23 @@ type browseCache struct {
 	maxEntries int
 	now        func() time.Time
 	ttl, stale time.Duration
+
+	// Under mu: a one-shot startup index and the active warm pass. The
+	// foreground path never needs diskMu to start or invalidate a pass.
+	pending []browseDiskCandidate
+	warm    *browseWarmPass
+	epoch   uint64
+}
+
+type browseDiskCandidate struct {
+	name string
+	size int64
+	at   time.Time
+}
+
+type browseWarmPass struct {
+	done chan struct{}
+	key  string // guarded by mu; a foreground read takes priority
 }
 
 func newBrowseCache(state string) *browseCache {
@@ -78,9 +99,80 @@ func newBrowseCache(state string) *browseCache {
 			dir = "/data/enginex/cache/browse-v1"
 		}
 	}
-	c := &browseCache{dir: dir, entries: map[string]*browseEntry{}, flights: map[string]*browseFlight{}, gen: map[string]uint64{}, maxBytes: browseMemoryBytes, maxEntries: browseEntries, now: time.Now, ttl: browseTTL, stale: browseStale}
-	c.pruneDisk()
+	c := &browseCache{
+		dir: dir, entries: map[string]*browseEntry{}, flights: map[string]*browseFlight{}, gen: map[string]uint64{},
+		maxBytes: browseMemoryBytes, maxEntries: browseEntries, now: time.Now, ttl: browseTTL, stale: browseStale,
+	}
+	c.pending = c.pruneDisk()
 	return c
+}
+
+// scheduleDiskPreload runs under mu after the first requested key has had
+// its own disk lookup. Only snapshots that survived startup pruning qualify.
+func (c *browseCache) scheduleDiskPreload(first string, now time.Time) *browseWarmPass {
+	if len(c.pending) == 0 {
+		return c.warm
+	}
+	files := c.pending
+	c.pending = nil
+	pass := &browseWarmPass{done: make(chan struct{})}
+	c.warm = pass
+	go c.preloadDisk(pass, files, first, now)
+	return pass
+}
+
+// The index is ordered oldest first. Spend both the file and the byte
+// budget on attempted reads, including corrupt or expired snapshots. Never
+// evict a foreground entry to admit speculative data.
+func (c *browseCache) preloadDisk(pass *browseWarmPass, files []browseDiskCandidate, first string, now time.Time) {
+	defer func() {
+		c.mu.Lock()
+		if c.warm == pass {
+			c.warm = nil
+		}
+		c.mu.Unlock()
+		close(pass.done)
+	}()
+	remaining := browseWarmFiles
+	budget := browseWarmBytes
+	for i := len(files) - 1; i >= 0 && remaining > 0 && budget > 0; i-- {
+		file := files[i]
+		key := strings.TrimSuffix(file.name, ".json")
+		if key == first || len(key) != sha256.Size*2 || file.size <= 0 || file.size > int64(budget) {
+			continue
+		}
+		if _, err := hex.DecodeString(key); err != nil {
+			continue
+		}
+
+		c.mu.Lock()
+		maxBytes, maxEntries := c.limits()
+		limit := min(budget, maxBytes-c.bytes)
+		if c.warm != pass || limit <= 0 || len(c.entries) >= maxEntries {
+			c.mu.Unlock()
+			return
+		}
+		if file.size > int64(limit) || c.entries[key] != nil || c.flights[key] != nil || c.gen[key] != 0 {
+			c.mu.Unlock()
+			continue
+		}
+		pass.key = key
+		c.mu.Unlock()
+
+		remaining--
+		entry, n := c.readDiskLimited(key, now, limit)
+		budget -= n
+		c.mu.Lock()
+		if entry != nil && c.warm == pass && pass.key == key && c.entries[key] == nil &&
+			c.flights[key] == nil && c.gen[key] == 0 && len(c.entries) < maxEntries && len(entry.data) <= maxBytes-c.bytes {
+			if file.at.Before(now) {
+				entry.used = file.at
+			}
+			c.insert(key, entry)
+		}
+		pass.key = ""
+		c.mu.Unlock()
+	}
 }
 
 func browseKey(provider, session, operation, id string) string {
@@ -95,17 +187,25 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 	c.mu.Lock()
 	now := c.now()
 	e := c.entries[key]
-	if e == nil && c.dir != "" {
-		genBefore := c.gen[key]
+	if e == nil && c.dir != "" && c.flights[key] == nil {
+		// Let an explicit lookup win even if the resulting refresh has
+		// already discarded its tombstone when a slow speculative read ends.
+		if c.warm != nil && c.warm.key == key {
+			c.warm.key = ""
+		}
+		gen, epoch := c.gen[key], c.epoch
 		c.mu.Unlock()
 		diskEntry := c.readDisk(key, now)
 		c.mu.Lock()
 		now = c.now()
 		e = c.entries[key]
-		if e == nil && diskEntry != nil && c.gen[key] == genBefore {
+		if e == nil && diskEntry != nil && c.flights[key] == nil && c.gen[key] == gen && c.epoch == epoch {
 			c.insert(key, diskEntry)
 			e = diskEntry
 		}
+	}
+	if len(c.pending) > 0 {
+		c.scheduleDiskPreload(key, now)
 	}
 	if e != nil {
 		e.used = now
@@ -174,6 +274,8 @@ func (c *browseCache) clear() {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.epoch++
+	c.pending, c.warm = nil, nil
 	if c.gen == nil {
 		c.gen = map[string]uint64{}
 	}
@@ -198,6 +300,8 @@ func (c *browseCache) evictExpired() int {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A reclaim request must not race a speculative refill.
+	c.pending, c.warm = nil, nil
 	now := c.now()
 	removed := 0
 	for k, e := range c.entries {
@@ -294,12 +398,12 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 					_ = os.Remove(filepath.Join(c.dir, key+".json"))
 				}
 			} else {
-				// Re-verify generation under c.mu while holding c.diskMu so a concurrent
-				// drop()/clear() cannot have its removal resurrected by this write.
+				// clear or drop may have invalidated this result while
+				// it waited behind another flash write.
 				c.mu.Lock()
-				stillValid := c.gen[key] == flightGen
+				current := c.gen[key] == flightGen
 				c.mu.Unlock()
-				if stillValid {
+				if current {
 					c.writeDisk(key, data, now)
 				}
 			}
@@ -326,20 +430,24 @@ func decodeBrowse(data []byte) (browseData, error) {
 	return v, err
 }
 
+func (c *browseCache) limits() (int, int) {
+	maxBytes, maxEntries := c.maxBytes, c.maxEntries
+	if maxBytes <= 0 {
+		maxBytes = browseMemoryBytes
+	}
+	if maxEntries <= 0 {
+		maxEntries = browseEntries
+	}
+	return maxBytes, maxEntries
+}
+
 func (c *browseCache) insert(key string, e *browseEntry) {
 	if old := c.entries[key]; old != nil {
 		c.bytes -= len(old.data)
 	}
 	c.entries[key] = e
 	c.bytes += len(e.data)
-	maxBytes := c.maxBytes
-	if maxBytes <= 0 {
-		maxBytes = browseMemoryBytes
-	}
-	maxEntries := c.maxEntries
-	if maxEntries <= 0 {
-		maxEntries = browseEntries
-	}
+	maxBytes, maxEntries := c.limits()
 	for c.bytes > maxBytes || len(c.entries) > maxEntries {
 		oldest := ""
 		for k, v := range c.entries {
@@ -358,25 +466,45 @@ type browseDiskEntry struct {
 }
 
 func (c *browseCache) readDisk(key string, now time.Time) *browseEntry {
-	if c.dir == "" {
-		return nil
+	entry, _ := c.readDiskLimited(key, now, browseEntryBytes)
+	return entry
+}
+
+// Cap reads using the opened snapshot, not its possibly stale indexed size.
+// Writers publish by atomic rename; a single allocation suffices even on armhf.
+func (c *browseCache) readDiskLimited(key string, now time.Time, limit int) (*browseEntry, int) {
+	if c.dir == "" || limit <= 0 {
+		return nil, 0
 	}
 	path := filepath.Join(c.dir, key+".json")
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > browseEntryBytes {
-		return nil
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, 0
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0
+	}
+	defer f.Close()
+	st, err = f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > int64(min(limit, browseEntryBytes)) {
+		return nil, 0
+	}
+	b := make([]byte, int(st.Size()))
+	n, err := io.ReadFull(f, b)
+	if err != nil {
+		return nil, n
+	}
 	var v browseDiskEntry
 	preNTP := now.Year() < 2025
-	if err != nil || json.Unmarshal(b, &v) != nil || (!preNTP && (now.Sub(v.At) >= browseStale || v.At.After(now))) {
-		return nil
+	if json.Unmarshal(b, &v) != nil || (!preNTP && (now.Sub(v.At) >= browseStale || v.At.After(now))) {
+		return nil, n
 	}
 	data, err := json.Marshal(v.Data)
-	if err != nil {
-		return nil
+	if err != nil || len(data) > limit {
+		return nil, n
 	}
-	return &browseEntry{data: data, at: v.At, used: now, disk: true}
+	return &browseEntry{data: data, at: v.At, used: now, disk: true}, n
 }
 
 func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
@@ -413,17 +541,12 @@ func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
 	c.pruneDisk()
 }
 
-func (c *browseCache) pruneDisk() {
+func (c *browseCache) pruneDisk() []browseDiskCandidate {
 	if c.dir == "" {
-		return
+		return nil
 	}
 	files, _ := os.ReadDir(c.dir)
-	type file struct {
-		name string
-		size int64
-		at   time.Time
-	}
-	var all []file
+	var all []browseDiskCandidate
 	var size int64
 	for _, f := range files {
 		if strings.HasPrefix(f.Name(), ".write-") {
@@ -434,11 +557,16 @@ func (c *browseCache) pruneDisk() {
 			continue
 		}
 		if st, err := f.Info(); err == nil {
-			all = append(all, file{f.Name(), st.Size(), st.ModTime()})
+			all = append(all, browseDiskCandidate{f.Name(), st.Size(), st.ModTime()})
 			size += st.Size()
 		}
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].at.Equal(all[j].at) {
+			return all[i].name > all[j].name
+		}
+		return all[i].at.Before(all[j].at)
+	})
 	for len(all) > browseEntries || size > browseDiskBytes {
 		if os.Remove(filepath.Join(c.dir, all[0].name)) != nil {
 			break
@@ -446,18 +574,55 @@ func (c *browseCache) pruneDisk() {
 		size -= all[0].size
 		all = all[1:]
 	}
+	// Retain at most 64 records, even if cleanup failed or a huge directory
+	// left a large backing array. Subsequent writes need no startup index.
+	if len(all) > browseEntries {
+		all = all[len(all)-browseEntries:]
+	}
+	if cap(all) > browseEntries || len(files) > browseEntries {
+		return append([]browseDiskCandidate(nil), all...)
+	}
+	return all
+}
+
+// loadFor is load for the cache entry of account whose. The login can change while a load
+// is on its way (it may take a minute): a DJ signs in beside the public profile he had
+// typed, and the load goes on with his login. What it brings then belongs to nobody's
+// entry: his private lists would be saved under the name of a profile anyone can type.
+//
+// After a sign-out the name is again the one the load began with, so those are counted.
+func (g *tidalGateway) loadFor(session, whose string, p any, load func(context.Context) (browseData, error)) func(context.Context) (browseData, error) {
+	signOuts := g.s.signOuts.Load()
+	return func(ctx context.Context) (browseData, error) {
+		data, err := load(ctx)
+		if cloudCacheSession(session, p) == whose && g.s.signOuts.Load() == signOuts {
+			return data, err
+		}
+		if err == nil {
+			err = errBrowseBusy // the next request asks for the new login
+		}
+		return browseData{}, err
+	}
 }
 
 func (g *tidalGateway) browseLists(ctx context.Context, v *Session) ([]providers.Playlist, error) {
-	data, err := g.browse.get(ctx, browseKey(v.Provider, v.ID, "lists", ""), func(ctx context.Context) (browseData, error) {
+	if v.Provider == "deezer" {
+		g.s.deezerOpened()
+	}
+	whose := cloudCacheSession(v.ID, v.p)
+	data, err := g.browse.get(ctx, browseKey(v.Provider, whose, "lists", ""), g.loadFor(v.ID, whose, v.p, func(ctx context.Context) (browseData, error) {
 		lists, err := v.p.Playlists(ctx)
 		return browseData{Lists: lists}, err
-	})
+	}))
 	return data.Lists, err
 }
 
 func (g *tidalGateway) browseTracks(ctx context.Context, provider, session string, p providers.Provider, id string) ([]providers.Track, error) {
-	data, err := g.browse.get(ctx, browseKey(provider, session, "tracks", id), func(ctx context.Context) (browseData, error) {
+	if provider == "deezer" {
+		g.s.deezerOpened()
+	}
+	whose := cloudCacheSession(session, p)
+	data, err := g.browse.get(ctx, browseKey(provider, whose, "tracks", id), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
 		tracks, err := p.Tracks(ctx, id)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge
@@ -467,7 +632,7 @@ func (g *tidalGateway) browseTracks(ctx context.Context, provider, session strin
 			out[i] = browseTrack{t, t.ThumbURL, t.Preview}
 		}
 		return browseData{Tracks: out}, err
-	})
+	}))
 	tracks := make([]providers.Track, len(data.Tracks))
 	for i, t := range data.Tracks {
 		tracks[i] = t.Track

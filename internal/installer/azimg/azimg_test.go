@@ -18,7 +18,6 @@ import (
 	"go/token"
 	"hash/crc32"
 	"io"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1280,49 +1279,13 @@ func TestModelTablesMatchInstallerMain(t *testing.T) {
 	if len(gen1Main) != 8 || len(gen2Main) != 8 {
 		t.Fatalf("unexpected board counts in main.go: gen1=%d gen2=%d", len(gen1Main), len(gen2Main))
 	}
-	t.Run("boardAliases", func(t *testing.T) {
-		extractAliases := func(path string) map[string]string {
-			t.Helper()
-			f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			aliases := make(map[string]string)
-			ast.Inspect(f, func(n ast.Node) bool {
-				v, ok := n.(*ast.ValueSpec)
-				if !ok || len(v.Names) != 1 || v.Names[0].Name != "boardAliases" {
-					return true
-				}
-				for _, elt := range v.Values[0].(*ast.CompositeLit).Elts {
-					kv := elt.(*ast.KeyValueExpr)
-					key, err := strconv.Unquote(kv.Key.(*ast.BasicLit).Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					val, err := strconv.Unquote(kv.Value.(*ast.BasicLit).Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					aliases[key] = val
-				}
-				return false
-			})
-			if len(aliases) == 0 {
-				t.Fatalf("no boardAliases in %s", path)
-			}
-			return aliases
+	// Check the actual name resolution shared with the installer, rather than
+	// assuming the aliases are duplicate map literals in two separate files.
+	for _, alias := range []string{"PRIME 4+", "prime4plus", "Denon DJ PRIME 4 Plus", "PRIME4+"} {
+		if m, ok := azimg.LookupModel(alias); !ok || m.Board != "jc11s" {
+			t.Errorf("%s resolved to %+v", alias, m)
 		}
-		want, got := extractAliases(mainPath), extractAliases("models.go")
-		if !maps.Equal(got, want) {
-			t.Fatalf("boardAliases drift: azimg=%v main=%v", got, want)
-		}
-		for alias, board := range want {
-			m, ok := azimg.LookupModel(alias)
-			if !ok || m.Board != board {
-				t.Errorf("LookupModel(%q) = %+v, %v; want board %s", alias, m, ok, board)
-			}
-		}
-	})
+	}
 
 	for board, spec := range gen1Main {
 		mCompat, ok := azimg.LookupGen1Compatible("inmusic," + board)

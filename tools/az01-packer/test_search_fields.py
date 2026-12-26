@@ -200,6 +200,7 @@ function scApply(v) {
     if (v && v.searchFields !== undefined) scSyncSearchFields(v.searchFields);
 }
 const root = {
+    scRequest: () => new XMLHttpRequest(), // the built pack asks its request helper
     scIsPlayerBoard: false,
     scReverseJogLeft: false, scReverseJogRight: false,
     scSdHighSpeed: false, scBeatJumpPads: false,

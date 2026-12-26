@@ -336,8 +336,8 @@ func TestOnDemandBuildAfterCancelledSnapshotLookupSucceeds(t *testing.T) {
 	var snapLookups atomic.Int32
 	entered := make(chan struct{}, 4)
 	release := make(chan struct{})
-	oldHook := onDemandBuildHook
-	onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+	oldHook := loadOnDemandBuildHook()
+	storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 		if stage != "snapshot" || snapLookups.Add(1) != 1 {
 			return nil
 		}
@@ -345,8 +345,8 @@ func TestOnDemandBuildAfterCancelledSnapshotLookupSucceeds(t *testing.T) {
 		<-hctx.Done()
 		<-release // the cancelled lookup takes its time to unwind
 		return hctx.Err()
-	}
-	t.Cleanup(func() { onDemandBuildHook = oldHook })
+	})
+	t.Cleanup(func() { storeOnDemandBuildHook(oldHook) })
 
 	b := NewOnDemandBuilder()
 	// The poll asks for track 1; the load right after asks for track 2 on the same mount, so the two share the
@@ -430,12 +430,12 @@ func TestOnDemandBuildPerTrackFlightLastWaiterCancel(t *testing.T) {
 	// Each subtest installs its own hook with its own channels, so a build left over from the previous one cannot
 	// touch them.
 	var anlzCalls atomic.Int32
-	oldHook := onDemandBuildHook
-	t.Cleanup(func() { onDemandBuildHook = oldHook })
+	oldHook := loadOnDemandBuildHook()
+	t.Cleanup(func() { storeOnDemandBuildHook(oldHook) })
 	installHook := func() (entered chan struct{}, release chan struct{}) {
 		anlzCalls.Store(0)
 		entered, release = make(chan struct{}, 4), make(chan struct{})
-		onDemandBuildHook = func(hctx context.Context, stage, _ string) error {
+		storeOnDemandBuildHook(func(hctx context.Context, stage, _ string) error {
 			if stage != "anlz" || anlzCalls.Add(1) != 1 {
 				return nil
 			}
@@ -443,7 +443,7 @@ func TestOnDemandBuildPerTrackFlightLastWaiterCancel(t *testing.T) {
 			<-hctx.Done()
 			<-release
 			return hctx.Err()
-		}
+		})
 		return entered, release
 	}
 

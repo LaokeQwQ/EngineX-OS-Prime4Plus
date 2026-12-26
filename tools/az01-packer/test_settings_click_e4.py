@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import legacy_names as legacy
+import packs_once
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_PACKS = REPO / "tools" / "ui-mod" / "build_packs.py"
@@ -57,7 +58,7 @@ def extract_function(text, name, optional=False):
 
 
 def run_node(script):
-    res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True)
     if res.returncode != 0:
         raise AssertionError(f"node failed ({res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
     return res.stdout
@@ -75,7 +76,7 @@ class SettingsSingleClickE4Test(unittest.TestCase):
                 self.skipTest(f"{qrc} not found (run on build host)")
             with tempfile.TemporaryDirectory(prefix=f"e4-sw-{version}-") as tmp:
                 out = Path(tmp) / "packs"
-                built = subprocess.run(
+                built = packs_once.run(
                     ["python3", str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                     capture_output=True, text=True,
                 )
@@ -319,7 +320,7 @@ class XMLHttpRequest {{
 }}
 let scScope = '', scScopePending = 0, scUiPoll = null, scUiPollScope = '', scUiPollAt = 0, scUiDigest = 'd0', scUiAppliedAt = Date.now();
 let scUiWriteGen = 0, scUiPollGen = 0, scUiPending = 0, scUiQueue = [], scUiSending = false, scUiSendingAt = 0, scUiSendToken = 0, scUiSendXhr = null, scUiHadError = false;
-let scTunnelPending = 0, scUiLoaded = true, scIsPlayerBoard = true, scConsoleLineBoard = false, scFourDeckOn = false, scHasMixer = true;
+let scTunnelPending = 0, scUiLoaded = true, scIsPlayerBoard = true, scConsoleLineBoard = false, scFourDeckOn = false, scHasMixer = true, scHasHardwareFaderFxButtons = false;
 let scMasterLimiter = false, scAutoGain = false, scSdHighSpeed = false, scLedBrightness = 100, scLedBrightnessSaved = 100, scUpfaderEcho = false;
 let scPadBrightnessSynced = false;
 let publishedPadBrightness = 1.0;
@@ -2358,6 +2359,8 @@ for (const signedIn of [false, true]) {
 
         names = (
             "scCall scUiFlush scUiPollReply scUiSyncPending scApplyQuery scSameItems "
+            "scKeyboardLayoutId scKeyboardLayoutList scKeyboardLayoutHas "
+            "scNormalizeReadOnlyMedia scDvsNormalize "
             "scApply scOpen scSetSource scLoginBegin scLoginRequest scLoginDone "
             "scUiReplyRev scSourceWritePending scSyncLoginDialog"
         ).split()
@@ -2365,7 +2368,7 @@ for (const signedIn of [false, true]) {
         fixture_js = r"""
 Object.assign(root,{scUpdateRepo:'',scIsPlayerBoard:true,scViewReady:false,scConsoleLineBoard:false,scUpfaderEcho:false,scHasMixer:false,scHasStemsEq:false,scPendingTimeZone:'',scLoginSerial:0,scLoginStatus:'',scLoginLocal:false,scWebdav:[],scNasServers:[],scLinkedServers:[]});
 Planck.getProperty=()=>({});
-function scKeepPlayhead(){} function scProbeCueClocks(){}
+function scKeepPlayhead(){} function scProbeCueClocks(){} function scMediaRoSync(){}
 function scSelectTidal(){return true;} function scTidalProvider(){return null;} function scGatewayLogin(){}
 var scSelectPending=false,scTidalLoginPending=false,scTidalLogoutPending=false,scAskedAt=0;
 XMLHttpRequest.prototype.getResponseHeader=function(k){
@@ -2732,7 +2735,9 @@ for (const [group, rows] of Object.entries(p.groups)) {
                     footer = next(p for p in en.rglob("*.qml") if "onClicked: root.scOpen(modelData.id)" in p.read_text(encoding="utf-8"))
                     tap_expr = re.search(r"onClicked: (root\.scOpen\(modelData\.id\))", footer.read_text(encoding="utf-8")).group(1)
                     methods = "\n".join(extract_function(main_text, n) for n in names)
-                    driver = self._round2_js_harness() + "\n" + methods + f"\nconst tap = modelData => {tap_expr};\n" + fixture_js
+                    # The built pack asks its request helper for every request (test_ui_perf.py has the helper's own tests).
+                    helper = "root.scRequest = () => new XMLHttpRequest();\n"
+                    driver = self._round2_js_harness() + "\n" + helper + methods + f"\nconst tap = modelData => {tap_expr};\n" + fixture_js
                     with self.subTest(source="release_pack", firmware=ver):
                         run_matrix(driver, f"release_pack/{ver}")
                     # Shadow clock + revision + hook flags + library view picker check on real built pack.

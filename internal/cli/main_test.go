@@ -32,6 +32,8 @@ func TestMain(m *testing.M) {
 	applyRBBridgeResourceGuard = func(resourceguard.Config) error { return nil }
 	// The drive status file as well: a test that does not set this variable itself would use the deck's own path.
 	os.Setenv("ENGINEX_USB_PREPARING_PATH", filepath.Join(dir, "enginex-usb-preparing"))
+	// The same tests on every host: the ones about the background import build the whole library, also on an arm64 one.
+	defaultOnDemand = false
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

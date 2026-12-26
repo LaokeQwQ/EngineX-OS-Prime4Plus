@@ -47,23 +47,28 @@ enum {
 
 /* De-click ramp of one FX common tail (one per effect; Engine runs several on
  * different audio threads, and nothing proves one common stays on one thread).
- * Every field is accessed with __atomic builtins; a transition never writes
- * them, it only bumps the global generation. generation and ramp_remaining
- * belong to whoever holds `busy` (sc_dsp_chain_enter .. sc_dsp_chain_exit). */
+ * Every field is accessed with __atomic builtins; of a slot, a transition
+ * writes only `pending`. generation, broadcast and ramp_remaining belong to
+ * whoever holds `busy` (sc_dsp_chain_enter .. sc_dsp_chain_exit). */
 struct sc_dsp_chain {
     void *self;                   /* common tail instance, NULL when free; published last */
-    uint32_t generation;          /* FX generation it last synced to */
+    uint32_t generation;          /* FX event count it last ran under: an old one is stale */
     int32_t ramp_remaining;       /* frames left in its de-click ramp */
     uint32_t busy;                /* 1 while a call owns the slot; only ever try-acquired */
+    uint32_t broadcast;           /* last ramp-everything event it synced to */
+    uint32_t pending;             /* an FX event named this chain since it last ran */
 };
 
 struct sc_dsp_state {
     uint32_t generation;          /* bumped by every FX transition */
+    uint32_t broadcast;           /* bumped by a transition no chain could be named for */
     uint32_t sampler_generation;  /* observation only; independent of FX ramps */
     uint32_t next_evict;          /* round-robin victim when the AutoGate table is full */
     struct {
         void *self;               /* AutoGate instance, NULL when free */
-        uint32_t generation;      /* generation it last synced to */
+        uint32_t busy;            /* generation and owner change together */
+        uint32_t generation;      /* ramp-everything event it last synced to */
+        uint32_t pending;         /* an FX event named this gate since it last ran */
     } autogate[SC_DSP_AUTOGATE_SLOTS];
     struct sc_dsp_chain chain[SC_DSP_CHAIN_SLOTS];
     uint32_t makeup_evict;        /* round-robin victim when the makeup table is full */
@@ -171,16 +176,44 @@ static inline double sc_dsp_read_f64(const void *base, size_t byte_offset)
     return sc_dsp_finite_f64(v) ? v : 0.0;
 }
 
-/* 2. FX transitions. Any thread may mark one; every common tail ramps once. */
+/* 2. FX transitions. Any thread may mark one. This one is for an event whose
+ * effects are unknown: every common tail ramps once. */
 static inline void sc_dsp_fx_mark_transition(const void *fx_owner, uint32_t kind)
 {
-    /* shortcut: any FX event ramps every common tail once, because the owner
-     * (ChannelDJFx) has no verified mapping to a common (effect+0x68) object;
-     * make it precise once that mapping is reversed. */
     (void)fx_owner;
     if (kind < SC_DSP_FX_TRANSITION_TURN_ON || kind > SC_DSP_FX_TRANSITION_ENABLE)
         return;
+    __atomic_add_fetch(&sc_dsp_state()->broadcast, 1u, __ATOMIC_RELEASE);
     __atomic_add_fetch(&sc_dsp_state()->generation, 1u, __ATOMIC_RELEASE);
+}
+
+/* An event of one channel's FX whose effects are known: only their common tails
+ * (effect + common_offset) ramp and only their gates reset, so the other decks'
+ * running effects are not touched (BH-O55-6). A chain or gate that has no slot
+ * yet needs no mark: a common ramps on first sight anyway, a gate has no old
+ * phase to resume. No known effect: every chain reacts, as before. */
+static inline void sc_dsp_fx_mark_effects(void *const *effects, unsigned count,
+                                          size_t common_offset, uint32_t kind)
+{
+    struct sc_dsp_state *s = sc_dsp_state();
+    if (kind < SC_DSP_FX_TRANSITION_TURN_ON || kind > SC_DSP_FX_TRANSITION_ENABLE)
+        return;
+    if (!effects || !count) {
+        sc_dsp_fx_mark_transition(NULL, kind);
+        return;
+    }
+    __atomic_add_fetch(&s->generation, 1u, __ATOMIC_RELEASE);
+    for (unsigned n = 0; n < count; n++) {
+        if (!effects[n])
+            continue;
+        const void *common = (const char *)effects[n] + common_offset;
+        for (int i = 0; i < SC_DSP_CHAIN_SLOTS; i++)
+            if (__atomic_load_n(&s->chain[i].self, __ATOMIC_ACQUIRE) == common)
+                __atomic_store_n(&s->chain[i].pending, 1u, __ATOMIC_RELEASE);
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++)
+            if (__atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE) == effects[n])
+                __atomic_store_n(&s->autogate[i].pending, 1u, __ATOMIC_RELEASE);
+    }
 }
 
 static inline int sc_dsp_chain_try(struct sc_dsp_chain *c)
@@ -195,7 +228,7 @@ static inline void sc_dsp_chain_exit(struct sc_dsp_chain *chain)
 }
 
 /* Finds (or claims) the ramp slot of a common tail and arms its ramp when an
- * FX transition happened since it last ran. Unlike AutoGate, a common seen for
+ * FX transition of its own (or one of unknown effects) happened since it last ran. Unlike AutoGate, a common seen for
  * the first time is ramped too: a new common is usually the effect that was
  * just turned on, and skipping it would lose the turn-on de-click.
  *
@@ -214,6 +247,7 @@ static inline struct sc_dsp_chain *sc_dsp_chain_enter(void *common)
 {
     struct sc_dsp_state *s = sc_dsp_state();
     uint32_t gen = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
+    uint32_t all = __atomic_load_n(&s->broadcast, __ATOMIC_ACQUIRE);
     if (!common)
         return NULL;
     for (int i = 0; i < SC_DSP_CHAIN_SLOTS; i++) {
@@ -226,8 +260,10 @@ static inline struct sc_dsp_chain *sc_dsp_chain_enter(void *common)
             sc_dsp_chain_exit(c);
             continue;
         }
-        if (__atomic_load_n(&c->generation, __ATOMIC_RELAXED) != gen) {
-            __atomic_store_n(&c->generation, gen, __ATOMIC_RELAXED);
+        __atomic_store_n(&c->generation, gen, __ATOMIC_RELAXED);
+        uint32_t named = __atomic_exchange_n(&c->pending, 0u, __ATOMIC_ACQUIRE);
+        if (named || __atomic_load_n(&c->broadcast, __ATOMIC_RELAXED) != all) {
+            __atomic_store_n(&c->broadcast, all, __ATOMIC_RELAXED);
             __atomic_store_n(&c->ramp_remaining, (int32_t)SC_DSP_RAMP_FRAMES, __ATOMIC_RELAXED);
         }
         return c;
@@ -249,6 +285,8 @@ static inline struct sc_dsp_chain *sc_dsp_chain_enter(void *common)
                 continue;
             }
             __atomic_store_n(&c->generation, gen, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->broadcast, all, __ATOMIC_RELAXED);
+            __atomic_store_n(&c->pending, 0u, __ATOMIC_RELAXED);
             __atomic_store_n(&c->ramp_remaining, (int32_t)SC_DSP_RAMP_FRAMES, __ATOMIC_RELAXED);
             __atomic_store_n(&c->self, common, __ATOMIC_RELEASE); /* publish last */
             return c;
@@ -257,47 +295,52 @@ static inline struct sc_dsp_chain *sc_dsp_chain_enter(void *common)
     return NULL;
 }
 
-/* Clears AutoGate's phase (float at +0x1e8) once after every FX transition,
- * so a switched or re-opened gate does not resume an old phase (LA-020). An
+/* Clears AutoGate's phase (float at +0x1e8) once after an FX transition of its
+ * own (or one of unknown effects), so a switched or re-opened gate does not
+ * resume an old phase (LA-020). An
  * instance seen for the first time only records the generation: there is no
  * transition it could have missed. With more than 8 live instances the oldest
  * slot is reused; the evicted one is treated as new when it returns. */
 static inline void sc_dsp_autogate_pre_process(void *autogate_self, uint32_t frames)
 {
     struct sc_dsp_state *s = sc_dsp_state();
-    uint32_t gen = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
+    uint32_t all = __atomic_load_n(&s->broadcast, __ATOMIC_ACQUIRE);
     (void)frames;
     if (!autogate_self)
         return;
-    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
-        void *self = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
-        if (self == autogate_self) {
-            if (__atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != gen) {
+    /* Try the matching entry first, then unused entries, then one victim.
+     * The initial read only selects a candidate: another render may claim
+     * it before the exchange. Never wait or evict a busy entry. */
+    for (int pass = 0; pass < 3; ++pass) {
+        int begin = 0, end = SC_DSP_AUTOGATE_SLOTS;
+        if (pass == 2) {
+            begin = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
+            end = begin + 1;
+        }
+        for (int i = begin; i < end; ++i) {
+            void *owner = __atomic_load_n(&s->autogate[i].self, __ATOMIC_ACQUIRE);
+            if ((pass == 0 && owner != autogate_self) || (pass == 1 && owner))
+                continue;
+            if (__atomic_exchange_n(&s->autogate[i].busy, 1u, __ATOMIC_ACQUIRE)) {
+                if (owner == autogate_self) return;
+                continue;
+            }
+            if (__atomic_load_n(&s->autogate[i].self, __ATOMIC_RELAXED) != owner) {
+                __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
+                continue;
+            }
+            uint32_t named = __atomic_exchange_n(&s->autogate[i].pending, 0u, __ATOMIC_ACQUIRE);
+            if (owner == autogate_self &&
+                (named || __atomic_load_n(&s->autogate[i].generation, __ATOMIC_RELAXED) != all)) {
                 const float zero = 0.0f;
                 memcpy((char *)autogate_self + SC_DSP_AUTOGATE_PHASE_OFFSET, &zero, sizeof zero);
-                __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
             }
+            __atomic_store_n(&s->autogate[i].generation, all, __ATOMIC_RELAXED);
+            if (owner != autogate_self)
+                __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
+            __atomic_store_n(&s->autogate[i].busy, 0u, __ATOMIC_RELEASE);
             return;
         }
-    }
-    /* Claim a free slot atomically (NULL -> sentinel 1 -> autogate_self) so concurrent
-     * audio threads never clobber the same free slot before publishing generation. */
-    for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
-        void *expected = NULL;
-        if (__atomic_compare_exchange_n(&s->autogate[i].self, &expected, (void *)(uintptr_t)1,
-                                        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-            __atomic_store_n(&s->autogate[i].generation, gen, __ATOMIC_RELAXED);
-            __atomic_store_n(&s->autogate[i].self, autogate_self, __ATOMIC_RELEASE);
-            return;
-        }
-    }
-    int victim = (int)(__atomic_fetch_add(&s->next_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_AUTOGATE_SLOTS);
-    void *prev = __atomic_load_n(&s->autogate[victim].self, __ATOMIC_ACQUIRE);
-    if (prev != (void *)(uintptr_t)1 &&
-        __atomic_compare_exchange_n(&s->autogate[victim].self, &prev, (void *)(uintptr_t)1,
-                                    0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-        __atomic_store_n(&s->autogate[victim].generation, gen, __ATOMIC_RELAXED);
-        __atomic_store_n(&s->autogate[victim].self, autogate_self, __ATOMIC_RELEASE);
     }
 }
 
@@ -448,23 +491,23 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         if (__atomic_load_n(&m->self, __ATOMIC_ACQUIRE) != self) /* evicted meanwhile */
             goto out;
     } else {
-        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++) {
-            struct sc_dsp_makeup *cand = &s->makeup[i];
-            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE))
+        /* A free-slot observation is not a reservation. A second renderer
+         * can publish its own state and release busy before our exchange. */
+        for (int i = 0; i < SC_DSP_MAKEUP_SLOTS; ++i) {
+            struct sc_dsp_makeup *slot = &s->makeup[i];
+            if (__atomic_load_n(&slot->self, __ATOMIC_ACQUIRE) ||
+                __atomic_exchange_n(&slot->busy, 1u, __ATOMIC_ACQUIRE))
                 continue;
-            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
-                continue;
-            if (__atomic_load_n(&cand->self, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&cand->busy, 0u, __ATOMIC_RELEASE);
-                continue;
+            if (!__atomic_load_n(&slot->self, __ATOMIC_RELAXED)) {
+                m = slot;
+                break;
             }
-            m = cand;
+            __atomic_store_n(&slot->busy, 0u, __ATOMIC_RELEASE);
         }
         if (!m) {
-            struct sc_dsp_makeup *cand = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
-            if (__atomic_exchange_n(&cand->busy, 1u, __ATOMIC_ACQUIRE))
+            m = &s->makeup[__atomic_fetch_add(&s->makeup_evict, 1u, __ATOMIC_RELAXED) % SC_DSP_MAKEUP_SLOTS];
+            if (__atomic_exchange_n(&m->busy, 1u, __ATOMIC_ACQUIRE))
                 return;
-            m = cand;
         }
         m->dry = m->wet = 0.0f;
         m->gain = 1.0f;
@@ -476,10 +519,13 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
             wet_energy = m->wet; /* never latch +Inf/NaN from extreme finite samples */
         float a = (float)frames / SC_DSP_MAKEUP_TAU_FRAMES;
         if (a > 1.0f) a = 1.0f;
-        float next_dry = m->dry + a * (dry_energy - m->dry);
-        float next_wet = m->wet + a * (wet_energy - m->wet);
-        if (sc_dsp_finite_f32(next_dry) && next_dry >= 0.0f) m->dry = next_dry;
-        if (sc_dsp_finite_f32(next_wet) && next_wet >= 0.0f) m->wet = next_wet;
+        /* Squaring even a finite sample can overflow. Ignore that pair of
+         * measurements, not the block: its output still needs the ceiling. */
+        const float wet = sc_dsp_block_energy(buf, frames);
+        if (sc_dsp_finite_f32(wet) && dry_energy >= 0.0f) {
+            m->dry += a * (dry_energy - m->dry);
+            m->wet += a * (wet - m->wet);
+        }
         float g0 = m->gain, target = g0;
         if (m->wet > 1e-10f && m->dry > 1e-10f) {
             float ratio = m->dry / m->wet; /* target gain squared */

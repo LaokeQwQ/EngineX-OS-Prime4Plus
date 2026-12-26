@@ -147,7 +147,7 @@ func TestR13DeckEditsWhileTheVolumeIsLockedAreRefusedAsBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label')`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, genre TEXT, comment TEXT, label TEXT, isMetadataOfPackedTrackChanged BOOLEAN DEFAULT 0); INSERT INTO Track VALUES (7, 'Old', 'Old comment', 'Old label', 0)`); err != nil {
 		t.Fatal(err)
 	}
 	genre := func() (g string) {

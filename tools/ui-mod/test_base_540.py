@@ -26,6 +26,7 @@ REPO = Path(__file__).resolve().parents[2]
 BUILD_PACKS = REPO / "tools/ui-mod/build_packs.py"
 sys.path.insert(0, str(REPO / "tools/az01-packer"))
 import legacy_names as legacy
+import packs_once
 
 LAB = legacy.lab_path()
 SPEC = importlib.util.spec_from_file_location("ui_mod_build_packs_base540", BUILD_PACKS)
@@ -78,7 +79,7 @@ class Base540OnlyTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="base540-test-")
         self.addCleanup(tmp.cleanup)
         out = Path(tmp.name) / "packs"
-        r = subprocess.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
+        r = packs_once.run([sys.executable, str(BUILD_PACKS), "--qrc", str(qrc), "--out", str(out)],
                            capture_output=True, text=True)
         return r, out
 

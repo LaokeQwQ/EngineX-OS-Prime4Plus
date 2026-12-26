@@ -205,6 +205,11 @@ func setupLegacyArtworkStick(t *testing.T) (mount string, sum [sha1.Size]byte) {
 		stateDB.Close()
 		t.Fatal(err)
 	}
+	for _, l := range snap.Lists {
+		if _, err := stateDB.Exec("INSERT INTO BridgePlaylist(listId) VALUES(?)", l.EngineID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tr := range snap.Tracks {
 		if _, err = stateDB.Exec(`INSERT INTO BridgeState VALUES(?,?,?)`, "../"+tr.Rel, tr.EngineID, "legacy"); err != nil {
 			stateDB.Close()

@@ -161,3 +161,9 @@ func TestResolveClientReadsPre5305Names(t *testing.T) {
 		t.Fatalf(migration.StemsEnvPrefix+"CONFIG: %+v %v", c, err)
 	}
 }
+
+func TestIsNeuralIncludesOfficialEngine(t *testing.T) {
+	if !IsNeural(Neural) || !IsNeural(OfficialEngine) || IsNeural("hpss") {
+		t.Fatal("unexpected neural backend classification")
+	}
+}

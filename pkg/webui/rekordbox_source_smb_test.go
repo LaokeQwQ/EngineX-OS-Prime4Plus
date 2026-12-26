@@ -45,11 +45,11 @@ func TestSMBRekordboxRangeAndSharedCache(t *testing.T) {
 	if cp == nil {
 		t.Fatal("expected a copy still arriving")
 	}
-	release()
-	// Another load joins exactly the same rbxCopy.
+	// Another load joins exactly the same rbxCopy. The proxy still holds it: released, it could end before the other load came.
 	if _, err := e.s.tidal.rbxPrepare(context.Background(), id, ref); err != nil || rbxRunning(ref.file) != cp {
 		t.Fatalf("copy not shared: %v", err)
 	}
+	release()
 	req, _ := http.NewRequest("GET", e.base+"/v1/stream/"+strconv.FormatInt(id, 10)+".flac", nil)
 	req.Header.Set("Range", "bytes=2-63")
 	resp, err := http.DefaultClient.Do(req)
@@ -61,9 +61,11 @@ func TestSMBRekordboxRangeAndSharedCache(t *testing.T) {
 	if err != nil || resp.StatusCode != 206 || !bytes.Equal(got, data[2:64]) {
 		t.Fatalf("Range: %d %q %v", resp.StatusCode, got, err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for rbxRunning(ref.file) != nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	// Until the copy has ended, however long 10 MiB take through the slow proxy on this machine.
+	for deadline := time.Now().Add(2 * time.Minute); rbxRunning(ref.file) != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the copy never ended")
+		}
 	}
 	got, err = os.ReadFile(ref.file)
 	if err != nil || !bytes.Equal(got, data) {

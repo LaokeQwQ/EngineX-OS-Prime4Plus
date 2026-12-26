@@ -11,12 +11,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
 
-	deemixpkg "github.com/Cd1s/EngineX-OS/internal/deemixd"
+	"github.com/Cd1s/EngineX-OS/internal/driverest"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
@@ -30,20 +29,49 @@ import (
 const (
 	defaultDownloads  = "/media/enginex-sd-cache/Music/Stream"
 	fallbackDownloads = "/data/enginex/Stream"
-	// Internal storage is shared with Engine; the SD card has room to spare.
+	// Internal storage is shared with Engine and TIDAL's Offline Library; the SD card
+	// has room to spare. The cache limit is an eighth of the disk, within these two.
+	minInternalCache = 512 << 20
 	maxInternalCache = 3 << 30
 	// Engine needs room on /data for its databases and its own temp copies.
 	internalMinFree = 1 << 30
-	defaultDeemixd  = "/usr/local/bin/enginex-deemixd"
+	// Others fill the disk too, so room is given back on a timer. What was saved or
+	// loaded within the grace time stays.
+	internalCacheEvery = time.Minute
+	internalCacheGrace = 10 * time.Minute
+	defaultDeemixd     = "/usr/local/bin/enginex-deemixd"
 )
 
-func runRecovered(name string, fn func()) {
-	defer func() {
-		if r := recover(); r != nil {
-			log.Printf("stream-sync: recovered panic in %s: %v\n%s", name, r, debug.Stack())
+// internalCacheLimit is the stream cache's limit on internal storage of the given
+// size; 0 means the size is not known.
+func internalCacheLimit(disk int64) int64 {
+	if disk <= 0 {
+		return maxInternalCache
+	}
+	return min(max(disk/8, minInternalCache), maxInternalCache)
+}
+
+func diskSize(dir string) int64 {
+	var st syscall.Statfs_t
+	if syscall.Statfs(dir, &st) != nil {
+		return 0
+	}
+	return int64(st.Blocks) * int64(st.Bsize)
+}
+
+// keepCacheTrimmed gives room back while nothing of ours is being saved: stock
+// TIDAL downloads can fill the disk without EngineX noticing.
+func keepCacheTrimmed(ctx context.Context, dl *deemixclient.Client, every, grace time.Duration) {
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			dl.TrimIdle(grace)
 		}
-	}()
-	fn()
+	}
 }
 
 // StreamSync runs the on-device playlist/download/analyze console.
@@ -162,14 +190,12 @@ func StreamSync(args []string) error {
 	// importing into an Engine library needs one. Prefer internal SATA SSD over
 	// eMMC /data so FLAC downloads do not wear the system flash.
 	var importer webui.Importer
-	var internalCache int64
+	var internal bool
 	if library, err := analyzer.OpenLibrary(*dbPath); err != nil {
 		log.Printf("stream-sync: library import disabled: %v", err)
 		if *downloads == defaultDownloads {
-			*downloads = deemixpkg.PreferredDownloadDir()
-			if *downloads == fallbackDownloads {
-				internalCache = maxInternalCache
-			}
+			*downloads = fallbackDownloads
+			internal = true
 		}
 	} else {
 		defer library.Close()
@@ -178,11 +204,21 @@ func StreamSync(args []string) error {
 	if err = os.MkdirAll(*downloads, 0755); err != nil {
 		return err
 	}
+	var internalCache int64
+	if internal {
+		internalCache = internalCacheLimit(diskSize(*downloads))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	dl := &deemixclient.Client{Mode: *mode, BaseURL: *base, QueuePath: *queue, DownloadDir: *downloads, AllowLossy: *lossy, MaxCache: internalCache, MinFree: internalMinFree}
 	if *socket != "" {
 		dl.HTTP = deemixclient.UnixHTTP(*socket)
 	}
 	bpm := &providers.BPMStore{Path: filepath.Join(*state, "bpm-cache.json"), ConfigPath: filepath.Join(*state, "bpm-config.json"), PreviewBPM: webui.PreviewAnalyzer(guard)}
+	defer bpm.Close()
+	if *state != "" {
+		providers.SetCloudConfigPath(filepath.Join(*state, "cloud-config.json"))
+	}
 	jobs := webui.NewJobs(webui.Pipeline{Guard: guard, Catalog: &providers.Deezer{BaseURL: *deezerURL, GatewayURL: *deezerGatewayURL}, Deemix: dl, Library: importer})
 	defer jobs.Close()
 	newToken, explicitToken := false, *token != ""
@@ -192,13 +228,21 @@ func StreamSync(args []string) error {
 		}
 	}
 	ui := webui.New(webui.Config{AccessToken: *token, PublicURL: *public, HTTPSAddr: *httpsListen, SpotifyClientID: *clientID, SpotifyRedirectURL: *redirect, SpotifyTokenPath: *spotifyToken, SpotifyBaseURL: *spotifyBaseURL, SpotifyAccountsURL: *spotifyAccountsURL, NeteaseURL: *netease, DeezerURL: *deezerURL, DeezerGatewayURL: *deezerGatewayURL, SoundCloudURL: *soundCloudURL, SoundCloudTokenURL: *soundCloudTokenURL, AppleMusicURL: *appleMusicURL, AppleMusicWebURL: *appleMusicWebURL, BeatportURL: *beatportURL, TidalAPIURL: *tidalAPIURL, TidalAuthURL: *tidalAuthURL, StateDir: *state, RelayURL: *relay, BPM: bpm, AppleMusicHelperURL: os.Getenv("ENGINEX_AM_HELPER"), AppleMusicHelperToken: os.Getenv("ENGINEX_AM_TOKEN"), ProlinkExport: prolink.ExportConfig{AllowLinkOnly: true}}, jobs)
-	defer ui.Close()
+	closeUI := sync.OnceFunc(ui.Close)
+	defer closeUI()
 
-	// 3-into-1 single resident daemon: manage embedded deemixd and feature-gated
-	// Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
+	// 3-into-1 single resident daemon: manage embedded deemixd (start-on-first-use by default)
+	// and feature-gated Pro DJ Link in-process via event-driven reconciliation (zero polling timers).
 	useEmbeddedDeemix := *embedDeemixd && *socket == "" && sameDeemixd(*base)
-	deemixMgr := newEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads)
+	deemixMgr := newLazyEmbeddedDeemixd(useEmbeddedDeemix, deemixdAddr, *state, *downloads, func() bool {
+		return webui.PerfModeBlocksOptionalServices(ui.PerformanceMode())
+	})
 	defer deemixMgr.Stop()
+	if useEmbeddedDeemix {
+		ui.SetEnsureDeemixd(deemixMgr.EnsureStarted)
+		ui.SetDeezerSignIn(deemixMgr.SignIn)
+		dl.BeforeDownload = ui.EnsureDeemixdOnFirstUse
+	}
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
 	defer prolinkMgr.Stop()
 	// Cancel ctx and drain all background workers BEFORE LIFO defers tear down
@@ -220,8 +264,9 @@ func StreamSync(args []string) error {
 	ui.SetOnProlinkChange(func(bool) { triggerReconcile() })
 	ui.SetOnHookFeaturesChange(triggerReconcile)
 	ui.SetOnModsChange(triggerReconcile)
-	runRecovered("deemix-reconcile", deemixMgr.Reconcile)
-	runRecovered("prolink-reconcile", prolinkMgr.Reconcile)
+	ui.SetOnPerfModeChange(func(string) { triggerReconcile() })
+	deemixMgr.Reconcile()
+	prolinkMgr.Reconcile()
 	goBG("reconcile-loop", func() {
 		for {
 			select {
@@ -259,6 +304,9 @@ func StreamSync(args []string) error {
 	goBG("guard-routes", func() { webui.GuardRoutes(ctx) })
 	dl.RemoveStaleParts()
 	dl.Trim("")
+	if dl.MaxCache > 0 {
+		go keepCacheTrimmed(ctx, dl, internalCacheEvery, internalCacheGrace)
+	}
 	// A conversion job that was killed left its status behind: a service start clears it.
 	_ = bridge.ConversionInProgress(usbLoadingStatusPath())
 	// The file itself, not enginex-suite-exec's .id: a binary deployed over it keeps that.
@@ -270,9 +318,14 @@ func StreamSync(args []string) error {
 	}
 	webui.DropStaleRekordboxAnalysis(build)
 	webui.DropStaleStreamOverviews(build)
-	goBG("watch-engine-temp", func() { watchEngineTemp(ctx) })
-	goBG("watch-clock", func() { watchPersistentClock(ctx) })
-	goBG("watch-cues", func() { ui.WatchCues(ctx) }) // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go watchEngineTemp(ctx)
+	go watchPersistentClock(ctx)
+	go ui.WatchCues(ctx)                         // #321: cue edits back to rekordbox sticks, a few seconds after Engine writes them
+	go driverest.Watch(ctx, prolink.EjectingNow) // a card pulled at rest is not "in use" for Windows
+	// #451: the journal is in RAM, so a compressed copy of this boot's log is saved to /data
+	// now and then and when stream-sync stops; the next boot's log download includes it.
+	logCopy := make(chan struct{})
+	go func() { ui.KeepLogSnapshots(ctx); close(logCopy) }()
 	// Tunnels and Tailscale forward to a loopback console listener of their own,
 	// which has no route to the deck-local streaming gateway.
 	forward := &http.Server{Addr: webui.ForwardAddr, Handler: ui.ForwardHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
@@ -290,17 +343,24 @@ func StreamSync(args []string) error {
 			return err
 		}
 	case <-ctx.Done():
+		// The drives first: the screen is dark by now, and the DJ takes the card out.
+		letGo, enough := context.WithTimeout(context.Background(), 10*time.Second)
+		defer enough()
+		drives := make(chan struct{})
+		go func() { driverest.Release(letGo, "/media", webui.EngineRuns); close(drives) }()
+		defer func() { <-drives }()
 		shutdown, cancel := webui.ShutdownContext()
 		defer cancel()
-		fwdDone := make(chan struct{})
-		go func() {
-			defer close(fwdDone)
-			_ = forward.Shutdown(shutdown)
-		}()
-		srvErr := server.Shutdown(shutdown)
-		<-fwdDone
-		if srvErr != nil {
-			return srvErr
+		go forward.Shutdown(shutdown)
+		err = server.Shutdown(shutdown)
+		closeUI() // whoever still reads a song of a drive stops here; saving the log takes longer
+		// The last copy of the log is bounded by its own deadline (a few seconds).
+		select {
+		case <-logCopy:
+		case <-time.After(8 * time.Second):
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil

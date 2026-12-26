@@ -44,6 +44,7 @@ type route struct {
 
 // Feature is the DMX console state; exported fields are for tests.
 type Feature struct {
+	maestro             *maestro
 	state               string
 	Config              map[string]any
 	FlashUntil          float64
@@ -64,6 +65,7 @@ type Feature struct {
 	pollerActive        bool
 	lastExternalClock   float64
 	clockAPIAbsentUntil time.Time
+	stockPlan           stockPlanProbe // owned by clockLoop
 	midiMu              sync.Mutex
 	midiRunning         bool
 	midiStop            chan struct{}
@@ -78,9 +80,18 @@ func New(env modkit.Env) (modkit.Feature, error) {
 	if err != nil {
 		return nil, err
 	}
+	if hasMaestro {
+		if err = f.maestro.loadPlans(env.ModDir, env.State); err != nil {
+			f.maestro.planError = "Track plans could not be loaded: " + err.Error()
+		}
+	}
 	f.looping = true
 	go f.loop()
 	go f.clockLoop()
+	if hasMaestro {
+		f.maestro.done = make(chan struct{})
+		go f.maestro.run(f.stop)
+	}
 	f.syncMIDIClock(false)
 	return f, nil
 }
@@ -105,6 +116,13 @@ func NewFeature(state string) (*Feature, error) {
 		webUIURL:          envWebUIURL(),
 		lastExternalClock: -1e9,
 		openMIDISink:      openALSAMIDISink,
+	}
+	if hasMaestro {
+		var err error
+		f.maestro, err = newMaestro(state)
+		if err != nil {
+			return nil, err
+		}
 	}
 	show := filepath.Join(state, "show.json")
 	if _, err := os.Stat(show); err == nil {
@@ -497,11 +515,34 @@ func (f *Feature) statusLocked() map[string]any {
 	for k, v := range f.Config {
 		config[k] = v
 	}
-	return map[string]any{"config": config, "profiles": Profiles, "running": f.Running, "error": f.Error, "frames": frames,
+	status := map[string]any{"config": config, "profiles": Profiles, "running": f.Running, "error": f.Error, "frames": frames,
 		"clock": f.clockStatusLocked(f.now())}
+	if hasMaestro {
+		status["maestro"] = f.maestro.status()
+	}
+	return status
 }
 
 func (f *Feature) Action(req map[string]any) (any, error) {
+	if a, ok := req["action"].(string); hasMaestro && ok && strings.HasPrefix(a, "maestro") {
+		if err := f.maestro.action(a, req, f.state); err != nil {
+			return nil, err
+		}
+		if a == "maestroLive" {
+			if req["control"] == "smoke" {
+				f.maestro.mu.Lock()
+				revision := f.maestro.smoke.revision
+				f.maestro.mu.Unlock()
+				return map[string]any{"ok": true, "smokeRevision": revision}, nil
+			}
+			// Dragging a fader must not serialize the entire show catalogue per movement.
+			return map[string]bool{"ok": true}, nil
+		}
+		return f.Status()
+	}
+	if hasMaestro && req["action"] == "stop" {
+		f.maestro.stop()
+	}
 	syncMIDI := false
 	defer func() {
 		if syncMIDI {
@@ -624,6 +665,14 @@ func (f *Feature) Close() {
 		case <-f.clockDone:
 		case <-time.After(2 * time.Second):
 		}
+	}
+	if hasMaestro {
+		if f.maestro.done != nil {
+			<-f.maestro.done
+		} else {
+			f.maestro.stop()
+		}
+		f.maestro.close()
 	}
 	f.syncMIDIClock(true)
 	f.mu.Lock()

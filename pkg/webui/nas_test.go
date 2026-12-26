@@ -714,7 +714,7 @@ func TestNASErrorsRedactCredentialsInGatewayAndLog(t *testing.T) {
 				provider: localProvider,
 				list:     providers.Playlist{ID: "nas\x00pl-1", Title: "[NAS] Crate"},
 			})
-			var logBuf bytes.Buffer
+			var logBuf syncBuffer
 			log.SetOutput(&logBuf)
 			defer log.SetOutput(os.Stderr)
 
@@ -787,7 +787,7 @@ func TestNASPlaylistOpenFailureEscapesLogInjection(t *testing.T) {
 		list:     providers.Playlist{ID: hostileID, Title: "Club"},
 	})
 
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
 
@@ -916,7 +916,7 @@ func TestNASSMBCredentialsNeverLeakInStateErrorsJobsOrLogs(t *testing.T) {
 	}
 
 	// 3. Working SMB opens (standalone NAS and OmniSource) emit zero playlist-open failure logs.
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	log.SetOutput(&logBuf)
 	defer log.SetOutput(os.Stderr)
 

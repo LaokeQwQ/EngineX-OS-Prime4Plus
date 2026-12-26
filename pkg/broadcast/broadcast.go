@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -70,6 +71,8 @@ type Config struct {
 	InputPath  string `json:"inputPath,omitempty"` // optional PCM file/FIFO path (default "/tmp/enginex-broadcast.pcm")
 	LANMode    string `json:"lanMode,omitempty"`   // "off" (default), "rtp", "teleport"
 	LANTarget  string `json:"lanTarget,omitempty"` // e.g. "239.255.0.1:5004" or "192.168.1.50:9998"
+	RecordMix  bool   `json:"recordMix,omitempty"` // save local WAV mix for Mixcloud upload (#199)
+	RecordDir  string `json:"recordDir,omitempty"`
 }
 
 // pushes reports whether the stream is sent to an external server: WAV to Icecast, AAC to
@@ -78,28 +81,32 @@ func (c Config) pushes() bool { return c.ServerURL != "" }
 
 // Status captures real-time state of the broadcaster without revealing secrets.
 type Status struct {
-	Enabled      bool   `json:"enabled"`
-	Streaming    bool   `json:"streaming"`
-	Protocol     string `json:"protocol"`
-	ServerURL    string `json:"serverUrl"`
-	Mountpoint   string `json:"mountpoint"`
-	Username     string `json:"username"`
-	PasswordSet  bool   `json:"passwordSet"`
-	Format       string `json:"format"`
-	Bitrate      int    `json:"bitrate"` // the SHOUTcast mode's AAC bitrate
-	StreamName   string `json:"streamName"`
-	CurrentTrack string `json:"currentTrack"`
-	BytesSent    int64  `json:"bytesSent"`
-	Dropped      int64  `json:"dropped,omitempty"` // PCM chunks or AAC frames dropped because the server or encoder lagged
-	Listeners    int    `json:"listeners"`         // clients on the local /live.wav fan-out
-	ConnectedAt  string `json:"connectedAt,omitempty"`
-	LastError    string `json:"lastError,omitempty"`
-	LANMode      string `json:"lanMode,omitempty"`
-	LANTarget    string `json:"lanTarget,omitempty"`
+	Enabled        bool   `json:"enabled"`
+	Streaming      bool   `json:"streaming"`
+	AudioSupported *bool  `json:"audioSupported,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	Protocol       string `json:"protocol"`
+	ServerURL      string `json:"serverUrl"`
+	Mountpoint     string `json:"mountpoint"`
+	Username       string `json:"username"`
+	PasswordSet    bool   `json:"passwordSet"`
+	Format         string `json:"format"`
+	Bitrate        int    `json:"bitrate"` // the SHOUTcast mode's AAC bitrate
+	StreamName     string `json:"streamName"`
+	CurrentTrack   string `json:"currentTrack"`
+	BytesSent      int64  `json:"bytesSent"`
+	Dropped        int64  `json:"dropped,omitempty"` // PCM chunks or AAC frames dropped because the server or encoder lagged
+	Listeners      int    `json:"listeners"`         // clients on the local /live.wav fan-out
+	ConnectedAt    string `json:"connectedAt,omitempty"`
+	LastError      string `json:"lastError,omitempty"`
+	LANMode        string `json:"lanMode,omitempty"`
+	LANTarget      string `json:"lanTarget,omitempty"`
 	// DriftPPM is the measured rate offset of the Engine feed against the system
 	// clock, in parts per million (positive: the audio clock runs fast). The live
 	// stream is resampled by it; absent until it has been measured.
-	DriftPPM float64 `json:"driftPpm,omitempty"`
+	DriftPPM   float64 `json:"driftPpm,omitempty"`
+	RecordMix  bool    `json:"recordMix,omitempty"`
+	RecordPath string  `json:"recordPath,omitempty"`
 }
 
 // Broadcaster manages background audio streaming to Icecast (WAV) or SHOUTcast (AAC) on CPU3.
@@ -113,6 +120,7 @@ type Broadcaster struct {
 	capturing    bool // local capture loop is running (works without an external server)
 	connectedAt  string
 	lastError    string
+	recordPath   string
 
 	bytesSent atomic.Int64
 	dropped   atomic.Int64 // audio dropped instead of waiting on a slow server or encoder
@@ -345,6 +353,8 @@ func (b *Broadcaster) Status() Status {
 		LANMode:      b.cfg.LANMode,
 		LANTarget:    b.cfg.LANTarget,
 		DriftPPM:     float64(b.driftPPB.Load()) / 1000,
+		RecordMix:    b.cfg.RecordMix,
+		RecordPath:   b.recordPath,
 	}
 }
 
@@ -526,6 +536,28 @@ func (b *Broadcaster) workerLoop(ctx context.Context, _ *resourceguard.Throttle)
 			input.f.Close()
 		}
 	}()
+	var recF *os.File
+	var recBytes uint32
+	if cfg.RecordMix && cfg.RecordDir != "" && os.MkdirAll(cfg.RecordDir, 0o755) == nil {
+		rp := filepath.Join(cfg.RecordDir, "live-set-"+time.Now().UTC().Format("20060102-150405")+".wav")
+		if f, err := os.OpenFile(rp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
+			_, _ = f.Write(WAVHeader())
+			recF = f
+			b.mu.Lock()
+			b.recordPath = rp
+			b.mu.Unlock()
+		}
+	}
+	defer func() {
+		if recF != nil {
+			var sz [4]byte
+			binary.LittleEndian.PutUint32(sz[:], 36+recBytes)
+			_, _ = recF.WriteAt(sz[:], 4)
+			binary.LittleEndian.PutUint32(sz[:], recBytes)
+			_, _ = recF.WriteAt(sz[:], 40)
+			_ = recF.Close()
+		}
+	}()
 	waiting := false
 	for ctx.Err() == nil {
 		pass := time.Now()
@@ -535,7 +567,7 @@ func (b *Broadcaster) workerLoop(ctx context.Context, _ *resourceguard.Throttle)
 		// Live Stream is on and nobody listens (no /live.wav client, no server, no LAN
 		// target): leave the feed closed. An open feed makes the hook copy every block out
 		// of the audio callback and this loop resample it: 7% of a core on an idle deck.
-		if ls == nil && feed == nil && b.hub.idle() {
+		if ls == nil && feed == nil && recF == nil && b.hub.idle() {
 			if input.f != nil {
 				input.f.Close()
 				input = pcmReader{buf: input.buf}
@@ -572,6 +604,11 @@ func (b *Broadcaster) workerLoop(ctx context.Context, _ *resourceguard.Throttle)
 		pcm := input.readFor(wait)
 		if out := p.step(pcm, time.Since(start)); out != nil {
 			b.hub.publish(out)
+			if recF != nil {
+				if n, err := recF.Write(out); err == nil {
+					recBytes += uint32(n)
+				}
+			}
 
 			if ls != nil {
 				_ = ls.Push(out)
@@ -707,16 +744,20 @@ func (p *pcmReader) readFor(wait time.Duration) []byte {
 	if err == io.EOF {
 		p.n = 0
 		if p.fifo {
-			if p.reopenIfReplaced() {
-				_ = p.f.SetReadDeadline(time.Now().Add(wait))
-				m, _ = p.f.Read(buf)
-			} else {
-				m = 0
+			// The hook can recreate its FIFO on restart. A descriptor for the
+			// old inode will otherwise keep returning EOF forever. Retry the
+			// configured path on the next capture tick if it was replaced.
+			opened, openErr := p.f.Stat()
+			current, pathErr := os.Stat(p.f.Name())
+			if openErr != nil || errors.Is(pathErr, os.ErrNotExist) ||
+				(pathErr == nil && !os.SameFile(opened, current)) {
+				_ = p.f.Close()
+				p.f = nil
 			}
-		} else {
-			_, _ = p.f.Seek(0, 0)
-			m, _ = p.f.Read(buf)
+			return nil
 		}
+		_, _ = p.f.Seek(0, 0)
+		m, _ = p.f.Read(buf)
 	}
 	total := p.n + max(m, 0)
 	whole := total &^ 3

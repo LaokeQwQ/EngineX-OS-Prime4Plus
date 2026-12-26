@@ -66,6 +66,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 		bitDepth, duration                 uint16
 		rating                             byte
 		analysisPath, comment, title, path string
+		dateAdded                          string
 	}
 	tracks := make([]trackRow, 0, trackCapacity)
 	type entry struct{ index, track uint32 }
@@ -106,6 +107,10 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 			}
 			if path == "" {
 				return nil
+			}
+			dateAdded, err := readTrackString(10)
+			if err != nil {
+				dateAdded = "" // only a list's sort order reads it: an odd value is no reason to refuse the export
 			}
 			// Row offsets do not encode sizes and the heap may have deleted holes.
 			// Hash through the last referenced string, excluding unrelated padding.
@@ -155,6 +160,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 				comment:      comment,
 				title:        title,
 				path:         path,
+				dateAdded:    dateAdded,
 			})
 		case 1, 4, 5, 13:
 			if len(b) < 5 {
@@ -313,7 +319,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 		if row.bpmRaw != 0 && row.bpmRaw != 0x7fffffff && row.bpmRaw != 0xffffffff && row.bpmRaw <= 100000 {
 			bpm = float64(row.bpmRaw) / 100
 		}
-		t := Track{ID: row.trackID, Path: row.path, AnalysisPath: row.analysisPath, Title: row.title, Comment: row.comment, Artist: artists[row.artistID], Album: albums[row.albumID], Genre: genres[row.genreID], Label: labels[row.labelID], Composer: artists[row.composerID], Remixer: artists[row.remixerID], Key: l.Keys[row.keyID], ArtworkPath: l.Artwork[row.artworkID], BPM: bpm, SampleRate: int(row.sampleRate), FileSize: int64(row.fileSize), Bitrate: int(row.bitrate), Year: int(row.year), BitDepth: int(row.bitDepth), Duration: float64(row.duration), Rating: int(row.rating), RecordHash: row.recordHash}
+		t := Track{ID: row.trackID, Path: row.path, AnalysisPath: row.analysisPath, Title: row.title, Comment: row.comment, Artist: artists[row.artistID], Album: albums[row.albumID], Genre: genres[row.genreID], Label: labels[row.labelID], Composer: artists[row.composerID], Remixer: artists[row.remixerID], Key: l.Keys[row.keyID], ArtworkPath: l.Artwork[row.artworkID], BPM: bpm, SampleRate: int(row.sampleRate), FileSize: int64(row.fileSize), Bitrate: int(row.bitrate), Year: int(row.year), BitDepth: int(row.bitDepth), Duration: float64(row.duration), ColorID: row.colorID, Rating: int(row.rating), RecordHash: row.recordHash, DateAdded: row.dateAdded}
 		normalizeParsedAudioMetadata(&t)
 		l.Tracks = append(l.Tracks, t)
 		knownTracks[t.ID] = true

@@ -49,11 +49,38 @@ type NFSFile struct {
 	MTime uint32 // seconds
 }
 
-type nfsPDBCache struct {
-	slot       byte
-	remotePath string
-	file       NFSFile
-	lib        *rekordbox.Library
+// NFSExport is one directory exported by a MOUNT v1 server (MOUNTPROC_EXPORT).
+type NFSExport struct {
+	Dir    string
+	UTF8   bool     // true when ex_dir was encoded as UTF-8/ASCII rather than Pioneer UTF-16LE
+	Groups []string // host/subnet access list entries from ex_groups
+}
+
+// NFSStatusError is a player's own word about a file it does not give, 2 for one that is not there.
+type NFSStatusError struct {
+	Path   string
+	Status uint32
+}
+
+func (e *NFSStatusError) Error() string {
+	return fmt.Sprintf("prolink: %s: NFS error %d", e.Path, e.Status)
+}
+
+// NFSAnswered is whether err is what the player said (no such medium, no such file) and not its silence.
+func NFSAnswered(err error) bool {
+	var mount *NFSMountError
+	var status *NFSStatusError
+	return errors.As(err, &mount) || errors.As(err, &status)
+}
+
+// NFSMountError is a non-zero MOUNT v1 status returned by mountd (for example 13 = NFSERR_ACCES).
+type NFSMountError struct {
+	Export string
+	Status uint32
+}
+
+func (e *NFSMountError) Error() string {
+	return fmt.Sprintf("prolink: mount %s failed (%d)", e.Export, e.Status)
 }
 
 // NFSClient reads files from one player. The zero Portmap means UDP 111. A nonzero
@@ -64,6 +91,7 @@ type NFSClient struct {
 	Portmap    int
 	SourcePort int
 	Timeout    time.Duration // per RPC attempt; default 1 s, three attempts
+	UTF8       bool          // encode MOUNT/LOOKUP names as UTF-8 instead of Pioneer UTF-16LE
 	portsMu    sync.Mutex
 	ports      map[uint32]int
 	pdbCache   *nfsPDBCache
@@ -77,6 +105,31 @@ func pioneerName(s string) []byte {
 		binary.LittleEndian.PutUint16(b[2*i:], v)
 	}
 	return b
+}
+
+func (c *NFSClient) encodeName(s string) []byte {
+	if c.UTF8 {
+		return []byte(s)
+	}
+	return pioneerName(s)
+}
+
+// decodeNFSName decodes an opaque dirpath/name from MOUNTPROC_EXPORT, reporting
+// whether the wire bytes were UTF-8/ASCII (utf8=true) or Pioneer UTF-16LE (utf8=false).
+func decodeNFSName(b []byte) (name string, utf8 bool) {
+	if len(b) == 0 {
+		return "", true
+	}
+	// Pioneer UTF-16LE paths are even-length and contain NUL high bytes for ASCII
+	// path characters ('/', '\', ':', drive letters). UTF-8 paths never contain an
+	// interior NUL byte (at most a single trailing C-string terminator).
+	if len(b)%2 == 0 {
+		hasInteriorNUL := bytes.IndexByte(b[:len(b)-1], 0) >= 0
+		if hasInteriorNUL || (len(b) == 2 && b[0] != 0 && b[1] == 0) {
+			return strings.TrimRight(decodeUTF16LE(b), "\x00"), false
+		}
+	}
+	return strings.TrimRight(string(b), "\x00"), true
 }
 
 type xdr struct{ bytes.Buffer }
@@ -284,6 +337,59 @@ func (c *NFSClient) port(ctx context.Context, prog, vers uint32) (int, error) {
 // NFSPort asks the portmapper where NFSv2 (UDP) listens: a cheap reachability probe.
 func (c *NFSClient) NFSPort(ctx context.Context) (int, error) { return c.port(ctx, rpcNFS, 2) }
 
+// Exports asks MOUNT v1 (MOUNTPROC_EXPORT, procedure 5) which directories the server exports.
+func (c *NFSClient) Exports(ctx context.Context) ([]NFSExport, error) {
+	mp, err := c.port(ctx, rpcMount, 1)
+	if err != nil {
+		return nil, err
+	}
+	r, err := c.call(ctx, mp, rpcMount, 1, 5, nil)
+	if err != nil {
+		return nil, err
+	}
+	const (
+		maxExports = 256
+		maxGroups  = 64
+	)
+	var out []NFSExport
+	for len(out) < maxExports {
+		more := r.u32()
+		if r.err != nil {
+			return nil, r.err
+		}
+		if more == 0 {
+			break
+		}
+		rawDir := r.opaque(1024)
+		if r.err != nil {
+			return nil, r.err
+		}
+		dir, isUTF8 := decodeNFSName(rawDir)
+		var groups []string
+		for len(groups) < maxGroups {
+			gmore := r.u32()
+			if r.err != nil {
+				return nil, r.err
+			}
+			if gmore == 0 {
+				break
+			}
+			rawGroup := r.opaque(255)
+			if r.err != nil {
+				return nil, r.err
+			}
+			grp, _ := decodeNFSName(rawGroup)
+			if grp != "" {
+				groups = append(groups, grp)
+			}
+		}
+		if dir != "" {
+			out = append(out, NFSExport{Dir: dir, UTF8: isUTF8, Groups: groups})
+		}
+	}
+	return out, nil
+}
+
 // Lookup mounts export ("/C/") and walks path ("/PIONEER/rekordbox/export.pdb").
 func (c *NFSClient) Lookup(ctx context.Context, export, path string) ([]byte, NFSFile, error) {
 	var file NFSFile
@@ -295,12 +401,15 @@ func (c *NFSClient) Lookup(ctx context.Context, export, path string) ([]byte, NF
 	if err != nil {
 		return nil, file, err
 	}
-	r, err := c.call(ctx, mp, rpcMount, 1, 1, (&xdr{}).opaque(pioneerName(export)).Bytes())
+	r, err := c.call(ctx, mp, rpcMount, 1, 1, (&xdr{}).opaque(c.encodeName(export)).Bytes())
 	if err != nil {
 		return nil, file, err
 	}
 	if st := r.u32(); r.err != nil || st != 0 {
-		return nil, file, fmt.Errorf("prolink: mount %s failed (%d)", export, st)
+		if r.err != nil {
+			return nil, file, r.err
+		}
+		return nil, file, &NFSMountError{Export: export, Status: st}
 	}
 	fh := r.fixed(fhSize)
 	if r.err != nil {
@@ -316,13 +425,13 @@ func (c *NFSClient) Lookup(ctx context.Context, export, path string) ([]byte, NF
 		}
 		args := &xdr{}
 		args.Write(fh)
-		args.opaque(pioneerName(name))
+		args.opaque(c.encodeName(name))
 		r, err := c.call(ctx, np, rpcNFS, 2, 4, args.Bytes())
 		if err != nil {
 			return nil, file, err
 		}
 		if st := r.u32(); r.err != nil || st != 0 {
-			return nil, file, fmt.Errorf("prolink: %s: NFS error %d", path, st)
+			return nil, file, &NFSStatusError{Path: path, Status: st}
 		}
 		fh = append([]byte(nil), r.fixed(fhSize)...)
 		attr := r.fixed(68)

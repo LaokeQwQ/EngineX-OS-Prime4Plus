@@ -7,12 +7,14 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -325,5 +327,354 @@ func TestBeatportStreamBecomesMP4(t *testing.T) {
 	}
 	if !bytes.Contains(out, []byte{0x05, 0x02, 0x12, 0x10}) { // AAC LC, 44.1 kHz, stereo
 		t.Fatal("missing AudioSpecificConfig")
+	}
+}
+
+// #459: supersedes #384's [Chart]-in-My-Playlists fallback. Playlists() returns
+// only the account's own playlists; charts, curated playlists, genres, and Top 100
+// tracks live under their own catalog endpoints.
+func TestBeatportPlaylistsDoesNotFallbackToChartsAndExposesCatalog(t *testing.T) {
+	chartsCalled := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/my/playlists/":
+			io.WriteString(w, `{"results":[]}`)
+		case "/catalog/charts/":
+			chartsCalled++
+			if r.URL.Query().Get("genre_id") == "5" {
+				io.WriteString(w, `{"results":[{"id":8,"name":"House Chart","track_count":10}]}`)
+				return
+			}
+			io.WriteString(w, `{"results":[{"id":7,"name":"Top 10","track_count":10}]}`)
+		case "/catalog/playlists/":
+			io.WriteString(w, `{"results":[{"id":99,"name":"Editorial Pick","track_count":12}]}`)
+		case "/catalog/playlists/99/tracks/":
+			io.WriteString(w, `{"results":[{"id":503,"name":"Curated Track","artists":[{"name":"DJ"}],"length_ms":180000}]}`)
+		case "/catalog/genres/":
+			io.WriteString(w, `{"results":[{"id":5,"name":"House"},{"id":11,"name":"Tech House"}]}`)
+		case "/catalog/tracks/top/100/":
+			io.WriteString(w, `{"results":[{"id":601,"name":"Global Hit","artists":[{"name":"A"}],"length_ms":200000}]}`)
+		case "/catalog/genres/5/top/100/":
+			io.WriteString(w, `{"results":[{"id":602,"name":"House Hit","artists":[{"name":"B"}],"length_ms":210000}]}`)
+		case "/my/account/":
+			io.WriteString(w, `{"id":1,"full_track_playback":false,"subscription":null}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{BaseURL: srv.URL, loaded: true, tok: BeatportToken{Access: "fixture"}}
+	ctx := context.Background()
+	lists, err := b.Playlists(ctx)
+	if err != nil {
+		t.Fatalf("Playlists: %v", err)
+	}
+	if chartsCalled != 0 {
+		t.Fatalf("chartsCalled = %d, want 0 during Playlists()", chartsCalled)
+	}
+	if len(lists) != 0 {
+		t.Fatalf("lists = %+v, want empty (no [Chart] fallback in My Playlists)", lists)
+	}
+	charts, err := b.Charts(ctx, "")
+	if err != nil || len(charts) != 1 || charts[0] != (Playlist{"chart:7", "Top 10", 10}) {
+		t.Fatalf("Charts('') = %+v %v", charts, err)
+	}
+	genreCharts, err := b.Charts(ctx, "5")
+	if err != nil || len(genreCharts) != 1 || genreCharts[0] != (Playlist{"chart:8", "House Chart", 10}) {
+		t.Fatalf("Charts('5') = %+v %v", genreCharts, err)
+	}
+	curated, err := b.CuratedPlaylists(ctx)
+	if err != nil || len(curated) != 1 || curated[0] != (Playlist{"curated:99", "Editorial Pick", 12}) {
+		t.Fatalf("CuratedPlaylists = %+v %v", curated, err)
+	}
+	curatedTracks, err := b.Tracks(ctx, "curated:99")
+	if err != nil || len(curatedTracks) != 1 || curatedTracks[0].ID != "503" {
+		t.Fatalf("Tracks('curated:99') = %+v %v", curatedTracks, err)
+	}
+	genres, err := b.Genres(ctx)
+	if err != nil || len(genres) != 2 || genres[0] != (BeatportGenre{ID: "5", Name: "House"}) {
+		t.Fatalf("Genres = %+v %v", genres, err)
+	}
+	topAll, err := b.TopTracks(ctx, "")
+	if err != nil || len(topAll) != 1 || topAll[0].ID != "601" {
+		t.Fatalf("TopTracks('') = %+v %v", topAll, err)
+	}
+	topGenre, err := b.TopTracks(ctx, "5")
+	if err != nil || len(topGenre) != 1 || topGenre[0].ID != "602" {
+		t.Fatalf("TopTracks('5') = %+v %v", topGenre, err)
+	}
+	canStream, known := b.AccountCanStream(ctx)
+	if !known || canStream {
+		t.Fatalf("AccountCanStream = (%t, %t), want (false, true)", canStream, known)
+	}
+}
+
+// #451: an in-flight Beatport token refresh on slow/offline boot must never hold
+// b.mu and stall Ready(), Token(), SetToken(), or Forget(); nor may a stale
+// refresh overwrite a newer login saved via SetToken().
+func TestBeatportRefreshDoesNotBlockReadyTokenOrSetToken(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			close(refreshStarted)
+			<-releaseRefresh
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "stale-refreshed",
+				"refresh_token": "stale-refresh-tok",
+				"expires_in":    3600,
+			})
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Warmup"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{
+		BaseURL: srv.URL,
+		HTTP:    srv.Client(),
+		Path:    filepath.Join(t.TempDir(), "beatport.json"),
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "expired-access",
+		Refresh: "old-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(context.Background())
+		done <- err
+	}()
+
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+
+	// Ready(), Token(), and SetToken() must NOT block while refresh is in flight.
+	nonBlocking := make(chan struct{})
+	go func() {
+		defer close(nonBlocking)
+		if !b.Ready() {
+			t.Errorf("Ready() = false during in-flight refresh")
+		}
+		if got := b.Token().Access; got != "expired-access" {
+			t.Errorf("Token().Access = %q, want expired-access", got)
+		}
+		if err := b.SetToken(BeatportToken{
+			Access:  "fresh-login-token",
+			Refresh: "fresh-refresh",
+			Expiry:  time.Now().Add(time.Hour),
+		}); err != nil {
+			t.Errorf("SetToken failed: %v", err)
+		}
+	}()
+
+	select {
+	case <-nonBlocking:
+	case <-time.After(2 * time.Second):
+		close(releaseRefresh)
+		<-done
+		t.Fatal("Ready()/Token()/SetToken() blocked while Beatport token refresh was in flight (#451)")
+	}
+
+	close(releaseRefresh)
+	if err := <-done; err != nil {
+		t.Fatalf("Playlists returned unexpected error: %v", err)
+	}
+	// Stale refresh must NOT clobber the newer SetToken() login.
+	if got := b.Token().Access; got != "fresh-login-token" {
+		t.Fatalf("stale refresh overwrote newer SetToken login: got %q, want fresh-login-token", got)
+	}
+}
+
+// #451 P3: a 400/401 failure on an in-flight stale refresh must not mask a newer
+// token installed concurrently via SetToken().
+func TestBeatportRefresh401DoesNotMaskConcurrentSetToken(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			close(refreshStarted)
+			<-releaseRefresh
+			w.WriteHeader(http.StatusUnauthorized)
+		case "/my/playlists/", "/catalog/my/playlists/", "/catalog/charts/":
+			if r.Header.Get("Authorization") != "Bearer fresh-after-401" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{map[string]any{"id": 1, "name": "Recovered"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{
+		BaseURL: srv.URL,
+		HTTP:    srv.Client(),
+		Path:    filepath.Join(t.TempDir(), "beatport.json"),
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "expired-access",
+		Refresh: "revoked-refresh",
+		Expiry:  time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(context.Background())
+		done <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
+	if err := b.SetToken(BeatportToken{
+		Access:  "fresh-after-401",
+		Refresh: "fresh-refresh",
+		Expiry:  time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseRefresh)
+	if err := <-done; err != nil {
+		t.Fatalf("expected Playlists to use concurrent fresh SetToken instead of stale 401: %v", err)
+	}
+}
+
+// #451: a second caller waiting for an in-flight Beatport token refresh must
+// unblock immediately when its context expires instead of piling up behind a
+// non-cancellable mutex.
+func TestBeatportRefreshRespectsContextCancellation(t *testing.T) {
+	refreshStarted := make(chan struct{})
+	releaseRefresh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/o/token/":
+			select {
+			case <-refreshStarted:
+			default:
+				close(refreshStarted)
+			}
+			<-releaseRefresh
+			json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "new-tok",
+				"refresh_token": "new-ref",
+				"expires_in":    3600,
+			})
+		case "/my/playlists/":
+			json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{BaseURL: srv.URL, HTTP: srv.Client(), Path: filepath.Join(t.TempDir(), "bp.json")}
+	if err := b.SetToken(BeatportToken{Access: "old", Refresh: "r1", Expiry: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(context.Background())
+		firstDone <- err
+	}()
+	select {
+	case <-refreshStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first refresh did not start")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := b.Playlists(ctx)
+		secondDone <- err
+	}()
+
+	select {
+	case err := <-secondDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("second caller err = %v, want DeadlineExceeded", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		close(releaseRefresh)
+		<-firstDone
+		t.Fatal("second caller blocked behind stalled Beatport refresh despite canceled context (#451)")
+	}
+	close(releaseRefresh)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first caller failed: %v", err)
+	}
+}
+
+// #451: Verify must make a single lightweight request (per_page=1&page=1) without
+// paginating all user playlists or falling back to catalog charts.
+func TestBeatportVerifyDoesNotPaginateOrFallbackToCharts(t *testing.T) {
+	var listCalls, chartCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/my/playlists/":
+			listCalls.Add(1)
+			if r.URL.Query().Get("per_page") != "1" || r.URL.Query().Get("page") != "1" {
+				t.Errorf("unexpected Verify query: %v", r.URL.Query())
+			}
+			io.WriteString(w, `{"results":[],"next":"/my/playlists/?page=2","count":100}`)
+		case "/catalog/charts/":
+			chartCalls.Add(1)
+			io.WriteString(w, `{"results":[{"id":7,"name":"Chart","track_count":10}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	b := &Beatport{BaseURL: srv.URL, HTTP: srv.Client(), loaded: true, tok: BeatportToken{Access: "tok"}}
+	if err := b.Verify(context.Background()); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if got := listCalls.Load(); got != 1 {
+		t.Fatalf("listCalls = %d, want 1", got)
+	}
+	if got := chartCalls.Load(); got != 0 {
+		t.Fatalf("chartCalls = %d, want 0", got)
+	}
+}
+
+// #459: HTTP 403 on /catalog/tracks/{id}/stream/ surfaces ErrBeatportSubscriptionRequired.
+func TestBeatportSaveStream403ReturnsSubscriptionRequired(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/catalog/tracks/42/stream/" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	b := &Beatport{BaseURL: srv.URL, HTTP: srv.Client(), loaded: true, tok: BeatportToken{Access: "free-tok"}}
+	f, err := os.Create(filepath.Join(t.TempDir(), "out.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	err = b.SaveStream(context.Background(), "42", f)
+	if !errors.Is(err, ErrBeatportSubscriptionRequired) {
+		t.Fatalf("SaveStream err = %v, want ErrBeatportSubscriptionRequired", err)
 	}
 }

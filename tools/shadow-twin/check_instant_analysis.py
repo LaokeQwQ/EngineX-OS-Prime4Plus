@@ -31,15 +31,18 @@ def row(side, filename, analysed_only=False):
     db = db_path(side)
     if not db.is_file():
         return None
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-        return conn.execute(
-            "SELECT t.id,t.path,p.trackData,p.overviewWaveFormData,p.beatData,p.quickCues,p.loops, "
-            "t.isAnalyzed,t.isBeatGridLocked,t.bpm,t.bpmAnalyzed "
-            "FROM Track t JOIN PerformanceData p ON t.id=p.trackId WHERE t.filename=?"
-            + (" AND t.isAnalyzed=1" if analysed_only else "")
-            + " ORDER BY t.id DESC LIMIT 1",
-            (filename,),
-        ).fetchone()
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            return conn.execute(
+                "SELECT t.id,t.path,p.trackData,p.overviewWaveFormData,p.beatData,p.quickCues,p.loops, "
+                "t.isAnalyzed,t.isBeatGridLocked,t.bpm,t.bpmAnalyzed "
+                "FROM Track t JOIN PerformanceData p ON t.id=p.trackId WHERE t.filename=?"
+                + (" AND t.isAnalyzed=1" if analysed_only else "")
+                + " ORDER BY t.id DESC LIMIT 1",
+                (filename,),
+            ).fetchone()
+    except sqlite3.OperationalError:  # Engine is writing: no answer yet
+        return None
 
 
 def wait_for(fn, timeout=85, label="sandbox state"):
@@ -1035,7 +1038,8 @@ def main():
     wait_for(lambda: (r := row("B", "track-b.wav")) and r[7] == 1, label="B stock Deck 2 analysis")
     log = analyzer_log("B")
     assert "installed" in log, log
-    for needle in ("track-a.wav", "stock-usb-", "rb-od-", "rb-mdb-", "ProLink ", "stream-"):
+    # The hook's own lines name features too ("installed ... stream-ov"): look for the tracks' names.
+    for needle in ("track-a.wav", "stock-usb-", "rb-od-", "rb-mdb-", "ProLink ", "Test Artist - stream-"):
         assert needle not in log, f"shadow track {needle!r} entered OfflineAnalyzer:\n{log}"
     print("PASS: all 5 sources x 4 request times (20/20) + baseline + paused-follow replayed with 0 OfflineAnalyzer, 0 404s, 1 fill each, and full-height overviews")
 

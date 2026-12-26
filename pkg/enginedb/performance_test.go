@@ -272,14 +272,20 @@ func TestEncodePerformanceMP3StartOffsetAndClamping(t *testing.T) {
 			}
 			wantB0 := float64(firstBeatMS)*float64(sr)/1000 - float64(tc.offset)
 			wantStep := 0.5 * float64(sr)
+			off := 17
 			for g := 0; g < 2; g++ {
-				base := 17 + g*(8+3*24) + 8
+				n := int(binary.BigEndian.Uint64(beats[off:]))
+				off += 8
+				base := off
 				b0 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base:]))
-				b1 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+24:]))
-				b2 := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+48:]))
+				end := math.Float64frombits(binary.LittleEndian.Uint64(beats[base+24:]))
+				next := binary.LittleEndian.Uint32(beats[base+16:])
+				b1 := b0 + (end-b0)/float64(next)
+				b2 := b0 + 2*(end-b0)/float64(next)
 				if math.Abs(b0-wantB0) > 1e-6 || math.Abs((b1-b0)-wantStep) > 1e-6 || math.Abs((b2-b1)-wantStep) > 1e-6 {
 					t.Fatalf("sr=%d %s grid %d: got (%v, %v, %v), want b0=%v step=%v", sr, tc.name, g, b0, b1, b2, wantB0, wantStep)
 				}
+				off += n * 24
 			}
 			// Negative first anchor (e.g. 50ms*44.1 - 2257 = -52 samples) must pass Engine display validation.
 			if _, err := enginedb.ParseDisplayPerformance(p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {

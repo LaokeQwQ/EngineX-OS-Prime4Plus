@@ -1,6 +1,7 @@
 /* Engine's own Stems row inside the rekordbox Three Folders (stems_folder_row.h).
  *
- * Native armhf on the build host (the header reads 32-bit Qt layouts):
+ * Native on the build host, both ways (the header reads Qt's 32-bit and 64-bit layouts):
+ *   gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o /tmp/test_stems_folder_row64
  *   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o /tmp/test_stems_folder_row
  *   /tmp/test_stems_folder_row [<5.4.0 Engine> <5.4.0-sclive4 Engine>]
  * With the two stock Engines it also checks the hook's sites in them (first 8 bytes, the literal
@@ -16,31 +17,32 @@
 
 #include "stems_folder_row.h"
 
-#if !defined(__arm__)
-#error armhf test: the stub test runs A32 code and the header reads 32-bit layouts
-#endif
-
-/* Fake QtCore: a variant keeps its payload at +0 (a QString inline, as Qt does for 12 bytes), the
- * is_shared bit at +16 like Qt, and a fake type tag at +24 that v_type returns. */
+/* Fake QtCore: a variant keeps its payload at +0 (a QString inline, as Qt does for three pointers), and behind it, as Qt
+ * does (+16 on 32-bit, +24 on 64-bit), one word: the is_shared and is_null bits and the type, here a tag v_type returns. */
 enum { T_NULL, T_INT, T_UINT, T_STRING };
 static const int fake_types[4];
 #define TYPE_OF(t) ((const void *)&fake_types[t])
 static int v_live; // variants made and not freed (copies of item roles count too)
 
-static void set_bits(sfr_variant *v, uint32_t bits) { memcpy(v->b + 16, &bits, 4); }
-static void set_tag(sfr_variant *v, int t) {
-    const void *p = TYPE_OF(t);
-    memcpy(v->b + 24, &p, sizeof p);
+enum { BITS_AT = sizeof(void *) == 8 ? 24 : 16 };
+_Static_assert(BITS_AT + sizeof(uintptr_t) <= sizeof(sfr_variant), "a variant's last word");
+static void set_word(sfr_variant *v, uintptr_t keep, uintptr_t set) {
+    uintptr_t w;
+    memcpy(&w, v->b + BITS_AT, sizeof w);
+    w = (w & keep) | set;
+    memcpy(v->b + BITS_AT, &w, sizeof w);
 }
+static void set_bits(sfr_variant *v, uintptr_t bits) { set_word(v, ~(uintptr_t)3, bits); }
+static void set_tag(sfr_variant *v, int t) { set_word(v, 3, (uintptr_t)TYPE_OF(t)); }
 static void f_int(sfr_variant *v, int x) {
     memset(v, 0, sizeof *v);
     memcpy(v->b, &x, 4);
     set_tag(v, T_INT);
     v_live++;
 }
-static void f_uint(sfr_variant *v, unsigned x) {
+static void f_uint(sfr_variant *v, size_t x) {
     memset(v, 0, sizeof *v);
-    memcpy(v->b, &x, 4);
+    memcpy(v->b, &x, sizeof x);
     set_tag(v, T_UINT);
     v_live++;
 }
@@ -55,12 +57,12 @@ static void f_free(sfr_variant *v) {
     memset(v, 0xa5, sizeof *v);
 }
 static const void *f_type(const sfr_variant *v) {
-    const void *p;
-    memcpy(&p, v->b + 24, sizeof p);
-    return p;
+    uintptr_t w;
+    memcpy(&w, v->b + BITS_AT, sizeof w);
+    return (const void *)(w & ~(uintptr_t)3);
 }
-static unsigned f_hash(intptr_t size, const uint16_t *data, unsigned seed) {
-    unsigned h = 2166136261u ^ seed;
+static size_t f_hash(intptr_t size, const uint16_t *data, size_t seed) {
+    size_t h = 2166136261u ^ seed;
     for (intptr_t i = 0; i < size; i++) h = (h ^ data[i]) * 16777619u;
     return h;
 }
@@ -99,7 +101,7 @@ static void f_set(void *item, int role, const sfr_variant *value) {
 }
 
 static struct sfr_qt fake_qt(void) {
-    struct sfr_qt qt = {.get = f_get, .set = f_set, .v_int = f_int, .v_uint = f_uint, .v_string = f_string, .v_free = f_free,
+    struct sfr_qt qt = {.get = f_get, .set = f_set, .v_int = f_int, .v_hash = f_uint, .v_string = f_string, .v_free = f_free,
                         .v_type = f_type, .string_type = TYPE_OF(T_STRING), .hash = f_hash};
     return qt;
 }
@@ -151,9 +153,9 @@ static void test_prepare(void) {
     const struct sfr_qstring *s = sfr_string_of(&qt, &qt.title);
     assert(s && s->size == SFR_TITLE_LEN && !memcmp(s->ptr, sfr_title, 10));
     int t;
-    unsigned h;
+    size_t h;
     memcpy(&t, qt.type.b, 4);
-    memcpy(&h, qt.title_hash.b, 4);
+    memcpy(&h, qt.title_hash.b, sizeof h);
     assert(t == SFR_STEMS_TYPE && f_type(&qt.type) == TYPE_OF(T_INT));
     assert(h == f_hash(SFR_TITLE_LEN, sfr_title, 0) && f_type(&qt.title_hash) == TYPE_OF(T_UINT));
     assert(v_live == 3); // the three kept values live as long as Engine
@@ -195,8 +197,8 @@ static void test_marker_made(void) {
     assert(sfr_rows_made == before + 1);
     assert(int_of(&it, SFR_TYPE_ROLE) == SFR_STEMS_TYPE);
     assert(string_is(&it, SFR_TITLE_ROLE, sfr_title, SFR_TITLE_LEN));
-    unsigned h;
-    memcpy(&h, find(&it, SFR_TITLE_HASH_ROLE)->b, 4);
+    size_t h;
+    memcpy(&h, find(&it, SFR_TITLE_HASH_ROLE)->b, sizeof h);
     assert(h == f_hash(SFR_TITLE_LEN, sfr_title, 0));
     // Its own name and list id stay what m.db says: Engine's refresh knows the row by them.
     assert(string_is(&it, SFR_NAME_ROLE, sfr_marker, SFR_MARKER_LEN));
@@ -300,7 +302,8 @@ static void test_shared_string(void) {
     assert(sfr_after_make(&qt, &it) && int_of(&it, SFR_TYPE_ROLE) == SFR_STEMS_TYPE);
 }
 
-// The 5.4.0 constructors start with a literal-pool load: the stub must load the same word and go on
+#if defined(__arm__)
+// The 5.4.0 armhf constructors start with a literal-pool load: the stub must load the same word and go on
 // at entry + 8. Built and run for real: ldr r0,[pc,#4]; add r0,r0,#1; bx lr; .word 0x12345678.
 static void test_pc_literal_stub(void) {
     uint32_t *fn = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -372,6 +375,7 @@ static void check_engine(const char *path, const struct sfr_site *s) {
     printf("ok: %s sites in %s\n", s->engine, path);
     free(elf);
 }
+#endif
 
 int main(int argc, char **argv) {
     test_prepare();
@@ -380,6 +384,7 @@ int main(int argc, char **argv) {
     test_other_rows_untouched();
     test_refresh_keeps_stems();
     test_shared_string();
+#if defined(__arm__)
     test_pc_literal_stub();
     if (argc == 2) {
         check_engine(argv[1], &sfr_sites[1]);
@@ -389,6 +394,12 @@ int main(int argc, char **argv) {
     } else {
         printf("note: no stock Engines given, site bytes not checked\n");
     }
+#else
+    (void)argc, (void)argv; // the 64-bit sites are checked in test_az04_hook.c
+#if !defined(__aarch64__)
+    (void)sfr_pc_literal_stub; // 32-bit ARM's: on x86 the header has it and nothing calls it
+#endif
+#endif
     printf("test_stems_folder_row: all passed\n");
     return 0;
 }

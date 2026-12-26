@@ -22,14 +22,12 @@
  * Cost: one role read and compare for each item Engine makes (tree build at insert, a folder's
  * refresh after an edit) and for each title or type it sets; nothing while playing or browsing.
  *
- * Included by engine_ui_hook.c (armhf: 5.4.0 and 5.4.0-sclive4) and by test_stems_folder_row.c. */
+ * Included by engine_ui_hook.c (every Engine) and by test_stems_folder_row.c. */
 #ifndef ENGINEX_STEMS_FOLDER_ROW_H
 #define ENGINEX_STEMS_FOLDER_ROW_H
 
 #include <stdint.h>
 #include <string.h>
-
-_Static_assert(sizeof(void *) == 4, "stems_folder_row.h reads 32-bit Qt 6.7 layouts (armhf Engines only)");
 
 enum {
     SFR_NAME_ROLE = 0,       // the list's name: m.db's title, "®©Stems©®" on the root Stems row
@@ -39,11 +37,13 @@ enum {
     SFR_STEMS_TYPE = 5,      // ListsModel.Stemslist
 };
 
-// Qt 6.7 on 32-bit ARM: a QVariant is 24 bytes, 8-aligned (12 bytes of inline data or a pointer to
-// shared data, then the is_shared / is_null / type bits at +16). Kept larger here, never smaller.
+// Qt 6.7's QVariant, 8-aligned: three pointers of inline data or a pointer to shared data, then the is_shared /
+// is_null / type bits. 24 bytes with the bits at +16 on 32-bit ARM (kept larger here, never smaller), 32 bytes with
+// them at +24 on 64-bit.
 typedef struct {
     _Alignas(8) unsigned char b[32];
 } sfr_variant;
+enum { SFR_VARIANT_BITS = sizeof(void *) == 8 ? 24 : 16 };
 
 // Qt 6's QString: {QArrayData *d, char16_t *ptr, qsizetype size}; d is NULL for static data.
 struct sfr_qstring {
@@ -57,6 +57,7 @@ static const uint16_t sfr_title[] = {'S', 't', 'e', 'm', 's', 0};
 #define SFR_MARKER_LEN 6
 #define SFR_TITLE_LEN 5
 
+#if !defined(__aarch64__)
 // DatabaseModelItem's constructor (item, roles, parent; it returns the item, as ARM constructors
 // do), its role setter (item, role, const QVariant &) and its role getter (QVariant out, item, role)
 // in each 5.4.0 armhf Engine. The first 8 bytes of each must match; the constructor starts with a
@@ -90,6 +91,7 @@ static int sfr_pc_literal_stub(uint32_t code[5], uintptr_t entry) {
     code[4] = *(const uint32_t *)literal;
     return 1;
 }
+#endif
 
 struct sfr_qt {
     // Engine: DatabaseModelItem's role getter (returns a QVariant) and the original role setter.
@@ -97,12 +99,12 @@ struct sfr_qt {
     void (*set)(void *item, int role, const sfr_variant *value);
     // QtCore
     void (*v_int)(sfr_variant *self, int value);
-    void (*v_uint)(sfr_variant *self, unsigned value);
+    void (*v_hash)(sfr_variant *self, size_t value); // the size_t a title hash is kept as: uint or ulong
     void (*v_string)(sfr_variant *self, const struct sfr_qstring *value);
     void (*v_free)(sfr_variant *self);
     const void *(*v_type)(const sfr_variant *self); // QVariant::metaType(): its interface pointer
     const void *string_type;                        // QMetaTypeInterfaceWrapper<QString>::metaType
-    unsigned (*hash)(intptr_t size, const uint16_t *data, unsigned seed); // qHash(QStringView, seed)
+    size_t (*hash)(intptr_t size, const uint16_t *data, size_t seed); // qHash(QStringView, seed)
     // What a marker row is given, made once by sfr_prepare.
     sfr_variant type, title, title_hash;
     int ready;
@@ -112,7 +114,7 @@ struct sfr_qt {
 static const struct sfr_qstring *sfr_string_of(const struct sfr_qt *qt, const sfr_variant *v) {
     if (qt->v_type(v) != qt->string_type) return NULL;
     uint32_t bits;
-    memcpy(&bits, v->b + 16, sizeof bits);
+    memcpy(&bits, v->b + SFR_VARIANT_BITS, sizeof bits);
     if (bits & 1u) { // is_shared: the value lives in a PrivateShared {ref, offset}
         const unsigned char *shared;
         int32_t offset;
@@ -126,7 +128,7 @@ static const struct sfr_qstring *sfr_string_of(const struct sfr_qt *qt, const sf
 // Builds the three values a marker row is given, and checks the QVariant layout this file reads on
 // a value it made itself. 0: leave Engine alone.
 static int sfr_prepare(struct sfr_qt *qt) {
-    if (!qt->get || !qt->set || !qt->v_int || !qt->v_uint || !qt->v_string || !qt->v_free || !qt->v_type ||
+    if (!qt->get || !qt->set || !qt->v_int || !qt->v_hash || !qt->v_string || !qt->v_free || !qt->v_type ||
         !qt->string_type || !qt->hash)
         return 0;
     const struct sfr_qstring title = {NULL, sfr_title, SFR_TITLE_LEN};
@@ -137,7 +139,7 @@ static int sfr_prepare(struct sfr_qt *qt) {
         return 0;
     }
     qt->v_int(&qt->type, SFR_STEMS_TYPE);
-    qt->v_uint(&qt->title_hash, qt->hash(SFR_TITLE_LEN, sfr_title, 0));
+    qt->v_hash(&qt->title_hash, qt->hash(SFR_TITLE_LEN, sfr_title, 0));
     qt->ready = 1;
     return 1;
 }

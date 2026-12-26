@@ -97,16 +97,16 @@ if [ -f "$R/tmp/engine-quit-reason" ]; then cp "$R/tmp/engine-quit-reason" "$W/q
 mkdir -p "$W/qrc-$lang"
 cp -a "$R/tmp/qrc-dump/." "$W/qrc-$lang/"
 grep -aE 'X171 (CONFIG|PROPERTY|PAGE|INPUTS|SELECTOR|PASS|ERROR|DONE)' "$W/engine-$lang.log" | cut -c1-200 | sed -n '1,40p'  # sed reads all input: head would SIGPIPE grep under pipefail
-! grep -aq 'X171 ERROR|' "$W/engine-$lang.log"
+if grep -a 'X171 ERROR|' "$W/engine-$lang.log" >&2; then exit 1; fi
 grep -aq 'X171 DONE|PASS|' "$W/engine-$lang.log"
 if [ "${X171_LIVE_AUDIO:-0}" = 1 ]; then
     grep -aE 'X171 (ALSA_OPEN|ALSA_START|AUDIO|BOOT|LIVE)' "$W/engine-$lang.log" | cut -c1-200 | head -n 20
     grep -aq 'X171 AUDIO_DONE|PASS|' "$W/engine-$lang.log"
-    ! grep -aq 'X171 AUDIO_DONE|FAIL|' "$W/engine-$lang.log"
+    if grep -a 'X171 AUDIO_DONE|FAIL|' "$W/engine-$lang.log" >&2; then exit 1; fi
     printf '%s SCLIVE_AUX_LIVE_AUDIO_PASS\n' "$lang"
     exit
 fi
 grep -aq 'X171 BUFFER_DONE|PASS|' "$W/engine-$lang.log"
-! grep -aq 'X171 BUFFER_DONE|FAIL|' "$W/engine-$lang.log"
+if grep -a 'X171 BUFFER_DONE|FAIL|' "$W/engine-$lang.log" >&2; then exit 1; fi
 grep -aE 'X171 (BUFFER|LANGUAGE)' "$W/engine-$lang.log" | cut -c1-200 | head -n 6
 printf '%s SCLIVE_AUX_NATIVE_PASS\n' "$lang"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end two-instance SC5000 ARM sandbox proof for deck-share acceptance 1, 2, 3.
 
-Runs inside SHADOW_TWIN_WORK=/var/tmp/deck-share-twin on Oracle-Batam-arm with:
+Runs inside SHADOW_TWIN_WORK=/var/tmp/deck-share-twin on an ARM build host with:
 - Real armhf Engine 5.3.0 + libengine-ui-hook.so + alsa-null-fixture.so + enginex-suite + UI packs
 - Isolated 3rd netns deck-share-srv (192.168.200.10) hosting real rclone serve webdav,
   real Samba smbd, and mock streaming endpoints for Deezer, NetEase, Spotify, Apple Music, SoundCloud
@@ -608,7 +608,7 @@ def fetch_first_playable(side: str, scope: str) -> tuple[bytes, str]:
     for pl in playlists:
         title = pl.get("title", "")
         uuid = pl.get("uuid", "")
-        if title in ("SP Linked Set", "Liked Tracks & Sets（我点赞的音乐）") or uuid == "enginex-hint":
+        if title in ("SP Linked Set", "Liked Tracks & Sets", "我点赞的音乐") or uuid == "enginex-hint":
             continue
         st, raw_tr = ns_http(side, "GET", f"/v1/playlists/{urllib.parse.quote(uuid, safe='')}/tracks?limit=50&offset=0")
         assert st == 200, f"tracks {scope} {uuid}: HTTP {st} {raw_tr}"

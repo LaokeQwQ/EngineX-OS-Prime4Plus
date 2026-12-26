@@ -17,8 +17,23 @@ separate NetEase/Spotify/Deezer sources and removal of the improper-eject prompt
 > per-channel Color FX (Sweep FX knob), PRIME 4 Beat FX selection, and native
 > Transition FX. Legacy `hifi_output=1` entries in `settings.conf` are silently ignored.
 
+> **Memory of the hook**: Engine locks every mapping of its process, so a static table costs
+> its whole size on every deck from the start, used or not. A table that only a feature needs
+> is a pointer: a normal thread fills it with `sc_mem_take()` (`hook_mem.h`) when the feature is
+> first used and publishes it to the audio thread afterwards. `build.sh` refuses a hook with
+> more than 1 MiB of static memory and names the largest tables; threads of the hook start with
+> `start_thread()`, which gives them a 320 KiB stack.
+
     python3 build_packs.py --qrc <extracted qrc> --out out/ui-packs
     # unpack out/ui-packs.tar.gz into /data/enginex/ui on the deck
+
+`--out` holds every language whole. The archive, and with it the deck, holds English whole and for each other language
+only `packs/<language>/from-en.delta`, what its files have in place of the English texts (`pack_delta.py` describes the
+file and turns an archive into whole packs again: `pack_delta.py expand`). The hook puts a file together when Engine
+registers its resources, checks it against the content stamp, and Engine gets the same bytes as from a whole pack. A file
+in the language's own folder counts only where the English pack has none (an installer may leave an older, whole pack
+there); a difference that does not fit shows the English file. After a change here run
+`tools/az01-packer/pack-tree-sandbox.sh` (what the real Engine is handed, old against new).
 
 `--dev` adds an eval/screenshot harness; it also needs
 `QML_XHR_ALLOW_FILE_READ=1` and must never ship.
@@ -110,6 +125,9 @@ alive on 4-core decks are never switched off.
 | `vendor-update-block` | `autoupdate.airmusictech.com` resolves again |
 | `thread-tuning` | thread priorities and CPU sets of Engine's background threads and OfflineAnalyzer |
 | `alsa-timestamp` | ALSA keeps a GETTIMEOFDAY timestamp request |
+| `stagelinq-wlan` | SC LIVE 4 only: Engine's StageLinQ beacon sender and its address filter skip `wl*` interfaces again (stock: only Ethernet and loopback), so a deck without a USB network adapter announces no StageLinQ |
+| `stagelinq-timeout` | SC LIVE 4 only: Engine drops a StageLinQ peer 5 s after its last announcement again (stock) instead of the chosen `StageLinQ Timeout` (10, 15, 20 or 30 s; `stagelinq_timeout=` in `settings.conf`, read when Engine starts), so a few-second WLAN stall on the deck disconnects apps. At the default 5 s the site stays stock either way |
+| `link-tcp` | #360: Engine's `connect`/`accept`/`accept4` TCP sockets keep stock OS keepalive and timeout defaults instead of `SO_KEEPALIVE` (`15 s` / `5 s` × `4`) and `TCP_USER_TIMEOUT` (`30 s`), and Engine Link's clock stream again starts its first read after the call (stock; Engine can crash when the other unit's network drops) |
 | `ui-packs` | the QML packs: stock Engine UI (settings that only exist in the packs disappear) |
 | `shadow-paused-follow` | a shadow deck stays paused and Engine's waveform line follows the source deck's position feed on every verified generation; reported off on an Engine without a verified site; off: the shadow deck plays muted as before |
 | `mount-hook` | second-generation `/data`-bundle `*-Update.img` installs: no edisksd preload and no boot-time stick conversion. The Engine hook ignores the name |
@@ -117,6 +135,11 @@ alive on 4-core decks are never switched off.
 | `deemixd` | service, after a reboot: the Deezer download queue does not start (console Deezer jobs and Deezer tracks through the gateway) |
 | `internal-heal` | at the next Engine start: `engine-ui-guard` no longer rebuilds the internal library's `m.db` without reserved page bytes. Engine 5.4.0 cannot attach other libraries to an `m.db` that reserves them (a `.recover`ed copy). The Engine hook ignores the name |
 | `drive-protect` | Engine's own copy of a loaded local track (`Profile → Safety → Drive Removal Protection`): enforces `/data` headroom and keeps playing cached tracks on `Eject anyway` or surprise drive pulls |
+| `lc6000-usb-hub` | #436: allows up to two Denon LC6000 controllers through a powered USB hub on `JP21` (SC LIVE 4), `JP21X`, `JP22`, `JC11` (PRIME 4) and `JC11S` (PRIME 4+) by rewriting hub-downstream ALSA sysfs `readlink` paths to the stock rear-port topology; off restores stock direct-port rejection |
+| `track-gain` | Track Gain on Load (Gen-2 armhf 5.4.0-sclive4 Engine, boards with a row in `sc_tg_boards` of `trackgain.h`; the Gen-1 5.4.0 boards JC11, JC16, JP11, NH08 have rows in `sc_tg_boards_gen1` and the Engine sites, but stay OFF until a deck test (`SC_TG_GEN1_ENABLED` 0: enable after a deck test); not AZ04 and not the standalone players; it patches the Engine only when `track_gain=` is not off as Engine starts, `live=track-gain` in `/run/enginex/hook-features` says so, and turning the setting on otherwise asks for an Engine restart; hardware-tested on the SC LIVE 4 only): when a track is loaded, the deck's mixer channel gets a fixed gain so the track sits at -9 LUFS plus the chosen level (0, -3, -6 dB) with the LEVEL trim at the printed "0" mark; the trim works on top. A track with no loudness reading is estimated from its overview at once; stream-sync then measures the file in the background (`POST /v1/enginex/trackgain` queues it, the console's `Analyze loudness` button queues every local track: `/v1/enginex/trackgain/backfill`; one worker, on CPU 3) and the gain moves to the measured value only while the deck is stopped. For that the load tick also sends the deck's play state (`play=0|1|2`: stopped, playing or a moving position, loading) with the load, on a change and every 2 s, and stays on with the option `Off` while a backfill runs (`trackGainWatch` in `/v1/enginex/ui`, play state only). The hook writes the Fader's second multiplier and calls its smoother from the settings poll thread (no work on the audio thread). A gain applies only to a track loaded in this Engine process: each feed record carries its post time (`posted_ns`, CLOCK_MONOTONIC) and the hook ignores records posted before it loaded (`/run` outlives Engine). From the same thread it publishes, only when it changes, what it applied to each channel in `/run/enginex/track-gain-applied` (4 records of 32 bytes: dB applied, ceiling, feed serial; `sc_tg_applied` in `trackgain.h`); the console pairs it with the state of the measurement in `GET /v1/enginex/trackgain/status`, and the deck header's badge (second row, after the bar / LEAD indicator) shows it: grey and pulsing while measuring, white measured, orange estimate (`~` when no measurement can come). Boards of the `5.4.0-sclive4` Engine only: `JP21`, `JP20`, `JC11S`, `JP11S`, `NH08S`, `NH10`, rows of `sc_tg_boards` in `trackgain.h` (per board: PK LED level and trim gain at the printed "0" mark); hardware-tested on `JP21` only. Off: stock channels |
+| `input-wait` | PRIME 4, PRIME 4+, PRIME 2, PRIME GO and PRIME GO+: the start waits five seconds for the sound input again, as stock (Engine's input thread sleeps five seconds before it starts the input, and the start waits for it; with the feature the start goes on, the input still comes after its five seconds) |
+| `sync-phase` | All models: after a jump of the master (hot cue, beat jump, a loop's end), and by chance after SYNC or MASTER, synced decks play one block of sound late again, 9.4 ms on the players and 11.6 ms on the Mixstreams, as stock (`sync_phase.h`); and two synced decks are up to ten samples beside each other again, which is a comb in the treble when they play the same song |
+| `flush-zero` | All models: a filter or an effect that rings out goes on calculating with numbers below 1e-38 for as long as the silence lasts, up to 50,000 a sound block on each deck, as stock, and the journal has Engine's line "Flush to zero not applied. This may lead to audio dropouts and/or freezes." again (`flush_zero.h`) |
 
 Needs: `gateway` needs `sso`; `phono-out` needs `dsp-guards`. Switching a feature off in the
 console switches off what needs it as well (the file names both, so the hook and the boot
@@ -133,7 +156,7 @@ what the Engine runs with to `/run/enginex/hook-features`
 Playback DSP rows, Color FX, PX delay and Live Stream with `dsp-guards` off, the
 EngineX streaming switches, quality and NetEase rows with `gateway` off. Other
 rows (for example the Stems entries with `stems` off) stay visible but do nothing.
-The stock TIDAL, SoundCloud and Beatport LINK rows stay hidden with `gateway` off.
+The stock TIDAL and Beatport LINK rows stay hidden with `gateway` off.
 
 The web console's **EngineX features** card (`GET/POST /api/hook-features`) shows
 every feature with its state in the running Engine, writes `hook-disable.conf`
@@ -206,7 +229,10 @@ prologues contain no PC-relative instructions. The original functions still
 receive their filename/output pointer/flags/VFS arguments. Telemetry filenames
 containing `posthog.db` or `events.db` become `:memory:`. Successful ordinary
 opens receive `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-8000` through
-the internal exec function. Failed opens preserve their original result and do
+the internal exec function. `fsm.db`, the folders of the Files view opened so far, is a scratch file: Engine deletes it at every
+start and fills it with two transactions a track. The hook's `fdatasync` returns at once for it (#508), its settings are the same
+as of the others: with `synchronous=OFF` Engine's own file layer (its xWrite buffers, its xSync hands the rest over) leaves the end
+of a transaction behind, and Engine's second connection reports a malformed database. Failed opens preserve their original result and do
 not run PRAGMA. `:memory:` connections do not run the tuning SQL. `open16` is not
 intercepted.
 

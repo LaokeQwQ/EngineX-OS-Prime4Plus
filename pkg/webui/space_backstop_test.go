@@ -189,3 +189,105 @@ func TestReapRebuildablePreservesRunningInstallAndOTAWorkDirs(t *testing.T) {
 		}
 	}
 }
+
+// #497: a save that found no room on /data and no settings.conf to overwrite in place lands only in the guard's /run
+// copy. Engine's UI hook reads <ui>/settings.conf when Engine starts, so a restart cannot apply it: restart=1 must not
+// restart Engine then, and the answer says settingsUnsaved so the console can tell the owner. Once /data has room again
+// the next save goes to /data, Engine restarts, and the answer no longer says so. Fails on the code before #497, which
+// restarted Engine and said nothing.
+func TestRestartToApplySkippedWhileSettingsAreOnlyInTheRunCopy(t *testing.T) {
+	s, dir, restarts := bootTestServer(t)
+	runDir := filepath.Join(t.TempDir(), "guard-run")
+	t.Setenv("ENGINEX_GUARD_RUN_DIR", runDir)
+	answer := func(w *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST /v1/enginex/ui = %d: %s", w.Code, w.Body.String())
+		}
+		var v map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	conf := filepath.Join(dir, "settings.conf")
+
+	// Room on /data: saved there, Engine restarted, nothing to warn about.
+	v := answer(callSettingsHTTP(s, http.MethodPost, "/v1/enginex/ui?rollHideTriplets=1&restart=1"))
+	if *restarts != 1 || v["settingsUnsaved"] == true || v["rollHideTriplets"] != true {
+		t.Fatalf("with room: restarts=%d settingsUnsaved=%v rollHideTriplets=%v", *restarts, v["settingsUnsaved"], v["rollHideTriplets"])
+	}
+	if b, err := os.ReadFile(conf); err != nil || !strings.Contains(string(b), "roll_hide_triplets=1\n") {
+		t.Fatalf("settings.conf = %q (%v)", b, err)
+	}
+
+	// No room and no settings.conf to overwrite in place (a deck that never saved before /data filled up).
+	if err := os.Remove(conf); err != nil {
+		t.Fatal(err)
+	}
+	prev := writeSettingsErrForTest
+	t.Cleanup(func() { writeSettingsErrForTest = prev })
+	writeSettingsErrForTest = func(targetDir string) error {
+		if targetDir == dir {
+			return unix.ENOSPC
+		}
+		return nil
+	}
+	v = answer(callSettingsHTTP(s, http.MethodPost, "/v1/enginex/ui?rollHideTriplets=0&restart=1"))
+	if *restarts != 1 {
+		t.Fatalf("Engine restarted although the settings are only in the /run copy (restarts=%d)", *restarts)
+	}
+	if v["settingsUnsaved"] != true {
+		t.Fatalf("answer does not say settingsUnsaved: %v", v["settingsUnsaved"])
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "settings.conf")); err != nil {
+		t.Fatalf("no /run copy: %v", err)
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("settings.conf appeared on the full /data: %v", err)
+	}
+	if v := answer(callSettingsHTTP(s, http.MethodGet, "/v1/enginex/ui")); v["settingsUnsaved"] != true {
+		t.Fatalf("GET does not say settingsUnsaved: %v", v["settingsUnsaved"])
+	}
+
+	// Room again: saved on /data, the /run copy dropped, Engine restarted, no warning.
+	writeSettingsErrForTest = prev
+	v = answer(callSettingsHTTP(s, http.MethodPost, "/v1/enginex/ui?rollHideTriplets=1&restart=1"))
+	if *restarts != 2 || v["settingsUnsaved"] == true {
+		t.Fatalf("room again: restarts=%d settingsUnsaved=%v", *restarts, v["settingsUnsaved"])
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "settings.conf")); !os.IsNotExist(err) {
+		t.Fatalf("/run copy kept after a save to /data: %v", err)
+	}
+}
+
+// A disk that is full is cleaned up, but not of the song that a deck or a CDJ on the link plays right now: the player asks for its file
+// again and again, and an open file that is taken away frees nothing.
+func TestReapRebuildableLeavesTheSongThatPlays(t *testing.T) {
+	custom := t.TempDir()
+	stream := filepath.Join(custom, "Stream")
+	if err := os.MkdirAll(stream, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"soundcloud-77.mp3", "123456.flac"} {
+		if err := os.WriteFile(filepath.Join(stream, n), []byte("sound"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plays, err := os.Open(filepath.Join(stream, "soundcloud-77.mp3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reapRebuildable(custom)
+	if _, err := os.Stat(plays.Name()); err != nil {
+		t.Fatal("the song that plays was taken away:", err)
+	}
+	if _, err := os.Stat(filepath.Join(stream, "123456.flac")); !os.IsNotExist(err) {
+		t.Fatal("a song that nobody plays stays on the full disk:", err)
+	}
+	plays.Close()
+	reapRebuildable(custom)
+	if _, err := os.Stat(plays.Name()); !os.IsNotExist(err) {
+		t.Fatal("a song that nobody plays any more stays on the full disk:", err)
+	}
+}

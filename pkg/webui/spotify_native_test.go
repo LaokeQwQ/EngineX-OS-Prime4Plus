@@ -183,11 +183,12 @@ func TestSpotifyBuiltinGrantSurvivesSavedLegacyClientID(t *testing.T) {
 // Original generated Vorbis, FLAC and MP3 fixtures require no live service.
 func TestSpotifyDownloadAnalyzeImportEndToEnd(t *testing.T) {
 	for _, format := range []string{"ogg", "flac", "mp3"} {
-		t.Run(format, func(t *testing.T) { testSpotifyMatchedImport(t, format) })
+		t.Run(format, func(t *testing.T) { testSpotifyMatchedImport(t, format, false) })
+		t.Run(format+" beatgridx", func(t *testing.T) { testSpotifyMatchedImport(t, format, true) })
 	}
 }
 
-func testSpotifyMatchedImport(t *testing.T, format string) {
+func testSpotifyMatchedImport(t *testing.T, format string, bgx bool) {
 	var fixture []byte
 	var err error
 	switch format {
@@ -227,6 +228,7 @@ func testSpotifyMatchedImport(t *testing.T, format string) {
 	defer sp.Close()
 	jobs.spotify = func() *providers.Spotify { return sp }
 	jobs.deezerReady = func() bool { return true }
+	jobs.aiBeatgrid = func() bool { return bgx }
 	submitted, err := jobs.Submit("spotify-owner", track, false)
 	if err != nil {
 		t.Fatal(err)
@@ -270,7 +272,11 @@ func testSpotifyMatchedImport(t *testing.T, format string) {
 	if audio.Format != format || audio.SampleRate != quality.SampleRate {
 		t.Fatal("decoded and inspected formats disagree")
 	}
-	for _, result := range []*analyzer.Result{analysis, jobs.Result(submitted.ID)} {
+	results := []*analyzer.Result{analysis}
+	if bgx {
+		results = append(results, jobs.Result(submitted.ID))
+	}
+	for _, result := range results {
 		if result == nil || result.Key.Camelot == "" || len(result.Waveform) == 0 || len(result.Overview) != analyzer.OverviewEntries || len(result.Beatgrid) < 2 {
 			t.Fatal("analysis missing")
 		}
@@ -285,7 +291,8 @@ func testSpotifyMatchedImport(t *testing.T, format string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if filename != filepath.Base(path) || fileType != format || !strings.Contains(comment, quality.Comment()) || playlist != providers.OwnerPlaylist || analyzed != 1 || len(overview) == 0 || len(beats) == 0 || len(trackData) == 0 {
+	if filename != filepath.Base(path) || fileType != format || !strings.Contains(comment, quality.Comment()) || playlist != providers.OwnerPlaylist ||
+		(analyzed == 1) != bgx || (len(overview) > 0) != bgx || (len(beats) > 0) != bgx || (len(trackData) > 0) != bgx {
 		t.Fatalf("Engine import lost format or analysis: %s %s %s", filename, fileType, comment)
 	}
 	if nativeCalls.Load() != 0 {

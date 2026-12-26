@@ -1,4 +1,26 @@
-# Auto-analyze: unavailable until a bounded native adapter is verified
+# Auto-analyze: unavailable. Analyze Playlist: one track at a time, off by default
+
+## Analyze Playlist (Settings > Library, `analyze_playlist=1`, 2026-12-22)
+
+The per-track method the rest of this note asks for exists: `library_analyze.h` hands one track id to
+Engine's own `AnalysisQueue::addTracks` on the queue's thread. Engine then does everything itself: its
+OfflineAnalyzer (or BeatGridX, when that is the chosen Analysis Engine, as on a deck load) and the write to
+the drive's library. The requirements below, point by point:
+
+1. The payload is a universal track id (`drive index << 48 | Track.id`, the `trackId` of a row in the track
+   list), looked up by Engine when the queue takes it. An id Engine does not know is one log line. The end
+   of a track is seen in the library (`Track.isAnalyzed`).
+2. Candidates are the members of the selected playlist whose file is a regular file on that drive and that
+   have no analysis, no rekordbox origin and no locked grid (`pkg/analyzer/playlist.go`, read-only).
+3. One track is outstanding. The next id is sent only when Engine has stored the last one or its time is up.
+4. No track is sent while a deck plays or loads or within two seconds of a touch in the browser. A deck load
+   beside a queued track uses Engine's second analyzer.
+5. EngineX writes no database.
+
+It is a button the DJ presses, and the button itself is off by default. Nothing starts it on its own: the
+`autoAnalyze` preference below stays without effect.
+
+## The whole-library preference
 
 The `autoAnalyze`/`auto_analyze` preference still loads, saves and appears in
 Library settings. The row explicitly says **Unavailable** in all three UI

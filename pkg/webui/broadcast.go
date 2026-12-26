@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/broadcast"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
+	"github.com/Cd1s/EngineX-OS/pkg/tracklist"
 )
 
 var (
@@ -92,6 +94,12 @@ func (s *Server) broadcaster() *broadcast.Broadcaster {
 	return b
 }
 
+func (s *Server) closeBroadcaster() {
+	if v, ok := broadcasters.LoadAndDelete(s); ok {
+		v.(*broadcast.Broadcaster).Close()
+	}
+}
+
 func (s *Server) broadcastConfigPath() string {
 	return filepath.Join(s.cfg.StateDir, "broadcast-config.json")
 }
@@ -116,22 +124,37 @@ func broadcastHost(raw string) string {
 	if err != nil {
 		return strings.ToLower(raw)
 	}
-	// The scheme too: the rule of every editor that keeps a saved credential.
 	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+func (s *Server) broadcastStatus() broadcast.Status {
+	var st broadcast.Status
+	if b := s.loadedBroadcaster(); b != nil {
+		st = b.Status()
+	} else {
+		st = broadcast.IdleStatus(s.loadBroadcastConfig())
+	}
+	if s.hasInternalMixer() {
+		st.AudioSupported = boolPtr(true)
+		st.Mode = "stream_and_tracklist"
+		return st
+	}
+	_, active := s.TracklistManager().Active()
+	st.Enabled = active
+	st.Streaming = false
+	st.AudioSupported = boolPtr(false)
+	st.Mode = "tracklist_only"
+	if sess, ok := s.TracklistManager().Latest(); ok {
+		if np := tracklist.NowPlayingLine(sess); np != "" {
+			st.CurrentTrack = np
+		}
+	}
+	return st
 }
 
 // broadcastGet handles GET /api/broadcast.
 func (s *Server) broadcastGet(w http.ResponseWriter, r *http.Request) {
-	if b := s.loadedBroadcaster(); b != nil {
-		respond(w, b.Status())
-		return
-	}
-	cfg := s.loadBroadcastConfig()
-	if !cfg.Enabled {
-		respond(w, broadcast.IdleStatus(cfg))
-		return
-	}
-	respond(w, s.broadcaster().Status())
+	respond(w, s.broadcastStatus())
 }
 
 type broadcastPostInput struct {
@@ -150,13 +173,19 @@ type broadcastPostInput struct {
 	InputPath  *string `json:"inputPath"`
 	LANMode    *string `json:"lanMode"`
 	LANTarget  *string `json:"lanTarget"`
+	RecordMix  *bool   `json:"recordMix"`
 }
 
 // broadcastPost handles POST /api/broadcast.
 func (s *Server) broadcastPost(w http.ResponseWriter, r *http.Request) {
 	b := s.broadcaster()
 	s.uiMu.Lock()
-	defer s.uiMu.Unlock()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.uiMu.Unlock()
+		}
+	}()
 
 	cfg := s.loadBroadcastConfig()
 
@@ -229,10 +258,49 @@ func (s *Server) broadcastPost(w http.ResponseWriter, r *http.Request) {
 			if in.LANTarget != nil {
 				cfg.LANTarget = *in.LANTarget
 			}
+			if in.RecordMix != nil {
+				cfg.RecordMix = *in.RecordMix
+			}
 		}
 	}
+	if q := r.URL.Query().Get("recordMix"); q != "" {
+		if b, ok := parseBoolParam(q); ok {
+			cfg.RecordMix = b
+		}
+	}
+	if cfg.RecordMix && cfg.RecordDir == "" && s.cfg.StateDir != "" {
+		cfg.RecordDir = filepath.Join(s.cfg.StateDir, "recordings")
+	}
 
+	if !s.hasInternalMixer() {
+		wantOn := cfg.Enabled
+		cfg.Enabled = false
+		endMut := s.beginUIMutation()
+		committed := false
+		defer func() { endMut(committed) }()
+		if err := b.Configure(cfg); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
+			fail(w, 500, errors.New("could not save broadcast settings"))
+			return
+		}
+		unlocked = true
+		s.uiMu.Unlock()
+		s.applyTracklistToggle(wantOn, cfg.StreamName, "tracklist_only", "")
+		committed = true
+		endMut(true)
+		respond(w, s.broadcastStatus())
+		return
+	}
+
+	prevRecPath := b.Status().RecordPath
 	// Validate first: a rejected config must not be persisted and reloaded at next boot.
+	if cfg.Enabled && PerfModeBlocksOptionalServices(s.loadUI().PerformanceMode) {
+		fail(w, http.StatusConflict, errPerfModeBlocked)
+		return
+	}
 	endMut := s.beginUIMutation()
 	committed := false
 	defer func() { endMut(committed) }()
@@ -244,25 +312,64 @@ func (s *Server) broadcastPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, errors.New("could not save broadcast settings"))
 		return
 	}
+	recPath := b.Status().RecordPath
+	if !cfg.Enabled && prevRecPath != "" {
+		recPath = prevRecPath
+	}
+	unlocked = true
+	s.uiMu.Unlock()
+	s.applyTracklistToggle(cfg.Enabled, cfg.StreamName, "stream_and_tracklist", recPath)
 	committed = true
 	endMut(true)
-	respond(w, b.Status())
+	respond(w, s.broadcastStatus())
+}
+
+func (s *Server) applyTracklistToggle(on bool, title, mode, audioFile string) {
+	rt := s.tracklistState()
+	mgr := rt.mgr
+	if on {
+		sess := mgr.Start(time.Now(), title, mode, audioFile)
+		if !s.hasInternalMixer() {
+			s.startStandaloneObserver(rt)
+			s.ObserveStandaloneTracklist(time.Now())
+		}
+		go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "sync", Session: sess})
+		return
+	}
+	s.stopStandaloneObserver(rt)
+	if done, stopped := mgr.Stop(time.Now()); stopped {
+		if audioFile != "" {
+			base := strings.TrimSuffix(filepath.Base(audioFile), filepath.Ext(audioFile))
+			_ = tracklist.WriteSidecars(done, filepath.Dir(audioFile), base, filepath.Base(audioFile))
+		}
+		go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "stop", Session: done})
+	}
 }
 
 // broadcastMetadataPost handles POST /api/broadcast/metadata.
 func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 	b := s.broadcaster()
 
-	artist := r.URL.Query().Get("artist")
-	title := r.URL.Query().Get("title")
+	q := r.URL.Query()
+	artist := q.Get("artist")
+	title := q.Get("title")
+	deck, _ := strconv.Atoi(q.Get("deck"))
+	bpm, _ := strconv.ParseFloat(q.Get("bpm"), 64)
+	keyName := q.Get("key")
+	streaming := q.Get("streaming") == "1" || strings.EqualFold(q.Get("streaming"), "true")
+	onsetMS, _ := strconv.ParseInt(q.Get("onsetMs"), 10, 64)
 
 	if r.Body != nil {
 		bodyBytes, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 16384))
 		if len(bytes.TrimSpace(bodyBytes)) > 0 {
 			var in struct {
-				Artist string `json:"artist"`
-				Title  string `json:"title"`
-				Deck   int    `json:"deck"`
+				Artist    string  `json:"artist"`
+				Title     string  `json:"title"`
+				Deck      int     `json:"deck"`
+				BPM       float64 `json:"bpm"`
+				Key       string  `json:"key"`
+				Streaming bool    `json:"streaming"`
+				OnsetMS   int64   `json:"onsetMs"`
 			}
 			if err := json.Unmarshal(bodyBytes, &in); err == nil {
 				if in.Artist != "" && artist == "" {
@@ -271,55 +378,125 @@ func (s *Server) broadcastMetadataPost(w http.ResponseWriter, r *http.Request) {
 				if in.Title != "" && title == "" {
 					title = in.Title
 				}
+				if in.Deck != 0 && deck == 0 {
+					deck = in.Deck
+				}
+				if in.BPM > 0 && bpm == 0 {
+					bpm = in.BPM
+				}
+				if in.Key != "" && keyName == "" {
+					keyName = in.Key
+				}
+				if in.Streaming {
+					streaming = true
+				}
+				if in.OnsetMS > 0 && onsetMS == 0 {
+					onsetMS = in.OnsetMS
+				}
 			}
 		}
 	}
 
+	var onset time.Time
+	if onsetMS > 0 {
+		onset = time.UnixMilli(onsetMS).UTC()
+	}
+	label := ""
+	if deck > 0 {
+		label = fmt.Sprintf("Deck %d", deck)
+	}
+	entry := tracklist.Entry{
+		StartedAt:   onset,
+		Deck:        deck,
+		Channel:     deck,
+		SourceLabel: label,
+		Artist:      artist,
+		Title:       title,
+		BPM:         bpm,
+		Key:         keyName,
+		Streaming:   streaming,
+	}
+	// #199: recPos is where this track came in, in seconds of the running stock recording. recOnly: the stream has it already.
+	if recording := q.Get("recording"); recording != "" {
+		pos, _ := strconv.ParseFloat(q.Get("recPos"), 64)
+		s.recordRecordingTrack(recording, pos, entry)
+		if q.Get("recOnly") == "1" {
+			respond(w, s.broadcastStatus())
+			return
+		}
+	}
 	_ = b.UpdateMetadata(artist, title)
-	respond(w, b.Status())
+	if _, added := s.TracklistManager().RecordDirectTrack(time.Now(), entry); added {
+		if sess, ok := s.TracklistManager().Active(); ok {
+			go s.pushTracklistToPeers(tracklist.PeerSyncMessage{Action: "sync", Session: sess})
+		}
+	}
+	respond(w, s.broadcastStatus())
 }
 
-// BroadcastEnabled reports whether broadcast streaming is enabled.
+// BroadcastEnabled reports whether broadcast streaming (or set tracklist on standalone players) is enabled.
 func (s *Server) BroadcastEnabled() bool {
+	if !s.hasInternalMixer() {
+		_, active := s.TracklistManager().Active()
+		return active
+	}
 	if b := s.loadedBroadcaster(); b != nil {
 		return b.Status().Enabled
 	}
 	return s.loadBroadcastConfig().Enabled
 }
 
-// SetBroadcastEnabled toggles broadcast streaming and persists the preference.
+// SetBroadcastEnabled toggles broadcast streaming (or standalone set tracklist) and persists the preference.
 func (s *Server) SetBroadcastEnabled(on bool) error {
 	s.uiMu.Lock()
-	defer s.uiMu.Unlock()
-
-	endMut := s.beginUIMutation()
-	committed := false
-	defer func() { endMut(committed) }()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			s.uiMu.Unlock()
+		}
+	}()
 	cfg := s.loadBroadcastConfig()
-	prev := cfg.Enabled
+	if cfg.RecordMix && cfg.RecordDir == "" && s.cfg.StateDir != "" {
+		cfg.RecordDir = filepath.Join(s.cfg.StateDir, "recordings")
+	}
+	if !s.hasInternalMixer() {
+		cfg.Enabled = false
+		_ = providers.SaveJSON(s.broadcastConfigPath(), cfg)
+		unlocked = true
+		s.uiMu.Unlock()
+		s.applyTracklistToggle(on, cfg.StreamName, "tracklist_only", "")
+		return nil
+	}
+	prevRecPath := s.broadcaster().Status().RecordPath
 	cfg.Enabled = on
+	// A legacy or manually edited config may be refused by Configure.
+	// Never persist or start it as enabled; turning it off must still work.
 	if on {
+		if PerfModeBlocksOptionalServices(s.loadUI().PerformanceMode) {
+			return errPerfModeBlocked
+		}
 		if _, err := broadcast.Normalized(cfg); err != nil {
 			return err
 		}
 	}
-	b := s.broadcaster()
-	if err := b.SetEnabled(on); err != nil {
-		return err
-	}
 	if err := providers.SaveJSON(s.broadcastConfigPath(), savedBroadcastConfig(cfg)); err != nil {
-		_ = b.SetEnabled(prev)
 		return err
 	}
-	committed = true
+	err := s.broadcaster().Configure(cfg)
+	unlocked = true
+	s.uiMu.Unlock()
+	if err != nil {
+		return err
+	}
+	recPath := s.broadcaster().Status().RecordPath
+	if !on && prevRecPath != "" {
+		recPath = prevRecPath
+	}
+	s.applyTracklistToggle(on, cfg.StreamName, "stream_and_tracklist", recPath)
 	return nil
 }
 
-// savedBroadcastConfig is what broadcast-config.json keeps: the settings as the broadcaster
-// normalizes them, so a file from an older version ("mp3", 256 kbps) is rewritten as what the deck
-// does ("aac" at 192 kbps for a Shoutcast target, "wav" for Icecast), and without the hook's feed,
-// which each release reads under its own name (#234). Settings the broadcaster would refuse are
-// kept as they are; the POST handler has refused them before this.
+// savedBroadcastConfig stores normalized settings and omits the release-specific built-in hook path.
 func savedBroadcastConfig(cfg broadcast.Config) broadcast.Config {
 	if n, err := broadcast.Normalized(cfg); err == nil {
 		cfg = n
@@ -340,15 +517,13 @@ func (s *Server) RegisterBroadcastRoutes() {
 	s.mux.HandleFunc("POST /api/broadcast/metadata", s.broadcastMetadataPost)
 	s.mux.HandleFunc("GET /api/usb-audio", s.handleUSBAudio)
 	s.mux.HandleFunc("POST /api/usb-audio", s.handleUSBAudio)
-	s.mux.HandleFunc("GET /v1/enginex/usb-audio", s.handleUSBAudio)
-	s.mux.HandleFunc("POST /v1/enginex/usb-audio", s.handleUSBAudio)
 	// Public on purpose (like the phone pages): OBS/VLC/browsers open these without a console cookie.
-	s.mux.Handle("GET /live.mp3", http.RedirectHandler("/live.wav", http.StatusFound)) // the MP3 output is retired
+	s.mux.Handle("GET /live.mp3", http.RedirectHandler("/live.wav", http.StatusFound))
 	s.mux.HandleFunc("GET /live.wav", s.liveWAV)
 	s.mux.HandleFunc("GET /live-header.wav", liveHeader)
+	s.mux.HandleFunc("GET /live/nowplaying.txt", s.handleNowPlayingText)
 }
 
-// handleUSBAudio handles GET and POST requests for /v1/enginex/usb-audio and /api/usb-audio.
 func (s *Server) handleUSBAudio(w http.ResponseWriter, r *http.Request) {
 	mgr := s.usbAudioManager()
 
@@ -440,7 +615,21 @@ func (s *Server) handleUSBAudio(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func liveHeaders(h http.Header, contentType string, st broadcast.Status) {
+// liveSubscribe starts a local listener, or answers 503 when Live Stream is off.
+func (s *Server) liveSubscribe(w http.ResponseWriter, contentType string) (<-chan []byte, func(), bool) {
+	if !s.hasInternalMixer() {
+		http.Error(w, "Standalone player has no internal master mix: download the shared set tracklist in the web console or stream audio from your external mixer", http.StatusServiceUnavailable)
+		return nil, nil, false
+	}
+	b := s.broadcaster()
+	st := b.Status()
+	if !st.Enabled {
+		http.Error(w, "Live Stream is off: set Live Stream to ON in the deck control centre", http.StatusServiceUnavailable)
+		return nil, nil, false
+	}
+	// The server-wide WriteTimeout would cut a live stream after two minutes.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	h := w.Header()
 	h.Set("Content-Type", contentType)
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Audio-Format", "48000Hz-16bit-2ch-PCM")
@@ -453,6 +642,8 @@ func liveHeaders(h http.Header, contentType string, st broadcast.Status) {
 			return r
 		}, st.CurrentTrack))
 	}
+	l, cancel := b.Subscribe()
+	return l, cancel, true
 }
 
 // liveStallTimeout is how long one write to a /live.wav listener may block. A
@@ -485,6 +676,10 @@ func liveBufferMS(r *http.Request) int {
 // and ?buffer=<ms> (default 120): the listener starts with that much recent audio as a
 // cushion against gaps in delivery, and is trimmed back to it when it falls further behind.
 func (s *Server) liveWAV(w http.ResponseWriter, r *http.Request) {
+	if !s.hasInternalMixer() {
+		http.Error(w, "Standalone player has no internal master mix: download the shared set tracklist in the web console or stream audio from your external mixer", http.StatusServiceUnavailable)
+		return
+	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	contentType := "audio/wav"
 	if format == "pcm" {
@@ -523,6 +718,21 @@ func (s *Server) liveWAV(w http.ResponseWriter, r *http.Request) {
 		if !ok || write(pcm) != nil {
 			return
 		}
+	}
+}
+
+func liveHeaders(h http.Header, contentType string, st broadcast.Status) {
+	h.Set("Content-Type", contentType)
+	h.Set("Cache-Control", "no-cache")
+	h.Set("X-Audio-Format", "48000Hz-16bit-2ch-PCM")
+	h.Set("icy-name", st.StreamName)
+	if st.CurrentTrack != "" {
+		h.Set("X-EngineX-Track", strings.Map(func(r rune) rune {
+			if r < 0x20 || r > 0x7e {
+				return '?'
+			}
+			return r
+		}, st.CurrentTrack))
 	}
 }
 

@@ -37,6 +37,10 @@ type Track struct {
 	RecordHash         string
 	StartOffsetSamples int   `json:",omitempty"`
 	Cues               []Cue `json:",omitempty"`
+	ColorID            uint8 `json:",omitempty"` // DeviceSQL track color; zero is unassigned.
+	// DateAdded is the day the track joined the rekordbox collection, YYYY-MM-DD, read from an export.pdb (#579). It is
+	// left out of the record's fingerprint (json:"-"): tracks that were imported before keep theirs.
+	DateAdded string `json:"-"`
 }
 
 // Metadata is the editable library metadata that Engine can carry from a deck

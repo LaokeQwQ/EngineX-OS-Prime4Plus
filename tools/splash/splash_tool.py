@@ -8,6 +8,7 @@ The firmware splash partitions hold a raw 800x1280 portrait BGRA8888 framebuffer
 (90 deg CCW on SC5000/SC6000 panels, or 90 deg CW — 180 degrees opposite — on
 panels mounted the other way round such as PRIME 4 / PRIME 2 / Mixstream Pro).
 
+  splash_tool.py render --preset enginex-logo --stock stock-splash.bin --version 5.4.0.4 --png out.png --bin splash.bin
   splash_tool.py render --preset enginex --stock stock-splash.bin --png out.png --bin splash.bin
   splash_tool.py render --preset enginex-recovery --stock stock-recoverysplash.bin --bin recoverysplash.bin
   splash_tool.py encode --input picture.png [--stock stock-splash.bin] --output splash.bin
@@ -18,6 +19,7 @@ the engine icon, "engine" lettering, version digits and panel framebuffer
 orientation are derived directly from it rather than redrawn or listed by model.
 """
 import argparse
+import hashlib
 import math
 import os
 import struct
@@ -25,7 +27,31 @@ import sys
 import zlib
 
 W, H = 1280, 800
+PORTRAIT_W, PORTRAIT_H = 800, 1280
 BIN_SIZE = W * H * 4  # 0x3e8000
+DEFAULT_ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zito-splash-base.png")
+DEFAULT_PORTRAIT_ART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "zito-splash-base-portrait.png")
+# The EngineX logo lockup: the start animation's first frame (prologue logo.png, opaque, full frame)
+# with the grey prologue version strip stamped at the stock digits' place. The firmware splash,
+# Engine's SplashScreen.png and the animation's first frame are this same picture.
+_SPLASH_ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ui-mod", "icons", "splash")
+LOGO_ART = os.path.normpath(os.path.join(_SPLASH_ICONS, "1280x800", "logo.png"))
+LOGO_PORTRAIT_ART = os.path.normpath(os.path.join(_SPLASH_ICONS, "800x1280", "logo.png"))
+# (x, y, background) of the 220x100 prologue version strip on each layout.
+PROLOGUE_STRIP_AT = {(W, H): (1060, 700, (10, 10, 10)), (PORTRAIT_W, PORTRAIT_H): (580, 1180, (0, 0, 0))}
+# v2.1 version digits: light stock glyphs straight over picture (no dark corner box).
+# Working box (280x140) extends past the 240x110 glyph strip (1040..1280, 690..800) so the
+# sigma=7 px halo fades completely to zero inside the box with zero edge clipping.
+VERSION_BOX = (1000, 660, 1280, 800)
+VERSION_FG = (246, 241, 230)
+VERSION_FG_ALPHA = 0.96
+VERSION_SHADOW = (0, 0, 0)
+VERSION_SHADOW_SIGMA = 1.6
+VERSION_SHADOW_DY = 1
+VERSION_SHADOW_ALPHA = 0.70
+VERSION_HALO = (0, 0, 0)
+VERSION_HALO_SIGMA = 7.0
+VERSION_HALO_ALPHA = 0.30
 
 
 # ---------------------------------------------------------------- PNG / bin I/O
@@ -216,27 +242,84 @@ def blit(canvas, img, box, dx, dy=0):
         canvas[d:d + (x1 - x0) * 4] = px[s:s + (x1 - x0) * 4]
 
 
-# Stock 5.3.0 and 5.4.0 splashes share the exact bottom-right column spans for
-# "5", ".", and "0" (rows 700-800, 8 px gaps); the middle minor-version column
-# holds "3" on 5.3.0 and "4" on 5.4.0, so all other digits are drawn directly.
-VERSION_GLYPHS = {"5": (1122, 1151), ".": (1158, 1166), "0": (1228, 1258)}
-# Drawn digits matching the stock metrics: 30 px wide, rows 727-775, ~6 px strokes,
-# grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4"; 5.4.0.2 needs "2" and 5.4.0
-# stock art no longer contains "3").
+# Stock splash, bottom-right version text (5.3.0 and 5.4.0 art), rows 700-800, 8 px gaps.
+# A stock slot may be copied only if its pixels are the expected glyph: each entry is
+# (first column, end column, digest of the slot's RGB pixels as shipped in the official art).
+# The 5, "." and 0 slots are pixel-identical in the 5.3.0 and 5.4.0 art (both panel
+# orientations); the third slot holds a 3 in 5.3.0 but a 4 in 5.4.0, so the digit there is
+# only reused when it really is the 3 (5.4.0.4 shipped "5.4.0.3" art that printed "5.4.0.4").
+STOCK_GLYPHS = {
+    "5": (1122, 1151, "7b2a282e74c29b80"),
+    ".": (1158, 1166, "05d94175a30a577e"),
+    "3": (1174, 1204, "00998baf7b35a4ca"),
+    "0": (1228, 1258, "923e055ddd2255bd"),
+}
+VERSION_GLYPHS = {c: (a, b) for c, (a, b, _) in STOCK_GLYPHS.items()}
+GLYPH_ROWS = (700, 800)
+
+
+def slot_digest(stock, a, b):
+    sw, _, px = stock
+    y0, y1 = GLYPH_ROWS
+    h = hashlib.sha256()
+    for y in range(y0, y1):
+        row = px[(y * sw + a) * 4:(y * sw + b) * 4]
+        h.update(bytes(v for i, v in enumerate(row) if i & 3 != 3))
+    return h.hexdigest()[:16]
+
+
+def stock_slot(stock, c, glyphs=None):
+    """(a, b) of the stock slot holding exactly the character c in this stock art, else None."""
+    a, b, want = (glyphs or STOCK_GLYPHS)[c]
+    return (a, b) if slot_digest(stock, a, b) == want else None
+
+
+# Straight-stroke digits the stock art lacks, drawn to the stock metrics: 30 px wide,
+# rows 727-774, ~6 px strokes, grey 126 (5.3.0.4 shipped "5.3.0.3" for want of a "4").
 DIGIT_W, DIGIT_TOP, DIGIT_BOT, DIGIT_GREY = 30, 727, 775, 126
+def _digit_two():
+    """Sans-serif '2' matching DIGIT_W=30, DIGIT_TOP=727..DIGIT_BOT=775, ~6 px stroke."""
+    cx, cy, r_out, r_in = 15.0, 742.0, 15.0, 9.0
+    polys = []
+    steps = 10
+    a0, a1 = math.radians(190), math.radians(-25)
+    for i in range(steps):
+        t0 = a0 + (a1 - a0) * max(0.0, i - 0.08) / steps
+        t1 = a0 + (a1 - a0) * (i + 1) / steps
+        polys.append([
+            (cx + r_out * math.cos(t0), cy - r_out * math.sin(t0)),
+            (cx + r_out * math.cos(t1), cy - r_out * math.sin(t1)),
+            (cx + r_in * math.cos(t1), cy - r_in * math.sin(t1)),
+            (cx + r_in * math.cos(t0), cy - r_in * math.sin(t0)),
+        ])
+    polys.append([(22.7, 744.5), (28.9, 747.0), (8.0, 775.0), (0.5, 775.0)])
+    polys.append([(0.0, 769.0), (30.0, 769.0), (30.0, 775.0), (0.0, 775.0)])
+    return polys
+
+
+def _arc(cx, cy, rx, ry, t, a0, a1, steps=12):
+    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down)."""
+    polys, a0, a1 = [], math.radians(a0), math.radians(a1)
+    for i in range(steps):
+        t0 = a0 + (a1 - a0) * max(0.0, i - 0.15) / steps
+        t1 = a0 + (a1 - a0) * (i + 1) / steps
+        polys.append([(cx + rx * math.cos(t0), cy - ry * math.sin(t0)),
+                      (cx + rx * math.cos(t1), cy - ry * math.sin(t1)),
+                      (cx + (rx - t) * math.cos(t1), cy - (ry - t) * math.sin(t1)),
+                      (cx + (rx - t) * math.cos(t0), cy - (ry - t) * math.sin(t0))])
+    return polys
+
+
+def _digit_three():
+    """Sans-serif '3' for DIGIT_W=30, rows 727-775, ~6 px stroke: two stacked bowls."""
+    return (_arc(14.5, 739.0, 14.5, 12.0, 6.0, 158, -90)
+            + _arc(14.5, 760.5, 15.5, 14.5, 6.0, 90, -158)
+            + [[(8.0, 748.0), (16.0, 748.0), (16.0, 754.0), (8.0, 754.0)]])
+
+
 DRAWN_GLYPHS = {
-    "1": [[(17, 727), (23, 727), (23, 775), (17, 775)],
-          [(17, 727), (21, 731), (7, 741), (5, 736)]],
-    "2": [[(2, 727), (27, 727), (27, 733), (2, 733)],
-          [(0, 731), (6, 731), (6, 739), (0, 739)],
-          [(24, 730), (30, 730), (30, 747), (24, 747)],
-          [(24, 746), (30, 746), (8, 769), (0, 769)],
-          [(0, 769), (30, 769), (30, 775), (0, 775)]],
-    "3": [[(2, 727), (27, 727), (27, 733), (2, 733)],
-          [(24, 729), (30, 729), (30, 749), (24, 749)],
-          [(8, 748), (30, 748), (30, 754), (8, 754)],
-          [(24, 753), (30, 753), (30, 773), (24, 773)],
-          [(2, 769), (27, 769), (27, 775), (2, 775)]],
+    "2": _digit_two(),
+    "3": _digit_three(),
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal
@@ -260,39 +343,322 @@ DRAWN_GLYPHS = {
 }
 
 
-def render_splash(stock, version):
-    """Stock layout and pixels: headphone icon + "engine", then a flat white x in
-    place of "dj", centred; version drawn with stock + drawn version digits."""
-    canvas = bytearray([0x0a, 0x0a, 0x0a, 255] * (W * H))
-    # stock geometry: icon 173-287, "engine" 354-914, x-height 366-426, stems 18.5 px,
-    # word space 41 px before "dj" at 955.
-    xw, xl = 96, 955                      # x as wide as the stock "n" (459-554)
-    dx = (W - (xl + xw - 173)) // 2 - 173
-    blit(canvas, stock, (160, 320, 300, 476), dx)   # headphone icon
-    blit(canvas, stock, (340, 336, 935, 460), dx)   # "engine"
-    x0, top, bot, t = xl + dx, 366, 427, 18.0
-    # horizontal stroke width that gives a perpendicular thickness of t
-    th = t
-    for _ in range(20):
-        th = t * math.hypot(1, (xw - th) / (bot - top))
-    polygon(canvas, [(x0, top), (x0 + th, top), (x0 + xw, bot), (x0 + xw - th, bot)], 255)
-    polygon(canvas, [(x0 + xw - th, top), (x0 + xw, top), (x0 + th, bot), (x0, bot)], 255)
+def _stock_bg(stock):
+    _, _, px = stock
+    red = px[0::4]
+    return sorted((red[0], red[W - 1], red[(H - 1) * W], red[W * H - 1]))[1]
 
-    if version:
-        bad = set(version) - set(VERSION_GLYPHS) - set(DRAWN_GLYPHS)
-        if bad:
-            raise ValueError(f"version glyphs not supported: {sorted(bad)}")
-        adv = lambda c: VERSION_GLYPHS[c][1] - VERSION_GLYPHS[c][0] if c in VERSION_GLYPHS else DIGIT_W
-        width = sum(adv(c) for c in version) + 8 * (len(version) - 1)
-        pen = 1258 - width
-        for c in version:
-            if c in VERSION_GLYPHS:
-                a, b = VERSION_GLYPHS[c]
-                blit(canvas, stock, (a, 700, b, 800), pen - a)
+
+def resolve_version_glyphs(stock, version, glyphs=None):
+    """Validate every character of version against verified stock slots or DRAWN_GLYPHS."""
+    glyphs = glyphs or STOCK_GLYPHS
+    slots = {}
+    for c in dict.fromkeys(version):
+        slots[c] = stock_slot(stock, c, glyphs) if c in glyphs else None
+        if slots[c] is None and c not in DRAWN_GLYPHS:
+            why = ("the stock art has no such glyph" if c not in glyphs else
+                   "the stock slot does not hold it (a different official splash?)")
+            raise ValueError(f"cannot render version character {c!r}: {why}; "
+                             "draw it in DRAWN_GLYPHS or use matching stock art")
+    return slots
+
+
+def _rasterize_polys_mask(polys, pen, box_x0, box_y0, bw, bh):
+    """Anti-aliased coverage [0.0..1.0] for convex polygons translated by +pen into box."""
+    cov = [0.0] * (bw * bh)
+    for raw_pts in polys:
+        pts = [(pen + x, y) for x, y in raw_pts]
+        area = sum(pts[i - 1][0] * p[1] - p[0] * pts[i - 1][1] for i, p in enumerate(pts))
+        sgn = 1.0 if area > 0 else -1.0
+        edges = []
+        for i, (bx, by) in enumerate(pts):
+            ax, ay = pts[i - 1]
+            ln = math.hypot(bx - ax, by - ay)
+            edges.append((ax, ay, -(by - ay) / ln * sgn, (bx - ax) / ln * sgn))
+        y_lo = max(box_y0, int(min(p[1] for p in pts)) - 1)
+        y_hi = min(box_y0 + bh, int(max(p[1] for p in pts)) + 2)
+        x_lo = max(box_x0, int(min(p[0] for p in pts)) - 1)
+        x_hi = min(box_x0 + bw, int(max(p[0] for p in pts)) + 2)
+        for y in range(y_lo, y_hi):
+            row_o = (y - box_y0) * bw
+            for x in range(x_lo, x_hi):
+                a = min(nx * (x + 0.5 - ax) + ny * (y + 0.5 - ay) for ax, ay, nx, ny in edges) + 0.5
+                if a > 0.0:
+                    if a > 1.0:
+                        a = 1.0
+                    idx = row_o + (x - box_x0)
+                    if a > cov[idx]:
+                        cov[idx] = a
+    return cov
+
+
+def _version_coverage(stock, version, glyphs=None):
+    """Return (x0, y0, bw, bh, cov) anti-aliased coverage for the bottom-right version string."""
+    bx0, by0, bx1, by1 = VERSION_BOX
+    bw, bh = bx1 - bx0, by1 - by0
+    cov = [0.0] * (bw * bh)
+    if not version:
+        return bx0, by0, bw, bh, cov
+    slots = resolve_version_glyphs(stock, version, glyphs)
+    sw, _, px = stock
+    bg = _stock_bg(stock)
+    # Peak luminance across used stock slots (stock 5.3/5.4 is ~126; synthetic tests vary).
+    slot_peaks = {}
+    for c, sl in slots.items():
+        if sl:
+            a, b = sl
+            pk = max(
+                max(px[(y * sw + x) * 4:(y * sw + x) * 4 + 3])
+                for y in range(GLYPH_ROWS[0], GLYPH_ROWS[1])
+                for x in range(a, b)
+            )
+            slot_peaks[c] = max(bg + 1, pk)
+
+    adv = lambda c: slots[c][1] - slots[c][0] if slots[c] else DIGIT_W
+    width = sum(adv(c) for c in version) + 8 * (len(version) - 1)
+    pen = 1258 - width
+    for c in version:
+        if slots[c]:
+            a, b = slots[c]
+            denom = float(slot_peaks[c] - bg)
+            for y in range(max(by0, GLYPH_ROWS[0]), min(by1, GLYPH_ROWS[1])):
+                row_o = (y - by0) * bw
+                for x in range(a, b):
+                    dx = pen + (x - a)
+                    if bx0 <= dx < bx1:
+                        o = (y * sw + x) * 4
+                        v = max(px[o], px[o + 1], px[o + 2])
+                        alpha = (v - bg) / denom
+                        if alpha > 0.0:
+                            if alpha > 1.0:
+                                alpha = 1.0
+                            idx = row_o + (dx - bx0)
+                            if alpha > cov[idx]:
+                                cov[idx] = alpha
+        else:
+            poly_cov = _rasterize_polys_mask(DRAWN_GLYPHS[c], pen, bx0, by0, bw, bh)
+            for idx, alpha in enumerate(poly_cov):
+                if alpha > cov[idx]:
+                    cov[idx] = alpha
+        pen += adv(c) + 8
+    return bx0, by0, bw, bh, cov
+
+
+def _gaussian_kernel_1d(sigma):
+    if sigma <= 0.0:
+        return [1.0]
+    r = max(1, int(math.ceil(3.0 * sigma)))
+    inv2 = -0.5 / (sigma * sigma)
+    k = [math.exp(d * d * inv2) for d in range(-r, r + 1)]
+    s = sum(k)
+    return [v / s for v in k]
+
+
+def _gaussian_blur(buf, bw, bh, sigma):
+    """Separable 2D Gaussian blur over a float [0..1] buffer with clamp-to-edge borders."""
+    k = _gaussian_kernel_1d(sigma)
+    r = len(k) // 2
+    if r == 0:
+        return list(buf)
+    tmp = [0.0] * (bw * bh)
+    # Horizontal pass
+    for y in range(bh):
+        row = y * bw
+        for x in range(bw):
+            acc = 0.0
+            for d in range(-r, r + 1):
+                sx = x + d
+                if sx < 0:
+                    sx = 0
+                elif sx >= bw:
+                    sx = bw - 1
+                acc += buf[row + sx] * k[d + r]
+            tmp[row + x] = acc
+    # Vertical pass
+    out = [0.0] * (bw * bh)
+    for y in range(bh):
+        row = y * bw
+        for x in range(bw):
+            acc = 0.0
+            for d in range(-r, r + 1):
+                sy = y + d
+                if sy < 0:
+                    sy = 0
+                elif sy >= bh:
+                    sy = bh - 1
+                acc += tmp[sy * bw + x] * k[d + r]
+            out[row + x] = acc
+    return out
+
+
+def _version_layers(bw, bh, cov):
+    """Return (halo, shadow, glyphs) float alpha maps matching v2.1 f2_version.py."""
+    halo = [v * VERSION_HALO_ALPHA for v in _gaussian_blur(cov, bw, bh, VERSION_HALO_SIGMA)]
+    sh_blur = _gaussian_blur(cov, bw, bh, VERSION_SHADOW_SIGMA)
+    sh = [0.0] * (bw * bh)
+    dy = VERSION_SHADOW_DY
+    for y in range(bh):
+        sy = y - dy
+        if 0 <= sy < bh:
+            s_row = sy * bw
+            d_row = y * bw
+            for x in range(bw):
+                sh[d_row + x] = sh_blur[s_row + x] * VERSION_SHADOW_ALPHA
+    gl = [v * VERSION_FG_ALPHA for v in cov]
+    return halo, sh, gl
+
+
+def _composite_version_layer(dst, dst_w, dst_h, dst_x0, dst_y0, bw, bh, cov):
+    """Composite v2.1 halo -> shadow -> light glyphs over dst (opaque picture or empty RGBA)."""
+    halo, sh, gl = _version_layers(bw, bh, cov)
+    fg_r, fg_g, fg_b = VERSION_FG
+    for y in range(bh):
+        ty = dst_y0 + y
+        if not (0 <= ty < dst_h):
+            continue
+        row = y * bw
+        d_row = ty * dst_w
+        for x in range(bw):
+            tx = dst_x0 + x
+            if not (0 <= tx < dst_w):
+                continue
+            idx = row + x
+            ah, as_, ag = halo[idx], sh[idx], gl[idx]
+            if ah <= 1e-5 and as_ <= 1e-5 and ag <= 1e-5:
+                continue
+            o = (d_row + tx) * 4
+            da = dst[o + 3] / 255.0
+            if da >= 0.999:
+                # Opaque picture fast path (exact match to f2_version.composite).
+                r, g, b = float(dst[o]), float(dst[o + 1]), float(dst[o + 2])
+                if ah > 0.0:
+                    inv = 1.0 - ah
+                    r *= inv
+                    g *= inv
+                    b *= inv
+                if as_ > 0.0:
+                    inv = 1.0 - as_
+                    r *= inv
+                    g *= inv
+                    b *= inv
+                if ag > 0.0:
+                    inv = 1.0 - ag
+                    r = r * inv + fg_r * ag
+                    g = g * inv + fg_g * ag
+                    b = b * inv + fg_b * ag
+                dst[o] = int(max(0.0, min(255.0, r + 0.5)))
+                dst[o + 1] = int(max(0.0, min(255.0, g + 0.5)))
+                dst[o + 2] = int(max(0.0, min(255.0, b + 0.5)))
             else:
-                for poly in DRAWN_GLYPHS[c]:
-                    polygon(canvas, [(pen + x, y) for x, y in poly], DIGIT_GREY)
-            pen += adv(c) + 8
+                # Transparent RGBA overlay path (exact match to f2_version.rgba_layer).
+                pr, pg, pb = dst[o] * da, dst[o + 1] * da, dst[o + 2] * da
+                a = da
+                for al, cr, cg, cb in ((ah, 0.0, 0.0, 0.0), (as_, 0.0, 0.0, 0.0), (ag, fg_r, fg_g, fg_b)):
+                    if al > 0.0:
+                        inv = 1.0 - al
+                        pr = pr * inv + cr * al
+                        pg = pg * inv + cg * al
+                        pb = pb * inv + cb * al
+                        a = a * inv + al
+                if a > 1e-4:
+                    dst[o] = int(max(0.0, min(255.0, pr / a)))
+                    dst[o + 1] = int(max(0.0, min(255.0, pg / a)))
+                    dst[o + 2] = int(max(0.0, min(255.0, pb / a)))
+                    dst[o + 3] = int(max(0.0, min(255.0, a * 255.0 + 0.5)))
+
+
+def render_version_overlay(stock, version, glyphs=None):
+    """Return (w, h, RGBA bytearray) transparent bottom-right version badge matching render_splash."""
+    _, _, bw, bh, cov = _version_coverage(stock, version, glyphs)
+    out = bytearray(bw * bh * 4)
+    if version:
+        _composite_version_layer(out, bw, bh, 0, 0, bw, bh, cov)
+    return bw, bh, out
+
+
+def render_prologue_version(stock, version, glyphs=None):
+    """Return (220, 100, RGBA bytearray) transparent grey-126 version strip for the 2D prologue
+    (rows 700-800, cols 1060-1280 on landscape; shifted (-480, +480) to 580-800, 1180-1280 on portrait)."""
+    bx0, by0, bw, bh, cov = _version_coverage(stock, version, glyphs)
+    pw, ph = 220, 100
+    ox, oy = 1060 - bx0, 700 - by0
+    out = bytearray(pw * ph * 4)
+    if not version:
+        return pw, ph, out
+    for y in range(ph):
+        sy = oy + y
+        if not (0 <= sy < bh):
+            continue
+        s_row = sy * bw
+        d_row = y * pw
+        for x in range(pw):
+            sx = ox + x
+            if not (0 <= sx < bw):
+                continue
+            a = cov[s_row + sx]
+            if a <= 1e-4:
+                continue
+            o = (d_row + x) * 4
+            out[o] = DIGIT_GREY
+            out[o + 1] = DIGIT_GREY
+            out[o + 2] = DIGIT_GREY
+            out[o + 3] = int(max(0.0, min(255.0, a * 255.0 + 0.5)))
+    return pw, ph, out
+
+
+def stamp_prologue_strip(canvas, cw, ch, strip, x0, y0, bg_rgb):
+    """Write the 220x100 prologue version strip, composited over bg_rgb and opaque, into an RGBA
+    canvas at (x0, y0). build_packs.py stamps the prologue logo.png with this same function."""
+    sw, sh, spx = strip
+    br, bgc, bb = bg_rgb
+    for y in range(sh):
+        ty = y0 + y
+        if not (0 <= ty < ch):
+            continue
+        for x in range(sw):
+            tx = x0 + x
+            if not (0 <= tx < cw):
+                continue
+            i = (y * sw + x) * 4
+            a = spx[i + 3] / 255.0
+            inv = 1.0 - a
+            o = (ty * cw + tx) * 4
+            canvas[o] = int(br * inv + spx[i] * a + 0.5)
+            canvas[o + 1] = int(bgc * inv + spx[i + 1] * a + 0.5)
+            canvas[o + 2] = int(bb * inv + spx[i + 2] * a + 0.5)
+            canvas[o + 3] = 255
+    return canvas
+
+
+def render_logo_splash(stock, version, glyphs=None, portrait=False):
+    """The EngineX lockup splash (1280x800, or 800x1280 for SYSTEM ONE): the start animation's
+    first frame, i.e. the prologue logo.png with this version's grey digits."""
+    w, h, px = read_png(LOGO_PORTRAIT_ART if portrait else LOGO_ART)
+    canvas = bytearray(px)
+    x0, y0, bg_rgb = PROLOGUE_STRIP_AT[(w, h)]
+    return stamp_prologue_strip(canvas, w, h, render_prologue_version(stock, version, glyphs), x0, y0, bg_rgb)
+
+
+def load_art(art=None, portrait=False):
+    if art is None:
+        art = DEFAULT_PORTRAIT_ART if portrait else DEFAULT_ART
+    if isinstance(art, (str, os.PathLike)):
+        w, h, px = read_png(str(art))
+    else:
+        w, h, px = art
+    if (w, h) not in ((W, H), (PORTRAIT_W, PORTRAIT_H)):
+        raise ValueError(f"splash art must be {W}x{H} or {PORTRAIT_W}x{PORTRAIT_H}, got {w}x{h}")
+    return w, h, px
+
+
+def render_splash(stock, version, glyphs=None, art=None, portrait=False):
+    """Render the EngineX ŽITO v2.1 boot splash (1280x800 landscape or 800x1280 portrait),
+    compositing light bottom-right version digits with soft halo+shadow straight over the picture."""
+    aw, ah, art_px = load_art(art, portrait=portrait)
+    canvas = bytearray(art_px)
+    if version:
+        _, _, bw, bh, cov = _version_coverage(stock, version, glyphs)
+        _composite_version_layer(canvas, aw, ah, aw - bw, ah - bh, bw, bh, cov)
     return canvas
 
 
@@ -302,8 +668,9 @@ def render_recovery(stock):
 
 
 PRESETS = {
-    "enginex": lambda stock, version: render_splash(stock, version),
-    "enginex-recovery": lambda stock, version: render_recovery(stock),
+    "enginex": lambda stock, version, art=None: render_splash(stock, version, art=art),
+    "enginex-recovery": lambda stock, version, art=None: render_recovery(stock),
+    "enginex-logo": lambda stock, version, art=None: render_logo_splash(stock, version),
 }
 
 
@@ -316,8 +683,12 @@ def main(argv=None):
     r.add_argument("--preset", choices=sorted(PRESETS), required=True)
     r.add_argument("--stock", required=True, help="official splash of the same kind (PNG or raw .bin)")
     r.add_argument("--version", required=True, help="bottom-right version text (splash only; '' hides it)")
-    r.add_argument("--png", action="append", default=[], help="PNG preview path (repeatable)")
+    r.add_argument("--art", default=None, help="1280x800 or 800x1280 base PNG for the enginex preset (default: zito-splash-base.png)")
+    r.add_argument("--png", action="append", default=[], help="1280x800 PNG preview path (repeatable)")
+    r.add_argument("--portrait-png", action="append", default=[], help="800x1280 portrait PNG preview path for SYSTEM ONE (repeatable)")
     r.add_argument("--bin", action="append", default=[], help="raw BGRA framebuffer path (repeatable)")
+    r.add_argument("--version-png", action="append", default=[], help="transparent bottom-right version badge PNG (repeatable)")
+    r.add_argument("--prologue-version-png", action="append", default=[], help="transparent 220x100 grey-126 prologue version strip PNG (repeatable)")
     for name in ("encode", "decode"):
         p = sub.add_parser(name, help=f"{name} PNG {'->' if name == 'encode' else '<-'} splash .bin")
         p.add_argument("--input", required=True)
@@ -329,17 +700,40 @@ def main(argv=None):
         w, h, px, rot180 = load_stock(args.stock)
         if (w, h) != (W, H):
             ap.error(f"--stock must be {W}x{H}")
-        canvas = PRESETS[args.preset]((w, h, px), args.version)
+        try:
+            canvas = PRESETS[args.preset]((w, h, px), args.version, art=args.art)
+            portrait_canvas = (
+                render_splash((w, h, px), args.version, portrait=True)
+                if args.portrait_png and args.preset == "enginex"
+                else render_logo_splash((w, h, px), args.version, portrait=True)
+                if args.portrait_png and args.preset == "enginex-logo"
+                else None
+            )
+            ver_img = render_version_overlay((w, h, px), args.version) if args.version_png else None
+            pro_ver_img = render_prologue_version((w, h, px), args.version) if args.prologue_version_png else None
+        except ValueError as e:
+            sys.exit(f"splash_tool: {e}")
+        aw, ah = (PORTRAIT_W, PORTRAIT_H) if len(canvas) == PORTRAIT_W * PORTRAIT_H * 4 and args.art and read_png(args.art)[:2] == (PORTRAIT_W, PORTRAIT_H) else (W, H)
         for p in args.png:
-            write_png(p, W, H, canvas)
+            write_png(p, aw, ah, canvas)
+        for p in args.portrait_png:
+            if portrait_canvas is None:
+                ap.error("--portrait-png is only supported for --preset enginex and enginex-logo")
+            write_png(p, PORTRAIT_W, PORTRAIT_H, portrait_canvas)
+        for p in args.version_png:
+            vw, vh, vpx = ver_img
+            write_png(p, vw, vh, vpx)
+        for p in args.prologue_version_png:
+            pw, ph, ppx = pro_ver_img
+            write_png(p, pw, ph, ppx)
         if args.bin:
-            raw = encode_bin(W, H, canvas)
+            raw = encode_bin(aw, ah, canvas)
             if rot180:
                 raw = rotate_180(raw)
             for p in args.bin:
                 _write(p, raw)
-        if not args.png and not args.bin:
-            ap.error("give --png and/or --bin")
+        if not args.png and not args.portrait_png and not args.bin and not args.version_png and not args.prologue_version_png:
+            ap.error("give --png, --portrait-png, --bin, --version-png, and/or --prologue-version-png")
     elif args.cmd == "encode":
         raw = encode_bin(*read_png(args.input))
         if args.stock and load_stock(args.stock)[3]:

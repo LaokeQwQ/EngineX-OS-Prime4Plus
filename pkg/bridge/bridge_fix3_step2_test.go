@@ -112,6 +112,7 @@ func TestFix3_Finding2_1_DeadlineHandoffAndCtxWiring(t *testing.T) {
 		_ = f.Close()
 
 		// 4 s before spare fits a 2-track export read easily, but NOT a 6 MiB legacy adopt takeover.
+		allowMerge458(t, mount) // A sparse file is not proof of bridge ownership.
 		bgStarted := false
 		res, err := ConvertAtMount(context.Background(), mount, MountOptions{
 			Deadline: time.Now().Add(spare + 4*time.Second),

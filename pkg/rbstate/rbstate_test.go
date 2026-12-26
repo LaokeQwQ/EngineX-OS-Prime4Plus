@@ -623,7 +623,8 @@ func TestSnapshotFormat2CompatibilityAndCancelMidDecode(t *testing.T) {
 	if cAt.IsZero() {
 		t.Fatal("cancel timer never fired before 200k decode completed")
 	}
-	if sinceCancel := doneAt.Sub(cAt); sinceCancel >= 50*time.Millisecond {
-		t.Fatalf("200k decode returned %v after cancel (>= 50ms)", sinceCancel)
+	// A tenth of the whole decode on a slow machine: a decode that goes on to its end takes nine times that.
+	if sinceCancel, limit := doneAt.Sub(cAt), max(50*time.Millisecond, baseline/10); sinceCancel >= limit {
+		t.Fatalf("200k decode returned %v after cancel (>= %v, the whole decode takes %v)", sinceCancel, limit, baseline)
 	}
 }

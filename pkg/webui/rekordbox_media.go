@@ -38,6 +38,8 @@ type rbxMediaLib struct {
 	stamp  string
 	lib    *rekordbox.Library
 	tracks map[uint32]*rekordbox.Track
+	seen   time.Time   // when the player was last asked whether the export is still this one
+	search *rbxCatalog // what a search looks at, made once for this export (#580)
 }
 
 func rbxMediaKey(ip string, slot byte) string { return ip + "/" + strconv.Itoa(int(slot)) }
@@ -92,7 +94,10 @@ var rbxMediaChecks = struct {
 
 // rbxMediaReady is whether the player at ip has a rekordbox export on a medium: checked in
 // the background at most every rbxPresenceEvery, never waited for, and good for the player
-// timeout, so a player without media, or gone, does not keep the source.
+// timeout, so a player without media, or gone, does not keep the source. Nobody asks while Engine
+// starts again, and a busy player can miss a look: one that had its medium the last time it said
+// anything keeps it while the look is going on, and through silent ones for rbxPresenceKeep, or
+// the first tap on it finds nothing (#579). A player that has gone is not asked for (rbxPlayersIf).
 func rbxMediaReady(ip string) bool {
 	rbxMediaChecks.Lock()
 	defer rbxMediaChecks.Unlock()
@@ -110,13 +115,14 @@ func rbxMediaReady(ip string) bool {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), rbxProbeTime)
 			defer cancel()
-			c, found := rbxPlayerNFS(net.ParseIP(ip)), false
+			c, found, silent := rbxPlayerNFS(net.ParseIP(ip)), false, false
 			for _, slot := range []byte{3, 2} {
 				export, _ := prolink.SlotExport(slot)
 				for _, name := range []string{"/PIONEER/rekordbox/export.pdb", "/.PIONEER/rekordbox/export.pdb"} {
 					if !found {
 						_, _, err := c.Lookup(ctx, export, name)
 						found = err == nil
+						silent = silent || err != nil && !prolink.NFSAnswered(err)
 					}
 				}
 			}
@@ -125,10 +131,13 @@ func rbxMediaReady(ip string) bool {
 			if found {
 				p.seen = time.Now()
 			}
-			p.checking = false
+			if found || !silent {
+				p.found = found
+			}
+			p.silent, p.checking = silent && !found, false
 		}()
 	}
-	return !p.seen.IsZero() && now.Sub(p.seen) <= prolink.DeviceTimeout
+	return !p.seen.IsZero() && (now.Sub(p.seen) <= prolink.DeviceTimeout || p.found && (p.checking || p.silent && now.Sub(p.seen) <= rbxPresenceKeep))
 }
 
 // rbxDial opens a library: a dbserver session with the computer, or a player's medium.
@@ -173,17 +182,18 @@ func openMedia(ctx context.Context, ip net.IP, slot byte) (*mediaLink, error) {
 			if err != nil {
 				return nil, err
 			}
-			lib = rbxMediaLib{stamp: stamp, lib: parsed, tracks: map[uint32]*rekordbox.Track{}}
+			lib = rbxMediaLib{stamp: stamp, lib: parsed, tracks: map[uint32]*rekordbox.Track{}, search: &rbxCatalog{}}
 			for i := range parsed.Tracks {
 				lib.tracks[parsed.Tracks[i].ID] = &parsed.Tracks[i]
 			}
-			rbxMediaLibs.Lock()
-			if len(rbxMediaLibs.m) >= 8 {
-				clear(rbxMediaLibs.m)
-			}
-			rbxMediaLibs.m[key] = lib
-			rbxMediaLibs.Unlock()
 		}
+		lib.seen = time.Now()
+		rbxMediaLibs.Lock()
+		if len(rbxMediaLibs.m) >= 8 && rbxMediaLibs.m[key].lib == nil {
+			clear(rbxMediaLibs.m)
+		}
+		rbxMediaLibs.m[key] = lib
+		rbxMediaLibs.Unlock()
 		return &mediaLink{ctx: ctx, nfs: c, export: export, rbxMediaLib: lib}, nil
 	}
 	return nil, errors.New("prolink: no rekordbox export on the player's medium")
@@ -192,7 +202,8 @@ func openMedia(ctx context.Context, ip net.IP, slot byte) (*mediaLink, error) {
 func (l *mediaLink) Close() {}
 
 func (l *mediaLink) row(t *rekordbox.Track) prolink.RekordboxTrack {
-	return prolink.RekordboxTrack{ID: t.ID, Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: t.Key, DurationMS: int64(t.Duration * 1000)}
+	return prolink.RekordboxTrack{ID: t.ID, Title: t.Title, Artist: t.Artist, BPM: t.BPM, Key: t.Key, DurationMS: int64(t.Duration * 1000), Rating: t.Rating,
+		Genre: t.Genre, Comment: t.Comment, Year: t.Year, Added: t.DateAdded, Album: t.Album, Label: t.Label}
 }
 
 func (l *mediaLink) Tracks() ([]prolink.RekordboxTrack, error) {

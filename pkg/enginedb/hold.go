@@ -70,10 +70,19 @@ func holdFor(ctx context.Context, root string, wait time.Duration) (context.Cont
 // one way in for such an edit, and it refuses a ctx that does not hold the volume's lock: an
 // edit made without it can be lost under a replacement of the file.
 func OpenLibraryRW(ctx context.Context, root, pragmas string) (*sql.DB, error) {
+	return openLibraryFileRW(ctx, root, "m.db", pragmas)
+}
+
+// openLibraryFileRW is OpenLibraryRW for another database file of the same library, such as
+// Engine's streaming database stm.db (traktor_streamed.go), under the same lock rule.
+func openLibraryFileRW(ctx context.Context, root, name, pragmas string) (*sql.DB, error) {
 	if !rbstate.VolumeHeld(ctx, root) {
 		return nil, fmt.Errorf("enginedb: %s opened for an edit without its volume's lock", root)
 	}
-	p := filepath.Join(root, "Engine Library", "Database2", "m.db")
+	if name != "m.db" && name != STMFile {
+		return nil, fmt.Errorf("enginedb: %s is not a library database", name)
+	}
+	p := filepath.Join(root, "Engine Library", "Database2", name)
 	if err := safeFile(p); err != nil {
 		return nil, err
 	}

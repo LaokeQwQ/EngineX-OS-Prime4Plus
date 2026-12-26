@@ -13,20 +13,26 @@ import (
 )
 
 var copyUIBools = []string{
-	"engineLighting", "autoAnalyze", "masterLimiter", "autoGain",
-	"prolinkWaveform", "upfaderEcho",
-	"browserDualColumn", "tracklistWaveform", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "beatJumpPads", "keyShiftPads", "sdHighSpeed", "rollHideTriplets", "autoGc", "autoSched",
+	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "analyzePlaylist", "outputEq", "outputEqBooth",
+	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
+	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
+	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
+	"autoMix", "autoMixSync", "autoMixReturn",
 }
 
 var copyUIEnums = map[string][]string{
-	"language": uiLanguages, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
+	"language": uiLanguages, "keyboardLayout": []string{"en_US", "ru_RU", "he_IL"}, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
 	"stemsTarget":    uiStemsTargets,
+	"stemsQuality":   uiStemsQualities,
 	"streamSortRole": uiStreamSortRoles, "streamSortOrder": uiStreamSortOrders,
-	"pioneerFx": uiPioneerFxModes, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes,
-	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
+	"pioneerFx": uiPioneerFxModes, "colorFxEngine": uiColorFxEngines, "colorFxSlot": uiColorFxSlots, "fxTimeMode": uiFxTimeModes, "reverbOffTail": uiReverbOffTails,
+	"jogNudgeCurve": uiJogNudgeCurves, "jogNudgeMax": uiJogNudgeMaxes, "srcMode": uiSrcModes, "trackSound": uiTrackSounds,
+	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
+	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
+	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types, "micEchoBeats": uiMicEchoBeats,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers, "autoMixBars": uiAutoMixBars,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -35,17 +41,22 @@ var copyUILists = map[string]struct {
 	choices []string
 }{
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
-	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
+	"customPads":   {len(uiCustomPadDefaults), uiCustomPadJobs},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
-	"playhead":      validPlayhead,
-	"bpmDecimals":   func(n float64) bool { return n == 1 || n == 2 },
-	"syncGuardPct":  func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
-	"keyShiftCue":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
-	"ledBrightness": func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
-	"uiScale":       func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
-	"fxTimeMs":      func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"playhead":       validPlayhead,
+	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
+	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
+	"ledBrightness":  func(n float64) bool { return n == float64(int(n)) && n >= 20 && n <= 100 },
+	"uiScale":        func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiUIScales, int(n)) },
+	"outputEqLow":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqMid":    func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"outputEqHigh":   func(n float64) bool { return n == float64(int(n)) && validOutputEQ(int(n)) },
+	"micFxAmount":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
+	"micFx2Amount":   func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 100 },
+	"fxTimeMs":       func(n float64) bool { return n == float64(int(n)) && n >= 10 && n <= 4000 },
+	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
 func copyUIAllowed(key string) bool {
@@ -68,23 +79,130 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 			delete(all, key)
 		}
 	}
+	for key := range copyUIEnums {
+		if string(all[key]) == `""` {
+			delete(all, key)
+		}
+	}
+	if string(all["fineTempoRange"]) == "0" {
+		delete(all, "fineTempoRange")
+	}
+	if string(all["fxTimeMs"]) == "0" {
+		delete(all, "fxTimeMs")
+	}
 	return all
+}
+
+// copyUIForOthers is copyUIExport for another player or a stick. What this model has no use for stays behind: the DJ never
+// sees it here, and on another model it would take effect (an old upfader_echo=1 of a PRIME 4 G2 armed Fader Echo on a
+// PRIME 4). So does 48 kHz Direct (#464): 5.4.0.4 refuses the whole copy over a value it does not know, and nobody should
+// get an output mode that no real unit has run without choosing it. The deck's own undo keeps using copyUIExport.
+func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
+	return copyUIForBoard(v, imagePrefix(deviceCompatible()))
+}
+
+// copyUIForBoard is that for the settings of a unit of the model board.
+func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
+	all := copyUIExport(v)
+	for key := range all {
+		if board != "" && !copyUISupported(key, board) { // a model that cannot be told sends all
+			delete(all, key)
+		}
+	}
+	if v.SrcMode == "direct" {
+		delete(all, "srcMode")
+	}
+	// Older versions refuse a whole copy over a key they do not know, so Mic 2's keys travel only where they say something:
+	// "Same as Mic 1" is what a copy without them means (copyUIMerge), and an amount counts only with an effect of its own.
+	if v.MicFX2 != "reverb" && v.MicFX2 != "echo" {
+		delete(all, "micFx2Amount")
+		if v.MicFX2 != "off" {
+			delete(all, "micFx2")
+		}
+	}
+	if v.MicEchoBeats == "off" { // the same for #547
+		delete(all, "micEchoBeats")
+	}
+	for key, usual := range map[string]bool{"autoMix": !v.AutoMix, "autoMixSync": v.AutoMixSync, "autoMixBars": v.AutoMixBars == "4", "autoMixReturn": v.AutoMixReturn} { // and for #578
+		if usual {
+			delete(all, key)
+		}
+	}
+	if v.StemsEqPast != "only" { // and for #541
+		delete(all, "stemsEqPast")
+	}
+	if v.TrackSound != "stock" { // and for Track Sound (#464)
+		delete(all, "trackSound")
+	}
+	if v.StemsHome != "enginex" { // and for #545
+		delete(all, "stemsHome")
+	}
+	if v.StemsComputers != stemsComputersAll { // and for #548
+		delete(all, "stemsComputers")
+	}
+	if !slices.Contains(v.PadModeSlots, "CUSTOM") { // and for #573: the pads say nothing while no button has the mode
+		delete(all, "customPads")
+		delete(all, "customPadsSplit")
+	}
+	return all
+}
+
+// olderWaveform is the waveform style that versions before 5.4.0.5-r8 show for style: Blue (discussion 567) is Denon there.
+func olderWaveform(style string) string {
+	if style == "blue" {
+		return "denon"
+	}
+	return style
+}
+
+// copyWaveform is the style in ui and what an older version can take in its place, "" where that is the same.
+func copyWaveform(ui map[string]json.RawMessage) (style, older string) {
+	if json.Unmarshal(ui["waveform"], &style) != nil || olderWaveform(style) == style {
+		return style, ""
+	}
+	return style, olderWaveform(style)
 }
 
 func copyUISupported(key, board string) bool {
 	c := boardCapabilities(board)
 	switch key {
-	case "upfaderEcho", "pioneerFx", "colorFxSlot", "colorFxSlots", "fxTimeMode", "fxTimeMs":
+	case "upfaderEcho":
+		return c.Mixer && !c.FaderFXKeys
+	case "pioneerFx", "colorFxEngine", "colorFxSlot", "fxTimeMode", "fxTimeMs", "reverbOffTail",
+		"pioneerFxFilter", "pioneerFxEcho", "pioneerFxWash", "pioneerFxNoise", "pioneerFxReverb":
 		return c.Mixer
-	case "stemsEqMode":
+	case "stemsEqMode", "stemsEqPast", "eqModeBadges":
 		return c.StemsEq
+	case "hotCueParameterStems":
+		return c.ParameterButtons
+	case "stemsFx":
+		return c.StemsFX
 	case "beatJumpPads":
-		return true
-	case "shadowMode":
+		return true // Mixstream's on-screen bank; every other board's Shift + LOOP pad mode
+	case "fineTempoMode", "fineTempoRange":
+		return c.BeatJumpPads
+	case "pairedView", "jogNudgeCurve", "jogNudgeMax", "srcMode":
+		return playerBoards[board]
+	case "fourDeckWaveform", "shadowMode":
 		return c.FourDeck
 	case "sdHighSpeed":
 		return c.SDHighSpeed
-	case "stemsTarget":
+	case "outputEq", "outputEqLow", "outputEqMid", "outputEqHigh":
+		return c.OutputEQ
+	case "outputEqBooth":
+		return c.OutputEQBooth
+	case "micFx", "micFxAmount", "micFxBeats":
+		return c.MicFX
+	case "micFx2", "micFx2Amount":
+		return c.MicFX2
+	case "micEchoBeats":
+		return c.MicEchoBeats
+	case "trackGain":
+		if board == "" {
+			return deviceCapabilities(deviceCompatible()).TrackGain
+		}
+		return c.TrackGain
+	case "stemsTarget", "stemsQuality":
 		return c.RemoteStems
 	}
 	return true
@@ -109,7 +227,11 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			}
 		} else if enums := copyUIEnums[key]; enums != nil {
 			var v string
-			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(enums, v)
+			choices := enums
+			if key == "keyboardLayout" && len(current.KeyboardLayouts) > 0 {
+				choices = current.KeyboardLayouts
+			}
+			valid = json.Unmarshal(raw, &v) == nil && slices.Contains(choices, v)
 		} else if list, ok := copyUILists[key]; ok {
 			var v []string
 			valid = json.Unmarshal(raw, &v) == nil && len(v) == list.count
@@ -131,7 +253,34 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 			skipped = append(skipped, key)
 			continue
 		}
+		if key == "colorFxEngine" { // Accept old exports, but never restore the retired switch.
+			continue
+		}
 		merged[key] = raw
+	}
+	// A copy with Mic FX and no setting for Mic 2 comes from a deck whose Mic 2 goes along with Mic 1: one that says nothing
+	// because that is the default, or one older than the setting.
+	if _, ok := values["micFx2"]; !ok && values["micFx"] != nil && copyUISupported("micFx2", board) {
+		merged["micFx2"] = json.RawMessage(`"same"`)
+	}
+	// Every version that has Stems EQ Mode sends it, so without this key the other deck's knobs make their part louder.
+	if _, ok := values["stemsEqPast"]; !ok && values["stemsEqMode"] != nil && copyUISupported("stemsEqPast", board) {
+		merged["stemsEqPast"] = json.RawMessage(`"louder"`)
+	}
+	// Every version sends Auto-Gain.
+	if _, ok := values["trackSound"]; !ok && values["autoGain"] != nil {
+		merged["trackSound"] = json.RawMessage(`"clean"`)
+	}
+	for key, usual := range map[string]string{"autoMix": "false", "autoMixSync": "true", "autoMixBars": `"4"`, "autoMixReturn": "true"} { // #578: the same
+		if _, ok := values[key]; !ok && values["autoGain"] != nil {
+			merged[key] = json.RawMessage(usual)
+		}
+	}
+	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
+		merged["stemsHome"] = json.RawMessage(`"library"`)
+	}
+	if _, ok := values["stemsComputers"]; !ok && values["stemsTarget"] != nil { // #548: the same
+		merged["stemsComputers"] = json.RawMessage(`"one"`)
 	}
 	b, _ = json.Marshal(merged)
 	var result uiSettings

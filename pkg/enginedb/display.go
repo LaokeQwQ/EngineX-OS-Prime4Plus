@@ -206,6 +206,9 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 	}
 	out.SampleRate = rate
 	out.SampleCount = float64(samples)
+	// The DJ's cues may lie a little past the last sample: rekordbox keeps milliseconds and counts an MP3's padding.
+	// A row refused for that kept every later cue edit of its track from being written back.
+	limit := out.SampleCount + rate/10
 	out.QuickCuesUnknown = len(cues) == 0
 	out.LoopsUnknown = len(loops) == 0
 
@@ -226,7 +229,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, err
 			}
 			p := displayFloat(qraw[off:], big)
-			if !displayFinite(p) || p > maxPos {
+			if !displayFinite(p) || p > limit {
 				return out, fmt.Errorf("display: invalid cue position")
 			}
 			// Treat any negative position (-1 unset, or negative pre-roll/sentinel values
@@ -253,7 +256,7 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 			return out, fmt.Errorf("display: missing main cue")
 		}
 		p := displayFloat(qraw[off:], big)
-		if !displayFinite(p) || p > maxPos {
+		if !displayFinite(p) || p > limit {
 			return out, fmt.Errorf("display: invalid main cue")
 		}
 		if p >= 0 {
@@ -282,7 +285,8 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				return out, fmt.Errorf("display: invalid loop flags/position")
 			}
 			if loops[off+16] == 1 && loops[off+17] == 1 {
-				if b <= a || b > maxPos {
+				// A loop set near the end runs past it: it is one as long as it starts on the track.
+				if b <= a || b > limit && (a >= out.SampleCount || b-a > rate*3600) {
 					return out, fmt.Errorf("display: invalid loop range")
 				}
 				if b > 0 {
@@ -309,6 +313,12 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 // displayDecoderTrim is more than a decoder takes off a track: an M4A's priming is under
 // 16384 samples (compat), an MP3's delay and padding under 4096 each beside one frame.
 const displayDecoderTrim = 16384
+
+// Engine 5.3.0 can append one NaN after the zero-numBeats marker when
+// a grid is shifted. Never excuse a non-finite sample inside the grid.
+func trailingGridSentinel(raw []byte, off int, i, n uint64, sample float64) bool {
+	return i >= 2 && i+1 == n && math.IsNaN(sample) && little.Uint32(raw[off-24+16:]) == 0
+}
 
 func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error) {
 	raw, err := QUncompress(blob, 8<<20)
@@ -345,12 +355,11 @@ func parseDisplayBeats(blob []byte, rate, samples float64) ([]DisplayBeat, error
 		if n > 65536 || n > uint64((len(raw)-off)/24) {
 			return nil, fmt.Errorf("display: invalid grid count")
 		}
-		stopped := false
-		for range n {
-			m := marker{
-				p:        displayFloat(raw[off:], little),
-				n:        int64(little.Uint64(raw[off+8:])),
-				numBeats: little.Uint32(raw[off+16:]),
+		for i := range n {
+			m := marker{displayFloat(raw[off:], little), int64(little.Uint64(raw[off+8:]))}
+			if trailingGridSentinel(raw, off, i, n, m.p) {
+				off += 24
+				continue
 			}
 			off += 24
 			if stopped {
@@ -445,7 +454,9 @@ func AnalyzedDurationSeconds(trackBlob, beatBlob []byte) (trackSec, beatSec floa
 		stopped := false
 		for range n {
 			p := displayFloat(raw[off:], little)
-			nb := little.Uint32(raw[off+16:])
+			if trailingGridSentinel(raw, off, i, n, p) {
+				p = displayFloat(raw[off-24:], little)
+			}
 			off += 24
 			if stopped {
 				continue

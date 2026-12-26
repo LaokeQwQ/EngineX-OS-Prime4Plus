@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-17",
+  "updatedAt": "2026-12-25",
   "mods": [
     {
       "id": "tailscale-remote",
@@ -53,7 +53,7 @@
     },
     {
       "id": "dmx-studio",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "category": "lighting",
       "issueNumber": 134,
       "issueNumbers": [
@@ -104,9 +104,9 @@
         }
       ],
       "official": true,
-      "downloadUrl": "mods/packages/dmx-studio-1.2.0.tar.gz",
-      "sha256": "2a4eb4ba132301f29ad404f0e5c5570508523e9197ae4241a45a111ba6cf5aee",
-      "size": 4031721,
+      "downloadUrl": "mods/packages/dmx-studio-1.2.1.tar.gz",
+      "sha256": "f82ee88d888587e57af298245d2a5bfef29b1ad40eb76fce94372c20422a9988",
+      "size": 4327350,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -158,8 +158,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/jog-logo-studio-1.2.0.tar.gz",
-      "sha256": "efeab85c84df733d2d8d827f2519a7b579cd9d0f3d7c87f6124c0eef602d87bb",
-      "size": 4011675,
+      "sha256": "c4a9baaacf7e07735d47365f774fc7b556b0a68394b4bd047bc172186853b97e",
+      "size": 4308213,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -222,8 +222,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/sampler-pad-studio-1.2.0.tar.gz",
-      "sha256": "60578f76f4da826c6160e813c233fb174fc410a14004fab4b7960d15cb348158",
-      "size": 4013586,
+      "sha256": "33f18a42cd354e38a2001d4607183a1b2edd4c9e374978447af51a22355a22f7",
+      "size": 4310041,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -240,6 +240,7 @@
     {
       "id": "minimal-club-mode",
       "version": "1.2.2",
+      "supersededBy": "built-in Performance mode (Settings -> Device)",
       "category": "system",
       "issueNumber": 136,
       "author": "EngineX Official",
@@ -248,17 +249,18 @@
         "USB",
         "SD",
         "Pro DJ Link",
-        "Offline"
+        "Offline",
+        "Superseded"
       ],
       "name": {
-        "s": "纯粹俱乐部演出模式",
-        "t": "純粹俱樂部演出模式",
-        "e": "Minimal Club Mode"
+        "s": "纯粹俱乐部演出模式（已由内置性能模式替代）",
+        "t": "純粹俱樂部演出模式（已由內建效能模式取代）",
+        "e": "Minimal Club Mode (Superseded)"
       },
       "summary": {
-        "s": "暂停可选后台服务，优先本地 USB/SD 与 Pro DJ Link 演出。",
-        "t": "暫停選用背景服務，優先本機 USB/SD 與 Pro DJ Link 演出。",
-        "e": "Pause optional background services for local USB/SD and Pro DJ Link performance."
+        "s": "已由内置「设置 → 设备 → 性能模式」（标准 / 俱乐部 / 精简 / 极速）替代；旧版暂停状态会自动迁移到俱乐部模式。",
+        "t": "已由內建「設定 → 裝置 → 效能模式」（標準 / 俱樂部 / 精簡 / 極速）取代；舊版暫停狀態會自動遷移至俱樂部模式。",
+        "e": "Superseded by built-in Settings -> Device -> Performance mode (Standard / Club / Minimal / Ultra); saved pause state migrates automatically to Club."
       },
       "description": {
         "s": "记录并暂停下载、deemix、stems、广播后台服务，退出时只恢复之前运行的服务。保留 Engine、音频、Rekordbox 桥和 Pro DJ Link；不修改音频调度，不承诺未经测量的 100% 算力或绝对稳定性。显式启用且可恢复，不永久 mask 服务。",
@@ -276,8 +278,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/minimal-club-mode-1.2.2.tar.gz",
-      "sha256": "fd6418c3cb75f424b2f4d38af8d27e7415bc7082d678d46f0375fcd7d2c51586",
-      "size": 4011137,
+      "sha256": "cd147bb928afe06483e146ffc8f2e28aefc102e017ede5cafe25986886473f0f",
+      "size": 4307715,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -330,8 +332,8 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/midi-controller-mapper-1.2.0.tar.gz",
-      "sha256": "c869140e35ebe9150566fec0b742dafa2bf1ff3d5aeb482557785cab12360e99",
-      "size": 4031815,
+      "sha256": "5a3ef3456759ec75b899e7654f57482c6d2f90715eaf72c2537522949562acf6",
+      "size": 4329804,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -375,8 +377,8 @@
       "initialComments": [],
       "official": true,
       "downloadUrl": "mods/packages/sampler-sequencer-1.0.0.tar.gz",
-      "sha256": "9fe7f979e614474a919c3ecf0a5facae4045af814fb7deef9dc6f290cc13ecfd",
-      "size": 4013167,
+      "sha256": "6bfb9f14131dcfaa3f26691cfb266ea00895b13efce0c356dbab6d3edde854e1",
+      "size": 4309603,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -428,13 +430,13 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/cpu-ram-monitor-1.0.0.tar.gz",
-      "sha256": "36a87fdce73f002b314dbb995b92758d20d459ab8cbda02631145fa2bf2c3980",
-      "size": 4009178,
+      "sha256": "98da48e7213ab8cff792b85ce3124032591dddaa8432c0876f32ddf2e689f246",
+      "size": 4305577,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -444,10 +446,191 @@
       "requiresPython": false
     },
     {
-      "id": "settings-polish",
+      "id": "usb-4ch-mixer",
+      "version": "1.2.1",
+      "category": "audio",
+      "issueNumber": 381,
+      "author": "EngineX Official",
+      "tags": [
+        "USB Audio",
+        "DJM-450",
+        "8ch",
+        "24-bit",
+        "Dual Layer"
+      ],
+      "name": {
+        "s": "USB 四轨混音输出 (DJM-450)",
+        "t": "USB 四軌混音輸出 (DJM-450)",
+        "e": "USB 4-Channel Mixer (DJM-450)"
+      },
+      "summary": {
+        "s": "自动识别 DJM-450 插在左机或右机，导出双 SC5000 四层独立立体声（8 声道 48 kHz 24-bit PCM）并附独立 EXQM 节拍元数据通道。",
+        "t": "自動辨識 DJM-450 插在左機或右機，匯出雙 SC5000 四層獨立立體聲（8 聲道 48 kHz 24-bit PCM）並附獨立 EXQM 節拍中繼資料通道。",
+        "e": "Auto-detects DJM-450 on either Left or Right SC5000 and exports dual-deck 4-layer audio as an 8-channel 48 kHz S24_3LE stream to DJM-450 rear USB-B, with a separate EXQM beat metadata control path."
+      },
+      "description": {
+        "s": "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可选官方静态 Go helper（armhf + arm64，无需外部工具）：默认 Auto 模式自动检测 DJM-450 插在左机还是右机并自动协商对端局域网音频，始终保持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 声道 48 kHz packed 24-bit（S24_3LE）顺序输出；也支持手动指定 Host/Sender、外接 USB 采集卡（零网线 PCM）及单机模式；内置 4 组不同频率（440/554/659/880 Hz）测试音与独立 EXQM v1 节拍元数据通道（250 ms 过期 / 500 ms 自动解除武装，不触碰 PCM 音频线程）。",
+        "t": "面向 MixerX-450（Pioneer DJM-450 USB 4-track 模式 102）的可選官方靜態 Go helper（armhf + arm64，無須外部工具）：預設 Auto 模式自動偵測 DJM-450 插在左機還是右機並自動協商對端區網音訊，始終維持 Left A (CH1)、Right A (CH2)、Left B (CH3/AUX)、Right B (CH4/MIC) 固定 8 聲道 48 kHz packed 24-bit（S24_3LE）順序輸出；亦支援手動指定 Host/Sender、外接 USB 擷取卡（零網線 PCM）及單機模式；內建 4 組不同頻率（440/554/659/880 Hz）測試音與獨立 EXQM v1 節拍中繼資料通道（250 ms 過期 / 500 ms 自動解除武裝，不觸碰 PCM 音訊執行緒）。",
+        "e": "Optional official static Go helper (armhf + arm64, zero external binaries) for MixerX-450 (Pioneer DJM-450 USB 4-track mode 102): Auto mode detects whether DJM-450 rear USB-B is plugged into the Left or Right SC5000 and negotiates the peer audio sender over LAN while preserving exact Left A (CH1), Right A (CH2), Left B (CH3/AUX), Right B (CH4/MIC) 8-channel 48 kHz packed 24-bit (S24_3LE) order. Also supports explicit Left/Right Host, external USB capture (zero LAN PCM), single-deck mode, 4 distinct test tones (440/554/659/880 Hz), and an isolated EXQM v1 beat metadata control path (250 ms stale / 500 ms auto-disarm)."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/usb-4ch-mixer-1.2.1.tar.gz",
+      "sha256": "0a830cea721e6d8aae332a05436fd8f12a2040e3179eb68bd199c3e1ed5bb8e8",
+      "size": 4360727,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
+      "id": "dual-os-switch",
       "version": "1.0.0",
+      "category": "system",
+      "issueNumber": 482,
+      "author": "EngineX Official & @Djpd66",
+      "tags": [
+        "Dual OS",
+        "Switch",
+        "Control Center",
+        "Boot Choice"
+      ],
+      "name": {
+        "s": "双系统切换",
+        "t": "雙系統切換",
+        "e": "Dual OS Switch"
+      },
+      "summary": {
+        "s": "在 Engine OS 与用户自行安装于 /data/enginex/rkb 的第三方运行时之间一键切换并安全返回。",
+        "t": "於 Engine OS 與使用者自行安裝於 /data/enginex/rkb 的第三方執行時期之間一鍵切換並安全返回。",
+        "e": "Switch between Engine OS and a user-installed alternate runtime under /data/enginex/rkb with guaranteed return."
+      },
+      "description": {
+        "s": "官方独立静态 Go helper（armhf + arm64，无需 Python）与 QML 叠加层：在控制中心和 Web Console 中一键切换到用户自行安装于 /data/enginex/rkb/ 的兼容运行时，并支持可选开机选择（默认直接进入 Engine OS、开机询问 10 秒自动继续或仅本次启动自动切换）。严格校验 root 属主、非符号链接与权限，由 systemd 托管启动并在退出或崩溃时自动恢复 Engine OS。本 Mod 不包含任何第三方固件、二进制、密钥或解密代码。",
+        "t": "官方獨立靜態 Go helper（armhf + arm64，無須 Python）與 QML 疊加層：於控制中心與 Web Console 中一鍵切換至使用者自行安裝於 /data/enginex/rkb/ 的相容執行時期，並支援選用開機選擇（預設直接進入 Engine OS、開機詢問 10 秒自動繼續或僅本次啟動自動切換）。嚴格校驗 root 屬主、非符號連結與權限，由 systemd 託管啟動並於退出或當機時自動恢復 Engine OS。本 Mod 不包含任何第三方韌體、二進位檔、金鑰或解密程式碼。",
+        "e": "Official standalone static Go helper (armhf + arm64, zero Python) and QML overlay to switch from Control Center or the Web Console to a user-installed alternate runtime under /data/enginex/rkb/, with optional boot choice (Engine OS default, once-per-boot 10 s prompt, or crash-loop-guarded auto-switch). Validates root ownership, non-symlink paths, and permissions before handing off to systemd with automatic return to Engine OS on exit or crash. Ships no third-party firmware, binaries, keys, or decryption code."
+      },
+      "initialComments": [
+        {
+          "author": "Djpd66",
+          "body": "Switch between Engine OS and an alternate runtime without reflashing",
+          "date": "2026-12-16",
+          "issueNumber": 482,
+          "url": "https://github.com/Cd1s/EngineX-OS/issues/482"
+        }
+      ],
+      "official": true,
+      "downloadUrl": "mods/packages/dual-os-switch-1.0.0.tar.gz",
+      "sha256": "b57df81a412f2a74561868870ac2005e1ac21db930dbc136ed8f7bff40f1f70b",
+      "size": 2802485,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/dual-os-switch",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
+      "id": "keyboard-russian",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "ru_RU",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Russian",
+        "On-screen"
+      ],
+      "name": {
+        "s": "俄语键盘",
+        "t": "俄語鍵盤",
+        "e": "Russian Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加俄语布局。",
+        "t": "為螢幕鍵盤新增俄語佈局。",
+        "e": "Adds the Russian on-screen keyboard layout."
+      },
+      "description": {
+        "s": "官方 Mod：启用后在屏幕键盘布局中加入俄语；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：啟用後在螢幕鍵盤佈局中加入俄語；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod adding Russian to the on-screen keyboard. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-russian-1.0.0.tar.gz",
+      "sha256": "7444232f9e95f89be78ccfd5f7526bf250ddce7519d52070b430b28aa8beae92",
+      "size": 14591,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "keyboard-hebrew",
+      "version": "1.0.0",
+      "category": "keyboard",
+      "issueNumber": 331,
+      "keyboard_locale": "he_IL",
+      "author": "EngineX Official",
+      "tags": [
+        "Keyboard",
+        "Hebrew",
+        "On-screen",
+        "OFL"
+      ],
+      "name": {
+        "s": "希伯来语键盘",
+        "t": "希伯來語鍵盤",
+        "e": "Hebrew Keyboard"
+      },
+      "summary": {
+        "s": "为屏幕键盘添加希伯来语布局与字体。",
+        "t": "為螢幕鍵盤新增希伯來語佈局與字型。",
+        "e": "Adds the Hebrew on-screen keyboard layout and font."
+      },
+      "description": {
+        "s": "官方 Mod：附带 SIL Open Font License 字体，确保所有支持的碟机显示希伯来字母；停用后恢复仅英文的默认布局。",
+        "t": "官方 Mod：附帶 SIL Open Font License 字型，確保所有支援的播放器顯示希伯來字母；停用後恢復僅英文的預設佈局。",
+        "e": "Official Mod with an SIL Open Font License font so Hebrew glyphs render on supported decks. Disabling it restores the English-only default."
+      },
+      "initialComments": [],
+      "official": true,
+      "downloadUrl": "mods/packages/keyboard-hebrew-1.0.0.tar.gz",
+      "sha256": "1ec1bfb65b03db4948065c0b4016641f3958b009da337b178a77eb349938b57d",
+      "size": 25950,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
+      "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "settings-polish",
+      "version": "1.1.0",
       "category": "ui",
       "issueNumber": 219,
+      "compatibility": "EngineX OS 5.4.0.3",
       "author": "JaviLabarumDJ",
       "tags": [
         "Settings",
@@ -466,15 +649,15 @@
         "e": "Cleaner Settings and Layout screens: segmented options, aligned headlines, rounded buttons."
       },
       "description": {
-        "s": "纯 QML 社区 Mod：列表选项变为分段式控件（选中项以当前主题色描边），分区标题与各行对齐，入口按钮改为圆角。仅改变外观，选择与数值行为与 EngineX OS 完全一致；停用或卸载后还原原厂文件。为 EngineX OS 5.3.0.4 制作。",
-        "t": "純 QML 社群 Mod：清單選項變為分段式控制項（選中項以目前主題色描邊），分區標題與各列對齊，入口按鈕改為圓角。僅改變外觀，選擇與數值行為與 EngineX OS 完全一致；停用或解除安裝後還原原廠檔案。為 EngineX OS 5.3.0.4 製作。",
-        "e": "Declarative-QML community Mod: list options become a segmented control (the chosen one outlined in the active colour), section headlines line up with the rows and entry buttons are rounded. Visual only: selection and values behave exactly as in EngineX OS, and the stock files come back when it is disabled or removed. Built for EngineX OS 5.3.0.4."
+        "s": "纯 QML 社区 Mod：列表选项变为分段式控件（选中项以当前主题色描边），分区标题与各行对齐，入口按钮与旋转框加减按钮改为圆角。仅改变外观，完整保留 EngineX OS 5.4.0.3 的自适应选项宽度、长列表 SpinBox 折叠与换行堆叠规则，选择与数值行为完全一致；停用或卸载后还原原厂文件。需 Engine OS 5.4.0+。",
+        "t": "純 QML 社群 Mod：清單選項變為分段式控制項（選中項以目前主題色描邊），分區標題與各列對齊，入口按鈕與旋轉框加減按鈕改為圓角。僅改變外觀，完整保留 EngineX OS 5.4.0.3 的自適應選項寬度、長清單 SpinBox 摺疊與換行堆疊規則，選擇與數值行為完全一致；停用或解除安裝後還原原廠檔案。需 Engine OS 5.4.0+。",
+        "e": "Declarative-QML community Mod: list options become a segmented control (the chosen one outlined in the active colour), section headlines line up with the rows, and entry and SpinBox buttons are rounded. Visual only: preserves EngineX OS 5.4.0.3's measured option widths, SpinBox fallback for long/crowded lists, stacked rows, and exact selection behaviour; stock files come back when disabled or removed. Requires Engine OS 5.4.0+."
       },
       "initialComments": [],
       "official": false,
-      "downloadUrl": "mods/packages/settings-polish-1.0.0.tar.gz",
-      "sha256": "d256e4889e7cfe00bde59cf093144b4764157f00063480e0a24fd7bb72d7874b",
-      "size": 2631,
+      "downloadUrl": "mods/packages/settings-polish-1.1.0.tar.gz",
+      "sha256": "18af8b4dd6d61c332c7328fc065acafb1794cd4ef24bd37ba0951147a1f91ae7",
+      "size": 3535,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
@@ -482,6 +665,285 @@
       "license": "MIT",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/settings-polish",
       "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "prime4-steady-leds",
+      "version": "0.1.0",
+      "category": "interface",
+      "issueNumber": 414,
+      "compatibility": "Engine OS 5.3.0",
+      "supportedBoards": [
+        "jc11"
+      ],
+      "author": "Sebluu",
+      "tags": [
+        "PRIME 4",
+        "JC11",
+        "LED",
+        "QML",
+        "Experimental"
+      ],
+      "name": {
+        "s": "PRIME 4 常亮 LED",
+        "t": "PRIME 4 恆亮 LED",
+        "e": "PRIME 4 Steady LEDs"
+      },
+      "summary": {
+        "s": "实验性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 常亮，PLAY 仅播放时点亮。",
+        "t": "實驗性初代 PRIME 4 / JC11 Mod：DJ-FX/Sweep-FX LED 恆亮，PLAY 僅播放時點亮。",
+        "e": "Experimental original PRIME 4 / JC11 Mod: steady DJ-FX/Sweep-FX LEDs; PLAY on only while playing."
+      },
+      "description": {
+        "s": "纯 QML 社区 Mod（实验性，仅限初代 PRIME 4 / JC11 与 Engine OS 5.3.0）：覆盖 PlayCue.qml、DJFxActivate.qml 与 SweepFxSelect.qml，使 DJ-FX ON 与 Sweep-FX 选择 LED 保持常亮，并使 PLAY LED 在暂停、曲终或空槽时熄灭。启用或停用后需重启 Engine UI 生效；停用或卸载后还原原厂文件。",
+        "t": "純 QML 社群 Mod（實驗性，僅限初代 PRIME 4 / JC11 與 Engine OS 5.3.0）：覆蓋 PlayCue.qml、DJFxActivate.qml 與 SweepFxSelect.qml，使 DJ-FX ON 與 Sweep-FX 選擇 LED 保持恆亮，並使 PLAY LED 在暫停、曲終或空槽時熄滅。啟用或停用後需重啟 Engine UI 生效；停用或解除安裝後還原原廠檔案。",
+        "e": "Declarative-QML community Mod (experimental, original PRIME 4 / JC11 and Engine OS 5.3.0 only): overlays PlayCue.qml, DJFxActivate.qml and SweepFxSelect.qml so DJ-FX ON and Sweep-FX selection LEDs stay steady and PLAY stays off while paused, ended or empty. Engine UI restart required after enable/disable; stock files come back when disabled or removed."
+      },
+      "initialComments": [],
+      "official": false,
+      "downloadUrl": "mods/packages/prime4-steady-leds-0.1.0.tar.gz",
+      "sha256": "8599355895f5b1dcb1973a3764027692cfb3bb101a98211b207afb817f105620",
+      "size": 4531,
+      "models": "PRIME 4 (JC11)",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "Community",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/prime4-steady-leds",
+      "runtimeStatus": "declarative-qml"
+    },
+    {
+      "id": "splash-manager",
+      "version": "1.0.3",
+      "category": "ui",
+      "issueNumber": 170,
+      "compatibility": "EngineX OS 5.4.0.3",
+      "author": "DJ MR. BROWN (@Frequenzbetrieb)",
+      "tags": [
+        "Splash",
+        "Boot Screen",
+        "PNG",
+        "Web UI",
+        "16:9",
+        "Portrait"
+      ],
+      "name": {
+        "s": "开机画面管理器",
+        "t": "開機畫面管理器",
+        "e": "Splash Manager"
+      },
+      "summary": {
+        "s": "在局域网 :8081 上传并管理所有语言包与屏幕比例的 Engine 启动画面。",
+        "t": "於區網 :8081 上傳並管理所有語言包與螢幕比例的 Engine 啟動畫面。",
+        "e": "Upload and manage custom Engine startup splash screens on LAN :8081 across all language packs and screen geometries."
+      },
+      "description": {
+        "s": "独立静态 Go 社区 Mod（#170，原作者 DJ MR. BROWN，MIT 协议；armhf + arm64，无需 Python）：在 :8081 提供暗色拖拽网页界面上传自定义 PNG（限 4 MiB / 4096×4096，逐块校验 CRC），动态发现所有语言包并覆盖 16:10、16:9 与竖屏三种 SplashScreen 变体；记录原厂文件是否存在以便停用/卸载时彻底还原与清理，固件更新后自动备份新版原厂图并重新应用；正常关机/重启（SIGTERM）保留自定义画面，仅在显式停用/卸载或点击恢复默认时还原。",
+        "t": "獨立靜態 Go 社群 Mod（#170，原作者 DJ MR. BROWN，MIT 授權；armhf + arm64，無須 Python）：於 :8081 提供暗色拖曳網頁介面上傳自訂 PNG（限 4 MiB / 4096×4096，逐塊校驗 CRC），動態探索所有語言包並覆蓋 16:10、16:9 與直螢幕三種 SplashScreen 變體；記錄原廠檔案是否存在以便停用/卸載時徹底還原與清理，韌體更新後自動備份新版原廠圖並重新套用；正常關機/重啟（SIGTERM）保留自訂畫面，僅於明確停用/卸載或點擊恢復預設時還原。",
+        "e": "Standalone static Go community Mod (#170, originally by DJ MR. BROWN, MIT license; armhf + arm64, no Python needed): serves a dark drag-and-drop Web UI on :8081 to upload a custom PNG (4 MiB / 4096×4096 limit with per-chunk CRC validation), dynamically discovers all language packs and updates 16:10, 16:9, and portrait SplashScreen variants; tracks whether stock variants existed so disable/uninstall restores or removes them cleanly, survives EngineX OS firmware updates by backing up updated stock files and re-applying custom.png, and preserves the custom splash across normal deck reboots (SIGTERM), restoring only on explicit stop/disable/uninstall or Restore Default."
+      },
+      "initialComments": [
+        {
+          "author": "Frequenzbetrieb",
+          "body": "Splash Manager for EngineX OS (#170)",
+          "date": "2026-12-08",
+          "issueNumber": 170,
+          "url": "https://github.com/Cd1s/EngineX-OS/issues/170"
+        }
+      ],
+      "official": false,
+      "downloadUrl": "mods/packages/splash-manager-1.0.3.tar.gz",
+      "sha256": "9924c0ba0744b028c277d6bd94d93135bf0ed9e3c784c7ce0c4e0579d2450060",
+      "size": 5743388,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "MIT",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/splash-manager",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
+      "id": "maestro-dmx-studio",
+      "version": "2.6.0",
+      "category": "lighting",
+      "issueNumber": 361,
+      "compatibility": "EngineX OS newer than 5.4.0.4 r3",
+      "author": "syntrociety",
+      "tags": [
+        "MaestroDMX",
+        "OSC",
+        "Lighting",
+        "Deck Follow",
+        "Xone:96",
+        "MIDI"
+      ],
+      "name": {
+        "s": "Maestro DMX Studio",
+        "t": "Maestro DMX Studio",
+        "e": "Maestro DMX Studio"
+      },
+      "summary": {
+        "s": "按曲目标记从碟机选择并跟随 MaestroDMX 灯光秀。",
+        "t": "依曲目標記從碟機選擇並跟隨 MaestroDMX 燈光秀。",
+        "e": "Selects and follows MaestroDMX light shows from the decks, by track tag."
+      },
+      "description": {
+        "s": "需要局域网内的 MaestroDMX 控制器。启用后在 控制中心 → MaestroDMX 中设置：按曲目备注中的灯光标记（如 [licht:warmup]）请求灯光秀，命名热切点可选择 cue，并提供收藏、亮度、烟雾、频闪与全黑控制。仅向所设的控制器地址发送 OSC；OSC 默认关闭。面板为英文。作者已在 SC6000 上实测较早版本。",
+        "t": "需要區域網路內的 MaestroDMX 控制器。啟用後在 控制中心 → MaestroDMX 中設定：依曲目備註中的燈光標記（如 [licht:warmup]）請求燈光秀，命名熱提示點可選擇 cue，並提供收藏、亮度、煙霧、頻閃與全黑控制。僅向所設的控制器位址傳送 OSC；OSC 預設關閉。面板為英文。作者已在 SC6000 上實測較早版本。",
+        "e": "Needs a MaestroDMX controller on the local network. Enable it, then set it up under Control Center → MaestroDMX: light tags in track comments (such as [licht:warmup]) request shows, named hot cues can select cues, and the panel has favorites, brightness, smoke, strobe and blackout. It sends OSC only to the controller address you set, and OSC is off by default. The panel is in English. The author tested earlier versions on an SC6000."
+      },
+      "initialComments": [],
+      "official": false,
+      "downloadUrl": "mods/packages/maestro-dmx-studio-2.6.0.tar.gz",
+      "sha256": "361f4ef03ca37c2e1700059e9262b9591aea07b75d4b671515ec44c604abd6b2",
+      "size": 5913096,
+      "models": "All 16 Models",
+      "hardwareValidation": "not-tested",
+      "stars": 0,
+      "downloads": 0,
+      "license": "GPL-3.0-or-later",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/dmx-studio",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7",
+        "arm64"
+      ],
+      "requiresPython": false
+    },
+    {
+      "id": "practice-mode",
+      "version": "1.0.1",
+      "category": "ui",
+      "issueNumber": 530,
+      "author": "Francisco Matus",
+      "official": false,
+      "license": "GPL-3.0-or-later",
+      "runtimeStatus": "declarative-qml",
+      "tags": [
+        "Practice",
+        "Ear training",
+        "Waveform",
+        "BPM",
+        "QML"
+      ],
+      "name": {
+        "s": "练耳模式",
+        "t": "練耳模式",
+        "e": "Practice Mode"
+      },
+      "summary": {
+        "s": "练习用耳朵对拍：隐藏 BPM、调性、相位表与波形，点一下波形即可核对。",
+        "t": "練習用耳朵對拍：隱藏 BPM、調性、相位表與波形，點一下波形即可核對。",
+        "e": "Learn to mix by ear: hides BPM, key, phase meter and waveforms; tap the waveform to check yourself."
+      },
+      "description": {
+        "s": "社区 Mod，作者 Francisco Matus（#530）。启用后每次开机都从 EAR 1 开始。EAR 1（蓝色）隐藏 BPM、变速百分比、调性、相位表与滚动波形，保留总览；点 `EAR` 徽章进入 EAR 2（琥珀色），总览也会隐藏，并防止误触跳转；再点一次恢复正常显示。正常显示时长按 BPM 重新开始练习，短按仍是设置 LEAD。点滚动波形的位置可单独偷看该碟轨；Beat Grid Edit 中始终显示 BPM 与波形。作者已在 SC5000 真机测试；我们在 SC5000、PRIME 4 与 PRIME 4 G2 的软件沙箱中测试过。",
+        "t": "社群 Mod，作者 Francisco Matus（#530）。啟用後每次開機都從 EAR 1 開始。EAR 1（藍色）隱藏 BPM、變速百分比、調性、相位表與捲動波形，保留總覽；點 `EAR` 徽章進入 EAR 2（琥珀色），總覽也會隱藏，並防止誤觸跳轉；再點一次恢復正常顯示。正常顯示時長按 BPM 重新開始練習，短按仍是設定 LEAD。點捲動波形的位置可單獨偷看該碟軌；Beat Grid Edit 中始終顯示 BPM 與波形。作者已在 SC5000 實機測試；我們在 SC5000、PRIME 4 與 PRIME 4 G2 的軟體沙箱中測試過。",
+        "e": "Community Mod by Francisco Matus (#530). While it is on, the deck starts in EAR 1: BPM, pitch percentage, key, phase meter and the moving waveform are hidden, the overview stays. Tap the `EAR` badge for EAR 2 (amber), which hides the overview too and blocks an accidental needle drop; tap again for the normal view. There, hold the BPM to start practising again; a short tap still sets LEAD. Tap where the moving waveform is to peek at that deck. Beat Grid Edit always shows the BPM and the waveforms. The author tested it on an SC5000, we in the software sandboxes of SC5000, PRIME 4 and PRIME 4 G2."
+      },
+      "models": "All 16 Models",
+      "compatibility": "EngineX OS 5.4.0.4 r3 and later",
+      "hardwareValidation": {
+        "s": "作者在 SC5000 上测试",
+        "t": "作者在 SC5000 上測試",
+        "e": "Tested by its author on an SC5000"
+      },
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/issues/530",
+      "downloadUrl": "mods/packages/practice-mode-1.0.1.tar.gz",
+      "size": 12216,
+      "sha256": "d90dc1d4e3ac52b093d05a48ebdfcf66956ae4315ab1d7f572384abcfb571c34"
+    },
+    {
+      "id": "xdj-az-ui-theme",
+      "version": "3.1.3",
+      "category": "ui",
+      "issueNumber": 457,
+      "author": "dinjay732-source",
+      "official": false,
+      "license": "MIT",
+      "runtimeStatus": "declarative-qml",
+      "name": {
+        "s": "XDJ-AZ 界面主题",
+        "t": "XDJ-AZ 介面主題",
+        "e": "XDJ-AZ UI theme"
+      },
+      "summary": {
+        "s": "快速载入、歌单全屏浏览、(AZ) 节拍效果与蓝色波形。",
+        "t": "快速載入、歌單全螢幕瀏覽、(AZ) 節拍效果與藍色波形。",
+        "e": "Quick load, full-screen playlists, (AZ) Beat FX and blue waveforms."
+      },
+      "description": {
+        "s": "作者标明支持 EngineX OS 5.4.0.4+。我们在 5.4.0.5 的 PRIME 4 与 PRIME 4 G2 软件上测试过，尚未在真机验证。",
+        "t": "作者標明支援 EngineX OS 5.4.0.4+。我們在 5.4.0.5 的 PRIME 4 與 PRIME 4 G2 軟體上測試過，尚未在真機驗證。",
+        "e": "The author lists EngineX OS 5.4.0.4+. We tested it with the PRIME 4 and PRIME 4 G2 software of 5.4.0.5; hardware validation is pending."
+      },
+      "models": "PRIME 4 G2 · PRIME 4 · PRIME 4+",
+      "supportedBoards": [
+        "jp24",
+        "jc11s",
+        "jc11"
+      ],
+      "compatibility": "EngineX OS 5.4.0.4+",
+      "hardwareValidation": "not-tested",
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/issues/457",
+      "downloadUrl": "mods/packages/xdj-az-ui-theme-3.1.3.tar.gz",
+      "size": 156243,
+      "sha256": "dec6105c2a92d257e8074dc85d680e12f1266283783e27c2de00833aff0d4a37"
+    },
+    {
+      "id": "automix-go",
+      "version": "3.0.2",
+      "category": "audio",
+      "issueNumber": 517,
+      "author": "Loris Linic",
+      "official": false,
+      "license": "GPL-3.0-or-later",
+      "runtimeStatus": "background-helper",
+      "helperArch": [
+        "armv7"
+      ],
+      "requiresPython": false,
+      "tags": [
+        "Automix",
+        "PRIME GO",
+        "Beat mix",
+        "Crossfade",
+        "Hot cues"
+      ],
+      "name": {
+        "s": "Automix DJ（PRIME GO）",
+        "t": "Automix DJ（PRIME GO）",
+        "e": "Automix DJ (PRIME GO)"
+      },
+      "summary": {
+        "s": "在 PRIME GO 上自动接歌：同步节拍或直接淡入淡出，自动选择接歌点。",
+        "t": "在 PRIME GO 上自動接歌：同步節拍或直接淡入淡出，自動選擇接歌點。",
+        "e": "Mixes from song to song by itself on a PRIME GO: beat-synced or as a plain crossfade, at a place it finds for itself."
+      },
+      "description": {
+        "s": "社区 Mod，作者 Loris Linic（#517），仅限 PRIME GO（JP11）。启用后点时间旁的 `AUTOMIX` 打开面板：ON / OFF、MIX NOW、Beat mix（同步）或 Crossfade（不同步）、长度、热切点与下一首（按列表顺序、最合调性或最接近的 BPM）。接歌点自动选在尾奏或最后一段长间奏；曲目上的热切点 8（出）与 7（入）优先。开启前请将两路推子推满，横推子与滤波旋钮置中，一轨播放播放列表中的曲目，另一轨载入下一首。碰到它正在移动的推子或旋钮，控制即交还给你。它与 Mod“CPU 与内存负载显示”用的是同一个位置，请先关闭那一个。面板为英文。小助手程序只读曲库，且只在所有碟轨停止 45 秒后运行。作者已在 PRIME GO 真机测试；我们在 PRIME GO 的软件沙箱中测试过。",
+        "t": "社群 Mod，作者 Loris Linic（#517），僅限 PRIME GO（JP11）。啟用後點時間旁的 `AUTOMIX` 開啟面板：ON / OFF、MIX NOW、Beat mix（同步）或 Crossfade（不同步）、長度、熱提示點與下一首（依清單順序、最合調性或最接近的 BPM）。接歌點自動選在尾奏或最後一段長間奏；曲目上的熱提示點 8（出）與 7（入）優先。開啟前請將兩路推桿推滿，橫推桿與濾波旋鈕置中，一軌播放播放清單中的曲目，另一軌載入下一首。碰到它正在移動的推桿或旋鈕，控制即交還給你。它與 Mod「CPU 與記憶體負載顯示」用的是同一個位置，請先關閉那一個。面板為英文。小助手程式唯讀曲庫，且只在所有碟軌停止 45 秒後執行。作者已在 PRIME GO 實機測試；我們在 PRIME GO 的軟體沙箱中測試過。",
+        "e": "Community Mod by Loris Linic (#517), for the PRIME GO (JP11) only. While it is on, tap `AUTOMIX` next to the clock for its panel: ON / OFF, MIX NOW, Beat mix (in sync) or Crossfade (without sync), the length, hot cues, and the next song (list order, best key or closest BPM). It mixes at a song's outro or in its last long break; your own hot cues 8 (out) and 7 (in) come first. Before you switch it on: both channel faders up, crossfader and filter knobs in the centre, one deck playing a song of a playlist and the other loaded with the next one. Touch a fader or knob that it is moving and you have the controls back. It uses the same place as the Mod `CPU & RAM Load`, so switch that one off first. The panel is in English. A small helper reads the library, never writes to it, and only runs when no deck has played for 45 seconds. The author tested it on a PRIME GO, we in the software sandbox of the PRIME GO."
+      },
+      "models": "PRIME GO (JP11)",
+      "supportedBoards": [
+        "JP11"
+      ],
+      "compatibility": "EngineX OS 5.4.0.4 and later",
+      "hardwareValidation": {
+        "s": "作者在 PRIME GO 上测试",
+        "t": "作者在 PRIME GO 上測試",
+        "e": "Tested by its author on a PRIME GO"
+      },
+      "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/automix-go",
+      "downloadUrl": "mods/packages/automix-go-3.0.2.tar.gz",
+      "size": 867448,
+      "sha256": "9195436a1198f52973a5c3da0781a914f833961dd6371d6596358014b1899b0f"
     }
   ]
 }

@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Questions and small observations about your model / 机型交流与使用问题
+    url: https://github.com/Cd1s/EngineX-OS/discussions
+    about: One thread for each of the 16 models, just write a comment. / 16 款机型各有一个讨论帖，直接留言即可。
   - name: Downloads and release notes / 下载与更新说明
     url: https://github.com/Cd1s/EngineX-OS/releases
     about: Every model's upgrade image with SHA-256 checksums. / 各机型升级包与 SHA-256 校验值。

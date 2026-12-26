@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -25,6 +26,45 @@ func schemaSQL(t testing.TB) string {
 	return strings.ReplaceAll(string(b), "CREATE TABLE sqlite_sequence(name,seq);", "")
 }
 
+// Prepared returns an empty library made by the statements, as the bytes of its file. It is built once per key and
+// process: running the whole Engine schema for every test took longer than most of the tests themselves.
+func Prepared(t testing.TB, key string, statements ...string) []byte {
+	t.Helper()
+	prepared.Lock()
+	defer prepared.Unlock()
+	if b := prepared.files[key]; b != nil {
+		return b
+	}
+	path := filepath.Join(t.TempDir(), "prepared.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range statements {
+		if _, err := db.Exec(q); err != nil {
+			db.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared.files == nil {
+		prepared.files = map[string][]byte{}
+	}
+	prepared.files[key] = b
+	return b
+}
+
+var prepared struct {
+	sync.Mutex
+	files map[string][]byte
+}
+
 func Create(t *testing.T) (path, root string, db *sql.DB) {
 	t.Helper()
 	root = t.TempDir()
@@ -32,18 +72,18 @@ func Create(t *testing.T) (path, root string, db *sql.DB) {
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	db, err = sql.Open("sqlite", path)
+	empty := Prepared(t, "engine-5.0.4", schemaSQL(t),
+		"INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('test-library-uuid',3,0,2)")
+	err := os.WriteFile(path, empty, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The code under test reads and writes the library at the same time: wait for it, as Engine does, instead of "database is locked".
+	db, err = sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err = db.Exec(schemaSQL(t)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('test-library-uuid',3,0,2)"); err != nil {
-		t.Fatal(err)
-	}
 	return
 }
 

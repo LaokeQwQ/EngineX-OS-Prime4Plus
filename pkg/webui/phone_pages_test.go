@@ -80,7 +80,7 @@ func TestPhoneQRDoesNotGrantConsole(t *testing.T) {
 		t.Fatalf("phone page: %d", resp.StatusCode)
 	}
 	for _, c := range resp.Cookies() {
-		if c.Name == "stream_sync" {
+		if strings.HasPrefix(c.Name, "stream_sync") {
 			t.Fatal("phone page set the console cookie")
 		}
 	}

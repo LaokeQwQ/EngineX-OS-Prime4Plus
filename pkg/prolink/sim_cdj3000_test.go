@@ -430,7 +430,7 @@ func TestSimCDJ3000ClientToDenon(t *testing.T) {
 		}
 		return out
 	}
-	if items := query(0x1000, 0, 0xffffff); len(items) != 2 || items[0].nums[1] != 5 {
+	if items := query(0x1000, 0, 0xffffff); len(items) != 5 || items[0].nums[1] != 5 {
 		t.Fatal("root")
 	}
 	if items := query(0x1105, 0, 0, 1); len(items) != 2 {
@@ -446,10 +446,10 @@ func TestSimCDJ3000ClientToDenon(t *testing.T) {
 		t.Fatal("ordered tracks")
 	}
 	items := query(0x2102, 1)
-	if len(items) != 1 {
+	if len(items) != 6 || items[4].nums[6] != 0 {
 		t.Fatal("audio path menu")
 	}
-	audio := items[0].text[3]
+	audio := items[4].text[3]
 	nfs := &prolink.NFSClient{IP: net.IPv4(127, 63, 0, 1), Portmap: status.PortmapPort}
 	pdb, _, err := nfs.Fetch(t.Context(), "/C/", "/PIONEER/rekordbox/export.pdb", 1<<26)
 	if err != nil {

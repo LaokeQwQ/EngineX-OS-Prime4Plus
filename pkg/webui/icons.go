@@ -1,6 +1,7 @@
 package webui
 
 import (
+	_ "embed"
 	"io"
 	"net/http"
 	"os"
@@ -35,10 +36,22 @@ var serviceIconFiles = map[string]string{
 	"tidal":      "tidal.png",
 }
 
+// consoleMark is the logo of the website, for the console and its sign-in page. The file is square; the pages round
+// its corners.
+//
+//go:embed logo.jpg
+var consoleMark []byte
+
 // serviceIcon is public: phone pages have no console cookie, and only the ids
-// above are served, so nothing else on disk can be reached.
+// above and the logo are served, so nothing else on disk can be reached.
 func (s *Server) serviceIcon(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if id == "enginex" {
+		w.Header().Set("Cache-Control", "max-age=86400")
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(consoleMark)
+		return
+	}
 	svg, ok := serviceIcons[id]
 	pngName, hasFile := serviceIconFiles[id]
 	if !ok || !hasFile {

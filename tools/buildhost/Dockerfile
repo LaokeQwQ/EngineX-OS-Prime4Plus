@@ -16,7 +16,7 @@ RUN dpkg --add-architecture armhf \
         python3 python3-venv bc flex bison kmod libssl-dev libelf-dev \
         gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf gcc-13-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
         libc6:armhf libc6-dev:armhf zlib1g-dev:armhf libbz2-dev:armhf \
-        e2fsprogs dosfstools mtools util-linux fdisk iproute2 openssl systemd \
+        e2fsprogs dosfstools mtools util-linux fdisk iproute2 openssl openssh-client systemd \
         qemu-user fuse3 gdb-multiarch sqlite3 libsqlite3-dev python3-numpy python3-scipy nodejs \
     && rm -rf /var/lib/apt/lists/*
 # Not qemu-user-binfmt: a registered qemu-arm handler inside the container would win over the

@@ -1,147 +1,697 @@
+<!-- intro:begin readme -->
 <div align="center">
+<img src="./docs/assets/hero-banner.png" alt="EngineX OS 5.4.0.5" width="100%">
 
-# EngineX OS — Denon DJ PRIME 4+ 专属定制版
+**English** · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md)
 
-<p>
-  <a href="./README.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-00e676?style=for-the-badge" alt="简体中文"></a>
-  <a href="./README.en.md"><img src="https://img.shields.io/badge/English-30363d?style=for-the-badge" alt="English"></a>
-</p>
+### Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you already own.
 
-<p>
-  <a href="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml"><img src="https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml/badge.svg" alt="Build PRIME 4+"></a>
-  <img src="https://img.shields.io/badge/Target-Denon%20DJ%20PRIME%204%2B%20(JC11S)-00b0ff?style=flat-square" alt="Denon DJ PRIME 4+ (JC11S)">
-  <img src="https://img.shields.io/badge/Base-Engine%20OS%205.4.0%20%2F%20EngineX%205.4.0.2-1f6feb?style=flat-square" alt="Engine OS 5.4.0">
-  <a href="https://github.com/Cd1s/EngineX-OS"><img src="https://img.shields.io/badge/Upstream-Cd1s%2FEngineX--OS-2ea043?style=flat-square" alt="Upstream Cd1s/EngineX-OS"></a>
-</p>
-
-**[简体中文](./README.md)** · **[English](./README.en.md)**
-
-**[实机预览](#showcase)** · **[专属特性](#features)** · **[问题修复](#fixes)** · **[安装与更新](#install)** · **[安全模式与恢复](#recovery)** · **[从源码构建](#build)** · **[致谢上游](#credits)**
+[Features](#features) · [Models](#models) · [What's new](#whats-new) · **[Download & install](#install)** · [Website and guide](https://enginexdj.com/?lang=e) · [Mod Hub](https://enginexdj.com/?lang=e#mods)
 
 </div>
 
----
+**EngineX OS 5.4.0.5** is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
 
-> **项目说明与上游引用**  
-> 本仓库是基于优秀开源项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)**（当前基于 EngineX OS `5.4.0.2` / 官方 Engine OS `5.4.0` 底座深度定制）维护的 **Denon DJ PRIME 4+（`inmusic,jc11s` / `PRIME4PLUS`）单机型专属分支**。  
-> EngineX OS 原生核心能力（4 轨 Stems 分离、7 大流媒体与离线曲库、Rekordbox USB 即插直读与 Pro DJ Link、WebDAV/NAS、`:8080` Web 控制台、四语言界面、21 项实时音频保护等）的完整功能介绍与使用手册，请参阅原项目仓库 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 及官方文档 **[enginexdj.com](https://enginexdj.com)**。
->
-> **⚠️ 仅适用于 Denon DJ PRIME 4+（JC11S，32-bit ARMv7 / RK3288）**：本分支已精简其他 15 款机型的专用逻辑与打包目标，请勿将本仓库产出的固件刷入非 PRIME 4+ 机型。
-
----
-
-<a id="showcase"></a>
-
-## 实机界面预览（PRIME 4+ · Engine OS 5.4.0）
-
-> 以下 1280×800 截图均在真实 PRIME 4+（JC11S）Engine OS 5.4.0 固件环境中实测抓取：上传自定义壁纸后，**DreamSkin 2.0 自动走背景壁纸双色提取（主高亮 `#fca887` + 次高亮 `#eedc13`）+ 通透亮天空自适应烟熏玻璃（`60%` 玻璃 / `70%` 画作）+ WCAG 2.1 防冲突反色（`AAA 8.85:1`，按钮反色 `#090b12` `10.38:1`）**，并叠加双色极光、边缘暗角、透明 DJ 徽章贴纸与自定义 DJ 台签名；中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等 DJ 专有名词。
-
-| DreamSkin 2.0 全屏曲库、贴纸 & DJ 台签名 | 原生键盘中文拼音首字母实搜（`yng → 越南鼓`） |
-| :---: | :---: |
-| ![DreamSkin 全屏中文曲库](./docs/assets/prime4plus-dreamskin-library.jpg) | ![原生键盘拼音首字母检索](./docs/assets/prime4plus-pinyin-search.jpg) |
-| **26 键中文拼音输入法 + 实时中文检索（`电音`）** | **解锁高端机型原生 10 段 Main / Booth / Zone Output EQ** |
-| ![26 键中文输入法与中文搜歌](./docs/assets/prime4plus-chinese-ime-search.jpg) | ![原生 10 段 Output EQ](./docs/assets/prime4plus-output-eq.jpg) |
-| **控制中心顶栏图标 & 关于页 PRIME 4+ 专版名片** | **Web 在线 DreamSkin Studio 2.0（1:1 实机 5 视图预览）** |
-| ![控制中心与关于页](./docs/assets/prime4plus-dreamskin-about.jpg) | ![Web 在线 DreamSkin 皮肤工坊](./docs/assets/prime4plus-dreamskin-studio.jpg) |
-
----
+- **Free and open source.** The code, every version and every change are public on GitHub, under GPL-3.0-or-later.
+- **The official system stays underneath.** Decks, pads, library and the menus you know keep working. EngineX's settings sit next to them, and its effects are off until you switch them on.
+- **Your music stays as it is.** Updates keep your music, playlists, cues and settings. Only the first unlock of a stock second-generation unit erases its internal storage, so back that up first.
+- **You can go back at any time.** One click in the Web Console on second-generation units, the restore tool of the installer on first-generation ones.
 
 <a id="features"></a>
+<a id="gallery"></a>
 
-## PRIME 4+ 专属增强特性
+## What it can do
 
-### 1. JC11S 硬件深度专精与实时音频保护
-- **单机型精简与 Cortex-A17 调优**：移除非 PRIME 4+（独立播放器、双盘机、Mixstream、64 位 AZ04、电池机型）专用逻辑；原生 C 音频 Hook 与 DSP 代码针对 RK3288 四核 Cortex-A17（`NEON + VFPv4`、2 GB RAM、10.1" 1280×800 四盘一体机）定向编译与优化。
-- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → Output EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
-- **后台隔离、内存 cgroup 护栏与 OOM 优先级保护**：EngineX 后台服务严格绑定 **CPU 2**，并在 `enginex-background.slice` 施加 `MemoryHigh=160M` / `MemoryMax=240M` 与 `rb-bridge` / `stream-sync` `GOMEMLIMIT=48MiB` + `OOMScoreAdjust=800..900`，同时赋予 `engine.service` `OOMScoreAdjust=-900`，配合 32 位 ARM `ZONE_NORMAL` 低内存预留（`min_free_kbytes=32768`、`watermark_scale_factor=100`）与 `LowFree` 压力感知回收，彻底杜绝演出中 OOM 恐慌与内存抢占；完整保留原厂内核与音频中断调度（遵循 `#298`，绝不篡改原厂 IRQ 与 CPU 3 音频 I2S DMA）。
-- **内置 2.5" SATA SSD / USB / SD 深度 I/O 与网络栈调优**：严格校验 PRIME 4+ 内置硬盘位路径（`ff500000.usb` 端口 `1-1.4` + JMS578 `152d:0578` + `removable=0`）安全启用 SQLite `mmap_size`（外接盘禁用 `mmap` 防热拔 `SIGBUS`）；块队列开启 `add_random=0`、`rq_affinity=2`，对非旋转盘（SSD/U 盘/SD 卡，`rotational=0`）自动启用 BFQ `low_latency=1` / `slice_idle=0`（机械硬盘保持原状）；同步优化 Pro DJ Link 与流媒体低延迟网络栈（`fq_codel`、`tcp_fastopen=3`、`tcp_slow_start_after_idle=0`、`tcp_mtu_probing=1`、`netdev_max_backlog=4096`）。
+The videos are recorded from EngineX 5.4.0.5's own screen on a test bench. Click a picture to see the clip on the website, with sound where it has some.
 
-### 2. 26 键中文拼音输入法与原生键盘中文首字母搜索
-- **键盘底部一键切换 26 键中文拼音输入法**：劫持原厂 `Keyboard.qml` 屏幕键盘，直接在**输入法底部栏**提供 **原生键盘 ↔ 26 键中文输入法** 一键无感切换（无需进入系统设置，密码输入框自动强制切回原生键盘并隐藏底部切换栏，绝不劫持密码）；支持：
-  - **全拼与整句组词 / 简拼与混拼**：内嵌 7.4 万+ 常用词库与中文 DJ 现场高频词（`电音`、`抖音`、`热搜`、`独家`、`车载`、`热歌`、`舞曲`、`原乡鼓`、`越南鼓`、`司凤`、`串烧`、`慢摇` 等），例如输入 `yng`→`越南鼓`、`yxg`→`原乡鼓`、`dyrg`→`抖音热歌`、`zjl`→`周杰伦`。
-  - **智能联想与高频词记忆（自造词学习）**：提交选词后即时推送下一词联想，并在 `/data/enginex/state/ime-user-dict.json` 持久记录用户的选词频次与自定义组合短语——选择次数越多的词语自动优先排在候选栏最前面，重启不丢失。
-  - **智能纠错与可开关模糊音**：支持邻键错按、换位与漏/多键纠错（如 `nihoa → nihao` 提示），以及全套 12 组模糊音（`zh↔z`、`ch↔c`、`sh↔s`、`n↔l`、`f↔h`、`r↔l`、`in↔ing`、`en↔eng`、`an↔ang`、`ian↔iang`、`uan↔uang`、`v↔u`），可在输入法顶部栏、设备设置及 Web 控制台随时切换。
-- **原生键盘中文歌名拼音首字母检索**：在 Engine OS 内部 SQLite `LIKE` 层（零堆分配、零 RT 阻塞，支持 `pinyin-search` 开关）及 OmniSource 曲库搜索全面接入 Unihan 多音字拼音匹配——直接使用**原生英文键盘**输入拼音首字母、全拼、混拼、多词或模糊音（如 `yng`、`yxg`、`zjl qhc`、`yyj`/`ylj`）即可秒搜内置 SATA、U 盘、SD 卡、Rekordbox、OneLibrary 与离线曲库中的中文歌曲。
+### Turntables with timecode records (DVS)
 
-### 3. DreamSkin 2.0 梦幻 DIY 皮肤引擎 / 双色自动提取与 WCAG 防冲突反色 / 自定义开机动画
-- **DreamSkin 2.0 多场景 DIY + 通透烟熏玻璃原生界面（基于 Engine 5.4.0 原生 `EngineOS.UI.Style`）**：告别生硬纯色换皮，且不再局限于单图壁纸——支持 **主舞台（四碟波形） / 曲库浏览（Browser） / 控制中心（Control Center）三场景独立背景画作**、**5 种氛围遮罩**（`balanced` 均衡 / `cinema` 影院暗幕 / `neon-top` 霓虹顶光 / `duotone` 双色流光 / `clear` 极清通透）、**水平影院暗角 (`Vignette`)**、**双色极光泛光 (`Ambient Glow`)**、**搜索框与玻璃高光描边 (`Border Glow`)**、**透明 PNG/WebP DJ Logo 贴纸自由拖拽定位与缩放**、**自定义 DJ 台签名徽章 (`Booth Tag`)**，以及 **4 碟指示色与三频 RGB 波形一键配方与逐项 DIY**；内置 **4 套原创画作 DreamSkin 预设**（`虚空圣殿 Gothic Void`、`赛博夜城 Cyber Booth`、`极光星海 Aurora Nebula`、`夜樱微光 Sakura Midnight`）+ **一键还原原厂 (`Denon Stock`)** + **`梦幻皮肤工坊 (Custom)`**：
-  - **自动壁纸双色提取 + WCAG 2.1 防冲突反色引擎（Go 后端 + 在线工坊双端一致）**：上传或拖入任意 JPG/PNG/WebP 壁纸时自动执行 36 扇区 HSV 色相聚类，提取 **主高亮色 (`Accent 1`) + 差异色相 ≥ 32° 的次高亮色 (`Accent 2`)**（单色壁纸自动补全分裂互补次色）；同时测量全局、顶部状态栏区域（上 18%）与 90 分位高光亮度，遇到亮天空/高光壁纸自动平衡烟熏玻璃浓度与焦晕去浊保护（避免搜索框/筛选项变脏黄或叠出黑块），在半透明 Alpha 合成背景上强制执行 **WCAG 2.1 防冲突守护**（主文字 ≥ 7.0:1 AAA、辅助文字 ≥ 4.8:1、双高亮色 ≥ 4.5:1）与 **自动反色（`fontInverted02Color` / `activePadFontColor` / 26 键确认键自动切换 `#090b12` 深墨或 `#ffffff` 亮白，保障 ≥ 6.2:1）**。
-  - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销，完全不影响实时音频；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
-  - **DreamSkin Studio 2.0 在线工作台（`http://<打碟机IP>:8080/skin-editor`）**：配备 **1:1 还原 PRIME 4+ Engine OS 5.4.0 实机界面的 1280×800 五视图交互画布**（`曲库搜索` / `四碟波形` / `控制中心` / `Output EQ` / `26键输入法`）与 **4 标签分段专业检查器**（`场景画作` / `氛围贴纸` / `色彩四碟` / `50 令牌`）；支持直接在屏幕上拖拽调整背景构图焦点或贴纸坐标、1-Click `双色提取 + 反色护眼`、WCAG 实时对比度遥测、按住对比原厂、撤销/重做、多套已保存皮肤库（`/data/enginex/ui/skins/`），以及含全素材 SHA-256 校验的 **`.dreamskin.zip`（v2 多场景格式，向下兼容 v1）** 便携皮肤包导入/导出。
-- **自定义开机动画（60fps GPU 加速）**：劫持原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 0ms 冷启动读取）：
-  - 内置 **4 套升级版 60fps 纯净多图层预设**（`原厂`、`赛博脉冲`：扫描线 + 音频频谱灯条 + 星轨HUD；`黑胶唱盘`：光泽唱片沟槽 + 动态唱臂 + 频闪环；`极简暗夜`：呼吸极光光晕 + 进度流光），并支持上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，硬件加速解码）。
-  - 支持 Web 控制台及皮肤工坊一键 **实机即时预览开机动画**（无需重启，点击屏幕任意处关闭）。
+<a href="https://enginexdj.com/?lang=e#h-dvs"><img src="./docs/assets/videos/dvs.webp" width="100%" alt="Turntables with timecode records (DVS)"></a>
 
-### 4. StageLinQ 增强、自动 BBR 与低延迟网络栈
-- **StageLinQ 实时观测、跨网卡发现桥接与即时唤醒**：
-  - 被动监听 UDP `51337`（`SO_REUSEADDR`/`SO_REUSEPORT`，与原厂 StageLinQ 零冲突），在 Web 控制台实时展示局域网内所有 StageLinQ 设备（SoundSwitch、Resolume、Engine DJ、姊妹机等）的名称、软件、版本、IP、端口与自广播健康度。
-  - 新增可选 **StageLinQ 跨网卡发现桥接**（`stagelinq_relay`，默认关闭，可在设备端或 Web 控制台一键开启），采用跨子网定向转发 + 1.5 秒防环去重，解决 `eth0` 有线与 `wlan0` 无线并存时灯光/VJ 软件互相搜不到的问题；内置一键 **Ping 唤醒** 与 **一键优化网络与路由**。
-  - 双网卡自动强制 `rp_filter=2`（宽松反向路径校验）配合 `arp_announce=2`/`arp_ignore=1` 与 `igmp_max_memberships=64`，避免双网卡环境下 StageLinQ / Pro DJ Link / Ableton Link 丢包。
-- **自动 TCP BBR 检测与低缓冲膨胀（Low-Bufferbloat）调优**：
-  - 启动时自动探测 `/proc/sys/net/ipv4/tcp_available_congestion_control`：当内核支持 `bbr` 时自动启用 `fq` + `bbr`；在**原厂签名 LoadPin 5.4.0 内核**（官方内核仅内置 `tcp_cubic`，不开放加载未签名第三方 `tcp_bbr.ko`）下，自动启用 `fq_codel` + `cubic` + `tcp_notsent_lowat=16384` + `tcp_autocorking=0` + `rmem/wmem_default=262144` + `tcp_fastopen=3` + `tcp_slow_start_after_idle=0` + 保活/SACK 全套低延迟调优，并在 Web 控制台透明展示当前生效算法。
+<sub>PRIME 4 with two turntables: the record on CH3 plays Deck 3, the one on CH4 plays Deck 4. While Deck 4 is scratched, Deck 3 plays on.</sub>
 
-### 5. 硬件 PWM 风扇管理与打击垫 LED 亮度修复
-- **PWM 风扇控制与温控安全**：
-  - 在设备端与 Web 控制台支持 `auto`（原厂温控）/ `cool`（低温积极）/ `quiet`（静音）/ `max`（全速）四档风扇模式，并实时展示 SoC 温度与风扇状态遥测。
-  - **硬件级故障安全**：绝不禁用内核 `thermal_zone*/mode`；一旦温度传感器读数异常，强制故障安全回退原厂 `step_wise` 策略并拉满风速；进入安全模式、关机或卸载时自动恢复原厂温控。
-- **打击垫 Pad LED 亮度修复**：修复原版 Pad LED 亮度调节失效问题，支持 10%–100% 平滑亮度曲线、开机自动同步与并发无锁安全更新。
+Connect your own turntables, put on a timecode record, and the track in the unit follows it: needle down, pitch, scratch, stop.
 
-### 6. 播放感知自动 GC / 自动动态调度（`Auto Dynamic Scheduling`）/ 卡顿根除
-- **自动动态调度（`auto_sched`，默认开启）**：在均衡模式（`balanced`）下自动感应曲库加载、多轨播放与 SoC 温度，在 `boost`（极速加载）、`active`（现场低扰，后台 cgroup 配额压低至 `CPUQuota=30%`）、`idle`（省电回稳 `75%`）与 `thermal`（≥82°C 温控保护）之间无感切换，并在设备设置与 Web 控制台实时显示当前调度档位与后台限额。
-- **偶然卡顿专项调优**：清零原厂极低的 `vm.dirty_background_bytes=51200`/`vm.dirty_bytes` 避免频繁同步刷盘抖动；将 SQLite 启动预热移离音频 DMA IRQ 核心（CPU 3 → CPU 2）并加入实时音频忙闲分块让路；精简控制器 `GlobalAssignmentConfig` 轮询开销。
-- **播放感知安全回收（Fail-Closed）**：支持 Web 控制台一键内存回收与按需开启自动 GC（`auto_gc`），监测 `MemAvailable` 与 `LowFree` 并严格校验 `/run/enginex/audio-activity`，正在播放或状态未知时绝不触发 `drop_caches` 或设备重绑。
+> “Tested & working perfectly on both decks.”<br>
+> <sub>A PRIME 4 owner, two turntables</sub>
 
-### 7. 先锋 DJM/rekordbox 扩展效果器、Color FX 与先锋 Key Shift 打击垫
-- **新增 5 款先锋 DJM / rekordbox 风格实时 DSP 效果器（零堆分配、零锁、零 `libm`）**：
-  - **Beat FX（FX1/FX2 旋钮直选 + 实体 FX OLED 小屏显示）**：新增 **`Crush (PX)`**、**`Low Cut Echo (PX)`**（支持 10–4000 ms 毫秒延时模式）、**`Mobius Saw (PX)`**（4 倍频程 Shepard-Risset 无限上升/下降锯齿波）、**`Pitch (PX)`**（双读头平滑颗粒移调 `-12..+12` 半音），与既有 `Spiral` / `Pitch Echo` / `Slip Roll` / `Dub Echo` / `Space` / `Jet Flanger` 组成 10 款先锋扩展 Beat FX。
-  - **Sound Color FX（通道双极旋钮 + 4 键矩阵）**：开放 **`Jet`**、**`Crush`**、**`Low Cut Echo`**（推子后自然尾音）、**`Mobius Saw`**、**`Pitch`**（共 11 款先锋风格），支持在控制中心圆角弹窗、4 键 Color FX 矩阵与 Web 控制台自由分配。
-- **先锋风格 Key Shift 打击垫（`Shift + HOT CUE`，屏幕上可直接更改指定 Hot Cue）**：
-  - 按下 **`Shift + HOT CUE`**（每路碟机独立状态，默认开启，可在设置中开关）进入 Key Shift 模式，1–8 打击垫映射半音升降（`Mid -3..+4` / `Down -7..0` / `Up 0..+7`，可用实体 `Parameter ◄/►` 或触控切换），自动启用 `KeyLock` 并同步触发指定的热点记忆（默认 `Cue 1`，存在时跳转触发）。
-  - **屏幕快捷控制条与指定 Hot Cue 选择器**：开启 Key Shift 后，屏幕 Pads 区顶部直接显示当前调性/半音偏移、`[Cue N ▾]` 九宫格内嵌选择器（一键切换 `仅变调 Off` 或 `Cue 1–8`，自动高亮已标记的 Hot Cue 点）、`Key 0` 一键回原调、范围切换与可点击的 8 个屏幕变调打击垫。
-- **更顺手的 Color FX 与控制器映射**：
-  - 控制中心提供圆角 `Color FX` 快捷磁贴与 **4 键 DJM 矩阵槽位**（`cfx_slots`，支持 `SHIFT + Sweep FX 按键` 快捷循环）；修复首切 Layer 时 Beat Jump 模式意外取消、Hot Cue Loop 指示灯同步问题。
+- Serato, Traktor and other timecode records and CDs. The unit finds the input and the kind of record by itself, and the timecode tone reaches no output.
+- Two turntables on PRIME 4, PRIME 4+ and PRIME 4 G2 (CH3 and CH4), and on SC LIVE 4 and SYSTEM ONE (AUX and the two microphone inputs).
+- SC LIVE 4 and SYSTEM ONE: the first turntable goes to AUX through a phono preamp and plays Deck 1. The second one goes straight to MIC 1 (left, white) and MIC 2 (right, red), without a preamp, and plays Deck 2. Both microphones are silent meanwhile.
+- Off by default, switched on per deck: `Profile → Playback → DVS Deck 1` to `4` (Deck 1 and 2 on SC LIVE 4 and SYSTEM ONE).
 
-### 8. 国内网络加速、国内 NTP 接管与本仓库 OTA
-- **GH-Proxy 国内 GitHub 加速**：参考 [GH-Proxy 使用指南](https://gh-proxy.com/docs/github-accelerator)，自动识别中国大陆 IP 设备（支持并发生存竞争探测与时区回退），通过 `https://gh-proxy.org/<url>` 加速拉取 OTA 固件、`SHA256SUMS.txt`、安装器与远程隧道组件。当镜像返回异常状态、空响应、HTML 拦截页或哈希/签名校验失败时自动无感回退直连 GitHub；支持在设置或环境变量手动切换 `auto` / `gh-proxy` / `off`。
-- **国内多节点 NTP 接管**：优先配置阿里云、腾讯云、国家授时中心、中国 NTP 池、清华大学等国内授时节点（`ntp.aliyun.com`、`ntp1.aliyun.com`、`ntp.tencent.com`、`ntp.ntsc.ac.cn`、`cn.ntp.org.cn`、`ntp.tuna.tsinghua.edu.cn`），国际回退服务器设为 `time.apple.com`；安全模式与卸载时自动还原原厂配置。
-- **独立 OTA 更新源**：本机在线检查更新与 `EngineX-Installer` 默认更新源已切换至本仓库 **[LaokeQwQ/EngineX-OS-Prime4Plus](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus)**。
+Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. If the `MIC 2 / AUX` switch on the back of the SC LIVE 4 cuts one of the two inputs, that model takes one turntable at a time. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only.
+
+**Works on**: PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE · [Read the guide](https://enginexdj.com/?lang=e#dvs)
+
+### Stems in four parts
+
+<a href="https://enginexdj.com/?lang=e#h-stems"><img src="./docs/assets/videos/stems.webp" align="right" width="400" alt="Stems in four parts"></a>
+
+Take the vocals, the melody, the bass or the drums out of a track and bring them back, on the pads or on the EQ knobs.
+
+- Swipe a track to the left in any list and tap `Stems`: local files, rekordbox tracks and streaming tracks. Protected streams are left alone.
+- The unit separates them itself, or a computer in your network or your own server does it in higher quality.
+- `Stems FX Pads` take a part out and leave its echo on the beat (off by default; on PRIME 4 G2 and SYSTEM ONE Stems FX is a function of the official system, which EngineX leaves alone).
+
+**Works on**: All 16 models; on the EQ knobs on every all-in-one · [Read the guide](https://enginexdj.com/?lang=e#stems)
+
+<sub>► PRIME 4 with `Stems FX Pads` on: the voice goes and comes back, then the drums go and leave their echo. Best with the sound on. A computer had separated the parts beforehand.</sub>
+
+<br clear="both">
+
+### Seven streaming services, your cloud and your NAS
+
+<a href="https://enginexdj.com/?lang=e#h-streaming"><img src="./docs/assets/videos/streaming.webp" align="right" width="400" alt="Seven streaming services, your cloud and your NAS"></a>
+
+TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport and Apple Music in one list. For most of them you sign in by scanning a code with your phone.
+
+- Playlists, likes and search in the unit's own browser. Tracks you have played stay on the unit and play again without a network.
+- Spotify is there for browsing and searching; the sound comes from another service you are signed in to.
+- WebDAV, a NAS, OneDrive and Google Drive appear right next to them.
+
+**Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#streaming)
+
+<sub>► A playlist, a search and a load, all on the unit's screen. Shown with a test account and invented music; on a real unit downloading and analysing take longer.</sub>
+
+<br clear="both">
+
+### rekordbox sticks and Pro DJ Link
+
+<a href="https://enginexdj.com/?lang=e#h-rekordbox"><img src="./docs/assets/videos/rekordbox.webp" align="right" width="400" alt="rekordbox sticks and Pro DJ Link"></a>
+
+Plug in a stick prepared in rekordbox 5, 6 or 7: playlists, cues, loops, grids, covers and waveforms are there, and nothing is analysed again.
+
+- Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms.
+- Pro DJ Link is off by default: `Settings → Services → Pro DJ Link`.
+
+**Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#rekordbox)
+
+<sub>► A rekordbox stick goes in, a playlist opens, a track loads: covers, cues and the loop are there. A real unit needs a moment to read a new stick first, longer with a big library.</sub>
+
+<br clear="both">
+
+### Four decks and linked players
+
+<a href="https://enginexdj.com/?lang=e#h-fourdecks"><img src="./docs/assets/videos/fourdecks.jpg" align="right" width="400" alt="Four decks and linked players"></a>
+
+Two linked players show each other's tracks, waveforms, cues and loops on their own screens, live.
+
+- SC5000 and SC6000 models: `Layout → Show Linked Player`, with two or four decks and two or four waveforms.
+- PRIME 4, PRIME 4+, PRIME 4 G2 and SC LIVE 4 show a linked player or CDJ on a channel set to LINE: `Layout → Linked View → Line In`.
+
+**Works on**: SC5000 / SC5000M · SC6000 / SC6000M · PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · [Read the guide](https://enginexdj.com/?lang=e#views)
+
+<sub>► The four decks of one PRIME 4: three are synced to the first one after the other, then a loop, then a jump to a hot cue.</sub>
+
+<br clear="both">
+
+### More effects under your hands
+
+<a href="https://enginexdj.com/?lang=e#h-effects"><img src="./docs/assets/screenshots/en/33-profile-playback-color-fx.png" align="right" width="400" alt="More effects under your hands"></a>
+
+17 Color FX for the filter knob, from `Dub Echo` and `Space` to `Mobius Saw`: one for everything, or a different one on each button.
+
+- Six PX effects in the Beat FX list: Spiral, Pitch Echo, Slip Roll, Dub Echo, Space and Jet Flanger.
+- A three-band `Output EQ` for the main output of the all-in-ones; reverb or an echo in time for the microphone of SC LIVE 4 and SC LIVE 2.
+- Color FX, Output EQ and Mic FX are off until you choose them.
+
+**Works on**: Every all-in-one; which effect on which model is in the table below · [Read the guide](https://enginexdj.com/?lang=e#fx)
+
+<br clear="both">
+
+### A screen set up your way
+
+<a href="https://enginexdj.com/?lang=e#h-screen"><img src="./docs/assets/videos/settings.webp" align="right" width="400" alt="A screen set up your way"></a>
+
+Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart.
+
+- What you need during a set is in the Control Center that you pull down.
+- English, Simplified Chinese, Traditional Chinese and Spanish, switched at once.
+
+**Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#controls)
+
+<sub>► Control Center, screen scale, English to Chinese and back, then the decks in RGB, while the track plays on.</sub>
+
+<br clear="both">
+
+### The Web Console, on your phone
+
+<a href="https://enginexdj.com/?lang=e#h-console"><img src="./docs/assets/screenshots/en/14-webui-console-front.webp" align="right" width="400" alt="The Web Console, on your phone"></a>
+
+The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs.
+
+**Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#webui)
+
+<br clear="both">
+
+### Careful with your drives, quick on stage
+
+<a href="https://enginexdj.com/?lang=e#h-safe"><img src="./docs/assets/screenshots/en/25-profile-safety.png" align="right" width="400" alt="Careful with your drives, quick on stage"></a>
+
+Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in.
+
+- `Drive Removal Protection`, on from the start, keeps the playing track going when a stick is pulled by mistake.
+- `Track Gain on Load` brings tracks to the same loudness and `Master Soft Clipper` keeps the main output from clipping (both off by default).
+- Big folders open much faster, and `Performance Mode` pauses what you do not need during a set.
+
+**Works on**: All 16 models · [Read the guide](https://enginexdj.com/?lang=e#readonly)
+
+<br clear="both">
+
+<a id="benchmarks"></a>
+
+### Measured
+
+| In our tests | Official Engine OS 5.4.0 | `EngineX OS 5.4.0.5` |
+| :--- | :--- | :--- |
+| A folder with 632 tracks, first opening after a start (PRIME 4+ software, test bench) | a wait of 56 s | **a wait of 5 s** |
+| How much music the waveform shows, zoomed out all the way (all-in-ones) | 10 seconds of it | **30 seconds of it** |
+
+## Everything at a glance
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+**Playing**
+
+- Decks controlled by timecode records and CDs (DVS)
+- Smart Sync by bar, by beat or by tempo only
+- Sync Guard: no sync across too large a tempo gap
+- Back to the track's own BPM when Sync goes off
+- Loop size and beat jump size linked
+- Pad mode buttons of your choice, Roll without triplets
+- Beat jump on the pads, fine tempo on the Mixstreams
+- Jog nudge curve and range on the players
+- LC6000 for Deck 3 and 4 on PRIME 4 G2
+- Fader Echo and crossfader reverse
+
+</td>
+<td width="50%" valign="top">
+
+**Screen**
+
+- Linked View: the other player's decks, live
+- A linked all-in-one's decks on a player
+- Five saved views, screen scale 75–110 %
+- Waveforms in Denon, RGB or 3-Band style
+- Browser in two columns: playlists and tracks
+- Countdown in beats to the next hot cue
+- Comments for all eight hot cues, edited on screen
+- Upright layout for SYSTEM ONE
+- SoundSwitch lighting button next to the clock
+- Four languages, switched at once
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Stems**
+
+- Four parts on the pads, on every model
+- Parts on the EQ knobs on the all-in-ones
+- Stems FX: a part goes, its echo stays
+- Separated on the unit, a computer or your server
+- Instant Stems while you load (with a computer or server)
+- Stems for streaming tracks, marked in the list
+- Manage, redo and delete Stems on the unit or in the browser
+
+</td>
+<td width="50%" valign="top">
+
+**Music sources**
+
+- TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport, Apple Music
+- Engine's own SoundCloud, Apple Music and Amazon Music stay
+- WebDAV, NAS, OneDrive, Google Drive
+- Offline Library: played tracks without a network
+- FLAC or 320 kbps
+- One search over drives and streaming (OmniSource)
+- Sign-ins copied to a second unit
+- Bluetooth audio in and out
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Library and drives**
+
+- rekordbox 5, 6 and 7 sticks as they are
+- Pro DJ Link with CDJs, XDJ-AZ and rekordbox on a computer
+- Cues, loops, grid and key that Traktor saved in MP3 files
+- Read-only media: ask, always or never
+- FAT32, exFAT, NTFS, Mac HFS+; APFS read-only (a switch on PRIME 4 G2 and SYSTEM ONE)
+- Waveforms in the track list, tap one to preview
+- Track analysis by Engine or BeatGridX
+- Finds tracks whose files were moved or renamed
+
+</td>
+<td width="50%" valign="top">
+
+**Sound and effects**
+
+- 17 Color FX, one for all buttons or one each
+- Six PX Beat FX, timed in beats or milliseconds
+- All 26 Beat FX, 10 Touch FX and Reverb on the Mixstreams
+- Beat FX you never use can be hidden
+- Output EQ for the main output, Mic FX
+- Length of the reverb tail after it goes off
+- Track Gain on Load, loudness measured in advance
+- Auto-Gain and a soft clipper for the main output
+- Players: fixed line levels, resampler, 48 kHz direct
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**Web Console and network**
+
+- The unit's page on phone or computer, with an access code
+- Wi-Fi Music Drop onto a stick or the internal drive
+- Live stream from the all-in-ones: your network, Icecast or Shoutcast
+- Tracklist written while you record or stream
+- Load tracks from your network (off by default)
+- Settings copied to a second unit, logs, SSH
+- Mods: DMX lighting, remote access, keyboards, themes
+
+</td>
+<td width="50%" valign="top">
+
+**System**
+
+- Updates on the screen, with a checked signature
+- Performance Mode: Standard, Club, Minimal, Ultra
+- Drive Removal Protection
+- No restart when you change drives
+- Profile of a drive: ask, always or never
+- Start-up film, can be switched off
+- Back to the official screens after repeated failed starts
+- The way back to the official system
+
+</td>
+</tr>
+</table>
+
+<a id="models"></a>
+
+## Which model can do what
+
+All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-only media, Track Gain, the Web Console and Mods. The table shows where they differ.
+
+| Model | DVS turntables | Decks | Linked View | Stems on EQ knobs | Stems FX | Color FX | PX Beat FX | Output EQ | Mic FX |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **PRIME 4<br>PRIME 4+** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | – |
+| **PRIME 4 G2** | **2** | 4 | On LINE | ● | Official | ● | – | Official | Official |
+| **SC LIVE 4** | **2** | 4 | On LINE | ● | ● | ● | ● | ● | ● |
+| **SYSTEM ONE** | **2** | 2 | – | ● | Official | ● | – | Official | Official |
+| **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
+| **PRIME 2<br>PRIME GO<br>PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
+| **Mixstream Pro<br>Mixstream Pro+<br>Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
+| **SC5000<br>SC5000M<br>SC6000<br>SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
+
+<sub>DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.</sub>
+
+<a id="whats-new"></a>
+
+## New in 5.4.0.5 r8 and r9
+
+- **A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card.
+- **Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours.
+- **Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author.
+- **Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs.
+
+### New in 5.4.0.5 and r2 to r7
+
+- **SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record.
+- **Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card.
+- **The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone.
+- **PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads.
+- **Key Lock works with your turntables**: a deck that follows a timecode record keeps the key of the song when you move the pitch slider of the turntable.
+- **Your computers make the Stems of a whole library**: plug the stick into one, without the unit, or let all computers in your network work at the same time.
+- **A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone.
+- **Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first.
+<!-- intro:end readme -->
+
+<details>
+<summary><b>All changes in 5.4.0.5 r9, r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r9
+
+Quick repairs after r8. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r9 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r9: written by one list for the guide and the READMEs -->
+- **DVS: a song you load while the record turns plays at once**: r8 looked for the needle's place first, and sometimes asked for it too late. Right after the needle came down, when you changed the songs on both decks, or with a hand on the record, the new song could stay silent for up to two seconds. Repaired on every model with DVS.
+- **A protection against drop-outs, on all 16 models**: the official software writes "Flush to zero not applied. This may lead to audio dropouts and/or freezes." into its log at every start, but never switches this protection on. When a deck falls silent, its filters and effects go on calculating with numbers far too small to hear. EngineX switches it on now; the sound is the same.
+- **The preview on two linked players**: with `Show Linked Player` on, Player 2's preview was silent, because it went to a silent copy of the other player's deck. It now comes out of the channel of the layer you're browsing on, Layer B too. The official software always sends it to Layer A when nothing plays.
+- **The sampler on two linked players**: with `Show Linked Player` on, Layer A or Layer B under `Sampler Output` could mean a deck of the other player, and the sampler stayed silent. Both now always mean this player's own layers.
+- **X1800 and X1850: channels can be assigned again**: the official player asks the mixer for its channels only once, and when the mixer isn't ready at that moment, the assignment page stays on `None` until a restart. Now the player asks until it gets an answer.
+- **DVS: a needle put down close to where it was** counts as put down there. Now and then it was taken for one that had skipped, and the song went on from somewhere else. And on Deck 2 of SYSTEM ONE and SC LIVE 4 (the microphone inputs) a quick change to another maker's record is recognised every time.
+
+### 5.4.0.5 r8
+
+New functions and repairs after r7. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r8 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r8: written by one list for the guide and the READMEs -->
+- **A CDJ-3000 opens the drive in your unit**: it used to show `Waiting..` for ever, because it introduces itself a little differently from older players and the unit hung up on it. Playlists, folders, artists, albums, sorting and the search work now, for a rekordbox stick and for a drive with an Engine library.
+- **A CDJ shows what your unit plays**: title, cover, waveform, beat grid, cues, tempo, beat and MASTER, in every layout and on every model. Before, only the `4 Decks` layout of the players said anything at all. The beat arrives when you hear it, and MASTER stays where you gave it.
+- **Your streaming songs play on a CDJ**: they stand on the CDJ as an SD card of your unit, "EngineX Streaming", with title, cover, waveforms and beat grid. One list has everything that is on the unit already (saved for offline, or played there before), and each service has a list of its own. The lists of SoundCloud, NetEase and your own music server (WebDAV, SMB, Subsonic or Plex) are complete there: a song that isn't on the unit yet is fetched when the CDJ loads it and plays while it comes in; load it once more a few seconds later, and its waveform and beat grid are there too. A SoundCloud song has to come in completely first: if the CDJ says that it can't be loaded, wait a moment and press LOAD again.
+- **A CDJ's library on your unit**: the sort menu has `Date Added`, `Genre`, `Comment` and `Year` too, and the search finds songs there by title, artist, album, label and genre, in any order and without capitals and accents. With rekordbox on a computer both work as well, except for the year.
+- **Auto Mix**: `Continue` in the Control Center has a third choice now. The next song of your list comes in on a free deck while the last one ends, over 2, 4 or 8 bars. In time it takes the tempo of the song that plays, comes in on the first beat of a bar and glides back to its own BPM afterwards; both can be switched off. Touch a fader, a knob, the jog wheel, a pad, PLAY, SYNC or LOAD, and it lets go at once: both decks are at their full level and nothing stops. It needs a free deck with its fader up, and a song you loaded yourself stays where it is. Off until you choose it. Thanks to Loris Linic, whose Automix DJ for the PRIME GO showed how well this works.
+- **Mods survive an update**: the unit knows the screens of every version we ever released, sees what the author of a Mod changed, and lays what is new in EngineX into it. Until now a theme made for an older version took new things away again, or the unit did not come up with it. Two Mods can change the same screen; where both want the same place one of them wins, and the Web Console says so. The first start after an update takes a few seconds more when such a Mod is on.
+- **Two turntables on SYSTEM ONE and SC LIVE 4**: `DVS Deck 2` is there now. Deck 1's turntable goes to AUX as before, Deck 2's to the two microphone inputs: left to MIC 1, right to MIC 2, straight from the turntable, without a phono preamp. While Deck 2 uses DVS both microphones are silent everywhere; switch it off, and they are microphones again. Two different records play independently of each other, with Key Lock, SLIP, loop rolls and scratches. Nobody has checked yet on a real SC LIVE 4 whether its MIC 2 / AUX switch cuts one of the two inputs; if it does, the screen tells you where to put it.
+- **DVS: a fast backspin ends where your hand let go**: a real needle leaves the groove when the record spins back three to four times as fast as normal. The deck now goes on at the speed it had, and no longer jumps by several bars afterwards. A very loud record is recognised as well: above 99 % of what the input takes, the unit read nothing at all.
+- **`Track start` does what its name says**, on every model with DVS: the track begins where the record is 5, 10, 20 or 30 seconds in, and waits at its beginning when the needle is nearer to the edge. Until now every choice started it at once there. PLAY or a hot cue starts it without waiting. If you never chose anything it stands at 10 seconds; set it to 0 if the track should start as soon as the needle is down.
+- **More room for the sound with two records at once**: the part that reads the records shared a processor core with the sound output. With two records, above all with `Auto` chosen and one that isn't recognised for a moment, the sound could stop for up to 58 milliseconds, once a second. The reader now works on other cores, on every model with DVS.
+- **PRIME 4 and PRIME 4+**: with `DVS Deck 3` on, the mix stays clean when you turn the gain up; it was distorted from about 2 o'clock on. The CUE light of a channel on LINE goes with what you hear. `Track Sound` no longer goes back and forth. And on every model a deck with a record and Key Lock on stays clean in the highs.
+- **`Waveform Style` has a fourth look, `Blue`**: the classic colours of Pioneer players, bass in deep blue, highs nearly white. The large waveforms, the overviews, the lists and linked players change together. Choose it in the Control Center or under `Profile → Display → Waveform Style`.
+- **Sharper covers from a rekordbox stick**: the unit shows the larger of the two pictures rekordbox saves, on the deck, in the lists and on the jog wheels. Nothing to set, and no new export.
+- **Glide to Original Tempo**: hold the pitch % of a deck for about a second, and it glides back to its own tempo, at 0.5, 1, 2 or 5 BPM per bar. Sync lets go first. A tap, the pitch fader or another song stops it where it is, and a deck that others follow stays where it is. `Profile → Playback → Glide to Original Tempo`, off until you switch it on. Built by sklempert, thank you!
+- **A Mod can play into your headphones, and only there**: listen to a track in a browser or player Mod before you look for it. Main, Booth, Zone, the recording and the live stream do not have it. It is off until you allow it: one switch and one level on the Mod's card in the Web Console, and it follows the headphone knob. Players have no headphone output. Thanks to Djpd66 for the idea.
+- **Your computer at home makes the Stems while you play somewhere else**: the `stems` helper in this version's installer package has a choice for it, on Windows, Mac and Linux. Its window shows an address and a password; enter both in the Web Console and choose `Server`. The unit only needs internet, and a phone's hotspot is enough. `Instant Stems` and `Stems Quality` work with `Server` now, too, and a computer that is switched off is no longer shown as online.
+- **The Web Console no longer asks for the code after every QR scan**: a phone that opens it from the QR code on the unit holds its sign-in back for the first page, and the console took it for a stranger. Once you have signed in you go straight on, for 30 days after the last use. A browser that had used the HTTPS address can sign in at the usual one again.
+- **Stems your computer makes for an iTunes song (`.m4a`) lie exactly on the song**: they were 48 ms beside it, and the beat jumped at the first Stems pad. This concerns Stems made for a stick or card, or by several computers together; make them again for such songs with the new Stems helper.
+- **Smaller things**: hold a track in the list, and `Delete Stems` stands beside its stars; it asks first, and refuses a track that is on a deck. With High installed on the computer, the Stems helper makes High Stems for a stick or card, too; until now a drive always got Standard ones. On a slow Mac it tries a song again in smaller pieces. With `Stems FX Pads` on, only the pad you press blinks on the screen. The screen of the DJM-450 Mod opens again (USB 4-Channel Mixer 1.2.1).
+
+### 5.4.0.5 r7
+
+New functions and repairs after r6. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r7 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r7: written by one list for the guide and the READMEs -->
+- **DVS: SLIP and loop rolls work**: while a deck follows a record, let go of a loop roll or slicer pad and the song is where it would have been, still in time. With SLIP on the same goes for a held hot cue, a scratch, or a hand that holds the record: about a tenth of a second after the record runs steadily again, the song is back. Pushing the record to match two songs still counts, and with SLIP off a scratch does what it always did.
+- **Eject works after a set**: with songs that have Stems on the decks, ejecting the drive ended in an error, because the decks played on from a copy while the Stems file on the drive stayed open. Now the drive can come out after about a second, and the decks play on, Stems included.
+- **Windows no longer offers to repair your card**: when you turn the unit off it lets go of its drives at once, and about ten seconds after the last write the "in use" mark is gone from an exFAT card or stick. Both took longer than with the official system. Ejecting a drive before you pull it out is still the safest way.
+- **The Web Console stays signed in, and takes a PIN of your own**: type the access code once, and a phone stays signed in until it hasn't been used for 30 days. Under **Live → Open this console on a phone** you can set a PIN of 4 to 12 digits to type instead of the access code, and sign out all other phones and computers.
+- **Your settings as a file on your phone**: in the Web Console tap **?**, then **Save and load my settings**. The file holds the EngineX settings of the unit, your `Custom` pads, saved views and MIDI presets. Load it again after a factory reset, or on a second unit. Passwords, sign-ins and the PIN are not in it.
+- **PRIME 4 G2 and SYSTEM ONE: the official microphone echo can follow the beat**: its repeats always counted at 120 BPM, whatever you played. Press **MIXER** and open **Microphone**: the new row `Echo Beats` sets them to 1/4, 1/2, 3/4 or 1 beat of the deck that leads, and they follow a change of tempo. The three official speeds are still there, and nothing changes until you choose.
+- **A sorted list stays at its top**: sort by another column or turn the order round at the top of a list, and you see the new first songs. Before, the list jumped to wherever the old song had gone. Further down, it still follows the song you are on.
+- **Playlists of a CDJ, of rekordbox and of streaming services follow the sort menu**: a CDJ's playlists did not change at all, and the others showed the order of the choice before. Now every tap counts. TIDAL's playlists and your favourites there sort by title, artist, length and date added.
+- **The Stems FX pads have a colour of their own**: with `Stems FX Pads` on, the pads that leave an echo are orange as on the PRIME 4 G2, dim while they wait and bright while they hold a part out. The plain Stems pads stay blue. On models whose pad lights have one colour only, the screen shows it.
+- **Two smaller things**: a needle that hops twice within a moment on a busy unit no longer leaves the song beside its record, and while the unit reads a rekordbox card it says `Loading…` instead of calling the card a USB drive.
+
+### 5.4.0.5 r6
+
+New functions and repairs after r5. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r6 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r6: written by one list for the guide and the READMEs -->
+- **DVS: Key Lock works**: while a deck follows a record, Key Lock keeps the key of the song when you move the pitch slider of the turntable. Scratches and spins still sound like a record, and PLAY, CUE, hot cues, loops and SYNC do the same as without Key Lock.
+- **Stems for a stick or card that is plugged into your computer**: with the drive in the computer, start the `stems` helper of this version's installer package, and it asks whether to make the Stems of that drive here. It needs neither the unit nor the network. Stop it with Ctrl+C whenever you like, the next start goes on from there; two computers can share the work. **Update your units first**: these Stems play on units with r6 or newer, not with an older EngineX, the official system or Engine DJ.
+- **All your computers make Stems at the same time**: Web Console, **Deck → Stems → A list of the Stems Manager → All computers at once**. Every computer in your network that runs this version's `stems` helper takes a song of its own from the list of the Stems Manager; the unit only hands over the song files and saves the finished Stems. The Stems Manager shows what each computer is making and how long the whole list still takes. If one drops out, another takes over its song, and one that comes later joins in; while you play, the list takes only a small part of the drive's time. `One song at a time` stays the default. These Stems, too, play only on units with r6 or newer.
+- **A pad mode of your own**: set one `Pad mode slot` in the Web Console to `Custom`, then tap a pad in the picture and choose its job: a hot cue, a loop, a roll or a beat jump of the length you like, a Stems part on and off, `Vocal only`, `No vocal`, a Stems FX, or nothing. Three ready-made sets to begin with. Lights and SHIFT are those of the job's own mode, units with four pads a deck have a second page, and left and right can be different. Until you choose it, all other pad modes stay as they are.
+- **The unit can start straight in Computer Mode**: Web Console, **Deck → Screen and language → Start in Computer Mode**: `Next start only`, `Always`, or `With VIEW` (press VIEW a few times while the unit starts; holding it down does not count). Off by default. **Standalone** in Computer Mode brings the DJ software as before. For every model that has Computer Mode, which is all but PRIME 4 G2 and SYSTEM ONE.
+- **A network adapter in a USB socket counts like a built-in one**: the unit announced itself for Pro DJ Link on Wi-Fi only, because the adapter was plugged in later, and a computer on the cable that waited for a player never found it. Now the cable goes first. A cable straight to a computer or a CDJ no longer takes the internet away from Wi-Fi, and on one router linked players send their songs by the cable. The SC LIVE 2 has the **StageLinQ Timeout**, too.
+- **Without internet, a CDJ, rekordbox, a NAS and WebDAV open at the first tap after the start**: the repair in r5 only worked once the unit had been online since it was switched on; before that, a tap did nothing. Now they open and play from the first tap on.
+- **`Mic FX Amount` can be set exactly**: there is a − and a + on either side of the number. A tap is one step, holding it goes on counting, and the slider is almost twice as long. `Headphone Gain` and our Output EQ have them too, on the unit and in the Web Console.
+- **Smaller and faster updates**: the screens stand on the unit once instead of once for every language. An update writes about 17 MB less, and seven in ten files fewer.
+- **`Stems Quality` is on the unit's screen, too**: right under `Stems Processing`, as soon as a computer that can make the better ones (`High`) is there.
+- **One Output EQ on PRIME 4 G2 and SYSTEM ONE**: their software has an official one, and the Web Console offered ours as well, so both could run. Ours is gone there now, and one that is still on switches itself off. Use **Settings → Mixer → Output EQ** on the unit.
+- **Two Mods that change the same screen**: the card in the Web Console says which other Mod hides this one.
+
+### 5.4.0.5 r5
+
+Repairs after r4. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r5 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r5: written by one list for the guide and the READMEs -->
+- **A big folder opens in seconds, also right after a start**: on a large exFAT or FAT32 card with many folders, a folder with 600 songs could take almost two minutes the first time. Engine looks through the whole card by itself, the unit read every folder in up to 256 small pieces, and each song had to wait behind that. Now all folders are read ahead when the drive comes in, one read each. In our test, 632 songs on a slow card took about 3 seconds instead of 43 to 50.
+- **CDJ, rekordbox, NAS and WebDAV work without internet**: with only a network cable to the CDJ, or on Wi-Fi without internet, Engine 5.4.0 refused to open them and the screen stayed empty. Now they open and play. TIDAL, Deezer and the other services still need the internet, and say so again when you tap them.
+- **WAV, AIFF, ALAC and Ogg songs from the network load**: on 5.4.0 these kinds of files from a CDJ, a computer with rekordbox, a NAS, WebDAV or a cloud drive never did, not even with internet.
+- **Deezer on weak Wi-Fi**: a song goes on where the connection broke instead of starting from zero, and a LOAD no longer begins with a sign-in.
+- **DVS: a fast backspin no longer makes the song jump**: spun back fast, the tone of the record becomes too high to hear, and the deck lost its place by several seconds, above all with Traktor records. Now it stays with the record.
+- **DVS: BPM and waveform are steadier**: about half a second after you let go of the pitch slider the number is right, also when the hole of the record is a little off centre, and the waveform glides to its new width. When a record runs out, the BPM goes down with it to 0.00.
+- **Short songs with Stems from a computer are complete**: songs of up to a minute were silent after three seconds, although they counted as done. The Stems Manager marks them **Incomplete** and lists them under **Better quality available**: please make their Stems again.
+- **Your Stems computer no longer goes to sleep in the middle of a song, and a list waits for it**: the `stems` helper keeps the computer awake while it works (use the one in this version's installer package). If the computer is away all the same, the songs of a Stems Manager list wait for it and go on where they stopped, and the Web Console says what they wait for. Choose **On Deck** and the deck makes the rest itself at once.
+- **The Stems Manager shows how far it is**: how many songs are made, how many are left and about how long that takes. While it still looks for the songs, it says that, too.
+- **`SHIFT` + tap on the small waveform moves a playing deck, too**: `Profile → Safety → Needle Lock` still protects you from a tap by mistake; with `SHIFT` held, the tap counts.
+- **Waiting edits are written first**: cues, grids, tags and a Traktor import that you changed while a drive was away are the first thing written when it comes in, they no longer wait for ever. **Library** in the Web Console shows for each drive what waits and why, and lets you discard it. The Traktor import names the songs it leaves out, with the reason.
+
+### 5.4.0.5 r4
+
+Small repairs after r3. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r4 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r4: written by one list for the guide and the READMEs -->
+- **LOAD pressed twice (Instant Double): one sound, without SYNC too**: with SYNC off, the second deck began one sample (0.02 milliseconds) behind, in the official 5.0.4, 5.3.0 and 5.4.0 alike. The beats were together, but the highs of the two together were thinner. Now it begins on the very same sample, also out of a loop, in slip and after a beat jump, with Key Lock on and off.
+- **A song played from its very first moment no longer ticks**: with Key Lock on and the tempo changed, the official software leaves out or repeats a single sample a few times in the first ten seconds, a faint tick.
+- **`Only this part`: a second part comes back gradually**: in Stems EQ Mode with **Only this part**, a second knob only just past 12 o'clock brought its part back at full level. Now it comes back by how far you turn the knob; at the far right both parts are equally loud.
+- **A song with Stems no longer keeps the EQ of the song before it**: in Stems EQ Mode, if you had cut the highs of a song without Stems, the next song with Stems came in without its highs, and no knob could bring them back. Now its EQ goes to the middle when it is loaded. A turntable on that channel (LINE) keeps its EQ.
+- **`Stems List` off now clears the rekordbox folders, too**: the switch is in `Profile → Library`. Until now it only took Engine's own Stems row away; ours stayed at the top of the rekordbox folders.
+- **Automix on the PRIME GO: the community Mod `Automix DJ`** by Loris Linic. It mixes from song to song, in sync or as a plain crossfade, and finds the place by itself or takes your own hot cues. Get it in the [Mod Hub](https://enginexdj.com/#mods) and install it under **Mods** in the Web Console.
+
+### 5.4.0.5 r3
+
+Mostly about the sound. Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r3 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r3: written by one list for the guide and the READMEs -->
+- **The same song on two synced decks no longer sounds like a flanger**: the beats were together, but the treble came and went. The causes are all in the official software, above all these two: SYNC stopped correcting as soon as the second deck was within about 5 samples (0.1 ms), and with Key Lock on each deck cut the song at different places. Now SYNC holds both decks on the same sample, and Key Lock cuts at the same places, after SYNC, a hot cue or a beat jump alike. On our test bench the two together are exactly twice one deck, from bass to treble. The Key Lock part needs `Track Sound` on `Clean`, the default. Two linked players each have a clock of their own, so a small difference stays between them.
+- **Songs stay clean when you change the tempo**: an old fault of the official software (we measured it in 5.0.4, 5.3.0 and 5.4.0), repaired on all 16 models. With Key Lock off every high note had a false tone only 14 dB below it and lost some level; on SC5000 and SC6000 that happened to 44.1 kHz songs even at 0 %. With Key Lock on, high notes fluttered at every tempo but 0 %. Now the false tones are more than 90 dB down and the treble is complete; beats and attacks stay exactly where they were.
+- **`Track Sound`: compare for yourself**: `Profile → Playback → Track Sound`, or **Deck → Sound** in the Web Console. `Clean` is on by default, `Stock` is the official sound, and the change counts at once, also while a song plays. If a unit ever has too much to do, it goes back to the lighter official way by itself until the next song is loaded.
+- **Linked players: a new song shows its real waveform at once**: until now the shadow of a song that nobody had analysed said "Waiting for source analysis" for 15 to 30 seconds, or showed a drawing that looked different. Now it has the waveform that the source's own Engine draws, two to four seconds after the load, and it stays that picture. Both players need r3.
+- **Recalculating many songs no longer costs the old Stems**: until now the deck deleted the old Stems of all chosen songs within a few minutes, but made the new ones one after the other, for hours. A deck that was switched off in between had lost the Stems of every song still waiting. Now a song keeps its old Stems until its turn comes, and gets them back if the new ones fail or the deck goes off.
+- **The Stems Manager finds the songs without Stems**: choose `Without Stems` in its source filter, check some or all of them, and tap `Make Stems`. The deck makes them one after the other, and the Web Console says of each song how it ended.
+- **Stems made on the deck survive "Export Stems"**: when Engine DJ on the computer syncs a drive with **Export Stems** on, it deletes all Stems it has not made itself. With **Deck → Stems → Keep new Stems in → EngineX folder** in the Web Console, the Stems that the deck, your computer or your server make go into a folder of our own on the drive, out of that sync's reach. The deck plays them as usual. It is off by default, because decks without this version cannot play them. Stems made earlier stay where they are. We could only imitate that sync on our test bench, so please keep a copy of the drive before the first real one.
+- **Better Stems for a whole library**: choose **Better quality available** in **Library → Stems Manager**, check all tracks shown with one tap, and recalculate them.
+
+### 5.4.0.5 r2
+
+Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. Update linked players together. The changes of r2 were tested with the real Engine software on our test bench; the new start has also run on a real SC LIVE 4.
+
+<!-- NEW-IN-5.4.0.5-r2: written by one list for the guide and the READMEs -->
+- **Synced decks stay exactly together**: an old bug of the official software (all versions we tested from 5.0.3 to 5.4.0 have it), repaired on all 16 models. After a beat jump, a hot cue or a loop on the leading deck the synced deck, also on a linked player, played about 10 milliseconds late, which sounds hollow, until SYNC was pressed again; a plain press of SYNC did it about one time in fifteen. Now it lands within half a millisecond. Measured with the real software of five models on a test bench, not heard on a real unit yet.
+- **The loudest hits stay in the large waveform**: from the second load on the official 5.4.0 could leave them out, so one song looked different on two linked players. Now both draw the same picture.
+- **A new Web Console**: five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. The magnifier on the first screen finds a setting by its name (**Find a setting**). The Traktor import and the track analysis are under **Library**, SSH and the private network under **Live**, and the logs, EngineX features and **Revert to Stock** behind the **?** at the top. The address and the access code stay the same.
+- **On the newer units the film plays while the unit loads**: on SC LIVE 2, SC LIVE 4, PRIME 4+, PRIME GO+, Mixstream Pro+, Mixstream Pro GO, PRIME 4 G2 and SYSTEM ONE our picture is there as soon as EngineX gets control, and the film ends when the unit is ready. It used to come after the loading and made the wait longer. EngineX also takes over at once instead of waiting two to four seconds for the official software to close, and the first tap on the decks works. On a real SC LIVE 4, from the power button: our picture came after 36.5 seconds and the unit was ready after 41; now it is 14.5 and 34 (film switched off).
+- **SC5000, SC6000, PRIME 4, PRIME 2, PRIME GO and Mixstream Pro** show a short piece of the film that stays no longer than the official start picture. A touch ends it.
+- **The decks are ready sooner**: about five seconds on PRIME 4, PRIME 4+, PRIME 2, PRIME GO and PRIME GO+, because the start no longer stands still for the recorder's sound input. On every model each waveform is built once, and what nobody sees yet is built in the first seconds after the start.
+- **DVS: BPM and % follow your record**: while a control record drives a deck, the numbers show what you hear, the song's tempo at the speed of the record. Until now they stayed at the deck's own pitch fader. The beats in the waveform stand as far apart as they sound. `SYNC` still goes by that fader, so match the record by hand.
+- **DVS: the waveforms no longer stop every few seconds**: while a deck used DVS, every waveform stood still for a moment every few seconds, although the sound went on.
+- **DVS: `Track start`**: the first seconds of a control vinyl are the start of the track. Put the needle down anywhere in them and the track goes to its beginning, with room to scrub the first beat. 0 to 30 seconds for each deck, usually 10; 0 is how 5.4.0.5 did it. Further in, the track is that many seconds behind the record. Control CDs stay as they were.
+- **DVS: steadier under the hand**: a record held or rocked slowly at the cue no longer makes the deck stop or jump, a needle that skips a groove moves the track by just that much, brushing the unit's own platter no longer lets go of the record, and on PRIME 4 and PRIME 4+ the level comes up over four seconds when you switch DVS off instead of doubling at once.
+- **USB drives and SD cards are there at once again**: since 5.4.0.3 r5 every drive took ten seconds longer, because the unit asked whether to use it read-only, and on every model except SYSTEM ONE the question was outside the screen. A drive now goes in at once. If you want to be asked, choose `Profile → Library → Read-only media → Ask when inserted` once more: the question is at the top of the screen, and the unit remembers your answer for each drive, also when it is already in at power-on.
+- **`Track Gain on Load` works for streamed tracks**: we had said it did, and it did not. Tracks of Deezer, SoundCloud and the other EngineX services are measured while their small waveform is drawn: the value flashes, then it stands. Tracks of your own TIDAL login take the level TIDAL sends with them. A deck that already plays keeps its level; the next load has the gain.
+- **SC LIVE 4: each microphone has its own Mic FX**: `Settings → Mic / Aux → Mic 2 FX`, or in the Web Console. It is `Same as Mic 1` until you choose `Off`, `Reverb` or `Echo` with an amount of its own: the singer has reverb, the presenter stays dry.
+- **Older rekordbox sticks show a steady tempo again**: since 5.4.0.4 a steady track of 128.00 showed 127.93 and 128.21 in turn, and that was our fault. Tracks you had loaded with 5.4.0.4 or 5.4.0.5 keep the old number until you export them from rekordbox again. Cues, loops and rekordbox's own files stay as they are. New cues also reach rekordbox again on tracks you had worked on with 5.4.0.3 or older.
+- **A song you have just analysed keeps its key**: after an analysis the key could be missing in every list, and the unit analysed the song again. The official Engine 5.4.0 does that too.
+- **Streaming lists are there after a restart**: your lists of SoundCloud, Beatport, NetEase and Apple Music are kept on the deck for a day, and the deck now finds them again after a restart, also where the Wi-Fi is bad. Only the login that fetched them sees them.
+- **WebDAV shows folders inside folders**: music kept as Genre / Artist / Song has a list for every folder with songs, and a search finds songs in folders you have never opened. A song you load goes first.
+- **The Stems Manager works on every drive**: **Delete** and **Recalculate** no longer need the drive's songs to have been on the deck's screen first. Left-over Stems files that no song in a library uses can be deleted too; when the page is not sure, the file stays and it says why.
+- **Mods can add their own tiles to the Control Center**: they come after ours, and a Mod no longer has to replace the whole page for it, so several Mods work side by side. A tile that cannot be loaded is left out, and the rest of the page stays as it is.
+- **The XDJ-AZ theme 3.1.3** (PRIME 4, PRIME 4+, PRIME 4 G2) is in the unit's own list of Mods. Please update 3.1.0 to 3.1.2: their older Offline Library page loads over a deck that is playing.
+- **Linked players have less to do**: drawing the other player's decks takes about half the work at rest and a good third less while a deck plays. And a track that was never analysed no longer leaves its lane empty on the other player.
+- **Stems on the EQ knobs: keep one part, fade the rest.** With **Stems EQ Mode** on, a knob past 12 o'clock only made its part louder. Now the Web Console has a choice, **Deck → Stems → Stems EQ past 12 o'clock → Only this part**: the part stays as loud as it is and the others fade the further you turn, until only this part is left; turn a second knob right and its part comes back by how far you turn it. **Louder** is still the default.
+- **Headphone Gain on more models**: the official software of PRIME 4 and PRIME 4+ can make the headphones up to 10 dB louder or quieter. Now SC LIVE 2 and 4, PRIME 2, PRIME GO, PRIME GO+, the Mixstreams, PRIME 4 G2 and SYSTEM ONE have it too: **Settings → Mixer → Headphone Gain**, or **Deck → Sound** in the Web Console. Above 0 dB a limiter holds loud passages. Start low.
+- **PRIME GO, PRIME GO+ and the Mixstreams: the track name has the whole line while a deck plays.** The previous / next arrows beside it step aside and come back when the deck stops. The Web Console takes them away for good: **Deck → Screen and language → Previous / next arrows beside the track name**.
+- **TIDAL stays signed in on second-generation units** also when TIDAL is busy at the moment the unit takes over Engine's sign-in. Until now that could end in a sign-out after a restart.
+- **Settings Copy sends only settings the first unit really uses**: an old value that a PRIME 4 G2 does not even show could switch on `Fader Echo` on a PRIME 4. And the notice of a streaming source that failed is in the deck's language.
+
+### 5.4.0.5
+
+New functions and fixes, and everything that came with 5.4.0.4 r2 to r5. Decks on 5.4.0.4 or older update in `Settings → About / Update → Update`; music, library and settings are kept.
+
+<!-- NEW-IN-5.4.0.5: add one "- **...**: ..." line per new fix directly below this comment, in all three READMEs -->
+- **DVS works on PRIME 4 G2 and SYSTEM ONE**: PRIME 4 G2 takes two turntables, on CH3 and CH4, SYSTEM ONE takes one, on AUX (two since r8). Until now DVS listened to the microphone inputs on these two, so it could not work. Not yet tried on a real unit.
+- **DVS on CH3 of PRIME 4 and PRIME 4+ has far fewer limits**: a deck that follows a record goes on when you switch DVS on or off for another deck, and `Auto-Gain` can stay on. **ZONE** works too: while it is on, DVS uses CH4 only. While a deck other than Deck 4 uses DVS, the decks still play 6 dB quieter.
+- **DVS only where it can work**: the setting is gone on PRIME GO, PRIME GO+, PRIME 2, SC LIVE 2 and the Mixstreams. No turntable signal reaches their software by itself, and on PRIME GO, PRIME GO+ and PRIME 2 a switched-on DVS silenced recordings and the live stream. We had said it works there, and that was wrong. A setting that is still on is ignored. SC LIVE 4 and SYSTEM ONE offer it for Deck 1 only (since r8 for Deck 2, too).
+- **48 kHz straight out on SC5000 and SC6000**: `Profile → Playback → Output Resampler` has a third choice, `48 kHz Direct`. Engine works at 48 kHz inside, and with this choice nothing is converted on the way to the outputs. It is off by default and restarts Engine. On a real SC5000M a recorder locks to the digital output at 48 kHz without a glitch. If the sound is missing, slow or noisy, choose `5.4 Sinc` again.
+- **Echo on the EQ knobs**: with `Profile → Playback → Stems EQ Mode` and `Stems FX Pads` both on, an EQ knob turned down quickly takes its part out and leaves its echo on the beat, as the pads do: high for the vocals, mid for melody and bass, low for the drums. A slow turn is a plain fade. Turn it up and the part is back at once (32-bit models with a mixer).
+- **Stems pads in time on PRIME 4 G2 and SYSTEM ONE too**: when Stems loaded slowly from a stick or card, a pad could go dark while its part was still heard. r5 fixed this on the other models.
+- **`Stems EQ Mode`**: the three EQ knobs work on the Stems after every load; now and then they stayed a normal EQ until the next song.
+- **SoundCloud, Beatport and Spotify stay signed in**: when you left a list or loaded another track on a slow line at the moment the sign-in was being renewed, the sign-in was lost and you had to pair again.
+- **TIDAL stays signed in** when its login server is busy for a moment. Until now every TIDAL list failed until you signed out and in again.
+- **A track goes on loading after a moment without Wi-Fi**: SoundCloud, Beatport, NetEase and your own server wait up to seven seconds for the network and go on where they were, instead of failing.
+- **Your own server over WebDAV**: the invisible files a Mac leaves beside your songs, and the server's own folders, no longer show up as songs and playlists.
+- **A failed search says so**: when a streaming service is too slow or busy, the search shows `Search failed` and asks you to try again, instead of an empty list as if the song did not exist.
+- **A tap in the Offline Library no longer replaces the playing song**: with `Profile → Safety → Lock Playing Deck` on, the buttons `D1` to `D4` leave a playing deck alone and show the hint of the official software. Until now they ignored the lock, and the music stopped. A tap on a song's row takes the first deck that is not playing.
+- **Streaming lists**: songs of SoundCloud, Spotify and the other services show their own mark, tempo and key in the list again (missing since Engine 5.4.0), and lists such as your liked songs have their name in your language.
+- **Hot cue changes reach every rekordbox track**: on tracks with a loop or cue that ends a moment past the end of the song, later hot cue changes made on the deck were not written back to the stick.
+- **Long cue comments** (in Korean or Chinese, for example) are no longer cut in rekordbox when you change another cue of the track on the deck.
+- **A full rekordbox stick** no longer collects hidden copies when your changes cannot be saved to it.
+- **Apple Lossless on rekordbox sticks**: ALAC (.m4a) tracks show rekordbox's own waveform too. Until now the deck calculated it anew at every load.
+- **Loading a song that is analysed again**: its small waveform is no longer drawn anew about a thousand times during the load.
+- **Smoother lists under your finger**: while you flick through a list on the touch screen, background work on the drive waits, as it already did for the knob.
+- **Less work for the screen** while decks play and while you move the pitch fader.
+- **Songs you have just loaded are analysed as fast as on the official software**: until now every analysis ran in the background, and on a busy deck a song took twice as long. The song a deck waits for comes first now.
+- **Linked players keep a streamed track loaded** when you set or delete a hot cue on it; until now the other player loaded it again and drew its waveform anew each time.
+- **TIDAL tracks on linked players**: a track of your own TIDAL account now shows on the other player too, with title, small waveform, beats and position. Since Engine 5.4.0 that deck stayed empty.
+- **Pad mode buttons on PRIME 4 G2 and SYSTEM ONE** reach their second mode again (saved loops, filter roll) after you have given one of the buttons another job.
+- **PRIME 4 G2 and SYSTEM ONE**: Fader FX is off after a start, as in the official software, instead of armed with the button dark; and the pad displays of SYSTEM ONE read `x1/2` and `x2` in the Beat Jump mode instead of `?1/2` and `?2`.
+- **Beat Jump pads**: the lit pad mode button brings you back from Beat Jump to its own mode, not on to its second one.
+- **`Swap Loop / Beat Jump` and `Pitch Bend → Beat Jump`** work at once after you switch them, not up to ten seconds later.
+- **`FX Off on Track Load`** is no longer offered on PRIME 4, PRIME 4+ and PRIME 4 G2, where it could not do anything (their two effect units are shared by all channels).
+- **`Track Gain on Load` with big libraries**: a load no longer searches through the whole library on the drive.
+- **The start-up film can be switched off**: Web Console → **Deck → Screen and language → Start-up film**. Off, the deck shows the still start picture and goes on as soon as Engine is ready. It is on by default and counts from the next start.
+- **Live stream on SC LIVE 2 and the Mixstreams**: while somebody spoke into the microphone, listeners heard the voice without the music. Now they hear both.
+- **rekordbox drives under `Always read-only`**: hot cue comments can be saved (they are kept on the deck), and Mac (APFS) drives now show their tracks, cues and waveforms. The drive itself is never written.
+- **Two small faults of the original Engine fixed**: a list sorted by Comment gives the comment the room it needs, and on second-generation models a button A / B / C with a drive on it no longer stays on the Prepare list.
+- **Wi-Fi Music Drop**: switching the deck off or restarting it while a file is still uploading no longer leaves a hidden, half-written file on the drive.
+
+Included from 5.4.0.4 r2 to r5:
+
+- **Folders open much faster**: in our tests a folder of 632 tracks needs 5 seconds the first time after a start; the official version needs 56.
+- **No more restart when you switch USB drives**, also after a filter in Search or when a drive is pulled while its folder is open.
+- **rekordbox sticks come as you made them**: waveforms, grid, cues and hot cues are there with the first load and nothing is analysed again, also on linked players and from write-protected cards.
+- **rekordbox 7.3 on Windows over Pro DJ Link** loads tracks instead of showing "Track download failed".
+- **Linked players follow without delay**, also in loops, scratches and reverse. Update linked players together.
+- **DVS follows the record**: every timecode record is recognised, the input is found by itself, and PRIME 4 and PRIME 4+ take two turntables.
+- **Stems for streaming tracks**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, and the list shows which tracks already have them. Protected streams are left alone.
+- **PX effects work again**: they are audible on SC LIVE 4 and follow the Beats, Feedback and Frequency knobs.
+- **Traktor import**: hot cues, loops, grid and key that Traktor saved inside your MP3 files (off by default, in the Web Console under **Library**).
+- **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic / Aux → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
+
+</details>
+
+<details>
+<summary><b>Earlier versions: 5.4.0.4 and 5.4.0.3</b></summary>
+
+### 5.4.0.4 r5
+
+Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **Folders open much faster**: the first opening of a folder after a start took up to a minute, longer still in the official version; in our tests 632 tracks now need 5 seconds instead of 33.
+- **DVS recognises every timecode record**, however you begin and after a change of record; r4 took first-generation Traktor records for second-generation ones and the deck stood still.
+- **DVS on PRIME 4 / PRIME 4+ takes two turntables, on CH3 and CH4**; until now only CH4 worked. While a deck other than Deck 4 has DVS on, the decks play 6 dB quieter.
+- **The Traktor import reads real files**: hot cues, loops and grids that Traktor stored in your MP3 files are imported instead of being skipped.
+- **The browser stays where you are** after a start on second-generation models that are signed in to a streaming service.
+- **PRIME 4 / PRIME 4+**: a channel's level meter no longer keeps its last lights when you switch the channel from LINE back to USB.
+- **Streaming tracks show their Stems** in the list, with what made them and the right title; a Stems pad takes its part out in time when they load slowly (not yet on PRIME 4 G2 and SYSTEM ONE).
+- **A Mac as the Stems computer** downloads its models also with Python from python.org.
+
+### 5.4.0.4 r4
+
+Decks already on any 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept. Update linked players together.
+
+- **No more restart when you switch USB drives**: Engine could restart after a filter in Search, or when a drive was ejected or pulled while its folder was open (since 5.4.0.3 r5). Fixed with every similar fault we found; the library lists work exactly as in the official version again.
+- **rekordbox sticks are never analysed again**: waveforms, grid, cues and loops come from the stick with the first load, also on linked players and from write-protected cards; faults that could remove cues from a stick are fixed.
+- **Linked players follow without delay**, also in loops, scratches and reverse; tracks appear there sooner.
+- **Stems on official streaming rows**: TIDAL (your own login), SoundCloud, Apple Music and Amazon Music, with any `Stems Processing` choice; protected streams are left alone.
+- **Settings are tap buttons again**; where `- / +` is left, `+` always means more.
+- **New, off by default**: `Settings → Mixer → Output EQ` on all-in-ones, `Settings → Mic / Aux → Mic FX` on SC LIVE 4 / SC LIVE 2, and `Profile → Playback → Stems FX Pads` on the 32-bit models.
+- **Effects and DVS**: Beats, Feedback and Frequency change every PX effect again, Space (PX) is audible; DVS decks follow the record directly and find their input by themselves.
+- **More**: faster lists, about 100 MB more free memory, `Profile → Library → Analyze Playlist` is off by default and uses Engine's own analysis, Track Info opens the keyboard again, a touch skips the opening film, and theme Mods no longer hang the deck.
+
+### 5.4.0.4 r3
+
+Decks already on 5.4.0.4 or 5.4.0.4 r2 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **PX effects are audible again** on SC LIVE 4 and the other boards that share one FX unit (in r2 they were nearly silent).
+- **rekordbox 7.3 on Windows over Pro DJ Link**: tracks load instead of "Track download failed"; the **rekordbox music folder** field takes several folders separated by `;`.
+- **Stems**: on **Official (Engine)**, the swipe-left **Stems** on stock streaming rows (SoundCloud for Go+, Apple Music, Amazon Music) and real TIDAL rows runs Engine's own Stems again; Web Console **Deck → Stems → Stems quality** adds **High** (`htdemucs_ft`) for a LAN Computer or Server that has it.
+- **FX lists**: all 10 Touch FX on Mixstream Pro / Pro+ / Pro Go; hide the Beat FX you never use in Web Console **Deck → Effects → Beat FX in the effects list**.
+- **Library**: Track Gain readings are also kept on the library's USB drive or SD card; Web Console **Library → Import Traktor cues from MP3 files** imports the hot cues, loops, grid and key Traktor saved inside MP3 files (off by default).
+- **More**: the screen rests while the deck view is covered and still, **Deck language** in the Web Console switches without restarting Engine (except in `Ultra`), and the installer asks again after a blank stock-version answer.
+
+### 5.4.0.4 r2
+
+Decks already on 5.4.0.4 update in `Settings → About / Update → Update`; the version still reads 5.4.0.4, and music, library and settings are kept.
+
+- **rekordbox hot cues are back**: tracks from a freshly plugged rekordbox stick load with their hot cues again, and the overview waveform comes from the stick's rekordbox data again (fixes a 5.4.0.4 regression).
+- **Access code and QR code hidden**: `Settings → About / Update` shows the console access code and QR code only after a tap on **Tap to show**; they hide again on a second tap, when you leave the page, when the screen saver starts, or after a minute.
+- **SSH password on first-gen decks**: set a root password (only its hash is kept) or add a public key in the Web Console under **Live → SSH access**; **Remove password** takes it away. A fresh install keeps SSH off until you add one.
+- **Big folders list at once again**, on decks signed in to no EngineX streaming service.
+- **4-deck view, deck header and screen saver**: stock text sizes for the 4-deck title and artist, no cut-off header text at `UI Scale` above 100 %, and the stock screen saver dims the whole screen.
+- **EQ/Stems badges are optional**: off by default; turn them on in `Profile → Playback → Show EQ/Stems Mode Badges`.
+- **A LINE switch keeps the deck's track** on PRIME 4 / PRIME 4+ (and `Line In` on SC LIVE 4 / PRIME 4 G2); **DVS on the all-in-ones** takes the right input, and the Web Console shows it and its level.
+- **PX effects on SC LIVE 4** play the selected effect, and a held Beat FX `Reverb` no longer crackles.
+- **More**: the opening film plays in full (touch the screen to skip, works since r4), the deck language changes at once, the Web Console says when a setting applies in safe mode or on full storage, crash logs are kept, and Factory Reset on second-gen decks matches the stock reset.
+
+### 5.4.0.4
+
+- **Tap waveform to preview**: turn on `Profile → Library → Tap waveform to preview` (off by default), then tap a track's waveform in any list to hear it from that point, even when the row is not selected.
+- **SoundSwitch quick access**: turn on `Settings → Services → SoundSwitch Quick Access` (off by default) for a lighting button next to the clock while Lighting is on; one tap opens SoundSwitch.
+- **Performance Mode asks first**: `Club`, `Minimal` and `Ultra` now show what they pause before switching (deck and Web Console), and paused features say why; `Layer A Output` / `Layer B Output` use the `- / +` stepper on players.
+- **rekordbox grids & B2B sticks**: rekordbox Dynamic grids no longer make the BPM change on almost every beat, and constant-tempo grids load as one straight grid you can shift; while a freshly plugged rekordbox stick is being prepared, only that stick waits and the other drives and streaming stay usable.
+- **rekordbox playlists added after a re-export appear again**: a playlist you add in rekordbox (at the top level or inside a folder) and re-export now shows up on the deck in its original folders, instead of the old tree coming back as duplicate `Folder (rekordbox)` branches (fixes a 5.4.0.3 r5 regression).
+- **Track title and artist are back in the deck header**: fixes the 5.4.0.3 r5 bug that left only time, key and BPM in the header, often seen after changing `UI Scale` (fix by `@sklempert`).
+- **DVS decks without timecode leave the platter to you**: with a `DVS Deck` row on and no timecode coming in, the platter scratches and lets go as on stock again, and the MIXSTREAM PRO level meters follow their own decks (fixes a 5.4.0.3 r5 bug on all-in-ones).
+- **New startup animation**: a short film plays while the deck starts, ending on the EngineX logo.
+- **Color FX takes over at once**: on every mixer model the chosen Color FX starts the moment the knob leaves the centre, with no stock filter cutting in first; per-button rows now read `Filter Button`, `Echo Button` and so on.
+- **FX LED and pad brightness on SC LIVE**: `FX Off on Track Load` now switches the effect off exactly like the FX button, so the LED stops flashing (SC LIVE 4, SC LIVE 2, PRIME GO); on SC LIVE 4 every `Pad LED Brightness` step is visibly different.
+- **Beatport after a cold start & fuller logs (PRIME 4 G2, SYSTEM ONE)**: Beatport and the other EngineX services stay signed in when the deck starts with the network already up, and **Download logs** in the Web Console now keeps the whole session plus the previous one.
+- **Second-gen updates need less space**: on-screen updates keep unchanged files instead of copying them, and the PC installer sizes its USB transfer image to the update, so it can no longer run out of room on PRIME 4 G2 and SYSTEM ONE.
+
+### 5.4.0.3 r5 (beta of 5.4.0.4)
+
+- **Performance Mode (`Settings → Device → Performance Mode`)**: built-in `Standard`, `Club`, `Minimal`, and `Ultra` modes (replacing the Minimal Club Mode Mod) alongside faster default browsing on Gen-1 decks.
+- **Instant Stems on every deck & Track Gain on Load**: turn on `Settings → Services → Instant Stems` (and Web Console) with multi-deck buffer sizing across all 16 models; balance loudness on load via `Profile → Playback → Track Gain on Load` and `Analyze loudness`.
+- **On-deck Read-only media, AZ04 APFS & Load Profile Prompt**: `Profile → Library → Read-only media` (`Ask when inserted` with a 10 s insert popup, `Always read-only`, `Always normal`), `Profile → Library → APFS drives (read-only, experimental)` on `PRIME 4 G2` / `SYSTEM ONE`, and `Settings → Device → Load Profile Prompt` (`Ask Every Time`, `Always Yes`, `Always No`).
+- **DVS timecode, player audio & jog tuning**: `Profile → Playback → DVS Deck 1–4` on PRIME 4, PRIME 4+, PRIME 4 G2, SC LIVE 4 and SYSTEM ONE; `Profile → Playback → Layer A Output` / `Layer B Output` (`Line 1.228 V`, `Line 0.316 V`), `Output Resampler` (`5.4 Sinc` / `5.3 Cubic`), and `Settings → Device → Jog Nudge Curve` / `Jog Max Bend` on players; `Profile → Playback → Reverb Off Tail` and wired PX Beat FX knobs on 32-bit consoles; smoother `±8%` pitch-fader steps.
+- **Hot Cue comments, 5% steppers, SoundCloud Go+ & live tracklist**: edit **Hot Cue Comments** (`Hot Cue 1`–`8`) directly in **Track Info**; 5% `- / +` steppers for Sampler and Bluetooth volume in **Control Center**; stock Engine `SoundCloud` restored for Go+ beside `SoundCloud (EngineX)`; `Settings → Services → Auto Tracklist on Record` (plus shared set tracklist on linked players); RGB → 3-Band overview fix, SC LIVE 4 FX LED alignment, and `LC6000` Deck 3/4 on `PRIME 4 G2`.
+- **New official Mods**: **Dual OS Switch** (`dual-os-switch`), **Russian Keyboard** & **Hebrew Keyboard** (`Settings → Device → Keyboard Layout`), and opt-in **Akai LPD8** control (`rmx-lpd8`).
+
+### 5.4.0.3
+
+- **Faster startup & safe slow-USB recording**: quicker boot and smooth stop, eject, and power-off when recording to slower USB drives.
+- **Optional BeatGridX analyzer**: choose `Engine` (default) or `BeatGridX` under `Profile → Library → Analysis Engine`, plus batch `Analyze` for folders and playlists.
+- **Stems Manager & on-deck actions**: manage all `.stems` files in the Web Console, or swipe left to re-analyze and right to delete Stems in the on-deck Stems list.
+- **17 Color FX styles & Mixstream Reverb**: choose from 17 Pioneer-style Color FX under `Profile → Playback → Global Color FX Style`, assign per Sweep FX button, and use `Reverb` on Mixstream Pro models.
+- **Read-only USB & Mac APFS**: protect borrowed sticks in Web Console (**Deck → Drives and library → Read-only media**) or per rekordbox drive with an empty `ENGINEX-RB-OFF` folder beside `PIONEER` (an on-deck setting and insert prompt arrive in 5.4.0.3 r5); 32-bit Gen-2 decks now read Mac `APFS` drives too.
+- **More controls & streaming**: `Hide Roll Triplets`, enforced `Sync Guard Tolerance`, OneDrive / Google Drive / Deezer Family support, portrait layout fit on `SYSTEM ONE`, and `LC6000` over a USB hub.
 
 ---
 
-<a id="fixes"></a>
+</details>
 
-## 重点问题修复清单
+Full changelog and release assets: [GitHub Releases](https://github.com/Cd1s/EngineX-OS/releases)
 
-| 实际问题 | 根因与修复方案 |
-| :--- | :--- |
-| **OTA 在线检查更新失败 / 限流 / 错把 `Up to date` 当安装完成 / 国内探测卡顿** | 并发竞速探测 GeoIP 消除顺序超时阻塞；新增空 `/releases/latest` 时回退 `/releases?per_page=10` 及 HTTP `403`/`429` GitHub 网页解析回退，确保 `gh-proxy` 返回空 `{}` 时继续回退；修复 `boot-activate.sh` 叠挂绑定与 `Update.qml` 完成提示文案。 |
-| **CJK / 日韩文 / 拉丁文 / 特殊字符曲目文件名读写异常** | 全链路统一 UTF-8 与 NFC/NFD 规范化（SQLite 双形态查询、DeviceSQL CP1252/UTF-8 兼容）；FAT32/exFAT 挂载支持 `utf8=1`/`iocharset=utf8` 带 `mnt_reset_context` 回退并容忍 `Chmod` `EPERM`/`EOPNOTSUPP`；修补 255 字节 UTF-8 截断（含标签写入临时文件）、QML `scFileUrl` 编码与 RFC 5987 下载文件名头。 |
-| **U 盘存在固件 `.img` 文件时 OneLibrary 列表无法识别** | 放宽 `rb-bridge` 按需模式空间预留判断、跳过 staging 冗余容量计入、空间紧张时支持分块就地回退，并修复 `swapNext()` 基准状态同步（`h.Base`），U 盘同时存放固件 `.img` 时 OneLibrary 列表与导入完全正常。 |
-| **打开量化（Q）后 djay 移植 OneLibrary Hot Cue 无法触发** | 修复非单调/单锚点/2–15 拍截断节拍网格前后外推，为亚毫秒占位 `outUsec` 添加预取整过滤防止普通 Hot Cue 被误判为 Loop，修正 `fastSR` 解码与 `LoopRegionOutPosition` 判定，并支持无波形 djay OneLibrary 轨迹合成。 |
-| **刷机后 FX 失效、部分 UI 溢出、歌曲标红（`isAvailable=0`），重置后才恢复** | 启动时按 `.pack-id` 与 `.warm` 自动清理陈旧 `qml-cache` / `browse-v1` / `fx-selector.*` 缓存并净化异常 `settings.conf` 与 `PlanckGuiState.json`；修复 NTP 时间跳变导致 FX 选择器轮询失灵；`dbhealer` 增量零额外扫表恢复可用歌曲的 `isAvailable` 标志；修复 1280×800 屏幕及 Web 控制台多处文本/控件溢出。 |
-| **三轮全仓库代码审计与安全加固** | 完成三轮全栈代码审查（Go / C 实时音频与 NEON DSP / QML / systemd 与开机守护脚本 / 打包链路），覆盖竞态检测（`-race`）、ASan/UBSan/TSan、RT 零阻塞校验（`banned=0`）与真实 Engine 5.4.0 QRC 回归测试。 |
-
----
-
+<!-- intro:begin install -->
 <a id="install"></a>
 
-## 安装与更新（PRIME 4+）
+## Install in three steps
 
-### 获取构建产物
-前往本仓库的 **[Releases](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)** 或 **[GitHub Actions](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/actions/workflows/build-prime4plus.yml)** 下载最新 PRIME 4+ 产物：
-- `PRIME4PLUS-<版本>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`（U 盘/OTA 统一更新包）
-- `PRIME4PLUS-<版本>-EngineX-OS-Data-Bundle.tar.gz`（数据归档包）
-- `EngineX-Installer-<版本>-<平台>`（Windows / macOS Intel & Apple Silicon / Linux 安装器）
-- `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`（完整校验清单与本仓库 Ed25519 发布签名）
+1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer.
+2. **Put it on the unit.** First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up.
+3. **Update on the screen from then on.** Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept.
+<!-- intro:end install -->
 
-### 安装步骤
-1. **前提要求**：请先将 PRIME 4+ 升级至官方 **Engine OS 5.4.0**。
-2. **首次安装 / 从原项目迁移**：确保 PRIME 4+ 与电脑在同一局域网（或通过 USB-B 进入 Firmware Update Mode），直接运行本仓库发布的 `EngineX-Installer` 即可自动验证 Ed25519 签名并完成安装/升级（不清空用户音乐与曲库）。
-3. **后续更新**：
-   - **本机在线 OTA**：在 PRIME 4+ 屏幕 `Settings → Device` 或 `:8080` Web 控制台直接检查并一键更新（默认从本仓库拉取，内置本仓库 Ed25519 公钥自动验签，国内 IP 自动走 GH-Proxy 加速）。
-   - **U 盘更新**：将 `PRIME4PLUS-*-Update.img` 拷入 U 盘根目录，在设备端 `Settings → Update → Reboot` 或安装器中触发更新。
+### Downloads
 
----
+#### 1. Desktop Installer (required once on stock Gen-2 decks)
+
+- [Windows 10/11 x64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-windows-amd64.zip)
+- [macOS Apple Silicon](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-macos-arm64.zip)
+- [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-macos-amd64.zip)
+- [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-5.4.0.5-linux-amd64.tar.gz)
+
+Update stock Gen-2 decks to official Engine OS `5.4.0+` first, unplug USB/SD drives, and back up internal music (first-time USB unlock erases internal storage). Unzip and run `Install-EngineX.bat` / `.command` / `./install-enginex.sh`. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when writing finishes.
+
+#### 2. First-Generation Models — Direct USB Stick (`*-Update.img`)
+
+Copy the matching file unrenamed to the root of a FAT32/exFAT USB stick and open **Settings → About / Update → Firmware Update Mode → Options → USB/SD**:
+
+- **Denon DJ SC5000 Prime**: [`SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img)
+- **Denon DJ SC5000M Prime**: [`SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img)
+- **Denon DJ SC6000 Prime**: [`SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img)
+- **Denon DJ SC6000M Prime**: [`SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img)
+- **Denon DJ PRIME 4**: [`PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img)
+- **Denon DJ PRIME 2**: [`PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img)
+- **Denon DJ PRIME GO**: [`PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img)
+- **Numark Mixstream Pro**: [`MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img)
+
+#### 3. Second-Generation Models — USB Stick or On-Screen Update (`*-Update.img`)
+
+Once unlocked with `EngineX-Installer`, update from a USB stick below or tap **Settings → About / Update → Update** on the deck:
+
+- **Denon DJ SC LIVE 4**: [`SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img)
+- **Denon DJ SC LIVE 2**: [`SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img)
+- **Denon DJ PRIME 4+**: [`PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img)
+- **Denon DJ PRIME GO+**: [`PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img)
+- **Numark Mixstream Pro+**: [`MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img)
+- **Numark Mixstream Pro Go**: [`MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img)
+- **Denon DJ PRIME 4 G2**: [`PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img)
+- **Rane SYSTEM ONE**: [`SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
+
+<!-- intro:begin support -->
+### Going back to the official system
+
+Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder.
+
+## Help and support
+
+If something does not work, open an issue on GitHub with your model and version and the logs from the Web Console. For questions and small observations, every model has a thread of its own in Discussions: just write a comment. If EngineX is useful to you, you can support its development.
+
+[Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Talk about your model](https://github.com/Cd1s/EngineX-OS/discussions) · [Read the guide](https://enginexdj.com/?lang=e#faq)
+<!-- intro:end support -->
 
 <a id="recovery"></a>
 
@@ -150,31 +700,8 @@
 - **自动安全模式回退**：内置 `engine-ui-guard` 开机守护，若连续三次启动异常、超时或 `/data` 空间耗尽（ENOSPC），下一次开机将自动以**纯净原厂 Engine OS**启动，同时恢复原厂风扇温控与 NTP 配置，确保演出不断音。
 - **恢复原厂固件**：可随时在 Web 控制台/安装器选择卸载，或直接刷入官方 Denon DJ `PRIME4PLUS-5.4.0-Update.img` 完整还原原厂系统。
 
----
-
-<a id="build"></a>
-
-## 从源码本地构建与 CI
-
-本仓库配置了自动化 GitHub Actions 工作流（[`.github/workflows/build-prime4plus.yml`](./.github/workflows/build-prime4plus.yml)），每次推送到 `main`、打 `v*` 标签或手动触发时自动完成全套验证并打包所有 PRIME 4+ 产物。
-
-在 Ubuntu 24.04（已安装 `gcc-arm-linux-gnueabihf`、`g++-arm-linux-gnueabihf`、`qemu-user`、`e2fsprogs`、`cmake`、`meson`、`ninja-build`、armhf `zlib1g-dev:armhf` / `libbz2-dev:armhf` 及 Go 1.26+）本地构建完整产物：
-
-```sh
-sh tools/az01-packer/build-prime4plus.sh \
-  --build-fs-helpers \
-  --require-aacenc \
-  --out out/prime4plus
-
-sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
-```
-
----
-
-<a id="credits"></a>
-
-## 致谢与免责声明
-
-- 衷心感谢原项目 **[Cd1s/EngineX-OS](https://github.com/Cd1s/EngineX-OS)** 作者及社区贡献者奠定的卓越架构与全部核心特性。
-- 中文拼音单字与词库数据基于开源项目 **[mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data)**（MIT 协议）与 **[rime-pinyin-simp / AOSP PinyinIME](https://github.com/rime/rime-pinyin-simp)**（Apache-2.0 协议）生成。
-- 本项目为社区开源定制固件，与 Denon DJ / inMusic Brands 无任何官方关联；刷机前请务必备份重要演出曲库与数据库。
+<!-- intro:begin licence -->
+<div align="center">
+<sub>GPL-3.0-or-later. EngineX OS is an independent open-source project and is not affiliated with inMusic Brands, Denon DJ, Numark or Rane. This repository contains no official firmware.</sub>
+</div>
+<!-- intro:end licence -->

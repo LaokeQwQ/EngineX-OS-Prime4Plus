@@ -60,6 +60,7 @@ type shadowAnalysisPair struct {
 	gen     string
 	gridGen string
 	noFill  string
+	rgb     chan []byte // the source's RGB overview when it is on its way already (fetchShadowRGB); nil: installShadowSidecars asks
 }
 
 func peerAdvertisesFormat(header, want string) bool {
@@ -163,9 +164,14 @@ func encodePerfPair(bpm float64, p enginedb.Performance) (native, expf []byte, g
 		binary.Write(&eb, binary.LittleEndian, uint32(len(part)))
 		eb.Write(part)
 	}
-	nat := nb.Bytes()
-	sum := sha256.Sum256(nat)
-	return nat, eb.Bytes(), fmt.Sprintf("%x", sum)[:16], nil
+	// The generation tells a linked player that its copy needs the analysis again, and then it loads that copy anew.
+	// Hot cues and saved loops are not part of it: they come with the deck's posts (scShadowCues).
+	sum := sha256.New()
+	for _, blob := range [][]byte{p.TrackData, p.Overview, p.Beats} {
+		fmt.Fprintf(sum, "%d\n", len(blob))
+		sum.Write(blob)
+	}
+	return nb.Bytes(), eb.Bytes(), fmt.Sprintf("%x", sum.Sum(nil))[:16], nil
 }
 
 // beatDataBPM derives the track's first-interval BPM from an uncompressed Engine
@@ -447,28 +453,58 @@ func savePerf(local string, perf []byte) error {
 }
 
 // saveShadowRGB puts the source's RGB overview next to a copy as <copy>.perf.rgb, which
-// engine_ui_hook.c replays as the copy's RGB overview, or removes a stale one.
+// engine_ui_hook.c gives the copy as its RGB overview, or removes a stale one.
 func saveShadowRGB(ctx context.Context, local, perfURL string) {
-	out := local + ".perf.rgb"
-	_ = os.Remove(out)
+	writeShadowRGB(local, fetchShadowRGB(ctx, perfURL))
+}
+
+func writeShadowRGB(local string, b []byte) {
+	stored, err := enginedb.QCompress(b)
+	for _, f := range []struct {
+		out string
+		b   []byte
+	}{
+		{local + ".perf.rgb", b},
+		{local + shadowRGBStored, stored}, // as Engine keeps it: the hook puts this one beside the copy's row
+	} {
+		_ = os.Remove(f.out)
+		if len(b) == 0 || err != nil {
+			continue
+		}
+		if os.WriteFile(f.out+".tmp", f.b, 0o644) != nil || os.Rename(f.out+".tmp", f.out) != nil {
+			os.Remove(f.out + ".tmp")
+		}
+	}
+}
+
+// shadowRGBStored is SC_SHADOW_RGB of tools/ui-mod/shadow_analysis.h.
+const shadowRGBStored = ".rgbz"
+
+func fetchShadowRGB(ctx context.Context, perfURL string) []byte {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, perfURL+"&format=rgb", nil)
 	if err != nil {
-		return
+		return nil
 	}
 	resp, err := peerFileClient.Do(req)
 	if err != nil {
-		return
+		return nil
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil || resp.StatusCode != http.StatusOK || !enginedb.ValidRGBOverview(b) {
-		return
+		return nil
 	}
-	if os.WriteFile(out+".tmp", b, 0o644) != nil || os.Rename(out+".tmp", out) != nil {
-		os.Remove(out + ".tmp")
-	}
+	return b
+}
+
+// perfOnceKey marks a request to a source that says itself when its analysis is ready (deckState.Analysed, PerfGen):
+// "analysing" (503) is then an answer, not a reason to ask again every perfRetryWait.
+type perfOnceKey struct{}
+
+func perfAnswerIsFinal(ctx context.Context, status int) bool {
+	return status == http.StatusServiceUnavailable && ctx.Value(perfOnceKey{}) != nil
 }
 
 func fetchPerf(ctx context.Context, url string) []byte {
@@ -499,7 +535,7 @@ func fetchPerfPendingGen(ctx context.Context, url string) (perf []byte, gen, gri
 			log.Printf("stream-sync: shadow: the source gave no analysis (http %d)", status)
 			return nil, "", "", false
 		}
-		if try+1 >= perfRetries || ctx.Err() != nil {
+		if try+1 >= perfRetries || ctx.Err() != nil || perfAnswerIsFinal(ctx, status) {
 			return nil, "", "", true
 		}
 		select {
@@ -569,7 +605,7 @@ func fetchNativeAnalysisPending(ctx context.Context, url string) (b []byte, gen 
 			resp.Body.Close()
 			cancel()
 			why = "http " + strconv.Itoa(code)
-			if try+1 >= perfRetries || ctx.Err() != nil {
+			if try+1 >= perfRetries || ctx.Err() != nil || perfAnswerIsFinal(ctx, code) {
 				return nil, "", false, true, why
 			}
 			select {
@@ -668,9 +704,12 @@ func fetchShadowAnalysisPair(ctx context.Context, perfURL string) (shadowAnalysi
 func removeShadowSidecars(local string) {
 	_ = os.Remove(local + ".perf")
 	_ = os.Remove(local + ".perf.rgb")
+	_ = os.Remove(local + shadowRGBStored)
 	_ = os.Remove(local + ".perf.regrid")
 	_ = os.Remove(local + ".perf.regrid.run")
 	_ = os.Remove(local + ".analysis")
+	_ = os.Remove(local + shadowWaveExt)
+	_ = os.Remove(local + shadowWavePart)
 }
 
 // installShadowSidecars writes validated .perf, optional .perf.rgb, and .analysis
@@ -679,7 +718,11 @@ func installShadowSidecars(ctx context.Context, local, perfURL string, pair shad
 	if err := savePerf(local, pair.expf); err != nil {
 		return fmt.Errorf("save shadow perf: %w", err)
 	}
-	saveShadowRGB(ctx, local, perfURL)
+	if pair.rgb != nil {
+		writeShadowRGB(local, <-pair.rgb)
+	} else {
+		saveShadowRGB(ctx, local, perfURL)
+	}
 	if pair.native != nil {
 		if err := writeShadowAnalysis(local, pair.native); err != nil {
 			removeShadowSidecars(local)

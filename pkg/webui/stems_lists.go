@@ -444,7 +444,7 @@ func stemsFileName(artist, title, ext string) string {
 	clean := func(s string) string {
 		s = norm.NFC.String(s)
 		s = strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\#?%:*?"<>|`, r) {
+			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|#%`, r) {
 				return ' '
 			}
 			return r
@@ -455,27 +455,7 @@ func stemsFileName(artist, title, ext string) string {
 	if a := clean(artist); a != "" && name != "" {
 		name = a + " - " + name
 	}
-	name = trimDotSpace(name)
-	if name == "" {
-		return ""
-	}
-	limit := max(maxFATNameBytes-len(ext), 0)
-	if limit == 0 {
-		return ""
-	}
-	if len(name) > limit {
-		name = trimDotSpace(truncateUTF8Bytes(name, limit))
-		if name == "" {
-			return ""
-		}
-	}
-	if isWindowsReservedBase(name) {
-		name = "_" + name
-		if len(name) > limit {
-			name = trimDotSpace(truncateUTF8Bytes(name, limit))
-		}
-	}
-	return name
+	return portableAudioStem(name, 255-len(ext))
 }
 
 var statStemmedPath = os.Stat
@@ -569,10 +549,36 @@ func (g *tidalGateway) stemsNotice(t providers.Track) providers.Track {
 // The spelling is the one Go puts on the wire, so the UI reads it back the same whatever its HTTP client does with case.
 const providerHeader = "X-Enginex-Provider"
 
-// stemsLocal answers whether a streamed row has a stemmed local copy.
+// stemsLocal answers whether a streamed row has a stemmed local copy: a gateway row by id, a track of Engine's own services by uri (#513).
 func (g *tidalGateway) stemsLocal(w http.ResponseWriter, r *http.Request) {
+	if uri := r.URL.Query().Get("uri"); uri != "" {
+		p := ""
+		if id, ok := officialTrackID(uri); ok && g.s.jobs != nil {
+			number, tidal := strings.CutPrefix(id, "tidal-")
+			n, err := strconv.ParseInt(number, 10, 64)
+			if _, own := g.ownRow(n); !tidal || err != nil || !own { // a row of the gateway's is no track of TIDAL's
+				p = g.s.stemmedPath(providers.Track{Provider: officialProvider, ID: id})
+			}
+		}
+		if p == "" {
+			http.NotFound(w, r)
+			return
+		}
+		respond(w, map[string]any{"path": p, "ready": stemsReady(r.Context(), p)})
+		return
+	}
+	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil {
+		if _, own := g.ownRow(id); !own {
+			if g.tidalSignedIn() {
+				w.Header().Set(loadHeader, "tidal")
+			}
+			http.NotFound(w, r)
+			return
+		}
+	}
 	if _, ref, ok := g.lookup(w, r.URL.Query().Get("id")); ok {
 		w.Header().Set(providerHeader, gatewayProvider(ref.track.Provider))
+		w.Header().Set(loadHeader, "own")
 		if g.pause != nil {
 			g.pause("stems-local")
 		}

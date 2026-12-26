@@ -44,8 +44,8 @@ func TestCapturedWire(t *testing.T) {
 	}
 	raw := fixture("0x4101")
 	s := DBServer{Library: &rekordbox.Library{}}
-	items, err := s.query(dbMessage{kind: 0x1000, args: []dbField{dbNumber(0x01010301), dbNumber(0), dbNumber(0xffffff)}})
-	if err != nil || !bytes.Equal((dbMessage{0x038001a9, 0x4101, items[0].fields()}).bytes(), raw) {
+	items, err := s.list(dbMessage{kind: 0x1000, args: []dbField{dbNumber(0x01010301), dbNumber(0), dbNumber(0xffffff)}}, false)
+	if err != nil || !bytes.Equal((dbMessage{0x038001a9, 0x4101, items[0].row(false)}).bytes(), raw) {
 		t.Fatal("root item differs from captured hardware")
 	}
 	path := fixture("path")
@@ -54,9 +54,9 @@ func TestCapturedWire(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Library.Tracks = []rekordbox.Track{{ID: 200, FileSize: 7633531, Path: m.args[3].text(), AnalysisPath: "/not-a-second-item.DAT"}}
-	s.tracks = map[uint32]rekordbox.Track{200: s.Library.Tracks[0]}
-	items, err = s.query(dbMessage{kind: 0x2102, args: []dbField{dbNumber(0x01080301), dbNumber(200)}})
-	if err != nil || len(items) != 1 || !bytes.Equal((dbMessage{m.tx, 0x4101, items[0].fields()}).bytes(), path) {
+	s.usb = nil
+	items, err = s.list(dbMessage{kind: 0x2102, args: []dbField{dbNumber(0x01080301), dbNumber(200)}}, false)
+	if err != nil || len(items) != 6 || !bytes.Equal((dbMessage{m.tx, 0x4101, items[4].row(false)}).bytes(), path) {
 		t.Fatal("audio path differs from captured hardware")
 	}
 	keep := fixture("keepalive")

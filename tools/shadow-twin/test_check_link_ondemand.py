@@ -148,5 +148,36 @@ class WaitUIPackReadyTest(unittest.TestCase):
         self.assertFalse(mod._proc_stat_is_alive("1234 (Engine) X 1 1 1 0"))
 
 
+class LoadBRowTest(unittest.TestCase):
+    def test_a_deck_that_still_loads_is_not_taken_as_loaded(self):
+        # What the 5.4.0 Engine reports during a load over another track: the new file's name at once, the rest of the
+        # last track until SongLoading ends. The check read Case 1's cue on Case 2's track in it.
+        last = {"loaded": True, "analyzed": True, "fn": "two.wav", "cue1": "OneCue", "cue1pos": 44100, "loading": True}
+        gone = dict(last, loaded=False, analyzed=False, cue1="")
+        done = dict(last, loading=False, cue1="TwoCue", cue1pos=45864)
+        states = [dict(last, fn="one.wav", loading=False), last, last, gone, done]
+        old = {k: getattr(mod, k) for k in ("browse_rows", "deck_info")}
+        old_ev, old_sleep = getattr(mod.twin, "ev", None), mod.time.sleep
+        try:
+            mod.browse_rows = lambda side: {"who": "c", "rows": [{"i": 0, "vals": ["Two"]}]}
+            mod.deck_info = lambda side, d: states.pop(0) if len(states) > 1 else states[0]
+            mod.twin.ev = lambda *a, **kw: "ok"
+            mod.time.sleep = lambda s: None
+            t_loaded, t_analyzed, st = mod.load_b_row("Two", "two.wav", timeout=5)
+        finally:
+            for k, v in old.items():
+                setattr(mod, k, v)
+            mod.twin.ev, mod.time.sleep = old_ev, old_sleep
+        self.assertEqual((st["cue1"], st["cue1pos"]), ("TwoCue", 45864))
+        self.assertLessEqual(t_loaded, t_analyzed)
+
+    def test_no_two_tracks_have_their_cue_at_the_same_place(self):
+        # With every cue at 1 s a check of the place passed with the last track's cue still in the deck.
+        spots = {mod.cue_ms(b0) for b0 in range(250, 340, 10)}
+        self.assertEqual(len(spots), 9)
+        self.assertTrue(mod.cue_at(45864, 260.0))
+        self.assertFalse(mod.cue_at(44100, 260.0))
+
+
 if __name__ == "__main__":
     unittest.main()

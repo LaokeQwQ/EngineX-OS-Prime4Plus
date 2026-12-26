@@ -34,6 +34,57 @@ const Protocol = "engine-5.0.4"
 // answers 2, one that only frames answers 1. The relay forwards the value.
 const FramingHeader = "X-Stems-Framing"
 
+// PackedStemsHeader asks a packed (X-Stems-Framing: 2) renderer to send all 4
+// stems as int16 instead of 3 stems plus deck-side residual subtraction. Used
+// by the official Engine backend whose 4th stem is an independent neural output
+// with non-zero residual. Older relays/renderers ignore it and keep 3-stem mode.
+const PackedStemsHeader = "X-Stems-Packed-Stems"
+
+// HostVersionHeader and ProtocolVersionHeader forward Engine's -hv and -pv
+// flags to an official Engine backend worker (strictly validated as [0-9.]+).
+const (
+	HostVersionHeader     = "X-Stems-Host-Version"
+	ProtocolVersionHeader = "X-Stems-Protocol-Version"
+)
+
+type versionsKey struct{}
+
+type childVersions struct {
+	hv, pv string
+}
+
+// cleanVersion accepts bounded numeric dot-versions like "1.0.0" or "1.6.0".
+func cleanVersion(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 || len(s) > 32 {
+		return ""
+	}
+	hasDigit, prevDot := false, true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit, prevDot = true, false
+		} else if c == '.' && !prevDot && i+1 < len(s) {
+			prevDot = true
+		} else {
+			return ""
+		}
+	}
+	if !hasDigit {
+		return ""
+	}
+	return s
+}
+
+// WithVersions attaches validated Engine -hv / -pv flags to ctx for Proxy.
+func WithVersions(ctx context.Context, hv, pv string) context.Context {
+	hv, pv = cleanVersion(hv), cleanVersion(pv)
+	if hv == "" && pv == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, versionsKey{}, childVersions{hv: hv, pv: pv})
+}
+
 const maxFrame = 1 << 20
 
 var startupTimeout = 30 * time.Second
@@ -81,10 +132,14 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		return errors.New("invalid backend URL")
 	}
 	callerCtx := ctx
-	ctx, cancel := context.WithCancel(ctx)
+	whole, stopAll := context.WithCancel(ctx) // every request of this session: Engine may take nothing any more
+	defer stopAll()
+	ctx, cancel := context.WithCancel(whole)
 	defer cancel()
 	sess := &Session{}
 	pipe := newPipeline(out)
+	pipe.drainApart(stopAll)
+	defer pipe.settle()
 	defer pipe.close()
 	start := time.Now()
 	link := dialHook() // #197: only with a hook to hand packets to is the renderer asked for Engine's encode
@@ -95,21 +150,18 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}()
 	up := newUploader(tap{in, sess.FeedIn}, pipe, uploadBuffer)
 	defer up.stop()
-	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up))
+	encode := ""
+	if link != nil {
+		encode = wantEncode
+	}
+	address, dial := wayTo(ctx, endpoint, secret)
+	req, e := newEngineRequest(ctx, address, secret, up, 1, encode)
 	if e != nil {
 		return e
 	}
-	req.Header.Set("Authorization", "Bearer "+secret)
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("X-Stems-Protocol", Protocol)
-	req.Header.Set(FramingHeader, "2")
-	if link != nil {
-		req.Header.Set(EncodeHeader, wantEncode)
-	}
-	req.Close = true
 	var conn atomic.Pointer[idleConn] // one request per Proxy (req.Close): its connection, for the journal's why
 	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		c, err := dialStems(ctx, network, addr)
+		c, err := dial(ctx, network, addr)
 		if err != nil {
 			return nil, err
 		}
@@ -123,6 +175,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		startupFired.Store(true)
 		cancel()
 	})
+	reqStart := time.Now()
 	resp, e := tr.RoundTrip(req)
 	startup.Stop()
 	if e != nil {
@@ -148,52 +201,79 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		return errors.New("backend protocol mismatch")
 	}
 	sess.Packed = resp.Header.Get(FramingHeader) == "2"
+	if sess.Packed && resp.Header.Get(PackedStemsHeader) == "4" {
+		sess.PackedStems = 4
+		pipe.setPackedStems(4)
+	}
 	pipe.decide(sess.Packed)
+	var unhooked atomic.Bool
 	gotEncode := resp.Header.Get(EncodeHeader)
 	if link != nil && sess.Packed && (gotEncode == EncodeAAC || (wantEncode == EncodeAAC2 && gotEncode == EncodeAAC2)) {
 		if gotEncode == EncodeAAC2 {
 			sess.AllowNoPCM = true
-			pipe.aac2 = true
+			pipe.setAAC2()
 		}
 		pipe.holdFor(link)
 		defer link.close()
+		go func() { // #576: Engine encodes from here on, so the renderer has to send the sound again
+			select {
+			case <-link.left:
+				if pipe.hookLeft() {
+					unhooked.Store(true)
+					cancel()
+				}
+			case <-ctx.Done():
+			}
+		}()
 	} else if link != nil {
 		link.giveUp() // an older renderer or relay: Engine encodes
 		link = nil
 	}
+	// 107 P2: HTTP 200 is not the worker's greeting (the backend flushes the status before it reads the worker's
+	// stdout), and the stall watchdog only runs while frames are owed. The startup bound therefore runs on until
+	// the worker's first bytes of the Stems stream, counted from the request.
+	// #507: the renderer names its model. A High render (htdemucs_ft, four models) takes about four times as long per
+	// window, so both bounds grow with it; they still run only while the renderer owes stems, and a dead renderer
+	// (closed connection, nothing for the paced bound) is still given up. An older renderer sends no model: standard.
+	model := cleanModel(resp.Header.Get(ModelHeader))
+	if q := qualityFrom(ctx); q != nil {
+		q.Model = model
+	}
+	greeting := paced(startupTimeout, model)
+	go watchGreeting(ctx, pipe, greeting-time.Since(reqStart), &startupFired, cancel)
 	// #197 round 4: a renderer that fails or stalls mid-way no longer loses the render (with Fallback set, as on a
 	// deck): the deck's own separator takes the session over from the first frame the renderer had not returned.
 	var stalled atomic.Bool
-	stall := stallTimeout
+	stall := paced(stallTimeout, model)
 	if Fallback != nil {
 		go watchStall(ctx, pipe, stall, &stalled, cancel)
 	}
+	grace := endGrace
 	fallback := func(e error) error {
 		why := uploadCause(e, conn.Load(), up)
 		if stalled.Load() {
 			why = fmt.Errorf("no stems from the renderer for %v", stall)
+		} else if startupFired.Load() && !pipe.workerHeard() {
+			why = fmt.Errorf("%w: no greeting from the renderer's worker within %v", ErrUnavailable, greeting)
 		}
 		if Fallback == nil || callerCtx.Err() != nil {
 			return why
 		}
-		if link != nil && pipe.hasZeroFrames() {
-			link.drainForFallback()
+		if link != nil {
+			link.finish() // the hook lets Engine encode from where the renderer's packets stop
+		}
+		if comeBack(whole, endpoint, secret, pipe, up, &conn, &stalled, stall, grace, why) {
+			fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; the renderer was away and came back\n", sess, time.Since(start).Seconds(), link.result())
+			return nil
 		}
 		at, ok := pipe.goLocal()
 		if !ok {
 			return why
 		}
-		if link != nil {
-			link.giveUp() // the hook lets Engine encode from where the renderer's packets stop
-		}
 		up.toLocal()
 		Fallback()
 		fmt.Fprintf(os.Stderr, "remote stems: the renderer stopped at frame %d (%v); the deck separates the rest itself\n", at, why)
-		select {
-		case <-pipe.endedCh:
-		case <-up.over:
-		case <-callerCtx.Done():
-		}
+		pipe.waitEnd(callerCtx, up.over)
 		if err := pipe.EngineComplete(); err != nil {
 			return fmt.Errorf("the renderer stopped at frame %d (%v) and the deck could not finish the render: %w", at, why, err)
 		}
@@ -207,6 +287,9 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 		if e == nil && resp.Trailer.Get("X-Stems-Status") != "ok" {
 			e = errors.New("remote renderer did not finish successfully")
 		}
+		if e == nil {
+			pipe.waitEnd(ctx, nil)
+		}
 		if e = cmp.Or(e, pipe.Complete()); e != nil {
 			return fallback(e)
 		}
@@ -218,7 +301,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}
 	// #197 round 3: once Engine has every frame, the renderer's end (its last packets, final reply and closing
 	// frame) gets endGrace and no more. A renderer that ends badly within it still fails the session, as before.
-	late, grace := make(chan struct{}), endGrace
+	late := make(chan struct{})
 	go func() {
 		select {
 		case <-pipe.endedCh:
@@ -236,6 +319,7 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	}()
 	e = readFramesWith(resp.Body, pipe, sess, aac)
 	if e == nil {
+		pipe.waitEnd(ctx, nil) // the renderer is through; Engine takes the rest at its own pace
 		e = pipe.Complete()
 	}
 	// Engine's journal keeps child stderr: frames, blocks and wall time show where a slow render spends it;
@@ -243,17 +327,279 @@ func proxyWithEncode(ctx context.Context, endpoint, secret, wantEncode string, i
 	if e != nil {
 		select {
 		case <-late:
-			if errors.Is(e, context.Canceled) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+			if endGraceCancelled(e) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
 				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; Engine had every frame, the renderer's end did not come within %v\n",
 					sess, time.Since(start).Seconds(), link.result(), grace)
 				return nil
 			}
 		default:
 		}
+		// When aac2 hook verification fails (e.g. "F..." verdict or verification timeout)
+		// on a healthy LAN renderer, resume on the same LAN renderer with plain packed PCM
+		// (no aac2) instead of degrading to on-deck local separation. If the LAN retry itself
+		// fails, fall through to local fallback (#197 round 4).
+		if wantEncode == EncodeAAC2 && (errors.Is(e, errAACNotVerified) || unhooked.Load()) && callerCtx.Err() == nil {
+			cancel()
+			resp.Body.Close()
+			aacResult := ""
+			if link != nil {
+				link.giveUp()
+				aacResult = link.result()
+			}
+			resumeErr := resumeLANWithoutAAC2(whole, endpoint, secret, pipe, up, &conn, &stalled, stall, grace)
+			if resumeErr == nil {
+				fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s; resumed on LAN without aac2\n", sess, time.Since(start).Seconds(), aacResult)
+				return nil
+			}
+			e = resumeErr
+		}
 		return fallback(e)
 	}
 	fmt.Fprintf(os.Stderr, "remote stems: ok %s, %.1fs%s\n", sess, time.Since(start).Seconds(), link.result())
 	return nil
+}
+
+var (
+	lanResumeBusyWait = 3 * time.Second
+	lanResumeBusyPoll = 100 * time.Millisecond
+	// lanResumeHeaderTimeout bounds the wait for the resumed response: the renderer was healthy moments ago, so
+	// a silent accept must not cost the full startupTimeout before the local fallback.
+	lanResumeHeaderTimeout = 8 * time.Second
+)
+
+// newEngineRequest builds the POST /v1/engine request for both the first attempt and a LAN resume, so a resumed
+// session negotiates exactly what the pipeline already expects (4-stem packing, host/protocol versions).
+// encode is the X-Stems-Encode value, empty for plain packed PCM.
+// The body is always the uploader's generation-gen reader that ends with ctx: net/http waits for the body's Read
+// to return before RoundTrip reports a timeout or cancellation, and a Read parked on the uploader's condition
+// variable would otherwise hold a silent or cancelled attempt until Engine sends more.
+func newEngineRequest(ctx context.Context, endpoint, secret string, up *uploader, gen uint64, encode string) (*http.Request, error) {
+	req, e := http.NewRequestWithContext(ctx, "POST", strings.TrimRight(endpoint, "/")+"/v1/engine", io.NopCloser(up.readerForCtx(ctx, gen)))
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-Stems-Protocol", Protocol)
+	req.Header.Set(FramingHeader, "2")
+	req.Header.Set(PackedStemsHeader, "4")
+	if v, ok := ctx.Value(versionsKey{}).(childVersions); ok {
+		if v.hv != "" {
+			req.Header.Set(HostVersionHeader, v.hv)
+		}
+		if v.pv != "" {
+			req.Header.Set(ProtocolVersionHeader, v.pv)
+		}
+	}
+	if encode != "" {
+		req.Header.Set(EncodeHeader, encode)
+	}
+	if q := qualityFrom(ctx); q != nil && NormalizeQuality(q.Want) == QualityHigh {
+		req.Header.Set(QualityHeader, QualityHigh) // #507: only sent to a renderer that listed high
+	}
+	req.Close = true
+	return req, nil
+}
+
+// resumeLANWithoutAAC2 reconnects to the same LAN renderer in plain packed-PCM mode
+// (Framing=2, no X-Stems-Encode) starting at pipe.returned, briefly retrying 503 while
+// a single-slot enginex-stemsd finishes tearing down the cancelled aac2 worker.
+func resumeLANWithoutAAC2(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration) error {
+	return resumeRenderer(callerCtx, endpoint, secret, pipe, up, conn, stalled, stall, grace, nil)
+}
+
+// resumeRenderer is resumeLANWithoutAAC2 that tells back, if any, when the renderer has taken the rest of the song.
+func resumeRenderer(callerCtx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration, back func()) error {
+	deadline := time.Now().Add(lanResumeBusyWait)
+	// 107 P3: lanResumeHeaderTimeout is an absolute budget for the whole resume phase, busy (503) retries
+	// included, not a per-request allowance.
+	budget := time.Now().Add(lanResumeHeaderTimeout)
+	for {
+		if time.Until(budget) <= 0 {
+			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
+		}
+		replay, gen, ok := pipe.prepareLANResume()
+		if !ok {
+			return errAACNotVerified
+		}
+		up.resume(gen, replay)
+
+		rctx, rcancel := context.WithCancel(callerCtx)
+		address, dial := wayTo(rctx, endpoint, secret)
+		req, e := newEngineRequest(rctx, address, secret, up, gen, "")
+		if e != nil {
+			rcancel()
+			return e
+		}
+		// What is left is read now, after the replay was prepared and queued: preparing takes the pipeline lock,
+		// which an ordinary Engine block acknowledgement can hold for a while (107 round 2).
+		left := time.Until(budget)
+		if left <= 0 {
+			rcancel()
+			return fmt.Errorf("%w: LAN resume got no answer within %v", ErrUnavailable, lanResumeHeaderTimeout)
+		}
+		var answered atomic.Bool
+		tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			// A renderer that hangs up before it answers: net/http reports that only once the upload's Read returns, and
+			// that one waits for Engine to send more.
+			ic := &idleConn{Conn: c, closed: func() {
+				if !answered.Load() {
+					rcancel()
+				}
+			}}
+			conn.Store(ic)
+			return ic, nil
+		}, Proxy: nil, ForceAttemptHTTP2: false, ResponseHeaderTimeout: left, DisableCompression: true}
+		var startupFired atomic.Bool
+		startup := time.AfterFunc(left, func() {
+			startupFired.Store(true)
+			rcancel()
+		})
+		resp, e := tr.RoundTrip(req)
+		answered.Store(e == nil)
+		startup.Stop()
+		if e != nil {
+			rcancel()
+			tr.CloseIdleConnections()
+			if callerCtx.Err() == nil && startupFired.Load() {
+				return fmt.Errorf("%w: %v", ErrUnavailable, e)
+			}
+			return fmt.Errorf("LAN resume connection: %w", e)
+		}
+		if resp.StatusCode == http.StatusServiceUnavailable && time.Now().Before(deadline) && callerCtx.Err() == nil {
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			select {
+			case <-time.After(min(lanResumeBusyPoll, max(time.Until(budget), 0))):
+				continue
+			case <-callerCtx.Done():
+				return callerCtx.Err()
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			code := resp.StatusCode
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			return fmt.Errorf("LAN resume status %d", code)
+		}
+		if resp.Header.Get("X-Stems-Protocol") != Protocol || resp.Header.Get(FramingHeader) != "2" ||
+			pipe.wantsPackedStems() != (resp.Header.Get(PackedStemsHeader) == "4") {
+			resp.Body.Close()
+			rcancel()
+			tr.CloseIdleConnections()
+			return errors.New("LAN resume protocol/framing mismatch")
+		}
+		if back != nil {
+			back()
+		}
+
+		stalled.Store(false)
+		if Fallback != nil {
+			go watchStall(rctx, pipe, stall, stalled, rcancel)
+		}
+		late := make(chan struct{})
+		go func() {
+			select {
+			case <-pipe.endedCh:
+			case <-rctx.Done():
+				return
+			}
+			t := time.NewTimer(grace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				close(late)
+				rcancel()
+			case <-rctx.Done():
+			}
+		}()
+
+		e = readFramesWith(resp.Body, pipe, nil, nil)
+		if e == nil {
+			pipe.waitEnd(rctx, nil)
+		}
+		resp.Body.Close()
+		rcancel()
+		tr.CloseIdleConnections()
+		if e == nil {
+			e = pipe.Complete()
+		}
+		if e != nil {
+			select {
+			case <-late:
+				if endGraceCancelled(e) && callerCtx.Err() == nil && pipe.EngineComplete() == nil {
+					return nil
+				}
+			default:
+			}
+			return e
+		}
+		return nil
+	}
+}
+
+// Return says what a deck does when its renderer is gone in the middle of a song: a computer that naps, Wi-Fi that drops out (#576).
+type Return struct {
+	// Wait is asked before every try, with how long the renderer has been gone; false: the deck separates the rest itself.
+	Wait func(gone time.Duration) bool
+	// Find looks for the renderer, which may have another address by now. Nil: it is where it was.
+	Find func(ctx context.Context) (endpoint string, ok bool)
+	// Every is the pause between two tries.
+	Every time.Duration
+	// Back is told when the song goes on. May be nil.
+	Back func()
+}
+
+type returnKey struct{}
+
+// WithReturn has a song wait for its renderer and go on there, from the first frame that had not come back. Without it the deck
+// separates the rest itself at once: a song that begins well and ends in basic quality, and a computer's work for nothing.
+func WithReturn(ctx context.Context, r *Return) context.Context {
+	return context.WithValue(ctx, returnKey{}, r)
+}
+
+// comeBack waits for the renderer as long as Return allows and goes on there. It reports whether Engine has its whole song.
+func comeBack(ctx context.Context, endpoint, secret string, pipe *pipeline, up *uploader, conn *atomic.Pointer[idleConn], stalled *atomic.Bool, stall, grace time.Duration, why error) bool {
+	r, _ := ctx.Value(returnKey{}).(*Return)
+	if r == nil || r.Wait == nil || !pipe.resumable() {
+		return false
+	}
+	gone, done, said := time.Now(), int64(-1), false
+	for {
+		if at, _ := pipe.progress(); at > done { // it was back and worked: the waiting begins anew
+			gone, done, said = time.Now(), at, false
+		}
+		if ctx.Err() != nil || pipe.failed() || up.cut(pipe) || !r.Wait(time.Since(gone)) {
+			return false
+		}
+		if !said {
+			said = true
+			fmt.Fprintf(os.Stderr, "remote stems: the renderer is gone at frame %d (%v); waiting for it\n", done, why)
+		}
+		if r.Find != nil {
+			if e, ok := r.Find(ctx); ok {
+				endpoint = e
+			}
+		}
+		stalled.Store(false)
+		err := resumeRenderer(ctx, endpoint, secret, pipe, up, conn, stalled, stall, grace, r.Back)
+		if err == nil {
+			return true
+		}
+		why = err
+		t := time.NewTimer(r.Every)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+		}
+		t.Stop()
+	}
 }
 
 // Fallback, when set, lets Proxy finish a render with the deck's own separator after the renderer failed or stalled
@@ -264,6 +610,35 @@ var Fallback func()
 // stallTimeout: a renderer that returns no stems for this long while it owes frames has stalled (#197 round 4). It
 // matches the upload's write deadline, which ends the same wait when the renderer also stops taking the upload.
 var stallTimeout = 30 * time.Second
+
+// watchGreeting cancels the request when the worker has sent nothing of the Stems stream once d has passed. It sets
+// fired so the caller can tell this from a caller cancel. It ends as soon as the worker is heard or ctx is done.
+func watchGreeting(ctx context.Context, pipe *pipeline, d time.Duration, fired *atomic.Bool, cancel func()) {
+	if pipe.workerHeard() {
+		return
+	}
+	t := time.NewTimer(max(d, 0))
+	defer t.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-poll.C:
+			if pipe.workerHeard() {
+				return
+			}
+		case <-t.C:
+			if pipe.workerHeard() {
+				return
+			}
+			fired.Store(true)
+			cancel()
+			return
+		}
+	}
+}
 
 // watchStall cancels the request once the renderer has returned nothing for stallTimeout while it owes frames.
 func watchStall(ctx context.Context, pipe *pipeline, stall time.Duration, stalled *atomic.Bool, cancel func()) {
@@ -304,6 +679,13 @@ func uploadCause(e error, c *idleConn, up *uploader) error {
 	return e
 }
 
+// endGraceCancelled reports whether e is what the helper's own cancel() after the end grace makes the response read
+// return. The transport closes the connection, and the read in flight sees either the context's error or the
+// closed connection, depending on which side of its read loop gets there first; both mean "we stopped waiting".
+func endGraceCancelled(e error) bool {
+	return errors.Is(e, context.Canceled) || errors.Is(e, net.ErrClosed)
+}
+
 // readFrames unwraps a framed reply into out. It returns as soon as the
 // renderer's closing frame confirms a session that is complete on the wire,
 // without waiting for the HTTP response to end.
@@ -334,9 +716,11 @@ func readFramesWith(body io.Reader, out io.Writer, sess *Session, aac func([]byt
 		}
 		switch head[0] {
 		case 'D':
-			sess.FeedOut(buf)
-			if e := sess.Err(); e != nil {
-				return e
+			if sess != nil {
+				sess.FeedOut(buf)
+				if e := sess.Err(); e != nil {
+					return e
+				}
 			}
 			if w, e := out.Write(buf); e != nil || w != len(buf) {
 				return cmp.Or(e, io.ErrShortWrite)
@@ -350,7 +734,10 @@ func readFramesWith(body io.Reader, out io.Writer, sess *Session, aac func([]byt
 			if string(buf) != "ok" {
 				return fmt.Errorf("remote renderer %s", buf)
 			}
-			return sess.Complete()
+			if sess != nil {
+				return sess.Complete()
+			}
+			return nil
 		default:
 			return errors.New("renderer sent an unknown frame")
 		}
@@ -408,6 +795,7 @@ type idleConn struct {
 	net.Conn
 	rd, wr time.Time // when each deadline was last set; Read and Write each run on one goroutine
 	werr   atomic.Pointer[error]
+	closed func() // told when the other side is gone; nil: nobody asks
 }
 
 // writeErr is the first write that failed, as a stalled renderer's 30 s write deadline.
@@ -423,7 +811,11 @@ func (c *idleConn) Read(p []byte) (int, error) {
 		c.rd = now
 		c.SetReadDeadline(now.Add(10 * time.Minute))
 	}
-	return c.Conn.Read(p)
+	n, err := c.Conn.Read(p)
+	if err != nil && c.closed != nil {
+		c.closed()
+	}
+	return n, err
 }
 func (c *idleConn) Write(p []byte) (int, error) {
 	if now := time.Now(); now.Sub(c.wr) >= time.Second {
@@ -467,6 +859,7 @@ type idleBody struct {
 	uploadDone bool
 	stopped    bool
 	inited     bool    // the init header has arrived
+	pace       int     // #507: the session model's pace (4 for htdemucs_ft): its progress floor is divided by it
 	audio      float64 // seconds of audio received
 	mark       float64 // audio at the last progress check
 }
@@ -521,7 +914,7 @@ func (b *idleBody) touchDrain() {
 func (b *idleBody) expire(cancel func()) {
 	b.mu.Lock()
 	keep := b.uploadDone || b.stopped // it fired as the upload ended
-	if !keep && b.inited && b.audio-b.mark >= uploadProgressFloor*uploadProgressRead.Seconds() {
+	if !keep && b.inited && b.audio-b.mark >= uploadProgressFloor/float64(max(1, b.pace))*uploadProgressRead.Seconds() {
 		b.mark, keep = b.audio, true
 		b.timer.Reset(uploadProgressRead)
 	}
@@ -543,7 +936,7 @@ func (b *idleBody) stop() {
 	b.c.SetReadDeadline(time.Now())
 }
 
-// Backend serves /v1/engine. An empty Secret serves LAN callers without a
+// Backend serves /v1/engine and /v1/stems/segment. An empty Secret serves LAN callers without a
 // credential (a home renderer found by discovery); others are refused. A
 // nonempty Secret is required from every caller.
 type Backend struct {
@@ -552,9 +945,18 @@ type Backend struct {
 	Slot   chan struct{}
 	Log    io.Writer
 	Name   string // separator reported by /healthz: hpss (default) or htdemucs
+	// Qualities: the Stems qualities an htdemucs renderer can render now (#507): nil or [standard], or
+	// [standard high] when the htdemucs_ft weights are installed. Listed on /healthz; High is rendered only then.
+	Qualities []string
 	// MinFree: a session starts only with this much memory available (#197 round 3: an 8 GB Mac mini swapped and
 	// stalled a render). Short of it the deck hears "busy" before any stems and renders elsewhere, complete. 0: off.
 	MinFree uint64
+	// Working is told that a song, or a piece of one that a deck is playing, begins; it returns what to call at its end (#576: a
+	// computer that goes to sleep in the middle loses it). Nil: nobody wants to know.
+	Working func() (done func())
+	liveMu  sync.Mutex
+	live    *liveSegmentManager
+	songs   *songWork // whole songs (#548); nil: not offered
 }
 type flushWriter struct {
 	w    http.ResponseWriter
@@ -573,6 +975,45 @@ func (f *flushWriter) Write(p []byte) (int, error) {
 	}
 	return n, e
 }
+func (b *Backend) qualities() []string {
+	if len(b.Qualities) == 0 {
+		return []string{QualityStandard}
+	}
+	return b.Qualities
+}
+
+func (b *Backend) renderMemoryOK(w http.ResponseWriter, model string) bool {
+	if !b.memoryOK(model) {
+		http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
+func (b *Backend) memoryOK(model string) bool {
+	need := b.MinFree
+	if model == ModelHigh {
+		need += need / 2 // #507: htdemucs_ft peaked near 3 GB where htdemucs takes 1.9 GB
+	}
+	if need > 0 {
+		if free, known := availableMemory(); known && free < need {
+			if b.Log != nil {
+				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
+					float64(need)/(1<<30))
+			}
+			return false
+		}
+	}
+	return true
+}
+
+func (b *Backend) working() func() {
+	if b.Working == nil {
+		return func() {}
+	}
+	return b.Working()
+}
+
 func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -589,16 +1030,37 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if r.Method == "GET" && r.URL.Path == StreamPath {
+		StreamHandler(b).ServeHTTP(w, r)
+		return
+	}
 	if r.Method == "GET" && r.URL.Path == "/healthz" {
+		w.Header().Set(StreamHeader, "1")
 		name, separator := cmp.Or(b.Name, "hpss"), "spectral-hpss-approximation"
 		if name != "hpss" {
 			separator = name
 		}
 		device, _ := os.Hostname()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
-			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": len(b.Slot) >= cap(b.Slot),
-			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC}})
+		h := map[string]any{"ok": true, "protocol": Protocol, "separator": separator,
+			"backend": name, "device": device, "sessions": cap(b.Slot), "busy": b.slotsBusy(),
+			"aac2": true, "encode": []string{EncodeAAC2, EncodeAAC},
+			"realtime": b.Name != "" && b.Name != "hpss", "realtime_protocol": liveProtocol}
+		if b.Name == Neural {
+			h["quality"], h["quality_protocol"] = b.qualities(), QualityProtocol
+		}
+		if a := b.SongAbility(); a != nil {
+			h["songs"] = a
+		}
+		json.NewEncoder(w).Encode(h)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == "/v1/stems/segment" {
+		b.serveLiveSegment(w, r)
+		return
+	}
+	if r.Method == "POST" && r.URL.Path == SongPath {
+		b.serveSong(w, r)
 		return
 	}
 	if r.Method != "POST" || r.URL.Path != "/v1/engine" {
@@ -609,23 +1071,20 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "protocol required", 400)
 		return
 	}
-	select {
-	case b.Slot <- struct{}{}:
-		defer func() { <-b.Slot }()
-	default:
+	release, ok := b.takeSlot(r.Context())
+	if !ok {
 		http.Error(w, "renderer busy", http.StatusServiceUnavailable)
 		return
 	}
-	if b.MinFree > 0 {
-		if free, known := availableMemory(); known && free < b.MinFree {
-			if b.Log != nil {
-				fmt.Fprintf(b.Log, "renderer busy: %.2f GB of memory free, a render needs %.2f GB\n", float64(free)/(1<<30),
-					float64(b.MinFree)/(1<<30))
-			}
-			http.Error(w, "renderer busy: low memory", http.StatusServiceUnavailable)
-			return
-		}
+	defer release()
+	model := ""
+	if b.Name == Neural {
+		model = sessionModel(r.Header.Get(QualityHeader), b.qualities())
 	}
+	if !b.renderMemoryOK(w, model) {
+		return
+	}
+	defer b.working()()
 	if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
 		http.Error(w, "full duplex required", 500)
 		return
@@ -657,6 +1116,8 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(FramingHeader, framing)
 	}
 	// #197: the deck asked for Engine's encode too; the worker sends it when it can (engine_aac.py).
+	var extraEnv []string
+	pace := 1
 	enc := r.Header.Get(EncodeHeader)
 	aac := framing == "2" && (enc == EncodeAAC || enc == EncodeAAC2)
 	if aac {
@@ -665,7 +1126,28 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if enc == EncodeAAC2 {
 			mode = "2"
 		}
-		cmd.Env = append(os.Environ(), "ENGINEX_STEMS_AAC="+mode)
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_AAC="+mode)
+	}
+	allStems := framing == "2" && b.Name == OfficialEngine && r.Header.Get(PackedStemsHeader) == "4"
+	if allStems {
+		w.Header().Set(PackedStemsHeader, "4")
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_PACKED_STEMS=4")
+	}
+	if hv := cleanVersion(r.Header.Get(HostVersionHeader)); hv != "" {
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_HV="+hv)
+	}
+	if pv := cleanVersion(r.Header.Get(ProtocolVersionHeader)); pv != "" {
+		extraEnv = append(extraEnv, "ENGINEX_STEMS_PV="+pv)
+	}
+	if b.Name == Neural {
+		// #507: every htdemucs session names its model, so a worker-wide STEMS_DEMUCS_MODEL never overrides what the
+		// deck asked for (exec keeps the last value of a repeated variable).
+		extraEnv = append(extraEnv, "STEMS_DEMUCS_MODEL="+model)
+		w.Header().Set(ModelHeader, model)
+		pace = modelPace(model)
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
 	}
 	if e = cmd.Start(); e != nil {
 		stdin.Close()
@@ -676,7 +1158,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NewResponseController(w).Flush()
 	// A body error must terminate the worker; a normal EOF is how Engine ends a session.
 	done := make(chan error, 1)
-	body := &idleBody{r: r.Body, c: http.NewResponseController(w), tracker: UploadTracker{Packed: framing == "2"}}
+	body := &idleBody{r: r.Body, c: http.NewResponseController(w), tracker: UploadTracker{Packed: framing == "2"}, pace: pace}
 	body.timer = time.AfterFunc(uploadHeaderRead, func() { body.expire(cancel) })
 	defer body.timer.Stop()
 	go func() {
@@ -699,6 +1181,7 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if framing == "2" {
 		pw := newPackWriter(dst)
+		pw.allStems = allStems
 		if aac {
 			pw.aac = func(m []byte) error { return fw.frame('A', m) }
 			pw.allowNoPCM = enc == EncodeAAC2

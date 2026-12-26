@@ -320,7 +320,8 @@ func TestOmniSourceCarrierOpenSequence(t *testing.T) {
 					}
 					return
 				}
-				want := map[string]int{"Own": 1, "[" + map[string]string{"soundcloud": "Spotify", "spotify": "SoundCloud"}[scope] + "] Merged": 1, "[USB: " + filepath.Base(root) + "] Club": 2, "[NAS] NAS List": 1}
+				// The merged account's list is the one of its liked songs: shown by its name in the deck's language, whatever title the service gave it.
+				want := map[string]int{"Own": 1, map[string]string{"soundcloud": "[Spotify] Liked Songs", "spotify": "[SoundCloud] Liked Tracks & Sets"}[scope]: 1, "[USB: " + filepath.Base(root) + "] Club": 2, "[NAS] NAS List": 1}
 				for title, count := range want {
 					var id string
 					for _, raw := range first.Items {

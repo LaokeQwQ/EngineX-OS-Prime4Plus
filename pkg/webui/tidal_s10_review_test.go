@@ -215,8 +215,8 @@ func TestReviewS10Boundary(t *testing.T) {
 // TestReviewS10CrossRequestUncertainGrantLifecycle proves:
 //  1. Ambiguous refresh outcomes (post-send EOF and HTTP 429/502/503/504) persist
 //     per grant generation across ordinary API requests, direct /oauth2/token
-//     refreshes, cross-route transitions, AND gateway restarts while preserving
-//     tidal-auth.json byte-for-byte.
+//     refreshes and cross-route transitions; after a restart the grant is sent once more,
+//     and a refusal then is no sign-out: tidal-auth.json is preserved byte-for-byte.
 //  2. Recovery via explicit device_code re-pairing or external fresh-pair arrival
 //     restores normal operation.
 //  3. Genuine revocation (400/401 invalid_grant) of the fresh unspent grant still
@@ -350,7 +350,11 @@ func TestReviewS10CrossRequestUncertainGrantLifecycle(t *testing.T) {
 			srv1.Close()
 			s1.Close()
 
-			// 3. Restarted gateway on the same StateDir still suppresses resubmission of gen1.
+			if got := gen1Submits.Load(); got != 1 {
+				t.Fatalf("gen1 was sent %d times within the pause, want 1", got)
+			}
+
+			// 3. A restarted gateway on the same StateDir asks with gen1 once more, is refused, and keeps the session.
 			s2, srv2 := newGatewayServer()
 			defer s2.Close()
 			defer srv2.Close()
@@ -360,8 +364,8 @@ func TestReviewS10CrossRequestUncertainGrantLifecycle(t *testing.T) {
 			if code := send(srv2, "grant", "gen1-access", "gen1-refresh"); code != 503 {
 				t.Fatalf("post-restart grant status = %d, want 503", code)
 			}
-			if got := gen1Submits.Load(); got != 1 {
-				t.Fatalf("gen1 upstream submissions = %d, want 1", got)
+			if got := gen1Submits.Load(); got != 2 {
+				t.Fatalf("gen1 upstream submissions = %d, want 2", got)
 			}
 			if data, err := os.ReadFile(file); err != nil || string(data) != initial {
 				t.Fatalf("tidal-auth.json changed during gen1 suppression: %q err=%v", data, err)

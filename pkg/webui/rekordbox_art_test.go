@@ -99,6 +99,10 @@ func artGet(t *testing.T, base, song, artist string) (int, []byte, string) {
 // and artist, which reads the picture over dbserver once, and the loaded track's cover is
 // staged for the jog wheel's stm.db row, as a service's track's is.
 func TestRekordboxCoverComesFromTheComputer(t *testing.T) {
+	// Before the service starts: a prefetch in the background reads both.
+	data, oldRoot, oldDir := t.TempDir(), shadowDataRoot, rbxAnalysisDir
+	shadowDataRoot, rbxAnalysisDir = data, t.TempDir()
+	t.Cleanup(func() { shadowDataRoot, rbxAnalysisDir = oldRoot, oldDir })
 	e := newRbxEnv(t, nil)
 	os.WriteFile(filepath.Join(e.share, "a.mp3"), []byte("ID3 one"), 0o644)
 	// rekordbox may hold a PNG: the gateway hands it on as JPEG, which the platter's stm.db row takes.
@@ -132,7 +136,6 @@ func TestRekordboxCoverComesFromTheComputer(t *testing.T) {
 	rbxSession.Unlock()
 
 	// The computer's cover is staged for the jog wheel's stm.db row: the hook sets it there.
-	data := t.TempDir()
 	lib := filepath.Join(data, "AppDataUser/AIR Music Technology/Engine/Engine Library")
 	os.MkdirAll(filepath.Join(lib, "Database2"), 0o755)
 	db, err := sql.Open("sqlite", filepath.Join(lib, "Database2", "stm.db"))
@@ -150,16 +153,10 @@ func TestRekordboxCoverComesFromTheComputer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	old := shadowDataRoot
-	shadowDataRoot = data
 	g.mu.Lock()
 	ref := g.tracks[ids["First"]]
 	g.mu.Unlock()
-	oldDir := rbxAnalysisDir
-	rbxAnalysisDir = t.TempDir()
-	t.Cleanup(func() { rbxAnalysisDir = oldDir })
 	g.stageAlbumArt(context.Background(), ids["First"], ref.track)
-	shadowDataRoot = old
 	var art []byte
 	if err := db.QueryRow(`SELECT albumArt FROM AlbumArt WHERE id = 1`).Scan(&art); err != nil || art != nil {
 		t.Fatalf("stm.db was written by stream-sync: %d bytes %v", len(art), err)

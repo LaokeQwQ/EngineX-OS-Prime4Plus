@@ -31,7 +31,7 @@ separator measured better than HPSS (#238).
 | `internal/stemsproc` | Deck client, run as `enginex-suite stems-processor` (`/usr/local/bin/stems-processor`) |
 | `cmd/enginex-stemsd` | Renderer HTTP service with multi-session support and LAN mDNS/UDP responder |
 | `cmd/enginex-relay` | Public entry point (`POST /v1/engine`, `GET /healthz/stems`) |
-| `tools/stems` | `worker.py`, `run-home-worker.sh`, `run-home-worker.ps1`, `render.py`, `test_worker.py` |
+| `tools/stems` | `worker.py`, `official.py`, `engine_aac.py`, `run-home-worker.sh`, `run-home-worker.ps1`, `render.py`, `test_worker.py`, `test_official_backend.py` |
 
 ## Deck client settings
 
@@ -155,3 +155,21 @@ installer's drop-in and keeps the venv and cache for reuse.
 The renderer installer preserves `/etc/enginex-stems/token` on rerun. See
 [`deploy/relay-host`](../relay-host/README.md) for relay compatibility names and
 backend setup on a flashed deck.
+
+## Official Engine backend
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <file-or-directory>` installs a user-supplied official `stems-processor` and sibling libraries under `/opt/enginex-stems/engine-native/bin/`. A user-supplied Linux package (`.sqsh.signed` with `AZSI` + SquashFS at 1024-byte offset, `.sqsh`, `.tar.zst`, `.zip`, `.tar.*`, `.img`, or a runtime-supplied HTTP(S) URL) can be extracted with `--engine-stems-package <path-or-url>` (or `--engine-stems-sqsh <path>` / `--from-engine-img <path>`). EngineX never bundles proprietary binaries or hardcodes proprietary download URLs.
+
+Switch with `--stems engine`, `--stems demucs`, `--stems hpss`, or `--stems none`. `50-engine.conf` is removed when leaving `engine`, while `/opt/enginex-stems/engine-native` remains available for the next switch. `one-click-backend.sh` accepts the same options and verifies `/healthz` reports the selected backend.
+
+## 官方 Engine 模式
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <文件或目录>` 会把用户提供的官方 `stems-processor` 及同目录库文件安装到 `/opt/enginex-stems/engine-native/bin/`。也可通过 `--engine-stems-package <本地文件或URL>`（兼容 `--engine-stems-sqsh` / `--from-engine-img`）从用户自备的官方 `.sqsh.signed`（`AZSI` 头 + 1024 字节偏移 SquashFS）、`.tar.zst`、`.zip`、`.img` 或运行时提供的链接中本地提取。EngineX 不打包专有文件也不硬编码专有下载链接。
+
+可用 `--stems engine`、`--stems demucs`、`--stems hpss` 或 `--stems none` 切换。离开 `engine` 时删除 `50-engine.conf`，保留 `engine-native` 目录以便下次无需重新复制。
+
+## 官方 Engine 模式
+
+`install-backend.sh <staging> --stems engine --engine-stems-bin <檔案或目錄>` 會把使用者提供的官方 `stems-processor` 及同目錄函式庫安裝到 `/opt/enginex-stems/engine-native/bin/`。亦可透過 `--engine-stems-package <本機檔案或URL>`（相容 `--engine-stems-sqsh` / `--from-engine-img`）從使用者自備的官方 `.sqsh.signed`（`AZSI` 標頭 + 1024 位元組偏移 SquashFS）、`.tar.zst`、`.zip`、`.img` 或執行期提供的連結中本機擷取。EngineX 不打包專有檔案也不硬編碼專有下載連結。
+
+可用 `--stems engine`、`--stems demucs`、`--stems hpss` 或 `--stems none` 切換。離開 `engine` 時刪除 `50-engine.conf`，保留 `engine-native` 目錄以便下次無需重新複製。

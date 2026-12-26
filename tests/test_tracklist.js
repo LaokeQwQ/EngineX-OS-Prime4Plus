@@ -13,7 +13,7 @@ const elements = {
     replaceChildren() { this.options = []; this.selected = ''; },
     append(o) { this.options.push(o); },
   },
-  tracklistTxt: {}, tracklistCsv: {}, tracklistState: {},
+  tracklistTxt: {}, tracklistCsv: {}, tracklistCue: {}, tracklistMixcloud: {}, tracklistJson: {}, tracklistState: {},
 };
 const context = vm.createContext({
   $: id => elements[id], URLSearchParams, location: {},

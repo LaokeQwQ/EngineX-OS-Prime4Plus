@@ -30,6 +30,7 @@ fi
 QRC="${QRC:-${ENGINEX_LAB}/5.4.0/qrc}"  # AZ04's QML is byte-identical to it
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$SCRIPT_DIR/sclive_rootfs_layout.sh"
 
 if [ "$(id -u)" != 0 ]; then
     echo "test_sclive4_bootstrap: must run as root on the build host" >&2
@@ -41,10 +42,16 @@ if [ ! -d "$ROOTFS" ]; then
     exit 1
 fi
 
+# Some official SYSTEM ONE 5.4.0 unpacked roots omit /data. The real unit
+# mounts userdata there, and every private sandbox copy must have the same
+# mountpoint before Stage 1 begins.
+sclive_prepare_rootfs_mounts "$ROOTFS"
+test -d "$ROOTFS/data"
+
 TMP=$(mktemp -d "${BOOTSTRAP_TMP_PARENT:-/tmp}/sclive4-sbx-XXXXXX")
 cleanup() {
     umount -R "$TMP" 2>/dev/null || :
-    if findmnt -rn -R "$TMP" | grep -q .; then echo "refusing mounted work directory: $TMP" >&2; return 1; fi
+    if [ -n "$(findmnt -rn -R "$TMP")" ]; then echo "refusing mounted work directory: $TMP" >&2; return 1; fi
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -63,27 +70,38 @@ if [ "$AZ04" = 1 ]; then
     (cd "$REPO/tools/edisksd-hook" && CROSS= OUT="$REPO/out/aarch64/libedisksd-hook.so" sh build.sh)
     (cd "$REPO" && . /etc/profile.d/buildtools.sh && \
      GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X 'github.com/Cd1s/EngineX-OS/pkg/webui.BuildTag=$BUILD_TAG'" -o "$SUITE" ./cmd/enginex-suite)
-    # Stage 1 stand-in for the stock Engine: loads alsa.conf (and so conf.d) and opens a PCM, as Engine does.
     PROBE="$TMP/alsa-probe"
-    printf '%s\n' '#include <dlfcn.h>' \
-        'int main(void) {' \
-        '    void *h = dlopen("libasound.so.2", RTLD_NOW), *pcm = 0;' \
-        '    if (!h) return 1;' \
-        '    int (*update)(void) = (int (*)(void))dlsym(h, "snd_config_update");' \
-        '    int (*open)(void **, const char *, int, int) = (int (*)(void **, const char *, int, int))dlsym(h, "snd_pcm_open");' \
-        '    int (*close)(void *) = (int (*)(void *))dlsym(h, "snd_pcm_close");' \
-        '    if (!update || !open || !close || update() < 0) return 1;' \
-        '    if (open(&pcm, "null", 0, 0) == 0) close(pcm);' \
-        '    return 0;' \
-        '}' \
-        > "$TMP/alsa-probe.c"
+fi
+# Stage 1 stand-in for the stock Engine: loads alsa.conf (and so conf.d) and opens a PCM, as Engine does.
+printf '%s\n' '#include <dlfcn.h>' \
+    'int main(void) {' \
+    '    void *h = dlopen("libasound.so.2", RTLD_NOW), *pcm = 0;' \
+    '    if (!h) return 1;' \
+    '    int (*update)(void) = (int (*)(void))dlsym(h, "snd_config_update");' \
+    '    int (*open)(void **, const char *, int, int) = (int (*)(void **, const char *, int, int))dlsym(h, "snd_pcm_open");' \
+    '    int (*close)(void *) = (int (*)(void *))dlsym(h, "snd_pcm_close");' \
+    '    if (!update || !open || !close || update() < 0) return 1;' \
+    '    if (open(&pcm, "null", 0, 0) == 0) close(pcm);' \
+    '    return 0;' \
+    '}' \
+    > "$TMP/alsa-probe.c"
+if [ "$AZ04" = 1 ]; then
     gcc -O2 -o "$PROBE" "$TMP/alsa-probe.c" -ldl
 else
     PROBE=${ENGINEX_LAB}/sclive4-rea61-followup/stock-alsa-probe
+    # A lab without the prebuilt probe (tools/buildhost/fetch-lab.sh) gets the same program for armhf.
+    if [ ! -x "$PROBE" ]; then
+        PROBE="$TMP/alsa-probe"
+        arm-linux-gnueabihf-gcc -O2 -o "$PROBE" "$TMP/alsa-probe.c" -ldl
+    fi
     (cd "$REPO/tools/ui-mod" && sh build.sh)
     (cd "$REPO/tools/edisksd-hook" && sh build.sh)
     HOOK="$REPO/rootfs-overlay/etc/enginex/libengine-ui-hook.so"
     SUITE="$REPO/out/enginex-suite"
+    # Read-only APFS: the 32-bit Gen-2 bundle carries apfs-fuse for the edisksd hook (AZ04 kernels have no FUSE).
+    BUILD_ROOT="$TMP/apfs-build" OUTPUT_ROOT="$TMP/apfs-out" bash "$REPO/tools/apfs-fuse/build_apfs_fuse.sh" > "$TMP/apfs-build.log" 2>&1 ||
+        { cat "$TMP/apfs-build.log" >&2; exit 1; }
+    APFS_ARGS="--apfs-fuse $TMP/apfs-out/bin/apfs-fuse"
 fi
 
 if [ ! -f "$SUITE" ]; then
@@ -101,6 +119,7 @@ tar -C "$TMP/ui_bundle" -czf "$TMP/ui-packs.tar.gz" packs icons
 python3 "$REPO/tools/az01-packer/build-data-bundle.py" 5.4.0.1 \
     --suite "$SUITE" \
     --hook "$HOOK" \
+    ${APFS_ARGS:-} \
     --ui-packs "$TMP/ui-packs.tar.gz" \
     --prefix "$PREFIX" \
     --out "$TMP/bundle_out" >/dev/null
@@ -132,7 +151,7 @@ debugfs -R "stat /enginex/bundle/lib/libedisksd-hook.so" "$IMG" 2>&1 | grep -q "
 debugfs -R "stat /enginex/bundle/boot-activate.sh" "$IMG" 2>&1 | grep -q "regular"
 test "$(debugfs -R "cat /enginex/version.txt" "$IMG" 2>/dev/null | tr -d '\r\n')" = "5.4.0.1"
 # The current bundle is reachable only by its current data path.
-! debugfs -R "stat /$legacy_data_name" "$IMG" 2>&1 | grep -q 'Inode:'
+if debugfs -R "stat /$legacy_data_name" "$IMG" 2>&1 | grep 'Inode:'; then echo "the old data path /$legacy_data_name is in the image" >&2; exit 1; fi
 debugfs -R "stat /enginex/authorized_keys" "$IMG" 2>&1 | grep -q "Mode:  0600"
 echo "  Method A ext4 userdata injection: PASS"
 
@@ -197,7 +216,7 @@ grep -Fq 'env LD_PRELOAD=\"/data/enginex/bundle/lib/libengine-ui-hook.so\" /usr/
 grep -Fq 'env LD_PRELOAD=\"/data/enginex/bundle/lib/libengine-ui-hook.so\" /usr/bin/planck-remote-screen --update' '$TARGET/usr/Engine/Scripts/engine'
 grep -Fq 'env LD_PRELOAD=\"/data/enginex/bundle/lib/libengine-ui-hook.so\" /usr/sbin/az01-update --erase-data' '$TARGET/usr/Engine/Scripts/engine'
 grep -q '/usr/bin/az01-ethernet-speed 1000' '$TARGET/usr/Engine/Scripts/engine'
-! grep -E 'az01-ethernet-speed[[:space:]]+100([[:space:]]|$)' '$TARGET/usr/Engine/Scripts/engine'
+if grep -E 'az01-ethernet-speed[[:space:]]+100([[:space:]]|$)' '$TARGET/usr/Engine/Scripts/engine'; then echo 'the engine script still forces 100 Mbps' >&2; exit 1; fi
 grep -q 'engine-ui-guard service /usr/Engine/Scripts/runengine' '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'
 # Repeated activation in one boot must not truncate its own bound input, and restores gen2-unlocked if absent.
 rm -f '$TARGET/data/enginex/gen2-unlocked'
@@ -229,6 +248,12 @@ grep -q 'LD_PRELOAD=/data/enginex/bundle/lib/libedisksd-hook.so' '$TARGET/run/sy
 test ! -f '$TARGET/run/systemd/system/enginex-deemixd.service'
 test -x '$TARGET/data/enginex/bundle/bin/rb-bridge'
 test -x '$TARGET/data/enginex/bundle/bin/enginex-deemixd'
+# Read-only APFS: apfs-fuse is where the hook looks for it and runs in this userland (usage, exit 1).
+if [ '$AZ04' != 1 ]; then
+    test -x '$TARGET/data/enginex/bundle/bin/apfs-fuse'
+    chroot '$TARGET' /data/enginex/bundle/bin/apfs-fuse > '$TMP/apfs-usage.log' 2>&1 || :
+    grep -q 'vol=N' '$TMP/apfs-usage.log'
+fi
 # #116: KillMode=process left the hook-less Engine running after the restart.
 if grep -q KillMode '$TARGET/run/systemd/system/engine.service.d/99-enginex.conf'; then exit 1; fi
 # --ssh-key: the read-only stock authorized_keys is replaced by a bind mount, and sshd starts.
@@ -269,7 +294,8 @@ timeout 8 chroot '$TARGET' /usr/bin/env -i \
     /usr/Engine/Engine -d0 > '$TMP/stage2.log' 2>&1 || true
 
 grep -q 'engine-ui-hook: Engine $PROFILE' '$TMP/stage2.log'
-test \$(grep -c 'engine-ui-hook: applied 0x' '$TMP/stage2.log') -eq $EDITS
+n=\$(grep -c 'engine-ui-hook: applied 0x' '$TMP/stage2.log')
+test \$n -eq $EDITS || { echo \$n memory edits, $EDITS expected >&2; exit 1; }
 grep -Eq 'engine-ui-hook: .*packs/en: [1-9][0-9]* files' '$TMP/stage2.log'
 if [ '$AZ04' = 1 ]; then
     grep -q 'engine-ui-hook: 21 DSP guards/transitions installed' '$TMP/stage2.log'

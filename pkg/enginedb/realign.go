@@ -2,6 +2,7 @@ package enginedb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"math"
@@ -224,6 +225,104 @@ func realignKept(beats, cues, loops []byte, perf Performance, locked bool) ([]by
 		}
 	}
 	return beats, cues, loops, changed
+}
+
+// ImportGridLocked reads the guard in the same transaction as ImportRow.
+func (b *Batch) ImportGridLocked(ctx context.Context, id int64) (bool, error) {
+	var locked bool
+	err := b.tx.QueryRowContext(ctx, "SELECT COALESCE(isBeatGridLocked,0) FROM Track WHERE id=?", id).Scan(&locked)
+	return locked, err
+}
+
+// RealignImport moves just the old import's positions in a kept on-demand row.
+// Unlike full mode we have two renders and a recorded digest, so require the
+// actual old baseline, not just a plausible uniform displacement. False means
+// the row was not certified: leave both SQLite and the export alone.
+func (b *Batch) RealignImport(ctx context.Context, id int64, row ImportRow, old, next Performance, locked, settled bool) (bool, error) {
+	var track []byte
+	if err := b.tx.QueryRowContext(ctx, "SELECT trackData FROM PerformanceData WHERE trackId=?", id).Scan(&track); err != nil {
+		return false, err
+	}
+	deck, err := ParseDeckCuesAndLoops(track, row.QuickCues, row.Loops, row.ActiveLoops)
+	if err != nil {
+		return false, nil
+	}
+	out, ok := realignImport(row, old, next, deck.SampleRate, locked, settled)
+	if !ok || (bytes.Equal(row.Beats, out.Beats) && bytes.Equal(row.QuickCues, out.QuickCues) && bytes.Equal(row.Loops, out.Loops)) {
+		return ok, nil
+	}
+	// A smaller trim can push a near-EOF cue outside what this track can play.
+	if _, err = ParseDeckCuesAndLoops(track, out.QuickCues, out.Loops, out.ActiveLoops); err != nil {
+		return false, nil
+	}
+	// No changes to trackData, waveform, ownership, active mask or grid lock.
+	_, err = b.exec(ctx, "UPDATE PerformanceData SET beatData=?, quickCues=?, loops=? WHERE trackId=?", out.Beats, out.QuickCues, out.Loops, id)
+	return err == nil, err
+}
+
+func realignImport(row ImportRow, old, next Performance, rate float64, locked, settled bool) (ImportRow, bool) {
+	grid, e1 := QUncompress(row.Beats, 8<<20)
+	prior, e2 := QUncompress(old.Beats, 8<<20)
+	def, adj, ok := beatGrids(grid)
+	if e1 != nil || e2 != nil || !ok || len(def) < 8+24 || !bytes.Equal(def, adj) || !bytes.Equal(grid, prior) || math.Float64frombits(big.Uint64(grid)) != rate || len(next.Beats) == 0 {
+		return row, false
+	}
+	// Only an already synced row may differ from its reconstructed positions
+	// by the rounding of the previous whole-ms export. Never apply that
+	// tolerance to a DJ's unsynced edit. Slot names/colors are not positions.
+	move := func(data, src, dst []byte, at, from, to []int, order binary.ByteOrder, stride int) bool {
+		if len(at) != len(from) || len(at) != len(to) {
+			return false
+		}
+		for i := 0; i < len(at); i += stride {
+			matches := 0
+			for j := i; j < i+stride; j++ {
+				x := math.Float64frombits(order.Uint64(data[at[j]:]))
+				y := math.Float64frombits(order.Uint64(src[from[j]:]))
+				if x == y || (settled && x >= 0 && y > 0 && math.Abs(x-y) < rate/2000) {
+					matches++
+				}
+			}
+			// A resized loop cannot safely be moved one endpoint at a time.
+			if matches != stride {
+				// In a settled row every pad must project back to its
+				// exported time. The two main cue fields are not pads.
+				if matches != 0 || settled && i/stride < 8 {
+					return false
+				}
+				continue
+			}
+			for j := i; j < i+stride; j++ {
+				copy(data[at[j]:at[j]+8], dst[to[j]:to[j]+8])
+			}
+		}
+		return true
+	}
+	q, e1 := QUncompress(row.QuickCues, 64<<10)
+	src, e2 := QUncompress(old.QuickCues, 64<<10)
+	dst, e3 := QUncompress(next.QuickCues, 64<<10)
+	at, a := cuePositions(q)
+	from, f := cuePositions(src)
+	to, t := cuePositions(dst)
+	if e1 != nil || e2 != nil || e3 != nil || !a || !f || !t || !move(q, src, dst, at, from, to, big, 1) {
+		return row, false
+	}
+	loops := bytes.Clone(row.Loops)
+	at, a = loopPositions(loops)
+	from, f = loopPositions(old.Loops)
+	to, t = loopPositions(next.Loops)
+	if !a || !f || !t || !move(loops, old.Loops, next.Loops, at, from, to, little, 2) {
+		return row, false
+	}
+	cues, err := QCompress(q)
+	if err != nil {
+		return row, false
+	}
+	if !locked {
+		row.Beats = next.Beats
+	}
+	row.QuickCues, row.Loops = cues, loops
+	return row, true
 }
 
 // beatGrids returns the default and the adjusted grid of uncompressed beatData, each as its

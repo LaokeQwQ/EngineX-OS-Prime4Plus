@@ -7,6 +7,9 @@ import importlib.util
 import io
 import json
 import os
+import platform
+import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -33,6 +36,17 @@ def fake_elf(machine, tag):
 
 
 
+def dynamic_elf64(machine=183):
+    """A 64-bit ELF with one PT_INTERP program header: a dynamically linked program."""
+    head = bytearray(64)
+    head[:6] = b'\x7fELF\x02\x01'
+    head[18:20] = machine.to_bytes(2, 'little')
+    head[32:40] = (64).to_bytes(8, 'little')
+    head[54:56] = (56).to_bytes(2, 'little')
+    head[56:58] = (1).to_bytes(2, 'little')
+    return bytes(head) + (3).to_bytes(4, 'little') + bytes(52)
+
+
 def fake_engine_build_id(build_id, offset=0x1f0):
     """An Engine head with the little-endian GNU BuildID note where the real 5.4.0 ELFs keep it."""
     head = bytearray(b'\x7fELF' + b'\x00' * (offset - 4))
@@ -52,12 +66,24 @@ class DataBundleTest(unittest.TestCase):
             shim = shim_bin / name
             shim.write_text('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$HOST_COMMAND_LOG"\nexit 0\n')
             shim.chmod(0o755)
+        # The activator stops the suite processes that pgrep finds with the shell's own kill, which no shim sees:
+        # with the machine's pgrep it stopped stream-sync in every other sandbox running there. Find nothing.
+        for name in ('pgrep', 'pidof'):
+            shim = shim_bin / name
+            shim.write_text('#!/bin/sh\nexit 1\n')
+            shim.chmod(0o755)
+        self.shim_bin = shim_bin
         # boot-activate.sh fails closed without a readable 5.4.0 Engine; hand every test a fake SC LIVE 4 one.
         self.engine_540 = self.tmp / 'Engine-540'
         self.engine_540.write_bytes(fake_engine_build_id('1e672e735deaef5f96f66a89bd0c22fc7942f47a'))
+        self.pid1_non_systemd = self.tmp / 'pid1-non-systemd'
+        self.pid1_non_systemd.write_text('sh\n')
         self.env = {'PATH': f"{shim_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
                     'HOST_COMMAND_LOG': str(self.host_commands),
-                    'ENGINEX_ENGINE_BIN': str(self.engine_540)}
+                    'ENGINEX_ENGINE_BIN': str(self.engine_540),
+                    # Keep tests hermetic on a systemd build host. Tests that exercise
+                    # systemd explicitly pass pid1_systemd() in their subprocess env.
+                    'ENGINEX_PID1_COMM': str(self.pid1_non_systemd)}
         self.suite = self.tmp / 'enginex-suite'
         self.suite_bytes = fake_elf(bdb.EM_ARM, b'suite')
         self.suite.write_bytes(self.suite_bytes)
@@ -71,6 +97,16 @@ class DataBundleTest(unittest.TestCase):
             self.assertEqual(self.host_commands.read_text(), '', 'test called a host command')
         finally:
             shutil.rmtree(self.tmp)
+
+    def test_generated_scripts_cannot_reach_processes_of_the_machine(self):
+        """A run of this file stopped stream-sync in other sandboxes of the build host (12-22)."""
+        for name in ('pgrep', 'pidof', 'pkill', 'killall', 'systemctl'):
+            found = subprocess.run(['sh', '-c', 'command -v ' + name], env=self.env, capture_output=True, text=True)
+            self.assertEqual(found.stdout.strip(), str(self.shim_bin / name))
+        src = self.extract(self.build())
+        for script, kills in (('boot-activate.sh', 1), ('install.sh', 0), ('uninstall.sh', 0)):
+            # The one kill stops what pgrep found. Another one here needs a look at how it finds its process.
+            self.assertEqual(len(re.findall(r'\bkill (?!-0 )["$-]', (src / script).read_text())), kills, script)
 
     def ui_tar(self, files, name='packs.tar.gz'):
         path = self.tmp / name
@@ -133,6 +169,8 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf', (src / 'uninstall.sh').read_text())
         self.assertTrue((src / '99-enginex.conf').exists())
         self.assertTrue((src / 'host-install-userdata.py').exists())
+        self.assertTrue((src / 'legacy_names.py').exists())
+        self.assertEqual((src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
         self.assertTrue((src / 'host-install-fastboot.sh').exists())
         self.assertTrue((src / 'host-install-usbupdate.py').stat().st_mode & 0o100)
         code = [l for l in (src / 'boot-activate.sh').read_text().splitlines() if not l.lstrip().startswith('#')]
@@ -307,6 +345,167 @@ class DataBundleTest(unittest.TestCase):
                            env=bad_env, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('LKLFUSE', r.stderr)
+    def test_lklfuse_is_built_once_and_kept_by_everything_it_is_made_of(self):
+        """The same Linux tree was fetched and built again for every release. A damaged copy, other sources or another compiler build anew."""
+        script = Path(__file__).resolve().parents[2] / 'prototypes/hfs-lkl/build_lklfuse.sh'
+        tools, log = self.tmp / 'cross', self.tmp / 'git-was-asked'
+        tools.mkdir()
+        for name, body in {'fake-gcc': 'echo "gcc ${FAKE_GCC:-14.2}"', 'fake-ld': 'echo "ld 2.44"', 'git': 'echo "$*" >> "$GIT_LOG"; exit 99',
+                           'fake-readelf': '[ "$1" = -h ] && echo "  Machine:   ARM"; exit 0'}.items():
+            (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+            (tools / name).chmod(0o755)
+        env = dict(os.environ, PATH='%s:%s' % (tools, os.environ['PATH']), CROSS_COMPILE='fake-', GIT_LOG=str(log), HOME=str(self.tmp),
+                   LKLFUSE_CACHE=str(self.tmp / 'kept'), BUILD_ROOT=str(self.tmp / 'build'), OUTPUT_ROOT=str(self.tmp / 'lkl-out'))
+        run = lambda what, **more: subprocess.run(['bash', str(script), what], env=dict(env, **more), capture_output=True, text=True)
+        key = run('key').stdout.strip()
+        self.assertRegex(key, r'^[0-9a-f]{16}$')
+        self.assertEqual(len({key, run('key', LKL_REF='another').stdout, run('key', FAKE_GCC='15').stdout, run('key', LIBFUSE_REF='x').stdout}), 4)
+        kept = self.tmp / 'kept' / key
+        kept.mkdir(parents=True)
+        (kept / 'lklfuse').write_bytes(b'the program')
+        (kept / 'lklfuse').chmod(0o755)
+        (kept / 'SHA256SUMS').write_text(hashlib.sha256(b'the program').hexdigest() + '  lklfuse\n')
+        r = run('all')
+        self.assertEqual((r.returncode, log.exists()), (0, False), r.stderr)
+        self.assertEqual((self.tmp / 'lkl-out/bin/lklfuse').read_bytes(), b'the program')
+        for why, more in (('other sources', {'LKL_REF': 'another'}), ('a damaged copy', {})):
+            if not more:
+                (kept / 'lklfuse').write_bytes(b'the progra')
+            self.assertNotEqual(run('all', **more).returncode, 0, why)
+            self.assertTrue(log.exists(), why)
+            log.unlink()
+
+    def test_lklfuse_from_sources_that_lay_there_is_not_kept(self):
+        """fetch takes a tree that is there as it is, whatever it holds: such a program must not go into later releases."""
+        script = Path(__file__).resolve().parents[2] / 'prototypes/hfs-lkl/build_lklfuse.sh'
+        tools = self.tmp / 'cross'
+        tools.mkdir()
+        for name, body in {
+            'fake-gcc': 'echo gcc', 'fake-ld': 'echo ld', 'fake-strip': ':', 'fake-readelf': '[ "$1" = -h ] && echo "  Machine:   ARM"; exit 0',
+            'git': 'for x; do last=$x; done; case " $* " in *" clone "*) mkdir -p "$last/.git" ;; esac',
+            'flock': ':', 'meson': ':', 'ninja': 'mkdir -p "$BUILD_ROOT/sysroot-armhf/lib" "$BUILD_ROOT/sysroot-armhf/include/fuse3"; : > "$BUILD_ROOT/sysroot-armhf/lib/libfuse3.a"; : > "$BUILD_ROOT/sysroot-armhf/include/fuse3/fuse.h"',
+            'make': 'echo program > "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"; chmod 755 "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"',
+        }.items():
+            (tools / name).write_text('#!/bin/sh\n' + body + '\n')
+            (tools / name).chmod(0o755)
+        for there, kept in ((False, 1), (True, 0)):
+            work = self.tmp / ('there' if there else 'empty')
+            if there:
+                (work / 'build/src/lkl-linux/.git').mkdir(parents=True)
+            env = dict(os.environ, PATH='%s:%s' % (tools, os.environ['PATH']), CROSS_COMPILE='fake-', HOME=str(self.tmp),
+                       LKLFUSE_CACHE=str(work / 'kept'), BUILD_ROOT=str(work / 'build'), OUTPUT_ROOT=str(work / 'out'))
+            r = subprocess.run(['bash', str(script), 'all'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual((work / 'out/bin/lklfuse').read_text(), 'program\n')
+            self.assertEqual(len(list(work.glob('kept/*/SHA256SUMS'))), kept, r.stderr)
+
+    def test_apfs_fuse_is_packaged_for_every_gen2_model(self):
+        """Read-only APFS: the edisksd hook runs bin/apfs-fuse on 32-bit Gen-2; AZ04 kernels have no FUSE."""
+        def elf(machine, cls, dynamic):
+            ehsize, phsize = (52, 32) if cls == 1 else (64, 56)
+            hdr = bytearray(ehsize + phsize)
+            hdr[0:4], hdr[4], hdr[5], hdr[6] = b'\x7fELF', cls, 1, 1
+            hdr[16:18] = (2).to_bytes(2, 'little')
+            hdr[18:20] = machine.to_bytes(2, 'little')
+            if cls == 1:
+                hdr[28:32] = ehsize.to_bytes(4, 'little'); hdr[42:44] = phsize.to_bytes(2, 'little'); hdr[44:46] = (1).to_bytes(2, 'little')
+            else:
+                hdr[32:40] = ehsize.to_bytes(8, 'little'); hdr[54:56] = phsize.to_bytes(2, 'little'); hdr[56:58] = (1).to_bytes(2, 'little')
+            hdr[ehsize:ehsize + 4] = (3 if dynamic else 1).to_bytes(4, 'little')  # PT_INTERP vs PT_LOAD
+            return bytes(hdr)
+
+        apfs32 = self.tmp / 'apfs-fuse'
+        apfs32.write_bytes(elf(bdb.EM_ARM, 1, False))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/apfs-fuse').read_bytes(), apfs32.read_bytes())
+                self.assertTrue((src / 'bin/apfs-fuse').stat().st_mode & 0o100)
+                self.assertIn('bin/apfs-fuse', (src / 'SHA256SUMS').read_text())
+        # The hook looks for it at <bundle>/bin/apfs-fuse.
+        hook_c = (bdb.Path(__file__).resolve().parents[1] / 'edisksd-hook/edisksd_hook.c').read_text()
+        self.assertIn('"/data/enginex/bundle/bin/apfs-fuse"', hook_c)
+        self.assertIn('dest=${ENGINEX_CUSTOM:-/data/enginex}', bdb.INSTALL)
+        self.assertIn('for sf_src in bin/* lib/*', bdb.INSTALL)  # extraction stages members one by one
+        self.assertIn('cmp_file', bdb.INSTALL)
+
+        h64_dir = self.tmp / 'h64-apfs'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        apfs64 = h64_dir / 'apfs-fuse'
+        apfs64.write_bytes(elf(bdb.EM_AARCH64, 2, False))
+        # AZ04 ignores one next to --hook and refuses an explicit one: its kernel has no FUSE.
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-apfs64-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertFalse((src / 'bin/apfs-fuse').exists())
+                with self.assertRaises(SystemExit):
+                    self.build(f'out-apfs64-explicit-{prefix}', prefix=prefix, suite=suite64, hook=hook64, apfs_fuse=apfs64)
+        # Wrong architecture, a dynamic binary, or no edisksd hook to run it are refused.
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-a64-on-sclive', prefix='SCLIVE4', apfs_fuse=apfs64)
+        dyn = self.tmp / 'apfs-dyn'
+        dyn.write_bytes(elf(bdb.EM_ARM, 1, True))
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-dyn', prefix='SCLIVE4', apfs_fuse=dyn)
+        with self.assertRaises(SystemExit):
+            self.build('out-apfs-nohook', prefix='SCLIVE4', apfs_fuse=apfs32, no_edisksd_hook=True)
+        # build-release.sh gives the Gen-1 armhf build to the 32-bit Gen-2 bundles; AZ04 kernels have no FUSE.
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        armhf_line = next(l for l in release_sh.splitlines() if '--require-lklfuse' in l)
+        self.assertIn('--apfs-fuse "$APFS_FUSE_PATH"', armhf_line)
+        az04_line = next(l for l in release_sh.splitlines() if 'hooks64/libengine-ui-hook.so' in l and '--ui-packs' in l)
+        self.assertNotIn('--apfs-fuse', az04_line)
+        # Without one next to --hook (or given), the bundle has none, as before.
+        apfs32.unlink()
+        src = self.extract(self.build('out-apfs-none', prefix='SCLIVE4'))
+        self.assertFalse((src / 'bin/apfs-fuse').exists())
+
+    def test_az04_apfs_shadow_is_packaged_only_for_az04_and_only_on_request(self):
+        h64_dir = self.tmp / 'h64-shadow'
+        h64_dir.mkdir()
+        suite64, hook64, ehook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so', h64_dir / 'libedisksd-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        ehook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'ehook'))
+        shadow = self.tmp / 'apfs-shadow'
+        shadow.write_bytes(fake_elf(bdb.EM_AARCH64, b'shadow'))
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-shadow-{prefix}', prefix=prefix, suite=suite64, hook=hook64, apfs_shadow=shadow))
+                self.assertEqual((src / 'bin/apfs-shadow').read_bytes(), shadow.read_bytes())
+                self.assertTrue((src / 'bin/apfs-shadow').stat().st_mode & 0o100)
+                self.assertIn('bin/apfs-shadow', (src / 'SHA256SUMS').read_text())
+                # without the driver the bundle has none: the hook then leaves APFS to the stock mount
+                plain = self.extract(self.build(f'out-noshadow-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertFalse((plain / 'bin/apfs-shadow').exists())
+        # The armhf models use apfs-fuse: an explicit --apfs-shadow is refused, one next to --hook is ignored.
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-armhf', prefix='SCLIVE4', apfs_shadow=shadow)
+        (self.tmp / 'libedisksd-hook.so').write_bytes(fake_elf(bdb.EM_ARM, b'ehook'))
+        self.assertFalse((self.extract(self.build('out-shadow-armhf-ignored', prefix='SCLIVE4')) / 'bin/apfs-shadow').exists())
+        (self.tmp / 'libedisksd-hook.so').unlink()
+        # Wrong architecture, a dynamic binary and a bundle without the edisksd hook are refused.
+        shadow.write_bytes(fake_elf(bdb.EM_ARM, b'shadow'))
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-arch', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        shadow.write_bytes(dynamic_elf64())
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-dyn', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        shadow.write_bytes(fake_elf(bdb.EM_AARCH64, b'shadow'))
+        ehook64.unlink()
+        with self.assertRaises(SystemExit):
+            self.build('out-shadow-nohook', prefix='PRIME4G2', suite=suite64, hook=hook64, apfs_shadow=shadow)
+        # build-release.sh builds and packages apfs-shadow on the AZ04 line only (off by default at runtime).
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertIn('./cmd/apfs-shadow', release_sh)
+        az04_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks64/libengine-ui-hook.so"' in l)
+        armhf_line = next(l for l in release_sh.splitlines() if '--hook "$WORK/hooks32/libengine-ui-hook.so"' in l)
+        self.assertIn('$APFS_SHADOW_ARG', az04_line)
+        self.assertNotIn('APFS_SHADOW', armhf_line)
+
     def test_aacenc_is_packaged_for_every_gen2_model(self):
         # The live stream's SHOUTcast mode runs bin/enginex-aacenc next to the suite (tools/aacenc).
         enc = self.tmp / 'enginex-aacenc'
@@ -336,6 +535,53 @@ class DataBundleTest(unittest.TestCase):
         self.assertIn('--aacenc "$WORK/hooks32/enginex-aacenc"', release_sh)
         self.assertIn('--aacenc "$WORK/hooks64/enginex-aacenc"', release_sh)
         self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-aacenc"', release_sh)
+
+    def test_avdec_is_packaged_for_every_gen2_model(self):
+        # All-format streaming analysis runs bin/enginex-avdec next to the suite (tools/avdec).
+        dec = self.tmp / 'enginex-avdec'
+        dec.write_bytes(fake_elf(bdb.EM_ARM, b'avdec'))
+        for prefix in ('SCLIVE4', 'SCLIVE2', 'PRIME4PLUS', 'PRIMEGOPLUS', 'MIXSTREAMPROPLUS', 'MIXSTREAMPROGO'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), dec.read_bytes())
+                self.assertTrue((src / 'bin/enginex-avdec').stat().st_mode & 0o100)
+                self.assertIn('bin/enginex-avdec', (src / 'SHA256SUMS').read_text())
+        h64_dir = self.tmp / 'h64-avdec'
+        h64_dir.mkdir()
+        suite64, hook64 = h64_dir / 'suite64', h64_dir / 'libengine-ui-hook.so'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        hook64.write_bytes(fake_elf(bdb.EM_AARCH64, b'hook'))
+        (h64_dir / 'enginex-avdec').write_bytes(fake_elf(bdb.EM_AARCH64, b'avdec64'))
+        for prefix in ('PRIME4G2', 'SYSTEMONE'):
+            with self.subTest(prefix=prefix):
+                src = self.extract(self.build(f'out-avdec-{prefix}', prefix=prefix, suite=suite64, hook=hook64))
+                self.assertEqual((src / 'bin/enginex-avdec').read_bytes(), (h64_dir / 'enginex-avdec').read_bytes())
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-wrong', prefix='PRIME4G2', suite=suite64, hook=hook64, avdec=dec)
+        with self.assertRaises(SystemExit):
+            self.build('out-avdec-missing', prefix='SCLIVE4', avdec=self.tmp / 'nonexistent')
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertIn('--avdec "$WORK/hooks32/enginex-avdec"', release_sh)
+        self.assertIn('--avdec "$WORK/hooks64/enginex-avdec"', release_sh)
+        self.assertIn('"$STAGE/usr/local/lib/enginex/enginex-avdec"', release_sh)
+
+    def test_avdec_stereo_modes_ship_in_every_avdec_build(self):
+        """Track Gain on Load measures loudness on the stereo mix (--stereo, --framed-stereo). Every avdec that ships (Gen-1
+        rootfs, Gen-2 armhf bundle, AZ04 bundle) is built from the one source by tools/avdec/build.sh, so the modes are in all of
+        them; fails if a build path stops using that source, or the source loses a mode the analyzer asks for."""
+        root = bdb.Path(__file__).resolve().parents[2]
+        src = (root / 'tools/avdec/enginex-avdec.c').read_text()
+        for mode in ('--stereo', '--framed-stereo', '--framed'):
+            self.assertIn('"%s"' % mode, src)
+        build_sh = (root / 'tools/avdec/build.sh').read_text()
+        self.assertIn('-o "$out" enginex-avdec.c', build_sh)
+        release_sh = (bdb.Path(__file__).resolve().parent / 'build-release.sh').read_text()
+        self.assertEqual(release_sh.count('sh tools/avdec/build.sh'), 2)     # armhf once (Gen-1 and Gen-2 armhf), aarch64 once (AZ04)
+        self.assertIn('OUT=$WORK/enginex-avdec sh tools/avdec/build.sh', release_sh)
+        self.assertIn('OUT=$WORK/hooks64/enginex-avdec sh tools/avdec/build.sh', release_sh)
+        self.assertIn('cp "$WORK/enginex-avdec" "$WORK/hooks32/enginex-avdec"', release_sh)   # the armhf one is the Gen-2 armhf bundle's too
+        analyzer = (root / 'pkg/analyzer/avdec.go').read_text()
+        self.assertIn('"--framed-stereo"', analyzer)
 
     def test_no_edisksd_hook_option_leaves_the_mount_hook_out(self):
         edisksd = self.tmp / 'libedisksd-hook.so'  # would be found next to --hook
@@ -655,6 +901,142 @@ class DataBundleTest(unittest.TestCase):
         self.assertTrue((dest / 'ui/packs/a/Main.qml').exists())
         self.assertFalse((dest / 'bundle').exists())
 
+    def run_boot_tidal(self, script, accounts, prelude=''):
+        # The real generated account section and its settings guard, without systemd.
+        text = script.read_text()
+        fragment = text[text.index('# Seed /data/StreamingAccounts.json'):text.index('# #160: record')]
+        env = dict(self.env, ENGINEX_STREAMING_ACCOUNTS=str(accounts), ENGINEX_CUSTOM=str(self.tmp))
+        shell = 'set -eu\ndest=$ENGINEX_CUSTOM\nsafe_mode() { return 1; }\nhook_off() { return 1; }\n' + prelude + fragment
+        subprocess.run(['sh', '-c', shell], env=env, check=True, capture_output=True)
+
+    def test_gen2_boot_tidal_edits_just_one_account(self):
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        other = json.dumps({'provider': 'Other', 'display': 'quote " and } and ,'})
+        login = json.dumps({'accessToken': 'real-a'})
+        cases = (json.dumps({'Other': other, 'TIDAL': ''}),
+                 json.dumps({'Other': login, 'TIDAL': '{}'}),
+                 '{"TIDAL":\n   null, "Other": "kept"}',
+                 json.dumps({'Other': other}), '{}')
+        for doc in cases:
+            with self.subTest(document=doc):
+                accounts.write_text(doc)
+                accounts.chmod(0o600)
+                self.run_boot_tidal(script, accounts)
+                try:
+                    actual = json.loads(accounts.read_text())
+                except ValueError:
+                    self.fail('invalid top-level account JSON after boot')
+                self.assertEqual(json.loads(actual.pop('TIDAL')).get('accessToken'), 'enginex')
+                expected = json.loads(doc)
+                expected.pop('TIDAL', None)
+                self.assertEqual(actual, expected)
+                self.assertEqual(accounts.stat().st_mode & 0o777, 0o600)
+        for doc in (json.dumps({'TIDAL': login}), json.dumps({'TIDAL': json.dumps({'refreshToken': 'real-r'})}),
+                    '{"TIDAL":{"unknown":true}}', '{"TIDAL":null,"TIDAL":""}'):
+            with self.subTest(document=doc):
+                accounts.write_text(doc)
+                self.run_boot_tidal(script, accounts)
+                self.assertEqual(accounts.read_text(), doc)
+
+    def test_451_boot_leaves_a_parked_tidal_stand_in_to_the_guard(self):
+        """#451: engine-ui-guard parks the stand-in without tokens at a power-off or reboot from the deck
+        (ui/.tidal-parked), because the next boot starts the stock Engine first and that Engine would send
+        the tokens to TIDAL and sign the account out. boot-activate runs inside that first stock run (the
+        ALSA hook) and must not give the tokens back; engine-ui-guard pre does, before the hooked Engine.
+        An entry whose tokens a sign-out emptied counts as having none, as in the guard."""
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        compact = lambda o: json.dumps(o, separators=(',', ':'))
+        parked = compact({'Beatport': compact({'provider': 'Beatport', 'accessToken': 'real-b'}),
+                          'TIDAL': compact({'provider': 'TIDAL', 'providerType': 'TIDAL'})})
+        marker = self.tmp / 'ui/.tidal-parked'
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        accounts.write_text(parked)
+        self.run_boot_tidal(script, accounts)
+        self.assertEqual(accounts.read_text(), parked, 'boot-activate restored the parked stand-in during the stock run')
+        self.assertTrue(marker.exists(), 'the marker is the guard\'s to clear')
+        marker.unlink()
+        for name, tokens in (('empty', {'accessToken': '', 'refreshToken': ''}), ('null', {'accessToken': None, 'refreshToken': None})):
+            with self.subTest(emptied=name):
+                accounts.write_text(compact({'TIDAL': compact({'provider': 'TIDAL', 'providerType': 'TIDAL', **tokens})}))
+                self.run_boot_tidal(script, accounts)
+                self.assertEqual(json.loads(json.loads(accounts.read_text())['TIDAL']).get('accessToken'), 'enginex')
+        accounts.write_text(parked)  # no marker: a token-less entry is seeded as before
+        self.run_boot_tidal(script, accounts)
+        self.assertEqual(json.loads(json.loads(accounts.read_text())['TIDAL']).get('accessToken'), 'enginex')
+
+    def test_boot_activate_settings_schema_2_turns_the_old_auto_default_into_official_once(self):
+        """clean-state lane: second generation (armhf and AZ04, one boot-activate.sh). 5.3.0.5 to 5.4.0.1 saved
+        stems_target=auto, their default, with every save; with it the hook hands Engine's own Stems processor over
+        to EngineX's fallback chain. boot-activate turns it into official once (settings schema 2), before the hooked
+        Engine, and logs it; an Auto chosen afterwards stays."""
+        text = (self.extract(self.build()) / 'boot-activate.sh').read_text()
+        fragment = text[text.index('migrate_settings_schema() {'):text.index('# The guard belongs to this invocation')]
+        dest = self.tmp / 'schema/enginex'
+        ui = dest / 'ui'
+        ui.mkdir(parents=True)
+        conf = ui / 'settings.conf'
+        old = 'lang=en\nstems_target=auto\nplayhead=0.33000001311302185\n'
+        conf.write_text(old)
+        log_bin = self.tmp / 'logger-bin'
+        log_bin.mkdir()
+        logged = self.tmp / 'logger.log'
+        (log_bin / 'logger').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$LOGGER_LOG"\n')
+        (log_bin / 'logger').chmod(0o755)
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), LOGGER_LOG=str(logged), PATH=f"{log_bin}:{self.env['PATH']}")
+        run = lambda: subprocess.run(['sh', '-c', 'set -eu\ndest=$ENGINEX_CUSTOM\n' + fragment], env=env,
+                                     capture_output=True, text=True, check=True)
+        said = 'Stems processing was Auto, the default 5.3.0.5 to 5.4.0.1 saved; now Official (Engine), once (settings schema 2)'
+        r = run()
+        self.assertEqual(conf.read_text(), old.replace('stems_target=auto', 'stems_target=official'))
+        self.assertIn('boot-activate: enginex-settings: ' + said, r.stderr)
+        self.assertIn(said, logged.read_text())
+        self.assertEqual((ui / '.settings-schema').read_text(), '2\n')
+        conf.write_text(old)  # Auto chosen again
+        r = run()
+        self.assertEqual(conf.read_text(), old)
+        self.assertEqual(r.stderr, '')
+        (ui / '.settings-schema').unlink()
+        conf.write_text(old.replace('auto', 'lan'))
+        run()
+        self.assertEqual(conf.read_text(), old.replace('auto', 'lan'))
+
+    def test_451_uninstall_removes_a_parked_tidal_stand_in(self):
+        """#451: uninstalled while engine-ui-guard had the stand-in parked, the token-less stand-in stayed and
+        stock Engine showed an extra TIDAL Profile entry. With the marker it is ours to remove; without the
+        marker the same token-less value may be the DJ's own Profile entry and stays."""
+        parked = '"TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"providerType\\":\\"TIDAL\\"}"'
+        other = '"Beatport": "{\\"provider\\":\\"Beatport\\",\\"accessToken\\":\\"real-b\\"}"'
+        text = '{\n    %s,\n    %s\n}\n' % (parked, other)
+        src = self.extract(self.build())
+        for marked in (True, False):
+            with self.subTest(marker=marked):
+                root = self.tmp / ('parked-%s' % marked)
+                dest, alsa = root / 'enginex', root / 'system/var-lib/alsa/conf.d'
+                self.sh(src / 'install.sh', dest, alsa_dest=alsa)
+                if marked:
+                    (dest / 'ui/.tidal-parked').touch()
+                accounts = root / 'StreamingAccounts.json'
+                accounts.write_text(text)
+                env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+                       'ENGINEX_STREAMING_ACCOUNTS': str(accounts)}
+                subprocess.run(['sh', str(dest / 'bundle/uninstall.sh')], env=env, capture_output=True, text=True, check=True)
+                if marked:
+                    self.assertEqual(set(json.loads(accounts.read_text())), {'Beatport'}, accounts.read_text())
+                    self.assertFalse((dest / 'ui/.tidal-parked').exists())
+                else:
+                    self.assertEqual(accounts.read_text(), text)
+
+    def test_gen2_boot_tidal_short_write_keeps_the_original(self):
+        script = self.extract(self.build()) / 'boot-activate.sh'
+        accounts = self.tmp / 'accounts.json'
+        accounts.write_text('{}')
+        self.run_boot_tidal(script, accounts, "printf() { command printf '{'; return 0; }\n")
+        self.assertEqual(accounts.read_text(), '{}')
+        self.assertEqual(list(self.tmp.glob('accounts.json.tmp*')), [])
+
     def test_uninstall_removes_the_stand_in_tidal_account_and_both_alsa_files(self):
         # BH2-A7-11: boot-activate.sh's stand-in TIDAL account stayed in /data/StreamingAccounts.json
         # (stock Engine then shows TIDAL signed in and every request fails), and so did the ALSA
@@ -673,6 +1055,8 @@ class DataBundleTest(unittest.TestCase):
             'one-line': ('{\n    %s,%s}\n' % (standin, other), {'Beatport'}),
             'compact': ('{%s,%s}' % (other, standin.replace('": "', '":"')), {'Beatport'}),
             'real-login': ('{\n    %s,\n    %s\n}\n' % (real, other), {'TIDAL', 'Beatport'}),
+            'real-prefix': ('{%s,%s}' % (standin.replace('enginex', 'enginex-live'), other), {'TIDAL', 'Beatport'}),
+            'split-standin': ('{%s,%s}' % (standin.replace(': ', ':\n '), other), {'Beatport'}),
             'no-tidal': ('{\n    %s\n}\n' % other, {'Beatport'}),
         }
         import json
@@ -695,7 +1079,7 @@ class DataBundleTest(unittest.TestCase):
                 self.assertEqual(set(left), set(want), accounts.read_text())
                 if name == 'real-login':
                     self.assertIn('a-real-token', left['TIDAL'])
-                if name in ('real-login', 'no-tidal'):
+                if name in ('real-login', 'real-prefix', 'no-tidal'):
                     self.assertEqual(accounts.read_text(), text)
                 self.assertFalse((used / '99-enginex.conf').exists())
                 self.assertFalse((unused / '99-enginex.conf').exists(), 'the ALSA file of the unused directory stayed')
@@ -878,7 +1262,7 @@ exec REAL "$@"
                                            for line in sums.read_text().splitlines()))
                     if fault == 'checksum': (source / 'version.txt').write_text('damaged\n')
                     shims = root / 'bin'; shims.mkdir()
-                    (shims / 'cp').write_text('#!/bin/sh\ncase "$FAULT:$1" in copy:-R|metadata:version.txt) exit 17 ;; esac\nexec ' + shutil.which('cp') + ' "$@"\n')
+                    (shims / 'cp').write_text('#!/bin/sh\ncase "$FAULT:$1" in copy:-p|metadata:version.txt) exit 17 ;; esac\nexec ' + shutil.which('cp') + ' "$@"\n')
                     (shims / 'mv').write_text('#!/bin/sh\nif [ "$FAULT" = power-cut ]; then case "$1" in */.bundle.*/ui/packs) kill -KILL "$PPID"; exit 1 ;; esac; fi\nexec ' + shutil.which('mv') + ' "$@"\n')
                     for shim in shims.iterdir(): shim.chmod(0o755)
                     env = {**self.env, 'PATH': str(shims) + ':' + self.env['PATH'], 'FAULT': fault}
@@ -902,6 +1286,323 @@ exec REAL "$@"
                     self.assertEqual((previous / 'bundle/lib/libengine-ui-hook.so').read_bytes(), fake_elf(bdb.EM_ARM, old_func.encode()))
                     if layout == 'alias': self.assertEqual(os.readlink(previous), 'enginex')
                     else: self.assertTrue(previous.is_dir() and not previous.is_symlink())
+
+    def test_install_extracts_unchanged_members_as_hardlinks(self):
+        """The staged generation links an unchanged suite member before the old tree moves.
+
+        The mv shim stops at the old-bundle move, while both names still exist;
+        origin/main has no link and fails this assertion.
+        """
+        first = self.extract(self.build('dedupe-a'))
+        dest, alsa = self.tmp / 'dedupe-deck', self.tmp / 'dedupe-alsa'
+        self.sh(first / 'install.sh', dest, alsa_dest=alsa)
+        second = self.extract(self.build('dedupe-b'))
+        marker = self.tmp / 'dedupe-marker'
+        failed = self.tmp / 'dedupe-failed'
+        real_mv = shutil.which('mv')
+        shim_dir = self.tmp / 'dedupe-shim'
+        shim_dir.mkdir()
+        (shim_dir / 'mv').write_text(
+            '#!/bin/sh\n'
+            f'case "$1" in {dest}/bundle)\n'
+            f'  p=$(find {dest}/.bundle.*/bundle/bin/enginex-suite -type f -print -quit 2>/dev/null)\n'
+            f'  if [ -n "$p" ] && [ "$(stat -c %h "$p" 2>/dev/null || echo 0)" -gt 1 ]; then touch {marker}; else touch {failed}; fi\n'
+            '  exit 1 ;;\n'
+            'esac\n'
+            f'exec {real_mv} "$@"\n')
+        (shim_dir / 'mv').chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'PATH': str(shim_dir) + ':' + self.env['PATH']}
+        res = subprocess.run(['sh', str(second / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertTrue(marker.exists(), res.stderr)
+        self.assertFalse(failed.exists(), res.stderr)
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.1.1\n')
+
+    def ui_tar_meta(self, files, name):
+        """A UI tarball whose members carry their own (data, mode, mtime)."""
+        path = self.tmp / name
+        with tarfile.open(path, 'w:gz') as t:
+            for n, (data, mode, mtime) in files.items():
+                info = tarfile.TarInfo(n)
+                info.size, info.mode, info.mtime = len(data), mode, mtime
+                t.addfile(info, io.BytesIO(data))
+        return path
+
+    def install_pair(self, case, ui_a, ui_b, shims=None, extra_env=None, between=None, **build_b):
+        """Install generation A, record its inodes, then run B's install.sh with optional PATH shims."""
+        dest, alsa = self.tmp / case, self.tmp / (case + '-alsa')
+        self.sh(self.extract(self.build(case + '-a', ui_packs=ui_a)) / 'install.sh', dest, alsa_dest=alsa)
+        if between:
+            between(dest)
+        inodes = {str(q.relative_to(dest)): q.stat().st_ino for q in dest.rglob('*') if q.is_file() and not q.is_symlink()}
+        src = self.extract(self.build(case + '-b', **{'version': '5.3.0.2', 'ui_packs': ui_b, **build_b}))
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa), **(extra_env or {})}
+        if shims:
+            shim_dir = self.tmp / (case + '-shims')
+            shim_dir.mkdir()
+            for tool, body in shims.items():
+                (shim_dir / tool).write_text('#!/bin/sh\n' + body + f'\nexec {shutil.which(tool)} "$@"\n')
+                (shim_dir / tool).chmod(0o755)
+            env['PATH'] = f"{shim_dir}:{env['PATH']}"
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        return dest, inodes, res
+
+    def many_ui(self):
+        files = {f'packs/a/f{i:03}.qml': f'Item {{ {i} }}\n'.encode() for i in range(300)}
+        files['icons/x.svg'] = b'<svg/>'
+        changed = {n: (b'Item { changed }\n' if n.endswith(('0.qml', '5.qml')) else d) for n, d in files.items()}
+        return files, changed
+
+    def assert_many_ui(self, dest, inodes, files, changed, linked=True):
+        for n, data in changed.items():
+            got = dest / 'ui' / n
+            self.assertEqual(got.read_bytes(), data, n)
+            if not linked:
+                continue
+            if data == files[n]:
+                self.assertEqual(got.stat().st_ino, inodes['ui/' + n], n + ' was rewritten, not linked')
+            else:
+                self.assertNotEqual(got.stat().st_ino, inodes['ui/' + n], n + ' still the old inode')
+        self.assertEqual((dest / 'ui/.pack-version').read_text(), '5.3.0.2\n')
+
+    def test_451_ui_extraction_reads_the_archive_a_bounded_number_of_times(self):
+        """#451: the r5 extractor ran tar once or twice per UI member (2,121 on SYSTEM ONE)."""
+        files, changed = self.many_ui()
+        # With room to spare the pack is one plain extraction (unchanged files are not linked: the old
+        # generation is deleted at the commit anyway); short of room it is the chunked link tree.
+        for case, env, most in (('whole', {}, 2), ('chunked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'}, 3)):
+            with self.subTest(case=case):
+                log = self.tmp / f'tar-calls-{case}.log'
+                dest, inodes, res = self.install_pair(
+                    'tar-' + case, self.ui_tar(files, f'calls-a-{case}.tar.gz'), self.ui_tar(changed, f'calls-b-{case}.tar.gz'),
+                    shims={'tar': f'printf "%s\\n" "$*" >> {log}'}, extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                calls = log.read_text().splitlines()
+                # One listing, then one pass for the whole pack, or one per chunk:
+                # 301 one-block files make two 256-block chunks.
+                self.assertLessEqual(len(calls), most, calls[:6])
+                self.assertEqual(any(' -T ' in c for c in calls), case == 'chunked', calls)
+                self.assert_many_ui(dest, inodes, files, changed, linked=case == 'chunked')
+
+    def test_451_small_data_extracts_the_ui_in_chunks(self):
+        """Without room for the whole pack plus 32 MiB, the extraction goes chunk by chunk."""
+        files, changed = self.many_ui()
+        log = self.tmp / 'tar-small.log'
+        df = 'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nscratch 100000 80000 20000 80% /\\n"; exit 0'
+        dest, inodes, res = self.install_pair(
+            'small', self.ui_tar(files, 'small-a.tar.gz'), self.ui_tar(changed, 'small-b.tar.gz'),
+            shims={'tar': f'printf "%s\\n" "$*" >> {log}', 'df': df})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(sum(' -T ' in c for c in calls), 2, calls)
+        self.assert_many_ui(dest, inodes, files, changed)
+
+    def test_451_ui_dedupe_is_exact_across_chunk_boundaries(self):
+        """One-block chunks: every file is its own tar pass; links, copies and new files all land right."""
+        a = {'packs/a/same.qml': b'same', 'packs/a/gone.qml': b'gone', 'packs/b/edit.qml': b'v1',
+             'packs/b/mode.qml': b'mode', 'icons/x.svg': b'<svg/>'}
+        b = {'packs/a/same.qml': b'same', 'packs/b/edit.qml': b'v2', 'packs/b/mode.qml': b'mode',
+             'packs/c/new.qml': b'new', 'icons/x.svg': b'<svg/>'}
+        meta = lambda files, modes={}: {n: (d, modes.get(n, 0o644), 1700000000) for n, d in files.items()}
+        dest, inodes, res = self.install_pair(
+            'chunks', self.ui_tar_meta(meta(a), 'chunks-a.tar.gz'),
+            self.ui_tar_meta(meta(b, {'packs/b/mode.qml': 0o755}), 'chunks-b.tar.gz'),
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '1'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        ui = dest / 'ui'
+        self.assertEqual(sorted(str(q.relative_to(ui)) for q in (ui / 'packs').rglob('*') if q.is_file()),
+                         ['packs/a/same.qml', 'packs/b/edit.qml', 'packs/b/mode.qml', 'packs/c/new.qml'])
+        for n, data in b.items():
+            self.assertEqual((ui / n).read_bytes(), data, n)
+        self.assertEqual((ui / 'packs/a/same.qml').stat().st_ino, inodes['ui/packs/a/same.qml'])
+        self.assertEqual((ui / 'icons/x.svg').stat().st_ino, inodes['ui/icons/x.svg'])
+        # Same bytes, new mode: a fresh file with the archive's mode, never the old inode.
+        self.assertNotEqual((ui / 'packs/b/mode.qml').stat().st_ino, inodes['ui/packs/b/mode.qml'])
+        self.assertEqual((ui / 'packs/b/mode.qml').stat().st_mode & 0o7777, 0o755)
+        self.assertEqual([q.name for q in dest.iterdir() if q.name.startswith(('.bundle.', '.install-'))], [])
+
+    def test_451_failed_link_falls_back_to_a_copy(self):
+        """A refused hard link (another filesystem, a link limit) costs space, not the update."""
+        log = self.tmp / 'ln-calls.log'
+        dest, inodes, res = self.install_pair(
+            'no-link', self.ui, self.ui, shims={'ln': f'printf "%s\\n" "$*" >> {log}; exit 1',
+                                                'cp': f'case "$1" in -al) printf "cp %s\\n" "$*" >> {log}; exit 1 ;; esac'},
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '256'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('enginex-suite', log.read_text(), 'no hard link of a bundle member was attempted')
+        self.assertIn('cp -al', log.read_text(), 'no UI link tree was attempted')
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.2\n')
+        for rel, data in (('bundle/bin/enginex-suite', self.suite_bytes), ('bundle/lib/libengine-ui-hook.so', self.hook_bytes),
+                          ('ui/packs/a/Main.qml', b'Item {}'), ('ui/icons/x.svg', b'<svg/>')):
+            got = dest / rel
+            self.assertEqual(got.read_bytes(), data, rel)
+            self.assertNotEqual(got.stat().st_ino, inodes[rel], rel + ' should be a fresh copy')
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').stat().st_mode & 0o777, 0o755)
+
+    def test_451_partly_linked_ui_tree_extracts_what_is_missing(self):
+        """cp -al that stops halfway: the files it linked stay linked, the rest are extracted."""
+        dest, inodes, res = self.install_pair(
+            'half-link', self.ui, self.ui,
+            shims={'cp': f'case "$1:$2" in -al:*/.bundle.*) ;; -al:*) {shutil.which("cp")} "$@"; find "$3" -name "*.svg" -exec rm -f {{}} +; exit 1 ;; esac'},
+            extra_env={'ENGINEX_UI_CHUNK_BLOCKS': '256'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'ui/packs/a/Main.qml').stat().st_ino, inodes['ui/packs/a/Main.qml'])
+        self.assertNotEqual((dest / 'ui/icons/x.svg').stat().st_ino, inodes['ui/icons/x.svg'])
+        self.assertEqual((dest / 'ui/icons/x.svg').read_bytes(), b'<svg/>')
+
+    def test_451_update_with_a_changed_suite_over_an_installed_one(self):
+        """Every real update changes enginex-suite; the unchanged hook is linked, the suite copied.
+
+        32e86605c read $? after an if without else (always 0) and failed every such update.
+        """
+        new_suite = self.tmp / 'enginex-suite-b'
+        new_suite.write_bytes(fake_elf(bdb.EM_ARM, b'suite v2'))
+        dest, inodes, res = self.install_pair('suite-v2', self.ui, self.ui, suite=new_suite)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').read_bytes(), fake_elf(bdb.EM_ARM, b'suite v2'))
+        self.assertEqual((dest / 'bundle/bin/enginex-suite').stat().st_mode & 0o777, 0o755)
+        self.assertEqual((dest / 'bundle/lib/libengine-ui-hook.so').stat().st_ino, inodes['bundle/lib/libengine-ui-hook.so'])
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.2\n')
+
+    def test_451_ui_link_tree_never_writes_through_installed_symlinks(self):
+        """A symlink in the installed UI (file or directory) is replaced by the archive's file, never followed."""
+        outside = self.tmp / 'outside'
+        (outside / 'dir').mkdir(parents=True)
+        (outside / 'Main.qml').write_bytes(b'Item {}')
+        (outside / 'dir/x.qml').write_bytes(b'keep me')
+
+        def plant(dest):
+            main = dest / 'ui/packs/a/Main.qml'
+            main.unlink()
+            main.symlink_to(outside / 'Main.qml')
+            (dest / 'ui/packs/b').symlink_to(outside / 'dir')
+        ui = self.ui_tar({'packs/a/Main.qml': b'Item {}', 'packs/b/x.qml': b'new x', 'icons/x.svg': b'<svg/>'}, 'sym-b.tar.gz')
+        for case, env in (('whole', {}), ('linked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'})):
+            with self.subTest(case=case):
+                dest, _, res = self.install_pair('symlinks-' + case, self.ui, ui, between=plant, extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                for rel, data in (('packs/a/Main.qml', b'Item {}'), ('packs/b/x.qml', b'new x')):
+                    got = dest / 'ui' / rel
+                    self.assertFalse(got.is_symlink() or got.parent.is_symlink(), rel)
+                    self.assertEqual(got.read_bytes(), data, rel)
+                self.assertEqual((outside / 'Main.qml').read_bytes(), b'Item {}')
+                self.assertEqual((outside / 'dir/x.qml').read_bytes(), b'keep me')
+                self.assertEqual((outside / 'Main.qml').stat().st_nlink, 1)
+
+    def test_451_power_cut_never_publishes_unsynced_files(self):
+        """#451: a failed or interrupted SYSTEM ONE update came back as the stock Engine.
+
+        ext4 commits a new file's name within seconds but its data only on writeback, so a power
+        cut can leave the rollback copy of the ALSA file, the loader hook, or the new bundle as
+        names with no data; the next boot then restores an empty ALSA file or loads an empty hook.
+        Each publishing step must come after a sync of what it publishes: the rollback record
+        (.install-old), the loader hook the ALSA file is switched to, and the new generation before
+        the commit gives up the previous one. 1e4926e27 never syncs.
+        """
+        log = self.tmp / 'durable.log'
+        ui_b = self.ui_tar({'packs/a/Main.qml': b'Item { B }', 'icons/x.svg': b'<svg/>'}, 'durable-b.tar.gz')
+        dest, _, res = self.install_pair('durable', self.ui, ui_b, shims={
+            'sync': f'echo sync >> {log}',
+            'mv': f'echo "mv $*" >> {log}',
+            'cp': f'echo "cp $*" >> {log}'})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = log.read_text().splitlines()
+
+        def first(pred, what):
+            for i, line in enumerate(lines):
+                if pred(line):
+                    return i
+            self.fail(f'no {what} in {lines}')
+        publish = first(lambda l: l.startswith('mv ') and l.endswith('/.install-old') and '/rollback ' in l, 'rollback publish')
+        record = max(i for i, l in enumerate(lines[:publish]) if l.startswith('cp ') and '/rollback/' in l)
+        loader = first(lambda l: l.startswith('mv ') and '.libengine-ui-hook.so.new' in l, 'loader publish')
+        switch = first(lambda l: l.startswith('mv ') and '.99-enginex.conf.new' in l, 'ALSA switch')
+        commit = first(lambda l: l.startswith('mv ') and l.endswith('/.install-done'), 'commit')
+        self.assertIn('sync', lines[record + 1:publish], 'rollback record published before it was synced')
+        self.assertLess(loader, switch)
+        self.assertIn('sync', lines[loader + 1:switch], 'ALSA file switched to a loader hook that was not synced')
+        last_write = max(i for i, l in enumerate(lines[:commit]) if l.startswith(('mv ', 'cp ')))
+        self.assertIn('sync', lines[last_write + 1:commit], 'committed before the new generation was synced')
+        self.assertEqual((dest / 'ui/packs/a/Main.qml').read_bytes(), b'Item { B }')
+
+    def test_451_interrupted_rollback_keeps_a_hook_reachable(self):
+        """#451: a failed SYSTEM ONE update came back as the stock Engine.
+
+        A step after the final ALSA write fails (as ENOSPC does), the trap's swap_undo moves the
+        new bundle aside, and a power cut or kill lands before the old one is back. On 1e4926e27
+        the ALSA file then named <dest>/bundle/lib/libengine-ui-hook.so, which no longer existed:
+        Engine loads no hook, boot-activate never runs, the deck is stock. The ALSA file must name
+        a hook that exists, and the next boot's swap_undo must bring back generation A.
+        """
+        root = self.tmp / 'bridge-root'
+        data = root / 'data'
+        dest, alsa = data / 'enginex', data / 'system/var-lib/alsa/conf.d'
+        self.sh(self.extract(self.build('bridge-a')) / 'install.sh', dest, alsa_dest=alsa)
+        src = self.extract(self.build('bridge-b', version='5.3.0.2'))
+        shims = self.tmp / 'bridge-shims'
+        shims.mkdir()
+        (shims / 'cp').write_text('#!/bin/sh\ncase "$1:$2" in version.txt:*/ui/.pack-version) echo "No space left on device" >&2; exit 28 ;; esac\n'
+                                  f'exec {shutil.which("cp")} "$@"\n')
+        (shims / 'mv').write_text('#!/bin/sh\n'
+                                  f'if [ "$1" = "{dest}/bundle" ] && [ "$2" = "{dest}/bundle.undo" ]; then\n'
+                                  f'    {shutil.which("mv")} "$@"; kill -KILL $PPID; exit 0\n'
+                                  'fi\n'
+                                  f'exec {shutil.which("mv")} "$@"\n')
+        for s in shims.iterdir():
+            s.chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa), 'PATH': f"{shims}:{self.env['PATH']}"}
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertFalse((dest / 'bundle').exists(), 'the fault did not land in the rollback gap')
+
+        def hook_named():
+            conf = (alsa / '99-enginex.conf').read_text()
+            lib = conf.split('lib "', 1)[1].split('"', 1)[0]
+            if lib.startswith('/data/enginex/'):
+                lib = str(dest) + lib[len('/data/enginex'):]
+            return Path(lib)
+        lib = hook_named()
+        self.assertTrue(lib.is_file() and lib.stat().st_size > 0,
+                        f'after the cut the ALSA file names {lib}, which is missing: stock Engine')
+        self.assertTrue((dest / '.install-old/bundle/boot-activate.sh').is_file())
+
+        # The next boot: the hook runs .install-old's boot-activate, whose first step is swap_undo.
+        boot = self.tmp / 'bridge-boot.sh'
+        boot.write_text('set -eu\ndest=$1\nsrc=\n' + bdb.SPACE_HELPERS + '\n' + bdb.SWAP_UNDO + '\nswap_undo\n')
+        res = subprocess.run(['sh', str(boot), str(dest)], env=self.env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'bundle/version.txt').read_text(), '5.3.0.1.1\n')
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.1.1\n')
+        self.assertEqual(hook_named(), dest / 'bundle/lib/libengine-ui-hook.so')
+        self.assertTrue(hook_named().is_file())
+        self.assertEqual(sorted(p.name for p in dest.iterdir() if p.name.startswith(('.install-', '.boot-loader', 'bundle.'))), [])
+        self.assertEqual(sorted(p.name for p in alsa.iterdir()), ['99-enginex.conf'])
+
+    def test_451_extracted_ui_files_keep_archive_mode_and_mtime(self):
+        """Changed and new UI files come out of the archive with its mode and mtime, not 0644 and now."""
+        a = {'packs/a/Main.qml': (b'Item {}', 0o644, 1600000000)}
+        b = {'packs/a/Main.qml': (b'Item { B }', 0o600, 1650000000),
+             'packs/a/tool.sh': (b'#!/bin/sh\n', 0o755, 1660000000),
+             'icons/x.svg': (b'<svg/>', 0o640, 1670000000)}
+        for case, env in (('whole', {}), ('linked', {'ENGINEX_UI_CHUNK_BLOCKS': '256'})):
+            with self.subTest(case=case):
+                dest, _, res = self.install_pair('meta-' + case, self.ui_tar_meta(a, f'meta-a-{case}.tar.gz'),
+                                                 self.ui_tar_meta(b, f'meta-b-{case}.tar.gz'), extra_env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                for n, (data, mode, mtime) in b.items():
+                    st = (dest / 'ui' / n).stat()
+                    self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
+                    self.assertEqual(oct(st.st_mode & 0o7777), oct(mode), n)
+                    self.assertEqual(int(st.st_mtime), mtime, n)
+
+    def test_451_unusual_ui_names_take_the_single_extraction(self):
+        """Names xargs or tar -T would split or glob skip the dedupe and still install whole."""
+        files = {'packs/a/Main.qml': b'Item {}', 'packs/a/My File [1].qml': b'Item { spaced }', 'icons/x.svg': b'<svg/>'}
+        dest, _, res = self.install_pair('names', self.ui_tar(files, 'names-a.tar.gz'), self.ui_tar(files, 'names-b.tar.gz'))
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for n, data in files.items():
+            self.assertEqual((dest / 'ui' / n).read_bytes(), data, n)
 
     def install_ab(self, mv_on_packs):
         """Install version A, then version B with an mv that does `mv_on_packs` (shell) when B's staged
@@ -940,6 +1641,47 @@ exec REAL "$@"
                       if p.name.startswith(('.install-', '.bundle.')) or p.name.endswith(('.replaced', '.undo')))
         self.assertEqual(left, [])
 
+    def copy_fault_fixture(self, case):
+        """Source the unmodified script as $0; ash can bypass PATH shims for cp."""
+        dest, alsa = self.tmp / case, self.tmp / (case + '-alsa')
+        self.sh(self.extract(self.build(case + '-a')) / 'install.sh', dest, alsa_dest=alsa)
+        src = self.extract(self.build(case + '-b', version='5.4.0.3'))
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_ALSA_OVERLAY=str(alsa))
+
+        def run(fault, **extra):
+            shell = 'cp() {\n' + fault + '\ncommand cp "$@"\n}\n. "$0"'
+            return subprocess.run(['sh', '-c', shell, src / 'install.sh'], env=dict(env, **extra),
+                                  capture_output=True, text=True)
+        return dest, alsa, run
+
+    def test_install_interrupted_backup_keeps_live_markers_and_alsa(self):
+        """A short backup copy must never itself become the rollback source."""
+        for i, name in enumerate(('version.txt', 'ui/.pack-version', 'ui/.pack-id',
+                                  'gen2-unlocked', '99-enginex.conf')):
+            with self.subTest(name=name):
+                dest, alsa, run = self.copy_fault_fixture('short-copy-' + str(i))
+                live = (alsa if name == '99-enginex.conf' else dest) / name
+                before = live.read_bytes()
+                res = run('if [ "$1" = -p ] && [ "$2" = "$FAULT_SRC" ]; then\n'
+                          '    printf "partial" > "$3"; echo "copy interrupted" >&2; return 17\n'
+                          'fi', FAULT_SRC=str(live))
+                self.assertIn('copy interrupted', res.stderr)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(live.read_bytes(), before)
+                self.assert_generation_a(dest, alsa)
+
+    def test_install_rollback_needs_no_new_alsa_copy(self):
+        """After a metadata failure, a second copy may also run out of space."""
+        dest, alsa, run = self.copy_fault_fixture('restore')
+        original = bdb.ALSA_CONF + '# previous generation\n'
+        (alsa / '99-enginex.conf').write_text(original)
+        res = run('if [ "$1" = version.txt ]; then echo "metadata failed" >&2; return 17; fi\n'
+                  'case "$2" in */.install-old/files/alsa.conf) : > "$3"; return 17 ;; esac')
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('metadata failed', res.stderr)
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), original)
+        self.assert_generation_a(dest, alsa)
+
     def test_install_failure_keeps_the_previous_generation(self):
         """BH-G2-4: install.sh deleted the old bundle before the UI packs were in place, so a failure
         after that left B's bundle with no packs (A's parked in packs.replaced) and A's markers."""
@@ -973,6 +1715,119 @@ exec REAL "$@"
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assert_generation_a(dest, alsa)
         self.assertEqual(mark.read_text().strip(), str(dest / 'bundle/boot-activate.sh'))
+
+    @unittest.skipUnless(platform.machine() in ("aarch64", "armv7l"), "the UI hook has ARM assembly: an ARM machine builds it")
+    def test_boot_undoes_an_install_cut_off_mid_bundle_swap(self):
+        """#397: a power cut after moving the old bundle to .install-old and before moving the new
+        bundle into place must still leave the ALSA boot loader able to roll back to generation A."""
+        import re
+        import time
+        if not shutil.which('gcc'):
+            self.skipTest('gcc not available')
+        alsa_stock = Path('/usr/share/alsa/alsa.conf')
+        if not alsa_stock.exists():
+            self.skipTest('alsa.conf not available')
+        real_hook = self.tmp / 'libengine-ui-hook.so'
+        ui_mod = Path(__file__).resolve().parents[2] / 'tools/ui-mod'
+        build_res = subprocess.run(
+            ['sh', 'build.sh'],
+            cwd=str(ui_mod),
+            env={**os.environ, 'CROSS': '', 'OUT': str(real_hook)},
+            capture_output=True, text=True,
+        )
+        self.assertEqual(build_res.returncode, 0, build_res.stderr)
+
+        engine_bin = self.tmp / 'Engine'
+        engine_c = self.tmp / 'engine_probe.c'
+        engine_c.write_text(
+            '#include <dlfcn.h>\n'
+            'int main(void) {\n'
+            '    void *h = dlopen("libasound.so.2", RTLD_NOW);\n'
+            '    if (!h) return 2;\n'
+            '    int (*pcm_open)(void **, const char *, int, int) = dlsym(h, "snd_pcm_open");\n'
+            '    int (*pcm_close)(void *) = dlsym(h, "snd_pcm_close");\n'
+            '    if (!pcm_open) return 3;\n'
+            '    void *pcm = 0;\n'
+            '    int rc = pcm_open(&pcm, "null", 0, 0);\n'
+            '    if (rc == 0 && pcm && pcm_close) pcm_close(pcm);\n'
+            '    return rc == 0 ? 0 : 4;\n'
+            '}\n'
+        )
+        cc_res = subprocess.run(['gcc', str(engine_c), '-ldl', '-o', str(engine_bin)], capture_output=True, text=True)
+        self.assertEqual(cc_res.returncode, 0, cc_res.stderr)
+
+        dest, alsa = self.tmp / 'gen397', self.tmp / 'gen397-alsa'
+
+        def unpack(result):
+            shutil.rmtree(self.tmp / 'x', ignore_errors=True)
+            self.extract(result)
+            return next((self.tmp / 'x').iterdir())
+
+        suite64 = self.tmp / 'suite64'
+        suite64.write_bytes(fake_elf(bdb.EM_AARCH64, b'suite'))
+        a = self.build('a397', prefix='PRIME4G2', suite=suite64, hook=real_hook)
+        self.sh(unpack(a) / 'install.sh', dest, alsa_dest=alsa)
+
+        b = self.build('b397', version='5.3.0.2', prefix='PRIME4G2', suite=suite64, hook=real_hook,
+                       ui_packs=self.ui_tar({'packs/a/Main.qml': b'Item { B }'}, 'b.tar.gz'))
+        shims = self.tmp / 'mv-shim-397'
+        shims.mkdir(exist_ok=True)
+        (shims / 'mv').write_text(
+            '#!/bin/sh\n'
+            'case "$1" in */.bundle.*/bundle) kill -9 $PPID; exit 1 ;; esac\n'
+            f'exec {shutil.which("mv")} "$@"\n'
+        )
+        (shims / 'mv').chmod(0o755)
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'PATH': f"{shims}:{self.env['PATH']}"}
+        res = subprocess.run(['sh', str(unpack(b) / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertFalse((dest / 'bundle').exists())
+        self.assertTrue((dest / '.install-old/bundle').is_dir())
+
+        conf_text = (alsa / '99-enginex.conf').read_text()
+        m = re.search(r'lib\s+"([^"]+)"', conf_text)
+        self.assertIsNotNone(m, conf_text)
+        self.assertTrue(Path(m.group(1)).is_file(), f'ALSA hook library missing: {m.group(1)}')
+
+        run_dir = self.tmp / 'run397'
+        (run_dir / 'systemd/system').mkdir(parents=True)
+        done_mark = run_dir / 'boot-done'
+        old_activate = dest / '.install-old/bundle/boot-activate.sh'
+        old_activate.write_text(
+            old_activate.read_text().replace('/run/', f'{run_dir}/')
+            + f'\n: > "{done_mark}"\n'
+        )
+
+        alsa_cfg = self.tmp / 'alsa397.conf'
+        alsa_cfg.write_text(f'{alsa_stock.read_text()}\n<{alsa / "99-enginex.conf"}>\n')
+
+        boot_env = {
+            **self.env,
+            'HOST_COMMAND_LOG': str(self.tmp / 'boot-host-commands.log'),
+            'ALSA_CONFIG_PATH': str(alsa_cfg),
+            'ENGINEX_CUSTOM': str(dest),
+            'ENGINEX_ALSA_OVERLAY': str(alsa),
+            'ENGINEX_RUN_DIR': str(run_dir),
+            'ENGINEX_PID1_COMM': str(self.pid1_systemd()),
+            'ENGINEX_STREAMING_ACCOUNTS': str(self.tmp / 'StreamingAccounts.json'),
+            'ENGINEX_PRODUCT_CODE_FILE': str(self.tmp / 'product-code'),
+            'ENGINEX_TIMESYNC_LIB_DIR': str(self.tmp / 'no-lib'),
+        }
+        eng = subprocess.run([str(engine_bin)], env=boot_env, capture_output=True, text=True)
+        # #475: it waited for the activation and made room, with the one code that neither powers the unit off (0) nor means something else.
+        self.assertEqual(eng.returncode, 75, eng.stderr)
+        self.assertIn('the official Engine makes room', eng.stderr)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if done_mark.exists() and not (dest / '.install-old').exists() and (dest / 'bundle/version.txt').exists():
+                break
+            time.sleep(0.05)
+
+        self.assertTrue(done_mark.exists(), 'background boot-activate.sh did not finish')
+        self.assert_generation_a(dest, alsa)
+        self.assertFalse((dest / '.boot-loader').exists())
 
     def migrate(self, legacy_files, new_files=None):
         """Run the bundle's install.sh with /data pointed at a scratch dir."""
@@ -1111,6 +1966,42 @@ exec REAL "$@"
         self.assertEqual(conf.read_text(), '[TimeDateSettings]\nTZEnvVar=UTC\n')
         self.assertFalse(marker.exists())
 
+    def test_restore_tz_keeps_engine_conf_when_the_copy_is_cut_short(self):
+        # On a full /data BusyBox awk says 0 although its output was cut: the Gen-1 writer counts the lines of
+        # the copy, the Gen-2 one published whatever was there and Engine lost the rest of its settings.
+        src = self.extract(self.build())
+        root = self.tmp / 'gen2-full'
+        dest = root / 'enginex'
+        (dest / 'bundle').mkdir(parents=True)
+        shutil.copy2(src / 'boot-activate.sh', dest / 'bundle/boot-activate.sh')
+        (dest / 'state').mkdir()
+        (dest / 'state/timezone').write_text('Europe/Berlin\n')
+        conf = root / '.config/jp21.user.settings/AIR Music Technology/Engine.conf'
+        conf.parent.mkdir(parents=True)
+        text = '[General]\n' + ''.join(f'Setting{i}=value\n' for i in range(300)) + '[TimeDateSettings]\nTZEnvVar=UTC\n'
+        conf.write_text(text)
+        os.utime(conf, (1000, 1000))
+        zdir = self.tmp / 'zoneinfo-full'
+        (zdir / 'Europe').mkdir(parents=True)
+        (zdir / 'Europe/Berlin').write_bytes(b'TZif2')
+        shim = self.tmp / 'short-awk'
+        shim.mkdir()
+        real = shutil.which('awk')
+        (shim / 'awk').write_text(f'#!/bin/sh\ncase "$*" in *tz=*) "{real}" "$@" | head -c 100; exit 0 ;; esac\n'
+                                  f'exec "{real}" "$@"\n')
+        (shim / 'awk').chmod(0o755)
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_ZONEINFO_DIR=str(zdir), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz-newer'),
+                   PATH=f'{shim}:{self.env.get("PATH", os.environ["PATH"])}')
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(conf.read_text(), text)
+        self.assertEqual(sorted(x.name for x in conf.parent.iterdir()), ['Engine.conf'])
+        # with a whole copy the zone is restored as before
+        (shim / 'awk').unlink()
+        subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh'), '--restore-tz'], env=env, check=True, capture_output=True)
+        self.assertEqual(conf.read_text(), text.replace('TZEnvVar=UTC', 'TZEnvVar=Europe/Berlin'))
+
     def test_234_boot_activate_over_an_older_releases_run(self):
         """#234: an update in place from a release before 5.3.0.5 (its updater ends its daemons by name
         and runs this boot-activate.sh; its installer runs it over SSH) leaves that release's units,
@@ -1156,6 +2047,7 @@ exec REAL "$@"
         ss_text = (units / 'enginex-stream-sync.service').read_text()
         self.assertIn('Environment=GOMEMLIMIT=48MiB', ss_text)
         self.assertIn('Environment=GOGC=50', ss_text)
+        self.assertIn('EnvironmentFile=-/data/enginex/cloud.env', ss_text)
         self.assertNotIn('enginex-deemixd.service', ss_text)
         self.assertNotIn('ExecStart=old', ss_text)
         self.assertEqual([p.name for p in (units / 'engine.service.d').iterdir()], ['99-enginex.conf'])
@@ -1497,6 +2389,297 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue(az_log.exists())
         self.assertEqual(az_log.read_text().strip(), f'LD= ARGS=--file {staged_img}')
 
+    def test_gen2_base_check_error_fails_closed_before_swap(self):
+        """#398: an unreadable stock BuildID must stop before replacing the working bundle."""
+        root = self.tmp / 'base-check-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-check-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-check-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nprintf "called\n" >> ' + str(az_log) + '\nexit 9\n')
+        az_fake.chmod(0o755)
+        src = self.extract(self.build(out='base-check-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then echo "cannot read Engine BuildID" >&2; exit 1; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(root / 'az01-update.img'),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn('cannot identify the stock Engine OS base', res.stderr)
+        self.assertIn('cannot read Engine BuildID', res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertFalse(az_log.exists())
+        self.assertFalse((root / 'az01-update.img').exists())
+
+    def base_upgrade_fixture(self, case='firmware'):
+        """Two boots in a temp root; neither an updater nor a live Engine runs."""
+        root = self.tmp / case
+        data, run = root / 'data', root / 'run'
+        dest = data / 'enginex'
+        alsa = data / bdb.alsa_dir('SCLIVE4')
+        (dest / 'bundle/lib').mkdir(parents=True)
+        (dest / 'bundle/lib/libengine-ui-hook.so').write_bytes(b'old hook')
+        (dest / 'bundle/boot-activate.sh').write_text('exit 0\n')
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        alsa.mkdir(parents=True)
+        (alsa / '99-enginex.conf').write_text('old config\n')
+        (root / 'compatible').write_bytes(b'inmusic,jp21\0')
+        (root / 'elf').write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        (root / 'engine-530').write_bytes(fake_engine_build_id('b946c3b8d99d32998c8197d5dc905a6bddaa5d2f'))
+        (root / 'boot-id').write_text('first-boot\n')
+        (root / 'az').write_text('#!/bin/sh\n: > "$2.called"\nexit "$FLASH_RC"\n')
+        (root / 'az').chmod(0o755)
+        src = self.extract(self.build(out='src-' + case, version='5.4.0.3'))
+        (src / 'bin/enginex-suite').write_text(
+            '#!/bin/sh\n#abcdefg(\n'  # EM_ARM at byte 18
+            'case "$2" in --check) exit "$BASE_RC" ;; --stage) echo image > "$3" ;; esac\n')
+        # Stop just after the Engine build-ID gate as in boot_activate_gate().
+        gate = 'mkdir -p /run/systemd/system/engine.service.d\n'
+        for name in ('install.sh', 'boot-activate.sh'):
+            script = src / name
+            text = script.read_text()
+            if name == 'boot-activate.sh':
+                self.assertEqual(text.count(gate), 1)
+                text = text.replace(gate, gate + 'exit 0\n')
+            script.write_text(text.replace('/data', str(data)).replace('/run/', str(run) + '/')
+                              .replace('/proc/sys/kernel/random/boot_id', str(root / 'boot-id')))
+        sums = src / 'SHA256SUMS'
+        sums.write_text(''.join(hashlib.sha256((src / rel).read_bytes()).hexdigest() + '  ' + rel + '\n'
+                                for rel in (line.split('  ', 1)[1] for line in sums.read_text().splitlines())))
+        env = dict(self.env, ENGINEX_COMPATIBLE=str(root / 'compatible'), ENGINEX_SYSTEM_ELF=str(root / 'elf'),
+                   ENGINEX_AZ01_UPDATE=str(root / 'az'), ENGINEX_ALSA_OVERLAY=str(alsa),
+                   ENGINEX_LEAVE_LOCKED='1', BASE_RC='0', FLASH_RC='0')
+        return src / 'install.sh', root, dest, alsa, env
+
+    def test_pending_base_same_boot_then_reboot(self):
+        """A caller immediately invokes boot-activate.sh on the old, still-running base."""
+        for caller, check in (('ota', '0'), ('ota', '10'), ('ssh', '0'), ('ssh', '10')):
+            with self.subTest(caller=caller, base_check=check):
+                install, root, dest, alsa, env = self.base_upgrade_fixture(caller + check)
+                subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+                boot = dest / 'bundle/boot-activate.sh'
+                gate = root / 'run/systemd/system/engine.service.d'
+                if caller == 'ssh':
+                    # installCmd's post-install writes precede sshRead(version.txt).
+                    (dest / 'gen2-unlocked').write_text('1\n')
+                    (dest / 'gen2-locked').unlink(missing_ok=True)
+                self.assertEqual((dest / 'version.txt').read_text(), '5.4.0.3\n')
+                # No services, sockets or deck: both callers end at this no-arg activation.
+                old_env = dict(env, ENGINEX_ENGINE_BIN=str(root / 'engine-530'))
+                subprocess.run(['sh', boot], env=old_env, check=True, capture_output=True)
+                self.assertEqual((dest / 'version.txt').read_text(), '5.4.0.3\n')
+                self.assertTrue((dest / '.install-done/bundle').is_dir())
+                self.assertTrue((dest / '.base-upgrade-pending').is_file())
+                self.assertFalse(gate.exists())
+                (root / 'boot-id').write_text('second-boot\n')
+                new_env = dict(env, BASE_RC='10') if check == '10' else old_env
+                subprocess.run(['sh', boot], env=new_env, check=True, capture_output=True)
+                self.assertEqual(gate.exists(), check == '10')
+                self.assertFalse((dest / '.base-upgrade-pending').exists())
+                self.assertFalse((dest / '.install-done').exists())
+                self.assertEqual((root / 'data/az01-update.img').exists(), check == '0')
+                expected = '5.4.0.3' if check == '10' else '5.3.0.5'
+                self.assertEqual((dest / 'version.txt').read_text().strip(), expected)
+                if check == '0':
+                    self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+                    self.assertEqual((dest / 'bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+
+    def test_pending_base_second_install_cannot_replace_rollback(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+        retry = subprocess.run(['sh', install], env=env, capture_output=True, text=True)
+        self.assertNotEqual(retry.returncode, 0)
+        self.assertIn('pending', retry.stderr)
+        self.assertEqual((dest / '.install-done/bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+
+    def test_pending_base_failed_flash_preserves_legacy_boot_entry(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        old = root / 'data' / legacy.DATA_NAME
+        old.symlink_to(dest.name)
+        conf = alsa / legacy.ALSA_FILE
+        (alsa / '99-enginex.conf').rename(conf)
+        original = f'lib "{old}/bundle/lib/libengine-ui-hook.so"\n'
+        conf.write_text(original)
+        res = subprocess.run(['sh', install], env=dict(env, FLASH_RC='9'), capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(conf.read_text(), original)
+        self.assertTrue(old.is_symlink())
+        self.assertEqual((old / 'bundle/lib/libengine-ui-hook.so').read_bytes(), b'old hook')
+        self.assertFalse((alsa / '99-enginex.conf').exists())
+        self.assertNotIn('5.4.0.3 installed', res.stdout)
+
+    def test_pending_base_unknown_boot_or_base_keeps_both_generations(self):
+        for label, value, rc in (('unreadable', None, '0'), ('empty', '', '10'),
+                                 ('check-failed', 'next', '1'), ('unrecognized', 'next', '11')):
+            with self.subTest(label=label):
+                install, root, dest, _, env = self.base_upgrade_fixture(label)
+                subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+                boot = dest / 'bundle/boot-activate.sh'
+                boot_id = root / 'boot-id'
+                if value is None:
+                    boot_id.unlink()
+                else:
+                    boot_id.write_text(value)
+                res = subprocess.run(['sh', boot], env=dict(env, BASE_RC=rc), capture_output=True)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual((dest / 'version.txt').read_text().strip(), '5.4.0.3')
+                self.assertTrue((dest / '.install-done/bundle').is_dir())
+                self.assertTrue((dest / '.base-upgrade-pending').is_file())
+                self.assertFalse((root / 'run/systemd/system/engine.service.d').exists())
+
+        # Positive control: an earlier installer left only the pending file
+        # and .install-done, so the BuildID check must work without boot_id.
+        with self.subTest(label='old-untagged-record'):
+            install, root, dest, alsa, env = self.base_upgrade_fixture()
+            subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+            (dest / '.install-done/flash-boot').unlink(missing_ok=True)
+            (root / 'boot-id').unlink()
+            subprocess.run(['sh', dest / 'bundle/boot-activate.sh'], env=env, check=True, capture_output=True)
+            self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.5\n')
+            self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+
+    def test_pending_base_missing_boot_id_refuses_flash(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        (root / 'boot-id').unlink()
+        res = subprocess.run(['sh', install], env=env, capture_output=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text(), '5.3.0.5\n')
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), 'old config\n')
+        self.assertFalse((dest / '.base-upgrade-pending').exists())
+        self.assertFalse((root / 'data/az01-update.img.called').exists())
+
+    def test_pending_base_confirmed_legacy_activation_migrates_once(self):
+        install, root, dest, alsa, env = self.base_upgrade_fixture()
+        old = root / 'data' / legacy.DATA_NAME
+        old.symlink_to(dest.name)
+        (alsa / '99-enginex.conf').rename(alsa / legacy.ALSA_FILE)
+        subprocess.run(['sh', install], env=env, check=True, capture_output=True)
+        boot = dest / 'bundle/boot-activate.sh'
+        subprocess.run(['sh', boot, '--restore-tz'], env=env, check=True, capture_output=True)
+        self.assertTrue(old.is_symlink())
+        self.assertFalse((alsa / '99-enginex.conf').exists())
+        (root / 'boot-id').write_text('next\n')
+        subprocess.run(['sh', boot], env=dict(env, BASE_RC='10'), check=True, capture_output=True)
+        self.assertFalse(old.is_symlink())
+        self.assertEqual((alsa / '99-enginex.conf').read_text(), bdb.ALSA_CONF)
+        self.assertFalse((alsa / legacy.ALSA_FILE).exists())
+        self.assertFalse((root / 'data/az01-update.img').exists())
+
+    def test_gen2_base_flash_failure_rolls_back_and_keeps_staged_image(self):
+        """#396: a stock flash error restores the old generation and leaves the verified image for retry."""
+        root = self.tmp / 'base-flash-error'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-error'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-error'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        calls = root / 'calls.log'
+        az_log = root / 'az.log'
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text(
+            '#!/bin/sh\nprintf "LD=%s ARGS=%s\\n" "${LD_PRELOAD:-}" "$*" >> ' + str(az_log) + '\n'
+            'exit 9\n'
+        )
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-error-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'printf "%s\\n" "$*" >> ' + str(calls) + '\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake), 'LD_PRELOAD': '/fake/hook.so',
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue((dest / 'bundle').is_dir())
+        self.assertTrue(staged_img.exists())
+        self.assertNotIn('.base-upgrade-pending', '\n'.join(p.name for p in dest.iterdir()))
+        self.assertIn('LD= ARGS=--file', az_log.read_text())
+
+    def test_gen2_base_flash_boundary_recovers_on_boot(self):
+        """#396: power loss after the bundle commit leaves a pending record that boot can undo."""
+        root = self.tmp / 'base-flash-cut'
+        dest = root / 'deck'
+        (dest / 'bundle').mkdir(parents=True)
+        (dest / 'version.txt').write_text('5.3.0.5\n')
+        compat = self.tmp / 'compat-flash-cut'
+        compat.write_bytes(b'inmusic,jp21\0')
+        engine = self.tmp / 'Engine-flash-cut'
+        engine.write_bytes(fake_elf(bdb.EM_ARM, b'engine'))
+        az_fake = root / 'fake-az01-update'
+        az_fake.write_text('#!/bin/sh\nkill -KILL "$PPID"\n')
+        az_fake.chmod(0o755)
+        staged_img = root / 'az01-update.img'
+        src = self.extract(self.build(out='base-flash-cut-src', prefix='SCLIVE4'))
+        suite = src / 'bin/enginex-suite'
+        suite.write_text(
+            '#!/bin/sh\n'
+            '#abcdefg(\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --check ]; then exit 0; fi\n'
+            'if [ "$1" = base-upgrade ] && [ "$2" = --stage ]; then printf OFFICIAL540 > "$3"; exit 0; fi\n'
+            'exit 0\n'
+        )
+        suite.chmod(0o755)
+        digest = hashlib.sha256(suite.read_bytes()).hexdigest()
+        (src / 'SHA256SUMS').write_text('\n'.join(
+            digest + '  bin/enginex-suite' if line.endswith('  bin/enginex-suite') else line
+            for line in (src / 'SHA256SUMS').read_text().splitlines()
+        ) + '\n')
+        env = {
+            **self.env, 'ENGINEX_COMPATIBLE': str(compat), 'ENGINEX_SYSTEM_ELF': str(engine),
+            'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'),
+            'ENGINEX_BASE_UPGRADE_TEST': '1', 'ENGINEX_BASE_UPGRADE_IMG': str(staged_img),
+            'ENGINEX_AZ01_UPDATE': str(az_fake),
+        }
+        res = subprocess.run(['sh', str(src / 'install.sh')], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, -9, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
+        boot_env = {**env, 'ENGINEX_ENGINE_BIN': str(engine)}
+        res = subprocess.run(['sh', str(dest / 'bundle/boot-activate.sh')], env=boot_env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((dest / 'version.txt').read_text().strip(), '5.3.0.5')
+        self.assertTrue(staged_img.exists())
+
     def pid1_systemd(self):
         comm = self.tmp / 'pid1-comm'
         comm.write_text('systemd\n')
@@ -1552,6 +2735,96 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(calls.read_text().splitlines(), [f'--mount-path {media}/STICK'])
         self.assertEqual(gcalls.read_text().splitlines(),
                          [f'--heal-mount {media}/ENGINE_STICK --fix-mp3-grids --timeout 5s'])
+
+    def boot_run(self, name, *args, safe=None, engine=None):
+        """One run of boot-activate.sh under a stand-in systemd: what the waiting official Engine is told, and what systemctl was asked, each with the
+        answer that was there at that moment."""
+        src = self.extract(self.build(out='out-' + name))
+        root = self.tmp / name
+        dest, run_dir = root / 'enginex', root / 'run'
+        (dest / 'ui').mkdir(parents=True)
+        run_dir.mkdir()
+        answer = run_dir / 'enginex-start-answer'
+        if safe:
+            (root / safe).parent.mkdir(parents=True, exist_ok=True)
+            (root / safe).touch()
+        shims = root / 'shims'
+        shims.mkdir()
+        (shims / 'systemctl').write_text(f'#!/bin/sh\nprintf "%s|%s\\n" "$*" "$(cat "{answer}" 2>/dev/null)" >> "{root}/asked"\n')
+        (shims / 'systemctl').chmod(0o755)
+        guard = dest / 'bundle/bin/engine-ui-guard'
+        guard.parent.mkdir(parents=True)
+        guard.write_text('#!/bin/sh\n')
+        guard.chmod(0o755)
+        ba = root / 'boot-activate.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/')
+                      .replace('/usr/Engine/Scripts/engine', str(root / 'no-engine-script')))
+        env = dict(self.env, PATH=f"{shims}:{self.env['PATH']}", ENGINEX_CUSTOM=str(dest), ENGINEX_RUN_DIR=str(run_dir), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_GUARD_RUN_DIR=str(root / 'guard'), ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'), ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'), ENGINEX_TIMESTAMP_FILE=str(root / 'no-ts'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'), ENGINEX_PRODUCT_CODE_FILE=str(root / 'no-product-code'), ENGINEX_TZ_NEWER_MARKER=str(root / 'tz'))
+        if engine:
+            env['ENGINEX_ENGINE_BIN'] = str(engine)
+        res = subprocess.run(['sh', str(ba), *args], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        asked = (root / 'asked').read_text().splitlines() if (root / 'asked').exists() else []
+        return answer.read_text().strip() if answer.exists() else None, asked, run_dir
+
+    def test_the_waiting_official_engine_is_told_what_to_do_475(self):
+        """At every start the official Engine waits in our ALSA hook (start_wait in engine_ui_hook.c). Without a word from here it stands still until this
+        script has ended, or 10 s; a wrong "restart" would end it with nothing that starts it again."""
+        said, asked, run_dir = self.boot_run('plain')
+        self.assertEqual(said, 'restart')
+        self.assertEqual([a for a in asked if 'engine.service' in a.split('|')[0].split()], ['restart --no-block engine.service|restart'], 'said before systemd is asked')
+        self.assertTrue(all(a.endswith('|') for a in asked[:asked.index('restart --no-block engine.service|restart')]), asked)
+        # Safe mode, in /data or (with a full /data) in /run: known at once, so nothing is waited for.
+        for name, marker in (('safe', 'enginex/ui/safe-mode'), ('volatile', 'guard/safe-mode')):
+            said, asked, _ = self.boot_run(name, safe=marker)
+            self.assertEqual(said, 'stay', name)
+            self.assertTrue(asked and all(a.endswith('|stay') for a in asked), asked)
+            self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()], name)
+        other = self.tmp / 'Engine-other'
+        other.write_bytes(fake_engine_build_id('00' * 20))
+        said, asked, _ = self.boot_run('other-engine', engine=other)
+        self.assertEqual(said, 'stay')
+        self.assertFalse([a for a in asked if 'engine.service' in a.split('|')[0].split()])
+        # The helper runs beside our own Engine say nothing, in safe mode neither.
+        for args in (('--restore-tz',), ('--convert-mounted',)):
+            self.assertEqual(self.boot_run('helper' + args[0], *args, safe='enginex/ui/safe-mode')[:2], (None, []))
+        # Until engine-ui-guard has ended a crash loop, systemd must not give up: the official Engine's start, three crashes, three more without the
+        # Mods, and the start in safe mode. At systemd's own 5 starts within 10 s a unit stayed dark.
+        limit = int(re.search(r'failures=\$\{ENGINEX_BOOT_CRASH_LIMIT:-(\d+)\}', (HERE.parents[1] / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_text())[1])
+        unit = (run_dir / 'systemd/system/engine.service.d/99-enginex.conf').read_text().split('[Service]')[0]
+        self.assertGreaterEqual(int(re.search(r'(?m)^StartLimitBurst=(\d+)$', unit)[1]), 1 + 2 * limit + 1)
+
+    def test_boot_volatile_safe_mode_blocks_mount_conversion(self):
+        # /data full: only /run/enginex/guard/safe-mode exists. Use the real
+        # generated ExecStartPre and check both the bridge and guardian paths.
+        ba = self.extract(self.build()) / 'boot-activate.sh'
+        dest = self.tmp / 'enginex'
+        media = self.tmp / 'media'
+        (media / 'RB/PIONEER').mkdir(parents=True)
+        (media / 'E/Engine Library/Database2').mkdir(parents=True)
+        (media / 'E/Engine Library/Database2/m.db').touch()
+        bindir = dest / 'bundle/bin'
+        bindir.mkdir(parents=True)
+        calls = self.tmp / 'calls'
+        for name in ('rb-bridge', 'engine-guardian'):
+            app = bindir / name
+            app.write_text(f'#!/bin/sh\necho {name} >> "$CALLS"\n')
+            app.chmod(0o755)
+        marker = self.tmp / 'guard/safe-mode'
+        marker.parent.mkdir()
+        marker.touch()
+        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_MEDIA_ROOT=str(media),
+                   ENGINEX_GUARD_RUN_DIR=str(marker.parent), CALLS=str(calls))
+        for mode in ('safe', 'normal'):
+            env['ENGINEX_CONVERT_MARK'] = str(self.tmp / (mode + '-boot'))
+            subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, check=True)
+            if mode == 'safe':
+                self.assertFalse(calls.exists(), 'converted boot media during runtime-only safe mode')
+                marker.unlink()
+        self.assertEqual(calls.read_text().splitlines(), ['rb-bridge', 'engine-guardian'])
 
     def test_mount_hook_off_in_hook_disable_conf(self):
         """hook-disable.conf naming mount-hook: no edisksd preload (a drop-in from an earlier run is
@@ -1728,6 +3001,102 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertFalse(boot(None, {'enabled': True, 'port': 2222, 'hasPassword': False}))
         self.assertFalse(dropin.exists())
         self.assertEqual((root / 'root-ssh/authorized_keys').read_text(), k)
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), 'needs ssh-keygen')
+    def test_boot_activate_serves_a_host_key_of_the_decks_own_494(self):
+        """#494 HOSTKEY: boot-activate.sh started the stock sshd with the firmware's host key from its
+        read-only /etc/ssh. The sshd it starts now
+        reads a key of this deck's own: made once in /data/enginex (0600), bound over the stock pair that
+        the stock config names, kept across boots, never in the bundle. Without one SSH still starts."""
+        r = self.build()
+        with tarfile.open(r['bundle']) as t:
+            self.assertFalse([n for n in t.getnames() if 'ssh_host' in n])
+        src = self.extract(r)
+        root = self.tmp / 'gen2-hostkey'
+        dest = root / 'enginex'
+        (dest / 'state').mkdir(parents=True)
+        etc_ssh = root / 'etc-ssh'
+        etc_ssh.mkdir()
+        stock = etc_ssh / 'ssh_host_ed25519_key'  # the firmware's pair; never the build host's /etc/ssh
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'firmware', '-f', str(stock)], check=True)
+        firmware = Path(str(stock) + '.pub').read_text().split()[:2]
+        run_dir = self.tmp / 'run-hostkey'
+        ba = self.tmp / 'boot-activate-hostkey.sh'
+        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
+        sshd = self.tmp / 'fake-sshd'
+        sshd.write_text('#!/bin/sh\nexit 0\n')
+        sshd.chmod(0o755)
+        quiet = self.tmp / 'quiet-bin'  # the warning goes to stderr; never to the build host's journal
+        quiet.mkdir()
+        (quiet / 'logger').write_text('#!/bin/sh\nexit 0\n')
+        (quiet / 'logger').chmod(0o755)
+        env = dict(self.env, PATH=f"{quiet}:{self.env['PATH']}", ENGINEX_CUSTOM=str(dest), ENGINEX_SSHD=str(sshd),
+                   ENGINEX_PID1_COMM=str(self.pid1_systemd()),
+                   ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
+                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
+                   ENGINEX_CONFIG_DIR=str(root / '.config'),
+                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
+                   ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'),
+                   ENGINEX_SSH_HOST_KEY=str(stock))
+        (dest / 'authorized_keys').write_text('ssh-ed25519 AAAA test\n')
+        hk, pub = dest / 'ssh_host_ed25519_key', dest / 'ssh_host_ed25519_key.pub'
+
+        def boot(path=None):
+            self.host_commands.write_text('')
+            res = subprocess.run(['sh', str(ba)], env=dict(env, PATH=path or env['PATH']), capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            cmds = self.host_commands.read_text()
+            self.host_commands.write_text('')
+            return cmds, res.stderr
+
+        def valid():
+            p = subprocess.run(['ssh-keygen', '-y', '-P', '', '-f', str(hk)], capture_output=True, text=True)
+            return p.returncode == 0 and p.stdout.split()[:2] == pub.read_text().split()[:2]
+
+        cmds, err = boot()
+        self.assertTrue(hk.is_file() and pub.is_file(), 'no host key of the deck\'s own')
+        self.assertEqual(hk.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(valid())
+        self.assertNotEqual(pub.read_text().split()[:2], firmware)
+        self.assertIn(f'mount --bind {pub} {stock}.pub\n', cmds)
+        self.assertIn(f'mount --bind {hk} {stock}\n', cmds)
+        self.assertLess(cmds.index(f'{stock}.pub\n'), cmds.index(f'{stock}\n'))  # the public half first
+        self.assertIn('start --no-block sshd.service', cmds)
+        self.assertNotIn('warning', err)
+        self.assertNotIn(hk.read_text(), cmds + err)
+        first = hk.read_bytes()
+        # Kept across a reboot, and when its mode was changed by hand.
+        boot()
+        self.assertEqual(hk.read_bytes(), first)
+        hk.chmod(0o644)
+        boot()
+        self.assertEqual(hk.read_bytes(), first)
+        self.assertEqual(hk.stat().st_mode & 0o777, 0o600)
+        # A damaged key is made again; a link is never followed.
+        hk.write_text('damaged\n')
+        boot()
+        self.assertNotEqual(hk.read_bytes(), first)
+        self.assertTrue(valid())
+        outside = self.tmp / 'outside-key'
+        outside.write_bytes(hk.read_bytes())
+        hk.unlink()
+        hk.symlink_to(outside)
+        boot()
+        self.assertFalse(hk.is_symlink())
+        self.assertTrue(valid())
+        # No key can be made: SSH still starts, on the firmware's key, and says so.
+        hk.unlink()
+        pub.unlink()
+        failing = self.tmp / 'no-keygen'
+        failing.mkdir()
+        (failing / 'ssh-keygen').write_text('#!/bin/sh\nexit 1\n')
+        (failing / 'ssh-keygen').chmod(0o755)
+        cmds, err = boot(f"{failing}:{env['PATH']}")
+        self.assertFalse(hk.exists() or pub.exists())
+        self.assertNotIn('ssh_host_ed25519_key', cmds)
+        self.assertIn('start --no-block sshd.service', cmds)
+        self.assertIn("no SSH host key of this deck's own", err)
 
     @unittest.skipUnless(all(p.is_file() for p in STOCK_GEN2), 'needs the second-generation stock rootfs of the build-host lab')
     def test_boot_activate_guards_the_stock_update_file_step(self):
@@ -1957,13 +3326,17 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(activated)
         self.assertIn('(unknown) is not 5.4.0; skipping', res.stderr)
-        if os.geteuid() != 0:  # root reads mode-000 files, so the unreadable case only holds for non-root
-            locked = self.tmp / 'Engine-locked'
+        # A file that is there and cannot be read. Root reads mode-000 files, so for root it is one whose
+        # read fails: offset 0 of a process's own memory.
+        locked = self.tmp / 'Engine-locked'
+        if os.geteuid() != 0:
             locked.write_bytes(self.engine_540.read_bytes())
             locked.chmod(0)
-            res, activated = self.boot_activate_gate(locked)
-            self.assertFalse(activated)
-            self.assertIn('skipping EngineX OS activation', res.stderr)
+        else:
+            locked.symlink_to('/proc/self/mem')
+        res, activated = self.boot_activate_gate(locked)
+        self.assertFalse(activated)
+        self.assertIn('skipping EngineX OS activation', res.stderr)
 
     def test_boot_activate_reads_build_id_without_od_A(self):
         """P0: BusyBox 1.36.1 od rejects -A, so every Gen-2 deck skipped activation. hexdump must be used,
@@ -2018,10 +3391,14 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 if t.startswith('linux'):
                     d.mkdir()
                     with tarfile.open(out_dir / f'EngineX-Installer-5.3.0.4-{t}.tar.gz') as tf:
+                        self.assertEqual(tf.getmember('./legacy_names.py').mode & 0o777, 0o644)
+                        self.assertEqual(tf.getmember('./host-install-userdata.py').mode & 0o777, 0o755)
                         tf.extractall(d)
                     launcher = d / 'install-enginex.sh'
                 else:
                     with zipfile.ZipFile(out_dir / f'EngineX-Installer-5.3.0.4-{t}.zip') as z:
+                        self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+                        self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
                         z.extractall(d)
                     for f in ('Install-EngineX.command', 'enginex-installer'):
                         (d / f).chmod(0o755)  # extractall drops the mode bits the zip keeps
@@ -2029,11 +3406,12 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 log = self.tmp / f'args-{t}'
                 for member in retained:
                     self.assertTrue((d / member).is_file(), member)
-                if t == 'linux-amd64':
-                    for tool in ('az01_packer.py', 'host-install-userdata.py'):
-                        hr = subprocess.run([sys.executable, '-I', str(d / tool), '--help'],
-                                            cwd=str(d), capture_output=True, text=True)
-                        self.assertEqual(hr.returncode, 0, f'{tool}: {hr.stderr}')
+                # The helpers import legacy_names at start: without that file in the archive
+                # each stops with ModuleNotFoundError before reading its arguments.
+                for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                    res = subprocess.run([sys.executable, '-I', str(d / helper), '--help'],
+                                         cwd=d, capture_output=True, text=True)
+                    self.assertEqual(res.returncode, 0, f"{t} {helper}: {res.stderr}")
                 res = subprocess.run(['sh', str(launcher), *args], env={**env, 'ARGS_LOG': str(log)},
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
@@ -2050,8 +3428,41 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
             restore_bat = z.read('Restore-Official-Firmware.bat').decode()
             for member in retained:
                 self.assertIn(member, z.namelist())
+            self.assertEqual((z.getinfo('legacy_names.py').external_attr >> 16) & 0o777, 0o644)
+            self.assertEqual((z.getinfo('host-install-userdata.py').external_attr >> 16) & 0o777, 0o755)
+            wd = self.tmp / 'unpacked-windows-amd64'
+            z.extractall(wd)
+            for helper in ('host-install-userdata.py', 'az01_packer.py'):
+                res = subprocess.run([sys.executable, '-I', str(wd / helper), '--help'],
+                                     cwd=wd, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, f"windows-amd64 {helper}: {res.stderr}")
         self.assertIn('\r\nenginex-installer.exe %*\r\n', bat)
         self.assertIn('\r\nenginex-installer.exe --restore-stock %*\r\n', restore_bat)
+
+    def test_pr439_data_bundle_ships_legacy_names_standalone_and_in_tarball(self):
+        """build-data-bundle.py emits host-install-userdata.py both inside the tarball and
+        as a standalone copy; both must ship legacy_names.py so running standalone works."""
+        result = self.build(out='standalone-helper-check')
+        bundle_path = Path(result['bundle'])
+        out_dir = bundle_path.parent
+        # 1. Standalone emitted files copied to a fresh isolated directory.
+        standalone_iso = self.tmp / 'isolated-standalone'
+        standalone_iso.mkdir()
+        self.assertTrue((out_dir / 'legacy_names.py').is_file())
+        self.assertEqual((out_dir / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        self.assertEqual((out_dir / 'host-install-userdata.py').stat().st_mode & 0o777, 0o755)
+        for name in ('host-install-userdata.py', 'legacy_names.py'):
+            shutil.copy2(out_dir / name, standalone_iso / name)
+        res = subprocess.run([sys.executable, '-I', str(standalone_iso / 'host-install-userdata.py'), '--help'],
+                             cwd=standalone_iso, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        # 2. Tarball-extracted bundle in its own isolated directory.
+        tarball_src = self.extract(result)
+        self.assertTrue((tarball_src / 'legacy_names.py').is_file())
+        self.assertEqual((tarball_src / 'legacy_names.py').stat().st_mode & 0o777, 0o644)
+        res = subprocess.run([sys.executable, '-I', str(tarball_src / 'host-install-userdata.py'), '--help'],
+                             cwd=tarball_src, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_236_gen2_background_slice_affinity_and_uninstall(self):
         src = self.extract(self.build())
@@ -2070,7 +3481,16 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
                    ENGINEX_CONFIG_DIR=str(root / '.config'), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
                    ENGINEX_STREAMING_ACCOUNTS=str(self.tmp / 'StreamingAccounts.json'),
-                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'))
+                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'), ENGINEX_CPU_PRESENT=str(self.tmp / 'cpus'))
+        # Eight cores: the group lets enginex-dvsd go to the fast ones, for Engine's sound output is on core 3 (#506). All else of ours keeps its CPUAffinity.
+        (self.tmp / 'cpus').write_text('0-7\n')
+        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('\nAllowedCPUs=3-7\n', (units / 'enginex-background.slice').read_text())
+        for unit in units.glob('*.service'):
+            if 'Slice=enginex-background.slice' in unit.read_text():
+                self.assertIn('\nCPUAffinity=3\n', unit.read_text(), unit.name)
+        (self.tmp / 'cpus').write_text('0-3\n')
         res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.host_commands.write_text('')
@@ -2079,7 +3499,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         self.assertTrue((src / 'bin/enginex-perf-tune').stat().st_mode & 0o100)
 
         slice_text = (units / 'enginex-background.slice').read_text()
-        for line in ('AllowedCPUs=2', 'CPUWeight=10', 'IOWeight=10', 'MemoryHigh=160M', 'MemoryMax=240M'):
+        for line in ('AllowedCPUs=3\n', 'CPUWeight=10', 'IOWeight=10'):
             self.assertIn(line, slice_text)
 
         eng_dropin = (units / 'engine.service.d/99-enginex.conf').read_text()
@@ -2357,554 +3777,214 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 self.assertEqual((sd_run / 'sd-highspeed.state').read_text().strip(), want_state)
                 self.assertTrue((sd_run / 'sd-highspeed.boot-done').is_file())
 
-    def test_round1_enospc_truncation_sigterm_sshd_slice_and_userdata_safety(self):
-        # 1. legacy_names.py is shipped in both bundle and output directory so host-install-userdata.py runs standalone.
-        bundle = self.build()
-        bundle_out = Path(bundle['bundle']).parent
-        self.assertTrue((bundle_out / 'legacy_names.py').is_file())
-        r_help = subprocess.run([sys.executable, '-I', str(bundle_out / 'host-install-userdata.py'), '--help'],
-                                cwd=str(bundle_out), capture_output=True, text=True)
-        self.assertEqual(r_help.returncode, 0, r_help.stderr)
+class MissingMigrationHelperTest(unittest.TestCase):
+    def test_build_fails_closed_without_enginex_migration(self):
+        """A damaged checkout must stop the build, not ship empty migration text."""
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'tools/az01-packer'
+            work.mkdir(parents=True)
+            for name in ('build-data-bundle.py', 'az01_packer.py', 'legacy_names.py'):
+                shutil.copy(here / name, work / name)
+            r = subprocess.run([sys.executable, '-I', str(work / 'build-data-bundle.py'), '--help'],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('missing migration helper:', r.stderr)
+            self.assertIn('enginex-migration', r.stderr)
 
-        src = self.extract(bundle)
-        self.assertTrue((src / 'legacy_names.py').is_file())
 
-        # 2. Gen-2 boot-activate.sh writes sshd 50-enginex-background.conf and uninstall.sh cleans it up.
-        root = self.tmp / 'r1-sshd-slice'
-        dest = root / 'enginex'
-        alsa = root / 'alsa'
-        self.sh(src / 'install.sh', dest, alsa_dest=alsa)
-        run_dir = root / 'run'
-        (run_dir / 'systemd/system').mkdir(parents=True)
-        ba = root / 'boot-activate.sh'
-        ba.write_text((dest / 'bundle/boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
-        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
-                   ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'), ENGINEX_CONFIG_DIR=str(root / '.config'),
-                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
-                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-prod'), ENGINEX_SSHD=str(self.tmp / 'no-sshd'))
-        r_ba = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
-        self.assertEqual(r_ba.returncode, 0, r_ba.stderr)
-        bg_dropin = run_dir / 'systemd/system/sshd.service.d/50-enginex-background.conf'
-        self.assertTrue(bg_dropin.is_file(), 'Gen-2 boot-activate must isolate sshd.service into enginex-background.slice')
-        self.assertIn('Slice=enginex-background.slice', bg_dropin.read_text())
-        self.assertIn('CPUAffinity=2', bg_dropin.read_text())
-        self.assertIn('/run/systemd/system/sshd.service.d/50-enginex-background.conf', (dest / 'bundle/uninstall.sh').read_text())
-        self.host_commands.write_text('')
+class UnusableMigrationHelperTest(unittest.TestCase):
+    """The helper text selected by the real archive-building path must be real code that defines migrate_data (#106)."""
+    FILES = ('tools/az01-packer/build-data-bundle.py', 'tools/az01-packer/az01_packer.py',
+             'tools/az01-packer/legacy_names.py', 'tools/az01-packer/host-install-userdata.py',
+             'tools/az01-packer/host-install-fastboot.sh', 'tools/az01-packer/host-install-usbupdate.py',
+             'rootfs-overlay/etc/enginex/engine-ui-guard', 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed',
+             'rootfs-overlay/usr/local/bin/enginex-perf-tune',
+             'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf')
+    HELPER = 'rootfs-overlay/usr/libexec/enginex-migration'
 
-        # 3. BusyBox-style awk exiting 0 with truncated output must never corrupt StreamingAccounts.json or Engine.conf.
-        trunc_bin = root / 'trunc-bin'
-        trunc_bin.mkdir()
-        real_awk = shutil.which('awk')
-        (trunc_bin / 'awk').write_text(
-            '#!/bin/sh\n'
-            f'out=$("{real_awk}" "$@")\n'
-            'if [ -p /dev/stdout ]; then\n'
-            '  printf "%s\\n" "$out"\n'
-            'else\n'
-            '  printf "%s" "$out" | head -c 12\n'
-            'fi\n'
-            'exit 0\n'
-        )
-        (trunc_bin / 'awk').chmod(0o755)
-        trunc_env = {**env, 'PATH': f"{trunc_bin}:{env['PATH']}"}
-        orig_accounts = '{\n    "Deezer": "{\\"accessToken\\":\\"keep-me\\"}"\n}\n'
-        (root / 'StreamingAccounts.json').write_text(orig_accounts)
-        (dest / 'state').mkdir(parents=True, exist_ok=True)
-        (dest / 'state/timezone').write_text('America/New_York\n')
-        eng_conf = root / '.config/jp21.user.settings/AIR Music Technology/Engine.conf'
-        eng_conf.parent.mkdir(parents=True)
-        orig_conf = '[General]\nKeep=1\n[TimeDateSettings]\nTZEnvVar=UTC\n'
-        eng_conf.write_text(orig_conf)
-        os.utime(eng_conf, (1000, 1000))
-        os.utime(dest / 'state/timezone', (2000, 2000))
-        r_trunc = subprocess.run(['sh', str(ba)], env=trunc_env, capture_output=True, text=True)
-        self.assertEqual(r_trunc.returncode, 0, r_trunc.stderr)
-        self.assertEqual((root / 'StreamingAccounts.json').read_text(), orig_accounts)
-        self.assertFalse((root / 'StreamingAccounts.json.tmp').exists())
-        r_tz = subprocess.run(['sh', str(ba), '--restore-tz'], env=trunc_env, capture_output=True, text=True)
-        self.assertEqual(r_tz.returncode, 0, r_tz.stderr)
-        self.assertEqual(eng_conf.read_text(), orig_conf)
-        self.assertEqual(list(eng_conf.parent.glob('Engine.conf.tmp.*')), [])
-        self.host_commands.write_text('')
+    def build(self, helper_bytes, env=None):
+        repo = Path(__file__).resolve().parents[2]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for name in self.FILES:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo / name, root / name)
+        (root / self.HELPER).parent.mkdir(parents=True, exist_ok=True)
+        (root / self.HELPER).write_bytes(helper_bytes)
+        (root / 'fake.elf').write_bytes(b'\x7fELF' + bytes(14) + b'\x28\x00' + b'fixture')
+        with tarfile.open(root / 'ui.tar', 'w') as t:
+            info = tarfile.TarInfo('packs/en/Main.qml')
+            body = b'Item {}'
+            info.size = len(body)
+            t.addfile(info, io.BytesIO(body))
+        r = subprocess.run([sys.executable, '-I', 'tools/az01-packer/build-data-bundle.py', '5.4.0.3', '--suite', 'fake.elf',
+                            '--hook', 'fake.elf', '--ui-packs', 'ui.tar', '--out', 'out'],
+                           cwd=root, capture_output=True, text=True, env={**os.environ, **(env or {})})
+        return r, root / 'out'
 
-        # Uninstall with truncated awk must also leave StreamingAccounts.json intact.
-        standin_accounts = (
-            '{\n'
-            '    "TIDAL": "{\\"provider\\":\\"TIDAL\\",\\"accessToken\\":\\"enginex\\"}",\n'
-            '    "Deezer": "{\\"accessToken\\":\\"keep-me\\"}"\n'
-            '}\n'
-        )
-        (root / 'StreamingAccounts.json').write_text(standin_accounts)
-        r_un = subprocess.run(
-            ['sh', str(dest / 'bundle/uninstall.sh')],
-            env={**trunc_env, 'ENGINEX_ALSA_OVERLAY': str(alsa)},
-            capture_output=True, text=True,
-        )
-        self.assertEqual(r_un.returncode, 0, r_un.stderr)
-        self.assertEqual((root / 'StreamingAccounts.json').read_text(), standin_accounts)
-        self.assertFalse((root / 'StreamingAccounts.json.tmp').exists())
+    def assert_refused(self, data):
+        r, out = self.build(data)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn('missing migration helper:', r.stderr)
+        self.assertFalse(out.exists() and any(out.iterdir()), 'no artifact may be written')
 
-        # 4. SIGTERM during install.sh swap triggers swap_undo and cleans $stage.
-        sig_root = self.tmp / 'r1-sigterm'
-        sig_dest = sig_root / 'enginex'
-        sig_alsa = sig_root / 'alsa'
-        self.sh(src / 'install.sh', sig_dest, alsa_dest=sig_alsa)
-        self.assertEqual((sig_dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
-        sig_bin = sig_root / 'sig-bin'
-        sig_bin.mkdir()
-        real_cp = shutil.which('cp')
-        (sig_bin / 'cp').write_text(
-            '#!/bin/sh\n'
-            'case "$*" in *99-enginex.conf*) kill -TERM "$PPID"; sleep 2 ;; esac\n'
-            f'exec "{real_cp}" "$@"\n'
-        )
-        (sig_bin / 'cp').chmod(0o755)
-        bundle2 = self.build(out='out-sig2', version='5.3.0.2')
-        src2 = self.extract(bundle2)
-        r_sig = subprocess.run(
-            ['sh', str(src2 / 'install.sh')],
-            env={**self.env, 'PATH': f"{sig_bin}:{self.env['PATH']}", 'ENGINEX_CUSTOM': str(sig_dest), 'ENGINEX_ALSA_OVERLAY': str(sig_alsa)},
-            capture_output=True, text=True,
-        )
-        self.assertNotEqual(r_sig.returncode, 0)
-        self.assertEqual((sig_dest / 'version.txt').read_text().strip(), '5.3.0.1.1')
-        self.assertTrue((sig_dest / 'bundle/version.txt').is_file())
-        self.assertEqual((sig_dest / 'bundle/version.txt').read_text().strip(), '5.3.0.1.1')
-        self.assertFalse((sig_dest / '.install-old').exists())
-        self.assertEqual(list(sig_dest.glob('.bundle.*')), [])
+    def test_whitespace_only_helper_refused(self):
+        self.assert_refused(b'\n  \n')
 
-        # 5. host-install-userdata.py quotes paths with spaces and rejects absolute / .. SHA256SUMS paths.
-        hspec = importlib.util.spec_from_file_location('host_install_userdata_r1', HERE / 'host-install-userdata.py')
-        hiu = importlib.util.module_from_spec(hspec)
-        hspec.loader.exec_module(hiu)
-        script = hiu.generate_debugfs_script(
-            [(Path('/tmp/my src/a b.txt'), Path('enginex/my dir/a b.txt'), 0o100644)],
-            [Path('enginex/my dir')],
-            links=[('/enginex/my link', '/data/my target')],
-            removes=[Path('enginex/old file')],
-        )
-        self.assertIn('mkdir "/enginex/my dir"', script)
-        self.assertIn('rm "/enginex/old file"', script)
-        self.assertIn('write "/tmp/my src/a b.txt" "/enginex/my dir/a b.txt"', script)
-        self.assertIn('set_inode_field "/enginex/my dir/a b.txt" mode 0100644', script)
-        self.assertIn('symlink "/enginex/my link" "/data/my target"', script)
+    def test_shebang_only_helper_refused(self):
+        self.assert_refused(b'#!/bin/sh\n')
 
-        for bad_rel in ('../outside.txt', '/etc/passwd'):
-            with self.subTest(bad_rel=bad_rel):
-                bad_tar = self.tmp / f'bad-{abs(hash(bad_rel))}.tar.gz'
-                with tarfile.open(bad_tar, 'w:gz') as tf:
-                    top_dir = 'SCLIVE4-5.3.0.1-EngineX-OS-Data-Bundle'
-                    sums_data = f'{"0" * 64}  {bad_rel}\n'.encode()
-                    ti = tarfile.TarInfo(f'{top_dir}/SHA256SUMS')
-                    ti.size = len(sums_data)
-                    tf.addfile(ti, io.BytesIO(sums_data))
-                fake_img = self.tmp / 'dummy.img'
-                fake_img.write_bytes(b'\x00' * 4096)
-                with self.assertRaises(SystemExit) as cm:
-                    hiu.inject(fake_img, bad_tar, check=False)
-                self.assertIn('unsafe path in SHA256SUMS', str(cm.exception))
+    def test_helper_without_migrate_data_refused(self):
+        self.assert_refused(b'#!/bin/sh\nother() { :; }\n')
 
-    def test_prime4plus_apfs_fuse_usb_audio_and_gen2_runtime_fixes(self):
-        """PRIME 4+ Gen-2 bundle packages apfs-fuse & enginex-usb-audio and activates CPU 2 isolation,
-        LimitCORE=0, volatile journald, telemetry hosts bind-mount, ConnMan retries, Gigabit eth0,
-        non-blocking perf-tune/sd-highspeed, and hotplug 66-enginex-block-tune.rules."""
-        apfs_bin = self.tmp / 'apfs-fuse'
-        apfs_bytes = fake_elf(bdb.EM_ARM, b'apfs-static')
-        apfs_bin.write_bytes(apfs_bytes)
-        apfs_bin.chmod(0o755)
-        custom_usb_audio = self.tmp / 'custom-usb-audio'
-        custom_usb_audio.write_text('#!/bin/sh\necho custom-usb-audio\n')
-        custom_usb_audio.chmod(0o755)
+    def test_truncated_helper_refused(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        cut = real.index(b'new=/data/enginex\n') + len(b'new=/data/enginex\nif [')
+        self.assert_refused(real[:cut])
 
-        # Dynamic ELF apfs-fuse must be refused.
-        dyn_elf = bytearray(64 + 32)
-        dyn_elf[0:4] = b'\x7fELF'
-        dyn_elf[4] = 1  # ELFCLASS32
-        dyn_elf[18:20] = bdb.EM_ARM.to_bytes(2, 'little')
-        dyn_elf[28:32] = (52).to_bytes(4, 'little')  # e_phoff
-        dyn_elf[42:44] = (32).to_bytes(2, 'little')  # e_phentsize
-        dyn_elf[44:46] = (1).to_bytes(2, 'little')   # e_phnum
-        dyn_elf[52:56] = (3).to_bytes(4, 'little')   # PT_INTERP
-        dyn_apfs = self.tmp / 'dyn-apfs-fuse'
-        dyn_apfs.write_bytes(bytes(dyn_elf))
-        with self.assertRaises(SystemExit) as cm:
-            self.build(out='out-dyn-apfs', prefix='PRIME4PLUS', apfs_fuse=dyn_apfs)
-        self.assertIn('must be statically linked', str(cm.exception))
+    def _reflowed(self, old, new):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_text()
+        self.assertIn(old, real)
+        return real.replace(old, new, 1).encode()
 
-        # Valid static apfs-fuse + default usb-audio are packaged into bundle/bin/.
-        res_default = self.build(out='out-p4p-default', prefix='PRIME4PLUS', apfs_fuse=apfs_bin)
-        src = self.extract(res_default)
-        self.assertEqual((src / 'bin/apfs-fuse').read_bytes(), apfs_bytes)
-        self.assertTrue((src / 'bin/apfs-fuse').stat().st_mode & 0o100)
-        self.assertEqual(
-            (src / 'bin/enginex-usb-audio').read_bytes(),
-            (HERE.parents[1] / 'rootfs-overlay/usr/sbin/enginex-usb-audio').read_bytes(),
-        )
-        self.assertTrue((src / 'bin/enginex-usb-audio').stat().st_mode & 0o100)
-        sums = (src / 'SHA256SUMS').read_text()
-        self.assertIn('bin/apfs-fuse', sums)
-        self.assertIn('bin/enginex-usb-audio', sums)
+    def assert_built(self, data, env=None):
+        r, out = self.build(data, env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(out.iterdir()))
 
-        # Run boot-activate.sh with full PRIME 4+ fixtures: eth0 speed, hosts, journald, connman, udev, LimitCORE.
-        root = self.tmp / 'p4p-act'
-        dest = root / 'enginex'
-        self.sh(src / 'install.sh', dest, alsa_dest=root / 'alsa')
+    def test_brace_on_next_line_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data()\n{'))
 
-        # Explicit --usb-audio override via CLI works cleanly.
-        cli_out = self.tmp / 'out-p4p-cli'
-        r_cli = subprocess.run([
-            sys.executable, str(HERE / 'build-data-bundle.py'), '5.4.0.1',
-            '--prefix', 'PRIME4PLUS', '--suite', str(self.suite), '--hook', str(self.hook),
-            '--ui-packs', str(self.ui), '--apfs-fuse', str(apfs_bin),
-            '--usb-audio', str(custom_usb_audio), '--out', str(cli_out),
-        ], capture_output=True, text=True)
-        self.assertEqual(r_cli.returncode, 0, r_cli.stderr)
-        cli_src = self.extract(json.loads(r_cli.stdout))
-        self.assertEqual((cli_src / 'bin/enginex-usb-audio').read_text(), '#!/bin/sh\necho custom-usb-audio\n')
-        run_dir = root / 'run'
-        units = run_dir / 'systemd/system'
-        udev_dir = run_dir / 'udev/rules.d'
-        udev_dir.mkdir(parents=True)
-        # Seed stale battery files from older release to verify upgrade cleanup.
-        (units).mkdir(parents=True)
-        (units / 'enginex-power-profile.service').write_text('[Unit]\n')
-        (udev_dir / '65-enginex-power.rules').write_text('# stale\n')
+    def test_space_before_parens_helper_accepted(self):
+        self.assert_built(self._reflowed('migrate_data() {', 'migrate_data ()\n  {'))
 
-        hosts_file = root / 'hosts'
-        hosts_file.write_text('127.0.0.1\tlocalhost\n0.0.0.0 inmusicbrands.com\n')
-        eth_log = root / 'eth.log'
-        eth_bin = root / 'az01-ethernet-speed'
-        eth_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{eth_log}"\n')
-        eth_bin.chmod(0o755)
-        eng_script = root / 'engine'
-        eng_script.write_text(
-            '#!/bin/sh\n'
-            '\taz01-ethernet-speed   100 2>/dev/null\n'
-            '\t/usr/bin/az01-ethernet-speed 100; echo ok\n'
-            '\t/usr/Engine/Engine -d0\n'
-            '\t/usr/sbin/az01-update --file "$UPDATE_FILE"\n'
-        )
-        ba = root / 'ba-p4p.sh'
-        ba.write_text(
-            (dest / 'bundle/boot-activate.sh').read_text()
-            .replace('/run/', str(run_dir) + '/')
-            .replace('/usr/Engine/Scripts/engine', str(eng_script))
-        )
-        env = dict(
-            self.env,
-            ENGINEX_CUSTOM=str(dest),
-            ENGINEX_PID1_COMM=str(self.pid1_systemd()),
-            ENGINEX_TIMESTAMP_FILE=str(self.tmp / 'no-ts'),
-            ENGINEX_CONFIG_DIR=str(root / '.config'),
-            ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
-            ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-prod'),
-            ENGINEX_HOSTS_FILE=str(hosts_file),
-            ENGINEX_ETH_SPEED_BIN=str(eth_bin),
-        )
-        r_ba = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
-        self.assertEqual(r_ba.returncode, 0, r_ba.stderr)
-        cmds = self.host_commands.read_text()
-        self.host_commands.write_text('')
+    # `function migrate_data {` is not POSIX. The deck's /bin/sh is BusyBox ash 1.36 (checked on the official 5.4.0 rootfs of
+    # SC5000, SC LIVE 4, SYSTEM ONE and PRIME 4 PLUS) and takes it; dash, the build hosts' sh, does not. So the validator must
+    # follow the shell it runs, and the deck-side claim is tested with a busybox ash.
+    FUNCTION_KEYWORD = ('migrate_data() {', 'function migrate_data {')
 
-        # Gigabit Ethernet: broadened sed + direct boot invocation.
-        rewritten = (run_dir / 'enginex-engine-script').read_text()
-        self.assertIn('\taz01-ethernet-speed   1000 2>/dev/null\n', rewritten)
-        self.assertIn('\t/usr/bin/az01-ethernet-speed 1000; echo ok\n', rewritten)
-        self.assertNotRegex(rewritten, r'az01-ethernet-speed\s+100([\s;&|]|$)')
-        self.assertEqual(eth_log.read_text().splitlines(), ['1000'])
+    @staticmethod
+    def _accepts_function_keyword(*shell):
+        r = subprocess.run([*shell, '-n'], input=b'function f {\n :\n}\n', capture_output=True)
+        return r.returncode == 0
 
-        # LimitCORE=0 and OOMScoreAdjust=-900 on engine.service drop-in; LimitCORE=0 on engine-guardian.service.
-        self.assertIn('LimitCORE=0', (units / 'engine.service.d/99-enginex.conf').read_text())
-        self.assertIn('OOMScoreAdjust=-900', (units / 'engine.service.d/99-enginex.conf').read_text())
-        self.assertIn('LimitCORE=0', (units / 'engine-guardian.service').read_text())
+    def test_function_keyword_helper_follows_the_validating_shell(self):
+        data = self._reflowed(*self.FUNCTION_KEYWORD)
+        if self._accepts_function_keyword(*shlex.split(os.environ.get('ENGINEX_MIGRATION_SHELL') or 'sh')):
+            self.assert_built(data)
+        else:
+            self.assert_refused(data)  # dash on the build hosts: refused loudly, never shipped unparsed
 
-        # Journald volatile cap + reload/restart.
-        jconf = (run_dir / 'systemd/journald.conf.d/enginex.conf').read_text()
-        self.assertIn('Storage=volatile', jconf)
-        self.assertIn('RuntimeMaxUse=16M', jconf)
-        self.assertIn('reload-or-restart --no-block systemd-journald.service', cmds)
+    def test_function_keyword_helper_accepted_by_the_decks_busybox_ash(self):
+        busybox = os.environ.get('DECK_BUSYBOX') or shutil.which('busybox')
+        if not busybox or not self._accepts_function_keyword(busybox, 'ash'):
+            self.skipTest("needs a busybox ash that takes the function keyword (set DECK_BUSYBOX to the deck's busybox)")
+        self.assert_built(self._reflowed(*self.FUNCTION_KEYWORD), {'ENGINEX_MIGRATION_SHELL': f'{busybox} ash'})
 
-        # Telemetry hosts bind-mount (never blocking inmusicbrands.com apex).
-        hosts_out = (run_dir / 'enginex/hosts').read_text()
-        self.assertIn('0.0.0.0 logstash.inmusicbrands.com', hosts_out)
-        self.assertIn('0.0.0.0 posthog.com', hosts_out)
-        self.assertIn('0.0.0.0 us.i.posthog.com', hosts_out)
-        self.assertNotIn('0.0.0.0 inmusicbrands.com', hosts_out)
-        self.assertIn(f'mount --bind {run_dir}/enginex/hosts {hosts_file}', cmds)
+    def test_command_group_named_migrate_data_is_not_a_definition(self):
+        self.assert_refused(b'#!/bin/sh\nmigrate_data\n{ :; }\n')
 
-        # ConnMan DHCP retries drop-ins.
-        for cm in ('disable_dhcp_retries.conf', 'zz-enginex-dhcp-retries.conf'):
-            self.assertIn('CONNMAN_DISCOVER_RETRIES=5', (units / 'connman.service.d' / cm).read_text())
+    def test_commented_out_definition_refused(self):
+        self.assert_refused(b'#!/bin/sh\n# migrate_data() {\n:\n')
 
-        # Early non-blocking perf-tune + sd-highspeed units, hotplug udev rules, stale battery unit/rule removed.
-        self.assertFalse((units / 'enginex-power-profile.service').exists())
-        self.assertFalse((udev_dir / '65-enginex-power.rules').exists())
-        self.assertIn('stop enginex-rb-bridge.service enginex-deemixd.service enginex-power-profile.service', cmds)
-        self.assertIn('start --no-block enginex-perf-tune.service', cmds)
-        self.assertIn('start --no-block enginex-sd-highspeed.service', cmds)
-        self.assertIn('Wants=sys-kernel-debug.mount', (units / 'enginex-sd-highspeed.service').read_text())
-        self.assertNotIn('RemainAfterExit=', (units / 'enginex-sd-highspeed.service').read_text())
-        self.assertIn('152d', (udev_dir / '66-enginex-block-tune.rules').read_text())
-        self.assertIn('0578', (udev_dir / '66-enginex-block-tune.rules').read_text())
-        self.assertIn('enginex-sd-highspeed.service', (udev_dir / '61-enginex-sd-highspeed.rules').read_text())
+    def test_real_helper_is_the_positive_control(self):
+        real = (Path(__file__).resolve().parents[2] / self.HELPER).read_bytes()
+        r, out = self.build(real)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        paths = json.loads(r.stdout)
+        with tarfile.open(out.parent / paths['bundle']) as t:
+            for name in ('install.sh', 'boot-activate.sh', 'uninstall.sh'):
+                body = t.extractfile(next(m for m in t.getmembers() if m.name.endswith('/' + name))).read()
+                self.assertIn(b'migrate_data() {', body, name)
 
-        # Uninstall restores step_wise kernel fan policy on cpu-thermal/gpu-thermal (skips reserve-thermal).
-        mock_sys = root / 'sys'
-        for idx, ztype in ((0, 'reserve-thermal'), (1, 'cpu-thermal'), (2, 'gpu-thermal')):
-            zdir = mock_sys / f'class/thermal/thermal_zone{idx}'
-            zdir.mkdir(parents=True)
-            (zdir / 'type').write_text(ztype + '\n')
-            (zdir / 'policy').write_text('user_space\n')
-        r_un = subprocess.run(
-            ['sh', str(dest / 'bundle/uninstall.sh')],
-            env={**env, 'ENGINEX_ALSA_OVERLAY': str(root / 'alsa'), 'ENGINEX_SYS_ROOT': str(mock_sys)},
-            capture_output=True, text=True,
-        )
-        self.assertEqual(r_un.returncode, 0, r_un.stderr)
-        self.assertEqual((mock_sys / 'class/thermal/thermal_zone1/policy').read_text().strip(), 'step_wise')
-        self.assertEqual((mock_sys / 'class/thermal/thermal_zone2/policy').read_text().strip(), 'step_wise')
-        self.assertEqual((mock_sys / 'class/thermal/thermal_zone0/policy').read_text().strip(), 'user_space')
 
-    def test_post_flash_cache_purge_and_settings_sanitization(self):
-        """Every install/upgrade purges stale qml-cache, browse-v1, FX handshake temp files,
-        and rb-stage dirs; cross-version upgrades also sanitize dead/corrupt settings.conf lines."""
-        src1 = self.extract(self.build(out='out-pf1', version='5.4.0.1', prefix='PRIME4PLUS'))
-        root = self.tmp / 'post-flash'
-        dest = root / 'enginex'
-        alsa = root / 'alsa'
-        self.sh(src1 / 'install.sh', dest, alsa_dest=alsa)
+class ModeCBudgetTest(unittest.TestCase):
+    def _make_ui_tar(self, members: dict[str, int]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:') as tf:
+            for name, size in members.items():
+                ti = tarfile.TarInfo(name)
+                ti.size = size
+                ti.mode = 0o644
+                tf.addfile(ti, io.BytesIO(b'\0' * size))
+        return buf.getvalue()
 
-        # Seed stale caches, FX handshake files, rb-stage temp dir, and legacy/corrupt settings.conf.
-        (dest / 'ui/qml-cache').mkdir(parents=True)
-        (dest / 'ui/qml-cache/stale.qmlc').write_bytes(b'x' * 256)
-        (dest / 'ui/qml-cache/.warm').write_text('old-pack\n')
-        (dest / 'ui/mods-overlay/qml-cache').mkdir(parents=True)
-        (dest / 'ui/mods-overlay/qml-cache/mod.qmlc').write_bytes(b'm' * 256)
-        (dest / 'cache/browse-v1').mkdir(parents=True)
-        (dest / 'cache/browse-v1/entry.json').write_text('{}\n')
-        (dest / 'rb-stage/.rb-src-1234').mkdir(parents=True)
-        (dest / 'rb-stage/.rb-src-1234/tmp').write_text('stale')
-        for fn in ('fx-selector.request', 'fx-selector.ack', 'fx-selector.ack.tmp', 'fx-selector.ready'):
-            (dest / 'ui' / fn).write_text('stale\n')
-        (dest / 'ui/settings.conf').write_bytes(
-            b'# user settings\n'
-            b'lang=zh-Hans\n'
-            b'pioneer_fx=spiral\n'
-            b'color_fx_slot=reverb\n'
-            b'four_deck_waveform=1\n'
-            b'four_deck_role=12\n'
-            b'phono_a=1\n'
-            b'mixstream_fx=1\n'
-            b'fan_mode=cool\n'
-            b'perf_profile=performance\n'
-            b'corrupt_line_without_equals\n'
-            b'led_brightness=80\x00\n'
-        )
+    def test_mode_c_budget_fails_when_bundle_exceeds_limit(self):
+        # Exceed MODE_C_MAX_ALLOC_BYTES (just under 78 MiB) -> must fail loudly.
+        self.assertEqual(bdb.MODE_C_USABLE_BYTES - bdb.MODE_C_MAX_ALLOC_BYTES, 8 << 20)  # what stays free on the deck after mode C
+        over_ui = self._make_ui_tar({'packs/en/a.qml': 40 << 20})
+        files = {
+            'bin/enginex-suite': (b'\0' * (38 << 20), 0o755),
+            'ui-packs.tar': (over_ui, 0o644),
+        }
+        with self.assertRaises(SystemExit) as exc:
+            bdb.check_mode_c_budget(files, 'SCLIVE4')
+        self.assertIn('Mode-C ext4 allocation', str(exc.exception))
 
-        # Upgrade to 5.4.0.2 -> must wipe all stale caches/temp files and sanitize settings.conf.
-        src2 = self.extract(self.build(out='out-pf2', version='5.4.0.2', prefix='PRIME4PLUS'))
-        self.sh(src2 / 'install.sh', dest, alsa_dest=alsa)
-        for gone in (
-            dest / 'ui/qml-cache',
-            dest / 'ui/mods-overlay/qml-cache',
-            dest / 'cache/browse-v1',
-            dest / 'rb-stage/.rb-src-1234',
-            dest / 'ui/fx-selector.request',
-            dest / 'ui/fx-selector.ack',
-            dest / 'ui/fx-selector.ack.tmp',
-            dest / 'ui/fx-selector.ready',
-        ):
-            self.assertFalse(gone.exists(), f'stale artifact survived install: {gone}')
-        cleaned = (dest / 'ui/settings.conf').read_text()
-        for keep in ('# user settings', 'lang=zh-Hans', 'pioneer_fx=spiral', 'fan_mode=cool',
-                     'perf_profile=performance', 'led_brightness=80'):
-            self.assertIn(keep, cleaned)
-        for drop in ('color_fx_slot=reverb', 'four_deck_waveform', 'four_deck_role',
-                     'phono_a', 'mixstream_fx', 'corrupt_line_without_equals'):
-            self.assertNotIn(drop, cleaned)
-        self.assertNotIn('\x00', cleaned)
+    def test_mode_c_budget_fails_when_compressed_exceeds_ota_cap(self):
+        small_ui = self._make_ui_tar({'packs/en/a.qml': 4096})
+        files = {'bin/enginex-suite': (b'\0' * (1 << 20), 0o755), 'ui-packs.tar': (small_ui, 0o644)}
+        with self.assertRaises(SystemExit) as exc:
+            bdb.check_mode_c_budget(files, 'PRIME4G2', compressed_bytes=(65 << 20))
+        self.assertIn('OTA download cap', str(exc.exception))
 
-        # Same-version reinstall STILL wipes qml-cache / browse-v1 / fx-selector temp files AND sanitizes settings.conf.
-        (dest / 'ui/qml-cache').mkdir(parents=True)
-        (dest / 'ui/qml-cache/stale2.qmlc').write_bytes(b'y' * 256)
-        (dest / 'ui/fx-selector.request').write_text('stale\n')
-        (dest / 'ui/settings.conf').write_bytes(
-            b'lang=en\ncolor_fx_slot=reverb\nphono_a=1\nled_brightness=70\x00\n'
-        )
-        self.sh(src2 / 'install.sh', dest, alsa_dest=alsa)
-        self.assertFalse((dest / 'ui/qml-cache').exists())
-        self.assertFalse((dest / 'ui/fx-selector.request').exists())
-        cleaned2 = (dest / 'ui/settings.conf').read_text()
-        self.assertIn('lang=en', cleaned2)
-        self.assertIn('led_brightness=70', cleaned2)
-        self.assertNotIn('color_fx_slot=reverb', cleaned2)
-        self.assertNotIn('phono_a=1', cleaned2)
-        self.assertNotIn('\x00', cleaned2)
-
-    def test_safe_mode_boot_skips_and_removes_runtime_ntp_dropin(self):
-        src = self.extract(self.build())
-        root = self.tmp / 'gen2-safemode-ntp'
-        dest = root / 'enginex'
-        (dest / 'bundle/bin').mkdir(parents=True)
-        (dest / 'ui').mkdir(parents=True)
-        (dest / 'state').mkdir(parents=True)
-        (dest / 'ui/safe-mode').write_text('crash-loop\n')
-        guard = dest / 'bundle/bin/engine-ui-guard'
-        guard.write_text('#!/bin/sh\nexit 0\n')
-        guard.chmod(0o755)
-        run_dir = self.tmp / 'run-safemode-ntp'
-        (run_dir / 'systemd/timesyncd.conf.d').mkdir(parents=True)
-        stale_ntp = run_dir / 'systemd/timesyncd.conf.d/10-enginex-ntp.conf'
-        stale_ntp.write_text('[Time]\nNTP=ntp.aliyun.com\n')
-        ba = self.tmp / 'boot-activate-safemode-ntp.sh'
-        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
-        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_PID1_COMM=str(self.pid1_systemd()),
-                   ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
-                   ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'),
-                   ENGINEX_CONFIG_DIR=str(root / '.config'),
-                   ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
-                   ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
-                   ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'))
-        self.host_commands.write_text('')
-        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(stale_ntp.exists(), 'safe-mode boot must remove stale 10-enginex-ntp.conf')
-        self.assertIn('restart --no-block systemd-timesyncd.service', self.host_commands.read_text())
-        self.host_commands.write_text('')
-
-    def test_convert_mounted_case_insensitive_pioneer_and_generated_export_heal(self):
-        src = self.extract(self.build())
-        root = self.tmp / 'gen2-case-pioneer'
-        dest = root / 'enginex'
-        (dest / 'bundle/bin').mkdir(parents=True)
-        (dest / 'state').mkdir()
-        calls = self.tmp / 'rb-case.calls'
-        bridge = dest / 'bundle/bin/rb-bridge'
-        bridge.write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
-        bridge.chmod(0o755)
-        gcalls = self.tmp / 'guard-case.calls'
-        guardian = dest / 'bundle/bin/engine-guardian'
-        guardian.write_text(f'#!/bin/sh\necho "$*" >> {gcalls}\n')
-        guardian.chmod(0o755)
-
-        media = self.tmp / 'media-case'
-        # 1. Lowercase pioneer/ with real exportLibrary.db -> rb-bridge runs, engine-guardian skipped.
-        (media / 'LOWER_RB/pioneer/RekordBox').mkdir(parents=True)
-        (media / 'LOWER_RB/pioneer/RekordBox/exportLibrary.db').write_bytes(b'db')
-        (media / 'LOWER_RB/Engine Library/Database2').mkdir(parents=True)
-        (media / 'LOWER_RB/Engine Library/Database2/m.db').write_bytes(b'')
-        # 2. Settings-only Pioneer/ dir + Engine Library -> engine-guardian MUST heal.
-        (media / 'SETTINGS_ONLY/Pioneer/Setting').mkdir(parents=True)
-        (media / 'SETTINGS_ONLY/Pioneer/Setting/DEVSETTING.DAT').write_bytes(b'cfg')
-        (media / 'SETTINGS_ONLY/Engine Library/Database2').mkdir(parents=True)
-        (media / 'SETTINGS_ONLY/Engine Library/Database2/m.db').write_bytes(b'')
-        # 3. EngineX .enginex-generated CDJ-link export.pdb + Engine Library -> engine-guardian MUST heal.
-        (media / 'GEN_EXPORT/PIONEER/rekordbox').mkdir(parents=True)
-        pdb = media / 'GEN_EXPORT/PIONEER/rekordbox/export.pdb'
-        pdb.write_bytes(b'generated-pdb-data')
-        st = pdb.stat()
-        (pdb.parent / '.enginex-generated').write_text(f'{st.st_size}:{st.st_mtime_ns}')
-        (media / 'GEN_EXPORT/Engine Library/Database2').mkdir(parents=True)
-        (media / 'GEN_EXPORT/Engine Library/Database2/m.db').write_bytes(b'')
-        # 4. Hidden .pioneer/rekordbox/export.pdb (even with .enginex-generated) -> treated as real RB, skip heal.
-        (media / 'HIDDEN_RB/.pioneer/rekordbox').mkdir(parents=True)
-        hpdb = media / 'HIDDEN_RB/.pioneer/rekordbox/export.pdb'
-        hpdb.write_bytes(b'real-hidden-pdb')
-        hst = hpdb.stat()
-        (hpdb.parent / '.enginex-generated').write_text(f'{hst.st_size}:{hst.st_mtime_ns}')
-        (media / 'HIDDEN_RB/Engine Library/Database2').mkdir(parents=True)
-        (media / 'HIDDEN_RB/Engine Library/Database2/m.db').write_bytes(b'')
-
-        run_dir = self.tmp / 'run-case'
-        run_dir.mkdir(parents=True)
-        ba = self.tmp / 'boot-activate-case.sh'
-        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
-        env = dict(self.env, ENGINEX_CUSTOM=str(dest), ENGINEX_MEDIA_ROOT=str(media),
-                   ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'))
-        res = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        rb_mounts = set(calls.read_text().splitlines())
-        self.assertIn(f'--mount-path {media}/LOWER_RB', rb_mounts)
-        self.assertIn(f'--mount-path {media}/HIDDEN_RB', rb_mounts)
-        healed = set(gcalls.read_text().splitlines())
-        self.assertEqual(healed, {
-            f'--heal-mount {media}/SETTINGS_ONLY --fix-mp3-grids --timeout 5s',
-            f'--heal-mount {media}/GEN_EXPORT --fix-mp3-grids --timeout 5s',
+    def test_mode_c_budget_accepts_realistic_gen2_and_az04_with_margin(self):
+        # Realistic Gen-2 armhf binaries (38 MiB) + deduplicated v2.1 UI pack (~25 MiB allocated) = ~63 MiB <= 77 MiB.
+        ui_tar = self._make_ui_tar({
+            'packs/shared/Skins/Embedded/img/SplashScreen.png': 1700000,
+            'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png': 1650000,
+            'icons/splash/1280x800/bg.jpg': 220000,
+            'packs/en/EmbeddedMain.qml': 20 << 20,
         })
+        for prefix, bin_mib in (('SCLIVE4', 38), ('PRIME4G2', 32), ('SYSTEMONE', 32)):
+            files = {
+                'bin/enginex-suite': (b'\0' * (bin_mib << 20), 0o755),
+                'ui-packs.tar': (ui_tar, 0o644),
+            }
+            alloc = bdb.check_mode_c_budget(files, prefix, compressed_bytes=(24 << 20))
+            self.assertLessEqual(alloc, bdb.MODE_C_MAX_ALLOC_BYTES)
+            self.assertGreaterEqual(bdb.MODE_C_USABLE_BYTES - alloc, bdb.MODE_C_MIN_MARGIN_BYTES)
 
-    def test_enospc_run_dir_safe_mode_honored_across_boot_activate(self):
-        """Round 3 P1 #3: ENGINEX_GUARD_RUN_DIR/safe-mode (without $dest/ui/safe-mode) must gate
-        convert_mounted, NTP drop-in removal, StreamingAccounts.json seeding, and engine.service restart."""
-        src = self.extract(self.build())
-        root = self.tmp / 'gen2-enospc-safemode'
-        dest = root / 'enginex'
-        (dest / 'bundle/bin').mkdir(parents=True)
-        (dest / 'ui').mkdir(parents=True)
-        (dest / 'state').mkdir(parents=True)
-
-        # Safe-mode exists ONLY in ENGINEX_GUARD_RUN_DIR (ENOSPC on /data), NOT in $dest/ui/safe-mode.
-        guard_run = root / 'guard-run'
-        guard_run.mkdir(parents=True)
-        (guard_run / 'safe-mode').write_text('ui-ready-timeout\n')
-
-        rb_calls = root / 'rb.calls'
-        g_calls = root / 'guardian.calls'
-        guard_calls = root / 'ui-guard.calls'
-        for name, logf in (('rb-bridge', rb_calls), ('engine-guardian', g_calls), ('engine-ui-guard', guard_calls)):
-            p = dest / 'bundle/bin' / name
-            p.write_text(f'#!/bin/sh\necho "$*" >> "{logf}"\n')
-            p.chmod(0o755)
-
-        media = root / 'media'
-        (media / 'USB1/PIONEER/rekordbox').mkdir(parents=True)
-        (media / 'USB1/PIONEER/rekordbox/export.pdb').write_bytes(b'pdb')
-        (media / 'USB2/Engine Library/Database2').mkdir(parents=True)
-        (media / 'USB2/Engine Library/Database2/m.db').write_bytes(b'm')
-
-        accounts = root / 'StreamingAccounts.json'
-        accounts.write_text('{}\n')
-
-        run_dir = self.tmp / 'run-enospc-safemode'
-        (run_dir / 'systemd/timesyncd.conf.d').mkdir(parents=True)
-        stale_ntp = run_dir / 'systemd/timesyncd.conf.d/10-enginex-ntp.conf'
-        stale_ntp.write_text('[Time]\nNTP=ntp.aliyun.com\n')
-
-        ba = self.tmp / 'boot-activate-enospc-safemode.sh'
-        ba.write_text((src / 'boot-activate.sh').read_text().replace('/run/', str(run_dir) + '/'))
-        env = dict(
-            self.env,
-            ENGINEX_CUSTOM=str(dest),
-            ENGINEX_GUARD_RUN_DIR=str(guard_run),
-            ENGINEX_MEDIA_ROOT=str(media),
-            ENGINEX_CONVERT_MARK=str(run_dir / 'boot-converted'),
-            ENGINEX_PID1_COMM=str(self.pid1_systemd()),
-            ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'),
-            ENGINEX_STREAMING_ACCOUNTS=str(accounts),
-            ENGINEX_CONFIG_DIR=str(root / '.config'),
-            ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'),
-            ENGINEX_PRODUCT_CODE_FILE=str(self.tmp / 'no-product-code'),
-            ENGINEX_TZ_NEWER_MARKER=str(run_dir / 'tz-newer'),
-        )
-
-        # 1. --convert-mounted must skip rb-bridge and engine-guardian.
-        res_cm = subprocess.run(['sh', str(ba), '--convert-mounted'], env=env, capture_output=True, text=True)
-        self.assertEqual(res_cm.returncode, 0, res_cm.stderr)
-        self.assertFalse(rb_calls.exists(), 'convert_mounted ran rb-bridge during ENOSPC safe-mode')
-        self.assertFalse(g_calls.exists(), 'convert_mounted ran engine-guardian during ENOSPC safe-mode')
-
-        # 2. Full systemd boot-activate must remove NTP drop-in, leave StreamingAccounts.json untouched,
-        #    NOT restart engine.service, and invoke engine-ui-guard pre instead.
-        self.host_commands.write_text('')
-        res = subprocess.run(['sh', str(ba)], env=env, capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(stale_ntp.exists(), 'ENOSPC safe-mode must remove stale 10-enginex-ntp.conf')
-        self.assertEqual(accounts.read_text(), '{}\n', 'ENOSPC safe-mode must not mutate StreamingAccounts.json')
-        cmds = self.host_commands.read_text()
-        self.assertIn('restart --no-block systemd-timesyncd.service', cmds)
-        self.assertNotIn('restart --no-block engine.service', cmds)
-        self.assertNotIn('restart engine.service', cmds)
-        self.assertEqual(guard_calls.read_text().splitlines(), ['pre'])
-        self.host_commands.write_text('')
+    def test_bootvid_static_elf_packaging_and_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ui = d / 'packs.tar.gz'
+            with tarfile.open(ui, 'w:gz') as tf:
+                ti = tarfile.TarInfo('packs/en/a.qml')
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b'x\n\n\n'))
+            suite32 = d / 'suite32'
+            hook32 = d / 'hook32'
+            suite32.write_bytes(fake_elf(bdb.EM_ARM, b'suite32'))
+            hook32.write_bytes(fake_elf(bdb.EM_ARM, b'hook32'))
+            bv_static = d / 'enginex-bootvid'
+            bv_static.write_bytes(fake_elf(bdb.EM_ARM, b'bootvid-static'))
+            res = bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-ok', prefix='SCLIVE4', bootvid=bv_static)
+            with tarfile.open(res['bundle']) as tf:
+                names = set(tf.getnames())
+            self.assertTrue(any(n.endswith('/bin/enginex-bootvid') for n in names))
+            # Dynamic ELF (with PT_INTERP) must be rejected.
+            bv_dyn = d / 'enginex-bootvid-dyn'
+            elf = bytearray(128)
+            elf[0:4] = b'\x7fELF'
+            elf[4] = 1  # ELFCLASS32
+            elf[18:20] = bdb.EM_ARM.to_bytes(2, 'little')
+            elf[28:32] = (52).to_bytes(4, 'little')  # phoff
+            elf[42:44] = (32).to_bytes(2, 'little')  # phentsize
+            elf[44:46] = (1).to_bytes(2, 'little')   # phnum
+            elf[52:56] = (3).to_bytes(4, 'little')   # PT_INTERP
+            bv_dyn.write_bytes(bytes(elf))
+            with self.assertRaises(SystemExit) as exc:
+                bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-dyn', prefix='SCLIVE4', bootvid=bv_dyn)
+            self.assertIn('must be statically linked', str(exc.exception))
+            # Wrong architecture (AArch64 bootvid in armhf bundle) must be rejected.
+            bv_64 = d / 'enginex-bootvid-64'
+            bv_64.write_bytes(fake_elf(bdb.EM_AARCH64, b'bootvid64'))
+            with self.assertRaises(SystemExit) as exc2:
+                bdb.build('5.4.0.5', suite32, hook32, ui, d / 'out-arch', prefix='SCLIVE4', bootvid=bv_64)
+            self.assertIn('32-bit ARM ELF', str(exc2.exception))
 
 
 if __name__ == '__main__':

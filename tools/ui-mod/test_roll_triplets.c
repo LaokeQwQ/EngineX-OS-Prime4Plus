@@ -216,6 +216,34 @@ static void test_settings_and_atexit_gate(void) {
     write_text(conf, "roll_hide_triplets=FALSE\n");
     assert(roll_hide_triplets_enabled() == 0);
 
+    /* 4c. mixstream_board() gates EDIT_MIXSTREAM_FX strictly to NH08 on the 5.4.0 Engine and NH08S / NH10 on the
+     * 5.4.0-sclive4 Engine (23fd59e18: the exact model and its own Engine profile). */
+    char prod_path[256];
+    snprintf(prod_path, sizeof prod_path, "%s/product-code", dir);
+    const char *saved_prod = product_code_path;
+    const char *saved_name = fake_build.name;
+    product_code_path = prod_path;
+    fake_build.name = "5.4.0";
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 0);
+    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 0);
+    fake_build.name = "5.4.0-sclive4";
+    write_text(prod_path, "NH08S\n"); assert(mixstream_board() == 1);
+    write_text(prod_path, "NH10\n");  assert(mixstream_board() == 1);
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 0);
+    for (int p = 0; p < 2; p++) {
+        fake_build.name = p ? "5.4.0-sclive4" : "5.4.0";
+        write_text(prod_path, "JP07\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JC11\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JP21\n");  assert(mixstream_board() == 0);
+        write_text(prod_path, "JC11S\n"); assert(mixstream_board() == 0);
+    }
+    fake_build.name = "5.4.0-az04";
+    write_text(prod_path, "NH08\n");  assert(mixstream_board() == 0);
+    fake_build.name = saved_name;
+    product_code_path = saved_prod;
+    unlink(prod_path);
+
     /* 4. roll_hide_triplets=1 without trailing newline enables it, but non-matching obj is ignored. */
     write_text(conf, "lang=zh-Hans\r\nroll_hide_triplets=1");
     assert(roll_hide_triplets_enabled() == 1);

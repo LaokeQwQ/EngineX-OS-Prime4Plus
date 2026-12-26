@@ -360,6 +360,106 @@ static void *run_gui_browse_guard(void *arg) {
     return NULL;
 }
 
+/* Discussion 567: rekordbox writes every cover twice, a1.jpg (80 x 80, the one its databases name) and a1_m.jpg
+ * (240 x 240). Engine gets the large one where it is there and fit, whatever call comes first, and every call answers
+ * for the same file; without a fit one, the small one, as before. The large one is looked for once per cover. */
+static int test_large_covers(const char *root) {
+    char stick[PATH_MAX], db[PATH_MAX], art[PATH_MAX], file[PATH_MAX], req[PATH_MAX], mapped[PATH_MAX], name[96];
+    path_fmt(stick, sizeof stick, root, "/TWOSIZES");
+    path_fmt(db, sizeof db, stick, "/Engine Library/Database2");
+    path_fmt(art, sizeof art, stick, "/PIONEER/Artwork/00001");
+    mkdir_p(db);
+    mkdir_p(art);
+    enum { NONE, GOOD, EMPTY, NOT_JPEG, WIDE, HEAVY, LINK };
+    static const struct { const char *stem, *small, *large; int kind; } c[] = {
+        {"L0OPEN", "a1.jpg", "a1_m.jpg", GOOD},        {"L1STAT", "a2.jpg", "a2_m.jpg", GOOD},
+        {"L2STATX", "a3.jpg", "a3_m.jpg", GOOD},       {"L3ACCESS", "a4.jpg", "a4_m.jpg", GOOD},
+        {"L4CANON", "a5.jpg", "a5_m.jpg", GOOD},       {"L5UPPER", "B00.JPG", "B00_m.JPG", GOOD},
+        {"M0OPEN", "c1.jpg", "c1_m.jpg", NONE},        {"M1STAT", "c2.jpg", "c2_m.jpg", EMPTY},
+        {"M2STATX", "c3.jpg", "c3_m.jpg", NOT_JPEG},   {"M3ACCESS", "c4.jpg", "c4_m.jpg", WIDE},
+        {"M4CANON", "c5.jpg", "c5_m.jpg", HEAVY},      {"M5OPEN", "c6.jpg", "c6_m.jpg", LINK},
+        {"N0NAMED", "d1_m.jpg", "d1_m_m.jpg", NONE},   {"N1LINK", "e1.jpg", "e1_m.jpg", GOOD},
+    };
+    enum { N = sizeof c / sizeof *c };
+    char body[2048];
+    int at = snprintf(body, sizeof body, "RBB1 7f3c2a10-0000-4000-8000-000000000567\nR\t1\n");
+    for (int i = 0; i < N; i++) {
+        snprintf(name, sizeof name, "/%s", c[i].small);
+        path_fmt(file, sizeof file, art, name);
+        write_jpeg(file, 80, 80, "SMALL");
+        snprintf(name, sizeof name, "/%s", c[i].large);
+        path_fmt(file, sizeof file, art, name);
+        if (c[i].kind == GOOD) write_jpeg(file, 240, 240, "THE-LARGE-ONE");
+        else if (c[i].kind == EMPTY) write_file_all(file, "", 0);
+        else if (c[i].kind == NOT_JPEG) write_file_all(file, "\0\0\0\0\0\0\0\0", 8);
+        else if (c[i].kind == WIDE) write_jpeg(file, 1025, 240, "WIDE");
+        else if (c[i].kind == HEAVY) {
+            write_jpeg(file, 240, 240, "HEAVY");
+            assert(truncate(file, (1 << 20) + 1) == 0);
+        } else if (c[i].kind == LINK) assert(symlink("a1_m.jpg", file) == 0);
+        at += snprintf(body + at, sizeof body - (size_t)at, "A\t%s\t/PIONEER/Artwork/00001/%s\n", c[i].stem, c[i].small);
+        assert(at < (int)sizeof body);
+    }
+    char idx[PATH_MAX], mdb[PATH_MAX];
+    path_fmt(idx, sizeof idx, db, "/.rb-bridge-browse");
+    path_fmt(mdb, sizeof mdb, db, "/m.db");
+    write_file_all(idx, body, (size_t)at);
+    sc_rbb_note_path(mdb);
+    int bad = 0;
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < N; i++) {
+            const char *want = c[i].kind == GOOD ? c[i].large : c[i].small, *tag = c[i].kind == GOOD ? "THE-LARGE-ONE" : "SMALL";
+            uint8_t wanted[64], got[128];
+            size_t side = c[i].kind == GOOD ? 240 : 80, n = make_jpeg(wanted, sizeof wanted, (unsigned)side, (unsigned)side, tag);
+            snprintf(name, sizeof name, "/Engine Library/Artwork/%s.jpg", c[i].stem);
+            path_fmt(req, sizeof req, stick, name);
+            for (int k = 0; k < 5; k++) { /* a different call is the first one for each cover */
+                int call = (k + (c[i].stem[1] - '0')) % 5, ok = 0;
+                struct stat st;
+                if (call == 0) {
+                    int fd = sc_rbb_cover_open(openat, AT_FDCWD, req, i == N - 1 ? O_RDWR | O_CREAT : O_RDONLY | O_CLOEXEC, 0666);
+                    ok = fd >= 0 && read(fd, got, sizeof got) == (ssize_t)n && !memcmp(got, wanted, n) &&
+                         !(fcntl(fd, F_GETFL) & O_NONBLOCK);
+                    if (fd >= 0) close(fd);
+                } else if (call == 1) {
+                    ok = sc_rbb_cover_stat(stat, req, &st) == 0 && st.st_size == (off_t)n;
+                } else if (call == 2) {
+#ifdef STATX_BASIC_STATS
+                    struct statx sx;
+                    ok = sc_rbb_cover_statx(statx, AT_FDCWD, req, 0, STATX_SIZE, &sx) == 0 && sx.stx_size == n;
+#else
+                    ok = 1;
+#endif
+                } else if (call == 3) {
+                    ok = sc_rbb_cover_access(access, req, R_OK) == 0;
+                } else {
+                    ok = sc_rbb_canonical_artwork(req) == strlen(req);
+                }
+                if (!ok) {
+                    fprintf(stderr, "567 FAIL: %s, round %d: call %d did not answer for %s\n", c[i].stem, round, call, want);
+                    bad = 1;
+                }
+            }
+            path_fmt(file, sizeof file, art, "/");
+            if (sc_rbb_map_artwork(req, mapped) != 1 || strncmp(mapped, file, strlen(file)) || strcmp(mapped + strlen(file), want)) {
+                fprintf(stderr, "567 FAIL: %s is served from %s, not from %s\n", c[i].stem, mapped, want);
+                bad = 1;
+            }
+        }
+        /* Decided once: a large one that appears later is not looked for again while the drive's table stays. */
+        path_fmt(file, sizeof file, art, "/c1_m.jpg");
+        write_jpeg(file, 240, 240, "TOO-LATE");
+    }
+    if (bad) return 1;
+    /* The other way round: the drive's table is read again, and the cover is asked for again. */
+    write_file_all(idx, body, (size_t)at - 1);
+    sc_rbb_note_path(mdb);
+    path_fmt(req, sizeof req, stick, "/Engine Library/Artwork/M0OPEN.jpg");
+    assert(sc_rbb_map_artwork(req, mapped) == 1 && strcmp(mapped, file) == 0);
+    printf("567: the 240 x 240 cover is served where it is fit, else the small one, the same file for every call: PASS\n");
+    return 0;
+}
+
 int main(void) {
     char root_tpl[] = "/tmp/test_rbb_XXXXXX";
     char *root = mkdtemp(root_tpl);
@@ -587,6 +687,59 @@ int main(void) {
         assert(pthread_create(&th, NULL, run_on_named_thread, &arg) == 0);
         assert(pthread_join(th, NULL) == 0);
     }
+
+    /* Another drive keeps the browse hooks active while our stick waits
+     * for its index. Engine reuses the same worker and prepared statement. */
+    char otherdb[PATH_MAX], otherfile[PATH_MAX], otheridx[PATH_MAX];
+    path_fmt(otherdb, sizeof otherdb, root, "/SECOND/Engine Library/Database2");
+    mkdir_p(otherdb);
+    path_fmt(otherfile, sizeof otherfile, otherdb, "/m.db");
+    path_fmt(otheridx, sizeof otheridx, otherdb, "/.rb-bridge-browse");
+    write_file_all(otheridx, idx_body, strlen(idx_body));
+    sc_rbb_note_path(otherfile);
+    struct thread_check_arg late = {"Thread (pooled)", &browse_stmt, 0};
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED));
+    run_on_named_thread(&late);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    assert(sc_rbb_cached_drive(stick) >= 0);
+    late.expect_synth = 1;
+    run_on_named_thread(&late);
+    assert(unlink(idx_path) == 0);
+    sc_rbb_note_path(mdb_path);
+    late.expect_synth = 0;
+    run_on_named_thread(&late);
+    assert(unlink(otheridx) == 0);
+    sc_rbb_note_path(otherfile);
+    write_file_all(idx_path, idx_body, strlen(idx_body));
+    sc_rbb_note_path(mdb_path);
+    puts("late browse index: same query sees absent, loaded, absent");
+
+    /* Engine reads a blob as "length, then that many bytes from the pointer the next call gives", unchecked (5.4.0
+     * 0x13f7b6c). The stick's table goes between the two calls: pulled (the last one too, so the hooks rest) or written
+     * anew by the bridge. The bytes the length promised must still be there, and only once. */
+    for (int written_anew = 0; written_anew < 2; written_anew++) {
+        assert(sc_rbb_cached_drive(stick) >= 0);
+        const int n = sc_rbb_column_bytes_hook(&browse_stmt, 2);
+        assert(n == SC_RBB_BLOB_LEN);
+        assert(unlink(idx_path) == 0);
+        if (written_anew) write_file_all(idx_path, idx_body, strlen(idx_body) - 1);
+        sc_rbb_note_path(mdb_path);
+        assert(__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) == written_anew);
+        const void *p = sc_rbb_column_blob_hook(&browse_stmt, 2);
+        if (!p) {
+            fprintf(stderr, "PULLED BETWEEN FAIL: %d bytes promised, no data given: Engine copies them from address 0\n", n);
+            return 1;
+        }
+        verify_qcompress_blob(p, (size_t)n, raw);
+        assert(raw[24] == 10 && raw[25] == 120 && raw[26] == 240);
+        if (!written_anew) assert(sc_rbb_column_blob_hook(&browse_stmt, 2) == NULL && sc_rbb_column_bytes_hook(&browse_stmt, 2) == 0);
+        write_file_all(idx_path, idx_body, strlen(idx_body));
+        sc_rbb_note_path(mdb_path);
+    }
+    puts("a stick pulled between a waveform's length and its bytes: the bytes are there: PASS");
 
     /* 5. Reused stmt pointer aliasing + drive_gen refresh + 8-drive eviction on single TLS worker */
     {
@@ -934,6 +1087,7 @@ int main(void) {
         printf("2026-11-29: a cover under a hidden .PIONEER is served; one larger than a stock cover is not: PASS\n");
         printf("round 3: only a stock-size JPEG (1 MiB, 1024 px a side) is handed to Engine: PASS\n");
     }
+    if (test_large_covers(root)) return 1;
     {
         /* Round 3 (review Finding 4): the bridge writes each cover's path as it is on the stick (case, NFD, the
          * folder's name) and an R row; the hook opens exactly that, one open, no guess. A table an older build wrote

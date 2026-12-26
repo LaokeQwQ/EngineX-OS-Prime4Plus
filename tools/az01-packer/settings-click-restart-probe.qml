@@ -86,7 +86,7 @@ Item {
                             const txt = String(o.parent.text || "")
                             if (!swMaster && txt === "Master Soft Clipper") swMaster = o
                             if (!swAutoGain && txt === "Auto-Gain") swAutoGain = o
-                            if (!swSoundCloud && txt === "SoundCloud") swSoundCloud = o
+                            if (!swSoundCloud && txt === "SoundCloud (EngineX)") swSoundCloud = o
                             if (!swCue && txt === "Cue Countdown") swCue = o
                         }
                     }, new Set())

@@ -1,0 +1,49 @@
+# The tests that need neither firmware nor an ARM machine: gofmt, go vet, the Go tests with race detection, and the
+# Python, shell, JavaScript and C tests that run anywhere. The C tests for both deck ABIs are in tests-arm.yml; the rest (stock
+# Engine, renders) runs on the maintainers' ARM hosts with the same script. Run one part by hand: tools/dev/suites.py --local --part 1/6
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    # A pull request from a branch of this repository has had its run from the push already.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # a part takes six to ten; a slow package mirror has taken eight more
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # some tests compare with earlier commits
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libsqlite3-dev e2fsprogs python3-numpy python3-scipy python3-pil \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+      - name: Part ${{ matrix.part }} of 6
+        # As root, like a deck and the ARM hosts: some tests mount, chroot or change owners.
+        run: |
+          sudo git config --system --add safe.directory '*'
+          sudo env "PATH=$PATH" "HOME=$HOME" "GOFLAGS=$GOFLAGS" \
+            python3 tools/dev/suites.py --local --part ${{ matrix.part }}/6 --details "$RUNNER_TEMP/failures.txt"

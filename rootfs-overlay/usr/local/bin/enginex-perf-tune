@@ -88,6 +88,30 @@ if [ -r "$boot_ui/settings.conf" ]; then
     done < "$boot_ui/settings.conf"
 fi
 
+# Read performance_mode= from settings.conf (with legacy minimal-club-mode fallback).
+perf_mode=
+if [ -r "$boot_ui/settings.conf" ]; then
+    while IFS= read -r _pl || [ -n "$_pl" ]; do
+        case $_pl in
+            performance_mode=*) perf_mode=${_pl#performance_mode=} ;;
+        esac
+    done < "$boot_ui/settings.conf"
+fi
+if [ -z "$perf_mode" ]; then
+    legacy_club=${ENGINEX_LEGACY_CLUB_PATH:-/data/enginex/mods-state/minimal-club-mode/paused.json}
+    if [ -r "$legacy_club" ]; then
+        _lc_body=$(cat "$legacy_club" 2>/dev/null) || _lc_body=
+        case $_lc_body in
+            *'"active":true'*|*'"active": true'*)
+                case $_lc_body in
+                    *restore-needed*) ;;
+                    *) perf_mode=club ;;
+                esac ;;
+        esac
+    fi
+fi
+case $perf_mode in standard|club|minimal|ultra) ;; *) perf_mode=standard ;; esac
+
 state_file=${ENGINEX_POWER_STATE_FILE:-}
 if [ -z "$state_file" ] && [ "$SYS" = /sys ]; then
     state_file=/run/enginex/power-profile-mode
@@ -125,7 +149,7 @@ for zdir in "$SYS"/class/thermal/thermal_zone*; do
     [ "$t" -gt "$hot" ] && hot=$t
 done
 prev_thermal=cool
-case $prev_state in *:hot) prev_thermal=hot ;; esac
+case $prev_state in *:hot|*:hot:*) prev_thermal=hot ;; esac
 if [ "$hot" -gt 85000 ]; then
     thermal=hot
 elif [ "$prev_thermal" = hot ] && [ "$hot" -gt 80000 ]; then
@@ -134,126 +158,98 @@ else
     thermal=cool
 fi
 
-_warm_pullback=0
-if [ "$hot" -gt 82000 ]; then
-    _warm_pullback=1
-elif [ "$hot" -gt 79000 ]; then
-    _cur_min_f=
-    if read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" _cur_min_f && [ "$_cur_min_f" = 1200000 ]; then
-        _warm_pullback=1
-    fi
-fi
-
-# Audio first. RK3288 CPUs stay dynamic (ondemand) per selected perf_profile (and auto_sched tier when balanced).
-# Locking 1.6 GHz ran decks above 90 C (#237/#298); performance/boost pulls CPU floor back
-# to 1.2 GHz above 82 C (clearing <=79 C) and GPU drops to its lowest clock above 85 C (clearing <=80 C).
-case $perf_profile in
-    performance)
-        cpu_floor=1416000
-        if [ "$thermal" = hot ] || [ "$_warm_pullback" = 1 ]; then
-            cpu_floor=1200000
-        fi
-        cpu_up=35
-        cpu_down=15
-        cpu_sr=20000
-        cpu_io_busy=1
-        gpu_floor=400000000
-        gpu_poll=16
-        ;;
-    cool)
-        cpu_floor=816000
-        cpu_up=65
-        cpu_down=8
-        cpu_sr=50000
-        cpu_io_busy=0
-        gpu_floor=200000000
-        gpu_poll=80
-        ;;
-    *)
-        case $sched_mode in
-            boost)
-                cpu_floor=1416000
-                if [ "$thermal" = hot ] || [ "$_warm_pullback" = 1 ]; then
-                    cpu_floor=1200000
-                fi
-                cpu_up=35
-                cpu_down=15
-                cpu_sr=20000
-                cpu_io_busy=1
-                gpu_floor=400000000
-                gpu_poll=16
-                ;;
-            active)
-                cpu_floor=1200000
-                cpu_up=45
-                cpu_down=12
-                cpu_sr=25000
-                cpu_io_busy=1
-                gpu_floor=300000000
-                gpu_poll=20
-                ;;
-            idle)
-                cpu_floor=1008000
-                cpu_up=55
-                cpu_down=8
-                cpu_sr=40000
-                cpu_io_busy=1
-                gpu_floor=200000000
-                gpu_poll=40
-                ;;
-            thermal)
-                cpu_floor=816000
-                cpu_up=65
-                cpu_down=8
-                cpu_sr=50000
-                cpu_io_busy=0
-                gpu_floor=200000000
-                gpu_poll=80
-                ;;
-            *)
-                cpu_floor=1200000
-                cpu_up=50
-                cpu_down=10
-                cpu_sr=30000
-                cpu_io_busy=1
-                gpu_floor=300000000
-                gpu_poll=20
-                ;;
+# Plain RK3288 Gen-1 Turbo (<80 C ceiling with 5 C hysteresis): if Turbo OPPs (>1608 MHz)
+# are present on plain rockchip,rk3288 (not -c, not rk3588), cap scaling_max_freq to stock
+# 1608000 kHz whenever >=80 C, on battery, or outside Ultra mode.
+turbo_cap=none
+cpu0_max=
+read_val "$SYS/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq" cpu0_max || cpu0_max=
+case $cpu0_max in ''|*[!0-9]*) cpu0_max=0 ;; esac
+if [ "$cpu0_max" -gt 1608000 ]; then
+    dt_compat_file=${ENGINEX_DT_COMPAT_FILE:-/sys/firmware/devicetree/base/compatible}
+    is_plain_rk3288=
+    if [ -r "$dt_compat_file" ]; then
+        _compat=$(tr '\000' ' ' < "$dt_compat_file" 2>/dev/null) || _compat=
+        case " $_compat " in
+            *" rockchip,rk3288 "*)
+                case " $_compat " in
+                    *" rockchip,rk3288-c "*|*" rockchip,rk3588 "*) ;;
+                    *) is_plain_rk3288=1 ;;
+                esac ;;
         esac
-        ;;
-esac
-if [ "$thermal" = hot ]; then
-    gpu_floor=0
+    elif [ -e "${ENGINEX_TURBO_FLAG:-/data/enginex/turbo-enabled}" ]; then
+        is_plain_rk3288=1
+    fi
+    if [ -n "$is_plain_rk3288" ]; then
+        prev_tcap=open
+        case $prev_state in *:capped) prev_tcap=capped ;; esac
+        if [ -n "$battery" ] || [ "$perf_mode" != ultra ] || [ "$hot" -ge 80000 ]; then
+            turbo_cap=capped
+        elif [ "$prev_tcap" = capped ] && [ "$hot" -gt 75000 ]; then
+            turbo_cap=capped
+        else
+            turbo_cap=open
+        fi
+    fi
 fi
 
-profile="mains:$perf_profile:$sched_mode:$thermal"
+# Minimal/Ultra use stock performance governor on mains when cool (<=80 C); fall back if warm/battery.
+perf_gov_cool=
+if [ -z "$battery" ] && [ "$hot" -le 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
+    perf_gov_cool=1
+fi
+if [ "$perf_mode" = standard ] && [ "$turbo_cap" = none ]; then
+    profile="$mode:$thermal"
+else
+    profile="$mode:$thermal:$perf_mode:${perf_gov_cool:+perf}${perf_gov_cool:-dyn}:$turbo_cap"
+fi
 if [ -n "$if_changed" ] && [ -n "$state_file" ] && [ "$prev_state" = "$profile" ]; then
-    _cur_floor=
-    if { [ "$perf_profile" = performance ] || [ "$sched_mode" = boost ]; } && read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" _cur_floor && [ "$_cur_floor" != "$cpu_floor" ]; then
-        :
-    else
-        exit 0
-    fi
+    exit 0
+fi
+# Audio first. In Standard/Club on mains CPUs stay dynamic with a 1.2 GHz (1.10 V) floor; on
+# battery use 816 MHz (1.00 V stock RK3288 OPP, still safely above the 408 MHz xrun zone) and
+# relax ondemand boost hold so light playback avoids unnecessary high-voltage bursts.
+# In Minimal/Ultra on mains when cool (<=80 C), restore stock performance governor for zero
+# ramp latency while keeping thermal fallback >80 C (#237/#298).
+if [ -n "$battery" ]; then
+    cpu_floor=816000
+    cpu_up=80
+    cpu_down=2
+else
+    cpu_floor=1200000
+    cpu_up=50
+    cpu_down=10
 fi
 
 for cpu in 0 1 2 3; do
     dir=$SYS/devices/system/cpu/cpu$cpu/cpufreq
     [ -d "$dir" ] || continue
-    write_knob "$dir/scaling_governor" ondemand
-    write_knob "$dir/scaling_min_freq" "$cpu_floor"
+    if [ "$turbo_cap" = capped ]; then
+        write_knob "$dir/scaling_max_freq" 1608000 quiet
+    elif [ "$turbo_cap" = open ]; then
+        write_knob "$dir/scaling_max_freq" "$cpu0_max" quiet
+    fi
+    if [ -n "$perf_gov_cool" ]; then
+        write_knob "$dir/scaling_governor" performance
+    else
+        write_knob "$dir/scaling_governor" ondemand
+        write_knob "$dir/scaling_min_freq" "$cpu_floor"
+    fi
 done
-# stream-sync is niced and must not raise the clock.
-od_dir=$SYS/devices/system/cpu/cpufreq/ondemand
-write_knob "$od_dir/up_threshold" "$cpu_up" quiet
-write_knob "$od_dir/sampling_down_factor" "$cpu_down" quiet
-write_knob "$od_dir/ignore_nice_load" 1 quiet
-_sr_min=
-if [ -r "$od_dir/sampling_rate_min" ]; then
-    { IFS= read -r _sr_min < "$od_dir/sampling_rate_min" || [ -n "$_sr_min" ]; } 2>/dev/null || _sr_min=
-    case $_sr_min in
-        ''|*[!0-9]*) ;;
-        *) [ "$cpu_sr" -lt "$_sr_min" ] && cpu_sr=$_sr_min ;;
-    esac
+# Ramp up early on mains and hold the raised clock for 10 samples. stream-sync is niced
+# and must not raise the clock.
+if [ -z "$perf_gov_cool" ]; then
+    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/up_threshold" "$cpu_up" quiet
+    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/sampling_down_factor" "$cpu_down" quiet
+    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/ignore_nice_load" 1 quiet
+fi
+# The Mali GPU scales on demand from 300 MHz on mains (Standard/Club), or runs stock
+# performance when cool on mains in Minimal/Ultra. On battery or above 85 C (clearing at
+# <=80 C) it idles at its lowest clock. Engine's setup script sets it to performance at each
+# start, so engine.service runs this script afterwards.
+gpu_floor=300000000
+if [ -n "$battery" ] || [ "$thermal" = hot ]; then
+    gpu_floor=0
 fi
 write_knob "$od_dir/sampling_rate" "$cpu_sr" quiet
 write_knob "$od_dir/io_is_busy" "$cpu_io_busy" quiet
@@ -262,24 +258,24 @@ write_knob "$od_dir/io_is_busy" "$cpu_io_busy" quiet
 # so engine.service runs this script afterwards.
 for gpu in "$SYS"/class/devfreq/*ffa30000* "$SYS"/devices/platform/ffa30000.gpu/devfreq/*; do
     [ -d "$gpu" ] || continue
-    write_knob "$gpu/governor" simple_ondemand
-    write_knob "$gpu/polling_interval" "$gpu_poll" quiet
-    # The lowest available clock at or above the floor, else the highest.
-    min=$(tr ' ' '\n' < "$gpu/available_frequencies" 2>/dev/null | sort -n | awk -v f="$gpu_floor" '$1 ~ /^[0-9]+$/ { last = $1; if ($1 >= f) { print; done = 1; exit } } END { if (!done && last != "") print last }') || min=
-    case $min in ''|*[!0-9]*) ;; *) write_knob "$gpu/min_freq" "$min" ;; esac
+    if [ -n "$perf_gov_cool" ]; then
+        write_knob "$gpu/governor" performance
+    else
+        write_knob "$gpu/governor" simple_ondemand
+        # The lowest available clock at or above the floor, else the highest.
+        min=$(tr ' ' '\n' < "$gpu/available_frequencies" 2>/dev/null | sort -n | awk -v f="$gpu_floor" '$1 ~ /^[0-9]+$/ { last = $1; if ($1 >= f) { print; done = 1; exit } } END { if (!done && last != "") print last }') || min=
+        case $min in ''|*[!0-9]*) ;; *) write_knob "$gpu/min_freq" "$min" ;; esac
+    fi
 done
 
 write_knob "$PROC/sys/vm/swappiness" 10
 write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
-write_knob "$PROC/sys/vm/dirty_background_bytes" 0 quiet
-write_knob "$PROC/sys/vm/dirty_bytes" 0 quiet
-write_knob "$PROC/sys/vm/dirty_background_ratio" 5
-write_knob "$PROC/sys/vm/dirty_ratio" 15
-# 32-bit ARM RK3288 ZONE_NORMAL lowmem headroom and smooth trickle writeback.
-write_knob "$PROC/sys/vm/min_free_kbytes" 32768 quiet
-write_knob "$PROC/sys/vm/watermark_scale_factor" 100 quiet
-write_knob "$PROC/sys/vm/dirty_writeback_centisecs" 200 quiet
-write_knob "$PROC/sys/vm/dirty_expire_centisecs" 500 quiet
+# Preserve stock /etc/sysctl.d/sysctl-vm-writeback.conf (50 KiB background start,
+# 5 s expire) and cap total dirty pages to 16 MiB so slow removable USB drives
+# cannot accumulate 150-300 MiB of unflushed recording writeback in RAM.
+write_knob "$PROC/sys/vm/dirty_background_bytes" 51200
+write_knob "$PROC/sys/vm/dirty_bytes" 16777216
+write_knob "$PROC/sys/vm/dirty_expire_centisecs" 500
 write_knob "$PROC/sys/fs/file-max" 1048576
 write_knob "$PROC/sys/net/core/rmem_default" 262144 quiet
 write_knob "$PROC/sys/net/core/wmem_default" 262144 quiet
@@ -352,23 +348,21 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
         fi
     fi
     write_knob "$ra" "$ra_val" quiet
-    write_knob "$dev_dir/queue/add_random" 0 quiet
-    write_knob "$dev_dir/queue/rq_affinity" 2 quiet
-    _b_sched=
-    _b_rot=
-    if [ -r "$dev_dir/queue/scheduler" ]; then
-        { IFS= read -r _b_sched < "$dev_dir/queue/scheduler" || [ -n "$_b_sched" ]; } 2>/dev/null || _b_sched=
-    fi
-    if [ -r "$dev_dir/queue/rotational" ]; then
-        { IFS= read -r _b_rot < "$dev_dir/queue/rotational" || [ -n "$_b_rot" ]; } 2>/dev/null || _b_rot=
-    fi
-    case " $_b_sched " in
-        *\[bfq\]*)
-            if [ "$_b_rot" = 0 ]; then
-                write_knob "$dev_dir/queue/iosched/low_latency" 1 quiet
-                write_knob "$dev_dir/queue/iosched/slice_idle" 0 quiet
-            fi ;;
+    # Bound dirty writeback per removable USB/SD drive (strict_limit=1, max_ratio=15 -> ~2.4 MiB
+    # of the 16 MiB global dirty cap) so recording to a slow FAT USB never builds a multi-minute
+    # writeback wall that starves track loads, playlist m.db reads, or Stop Recording.
+    bdi_cap=
+    case ${dev_dir##*/} in
+        sd*) bdi_cap=1 ;;
+        mmcblk*)
+            mmc_type=
+            read_val "$dev_dir/device/type" mmc_type && [ "$mmc_type" = SD ] && bdi_cap=1
+            ;;
     esac
+    if [ -n "$bdi_cap" ] && [ -d "$dev_dir/bdi" ]; then
+        write_knob "$dev_dir/bdi/strict_limit" 1 quiet
+        write_knob "$dev_dir/bdi/max_ratio" 15 quiet
+    fi
 done
 for scheduler in "$SYS"/block/*/queue/scheduler; do
     _sched=

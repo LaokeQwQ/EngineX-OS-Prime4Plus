@@ -235,7 +235,11 @@ func dbResponse(t *testing.T, c net.Conn) dbMessage {
 		t.Fatalf("bad response header: %x", h)
 	}
 	m := dbMessage{tx: binary.BigEndian.Uint32(h[6:]), kind: binary.BigEndian.Uint16(h[11:])}
-	for i := 0; i < int(h[14]); i++ {
+	for i := 0; i < count; i++ {
+		if tags[i] == 3 && i > 0 && m.args[i-1].n == 0 { // a player leaves an empty blob off the wire
+			m.args = append(m.args, dbField{tag: 0x14})
+			continue
+		}
 		f := make([]byte, 5)
 		if _, err := io.ReadFull(c, f); err != nil {
 			t.Fatal(err)
@@ -337,8 +341,8 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	tx := uint32(0)
 	query := func(kind uint16, args ...uint32) []dbMessage { t.Helper(); return dbMenu(t, c, &tx, kind, args...) }
 	items := query(0x1000, 0, 0x00ffffff)
-	if len(items) != 2 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 {
-		t.Fatal("root menu must offer playlists and tracks")
+	if len(items) != 5 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 || items[2].args[6].n != 0x81 || items[3].args[6].n != 0x82 || items[4].args[6].n != 0x91 {
+		t.Fatal("root menu must offer playlists, tracks, artists, albums and the search")
 	}
 	items = query(0x1105, 0, 0, 1)
 	if len(items) != 2 || items[0].args[1].n != 10 || items[1].args[1].n != 13 {
@@ -359,9 +363,19 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if items = query(0x1004, 0); len(items) != 5 {
 		t.Fatal("track list")
 	}
+	// Twelve fields in the dialect of the CDJ-2000 series (S05); a CDJ-3000 gets sixteen (cdj3000_session_test.go).
+	if len(items[0].args) != 12 || items[0].args[7].n != 0x01000000 {
+		t.Fatalf("track row: %+v", items[0].args)
+	}
 	items = query(0x2102, 1)
-	if len(items) != 1 || fieldText(items[0].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[0].args[5]) != "" {
-		t.Fatal("track path reply must contain only the audio path")
+	// Six rows, as two CDJ-2000nexus answer each other (S06, S13): title, length, tempo, comment, the audio file, 0x2f.
+	if len(items) != 6 || fieldText(items[4].args[3]) != "/Music/"+testfixture.UnicodeName || fieldText(items[4].args[5]) != "" {
+		t.Fatal("track path reply must hold the audio path as its fifth row")
+	}
+	for i, kind := range []uint32{4, 0xb, 0xd, 0x23, 0, 0x2f} {
+		if items[i].args[6].n != kind {
+			t.Fatalf("track info row %d is kind %#x, a player's is %#x", i, items[i].args[6].n, kind)
+		}
 	}
 	nfs := &NFSClient{IP: net.IPv4(127, 63, 0, 1), Portmap: e.Status().PortmapPort, Timeout: 200 * time.Millisecond}
 	pdb, _, err := nfs.Fetch(t.Context(), "/C/", "/PIONEER/rekordbox/export.pdb", 1<<26)
@@ -381,7 +395,7 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	if analysis != "/PIONEER/USBANLZ/P001/ANLZ0000.DAT" {
 		t.Fatal("ANLZ path from export.pdb")
 	}
-	for i, path := range []string{fieldText(items[0].args[3]), analysis} {
+	for i, path := range []string{fieldText(items[4].args[3]), analysis} {
 		got, _, err := nfs.Fetch(t.Context(), "/C/", path, 1<<26)
 		file := filepath.Join(root, filepath.FromSlash(path[1:]))
 		if i == 0 {
@@ -832,6 +846,59 @@ func TestExportIdentityFollowsPeers(t *testing.T) {
 	}
 }
 
+// #577: an SC LIVE 2 has Wi-Fi inside and its cable in a USB adapter, which the kernel lists after Wi-Fi. The unit
+// announced itself on Wi-Fi alone, and rekordbox on the cable waited for a player that never came.
+func TestTheCableGoesBeforeWiFi(t *testing.T) {
+	iface := func(index int, name string, flags net.Flags, cidr string) linkInterface {
+		ip, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.IP = ip
+		return linkInterface{net.Interface{Index: index, Name: name, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, byte(index)}, Flags: flags}, []net.Addr{n}}
+	}
+	const up, live = net.FlagUp | net.FlagBroadcast, net.FlagUp | net.FlagBroadcast | net.FlagRunning
+	lo := iface(1, "lo", net.FlagUp|net.FlagLoopback|net.FlagRunning, "127.0.0.1/8")
+	wifi := iface(3, "wlan0", live, "192.168.77.187/24")
+	direct := iface(5, "enu1u2", live, "169.254.31.7/16")
+	router := iface(5, "enu1u2", live, "192.168.77.238/24")
+	old := linkInterfaces
+	defer func() { linkInterfaces = old }()
+	for _, c := range []struct {
+		name string
+		has  []linkInterface
+		seen []string
+		want string
+	}{
+		{"an adapter to a computer, nobody seen yet", []linkInterface{lo, wifi, direct}, nil, "169.254.31.7"},
+		{"the computer is seen", []linkInterface{lo, wifi, direct}, []string{"169.254.9.9"}, "169.254.31.7"},
+		{"the players are on Wi-Fi", []linkInterface{lo, wifi, direct}, []string{"192.168.77.50"}, "192.168.77.187"},
+		{"cable and Wi-Fi on one router", []linkInterface{lo, wifi, router}, []string{"192.168.77.50"}, "192.168.77.238"},
+		{"the same, nobody seen yet", []linkInterface{lo, wifi, router}, nil, "192.168.77.238"},
+		{"an adapter without a cable", []linkInterface{lo, wifi, iface(5, "enu1u2", up, "169.254.31.7/16")}, nil, "192.168.77.187"},
+		{"the unit's network to a computer on its USB port", []linkInterface{lo, iface(2, "usb0", live, "192.168.155.1/28"), wifi}, nil, "192.168.77.187"},
+		{"nothing but Wi-Fi", []linkInterface{lo, wifi}, nil, "192.168.77.187"},
+		{"a player with its own socket, as before", []linkInterface{lo, iface(2, "eth0", live, "169.254.10.1/16"), wifi}, nil, "169.254.10.1"},
+		{"and its players on Wi-Fi", []linkInterface{lo, iface(2, "eth0", live, "169.254.10.1/16"), wifi}, []string{"192.168.77.50"}, "192.168.77.187"},
+	} {
+		linkInterfaces = func() ([]linkInterface, error) { return slices.Clone(c.has), nil }
+		var peers func() []net.IP
+		if c.seen != nil {
+			peers = func() []net.IP {
+				var ips []net.IP
+				for _, ip := range c.seen {
+					ips = append(ips, net.ParseIP(ip))
+				}
+				return ips
+			}
+		}
+		got, mac, broadcast, network, err := exportIdentity(ExportConfig{Peers: peers})
+		if err != nil || got.String() != c.want || !network.Contains(broadcast) || mac == nil {
+			t.Errorf("%s: %v (%v, %v, %v), want %s", c.name, got, mac, broadcast, err, c.want)
+		}
+	}
+}
+
 // #49: the status packets carry the decks this player plays, and master is
 // handed over the Pro DJ Link way (0x26 request, 0x27 answer on the beat port).
 func TestExportDeckMasterAndHandoff(t *testing.T) {
@@ -1007,7 +1074,7 @@ func TestExportStreamingWithoutUSB(t *testing.T) {
 	if all := query(0x1105, 0, ids["All Streaming"], 0); len(all) != 2 {
 		t.Fatalf("all streaming: %d tracks", len(all))
 	}
-	path := fieldText(query(0x2102, cloudID)[0].args[3])
+	path := fieldText(query(0x2102, cloudID)[4].args[3])
 	if path != "/EngineX_Stream/Artist A - Cloud Song.wav" {
 		t.Fatalf("track path %q", path)
 	}
@@ -1739,6 +1806,14 @@ func TestNFSServerStopsServingAVolumeBeingEjected(t *testing.T) {
 	}
 	if _, _, err := c.Fetch(t.Context(), "/C/", "/Music/two.flac", 1<<26); err == nil {
 		t.Fatal("export still serves a stick Engine is ejecting")
+	}
+	// Engine gave up half a minute ago ("Failed to eject"), the stick is still in: the linked players have it again.
+	ago := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(EjectingMark(root), ago, ago); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Fetch(t.Context(), "/C/", "/Music/two.flac", 1<<26); err != nil {
+		t.Fatalf("after an Eject that failed: %v", err)
 	}
 }
 

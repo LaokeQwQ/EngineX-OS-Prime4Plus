@@ -121,6 +121,8 @@ func (s *Server) startRekordboxOnDemand() {
 	mux.HandleFunc("POST "+RekordboxOnDemandFilledRoute, func(w http.ResponseWriter, r *http.Request) {
 		s.serveRekordboxFilledNotify(w, r, true)
 	})
+	mux.HandleFunc("POST "+RekordboxWaveRoute, s.serveRekordboxWave)
+	mux.HandleFunc("POST "+RekordboxAnalysisRoute, s.serveRekordboxAnalysis)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
@@ -558,23 +560,28 @@ func (s *Server) resolveOnDemandIdentityWithImportKey(ctx context.Context, b *br
 	return id, canonical, tm.analyzed, nil
 }
 
-// buildOnDemandCached builds one track's RBXA1 on-demand payload and shares the
-// verified result across the source deck's own load and any shadow copies asking
-// for it (peer-first or deck-first, concurrent single-flight or warm reuse).
-func (s *Server) buildOnDemandCached(ctx context.Context, req bridge.OnDemandRequest, forPeer bool) (*bridge.OnDemandResult, error) {
-	entry, err := s.buildOnDemandEntry(ctx, req, forPeer)
+// wholeRow is the entry's result for filling the track's row, which write-back then takes as all the cues rekordbox had: not
+// one that was made without a file with cues, or the DJ's next cue edit would delete those from rekordbox's files.
+func wholeRow(entry *rbOnDemandCacheEntry, err error) (*bridge.OnDemandResult, error) {
 	if err != nil {
 		return nil, err
+	}
+	if entry.res.CuesUnread != nil {
+		return nil, entry.res.CuesUnread
 	}
 	return entry.res, nil
 }
 
+// buildOnDemandCached builds one track's RBXA1 on-demand payload and shares the
+// verified result across the source deck's own load and any shadow copies asking
+// for it (peer-first or deck-first, concurrent single-flight or warm reuse).
+func (s *Server) buildOnDemandCached(ctx context.Context, req bridge.OnDemandRequest, forPeer bool) (*bridge.OnDemandResult, error) {
+	return wholeRow(s.buildOnDemandEntry(ctx, req, forPeer))
+}
+
 func (s *Server) buildOnDemandCachedWithImportKey(ctx context.Context, req bridge.OnDemandRequest, forPeer bool, requireImportKey int64) (*bridge.OnDemandResult, error) {
 	entry, _, err := s.buildOnDemandEntryCheckedWithImportKey(ctx, req, forPeer, false, requireImportKey)
-	if err != nil {
-		return nil, err
-	}
-	return entry.res, nil
+	return wholeRow(entry, err)
 }
 
 func (s *Server) buildOnDemandEntry(ctx context.Context, req bridge.OnDemandRequest, forPeer bool) (*rbOnDemandCacheEntry, error) {
@@ -659,7 +666,7 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		}
 		s.rbOnDemandCacheMu.Lock()
 		f.res, f.err, f.postVerified = res, berr, verified
-		if berr == nil && res != nil && !f.evicted && s.rbOnDemandFlights[id] == f {
+		if berr == nil && res != nil && res.CuesUnread == nil && !f.evicted && s.rbOnDemandFlights[id] == f {
 			if s.rbOnDemandCache == nil {
 				s.rbOnDemandCache = map[onDemandVerifiedID]*rbOnDemandCacheEntry{}
 			}
@@ -941,7 +948,7 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 	if req.Key != nil {
 		engineKey = *req.Key
 	}
-	res, err := s.buildOnDemandCached(r.Context(), bridge.OnDemandRequest{
+	track := bridge.OnDemandRequest{
 		Mount:      mount,
 		UUID:       strings.TrimSpace(req.UUID),
 		EnginePath: req.Path,
@@ -949,7 +956,9 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 		EngineKey:  engineKey,
 		EngineBPM:  req.BPM,
 		EngineLen:  req.Length,
-	}, false)
+	}
+	res, err := s.buildOnDemandCached(r.Context(), track, false)
+	logRekordboxGaps(track, &rbOnDemandCacheEntry{res: res}, err)
 	if err != nil {
 		writeOnDemandError(w, err)
 		return

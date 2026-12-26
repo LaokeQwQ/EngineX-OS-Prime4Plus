@@ -18,6 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 TWIN_PY = HERE / "twin.py"
+CACHES = ("/var/tmp/shadow-sync-snap-20261111", "/var/tmp/shadow-twin")
 
 
 def is_pid_alive(pid: int) -> bool:
@@ -40,6 +41,13 @@ class TestTwinScopedKill(unittest.TestCase):
     def setUpClass(cls):
         if sys.platform != "linux" or os.geteuid() != 0:
             raise unittest.SkipTest("Requires Linux root permissions for namespaces and mounts")
+        sys.path.insert(0, str(HERE))
+        try:
+            import twin
+        except ImportError as e:
+            raise unittest.SkipTest(f"twin.py needs {e.name}")
+        if not twin.FW_IMG.is_file() and not any((Path(d) / "base/image/rootfs.ext2").is_file() for d in CACHES):
+            raise unittest.SkipTest(f"needs the stock image {twin.FW_IMG.name} of the firmware lab")
 
         tag = f"regress-{os.getpid()}-{int(time.time())}"
         cls.work_a = Path(f"/var/tmp/st-a-{tag}")
@@ -67,7 +75,7 @@ class TestTwinScopedKill(unittest.TestCase):
 
     def _start_twin(self, work: Path):
         # Seed artifacts from common cache or other work dir if available to speed up startup
-        for cand_dir in (Path("/var/tmp/shadow-sync-snap-20261111"), Path("/var/tmp/shadow-twin")):
+        for cand_dir in map(Path, CACHES):
             if (cand_dir / "base/image/rootfs.ext2").is_file() and not (work / "base/image/rootfs.ext2").is_file():
                 (work / "base/image").mkdir(parents=True, exist_ok=True)
                 try:

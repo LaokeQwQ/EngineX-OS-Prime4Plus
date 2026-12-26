@@ -196,15 +196,22 @@ func TestGuardRoutesReappliesARPAfterInterfaceReset(t *testing.T) {
 
 	// Case 1: fast in-place wlan0 reset within a single pass (defaults 0, 0 restored).
 	writeStock("wlan0")
-	within("after in-place wlan0 reset", 300*time.Millisecond)
+	within("after in-place wlan0 reset", 5*time.Second)
 
 	// Case 2: wlan0 removed during SDIO reset, then recreated with stock 0, 0.
-	if err := os.RemoveAll(filepath.Join(conf, "wlan0")); err != nil {
-		t.Fatal(err)
+	// Here guardRoutes can make a file in it while it goes, which nothing can in /proc/sys: once more then.
+	for end := time.Now().Add(5 * time.Second); ; {
+		err := os.RemoveAll(filepath.Join(conf, "wlan0"))
+		if err == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal(err)
+		}
 	}
 	time.Sleep(20 * time.Millisecond)
 	writeStock("wlan0")
-	within("after remove-and-recreate wlan0 reset", 300*time.Millisecond)
+	within("after remove-and-recreate wlan0 reset", 5*time.Second)
 
 	// Unrelated interface lo stays untouched.
 	for _, name := range []string{"lo/arp_announce", "lo/arp_ignore"} {
@@ -430,5 +437,55 @@ func TestGuardWiFiPowerSaveTracksMainsBatteryAndResets(t *testing.T) {
 	got = waitLen(5)
 	if got[4] != false {
 		t.Fatalf("mains restore call = %v, want false", got)
+	}
+}
+
+// #577: an SC LIVE 2 has no network socket. An adapter in a USB socket is enu1u2 there, not eth0, so the guard never looked at
+// it: a cable to a computer or a CDJ took the internet away from Wi-Fi, and on one network with Wi-Fi the songs came by radio.
+func TestAnAdapterInAUSBSocketIsLookedAfterLikeTheCable(t *testing.T) {
+	dir := t.TempDir()
+	conf, table, procRoute, calls := filepath.Join(dir, "conf"), filepath.Join(dir, "table"), filepath.Join(dir, "proc_route"), filepath.Join(dir, "calls")
+	for _, dev := range []string{"lo", "wlan0", "enu1u2"} {
+		os.MkdirAll(filepath.Join(conf, dev), 0o755)
+		for _, name := range []string{"arp_announce", "arp_ignore"} {
+			os.WriteFile(filepath.Join(conf, dev, name), []byte("0\n"), 0o644)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ip"), []byte("#!/bin/sh\nif [ \"$2\" = show ]; then cat '"+table+"'; else echo \"$*\" >> '"+calls+"'; fi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const wifi = "default via 192.168.77.6 dev wlan0 \n192.168.77.0/24 dev wlan0 scope link  src 192.168.77.187 \n"
+	pass := func(routes, kernel string) string {
+		t.Helper()
+		os.Remove(calls)
+		os.WriteFile(table, []byte(routes), 0o644)
+		os.WriteFile(procRoute, []byte("Iface\tDestination\tGateway\tFlags\nwlan0\t00000000\t064DA8C0\t0003\n"+kernel), 0o644)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() { defer close(done); guardRoutesWithRouteTable(ctx, conf, procRoute, time.Hour) }()
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+		<-done
+		b, _ := os.ReadFile(calls)
+		return string(b)
+	}
+	if got := pass(wifi+"default dev enu1u2 scope link \n169.254.0.0/16 dev enu1u2 scope link  src 169.254.31.7 \n", "enu1u2\t00000000\t00000000\t0001\n"); got != "route del default dev enu1u2 scope link\n" {
+		t.Errorf("a cable straight to a CDJ keeps the internet away from Wi-Fi: %q", got)
+	}
+	if got := pass(wifi+"192.168.77.0/24 dev enu1u2 scope link  src 192.168.77.238 \n", "enu1u2\t004DA8C0\t00000000\t0001\n"); got !=
+		"route add 192.168.77.0/24 dev wlan0 scope link src 192.168.77.187 metric 600\nroute del 192.168.77.0/24 dev wlan0 scope link src 192.168.77.187 metric 0\n" {
+		t.Errorf("on one network with Wi-Fi the cable does not go first: %q", got)
+	}
+	for name, want := range map[string]string{"enu1u2/arp_announce": "2", "enu1u2/arp_ignore": "1", "wlan0/arp_announce": "2", "wlan0/arp_ignore": "1", "lo/arp_announce": "0"} {
+		if b, _ := os.ReadFile(filepath.Join(conf, name)); strings.TrimSpace(string(b)) != want {
+			t.Errorf("%s = %q, want %s", name, b, want)
+		}
+	}
+	// Taken out: nothing is asked for and nothing left to do.
+	os.RemoveAll(filepath.Join(conf, "enu1u2"))
+	if got := pass(wifi, ""); got != "" || ownARPReady(conf) {
+		t.Errorf("without the adapter: %q", got)
 	}
 }

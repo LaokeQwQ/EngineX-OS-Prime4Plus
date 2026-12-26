@@ -32,8 +32,24 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 WORK = Path(os.environ.get("SHADOW_TWIN_WORK", "/var/tmp/shadow-twin"))
 LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
-FW_IMG = LAB / "fw-5.3.0/SC5000-5.3.0-Update.img"
-QRC_DIR = LAB / "5.3.0/qrc"
+# SHADOW_TWIN_BOARD: the model both sides are (JP07 by default). A second-generation model runs the stock rootfs of its
+# image with this checkout's hook, suite and UI pack, and the sandbox-only identity fixture.
+BOARD = os.environ.get("SHADOW_TWIN_BOARD", "JP07")
+BOARDS = {  # image in the lab, 64-bit, audio outputs of its card
+    "JP07": ("fw-5.4.0/SC5000-5.4.0-Update.img", False, 4),
+    "JP13": ("fw-5.4.0/SC6000-5.4.0-Update.img", False, 4),
+    "JP21": ("fw-5.4.0/SCLIVE4-5.4.0-Update.img", False, 8),
+    "JP24": ("fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img", True, 8),
+    "RMZ2": ("fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img", True, 8),
+}
+BOARD_IMG, ARM64, SBX_OUT = BOARDS[BOARD]
+GEN2 = BOARD in ("JP21", "JP24", "RMZ2")
+# SHADOW_TWIN_CARD=card0: a 64-bit model draws on that DRM card, slowly, for screenshots. Without it, offscreen.
+SCREEN64 = BOARD in ("JP24", "RMZ2") and bool(os.environ.get("SHADOW_TWIN_CARD"))
+CC = "gcc" if ARM64 else "arm-linux-gnueabihf-gcc"
+# SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir). The hook no longer knows 5.3.0.
+FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / BOARD_IMG)))
+QRC_DIR = Path(os.environ.get("SHADOW_TWIN_QRC", str(LAB / "5.4.0/qrc")))
 
 DEFAULT_REF = "origin/agent/sandbox-main-20261110"
 HW_REF = "origin/agent/shadow-grid-halfwave-20261110"
@@ -152,6 +168,8 @@ BOOTSTRAP_JS = r"""
 QML_RT_HELPERS = """
 \tfunction rtTr(path) { const p = Planck.getProperty(path); return p ? p.translator : null }
 \tproperty var rtShadowItems: []
+\tproperty var rtLT: null
+\tproperty var rtBench: null
 \tproperty var rtPressQueue: []
 \tfunction rtPress(path) { rtPressQueue = rtPressQueue.concat([{path:path,step:0}]); rtPressTimer.restart() }
 \tTimer { id: rtPressTimer; interval:120; onTriggered: {
@@ -301,6 +319,28 @@ def prepare_build_source(
     return src_dir, info
 
 
+def unpack_az0x(image: Path, out: Path) -> None:
+    """The root file system of a second-generation model's official image."""
+    import gzip
+    import lzma
+
+    import az0x_packer
+
+    with image.open("rb") as f:
+        head = f.read(az0x_packer.HEADER_SIZE)
+        record = next(r for r in az0x_packer.parse_header(head)["records"] if r["name"] == "rootfs")
+        f.seek(record["offset"])
+        data = f.read(record["size"])
+    if data.startswith(b"\xfd7zXZ\0"):
+        data = lzma.decompress(data)
+    elif data.startswith(b"\x28\xb5\x2f\xfd"):
+        data = subprocess.run(["zstd", "-dc"], input=data, capture_output=True, check=True).stdout
+    elif data.startswith(b"\x1f\x8b"):
+        data = gzip.decompress(data)
+    out.mkdir(parents=True)
+    (out / "rootfs.ext2").write_bytes(data)
+
+
 def ensure_base_artifacts(
     src_dir: Path,
     ver_info: dict,
@@ -321,18 +361,23 @@ def ensure_base_artifacts(
     ext2 = WORK / "base/image/rootfs.ext2"
     if not ext2.is_file():
         default_ext2 = Path("/var/tmp/shadow-twin/base/image/rootfs.ext2")
-        if default_ext2.is_file():
+        fw_note = Path("/var/tmp/shadow-twin/base/firmware.txt")
+        if default_ext2.is_file() and fw_note.is_file() and fw_note.read_text() == FW_IMG.name:
             (WORK / "base/image").mkdir(parents=True, exist_ok=True)
             try:
                 os.link(default_ext2, ext2)
             except OSError:
                 pass
         if not ext2.is_file():
-            print("==> Unpacking official SC5000 5.3.0 rootfs.ext2...", flush=True)
+            print(f"==> Unpacking rootfs.ext2 of {FW_IMG.name}...", flush=True)
             shutil.rmtree(WORK / "base/image", ignore_errors=True)
-            sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
+            if FW_IMG.open("rb").read(4) == b"AZ0x":
+                unpack_az0x(FW_IMG, WORK / "base/image")
+            else:
+                sh(f'python3 "{src_dir}/tools/az01-packer/az01_packer.py" unpack "{FW_IMG}" --output "{WORK}/base/image" > "{WORK}/base/unpack.json"')
             for p in (WORK / "base/image").glob("*.payload"):
                 p.unlink(missing_ok=True)
+            (WORK / "base/firmware.txt").write_text(FW_IMG.name)
 
     ro_mnt = WORK / "base/ro"
     if subprocess.run(["mountpoint", "-q", str(ro_mnt)]).returncode != 0:
@@ -340,7 +385,7 @@ def ensure_base_artifacts(
 
     fixture_so = WORK / "bin/alsa-null-fixture.so"
     fixture_c = HERE / "alsa_null_fixture.c"
-    if not fixture_so.is_file():
+    if not fixture_so.is_file() and not ARM64:
         default_fixture = Path("/var/tmp/shadow-twin/bin/alsa-null-fixture.so")
         if default_fixture.is_file() and default_fixture.stat().st_mtime >= fixture_c.stat().st_mtime:
             try:
@@ -349,12 +394,14 @@ def ensure_base_artifacts(
                 pass
     if not fixture_so.is_file() or fixture_c.stat().st_mtime > fixture_so.stat().st_mtime:
         print("==> Compiling ALSA null + monotonic clock + vsync fixture...", flush=True)
-        sh(f'arm-linux-gnueabihf-gcc -O2 -shared -fPIC -Wall -Wextra "{fixture_c}" -o "{fixture_so}" -ldl')
+        sh(f'{CC} -O2 -shared -fPIC -Wall -Wextra "{fixture_c}" -o "{fixture_so}" -ldl')
+    if GEN2:
+        sh(f'{CC} -O2 -shared -fPIC -Wall -Wextra -o "{WORK}/bin/gen2-identity.so" "{src_dir}/tools/az01-packer/cc-fit-identity.c"')
 
-    hook_so = src_dir / "rootfs-overlay/etc/enginex/libengine-ui-hook.so"
+    hook_so = WORK / "bin/hook-arm64.so" if ARM64 else src_dir / "rootfs-overlay/etc/enginex/libengine-ui-hook.so"
     if build_hook or commit_changed or not hook_so.is_file():
         print(f"==> Building libengine-ui-hook.so ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
-        sh(f'cd "{src_dir}" && sh tools/ui-mod/build.sh')
+        sh(f'cd "{src_dir}" && {f"CROSS= OUT={hook_so} " if ARM64 else ""}sh tools/ui-mod/build.sh')
 
     suite_bin = WORK / "bin/enginex-suite"
     if not suite_bin.is_file():
@@ -362,14 +409,14 @@ def ensure_base_artifacts(
         default_suite = Path("/var/tmp/shadow-twin/bin/enginex-suite")
         if not default_suite.is_file():
             default_suite = Path("/var/tmp/shadow-twin/bin/enginex-suite")
-        if default_suite.is_file() and not commit_changed:
+        if default_suite.is_file() and not commit_changed and not ARM64:
             try:
                 shutil.copy2(default_suite, suite_bin)
             except Exception:
                 pass
     if build_suite or commit_changed or not suite_bin.is_file():
         print(f"==> Building enginex-suite (armhf) ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
-        sh(f'cd "{src_dir}" && GOOS=linux GOARCH=arm GOARM=7 CGO_ENABLED=0 go build -o "{suite_bin}" ./cmd/enginex-suite')
+        sh(f'cd "{src_dir}" && GOOS=linux GOARCH={"arm64" if ARM64 else "arm"} GOARM=7 CGO_ENABLED=0 go build -o "{suite_bin}" ./cmd/enginex-suite')
 
     packs_dir = WORK / "packs"
     if not (packs_dir / "en").is_dir():
@@ -383,7 +430,9 @@ def ensure_base_artifacts(
         print(f"==> Building UI packs (--dev) ({ver_info['line']} @ {ver_info['commit']})...", flush=True)
         shutil.rmtree(packs_dir, ignore_errors=True)
         packs_dir.mkdir(parents=True, exist_ok=True)
-        sh(f'python3 "{src_dir}/tools/ui-mod/build_packs.py" --dev --qrc "{QRC_DIR}" --out "{packs_dir}" > "{WORK}/packs.log"')
+        past = LAB / "page-history.tar.xz"  # the screens of the released versions, for Mods made for one of them
+        history = f'--history "{past}"' if past.is_file() and "--history" in (src_dir / "tools/ui-mod/build_packs.py").read_text() else ""
+        sh(f'python3 "{src_dir}/tools/ui-mod/build_packs.py" {history} --dev --qrc "{QRC_DIR}" --out "{packs_dir}" > "{WORK}/packs.log"')
         for em in packs_dir.glob("*/Skins/Embedded/EmbeddedMain.qml"):
             txt = em.read_text()
             if "function rtTr(" not in txt:
@@ -452,6 +501,7 @@ def write_instance_configs(side: str, mode: str, src_dir: Path, ver_info: dict) 
         f"four_deck_role={cfg['role']}\n"
         f"{shadow}"
         f"debug_telemetry=1\n"
+        + "".join(f"{line}\n" for line in os.environ.get("SHADOW_TWIN_SETTINGS", "").split(",") if line)  # e.g. waveform=rgb
     )
     (ui_dir / "settings.conf").write_text(settings)
 
@@ -491,6 +541,9 @@ def write_instance_configs(side: str, mode: str, src_dir: Path, ver_info: dict) 
     shutil.rmtree(dst_pack, ignore_errors=True)
     dst_pack.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(WORK / "packs/en", dst_pack)
+    (ui_dir / "packs/pages.json.gz").unlink(missing_ok=True)
+    if (WORK / "packs/pages.json.gz").is_file():  # the screens of the released versions
+        shutil.copy2(WORK / "packs/pages.json.gz", ui_dir / "packs/pages.json.gz")
     if (WORK / "packs/icons").is_dir():
         dst_icons = ui_dir / "icons"
         shutil.rmtree(dst_icons, ignore_errors=True)
@@ -514,13 +567,22 @@ def start_namespace_holder(side: str, src_dir: Path) -> int:
     for d in ("root", "upper", "work", "data", "tmp", "run", "logs"):
         (sdir / d).mkdir(parents=True, exist_ok=True)
 
+    # SHADOW_TWIN_PANEL: how the panel stands, in the words of its device tree. 270 on the players, SC LIVE and PRIME GO, 90 on PRIME 4, PRIME 2 and
+    # Mixstream Pro, 180 on SYSTEM ONE; Engine turns its picture back by as much. Unset: upright, as no model has it.
+    panel = int(os.environ.get("SHADOW_TWIN_PANEL", "0"))
     screen_cfg = {
-        "device": "/dev/dri/card0",
-        "headless": os.environ.get("SHADOW_TWIN_HEADLESS", "1280x800"),
+        "device": "/dev/dri/" + os.environ.get("SHADOW_TWIN_CARD", "card0"),
+        "headless": os.environ.get("SHADOW_TWIN_HEADLESS", "800x1280" if panel % 180 else "1280x800"),
         "hwcursor": False,
     }
+    if panel:
+        (sdir / "tmp/panel-rotation").write_bytes(panel.to_bytes(4, "big"))
+        screen_cfg["outputs"] = [{"name": "qt_Headless", "rotation": "/tmp/panel-rotation", "primary": True, "virtualIndex": 0}]
     (sdir / "ScreenConfiguration.json").write_text(json.dumps(screen_cfg, indent=2))
-    (sdir / "interrupts").write_text("           CPU0\n 41:        100     GICv2  32 Level     ttyS0\n")
+    irqs = {41: "ttyS0", 42: "dwc3", 43: "fea10000.dma-controller"} if ARM64 else {41: "ttyS0"}
+    (sdir / "interrupts").write_text("           CPU0\n" + "".join(f" {n}:        100     GICv2  32 Level     {name}\n" for n, name in irqs.items()))
+    # A second-generation rootfs draws offscreen, or with its own Mesa (engine_command): the host's stays out of it.
+    host_gl = "/none" if GEN2 else "/usr/lib/arm-linux-gnueabihf"
 
     holder_script = sdir / "ns-holder.sh"
     holder_script.write_text(f"""#!/bin/bash
@@ -554,7 +616,7 @@ for n in null zero full random urandom; do
 done
 mount --bind /dev/dri "$R/dev/dri"
 
-if [ -d /usr/lib/arm-linux-gnueabihf/dri ]; then
+if [ -d {host_gl}/dri ]; then
     mkdir -p "$R/usr/lib/arm-linux-gnueabihf" "$R/usr/share/glvnd" "$R/usr/share/drirc.d"
     mount --bind /usr/lib/arm-linux-gnueabihf "$R/usr/lib/arm-linux-gnueabihf"
     mount -o remount,bind,ro "$R/usr/lib/arm-linux-gnueabihf"
@@ -569,19 +631,21 @@ for d in class devices bus; do
     mount -o remount,bind,ro "$R/sys/$d"
 done
 mkdir -p "$R/sys/firmware/devicetree/base"
-printf JP07 > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-printf 'inmusic,jp07\\0rockchip,rk3288\\0' > "$R/sys/firmware/devicetree/base/compatible"
+printf {BOARD} > "$R/sys/firmware/devicetree/base/inmusic,product-code"
+printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 and not SCREEN64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
 
 mount -t proc proc "$R/proc"
 mount --bind "$SDIR/interrupts" "$R/proc/interrupts"
 mount -t tmpfs tmpfs "$R/proc/irq"
-mkdir -p "$R/proc/irq/41"
-printf 'f\\n' > "$R/proc/irq/41/smp_affinity"
-printf '0-3\\n' > "$R/proc/irq/41/smp_affinity_list"
+for n in {" ".join(map(str, irqs))}; do
+    mkdir -p "$R/proc/irq/$n"
+    printf 'f\\n' > "$R/proc/irq/$n/smp_affinity"
+    printf '0-3\\n' > "$R/proc/irq/$n/smp_affinity_list"
+done
 
 mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/Default/ScreenConfiguration.json"
-if [ -f "$R/usr/Engine/ScreenConfiguration/JP07/ScreenConfiguration.json" ]; then
-    mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/JP07/ScreenConfiguration.json"
+if [ -f "$R/usr/Engine/ScreenConfiguration/{BOARD}/ScreenConfiguration.json" ]; then
+    mount --bind "$SDIR/ScreenConfiguration.json" "$R/usr/Engine/ScreenConfiguration/{BOARD}/ScreenConfiguration.json"
 fi
 
 # Shim destructive commands inside sandbox
@@ -645,7 +709,45 @@ def ns_chroot_cmd(side: str, inner_cmd: str) -> list[str]:
     ]
 
 
-def start_services(side: str, src_dir: Path | None = None) -> None:
+def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str:
+    """The command that runs Engine in a side's sandbox; stages what a second-generation rootfs lacks."""
+    hook, preload, libs = "/etc/enginex/libengine-ui-hook.so", "", "/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib"
+    if GEN2:
+        shutil.copy2(WORK / "bin/gen2-identity.so", sdir / "tmp/gen2-identity.so")
+        preload, libs = "/tmp/gen2-identity.so:", "/usr/lib:/usr/qt/lib"
+    if ARM64:
+        hook = "/tmp/hook/libengine-ui-hook.so"  # the hook starts only under this file name
+        (sdir / "tmp/hook").mkdir(exist_ok=True)
+        shutil.copy2(WORK / "bin/hook-arm64.so", sdir / hook.lstrip("/"))
+    # SHADOW_TWIN_PRELOAD=<file>:<file>: sandbox tools to load in front (check_soak.py), SHADOW_TWIN_ENV=<NAME=value ...> for them,
+    # SHADOW_TWIN_ENV_A / _B for one unit only (SBX_CLOCK_PPM: no two units' sound cards run equally fast).
+    for tool in filter(None, os.environ.get("SHADOW_TWIN_PRELOAD", "").split(":")):
+        shutil.copy2(tool, sdir / "tmp" / Path(tool).name)
+        preload += f"/tmp/{Path(tool).name}:"
+    extra_env = f"{os.environ.get('SHADOW_TWIN_ENV', '')} {os.environ.get('SHADOW_TWIN_ENV_' + sdir.name, '')} {extra_env}"
+    return (
+        "exec /usr/bin/env "
+        "HOME=/tmp/home "
+        f"LD_LIBRARY_PATH={libs} "
+        f"LD_PRELOAD={preload}/tmp/alsa-null-fixture.so:{hook} "
+        # An SC6000's sound card has the SC5000's name. With another one Engine opens none, and no song ever gets onto a deck.
+        f"SBX_CARD={ {'JP13': 'JP07'}.get(BOARD, BOARD)} SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
+        # A second-generation rootfs draws offscreen, as in release-gate-gen2.sh (no screenshots, SCREEN64 aside).
+        + ("QT_QPA_PLATFORM=offscreen " if GEN2 and not SCREEN64 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
+        "LIBGL_ALWAYS_SOFTWARE=1 "
+        + ("" if ARM64 else "GALLIUM_DRIVER=llvmpipe ") +  # the 64-bit rootfs's Mesa draws in software with softpipe only
+        "LP_NUM_THREADS=2 "
+        "QML_DISABLE_DISK_CACHE=1 "
+        "QML_XHR_ALLOW_FILE_READ=1 "
+        "MALLOC_ARENA_MAX=1 "
+        f"{extra_env} /usr/Engine/Engine -d0 {extra_args}"
+    ).rstrip()
+
+
+def start_services(side: str, src_dir: Path | None = None, ask_ui: bool = True) -> None:
+    """ask_ui=False: only wait for stream-sync's port, ask it for nothing (a request to /v1/enginex/ui starts services
+    a deck starts only once its Engine's screen asks)."""
     sdir = WORK / side
     # Stop any existing Engine or stream-sync in this side first
     for pidfile in ("engine.pid", "sync.pid"):
@@ -729,7 +831,8 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
     cfg = SIDE_CFG[side]
     for _ in range(50):
         r = subprocess.run(
-            ["ip", "netns", "exec", cfg["netns"], "curl", "-sf", "http://127.0.0.1:8080/v1/enginex/ui"],
+            ["ip", "netns", "exec", cfg["netns"]] + (["curl", "-sf", "http://127.0.0.1:8080/v1/enginex/ui"] if ask_ui else
+                                                    ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]),
             capture_output=True,
         )
         if r.returncode == 0:
@@ -737,24 +840,14 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
         time.sleep(0.1)
     else:
         raise RuntimeError(f"stream-sync on {side} failed to listen on :8080")
+    start_engine(side)
 
+
+def start_engine(side: str) -> None:
+    """Engine alone, beside a stream-sync that runs."""
+    sdir = WORK / side
     eng_log = open(sdir / "logs/engine.log", "w")
-    eng_cmd = (
-        "exec /usr/bin/env "
-        "HOME=/tmp/home "
-        "LD_LIBRARY_PATH=/usr/lib/arm-linux-gnueabihf:/usr/lib:/usr/qt/lib "
-        "LD_PRELOAD=/tmp/alsa-null-fixture.so:/etc/enginex/libengine-ui-hook.so "
-        "SBX_CARD=JP07 SBX_OUT=4 SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
-        "QT_QPA_PLATFORM=eglfs "
-        "QT_QPA_EGLFS_INTEGRATION=eglfs_kms "
-        "LIBGL_ALWAYS_SOFTWARE=1 "
-        "GALLIUM_DRIVER=llvmpipe "
-        "LP_NUM_THREADS=2 "
-        "QML_DISABLE_DISK_CACHE=1 "
-        "QML_XHR_ALLOW_FILE_READ=1 "
-        "MALLOC_ARENA_MAX=1 "
-        "/usr/Engine/Engine -d0"
-    )
+    eng_cmd = engine_command(sdir)
     proc_eng = subprocess.Popen(
         ns_chroot_cmd(side, eng_cmd),
         stdout=eng_log,
@@ -766,9 +859,9 @@ def start_services(side: str, src_dir: Path | None = None) -> None:
 def clean_log_rows(lines: list[str]) -> list[str]:
     rows = []
     for line in lines:
-        if "[EMain" in line or line.startswith("SCEVAL "):
+        if "[EMain" in line or "[SceneGraph" in line or line.startswith("SCEVAL "):  # SceneGraph: drawn offscreen
             s_line = re.sub(r"^.*?\[W\]\s*", "", line)
-            s_line = re.sub(r"\s+(?:\[\d{4}-[^\]]+\]\s+)?\[EMain.*$", "", s_line)
+            s_line = re.sub(r"\s+(?:\[\d{4}-[^\]]+\]\s+)?\[(?:EMain|SceneGraph).*$", "", s_line)
             rows.append(s_line.strip())
     return rows
 
@@ -827,7 +920,7 @@ def evj(side: str, js: str, name: str = "evalj", timeout: float = 12.0):
     raise TimeoutError(f"{side}: timed out waiting for JSON SCEVAL {ident}")
 
 
-def wait_engine_ready(side: str, timeout: float = 55.0) -> dict:
+def wait_engine_ready(side: str, timeout: float = float(os.environ.get("SHADOW_TWIN_READY_S", "150"))) -> dict:
     sdir = WORK / side
     log_path = sdir / "logs/engine.log"
     deadline = time.time() + timeout
@@ -889,7 +982,14 @@ def instance_version(side: str) -> dict:
     }
 
 
+def cmd_build(args) -> None:
+    """Everything `up` compiles or renders, without starting a unit: needs no slot of the shared build host."""
+    src_dir, ver_info = prepare_build_source(ref=args.ref, fetch=False, local=args.local)
+    ensure_base_artifacts(src_dir=src_dir, ver_info=ver_info, build_suite=True, build_packs=True, build_hook=True)
+
+
 def cmd_up(args) -> None:
+    prebuilt = getattr(args, "prebuilt", False)  # a check that starts the twin itself passes its own namespace
     t0 = time.time()
     cmd_down(argparse.Namespace(clean=False), quiet=True)
     src_dir, ver_info = prepare_build_source(
@@ -897,12 +997,13 @@ def cmd_up(args) -> None:
         fetch=args.fetch,
         local=args.local,
     )
+    # --prebuilt: `build` made the artifacts of this commit (ensure_base_artifacts still builds them when it did not).
     ensure_base_artifacts(
         src_dir=src_dir,
         ver_info=ver_info,
-        build_suite=True,
-        build_packs=True,
-        build_hook=args.build_hook,
+        build_suite=not prebuilt,
+        build_packs=not prebuilt,
+        build_hook=args.build_hook and not prebuilt,
     )
     print(f"==> Configuring veth pair + tc netem between {SIDE_CFG['A']['netns']} and {SIDE_CFG['B']['netns']}...", flush=True)
     setup_network(delay_ms=args.delay_ms, jitter_ms=args.jitter_ms)
@@ -1734,8 +1835,14 @@ def main() -> None:
     p_up.add_argument("--delay-ms", type=float, default=2.0, help="One-way veth netem delay in ms (default 2.0 -> ~4.2 ms RTT)")
     p_up.add_argument("--jitter-ms", type=float, default=1.1, help="One-way veth netem jitter in ms (default 1.1)")
     p_up.add_argument("--build-hook", action="store_true", help="Also force recompile libengine-ui-hook.so")
+    p_up.add_argument("--prebuilt", action="store_true", help="Use what `build` made for this commit: the host is held for the run only")
     p_up.add_argument("--minimal", action="store_true", help="Start holders and services without waiting for full QML bootstrap")
     p_up.set_defaults(func=cmd_up)
+
+    p_build = sub.add_parser("build", help="Build suite, hook, UI packs and tracks for a later `up --prebuilt`; starts nothing")
+    p_build.add_argument("--ref", default=None, help=f"Git branch or commit to build (default: {DEFAULT_REF})")
+    p_build.add_argument("--local", action="store_true", help="Build from current working tree instead of git ref worktree")
+    p_build.set_defaults(func=cmd_build)
 
     p_down = sub.add_parser("down", help="Stop sandbox and unmount namespaces")
     p_down.add_argument("--clean", action="store_true", help="Remove unpacked rootfs, worktree, and instance dirs (keeps out/)")

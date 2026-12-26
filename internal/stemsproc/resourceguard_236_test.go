@@ -29,7 +29,7 @@ func TestMainAppliesDefaultResourceGuardBeforeRunning(t *testing.T) {
 	}
 
 	_ = Main(nil)
-	if len(calls) != 1 || calls[0] != resourceguard.DefaultConfig() {
+	if len(calls) != 1 || !calls[0].Equal(resourceguard.DefaultConfig()) {
 		t.Fatalf("stemsproc resourceguard = %+v, want [%+v]", calls, resourceguard.DefaultConfig())
 	}
 }

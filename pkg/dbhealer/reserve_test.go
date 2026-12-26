@@ -2827,6 +2827,31 @@ func TestNormalizeReserveTableNamedPragmaTableXinfo(t *testing.T) {
 	}
 }
 
+// The output of a header read may arrive a while after the command has ended (a busy deck): that is not an error.
+func TestIsolatedReadWaitsForTheCommandsOutput(t *testing.T) {
+	cmd := exec.CommandContext(context.Background(), "/bin/sh", "-c", `(sleep 0.3; printf late) & printf early`)
+	configureIsolatedCommand(cmd)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil || out.String() != "earlylate" {
+		t.Fatalf("output %q, err %v", out.String(), err)
+	}
+
+	// A cancel still ends the command and what it started at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd = exec.CommandContext(ctx, "/bin/sh", "-c", `sleep 60 & sleep 60`)
+	configureIsolatedCommand(cmd)
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	start := time.Now()
+	if err := cmd.Wait(); err == nil || errors.Is(err, exec.ErrWaitDelay) || time.Since(start) > 30*time.Second {
+		t.Fatalf("after the cancel: %v in %s", err, time.Since(start))
+	}
+}
+
 func TestReserveUnreadableFilePreservesPermissionError(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("POSIX/unprivileged EACCES test is Linux specific")

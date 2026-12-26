@@ -73,8 +73,9 @@ func TestS10TLSFailureBeforeAndAfterGrantTransmission(t *testing.T) {
 					if rejected.Load() == 0 || got != http.StatusOK || consumed.Load() != 0 || issuer.sent("fixture-refresh") != 1 {
 						t.Errorf("recovery after handshake failure: HTTP %d, rejected handshakes %d, issuer calls %d", got, rejected.Load(), issuer.sent("fixture-refresh"))
 					}
-				} else if got != http.StatusServiceUnavailable || consumed.Load() != 1 || issuer.sent("fixture-refresh") != 0 {
-					t.Errorf("lost reply: HTTP %d, consumed %d, replayed %d", got, consumed.Load(), issuer.sent("fixture-refresh"))
+				} else if got != http.StatusOK || consumed.Load() != 1 || issuer.sent("fixture-refresh") != 1 {
+					// TIDAL still takes the grant whose first reply was lost: the login lives on.
+					t.Errorf("lost reply: HTTP %d, consumed %d, sent again %d", got, consumed.Load(), issuer.sent("fixture-refresh"))
 				}
 			})
 		}

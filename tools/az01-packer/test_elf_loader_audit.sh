@@ -33,7 +33,7 @@ cleanup() {
     local m
     for m in $(findmnt -rn -o TARGET | grep "^$T/" | sort -r); do umount "$m" 2>/dev/null || umount -l "$m" || :; done
     # Never delete through a mount: anything still mounted under $T stays, and so does $T.
-    if findmnt -rn -o TARGET | grep -q "^$T/"; then echo "leaving $T: still mounted" >&2; else rm -rf "$T"; fi
+    if [ -n "$(findmnt -rn -o TARGET | grep "^$T/")" ]; then echo "leaving $T: still mounted" >&2; else rm -rf "$T"; fi
 }
 trap cleanup EXIT
 FAILS=0

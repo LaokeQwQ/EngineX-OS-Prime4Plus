@@ -183,7 +183,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		if !r.Background {
 			rep.Done()
 		}
-		if r.Bypassed {
+		if r.Bypassed && !r.Protected {
 			snapPath := filepath.Join(*mount, "Engine Library", "Database2", rbstate.SnapshotName)
 			if _, serr := os.Stat(snapPath); errors.Is(serr, os.ErrNotExist) {
 				_ = syncDjayFunc(*mount)

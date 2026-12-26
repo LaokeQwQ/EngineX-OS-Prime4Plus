@@ -220,10 +220,17 @@ func TestSpotifyUnpairedTrackAvoidsTidalAuthFailure269(t *testing.T) {
 	for _, realLogin := range []bool{false, true} {
 		t.Run(fmt.Sprint(realLogin), func(t *testing.T) {
 			var calls atomic.Int32
+			var id atomic.Value
 			s, srv, track := spotifyLoadGateway(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/playlists/mine/items" {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprintf(w, `{"items":[{"id":%s,"title":"TIDAL's own","trackNumber":1,"audioQuality":"LOSSLESS"}]}`, id.Load())
+					return
+				}
 				calls.Add(1)
 				w.WriteHeader(http.StatusForbidden)
 			})
+			id.Store(strings.Trim(strings.TrimPrefix(track, "/v1/tracks/"), "/"))
 			if !realLogin {
 				if err := s.tidal.clearRealAuth(); err != nil {
 					t.Fatal(err)
@@ -234,12 +241,17 @@ func TestSpotifyUnpairedTrackAvoidsTidalAuthFailure269(t *testing.T) {
 			want := http.StatusOK
 			if realLogin {
 				want = http.StatusForbidden
+				tidalGet(t, srv.URL, "/v1/playlists/mine/items", http.StatusOK, nil) // the number is a track of TIDAL's own on the screen (#513)
 			}
 			data := tidalGet(t, srv.URL, track+"playbackinfopostpaywall", want, nil)
 			if !realLogin {
 				spotifyManifest(t, data, "audio/mpeg")
 			}
-			tidalGet(t, srv.URL, strings.TrimSuffix(track, "/"), want, nil)
+			info := want
+			if realLogin {
+				info = http.StatusNotFound // Engine takes a 403 there for a track and loads a number that is none (trackInfoWriter, #513)
+			}
+			tidalGet(t, srv.URL, strings.TrimSuffix(track, "/"), info, nil)
 			tidalGet(t, srv.URL, track+"streamurl", want, nil)
 			wantCalls := int32(0)
 			if realLogin {

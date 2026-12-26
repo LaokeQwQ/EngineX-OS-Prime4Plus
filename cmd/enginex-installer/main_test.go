@@ -1644,6 +1644,8 @@ func TestNativeTransferSurvivesDisplayErrors(t *testing.T) {
 }
 
 func TestSigpipeStdoutSubprocess(t *testing.T) {
+	// buildBundle requires Python and root. A skip inside the child would
+	// print to its already broken stdout before run installs its SIGPIPE policy.
 	need(t, "python3")
 	if os.Getenv("TEST_SIGPIPE_CHILD") == "1" {
 		fb := newFastboot(t, "JC11S", true)
@@ -1851,8 +1853,8 @@ func TestUSBUpdateModeFlashesA64MiBDataImage(t *testing.T) {
 	if shim.calls != 1 {
 		t.Fatalf("USB flash calls = %d", shim.calls)
 	}
-	if fi, _ := os.Stat(shim.img); fi == nil || fi.Size() != 64<<20 {
-		t.Fatalf("image size = %v, want 64 MiB", fi)
+	if fi, _ := os.Stat(shim.img); fi == nil || fi.Size() != azDataSize {
+		t.Fatalf("image size = %v, want %d MiB", fi, azDataSize>>20)
 	}
 	sh(t, "e2fsck", "-fn", shim.img)
 	hdr := sh(t, "dumpe2fs", "-h", shim.img)
@@ -1906,8 +1908,8 @@ func TestPrime4G2D014UpdateInterfaceWritesData(t *testing.T) {
 	if d.opens != 1 || d.calls != 1 {
 		t.Fatalf("USB opens=%d write-part calls=%d", d.opens, d.calls)
 	}
-	if fi, err := os.Stat(d.img); err != nil || fi.Size() != 64<<20 {
-		t.Fatalf("data image: %v (%v), want 64 MiB", fi, err)
+	if fi, err := os.Stat(d.img); err != nil || fi.Size() != azDataSize {
+		t.Fatalf("data image: %v (%v), want %d MiB", fi, err, azDataSize>>20)
 	}
 	sh(t, "e2fsck", "-fn", d.img)
 	if out := o.Out.(*bytes.Buffer).String(); !strings.Contains(out, "Firmware Update Mode (15e4:d014) found Denon DJ PRIME 4 G2") {
@@ -1997,6 +1999,45 @@ func TestFirstInstallStopsOnAStockBaseBelow540(t *testing.T) {
 	}
 	if f := fb.Flashed(); len(f) != 0 {
 		t.Errorf("fastboot flashed %v on 5.3.0", f)
+	}
+}
+
+func TestConfirmStockBaseRepromptsBlankAndSeparatesErrors(t *testing.T) {
+	// #516: accidental blank line(s) after "yes" must re-prompt and accept 5.4.0.
+	out := &bytes.Buffer{}
+	o := &options{In: strings.NewReader("\n\n5.4.0\n"), Out: out}
+	if err := confirmStockBase(o); err != nil {
+		t.Fatalf("blank lines before 5.4.0 failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "No version entered") {
+		t.Errorf("expected re-prompt message, got %q", out.String())
+	}
+
+	// EOF / empty stdin must stop cleanly without claiming firmware is older than 5.4.0.
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader(""), Out: out}
+	err := confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "no version entered") || !strings.HasSuffix(err.Error(), "nothing flashed") {
+		t.Fatalf("empty stdin err = %v, want no version entered ... nothing flashed", err)
+	}
+	if strings.Contains(err.Error(), "older than 5.4.0") {
+		t.Errorf("empty stdin falsely claimed firmware is older than 5.4.0: %v", err)
+	}
+
+	// Repeated blank lines also fail with no version entered (not older than 5.4.0).
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader("\n\n\n\n"), Out: out}
+	err = confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "no version entered") || strings.Contains(err.Error(), "older than 5.4.0") {
+		t.Fatalf("blank lines err = %v, want no version entered without older than 5.4.0", err)
+	}
+
+	// Unrecognised non-version text gets its own error without claiming older than 5.4.0.
+	out = &bytes.Buffer{}
+	o = &options{In: strings.NewReader("latest\n"), Out: out}
+	err = confirmStockBase(o)
+	if err == nil || !strings.Contains(err.Error(), "was not recognised") || strings.Contains(err.Error(), "older than 5.4.0") || !strings.HasSuffix(err.Error(), "nothing flashed") {
+		t.Fatalf("unrecognised text err = %v, want was not recognised ... nothing flashed", err)
 	}
 }
 

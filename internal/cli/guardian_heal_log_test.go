@@ -126,7 +126,7 @@ func TestGuardianHealLogsExactlyOneSummaryLine(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
-		`; library: playlists=\d+ entities=\d+ waveforms=\d+ loops=\d+ artwork-resized=\d+ reanalysis-pending=\d+ \(`,
+		`; library: playlists=\d+ entities=\d+ waveforms=\d+ loops=\d+ given-back=\d+ artwork-resized=\d+ reanalysis-pending=\d+ \(`,
 		`; artwork: reconciled=\d+ resized=\d+ orphans=\d+ \(`,
 		`; history: cleaned=1 compacted=(true|false) pruned=false playlists=\d+ entities=\d+ waveforms=\d+ loops=\d+ artwork-resized=\d+ artwork-reconciled=\d+ \(`,
 	} {

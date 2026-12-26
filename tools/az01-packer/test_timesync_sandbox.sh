@@ -109,7 +109,7 @@ CAPPY
         local log_file=$1
         chroot "$R" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             HOME=/root /data/enginex/bin/stream-sync \
-            --listen 127.0.0.1:8080 --deemixd "" --relay-url "" --disable-guard > "$log_file" 2>&1 &
+            --listen :8080 --deemixd "" --relay-url "" --disable-guard > "$log_file" 2>&1 &
         SS_PID=$!
         for _ in $(seq 1 60); do
             if python3 -I -c 'import urllib.request,sys; r=urllib.request.urlopen("http://127.0.0.1:8080/v1/enginex/ui",timeout=0.5); sys.exit(0 if r.status==200 else 1)' 2>/dev/null; then

@@ -46,16 +46,18 @@ type loginFlow struct {
 	expires  time.Time
 	// spotifyState is the last authorization the phone page offered, for a pasted
 	// address that lost its state.
-	spotifyState  string
-	spotifyDevice *providers.SpotifyDeviceAuth
-	helperPending bool
-	amWasReady    bool
-	amSawSignOut  bool
-	amInitCredGen uint64
-	UserCode      string `json:"userCode,omitempty"`
-	Error         string `json:"error,omitempty"`
-	Rev           int64  `json:"rev,omitempty"`
-	Epoch         string `json:"epoch,omitempty"`
+	spotifyState   string
+	spotifyDevice  *providers.SpotifyDeviceAuth
+	helperPending  bool
+	amWasReady     bool
+	amSawSignOut   bool
+	amInitCredGen  uint64
+	deezerARL      string
+	deezerProfiles []providers.DeezerProfile
+	UserCode       string `json:"userCode,omitempty"`
+	Error          string `json:"error,omitempty"`
+	Rev            int64  `json:"rev,omitempty"`
+	Epoch          string `json:"epoch,omitempty"`
 }
 
 // DefaultSpotifyClientID is the public Spotify Desktop client ID, so the deck's
@@ -98,6 +100,9 @@ func (s *Server) spotifyRedirect() string {
 }
 
 func (s *Server) savedDeezerOwner() deezerOwner {
+	if s.cfg.StateDir == "" {
+		return deezerOwner{}
+	}
 	var v deezerOwner
 	if b, err := os.ReadFile(s.deezerOwnerPath()); err == nil {
 		json.Unmarshal(b, &v)
@@ -134,6 +139,7 @@ func (s *Server) ownerSoundCloudProvider() *providers.SoundCloud {
 			owner.Token = keys.SoundCloudToken
 		}
 	}
+	owner.Token = providers.NormalizeSoundCloudToken(owner.Token)
 	return s.soundCloud(&providers.SoundCloud{ClientID: owner.ClientID, Secret: owner.Secret, Token: owner.Token, Auth: s.soundCloudAuth, UserID: owner.UserID, Username: owner.Username})
 }
 
@@ -184,23 +190,35 @@ func (s *Server) linkSoundCloud(ctx context.Context, session *Session, user, cli
 	if secret != "" {
 		check.Secret = secret
 	}
+	token = providers.NormalizeSoundCloudToken(token)
 	if token != "" {
+		if providers.SoundCloudTokenExpired(token, time.Now()) {
+			return providers.ErrSoundCloudTokenExpired
+		}
 		check.Token, check.UserID, check.Username = token, 0, ""
+		// Always validate a pasted oauth_token against /me even when a username is
+		// also provided (#484): public /resolve alone does not verify the token.
+		if err := check.Identify(ctx); err != nil {
+			return err
+		}
 	}
 	if user != "" {
 		if err := check.ResolveUser(ctx, user); err != nil {
 			return err
 		}
-	} else if err := check.Identify(ctx); err != nil {
-		return err
-	} else if check.UserID == 0 {
-		if _, err := check.Search(ctx, "test"); err != nil {
+	} else if token == "" {
+		if err := check.Identify(ctx); err != nil {
 			return err
+		} else if check.UserID == 0 {
+			if _, err := check.Search(ctx, "test"); err != nil {
+				return err
+			}
 		}
 	}
 	if err := providers.SaveJSON(s.soundCloudOwnerPath(), soundCloudOwner{check.UserID, check.Username, check.ClientID, check.Secret, check.Token}); err != nil {
 		return err
 	}
+	s.signOuts.Add(1) // as in forgetOwner: this ends an account login too
 	if err := s.soundCloudAuth.SetUser("", "", time.Time{}); err != nil {
 		return err
 	}
@@ -244,7 +262,7 @@ func (s *Server) linkBeatport(ctx context.Context, p *providers.Beatport, user, 
 		err = check.Login(ctx, user, password)
 	}
 	if err == nil {
-		_, err = check.Playlists(ctx)
+		err = check.Verify(ctx)
 	}
 	if err != nil {
 		return err
@@ -439,12 +457,9 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		flow.key, flow.Target = q.Key, q.URL
-	} else if base, _ := s.relaySettings(); base != "" && provider != "applemusic" {
+	} else if base, _ := s.relaySettings(); base != "" && provider != "applemusic" && s.relayRegister(r.Context(), flow) {
 		// The relay has no Apple Music page; that login stays on the deck's own page.
-		// The relay opens a session by itself when a phone arrives first, so a
-		// failed registration here does not stop the QR code from working.
 		flow.viaRelay = true
-		s.relayRegister(r.Context(), flow)
 		flow.Target = s.relayPage(flow)
 	} else {
 		s.uiMu.Lock()
@@ -631,7 +646,7 @@ func (s *Server) phoneFlow(w http.ResponseWriter, r *http.Request) *loginFlow {
 		lang := phoneLang(r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(403)
-		phoneMessage(w, r, nil, tr(lang, "expired"), tr(lang, "expiredHint"))
+		s.phoneMessage(w, r, nil, tr(lang, "expired"), tr(lang, "expiredHint"))
 		return nil
 	}
 	return flow
@@ -642,9 +657,24 @@ func (s *Server) phoneGet(w http.ResponseWriter, r *http.Request) {
 	if flow == nil {
 		return
 	}
-	lang, action := phoneLang(r), phoneAction(r, flow)
+	lang, action := phoneLang(r), s.phoneAction(r, flow)
 	switch flow.Provider {
 	case "deezer":
+		if r.URL.Query().Get("reset") == "1" {
+			s.mu.Lock()
+			flow.deezerARL = ""
+			flow.deezerProfiles = nil
+			s.mu.Unlock()
+		} else {
+			s.mu.Lock()
+			pendingARL := flow.deezerARL
+			profiles := slices.Clone(flow.deezerProfiles)
+			s.mu.Unlock()
+			if pendingARL != "" && len(profiles) > 1 {
+				phonePage(w, r, deezerFamilyPage(lang, action, profiles))
+				return
+			}
+		}
 		phonePage(w, r, deezerPhonePage(lang, action))
 	case "soundcloud":
 		phonePage(w, r, soundCloudPhonePage(lang, action))
@@ -696,7 +726,7 @@ func (s *Server) phoneGet(w http.ResponseWriter, r *http.Request) {
 				s.mu.Lock()
 				flow.helperPending = false
 				s.mu.Unlock()
-				phoneMessage(w, r, flow, tr(lang, "amFailed"), tr(lang, "amHelperRetry"))
+				s.phoneMessage(w, r, flow, tr(lang, "amFailed"), tr(lang, "amHelperRetry"))
 				return
 			}
 		}
@@ -754,7 +784,21 @@ func (s *Server) saveDeezerOwner(p *providers.Deezer, owner deezerOwner) error {
 		return err
 	}
 	s.mu.Lock()
-	p.UserID, p.ARL = owner.UserID, owner.ARL
+	if p != nil {
+		p.SetOwner(owner.UserID, owner.ARL)
+	}
+	if owner.UserID != "" || owner.ARL != "" {
+		delete(s.ownerDeleted, "deezer")
+	}
+	for _, sess := range s.sessions {
+		if !sess.Guest && sess.p == p {
+			sess.Ready = p != nil && p.Ready()
+		}
+	}
+	if flow := s.logins["deezer"]; flow != nil {
+		flow.deezerARL = ""
+		flow.deezerProfiles = nil
+	}
 	s.mu.Unlock()
 	committed = true
 	return nil
@@ -767,7 +811,7 @@ func (s *Server) finishPhoneLogin(w http.ResponseWriter, r *http.Request, flow *
 	s.mu.Unlock()
 	endMut(true)
 	lang := phoneLang(r)
-	phoneMessage(w, r, nil, tr(lang, "done"), tr(lang, "doneHint"))
+	s.phoneMessage(w, r, nil, tr(lang, "done"), tr(lang, "doneHint"))
 }
 
 // spotifyPaste finds the code and state in what was pasted: the whole address,
@@ -807,40 +851,91 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lang := phoneLang(r)
-	refuse := func(title, hint string) { phoneMessage(w, r, flow, tr(lang, title), hint) }
+	refuse := func(title, hint string) { s.phoneMessage(w, r, flow, tr(lang, title), hint) }
 	switch p := session.p.(type) {
 	case *providers.Deezer:
 		// The relay URL and password are not settable here: holding the QR
 		// token is not owning the deck (#8). The console and deck UI set them.
-		if strings.TrimSpace(r.Form.Get("user")+r.Form.Get("arl")) == "" {
+		arl := strings.TrimSpace(r.Form.Get("arl"))
+		userInput := strings.TrimSpace(r.Form.Get("user"))
+		profileID := strings.TrimSpace(r.Form.Get("profile"))
+		if arl == "" && userInput == "" && profileID == "" {
 			refuse("badForm", "")
 			return
 		}
 		check := &providers.Deezer{BaseURL: s.cfg.DeezerURL, GatewayURL: s.cfg.DeezerGatewayURL, HTTP: s.cfg.HTTP}
-		arl := strings.TrimSpace(r.Form.Get("arl"))
 		var user string
 		var err error
-		if arl != "" {
-			// The ARL itself is the check: it also serves Deemix downloads, which
-			// need no public playlists.
-			if user, err = check.IdentifyARL(r.Context(), arl); err != nil {
-				refuse("deezerBadARL", "")
+		switch {
+		case profileID != "" && arl == "" && userInput == "":
+			s.mu.Lock()
+			pendingARL := flow.deezerARL
+			profiles := slices.Clone(flow.deezerProfiles)
+			s.mu.Unlock()
+			matched := false
+			for _, prof := range profiles {
+				if prof.ID == profileID {
+					matched = true
+					break
+				}
+			}
+			if pendingARL == "" || !matched {
+				refuse("deezerBadProfile", "")
 				return
 			}
-		} else {
-			if user, err = check.ResolveUser(r.Context(), r.Form.Get("user")); err != nil {
+			user, arl = profileID, pendingARL
+		case arl != "":
+			s.mu.Lock()
+			flow.deezerARL = ""
+			flow.deezerProfiles = nil
+			s.mu.Unlock()
+			if userInput != "" {
+				if _, err = check.IdentifyARL(r.Context(), arl); err != nil {
+					refuse("deezerBadARL", "")
+					return
+				}
+				if user, err = check.ResolveUser(r.Context(), userInput); err != nil {
+					refuse("deezerBadUser", "")
+					return
+				}
+			} else {
+				var profiles []providers.DeezerProfile
+				user, profiles, err = check.IdentifyARLProfiles(r.Context(), arl)
+				if err != nil {
+					refuse("deezerBadARL", "")
+					return
+				}
+				if len(profiles) > 1 {
+					s.mu.Lock()
+					flow.deezerARL = arl
+					flow.deezerProfiles = profiles
+					s.mu.Unlock()
+					phonePage(w, r, deezerFamilyPage(lang, s.phoneAction(r, flow), profiles))
+					return
+				}
+				if len(profiles) == 1 && profiles[0].ID != "" {
+					user = profiles[0].ID
+				}
+			}
+		default:
+			s.mu.Lock()
+			flow.deezerARL = ""
+			flow.deezerProfiles = nil
+			deleted := s.ownerDeleted["deezer"]
+			s.mu.Unlock()
+			if user, err = check.ResolveUser(r.Context(), userInput); err != nil {
 				refuse("deezerBadUser", "")
 				return
 			}
-			check.UserID = user
-			if _, err = check.Playlists(r.Context()); err != nil {
-				refuse("deezerNoLists", "")
-				return
+			if old := s.savedDeezerOwner(); !deleted && strings.TrimSpace(old.ARL) != "" {
+				arl = strings.TrimSpace(old.ARL)
+			} else {
+				check.SetOwner(user, "")
+				if _, err = check.Playlists(r.Context()); err != nil {
+					refuse("deezerNoLists", "")
+					return
+				}
 			}
-		}
-		// Linking the same profile again by its link keeps the saved login.
-		if old := s.savedDeezerOwner(); arl == "" && old.UserID == user {
-			arl = old.ARL
 		}
 		if err = s.saveDeezerOwner(p, deezerOwner{user, arl}); err != nil {
 			fail(w, 500, errors.New("could not save the Deezer login"))
@@ -858,8 +953,12 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.linkSoundCloud(r.Context(), session, user, clientID, secret, token); err != nil {
-			log.Printf("stream-sync: SoundCloud link failed: %v", err)
-			refuse("scFailed", tr(lang, "scFailedHint"))
+			log.Printf("stream-sync: SoundCloud link failed: %s", providers.SanitizeSoundCloudLog(err.Error()))
+			hintKey := "scFailedHint"
+			if errors.Is(err, providers.ErrSoundCloudTokenExpired) || errors.Is(err, providers.StatusError(http.StatusUnauthorized)) {
+				hintKey = "scExpiredHint"
+			}
+			refuse("scFailed", tr(lang, hintKey))
 			return
 		}
 		s.finishPhoneLogin(w, r, flow)
@@ -899,7 +998,7 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 					fail(w, 500, errors.New("applemusic: could not save helper settings"))
 					return
 				}
-				http.Redirect(w, r, phoneAction(r, flow), http.StatusSeeOther)
+				http.Redirect(w, r, s.phoneAction(r, flow), http.StatusSeeOther)
 				return
 			}
 			prevGen := p.CredGen()
@@ -935,7 +1034,7 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			flow.helperPending = status.LoginState == "logging-in" || status.LoginState == "2fa"
 			s.mu.Unlock()
-			http.Redirect(w, r, phoneAction(r, flow), http.StatusSeeOther)
+			http.Redirect(w, r, s.phoneAction(r, flow), http.StatusSeeOther)
 			return
 		}
 		prevGen := p.CredGen()
@@ -1031,7 +1130,7 @@ func (s *Server) phonePost(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if id != "" && strings.TrimSpace(r.Form.Get("callback")) == "" {
-			http.Redirect(w, r, phoneAction(r, flow), http.StatusSeeOther)
+			http.Redirect(w, r, s.phoneAction(r, flow), http.StatusSeeOther)
 			return
 		}
 		code, state := spotifyPaste(r.Form.Get("callback"))

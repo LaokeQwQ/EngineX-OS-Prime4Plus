@@ -88,6 +88,25 @@ func TestBuildChangesRequiresSnapshotPathIdentity(t *testing.T) {
 	}
 }
 
+func TestUnchangedImportedMetadataDoesNotRewriteDeviceLibrary(t *testing.T) {
+	key := rbstate.FoldPath("Contents/track.mp3")
+	row := dbCandidate{
+		key:           key,
+		track:         &rbstate.Track{Key: key, Synced: []byte{1}, MetaDigest: []byte{2}, Refs: []rbstate.SourceRef{{Kind: rbstate.DeviceLibrary, ID: 7}}},
+		metadata:      rekordbox.Metadata{Genre: "imported from OneLibrary"},
+		metaDigest:    []byte{2},
+		writtenDigest: []byte{1},
+	}
+	libs := map[rbstate.LibraryKind]SourceLibrary{rbstate.DeviceLibrary: {
+		Kind: rbstate.DeviceLibrary,
+		Lib:  &rekordbox.Library{Tracks: []rekordbox.Track{{ID: 7, Path: "Contents/track.mp3", Genre: "classic"}}},
+	}}
+	changes, _, err := buildChanges(context.Background(), nil, libs, []dbCandidate{row})
+	if err != nil || len(changes) != 0 {
+		t.Fatalf("unchanged tags scheduled a rewrite: %+v, %v", changes, err)
+	}
+}
+
 func TestBuildChangesDoesNotConfirmMissingSourceReference(t *testing.T) {
 	row := dbCandidate{
 		key:           rbstate.FoldPath("Contents/track.mp3"),

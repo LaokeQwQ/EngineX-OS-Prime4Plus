@@ -47,13 +47,15 @@ func main() {
 		os.Exit(datagrow.Main(args, os.Stdout, os.Stderr))
 	case "base-upgrade":
 		os.Exit(baseupgrade.Main(args, os.Stdout, os.Stderr))
+	case "mods-overlay":
+		os.Exit(cli.ModsOverlay(args, os.Stderr))
 	case "enginex-deemixd":
 		if err = deemixd.Main(args); err != nil && !errors.Is(err, flag.ErrHelp) {
 			log.Print(err)
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "usage: enginex-suite {rb-bridge|stream-sync|engine-guardian|stems-processor|enginex-deemixd|leave|iw|data-grow|base-upgrade} [args...]\n")
+		fmt.Fprintf(os.Stderr, "usage: enginex-suite {rb-bridge|stream-sync|engine-guardian|stems-processor|enginex-deemixd|leave|iw|data-grow|base-upgrade|mods-overlay} [args...]\n")
 		os.Exit(2)
 	}
 }

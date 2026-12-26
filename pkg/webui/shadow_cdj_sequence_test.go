@@ -112,7 +112,7 @@ func (c *cdjLine) display() deckState {
 // engine is the CDJ's deck as the follower of an Engine copy gets it.
 func (c *cdjLine) engine() deckState {
 	c.t.Helper()
-	decks, _, _, _ := c.s.shadowLegacy("13", c.now, true)
+	decks, _, _, _, _ := c.s.shadowLegacy("13", c.now, true)
 	if len(decks) != 1 {
 		c.t.Fatalf("engine decks: %+v", decks)
 	}

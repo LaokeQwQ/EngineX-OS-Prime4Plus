@@ -54,6 +54,12 @@ type shadowDisplayAsset struct {
 	// DetailProgress, while DetailPending: how much of the file the source's
 	// worker has read, 0..1. Absent from an older source, or before it starts.
 	DetailProgress float64 `json:"detailProgress,omitempty"`
+	// Part, while DetailPending: the detail waveform's finished beginning, for a receiver that asked for it (&part=1).
+	Part *enginedb.DisplayWave `json:"part,omitempty"`
+	// Engine, for a receiver that asked for it (&engine=1), in the place of Waveform: the source Engine's own large waveform.
+	Engine *engineWave `json:"engineWave,omitempty"`
+
+	provisional bool // source only: provisionalDisplay
 }
 
 type shadowDisplayEntry struct {
@@ -62,8 +68,11 @@ type shadowDisplayEntry struct {
 	busy           bool
 	at             time.Time
 	retry          time.Time
+	fails          int  // fetches without an answer in a row
+	notPlayers     bool // the playing player's Engine has a waveform of another length than the drive's owner knows: not asked again
 	tileMu         sync.Mutex
 	tiles          [][]byte // detailed images are generated once, on first visible use
+	tilesReady     int      // of these, how many the source has finished; all of them once the detail is not pending
 	styled         map[shadowWaveStyle]map[int][]byte
 }
 
@@ -119,21 +128,60 @@ func (s *Server) localPeerTrack(p peerDeck, now time.Time) peerDeck {
 	sh.mu.Lock()
 	c, ok := sh.peerLocal[p.Net]
 	sh.mu.Unlock()
+	f := c.file
 	if !ok || (c.file == "" && now.Sub(c.at) > 2*time.Second) {
+		f = resolveNetPathFile(p.Net, sh.dataRoot, sh.mediaRoot, false)
+	}
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	return sh.localPeerTrackLocked(p, f, now)
+}
+
+// localPeerTrackLocked names p by file, the track on this unit's own drive ("": there is none). The caller holds sh.mu.
+func (sh *shadowState) localPeerTrackLocked(p peerDeck, file string, now time.Time) peerDeck {
+	c, ok := sh.peerLocal[p.Net]
+	if !ok || c.file != file || file == "" && now.Sub(c.at) > 2*time.Second {
 		c = peerLocalFile{at: now}
-		if f := resolveNetPathFile(p.Net, sh.dataRoot, sh.mediaRoot, false); f != "" {
-			if st, err := os.Stat(f); err == nil {
-				c.file, c.key = f, fmt.Sprintf("local-%x", fnvSum(fmt.Sprintf("%s %d %d", f, st.Size(), st.ModTime().UnixNano())))
+		if file != "" {
+			if st, err := os.Stat(file); err == nil {
+				c.file, c.key = file, fmt.Sprintf("local-%x", fnvSum(fmt.Sprintf("%s %d %d", file, st.Size(), st.ModTime().UnixNano())))
 			}
 		}
-		sh.mu.Lock()
 		if sh.peerLocal == nil || len(sh.peerLocal) >= 8 {
 			sh.peerLocal = map[string]peerLocalFile{}
 		}
 		sh.peerLocal[p.Net] = c
-		sh.mu.Unlock()
 	}
 	p.Key, p.local = c.key, c.file
+	return p
+}
+
+func netTrackHost(np string) string {
+	rest, ok := strings.CutPrefix(np, "net://")
+	if !ok {
+		return ""
+	}
+	host, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return normalizeLinkUUID(host)
+}
+
+func (s *Server) remoteNetPeerTrack(p peerDeck, now time.Time) peerDeck {
+	if p.Key != "" || p.Net == "" {
+		return p
+	}
+	host := netTrackHost(p.Net)
+	if host == "" || host == s.ownLinkUUID() {
+		return p
+	}
+	ip := s.shadow.peerIPForLink(host, now)
+	if ip == "" {
+		return p
+	}
+	p.netHostIP = ip
+	p.Key = fmt.Sprintf("net-%x", fnvSum(p.Net))
 	return p
 }
 
@@ -142,6 +190,32 @@ func displayTrackKey(p peerDeck) string {
 		return ""
 	}
 	return fmt.Sprintf("%x", fnvSum(displayPeerID(p)))
+}
+
+// displayTrack is displayTrackKey without the grid: one load of one track on the source.
+func displayTrack(p peerDeck) string {
+	if p.Key == "" {
+		return ""
+	}
+	p.GridGen = ""
+	return displayTrackKey(p)
+}
+
+// displayHead: a peer that Engine draws needs only the head (cover, key) for the deck's cover while it loads; the
+// source computes no detail waveform for it. One whose Engine still analyses the track keeps this deck waiting for as
+// long as that takes: its waveform is shown meanwhile, picture by picture.
+func displayHead(p peerDeck) bool {
+	return p.netHostIP == "" && !(p.Analysed != nil && !*p.Analysed && p.PerfGen == "")
+}
+
+// told writes what is here of a lane's detail waveform into its deck state: the QML asks again when that grows.
+func (d *deckState) told(e *shadowDisplayEntry) {
+	d.DisplayDetail, d.DisplayTiles = false, 0
+	if e != nil && e.asset != nil {
+		if d.DisplayDetail = !e.asset.DetailPending; !d.DisplayDetail {
+			d.DisplayTiles = e.tilesReady
+		}
+	}
 }
 
 // Preserve #160's role-overlap mapping, while retaining the source deck for
@@ -185,9 +259,10 @@ func placeDisplayPeers(peers map[int]peerDeck, role string, now time.Time) map[i
 // peerDisplayDeck is one EngineX peer's deck on the display path, placed on deck, and the entry
 // its picture comes from (nil until that is ready). No file, no copy, nothing for Engine to load.
 func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState, *shadowDisplayEntry) {
+	p = s.remoteNetPeerTrack(p, now)
 	p = s.localPeerTrack(p, now)
 	d := p.deckState
-	d.Deck, d.Key = deck, displayTrackKey(p)
+	d.Deck, d.Key, d.DisplayTrack = deck, displayTrackKey(p), displayTrack(p)
 	d.Src = 0
 	if p.Deck != deck {
 		d.Src = p.Deck
@@ -207,7 +282,7 @@ func (s *Server) peerDisplayDeck(p peerDeck, deck int, now time.Time) (deckState
 	if p.Key != "" {
 		e = s.ensureShadowDisplay(p, now)
 		d.Loading = e == nil
-		d.DisplayDetail = e != nil && e.asset != nil && !e.asset.DetailPending
+		d.told(e)
 		if e != nil && e.asset != nil && e.asset.DetailPending {
 			d.Progress = e.asset.DetailProgress // as of the last re-read, every 2 s
 		}
@@ -503,7 +578,7 @@ func (s *Server) ensureShadowDisplay(p peerDeck, now time.Time) *shadowDisplayEn
 		c.mu.Unlock()
 		return e // immutable after publication
 	}
-	if e.busy || now.Before(e.retry) {
+	if e.busy || now.Before(e.retry) || p.few && e.fails >= shadowCoverTries {
 		c.mu.Unlock()
 		return nil
 	}
@@ -524,6 +599,13 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	if port == 0 {
 		port = 8080
 	}
+	// The second time the source is asked for a waveform its Engine is at, it answers when that is there.
+	hold := slot.asset != nil && slot.asset.DetailPending && slot.asset.DetailSource == "engine"
+	var played *engineWave
+	coming := false
+	if !p.head && !slot.notPlayers && p.ip != "" && p.Net != "" && (p.local != "" || p.netHostIP != "") {
+		played, coming = s.playerWave(p, port, hold)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	var a *shadowDisplayAsset
@@ -531,16 +613,31 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	var err error
 	if p.local != "" {
 		var own *shadowDisplayAsset
-		if own, err = s.sourceDisplayAssetFor(ctx, p.local, p.Key, p.GridGen, !p.head); err == nil {
+		d := p.deckState
+		d.Path = p.local
+		if played != nil || coming {
+			own, err = s.sourceDisplayAssetDecode(ctx, d, p.Key, p.GridGen, true, false)
+		} else {
+			own, err = s.sourceDisplayAssetForDeck(ctx, d, p.Key, p.GridGen, !p.head)
+		}
+		if err == nil {
 			copyAsset := *own // the source cache's asset stays immutable
 			a = &copyAsset
 		}
 	} else {
-		u := fmt.Sprintf("http://%s/peer/decks/%d/display?key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
+		endpoint := fmt.Sprintf("http://%s/peer/decks/%d/display?key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
+		if p.netHostIP != "" {
+			endpoint = fmt.Sprintf("http://%s/peer/net/display?path=%s&key=%s", net.JoinHostPort(p.netHostIP, strconv.Itoa(port)), url.QueryEscape(p.Net), url.QueryEscape(p.Key))
+		}
+		u := endpoint
 		if p.GridGen != "" {
 			u += "&gridGen=" + url.QueryEscape(p.GridGen)
 		}
-		if p.head {
+		u += "&part=1&engine=1"
+		if hold {
+			u += "&wait=1"
+		}
+		if p.head || played != nil || coming {
 			u += "&detail=0"
 		}
 		req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
@@ -564,22 +661,72 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 			}
 		}
 	}
+	if err != nil && p.NoFile && p.StreamURI != "" { // a streamed track played from this player's stick: the row is here, not there
+		if own, ownErr := s.sourceDisplayAssetForDeck(ctx, deckState{Title: p.Title, Artist: p.Artist, DurationMS: p.DurationMS, streamURI: p.StreamURI}, p.Key, "", false); ownErr == nil {
+			copyAsset := *own
+			a, err = &copyAsset, nil
+		}
+	}
+	if played != nil && p.local != "" {
+		played.Start = engineWaveStart(p.local) // the player has no file to look at
+	}
+	if played != nil || coming {
+		if err != nil { // not in a library yet: as far as the deck itself knows it
+			if own := provisionalDisplay(p.deckState); own != nil {
+				own.Key, own.Version = p.Key, 1
+				a, err = own, nil
+			}
+		}
+		if err == nil {
+			a.Waveform, a.Part, a.Engine, a.DetailProgress = nil, nil, played, 0
+			a.DetailPending, a.DetailSource = played == nil, "engine"
+		}
+	}
+	refused := err == nil && played != nil && !played.valid(a.SampleRate, a.DurationMS) // the next fetch gets what the drive's owner has
 	if err == nil {
 		err = validateDisplayAsset(a, p.Key)
+	}
+	if err == nil && a.Engine == nil && p.head {
+		// The song's analysis is done and Engine here makes ready to load the copy: until then the lane goes on with the picture it has.
+		sh.display.mu.Lock()
+		if w := sh.display.engineWaveOf(p.Key); w != nil && w.valid(a.SampleRate, a.DurationMS) {
+			a.Engine, a.DetailSource = w, "engine"
+		}
+		sh.display.mu.Unlock()
+	}
+	if err == nil && a.Engine != nil {
+		if a.Engine.id == "" {
+			named := *a.Engine // the source cache's own may be read elsewhere
+			named.setID()
+			a.Engine = &named
+		}
+		a.Waveform, a.Part, a.DetailPending, a.Detail = a.Engine.display(), nil, false, true
 	}
 	if err == nil && !(a.DetailProgress > 0 && a.DetailProgress <= 1) {
 		a.DetailProgress = 0
 	}
+	tilesReady := 0
+	if err == nil && a.Part != nil && a.DetailPending && a.Waveform == nil {
+		a.Waveform, tilesReady = displayPart(a)
+		a.Detail = a.Waveform != nil
+	}
+	if err == nil {
+		a.Part = nil
+	}
 	if err == nil && a.Waveform != nil {
-		w := downsampleDisplayWave(*a.Waveform, 65536)
+		w := downsampleDisplayWave(*a.Waveform, shadowWaveBins)
 		a.Waveform = &w
 	}
-	if err == nil {
+	reusePending := err == nil && slot.asset != nil && a.DetailPending && slot.asset.DetailPending && len(slot.overview) > 0 && len(slot.wave) > 0
+	if reusePending {
+		overview, wave = slices.Clone(slot.overview), slices.Clone(slot.wave)
+	}
+	if err == nil && !reusePending && a.Engine == nil { // Engine's own are drawn when they are asked for: the lane waits for the answer
 		overview, err = renderShadowWave(a.Overview, 1024, 64)
 	}
-	if err == nil {
+	if err == nil && !reusePending && a.Engine == nil {
 		w := a.Overview
-		if a.Waveform != nil {
+		if a.Waveform != nil && !a.DetailPending {
 			w = *a.Waveform
 		}
 		wave, err = renderShadowWave(w, 2048, 128)
@@ -589,14 +736,30 @@ func (s *Server) fetchShadowDisplay(p peerDeck, id string, slot *shadowDisplayEn
 	changed := false
 	// Replacing the whole entry makes values returned to HTTP readers immutable.
 	if c.entries[id] == slot {
-		e := &shadowDisplayEntry{at: time.Now(), retry: time.Now().Add(2 * time.Second)}
+		e := &shadowDisplayEntry{at: time.Now(), retry: time.Now().Add(2 * time.Second), fails: slot.fails, notPlayers: slot.notPlayers || refused}
 		if err == nil {
+			e.fails = 0
 			e.asset, e.wave, e.overview = a, wave, overview
 			if a.Waveform != nil {
 				e.tiles = make([][]byte, (len(a.Waveform.Bands)/3+2047)/2048)
+				e.tilesReady = len(e.tiles)
 			}
-		} else if slot.asset != nil {
-			e.asset, e.wave, e.overview = slot.asset, slot.wave, slot.overview
+			if a.DetailPending {
+				e.tilesReady = tilesReady
+				e.retry = time.Now().Add(shadowDetailRetry)
+				if a.DetailSource == "engine" { // the source holds the answer until it has news
+					e.retry = time.Now().Add(shadowEngineRetry)
+				}
+			}
+		} else {
+			// The source's row is on its way in the first second of a load (a rekordbox track's is filled while it
+			// loads): asked again soon at first, every 2 s in the end.
+			e.fails++
+			e.retry = time.Now().Add(min(2*time.Second, 200*time.Millisecond<<min(e.fails-1, 4)))
+			if slot.asset != nil {
+				e.asset, e.wave, e.overview = slot.asset, slot.wave, slot.overview
+				e.tiles, e.tilesReady = make([][]byte, len(slot.tiles)), slot.tilesReady
+			}
 		}
 		c.entries[id] = e
 		changed = displayReadinessChanged(slot, e)
@@ -622,7 +785,35 @@ func displayReadinessChanged(old, e *shadowDisplayEntry) bool {
 	if e.asset == nil {
 		return false
 	}
-	return old.asset.DetailPending != e.asset.DetailPending || old.asset.Detail != e.asset.Detail || (old.asset.Waveform == nil) != (e.asset.Waveform == nil)
+	return old.asset.DetailPending != e.asset.DetailPending || old.asset.Detail != e.asset.Detail || (old.asset.Waveform == nil) != (e.asset.Waveform == nil) || old.tilesReady != e.tilesReady
+}
+
+const (
+	shadowWaveBins    = 65536                  // the most bins a lane's detail waveform keeps: 32 pictures of 2048
+	shadowCoverTries  = 4                      // a source without display data for a track is not asked for it as long as the track plays
+	shadowDetailRetry = 700 * time.Millisecond // how often a receiver looks for the next picture of a pending detail waveform
+	shadowEngineRetry = 100 * time.Millisecond // and for Engine's own waveform, which the source keeps it waiting for
+)
+
+// displayPart is a pending detail waveform as far as the source has it: as long as the track, empty from where the source
+// is, and how many pictures of it are finished. nil before the first one.
+func displayPart(a *shadowDisplayAsset) (*enginedb.DisplayWave, int) {
+	have := len(a.Part.Bands) / 3
+	if len(a.Part.Bands)%3 != 0 || have == 0 || !(a.Part.SamplesPerBin > 0) {
+		return nil, 0
+	}
+	bins := int(math.Ceil(a.DurationMS / 1000 * a.SampleRate / a.Part.SamplesPerBin))
+	if bins < have || len(a.Part.Bands) > 6<<20 || bins > 2<<20 {
+		return nil, 0
+	}
+	scale := max(1, float64(bins)/shadowWaveBins) // downsampleDisplayWave's step
+	ready := int(float64(have)/scale) / 2048
+	if ready == 0 {
+		return nil, 0
+	}
+	w := &enginedb.DisplayWave{Bands: make([]byte, 3*bins), SamplesPerBin: a.Part.SamplesPerBin}
+	copy(w.Bands, a.Part.Bands)
+	return w, ready
 }
 
 func validateDisplayAsset(a *shadowDisplayAsset, key string) error {
@@ -647,6 +838,9 @@ func validateDisplayAsset(a *shadowDisplayAsset, key string) error {
 			}
 		}
 	}
+	if a.Engine != nil && !a.Engine.valid(a.SampleRate, a.DurationMS) {
+		return fmt.Errorf("display: invalid Engine waveform")
+	}
 	for i, b := range a.Beats {
 		if !finite(b.MS) || b.MS < 0 || b.MS > a.DurationMS || b.Number < -1000000 || b.Number > 1000000 || i > 0 && (b.MS <= a.Beats[i-1].MS || b.Number <= a.Beats[i-1].Number) {
 			return fmt.Errorf("display: invalid beat")
@@ -665,7 +859,7 @@ func validateDisplayAsset(a *shadowDisplayAsset, key string) error {
 	if len(a.Artwork) != 0 && !validDisplayArtwork(a.Artwork) {
 		return fmt.Errorf("display: invalid artwork")
 	}
-	a.Detail = a.Waveform != nil
+	a.Detail = a.Waveform != nil || a.Engine != nil
 	return nil
 }
 
@@ -710,13 +904,15 @@ func renderShadowWave(w enginedb.DisplayWave, width, height int) ([]byte, error)
 
 type shadowWaveStyle struct {
 	Colors                                         [3]color.NRGBA
-	RGB, Half                                      bool // Half: from the bottom edge (stock overview, Praline)
+	Fade                                           [3]color.NRGBA // Engine's own waveform, 3-Band and Denon: the colour of a band at strength 0; Colors is that at 1
+	RGB, Half                                      bool           // Half: from the bottom edge (stock overview, Praline)
 	Dim                                            float64
 	Saturation, BrightAmp, BrightGain, BrightFloor float64
 }
 
 func defaultShadowWaveStyle() shadowWaveStyle {
-	return shadowWaveStyle{Dim: 1, Colors: [3]color.NRGBA{{0x4a, 0x78, 0xff, 255}, {0xf0, 0xb4, 0, 255}, {255, 255, 255, 255}}}
+	colors := [3]color.NRGBA{{0x4a, 0x78, 0xff, 255}, {0xf0, 0xb4, 0, 255}, {255, 255, 255, 255}}
+	return shadowWaveStyle{Dim: 1, Colors: colors, Fade: colors}
 }
 
 // Values are the local WaveFormItem's properties after EngineX/theme overrides.
@@ -731,15 +927,26 @@ func parseShadowWaveStyle(q url.Values) (shadowWaveStyle, error) {
 		}
 		style.Dim = dim
 	}
-	for i, name := range []string{"low", "mid", "high"} {
+	read := func(name string) (color.NRGBA, error) {
 		b, err := hex.DecodeString(q.Get(name))
 		if err != nil || (len(b) != 3 && len(b) != 4) {
-			return style, fmt.Errorf("invalid %s color", name)
+			return color.NRGBA{}, fmt.Errorf("invalid %s color", name)
 		}
 		if len(b) == 4 {
-			style.Colors[i] = color.NRGBA{b[1], b[2], b[3], b[0]} // QColor's #AARRGGBB
-		} else {
-			style.Colors[i] = color.NRGBA{b[0], b[1], b[2], 255}
+			return color.NRGBA{b[1], b[2], b[3], b[0]}, nil // QColor's #AARRGGBB
+		}
+		return color.NRGBA{b[0], b[1], b[2], 255}, nil
+	}
+	for i, name := range []string{"low", "mid", "high"} {
+		var err error
+		if style.Colors[i], err = read(name); err != nil {
+			return style, err
+		}
+		style.Fade[i] = style.Colors[i]
+		if fade := name + "Fade"; q.Has(fade) {
+			if style.Fade[i], err = read(fade); err != nil {
+				return style, err
+			}
 		}
 	}
 	for _, field := range []struct {
@@ -859,30 +1066,126 @@ func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d, _ := s.ownDeck(r)
-	if d.Path == "" {
+	if d.Path == "" && !d.NoFile {
 		http.Error(w, "not loaded", http.StatusConflict)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
 	defer cancel()
-	a, err := s.sourceDisplayAssetForDeck(ctx, d, r.URL.Query().Get("key"), r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
+	q := r.URL.Query()
+	detail := q.Get("detail") != "0" && !d.NoFile // no file: no detail waveform to work out
+	var a *shadowDisplayAsset
+	var err error
+	if detail && q.Get("engine") == "1" {
+		a, err = s.sourceDisplayEngine(r.Context(), d, q.Get("key"), q.Get("gridGen"), q.Get("wait") == "1")
+	} else {
+		a, err = s.sourceDisplayAssetForDeck(ctx, d, q.Get("key"), q.Get("gridGen"), detail)
+	}
 	if err != nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
 	}
 	// Recheck after the read: a track switch must not label old data as new.
-	if s.ownDeckFile(r) != d.Path {
+	if now, _ := s.ownDeck(r); now.Path != d.Path || now.NoFile != d.NoFile {
 		http.Error(w, "track changed", http.StatusConflict)
 		return
 	}
 	copyAsset := *a
 	a = &copyAsset
 	a.Version, a.Key = 1, r.URL.Query().Get("key")
+	if r.URL.Query().Get("part") != "1" {
+		a.Part = nil
+	}
 	if validateDisplayAsset(a, a.Key) != nil {
 		http.Error(w, "unsupported display data", http.StatusNotFound)
 		return
 	}
 	b, err := json.Marshal(a)
+	if err != nil || len(b) > shadowDisplayLimit {
+		http.Error(w, "display data too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(b)
+}
+
+const netDisplayActiveWindow = 15 * time.Second
+
+func (s *Server) isActiveNetTrack(np string, now time.Time) bool {
+	if np == "" {
+		return false
+	}
+	sh := s.shadow
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for _, d := range sh.own {
+		if d.Net == np || d.rawNet == np {
+			return true
+		}
+	}
+	for _, d := range sh.peerDecks {
+		if !d.Stale && now.Sub(d.at) < netDisplayActiveWindow && (d.Net == np || d.rawNet == np) {
+			return true
+		}
+	}
+	for _, d := range sh.consoleDecks {
+		if !d.Stale && now.Sub(d.at) < netDisplayActiveWindow && (d.Net == np || d.rawNet == np) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) peerNetDisplayGet(w http.ResponseWriter, r *http.Request) {
+	np := r.URL.Query().Get("path")
+	if np == "" {
+		np = r.URL.Query().Get("net")
+	}
+	host := netTrackHost(np)
+	if !strings.HasPrefix(np, "net://") || strings.Contains(np, "\x00") || host == "" || host != s.ownLinkUUID() {
+		http.Error(w, "invalid network path", http.StatusNotFound)
+		return
+	}
+	now := time.Now()
+	if !s.isActiveNetTrack(np, now) {
+		http.Error(w, "track not active", http.StatusForbidden)
+		return
+	}
+	f := resolveNetPathFile(np, s.shadow.dataRoot, s.shadow.mediaRoot, false)
+	if f == "" {
+		http.Error(w, "track not found", http.StatusNotFound)
+		return
+	}
+	expectedKey := fmt.Sprintf("net-%x", fnvSum(np))
+	key := r.URL.Query().Get("key")
+	if key == "" {
+		key = expectedKey
+	} else if key != expectedKey {
+		http.Error(w, "invalid display key", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
+	defer cancel()
+	a, err := s.sourceDisplayAssetFor(ctx, f, key, r.URL.Query().Get("gridGen"), r.URL.Query().Get("detail") != "0")
+	if err != nil {
+		http.Error(w, "display data not ready", http.StatusNotFound)
+		return
+	}
+	if !s.isActiveNetTrack(np, time.Now()) {
+		http.Error(w, "track changed", http.StatusConflict)
+		return
+	}
+	copyAsset := *a
+	copyAsset.Version, copyAsset.Key = 1, key
+	if r.URL.Query().Get("part") != "1" {
+		copyAsset.Part = nil
+	}
+	if validateDisplayAsset(&copyAsset, key) != nil {
+		http.Error(w, "unsupported display data", http.StatusNotFound)
+		return
+	}
+	b, err := json.Marshal(&copyAsset)
 	if err != nil || len(b) > shadowDisplayLimit {
 		http.Error(w, "display data too large", http.StatusRequestEntityTooLarge)
 		return
@@ -993,7 +1296,7 @@ func bridgeDisplayArtwork(mount, artworkPath string) []byte {
 		return nil
 	}
 	defer root.Close()
-	openArt := func(rel string) []byte {
+	openOne := func(rel string) []byte {
 		f, oerr := root.Open(filepath.FromSlash(rel))
 		if oerr != nil {
 			return nil
@@ -1004,6 +1307,14 @@ func bridgeDisplayArtwork(mount, artworkPath string) []byte {
 			return b
 		}
 		return nil
+	}
+	openArt := func(rel string) []byte { // the larger of rekordbox's two pictures, as the other deck shows it
+		if large, ok := rbstate.LargeCoverPath(rel); ok {
+			if b := openOne(large); b != nil {
+				return b
+			}
+		}
+		return openOne(rel)
 	}
 	if b := openArt(clean); b != nil {
 		return b
@@ -1235,15 +1546,14 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 		}
 		return nil, deckState{}
 	}
+	p = s.remoteNetPeerTrack(p, time.Now())
 	p = s.localPeerTrack(p, time.Now())
 	if displayTrackKey(p) != key {
 		return nil, deckState{}
 	}
 	d := p.deckState
 	d.Deck, d.Key = deck, key
-	// A peer that Engine draws: only the head (cover, key) for the deck's cover
-	// while it loads; the source computes no detail waveform for it.
-	p.head = v.ShadowMode != "cdj"
+	p.head = v.ShadowMode != "cdj" && displayHead(p)
 	return s.ensureShadowDisplay(p, time.Now()), d
 }
 
@@ -1281,12 +1591,23 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 	}
 	var tiles []string
 	width := 2048
-	waveDuration := a.DurationMS
+	waveDuration, waveStart := a.DurationMS, 0.0
+	if a.Engine != nil {
+		waveStart = a.Engine.Start / a.SampleRate * 1000
+	}
 	if a.Waveform != nil {
 		width = len(a.Waveform.Bands) / 3
 		waveDuration = float64(width) * a.Waveform.SamplesPerBin / a.SampleRate * 1000
 		for i := range e.tiles {
-			tiles = append(tiles, "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png"+q+"&tile="+strconv.Itoa(i))
+			if i >= e.tilesReady {
+				tiles = append(tiles, "") // not finished on the source yet: the lane stays empty there
+				continue
+			}
+			of := q
+			if a.Engine != nil {
+				of = "?wave=" + a.Engine.id
+			}
+			tiles = append(tiles, "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png"+of+"&tile="+strconv.Itoa(i))
 		}
 	}
 	title, artist := a.Title, a.Artist
@@ -1300,18 +1621,51 @@ func (s *Server) shadowDisplayGet(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"key": d.Key, "title": title, "artist": artist, "bpm": a.BPM, "keyName": a.KeyName,
 		"sampleRate": a.SampleRate, "durationMs": a.DurationMS, "beats": a.Beats, "cues": cues, "loops": a.Loops, "detail": a.Detail, "detailPending": a.DetailPending, "detailSource": a.DetailSource,
 		"waveformUrl":   "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png" + q,
-		"waveformTiles": tiles, "waveformWidth": width, "waveformDurationMs": waveDuration, "tileWidth": 2048,
+		"waveformTiles": tiles, "tilesReady": e.tilesReady, "waveformWidth": width, "waveformDurationMs": waveDuration, "waveformStartMs": waveStart, "tileWidth": 2048,
 		"overviewUrl": "http://127.0.0.1:8080/v1/enginex/shadow/waveform.png" + q + "&overview=1", "artworkUrl": art})
 }
 
+// lanePictureWait is how long a lane's picture may wait for its deck: a player that says nothing for two seconds is taken
+// off the lane, and most of them speak again within the third.
+const lanePictureWait = 2500 * time.Millisecond
+
+// lanePicture is currentShadowDisplay for a picture the lane has just been told of. The screen asks once: a picture refused in
+// the moment its player was silent stayed away until the next song, an empty strip under a deck that plays. One that is not
+// wanted any more ends with its request.
+func (s *Server) lanePicture(r *http.Request) *shadowDisplayEntry {
+	ctx, cancel := context.WithTimeout(r.Context(), lanePictureWait)
+	defer cancel()
+	for {
+		e, _ := s.currentShadowDisplay(r)
+		if e != nil {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.closed:
+			return nil
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+}
+
 func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
-	e, _ := s.currentShadowDisplay(r)
+	var e *shadowDisplayEntry
+	if id := r.URL.Query().Get("wave"); id != "" {
+		e = s.shadow.display.entryWithWave(id)
+	} else {
+		e = s.lanePicture(r)
+	}
 	if e == nil {
 		http.Error(w, "display data not ready", http.StatusNotFound)
 		return
 	}
-	if r.URL.Query().Has("low") {
-		style, err := parseShadowWaveStyle(r.URL.Query())
+	if r.URL.Query().Has("low") || e.asset.Engine != nil {
+		style, err := defaultShadowWaveStyle(), error(nil)
+		if r.URL.Query().Has("low") {
+			style, err = parseShadowWaveStyle(r.URL.Query())
+		}
 		if err != nil {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			http.Error(w, "invalid style", http.StatusBadRequest)
@@ -1322,6 +1676,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 		if e.asset.Waveform != nil {
 			wave = *e.asset.Waveform
 		}
+		tileLo, tileHi := 0, len(wave.Bands)/3
 		if r.URL.Query().Get("overview") == "1" {
 			index, width, height, wave = -2, 1024, 64, e.asset.Overview
 		}
@@ -1334,6 +1689,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 			bands := e.asset.Waveform.Bands
 			lo, hi := index*2048*3, min(len(bands), (index+1)*2048*3)
 			wave, width, height = enginedb.DisplayWave{Bands: bands[lo:hi]}, (hi-lo)/3, 128
+			tileLo, tileHi = lo/3, hi/3
 		}
 		e.tileMu.Lock()
 		if e.styled == nil {
@@ -1350,7 +1706,11 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 		}
 		b := images[index]
 		if b == nil {
-			b, err = renderShadowWaveStyle(wave, width, height, style)
+			if own := e.asset.Engine; own != nil && index != -2 {
+				b, err = own.render(tileLo, tileHi, width, style)
+			} else {
+				b, err = renderShadowWaveStyle(wave, width, height, style)
+			}
 			if err == nil {
 				images[index] = b
 			}
@@ -1393,7 +1753,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) shadowArtworkGet(w http.ResponseWriter, r *http.Request) {
-	e, _ := s.currentShadowDisplay(r)
+	e := s.lanePicture(r)
 	if e == nil || len(e.asset.Artwork) == 0 {
 		http.NotFound(w, r)
 		return

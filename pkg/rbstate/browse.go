@@ -316,6 +316,17 @@ func SaveBrowseIndexAsCtx(ctx context.Context, file string, s *Snapshot) error {
 	return ReplaceFileCtx(ctx, file, body)
 }
 
+// LargeCoverPath is where rekordbox keeps the larger copy (240 x 240) of the cover at path: a1_m.jpg beside a1.jpg, the
+// 80 x 80 one its databases name (discussion 567). ok is false when path is no such name or names the large one itself.
+// Older exports may lack the file; ask for it only for a cover that is shown, never for all covers of a stick.
+func LargeCoverPath(path string) (large string, ok bool) {
+	stem, ext := strings.TrimSuffix(path, pathpkg.Ext(path)), pathpkg.Ext(path)
+	if !strings.EqualFold(ext, ".jpg") || stem == "" || strings.HasSuffix(stem, "/") || strings.HasSuffix(strings.ToLower(stem), "_m") {
+		return "", false
+	}
+	return stem + "_m" + ext, true
+}
+
 // browseArt keeps the cover rows of the tables last read, one per library, by the signature of the
 // table and of the snapshot it belongs to: a lookup stats the two files and reads neither while both
 // are the same (review Finding 7: a Pro DJ Link export of a 2,400-track stick read both headers for

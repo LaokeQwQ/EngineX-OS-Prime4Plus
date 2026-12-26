@@ -800,8 +800,13 @@ func TestMountLeavesWhatDoesNotFitToTheJob(t *testing.T) {
 	mount := filepath.Join(base, "stick")
 	testfixture.LargeExport(t, mount, 80)
 	started := 0
+	// By the window's plan 20 ms are left at every mount. The swap itself must not have to finish in 20 ms of real
+	// time: on a loaded machine it does not (it was then left to the next mount).
+	const slack = time.Minute
+	windowNow = func() time.Time { return time.Now().Add(slack) }
+	t.Cleanup(func() { windowNow = time.Now })
 	short := func() MountOptions {
-		return MountOptions{Deadline: time.Now().Add(spare + 20*time.Millisecond), StartBackground: func() error { started++; return nil }}
+		return MountOptions{Deadline: time.Now().Add(slack + spare + 20*time.Millisecond), StartBackground: func() error { started++; return nil }}
 	}
 	out := captureLog(t)
 	res := mountNow(t, mount, short())

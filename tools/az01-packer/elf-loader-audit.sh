@@ -91,3 +91,34 @@ gen2_aacenc_audit() {
         umount -R "$W/gen2-root" || fail "gen2 $prefix: cannot unmount $W/gen2-root"
     done <<< "$list"
 }
+
+# gen2_avdec_audit: matching check for the BeatGridX all-format streaming decoder front end
+#   (bin/enginex-avdec) shipped in second-generation bundles: loads against the stock rootfs and
+#   dlopens stock libavformat.so.58 / libavcodec.so.58 / libavutil.so.56 / libswresample.so.3.
+gen2_avdec_audit() {
+    local list prefix dec root loader rc
+    if ! list=$(gen2_bundle_members "$(dirname "$NEW_IMG")" "$NEWV" bin/enginex-avdec "$W/gen2-avdec-members"); then
+        fail "gen2: a second-generation image of $NEWV next to the new image cannot be read"; return
+    fi
+    [ -n "$list" ] || { note "gen2: no second-generation image of $NEWV next to the new image; bundle avdec audit skipped"; return; }
+    mkdir -p "$W/gen2-root"
+    while read -r prefix dec; do
+        case $prefix in
+            PRIME4G2|SYSTEMONE) root=$GATE_AZ04_ROOTFS loader=/lib/ld-linux-aarch64.so.1 ;;
+            *) root=$GATE_GEN2_ROOTFS loader=/lib/ld-linux-armhf.so.3 ;;
+        esac
+        [ -n "$dec" ] || { fail "gen2 $prefix: the bundle has no bin/enginex-avdec"; continue; }
+        [ -d "$root/tmp" ] && [ ! -L "$root/tmp" ] ||
+            { fail "gen2 $prefix: no stock rootfs at $root (GATE_GEN2_ROOTFS / GATE_AZ04_ROOTFS)"; continue; }
+        if ! { mount --bind "$root" "$W/gen2-root" && mount -o remount,bind,ro "$W/gen2-root" && mount -t tmpfs tmpfs "$W/gen2-root/tmp"; }; then
+            umount -R "$W/gen2-root" 2>/dev/null || :
+            fail "gen2 $prefix: cannot mount $root"; continue
+        fi
+        install -D -m 0755 "$dec" "$W/gen2-root/tmp/gate/enginex-avdec"
+        rc=0; elf_loader_audit "$W/gen2-root" "$loader" /tmp/gate/enginex-avdec < /dev/null > "$W/ldd.txt" 2>&1 || rc=$?
+        if [ "$rc" = 0 ]; then pass "gen2 $prefix: libraries of bin/enginex-avdec"
+        else fail "gen2 $prefix: libraries of bin/enginex-avdec"; cat "$W/ldd.txt"; fi
+        check "gen2 $prefix: bin/enginex-avdec opens stock libav 58/56/3" chroot "$W/gen2-root" /tmp/gate/enginex-avdec --check < /dev/null
+        umount -R "$W/gen2-root" || fail "gen2 $prefix: cannot unmount $W/gen2-root"
+    done <<< "$list"
+}

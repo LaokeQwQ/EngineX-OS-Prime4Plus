@@ -182,11 +182,16 @@ func TestSettingsCopyUSBCompanionBoundToNativeProfileAndNoRestart(t *testing.T) 
 	if err := os.WriteFile(nativePath, profile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=rgb\nscope=spotify\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=rgb\nfour_deck_role=13\nscope=spotify\nsrc_mode=direct\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.exportCopyUSB(drive); err != nil {
 		t.Fatal(err)
+	}
+	// 48 kHz Direct (#464) stays on the deck that chose it.
+	companion, err := os.ReadFile(filepath.Join(drive, copyUSBCompanion))
+	if err != nil || !bytes.Contains(companion, []byte(`"waveform"`)) || bytes.Contains(companion, []byte("srcMode")) {
+		t.Fatalf("settings on the stick: %v\n%s", err, companion)
 	}
 	// Receiving deck's identity and account selection must be retained.
 	if err := os.WriteFile(filepath.Join(s.uiDir(), "settings.conf"), []byte("waveform=denon\nscope=deezer\n"), 0600); err != nil {
@@ -230,6 +235,9 @@ func TestSettingsCopyUSBCompanionBoundToNativeProfileAndNoRestart(t *testing.T) 
 func TestSettingsCopyTwoServersTransferOnlyAfterSourceAllow(t *testing.T) {
 	source, _ := copyTestServer(t)
 	target, _ := copyTestServer(t)
+	if err := os.WriteFile(filepath.Join(source.uiDir(), "settings.conf"), []byte("waveform=rgb\nsrc_mode=direct\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	sourceHTTP := httptest.NewServer(source)
 	defer sourceHTTP.Close()
 	portText := sourceHTTP.URL[strings.LastIndex(sourceHTTP.URL, ":")+1:]
@@ -266,6 +274,10 @@ func TestSettingsCopyTwoServersTransferOnlyAfterSourceAllow(t *testing.T) {
 	}
 	if target.copyReceived == nil || len(target.copyReceived.Native) != 1 {
 		t.Fatal("approved two-server transfer missing")
+	}
+	// 48 kHz Direct (#464) stays on the deck that chose it: 5.4.0.4 refuses a copy that has it, and 5.4.0.5 would switch to it.
+	if ui := target.copyReceived.UI; string(ui["waveform"]) != `"rgb"` || ui["srcMode"] != nil {
+		t.Fatalf("settings sent: waveform %s, srcMode %s", ui["waveform"], ui["srcMode"])
 	}
 	if source.copyIncoming != nil {
 		t.Fatal("source grant was not consumed")

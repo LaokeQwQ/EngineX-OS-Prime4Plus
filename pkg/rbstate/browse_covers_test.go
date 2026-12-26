@@ -127,3 +127,16 @@ func TestBrowseArtworkPathReadsNoFileWhileNothingChanged(t *testing.T) {
 		t.Fatalf("the new table's cover: %q %v", p, ok)
 	}
 }
+
+// Discussion 567: the larger picture's name, as rekordbox writes it beside the small one; nothing for a name that is none of its covers.
+func TestLargeCoverPath_567(t *testing.T) {
+	for in, want := range map[string]string{
+		"/PIONEER/Artwork/00001/a1.jpg": "/PIONEER/Artwork/00001/a1_m.jpg", ".pioneer/aRTWORK/Cafe\u0301/C00.JPG": ".pioneer/aRTWORK/Cafe\u0301/C00_m.JPG",
+		"a.b/c.d.jpg":                     "a.b/c.d_m.jpg",
+		"/PIONEER/Artwork/00001/a1_m.jpg": "", "/PIONEER/Artwork/00001/A1_M.JPG": "", "/PIONEER/Artwork/00001/a1.png": "", "/PIONEER/Artwork/00001/.jpg": "", ".jpg": "", "": "",
+	} {
+		if got, ok := LargeCoverPath(in); got != want || ok != (want != "") {
+			t.Errorf("%q: %q %v, want %q", in, got, ok, want)
+		}
+	}
+}

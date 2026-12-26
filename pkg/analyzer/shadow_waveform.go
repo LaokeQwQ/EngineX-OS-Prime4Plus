@@ -30,8 +30,12 @@ const (
 	shadowEnvelopeChunk   = 4096
 )
 
-// ShadowWaveformFile streams WAV, native FLAC or Layer III MP3 into a 105-bin/s
-// three-band envelope. The source is opened read-only, independent of its suffix.
+// ShadowWaveformFile streams an audio file into a 105-bin/s three-band envelope on
+// Engine's own sample timeline. The source is opened read-only, independent of its
+// suffix. enginex-avdec (Engine's own libav) decodes it where it is installed: it takes
+// M4A, AAC, ALAC, AIFF and OGG too, and an MP3 in a tenth of the time (5 min of MP3 on one
+// 3 GHz ARM core: 9.1 s here in Go, most of what a linked unit waited for its waveform,
+// #433). WAV, and FLAC and MP3 without the helper, are decoded here.
 // Only the current decoder frame/chunk and byte envelope are retained.
 //
 // peaks are source trackData's normalized PCM peaks, in low/mid/high order.
@@ -50,7 +54,77 @@ func ShadowWaveformFile(path string, peaks [3]float64, ticker Ticker) (*ShadowEn
 		return nil, err
 	}
 	defer f.Close()
+	if ti, terr := ProbeTimelineReader(f); terr == nil && ti.Format != "wav" && ti.Format != "unknown" && FindAVDecBinary() != "" {
+		if e, derr := shadowWaveformAVDec(f, ti, peaks, ticker); derr == nil {
+			return e, nil
+		} else if ticker != nil {
+			if err := ticker.Tick(); err != nil {
+				return nil, fmt.Errorf("analyzer: shadow waveform: %w", err)
+			}
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
 	return shadowWaveformReader(f, peaks, ticker)
+}
+
+// ShadowPart is a Ticker that also takes the envelope as it grows, every ShadowPartBins bins: bands is what is finished
+// from the start of the track (valid during the call).
+type ShadowPart interface {
+	Part(sampleRate int, samplesPerBin float64, bands []byte)
+}
+
+// ShadowPartBins is one picture of the display renderer (19.5 s of music).
+const ShadowPartBins = 2048
+
+func shadowWaveformAVDec(f *os.File, ti TimelineInfo, peaks [3]float64, ticker Ticker) (*ShadowEnvelope, error) {
+	s, err := OpenAVDecFramed(f.Name(), 0, ticker)
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	e, err := newShadowEnvelopeBuilder(s.SampleRate(), peaks, ticker)
+	if err != nil {
+		return nil, err
+	}
+	progress, _ := ticker.(ShadowProgress)
+	size := int64(0)
+	if st, serr := f.Stat(); serr == nil {
+		size = st.Size()
+	}
+	// EngineSample = FFmpegSample + offset: silence in front, or the first samples left out.
+	buf := make([]float32, shadowEnvelopeChunk)
+	skip := max(0, -ti.FFmpegToEngineSamples)
+	for lead := ti.FFmpegToEngineSamples; lead > 0; {
+		n := min(lead, int64(len(buf)))
+		if err := e.addMono(buf[:n]); err != nil {
+			return nil, err
+		}
+		lead -= n
+	}
+	total, read := s.Meta().TotalFramesHint, int64(0)
+	for {
+		n, rerr := s.ReadMono(buf)
+		read += int64(n)
+		x := buf[:n]
+		if drop := min(skip, int64(n)); drop > 0 {
+			x, skip = x[drop:], skip-drop
+		}
+		if err := e.addMono(x); err != nil {
+			return nil, err
+		}
+		if progress != nil && total > 0 && size > 0 {
+			progress.Progress(min(size, int64(float64(size)*float64(read)/float64(total))))
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, rerr
+		}
+	}
+	return e.finish()
 }
 
 // A non-seekable reader also prevents go-mp3 from scanning/indexing the whole
@@ -137,6 +211,8 @@ type shadowEnvelopeBuilder struct {
 	lp, mh, ml, hp [2]*biquad
 	bands          []byte
 	ticker         Ticker
+	part           ShadowPart
+	mid            []float64
 }
 
 func newShadowEnvelopeBuilder(rate int, peaks [3]float64, ticker Ticker) (*shadowEnvelopeBuilder, error) {
@@ -159,7 +235,9 @@ func newShadowEnvelopeBuilder(rate int, peaks [3]float64, ticker Ticker) (*shado
 		}
 	}
 	sr := float64(rate)
+	part, _ := ticker.(ShadowPart)
 	return &shadowEnvelopeBuilder{
+		part: part,
 		rate: rate, binLimit: shadowEnvelopeBins, limit: int64(rate) * shadowEnvelopeSeconds,
 		nextBin: int64(rate) / WaveformEntriesPerSecond,
 		scale:   peaks, ticker: ticker, bands: make([]byte, 0, 3*1024),
@@ -214,9 +292,86 @@ func (e *shadowEnvelopeBuilder) add(x float64) error {
 	return nil
 }
 
+// addMono is add for a block: the same filters and bins, without a call and six checks per sample.
+func (e *shadowEnvelopeBuilder) addMono(x []float32) error {
+	for len(x) > 0 {
+		if e.samples%shadowEnvelopeChunk == 0 {
+			if err := e.tick(); err != nil {
+				return err
+			}
+		}
+		if e.samples >= e.limit {
+			return errors.New("analyzer: shadow waveform exceeds two hours")
+		}
+		if e.samples == e.nextBin {
+			if err := e.flush(); err != nil {
+				return err
+			}
+			e.bin++
+			if e.bin >= int64(e.binLimit) {
+				return errors.New("analyzer: shadow waveform exceeds bin limit")
+			}
+			e.nextBin = (e.bin + 1) * int64(e.rate) / WaveformEntriesPerSecond
+		}
+		n := min(int64(len(x)), e.nextBin-e.samples, shadowEnvelopeChunk-e.samples%shadowEnvelopeChunk, e.limit-e.samples)
+		block := x[:n]
+		if cap(e.mid) < int(n) {
+			e.mid = make([]float64, shadowEnvelopeChunk)
+		}
+		mid := e.mid[:n]
+		for i, v := range block {
+			mid[i] = float64(v)
+		}
+		e.peak[0] = max(e.peak[0], biquadPairPeak(e.lp[0], e.lp[1], mid, nil))
+		e.peak[2] = max(e.peak[2], biquadPairPeak(e.hp[0], e.hp[1], mid, nil))
+		biquadPairPeak(e.mh[0], e.mh[1], mid, mid)
+		e.peak[1] = max(e.peak[1], biquadPairPeak(e.ml[0], e.ml[1], mid, nil))
+		for _, f := range [...]*biquad{e.lp[1], e.ml[1], e.hp[1]} {
+			if math.IsNaN(f.y1) || math.IsInf(f.y1, 0) {
+				return errors.New("analyzer: shadow waveform: non-finite filter output")
+			}
+		}
+		e.samples += n
+		x = x[n:]
+	}
+	return nil
+}
+
+// biquadPairPeak runs x through f and g, puts the result in out when it is not nil (x itself is allowed), and returns
+// its largest magnitude.
+func biquadPairPeak(f, g *biquad, x, out []float64) (peak float64) {
+	fb0, fb1, fb2, fa1, fa2 := f.b0, f.b1, f.b2, f.a1, f.a2
+	gb0, gb1, gb2, ga1, ga2 := g.b0, g.b1, g.b2, g.a1, g.a2
+	x1, x2, m1, m2, y1, y2 := f.x1, f.x2, f.y1, f.y2, g.y1, g.y2
+	g1, g2 := g.x1, g.x2
+	for i, v := range x {
+		m := fb0*v + fb1*x1 + fb2*x2 - fa1*m1 - fa2*m2
+		x2, x1 = x1, v
+		m2, m1 = m1, m
+		y := gb0*m + gb1*g1 + gb2*g2 - ga1*y1 - ga2*y2
+		g2, g1 = g1, m
+		y2, y1 = y1, y
+		if out != nil {
+			out[i] = y
+		}
+		if y < 0 {
+			y = -y
+		}
+		if y > peak {
+			peak = y
+		}
+	}
+	f.x1, f.x2, f.y1, f.y2 = x1, x2, m1, m2
+	g.x1, g.x2, g.y1, g.y2 = g1, g2, y1, y2
+	return peak
+}
+
 func (e *shadowEnvelopeBuilder) flush() error {
 	if len(e.bands)/3 >= e.binLimit {
 		return errors.New("analyzer: shadow waveform exceeds bin limit")
+	}
+	if e.part != nil && len(e.bands) > 0 && len(e.bands)%(3*ShadowPartBins) == 0 {
+		e.part.Part(e.rate, float64(e.rate)/WaveformEntriesPerSecond, e.bands)
 	}
 	for b, p := range e.peak {
 		v := math.Min(1, p/e.scale[b])

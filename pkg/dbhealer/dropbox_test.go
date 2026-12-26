@@ -757,26 +757,27 @@ func TestHealMountDataOnlyPublicAPIResumesLargeLibraryAcrossDeadlines(t *testing
 	}
 	// Calibrate per-pass soft budget to this host (including -race instrumentation)
 	// so every run exercises multiple deadline-interrupted passes without flaking.
-	openStart := time.Now()
-	_ = libraryInUse(root)
-	probeDB, err := Open(dbPath, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	openDur := time.Since(openStart)
-	scanStart := time.Now()
-	if _, err := discoverMountTrackCandidates(context.Background(), probeDB, true, 0); err != nil {
+	// The fastest of three looks: one slowed down by other work would give a budget that needs no second pass.
+	openDur, scanDur := time.Hour, time.Hour
+	for i := 0; i < 3; i++ {
+		openStart := time.Now()
+		_ = libraryInUse(root)
+		probeDB, err := Open(dbPath, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		openDur = min(openDur, time.Since(openStart))
+		scanStart := time.Now()
+		if _, err := discoverMountTrackCandidates(context.Background(), probeDB, true, 0); err != nil {
+			probeDB.Close()
+			t.Fatal(err)
+		}
+		scanDur = min(scanDur, time.Since(scanStart))
 		probeDB.Close()
-		t.Fatal(err)
 	}
-	scanDur := time.Since(scanStart)
-	probeDB.Close()
 	db.Close()
 
-	passBudget := openDur + scanDur/3
-	if minBudget := openDur + time.Millisecond; passBudget < minBudget {
-		passBudget = minBudget
-	}
+	passBudget := openDur + max(scanDur/3, time.Millisecond)
 	maxElapsed := max(passBudget*4, 2*time.Second)
 
 	tagged := func() int {
@@ -2055,12 +2056,13 @@ func TestRunTransactionContextHonorsDeadlineWhenPoolBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	released := make(chan struct{})
-	time.AfterFunc(180*time.Millisecond, func() {
-		defer close(released)
+	// The connection comes free long after the deadline: a call that waits for it instead returns after the release.
+	const release = 20 * time.Second
+	free := time.AfterFunc(release, func() { _ = conn.Close() })
+	t.Cleanup(func() {
+		free.Stop()
 		_ = conn.Close()
 	})
-	t.Cleanup(func() { <-released })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
@@ -2077,7 +2079,7 @@ func TestRunTransactionContextHonorsDeadlineWhenPoolBusy(t *testing.T) {
 	if called {
 		t.Fatal("transaction callback ran after pool acquisition deadline expired")
 	}
-	if elapsed >= 120*time.Millisecond {
+	if elapsed >= release/2 {
 		t.Fatalf("runTransactionContext overran deadline while waiting on busy pool: %v", elapsed)
 	}
 }

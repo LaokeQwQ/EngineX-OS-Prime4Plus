@@ -12,6 +12,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/pkg/lighting"
 )
 
 const defaultWebUIURL = "http://127.0.0.1:8080"
@@ -24,21 +26,26 @@ func envWebUIURL() string {
 }
 
 type deckSnapshot struct {
-	Deck       int     `json:"deck"`
-	Source     string  `json:"source"`
-	SourceID   string  `json:"sourceId"`
-	Master     bool    `json:"master"`
-	Lead       bool    `json:"lead"`
-	Playing    bool    `json:"playing"`
-	Cue        bool    `json:"cue"`
-	BPM        float64 `json:"bpm"`
-	CurrentBPM float64 `json:"currentBpm"`
-	Pitch      float64 `json:"pitch"`
-	Beat       float64 `json:"beat"`
-	PositionMS float64 `json:"positionMs"`
-	Stale      bool    `json:"stale"`
-	At         int64   `json:"at"`
-	Sent       int64   `json:"sent"`
+	TrackKey   string            `json:"trackKey,omitempty"`
+	LightTag   string            `json:"lightTag,omitempty"`
+	LightCues  []lighting.Marker `json:"lightCues,omitempty"`
+	PlanTag    string            `json:"planTag,omitempty"` // matched locally from the stock r2 shadow feed
+	Title      string            `json:"title,omitempty"`
+	Deck       int               `json:"deck"`
+	Source     string            `json:"source"`
+	SourceID   string            `json:"sourceId"`
+	Master     bool              `json:"master"`
+	Lead       bool              `json:"lead"`
+	Playing    bool              `json:"playing"`
+	Cue        bool              `json:"cue"`
+	BPM        float64           `json:"bpm"`
+	CurrentBPM float64           `json:"currentBpm"`
+	Pitch      float64           `json:"pitch"`
+	Beat       float64           `json:"beat"`
+	PositionMS float64           `json:"positionMs"`
+	Stale      bool              `json:"stale"`
+	At         int64             `json:"at"`
+	Sent       int64             `json:"sent"`
 }
 
 func (d deckSnapshot) effectiveBPM() float64 {
@@ -187,8 +194,18 @@ func (f *Feature) fetchDeckSnapshotsMode() ([]deckSnapshot, bool, error) {
 			Decks    []deckSnapshot `json:"decks"`
 		}
 		var clockResp clockPayload
-		err := f.fetchJSON("/v1/enginex/clock", &clockResp)
+		path := "/v1/enginex/clock"
+		if hasMaestro {
+			path += "?lights=1" // the gateway reads the tracks' lighting tags only while this is asked
+		}
+		err := f.fetchJSON(path, &clockResp)
 		if err == nil && clockResp.ClockAPI {
+			// Only the helper itself can attest a dedicated-plan match.
+			if hasMaestro {
+				for i := range clockResp.Decks {
+					clockResp.Decks[i].PlanTag = ""
+				}
+			}
 			return clockResp.Decks, false, nil
 		}
 		if err == nil {
@@ -288,6 +305,10 @@ func (f *Feature) pollClockOnce() time.Duration {
 	follow, _ := f.Config["followDeck"].(bool)
 	now := f.now()
 	if !follow {
+		if hasMaestro {
+			f.stockPlan = stockPlanProbe{}
+			f.maestro.observe(nil, time.Now())
+		}
 		if f.clock.deck != 0 && f.pollerActive {
 			f.clock.toManual(now, f.Config["bpm"].(float64))
 			f.pollerActive = false
@@ -296,6 +317,10 @@ func (f *Feature) pollClockOnce() time.Duration {
 		return 250 * time.Millisecond
 	}
 	if now-f.lastExternalClock < clockStale {
+		if hasMaestro {
+			f.stockPlan = stockPlanProbe{}
+			f.maestro.observe(nil, time.Now())
+		}
 		f.mu.Unlock()
 		return 150 * time.Millisecond
 	}
@@ -308,9 +333,23 @@ func (f *Feature) pollClockOnce() time.Duration {
 
 	decks, fallback, err := f.fetchDeckSnapshotsMode()
 	if err != nil {
+		if hasMaestro {
+			if f.stockPlan.confirmed {
+				f.maestro.observe(nil, time.Now())
+			}
+			f.stockPlan = stockPlanProbe{}
+		}
 		return 500 * time.Millisecond
 	}
 
+	delay := 100 * time.Millisecond
+	if hasMaestro {
+		if fallback {
+			f.stockPlan = stockPlanProbe{}
+		} else if f.matchStockPlan(decks) {
+			delay = stockPlanPoll
+		}
+	}
 	picked := selectClockDeck(decks)
 	now = f.now()
 	wall := wallMillis()
@@ -319,6 +358,13 @@ func (f *Feature) pollClockOnce() time.Duration {
 	defer f.mu.Unlock()
 	if follow, _ := f.Config["followDeck"].(bool); !follow || now-f.lastExternalClock < clockStale {
 		return 250 * time.Millisecond
+	}
+	if hasMaestro {
+		if fallback {
+			f.maestro.observe(nil, time.Now())
+		} else {
+			f.maestro.observe(decks, time.Now())
+		}
 	}
 	manual := f.Config["bpm"].(float64)
 	if picked == nil {
@@ -353,7 +399,7 @@ func (f *Feature) pollClockOnce() time.Duration {
 		if fallback {
 			return 250 * time.Millisecond
 		}
-		return 100 * time.Millisecond
+		return delay
 	}
 	if fallback {
 		return 500 * time.Millisecond

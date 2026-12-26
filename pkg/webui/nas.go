@@ -380,7 +380,8 @@ func (s *Server) handleNASTest(w http.ResponseWriter, r *http.Request) {
 	testCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	p := providers.NewSelfHostedProvider(cfg, s.nasHTTPClient())
-	lists, err := p.Playlists(testCtx)
+	defer p.StopWalk()
+	lists, err := p.Playlists(r.Context())
 	if err != nil {
 		fail(w, http.StatusBadGateway, err)
 		return
@@ -654,13 +655,13 @@ func (g *tidalGateway) nasPlaylistsPage(w http.ResponseWriter, r *http.Request) 
 	listing := g.s.jobs.NASGen() + 1 // before the NAS settings are read (#335)
 	p := g.s.ownerSMBSelfHosted()
 	if p == nil {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(nasScope, errors.New("not configured")), "http://"+lanHost()+":8080", 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), nasScope, errors.New("not configured")), "http://"+lanHost()+":8080", 0))
 		respond(w, page(r, 100, items))
 		return
 	}
 	lists, err := p.Playlists(r.Context())
 	if err != nil && len(lists) == 0 {
-		add(playlistJSON(hintPlaylist, sourceFailedTitle(nasScope, err), err.Error(), 0))
+		add(playlistJSON(hintPlaylist, sourceFailedTitle(g.uiLang(), nasScope, err), err.Error(), 0))
 		respond(w, page(r, 100, items))
 		return
 	}
@@ -700,8 +701,6 @@ func (g *tidalGateway) nasTracks(w http.ResponseWriter, r *http.Request, id stri
 	for _, t := range tracks {
 		refs = append(refs, trackRef{track: t, session: nasScope, listing: listing})
 	}
-	if role != "" && role != "default" {
-		sortStreamingTracks(refs, role, order)
-	}
+	sortStreamingTracks(refs, role, order)
 	respond(w, page(r, 500, g.refItems(refs)))
 }

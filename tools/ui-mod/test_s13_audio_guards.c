@@ -258,11 +258,172 @@ static void test_alsa_xrun_counter_and_publish(void) {
     puts("S13 ALSA xrun counter and off-RT state publish: PASS");
 }
 
+/* #506: what was late when the card ran dry. One thread computes and writes, as Engine's does. The times are only looked at from below, so that a busy computer
+ * does not change what is found. */
+static unsigned gap_sleep_us, gap_spin_us, gap_write_us;
+static long gap_write_rc;
+static void gap_spin(unsigned us) {
+    struct timespec t;
+    uint64_t end;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    end = (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec + us * 1000ull;
+    do clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); while ((uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec < end);
+}
+static uint32_t gap_master(void *host, void *ctx, int in_ch, const float *const *in, int out_ch, float *const *out, int frames) {
+    (void)host; (void)ctx; (void)in_ch; (void)in;
+    for (int ch = 0; ch < out_ch; ch++) memset(out[ch], 0, (size_t)frames * sizeof(float));
+    if (gap_sleep_us) usleep(gap_sleep_us);
+    if (gap_spin_us) gap_spin(gap_spin_us);
+    return 0;
+}
+static long gap_writei(void *pcm, const void *buffer, unsigned long size) {
+    (void)pcm; (void)buffer; (void)size;
+    if (gap_write_us) usleep(gap_write_us);
+    return gap_write_rc;
+}
+static int gap_state(void *pcm) { (void)pcm; return 3; }
+static void *gap_other_thread(void *arg) {
+    static int pcm;
+    gap_write_rc = -EPIPE;
+    snd_pcm_writei(&pcm, arg, 256);
+    return NULL;
+}
+static void gap_round(unsigned before_us, unsigned sleep_us, unsigned spin_us, unsigned write_us, long rc) {
+    static float side[2][441];
+    static int32_t pcm_buffer[512];
+    static int pcm, first; /* first: Engine's output, which has an address of its own */
+    float *out[2] = {side[0], side[1]};
+    if (before_us) usleep(before_us);
+    gap_sleep_us = sleep_us;
+    gap_spin_us = spin_us;
+    hook_master_output(&first, NULL, 0, NULL, 2, out, 441);
+    gap_write_us = write_us;
+    gap_write_rc = rc;
+    assert(snd_pcm_writei(&pcm, pcm_buffer, 256) == rc);
+}
+static void *gap_new_thread(void *arg) { /* Engine has begun its sound anew */
+    (void)arg;
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(0, 20000, 0, 0, -EPIPE);
+    return NULL;
+}
+static void test_what_was_late(void) {
+    struct sc_gap_times t;
+    uint32_t turn = 0;
+    unsigned old_rate = master_rate;
+    master_rate = 44100;
+    dsp_originals[DSP_MASTER] = (void *)gap_master;
+    alsa_writei_cache = (void *)gap_writei;
+    alsa_state_cache = (void *)gap_state;
+    memset(&sound_gap, 0, sizeof sound_gap);
+    sound_gap_on = 0;
+    gap_round(0, 0, 0, 0, -EPIPE);
+    assert(!sc_gap_read(&sound_gap, &turn, &t));               /* the first write of all: nothing to compare with */
+    gap_round(0, 0, 1000, 1000, 256);
+    gap_round(0, 0, 1000, 1000, 256);
+    assert(!sc_gap_read(&sound_gap, &turn, &t));               /* no gap */
+    gap_round(0, 30000, 1000, 0, -EPIPE);                      /* the block waited for somebody */
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 31000 && t.work >= 1000 && t.work < 15000 && t.card >= 1000 && t.lasts == 10000);
+    assert(!sc_gap_read(&sound_gap, &turn, &t));               /* told once */
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(0, 0, 30000, 0, -EPIPE);                         /* too much to do */
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 30000 && t.work >= 30000);
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(25000, 0, 0, 0, -EPIPE);                         /* it was not let on, or Engine waited */
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.wait >= 25000 && t.work < 15000);
+    gap_round(0, 0, 0, 25000, 256);                            /* the card came back late */
+    gap_round(0, 0, 0, 0, -EPIPE);
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.card >= 25000);
+    pthread_t other;
+    static int32_t buffer[512];
+    assert(!pthread_create(&other, NULL, gap_other_thread, buffer) && !pthread_join(other, NULL));
+    assert(!sc_gap_read(&sound_gap, &turn, &t));               /* another device's thread (a USB mixer's, a computer's) says nothing about it */
+    /* A burst: each of them is told, the first one first, and how long after the one before it came. Of more than fifteen the last fifteen. */
+    gap_round(0, 0, 0, 0, 256);
+    while (sc_gap_read(&sound_gap, &turn, &t)) {}
+    gap_round(0, 20000, 0, 0, -EPIPE);
+    for (int i = 0; i < 3; i++) gap_round(0, 2000, 0, 0, -EPIPE);
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 20000 && t.paused >= 1);
+    for (int i = 0; i < 3; i++) assert(sc_gap_read(&sound_gap, &turn, &t) && t.before >= 2000 && t.before < 20000000);
+    assert(!sc_gap_read(&sound_gap, &turn, &t));
+    gap_round(0, 20000, 0, 0, -EPIPE);
+    for (int i = 0; i < SC_GAPS; i++) gap_round(0, 0, 0, 0, -EPIPE);
+    int kept = 0;
+    while (sc_gap_read(&sound_gap, &turn, &t)) kept++;
+    assert(kept == SC_GAPS - 1 && !t.inputs);
+    /* the input beside it: its last block 15 ms ago, and one gap of its own */
+    sc_gap_heard(&sound_gap, sound_gap_now(), 0);
+    sc_gap_heard(&sound_gap, sound_gap_now(), 1);
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(0, 15000, 0, 0, -EPIPE);
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.input >= 15000 && t.inputs == 1);
+
+    static float side[2][441];
+    float *out[2] = {side[0], side[1]};
+    static int second;
+    gap_round(0, 0, 0, 0, 256);
+    gap_sleep_us = 1000;
+    hook_master_output(&second, NULL, 0, NULL, 2, out, 441);   /* a second output's block, in between */
+    gap_round(0, 20000, 0, 0, -EPIPE);
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 20000);
+    assert(!pthread_create(&other, NULL, gap_new_thread, NULL) && !pthread_join(other, NULL));
+    assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 20000);
+    gap_round(0, 0, 0, 0, 256);                                /* and back */
+    /* and what the log says of it */
+    char said[] = "/tmp/test-s13-said-XXXXXX", state[64], text[1024] = "";
+    const int file = mkstemp(said), err = dup(2);
+    const char *old_path = alsa_xrun_path;
+    assert(file >= 0 && err >= 0);
+    snprintf(state, sizeof state, "%s.state", said);
+    alsa_xrun_path = state;
+    gap_round(0, 0, 0, 0, 256);
+    gap_round(0, 30000, 1000, 0, -EPIPE);
+    fflush(stderr);
+    dup2(file, 2);
+    xrun_publish_once();
+    fflush(stderr);
+    dup2(err, 2);
+    assert(pread(file, text, sizeof text - 1, 0) > 0);
+    assert(strstr(text, "engine-ui-hook: audio xruns=") && strstr(text, "engine-ui-hook: that gap: the card took ") && strstr(text, " ms of work, pushed aside ") && strstr(text, "a block lasts 10.0 ms; core ") &&
+           strstr(text, "the last input came ") && strstr(text, " ms after the one before\n"));
+    /* a card that fails at every block does not fill the log: two hundred of them are told, then only how many there were */
+    fflush(stderr);
+    dup2(file, 2);
+    for (int look = 0; look < 20; look++) {
+        for (int i = 0; i < SC_GAPS; i++) gap_round(0, 0, 0, 0, -EPIPE);
+        xrun_publish_once();
+    }
+    fflush(stderr);
+    dup2(err, 2);
+    int lines = 0, counts = 0;
+    char line[512];
+    FILE *log = fopen(said, "r");
+    assert(log);
+    while (fgets(line, sizeof line, log)) {
+        lines += !!strstr(line, "engine-ui-hook: that gap: ");
+        counts += !!strstr(line, "engine-ui-hook: audio xruns=");
+    }
+    fclose(log);
+    assert(lines == 200 && counts == 21);
+    alsa_xrun_path = old_path;
+    unlink(state);
+    unlink(said);
+    close(file);
+    close(err);
+    alsa_xrun_reset_for_test();
+    master_rate = old_rate;
+    dsp_originals[DSP_MASTER] = NULL;
+    alsa_writei_cache = alsa_state_cache = NULL;
+    puts("what was late when the card ran dry: PASS");
+}
+
 int main(void) {
     test_master_sanitizes_with_limiter_off();
     test_master_sanitizes_before_gain_and_limiter();
     test_alsa_ebadfd_recovery();
     test_alsa_xrun_counter_and_publish();
+    test_what_was_late();
     puts("test_s13_audio_guards: all passed");
     return 0;
 }

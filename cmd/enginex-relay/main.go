@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/migration"
+	"github.com/Cd1s/EngineX-OS/internal/stems"
 )
 
 // defaultSpotifyClientID is the public Spotify Desktop identity; an explicitly
@@ -170,7 +171,11 @@ func (s *server) routes() http.Handler {
 	}
 	// Remote Stems: console password in, local daemon token out.
 	mux.HandleFunc("POST /v1/engine", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.engine(w, r) }))
+	mux.HandleFunc("POST /v1/stems/segment", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.segment(w, r) }))
 	mux.HandleFunc("GET /healthz/stems", s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { s.stems.health(w, r) }))
+	// The same through a proxy that holds a request back until it is complete (Cloudflare, also this relay's own Quick Tunnel): inside a WebSocket.
+	var h http.Handler
+	mux.HandleFunc("GET "+stems.StreamPath, s.requireStemsAuth(func(w http.ResponseWriter, r *http.Request) { stems.StreamHandler(h).ServeHTTP(w, r) }))
 	mux.HandleFunc("POST /api/relay/deck", s.requireStemsAuth(s.handleDeckPost))
 	mux.HandleFunc("GET /api/config", s.requireAuth(s.handleConfigGet))
 	mux.HandleFunc("POST /api/config", s.requireAuth(s.handleConfigPost))
@@ -178,7 +183,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handlePanel)
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("POST /logout", s.handleLogout)
-	return withLog(stripPrefix(mux))
+	h = withLog(stripPrefix(mux))
+	return h
 }
 
 // stripPrefix serves /enginex/... with the same handlers as /...

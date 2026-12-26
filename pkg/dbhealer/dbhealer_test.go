@@ -17,6 +17,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Cd1s/EngineX-OS/internal/testlibrary"
 )
 
 func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
@@ -28,17 +30,20 @@ func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
 func newLibrary(t *testing.T) (*sql.DB, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "m.db")
+	schema, err := os.ReadFile("testdata/engine-5.0.4.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := testlibrary.Prepared(t, "dbhealer", strings.ReplaceAll(string(schema), "CREATE TABLE sqlite_sequence(name,seq);", ""),
+		"INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('test-library',3,0,2)")
+	if err := os.WriteFile(path, empty, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.SetMaxOpenConns(1)
-	schema, err := os.ReadFile("testdata/engine-5.0.4.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustExec(t, db, strings.ReplaceAll(string(schema), "CREATE TABLE sqlite_sequence(name,seq);", ""))
-	mustExec(t, db, "INSERT INTO Information(uuid,schemaVersionMajor,schemaVersionMinor,schemaVersionPatch) VALUES('test-library',3,0,2)")
 	mustExec(t, db, "PRAGMA foreign_keys=ON")
 	t.Cleanup(func() { db.Close() })
 	return db, path

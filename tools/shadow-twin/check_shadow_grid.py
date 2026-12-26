@@ -32,13 +32,16 @@ def db_row(side, filename):
     db = twin.WORK / side / "data/AppDataUser/AIR Music Technology/Engine/Engine Library/Database2/m.db"
     if not db.is_file():
         return None
-    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
-        r = conn.execute(
-            "SELECT t.id, t.path, t.isAnalyzed, t.bpmAnalyzed, p.beatData "
-            "FROM Track t JOIN PerformanceData p ON t.id = p.trackId "
-            "WHERE t.filename = ? ORDER BY t.id DESC LIMIT 1",
-            (filename,),
-        ).fetchone()
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
+            r = conn.execute(
+                "SELECT t.id, t.path, t.isAnalyzed, t.bpmAnalyzed, p.beatData "
+                "FROM Track t JOIN PerformanceData p ON t.id = p.trackId "
+                "WHERE t.filename = ? ORDER BY t.id DESC LIMIT 1",
+                (filename,),
+            ).fetchone()
+    except sqlite3.OperationalError:  # Engine is writing (its journal is open, a read-only look cannot settle it): no answer yet
+        return None
     if not r:
         return None
     beat = r[4] or b""
@@ -121,6 +124,18 @@ def beat_diff(a, b):
     return min(raw, adj)
 
 
+def settled(limit=0.13, seconds=5.0):
+    """Both decks once their beats agree, or as they are after 5 s: a paused Engine works BeatNumber out again a moment
+    after the grid changed (longer on a busy host), a real phase error stays."""
+    t0 = time.monotonic()
+    while True:
+        a, b = deck_state("A"), deck_state("B")
+        if beat_diff(a, b) < limit or time.monotonic() - t0 > seconds:
+            print(f"  beats compared after {time.monotonic() - t0:.1f} s", flush=True)
+            return a, b
+        time.sleep(0.2)
+
+
 def main():
     assert os.environ.get("SHADOW_TWIN_WORK"), "use a fresh SHADOW_TWIN_WORK"
     # Remove B's local copy so B must load A's track as a peer shadow copy.
@@ -177,7 +192,7 @@ def main():
         print("DIAG B hook lines:\n" + "\n".join(ln for ln in logs.splitlines() if "shadow analysis" in ln or "regrid" in ln)[-1500:], flush=True)
         raise
     ra1 = db_row("A", "track-a.wav")
-    a1, b1, rb1 = deck_state("A"), deck_state("B"), db_row("B", "track-a.wav")
+    (a1, b1), rb1 = settled(), db_row("B", "track-a.wav")
     bd1 = beat_diff(a1, b1)
     print(f"EDIT1 (paused 128->64+shift): A bpm={a1['bpm']:.2f} beat={a1['beat']:.3f} | B bpm={b1['bpm']:.2f} beat={b1['beat']:.3f} diff={bd1:.3f} loads={b1['loads']} cue1={b1['cue1']:.0f} sha={rb1['beatSha']}", flush=True)
     assert b1["loads"] == 1, f"deck reloaded on edit 1: {b1}"
@@ -198,7 +213,7 @@ def main():
         "B in-place update after edit 2 (phase/anchor only)",
     )
     ra2 = db_row("A", "track-a.wav")
-    a2, b2, rb2 = deck_state("A"), deck_state("B"), db_row("B", "track-a.wav")
+    (a2, b2), rb2 = settled(), db_row("B", "track-a.wav")
     bd2 = beat_diff(a2, b2)
     print(f"EDIT2 (phase+anchor): A firstAnchor={a2['firstAnchor']:.2f} beat={a2['beat']:.3f} sha={ra2['beatSha']} | B firstAnchor={b2['firstAnchor']:.2f} beat={b2['beat']:.3f} diff={bd2:.3f} loads={b2['loads']} sha={rb2['beatSha']}", flush=True)
     assert b2["loads"] == 1, f"deck reloaded on edit 2: {b2}"

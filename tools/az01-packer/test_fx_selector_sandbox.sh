@@ -173,7 +173,7 @@ if [ "$PRODUCT" = JC11 ] && [ "${FX_READY_READONLY:-0}" != 1 ]; then
     grep -q '^pioneer_fx=spiral$' "$R/data/enginex/ui/settings.conf"
     echo "FXCONFIG px-master-bypass-colorfx-kept|PASS"
 else
-    ! grep -aq "PX product=$PRODUCT" "$W/engine.log"
+    if grep -a "PX product=$PRODUCT" "$W/engine.log" >&2; then echo "PX runs on $PRODUCT" >&2; exit 1; fi
     test ! -e "$R/run/enginex-fx-selector.ready"
     grep -q '^pioneer_fx=spiral$' "$R/data/enginex/ui/settings.conf"
     if [ "$PRODUCT" = JP07 ]; then test ! -e "$R/run/enginex-colorfx.ready"; else grep -aq "Color FX channel knobs installed" "$W/engine.log"; fi

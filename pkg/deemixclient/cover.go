@@ -381,14 +381,9 @@ func (c *Client) fetchCover(ctx context.Context, address string) ([]byte, string
 	if err != nil || u.Scheme != "https" || u.User != nil || disallowedCoverHost(u.Hostname()) {
 		return nil, "", errors.New("cover: invalid address")
 	}
-	cleanTarget := (&url.URL{
-		Scheme:   "https",
-		Host:     u.Host,
-		Path:     u.Path,
-		RawPath:  u.RawPath,
-		RawQuery: u.RawQuery,
-	}).String()
-	req, err := http.NewRequestWithContext(ctx, "GET", cleanTarget, nil)
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, "GET", address, nil)
 	if err != nil {
 		return nil, "", errors.New("cover: invalid address")
 	}
@@ -428,7 +423,9 @@ func (c *Client) fetchCover(ctx context.Context, address string) ([]byte, string
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", fmt.Errorf("cover: HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCoverBytes+1))
+	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
+	data, err := io.ReadAll(io.LimitReader(sr, maxCoverBytes+1))
+	sr.Stop()
 	if err != nil {
 		return nil, "", errors.New("cover: transfer interrupted")
 	}

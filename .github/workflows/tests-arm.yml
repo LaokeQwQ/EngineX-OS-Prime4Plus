@@ -1,0 +1,73 @@
+# The tests of the unit's programs that need an ARM computer but no firmware, 64 and 32 bit. Some of GitHub's ARM machines run the decks' 32-bit
+# programs as they are, the newer ones have no such mode: there an emulator does it, and the tests that measure time are left out.
+# What needs the official program or the firmware lab runs on the maintainers' hosts: tools/dev/suites.py --local --only <names>
+name: Tests on ARM
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-arm-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  arm:
+    # A pull request from a branch of this repository has had its run from the push already.
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # some tests compare with earlier commits
+          persist-credentials: false
+      - name: Packages
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc-14 g++-14 gcc-14-arm-linux-gnueabihf g++-14-arm-linux-gnueabihf libsqlite3-dev e2fsprogs \
+            python3-numpy python3-scipy python3-pil libc6:armhf libgcc-s1:armhf libstdc++6:armhf libasan8:armhf libubsan1:armhf libatomic1:armhf
+          # The release is built without the checks that Ubuntu's compiler adds by itself, and so are its tests.
+          for t in gcc g++ arm-linux-gnueabihf-gcc arm-linux-gnueabihf-g++; do
+            printf '#!/bin/sh\nexec /usr/bin/%s-14 -U_FORTIFY_SOURCE "$@"\n' $t | sudo tee /usr/local/bin/$t > /dev/null
+            sudo chmod 755 /usr/local/bin/$t
+          done
+          sudo ln -sf gcc /usr/local/bin/cc
+          sudo sysctl -q -w vm.mmap_rnd_bits=28 # the thread checker does not know more
+      - name: Does this machine run 32-bit programs?
+        run: |
+          lscpu | grep 'Model name'
+          printf 'int main(void){return 0;}' > /tmp/a.c && arm-linux-gnueabihf-gcc -o /tmp/a32 /tmp/a.c
+          if /tmp/a32; then
+            echo "It does."
+          else
+            # Ubuntu's package leaves 32-bit ARM to an ARM computer, so the kernel is told by hand.
+            sudo apt-get install -qy --no-install-recommends qemu-user-static
+            echo ':qemu-arm:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/bin/qemu-arm-static:F' |
+              sudo tee /proc/sys/fs/binfmt_misc/register > /dev/null
+            /tmp/a32
+            echo "It does not: emulated, without the tests that measure time."
+            echo 'LEAVE=|rt-callback-armhf|rt-budget-armhf|src-lab-armhf|color-fx-module-armhf/[^ ]*' >> "$GITHUB_ENV"
+            # The leak check needs a real processor under it; the 64-bit variants and the machines with the 32-bit mode still do it.
+            echo 'ASAN_OPTIONS=detect_leaks=0' >> "$GITHUB_ENV"
+          fi
+      - name: Part ${{ matrix.part }} of 3
+        # As root, like a deck and the ARM hosts. Left out: what needs loop devices with HFS+ (edisksd-hook-mounts) or files of the lab (stems-encode),
+        # and what was measured with the very compiler of the release (px-off-golden, color-fx-rate) or is too slow here (stem-solo-asan).
+        run: |
+          sudo git config --system --add safe.directory '*'
+          ONLY=$(python3 tools/dev/suites.py --list | awk '/arm64|arm32/ && !/engine|sqlite32|qrc/ {print $2}' |
+            grep -vE "^c:(edisksd-hook-mounts|stems-encode|px-off-golden|color-fx-rate|stem-solo-asan$LEAVE)\$" | awk 'NR % 3 == ${{ matrix.part }} - 1' | paste -sd, -)
+          rc=0
+          sudo env "PATH=$PATH" "HOME=$HOME" ${ASAN_OPTIONS:+"ASAN_OPTIONS=$ASAN_OPTIONS"} python3 tools/dev/suites.py --local --only "$ONLY" --details "$RUNNER_TEMP/failures.txt" || rc=$?
+          [ $rc = 0 ] || tail -200 "$RUNNER_TEMP/failures.txt"
+          exit $rc

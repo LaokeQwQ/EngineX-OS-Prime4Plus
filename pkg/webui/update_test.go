@@ -17,7 +17,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
 )
@@ -329,18 +328,16 @@ func TestUnlockGen2Endpoint(t *testing.T) {
 	}
 }
 
-func waitUpdate(t *testing.T, s *Server) updateStatus {
-	for i := 0; i < 200; i++ {
+func waitUpdate(t *testing.T, s *Server) (v updateStatus) {
+	t.Helper()
+	// The download, the signature check and the install run in the background: no fixed limit fits a busy host.
+	waitFor(t, "the update to finish", func() bool {
 		s.updateMu.Lock()
-		v := s.updateCache
-		s.updateMu.Unlock()
-		if !v.Updating {
-			return v
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	t.Fatal("update did not finish")
-	return updateStatus{}
+		defer s.updateMu.Unlock()
+		v = s.updateCache
+		return !v.Updating
+	})
+	return v
 }
 
 func TestUpdateAppliesTheDataBundle(t *testing.T) {

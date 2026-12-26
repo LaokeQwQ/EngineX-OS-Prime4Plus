@@ -876,7 +876,10 @@ func TestS11ArtworkPhaseRespectsMountDeadlineAndStreamsBlobs(t *testing.T) {
 	t.Run("short_deadline_blobs", func(t *testing.T) {
 		_, mountBig, dbBig := testlibrary.Create(t)
 		bigPNG := s11PNG(t, 1600, 1600, 255, true)
-		const totalRows = 16
+		totalRows := 16 // more than any machine resizes in 120 ms
+		if s18RaceDetector {
+			totalRows = 4 // one takes over a second there
+		}
 		for i := 2; i < 2+totalRows; i++ {
 			h := sha1.Sum([]byte{byte(i), 0xaa, 0xbb})
 			mustExec(t, dbBig, `INSERT INTO AlbumArt(id,hash,albumArt) VALUES(?,?,?)`, i, h[:], bigPNG)

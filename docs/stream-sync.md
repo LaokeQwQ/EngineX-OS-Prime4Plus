@@ -139,8 +139,11 @@ stream-sync 不做音频解密，解密只发生在 `enginex-deemixd` 里。
 
 没有 SD 库时落在内部存储 `/data/enginex/Stream`（`/media/enginex-sd-cache` 自 8856176
 起不再挂载；前置 SD 由 edisksd 按卷标挂在 `/media/SD`，Engine 开着它的库，不往上写）。
-总量上限 3 GiB，`/data` 剩余不足 1 GiB 时也继续淘汰，按最近使用时间（命中会刷新 mtime）
-先删最久未用的（只动 `<id>.*`、`netease-<id>.*`、`soundcloud-<id>.*`）。
+The limit is an eighth of the `/data` file system, never under 512 MiB or over 3 GiB, and
+eviction also goes on while `/data` has under 1 GiB free: after each save, at start and every
+minute. The least recently used cache file goes first. A file any process holds open, a file
+saved or loaded in the last 10 minutes (timer only) and a file that `Offline/` or `Stems/` also
+names (a hard link: removing it frees nothing) stay.
 
 Engine 每次加载流媒体曲目（以及 U 盘曲目、`.stems`）都会在 `/data/inMusicTempFiles`
 写一份 `<随机hex>_<名字>` 副本且从不删除。stream-sync 启动时和之后每 5 分钟清理：任何进程
@@ -289,7 +292,8 @@ CantStream / 低码率 / 未授权降级均在 UI 失败状态中明确显示。
 30 分钟超时。DSP、解码、入库位于锁定的独立 Linux OS 线程；CPU3、
 SCHED_IDLE、nice 19、IOPRIO_CLASS_IDLE 通过 x/sys/unix 系统调用设置。
 Go 进程启动时也将所有现有线程应用同一护栏，GOMAXPROCS=1，避免 GC
-和辅助 HTTP 线程任意占用 CPU0-2。工作线程结束即销毁，不泄漏调度状态。
+和辅助 HTTP 线程任意占用 CPU0-2。只有链路上有 CDJ 时进程用 3 个 Go 处理器
+（仍在同一核心），节拍包由一条普通优先级的独立线程发出，分析每 2 ms 让出一次（#579）。工作线程结束即销毁，不泄漏调度状态。
 `--deemix-pid` 把下载服务当前所有线程也应用护栏；新线程从其父线程继承。
 下载器已有 cgroup/服务 CPUAffinity 设置时，仍须核对所有子进程/线程。
 本程序不能仅凭 HTTP 请求把另一个未配置的服务限制在 CPU3。

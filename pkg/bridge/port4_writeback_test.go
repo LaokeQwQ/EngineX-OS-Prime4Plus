@@ -204,3 +204,90 @@ func TestPort4WriteBackRejectsSnapshotPathMismatch(t *testing.T) {
 		t.Fatalf("path mismatch was treated as a write-back candidate: %+v", res)
 	}
 }
+
+func TestInterruptedDeviceLibraryRecovery(t *testing.T) {
+	for _, mode := range []string{"zero", "missing", "healthy", "nonempty", "invalid-backup", "unmarked"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			write := func(rel string, data []byte) {
+				p := filepath.Join(root, rel)
+				must(os.MkdirAll(filepath.Dir(p), 0755))
+				must(os.WriteFile(p, data, 0644))
+			}
+			original := testfixture.PDB()
+			backup := filepath.Join(".enginex-backup", "2026-12-15", devicePDB)
+			write(backup, original)
+			if mode == "invalid-backup" {
+				write(backup, original[:100])
+			}
+			want := original
+			switch mode {
+			case "healthy":
+				write(devicePDB, original)
+			case "nonempty":
+				want = []byte("unknown newer library")
+				write(devicePDB, want)
+			case "missing":
+				must(os.MkdirAll(filepath.Dir(filepath.Join(root, devicePDB)), 0755))
+			default:
+				write(devicePDB, nil)
+			}
+			if mode == "invalid-backup" || mode == "unmarked" {
+				want = nil
+			}
+			mark := filepath.Join(databaseSubdir, writeBackMarkName)
+			if mode != "unmarked" {
+				write(mark, []byte("= .enginex-pdb-123.tmp "+devicePDB+"\n"))
+			}
+			for range 2 {
+				CleanWriteBackLeftovers(root)
+			}
+			got, err := os.ReadFile(filepath.Join(root, devicePDB))
+			must(err)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("got %d bytes, expected %d", len(got), len(want))
+			}
+			if mode == "invalid-backup" {
+				_, err := os.Stat(filepath.Join(root, mark))
+				must(err)
+			}
+		})
+	}
+}
+
+func TestExtendedLibraryCueRoundTrip(t *testing.T) {
+	mount := p4ImportedStick(t)
+	pdb := filepath.Join(mount, devicePDB)
+	ext := filepath.Join(filepath.Dir(pdb), "EXPORTEXT.PDB")
+	before, err := os.ReadFile(pdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ext, []byte("extended"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p4DeckEdit(t, mount, "XZ cue", "new genre", "comment", "label")
+	for i := range 2 {
+		res, err := WriteBackCues(context.Background(), mount, WriteBackOptions{SkipPreparingCheck: true, OnEject: i == 1})
+		if err != nil || i == 0 && !res.LocalMetadataOnly || i == 1 && res.FilesUpdated != 0 {
+			t.Fatalf("pass %d: %+v %v", i, res, err)
+		}
+		after, err := os.ReadFile(pdb)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatal("classic library changed")
+		}
+		other, err := os.ReadFile(ext)
+		if err != nil || string(other) != "extended" {
+			t.Fatal("extended library changed")
+		}
+		if !p4AnalysisHas(t, mount, "XZ cue") {
+			t.Fatal("cue not written")
+		}
+	}
+}

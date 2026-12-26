@@ -12,13 +12,14 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"golang.org/x/sys/unix"
 )
 
 const backstopBlockLimit = 4096
 
 var (
-	evictableStreamRE = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+	evictableStreamRE = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|official-[a-z0-9]+-[A-Za-z0-9._]+\.(ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}\.(flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
 	activeWorkMu      sync.Mutex
 	activeWorkDirs    = map[string]int{}
 )
@@ -303,7 +304,7 @@ func reapRebuildable(customDir string) {
 	}
 
 	// Evict all cached streaming files (oldest mtime first) when disk is full,
-	// leaving non-evictable owner audio untouched.
+	// leaving non-evictable owner audio untouched, and what a deck or a CDJ on the link plays right now: an open file frees nothing.
 	streamDir := filepath.Join(customDir, "Stream")
 	if info, err := os.Lstat(streamDir); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 && !mounts[filepath.Clean(streamDir)] {
 		if entries, err := os.ReadDir(streamDir); err == nil {
@@ -312,8 +313,12 @@ func reapRebuildable(customDir string) {
 				modUnix int64
 			}
 			var items []item
+			open, resolved := deemixclient.OpenFiles(streamDir), streamDir
+			if r, err := filepath.EvalSymlinks(streamDir); err == nil {
+				resolved = r
+			}
 			for _, ent := range entries {
-				if !evictableStreamRE.MatchString(ent.Name()) {
+				if !evictableStreamRE.MatchString(ent.Name()) || open[filepath.Join(resolved, ent.Name())] {
 					continue
 				}
 				fi, err := ent.Info()
@@ -462,24 +467,38 @@ func writeSettingsWithBackstop(uiDir, path string, data []byte, perm os.FileMode
 }
 
 func readSettingsBytes(uiDir string) ([]byte, error) {
+	b, _, err := readSettingsSource(uiDir)
+	return b, err
+}
+
+// settingsOnlyInRunFallback reports whether stream-sync reads its settings from the guard's /run copy, which
+// writeSettingsWithBackstop writes only when /data has no room at all. Engine's UI hook and the boot scripts read
+// only <uiDir>/settings.conf, so what is only in that copy never reaches them, and the copy is gone after a power-off.
+func settingsOnlyInRunFallback(uiDir string) bool {
+	_, fromRun, _ := readSettingsSource(uiDir)
+	return fromRun
+}
+
+// readSettingsSource is readSettingsBytes plus whether the bytes came from the /run fallback.
+func readSettingsSource(uiDir string) ([]byte, bool, error) {
 	primaryPath := filepath.Join(uiDir, "settings.conf")
 	primary, err := os.ReadFile(primaryPath)
 	runDir := bootRunDir(uiDir)
 	if runDir == "" {
-		return primary, err
+		return primary, false, err
 	}
 	fallbackPath := filepath.Join(runDir, "settings.conf")
 	fallback, ferr := os.ReadFile(fallbackPath)
 	if ferr != nil {
-		return primary, err
+		return primary, false, err
 	}
 	if err != nil {
-		return fallback, nil
+		return fallback, true, nil
 	}
 	pInfo, pErr := os.Stat(primaryPath)
 	rInfo, rErr := os.Stat(fallbackPath)
 	if pErr == nil && rErr == nil && rInfo.ModTime().After(pInfo.ModTime()) {
-		return fallback, nil
+		return fallback, true, nil
 	}
-	return primary, err
+	return primary, false, err
 }

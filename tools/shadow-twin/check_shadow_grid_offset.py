@@ -194,8 +194,9 @@ def ensure_sync_a_lead(grid_a, grid_b, bpm_tol=BPM_TOL, stock_phase_limit_ms=STO
     )
 
 
-def arm_burst(side, n_samples=150):
-    """Sample local & copy WaveFormPositionItem on beforeSynchronizing (~30 Hz)."""
+def arm_burst(side, n_samples=150, start_ms=0):
+    """Sample local & copy WaveFormPositionItem on beforeSynchronizing (~30 Hz), from start_ms on: on a busy host the
+    two units were armed seconds apart and their samples did not overlap."""
     return twin.ev(
         side,
         f"""(() => {{
@@ -208,6 +209,7 @@ def arm_burst(side, n_samples=150):
             const pm1 = PlanckGUI && PlanckGUI.views && PlanckGUI.views.getPhaseMeter ? PlanckGUI.views.getPhaseMeter(0) : null;
             const pm2 = PlanckGUI && PlanckGUI.views && PlanckGUI.views.getPhaseMeter ? PlanckGUI.views.getPhaseMeter(1) : null;
             const take = () => {{
+                if (Date.now() < {start_ms}) return;
                 const wf1 = w1 ? w1.currentPosition : null, wf2 = w2 ? w2.currentPosition : null, now = Date.now();
                 const rd = (d, wfVal, pm) => {{
                     const g = p => root.rtTr("/Engine/Deck" + d + p) || {{}};
@@ -238,7 +240,7 @@ def arm_burst(side, n_samples=150):
 def read_burst(side, n_samples=150):
     wait_for(
         lambda: twin.evj(side, "JSON.stringify(root.scShadowTextAt._sgoChk ? root.scShadowTextAt._sgoChk.length : 0)") >= n_samples,
-        30,
+        90,  # 300 frames: a busy host draws a few a second
         f"{side} burst",
     )
     return twin.evj(side, "JSON.stringify(root.scShadowTextAt._sgoChk)")
@@ -363,7 +365,8 @@ def run_synced_case(label, fn_a, fn_b, *, load_b_bpm=None, measure_cost=False):
     time.sleep(2.5)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        fa, fb = pool.submit(arm_burst, "A", N_SAMPLES), pool.submit(arm_burst, "B", N_SAMPLES)
+        start_ms = int(time.time() * 1000) + 2500
+        fa, fb = pool.submit(arm_burst, "A", N_SAMPLES, start_ms), pool.submit(arm_burst, "B", N_SAMPLES, start_ms)
         mode_a, mode_b = fa.result(), fb.result()
     la, lb = read_burst("A", N_SAMPLES), read_burst("B", N_SAMPLES)
     dt_a = [la[i]["now"] - la[i - 1]["now"] for i in range(1, len(la))]

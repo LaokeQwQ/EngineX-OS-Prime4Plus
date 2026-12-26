@@ -206,6 +206,28 @@ func TestPipelineWaitsForTheFinalZero(t *testing.T) {
 	}
 }
 
+func TestPipelineDoesNotInventWidthAfterOfficialGreeting(t *testing.T) {
+	var out bytes.Buffer
+	p := newPipeline(&out)
+	p.unpacked()
+	p.Write([]byte("session=x\n\n"))
+	if _, err := p.fromEngine([]byte("numChannels=1\nsampleRate=44100\nmaxBlockSize=4\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.fromEngine(append([]byte("action=block\nnumSamples=4\n\n"), make([]byte, 16)...)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Write([]byte("preparing=initialising\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.goLocal(); ok {
+		t.Fatal("switched to the deck separator after an official renderer greeting")
+	}
+	if bytes.Contains(out.Bytes(), []byte("numReturnChannels=")) {
+		t.Fatal("invented numReturnChannels after the official renderer greeting")
+	}
+}
+
 // Packed uploads: Engine's float32 blocks go up as int16 and the renderer's
 // unpackWriter restores them, within one quantization step.
 func TestPackedUploadRoundTrip(t *testing.T) {

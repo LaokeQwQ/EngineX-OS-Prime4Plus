@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 )
 
@@ -279,6 +280,55 @@ func TestMods_WebUI_QuarantineReset(t *testing.T) {
 
 	if mgr.IsSafeModeQuarantined() {
 		t.Fatalf("expected safe mode to be cleared")
+	}
+}
+
+// clean-state lane (2026-12-19): a Mod quarantined by itself (an overlay copy error, a firmware it does not fit)
+// stays quarantined in mods-state.json and is not loaded, across restarts and updates, until the DJ switches it
+// off and on. The console said nothing about it; it must say the Mod is paused.
+func TestMods_WebUI_ShowsAModQuarantinedByItself(t *testing.T) {
+	mediaRoot := t.TempDir()
+	uiDir := t.TempDir()
+	createWebUITestMod(t, mediaRoot, "USB_KEY", "mod-p", "Skins/ModP.qml")
+	createWebUITestMod(t, mediaRoot, "USB_KEY", "mod-ok", "Skins/ModOK.qml")
+	state := `{"mods":{"mod-p":{"enabled":true,"quarantined":true},"mod-ok":{"enabled":true}}}`
+	if err := os.WriteFile(filepath.Join(uiDir, "mods-state.json"), []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{cfg: Config{MediaRoot: mediaRoot, UIDir: uiDir}}
+	rec := httptest.NewRecorder()
+	srv.handleMods(rec, httptest.NewRequest(http.MethodGet, "/v1/enginex/mods", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var res struct {
+		Mods                []map[string]any `json:"mods"`
+		SafeModeQuarantined bool             `json:"safeModeQuarantined"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&res); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]map[string]any{}
+	for _, m := range res.Mods {
+		got[m["id"].(string)] = m
+	}
+	if res.SafeModeQuarantined {
+		t.Fatalf("no crash-loop quarantine here: %+v", res)
+	}
+	if p := got["mod-p"]; p == nil || p["quarantined"] != true {
+		t.Fatalf("a Mod quarantined by itself is not reported as paused: %+v", p)
+	}
+	if ok := got["mod-ok"]; ok == nil || ok["quarantined"] == true {
+		t.Fatalf("a Mod that runs is reported as paused: %+v", ok)
+	}
+	// The console says so, in all four languages, for the Mod's own quarantine only.
+	page, err := os.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`modPaused:\['[^']+','[^']+','[^']+','[^']+'\]`).Match(page) ||
+		!bytes.Contains(page, []byte("if(m.quarantined&&!(v&&v.safeModeQuarantined))")) {
+		t.Fatal("index.html does not show a Mod's own quarantine")
 	}
 }
 

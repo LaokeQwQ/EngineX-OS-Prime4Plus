@@ -205,10 +205,10 @@ func loadingServer(t *testing.T, peer *loadingPeer) (*Server, func(key string), 
 	return s, source, deck
 }
 
-// until composes until ok, at most 3 s.
+// until composes until ok, as waitFor waits: the copy and the fetches run in the background.
 func until(t *testing.T, deck func() deckState, what string, ok func(deckState) bool) deckState {
 	t.Helper()
-	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(waitLimit); ; time.Sleep(5 * time.Millisecond) {
 		d := deck()
 		if ok(d) {
 			return d

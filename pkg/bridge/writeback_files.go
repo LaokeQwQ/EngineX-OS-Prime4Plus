@@ -139,144 +139,156 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 	}
 
 	hashes := make(recordHashes, len(changes))
-	setHash := func(key string, kind rbstate.LibraryKind, hash string) {
+	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags bool) {
 		if hash == "" {
 			return
 		}
 		if hashes[key] == nil {
-			hashes[key] = map[rbstate.LibraryKind]string{}
+			hashes[key] = map[rbstate.LibraryKind]recordUpdate{}
 		}
-		hashes[key][kind] = hash
+		hashes[key][kind] = recordUpdate{hash: hash, tags: tags}
 	}
 
 	var staged []*target
-	for _, t := range targets {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		var data []byte
-		if t.kind != rbstate.OneLibrary {
-			raw, err := os.ReadFile(t.full)
-			if t.kind == 0 && errors.Is(err, os.ErrNotExist) {
-				continue
-			} else if err != nil {
-				return nil, nil, err
+	stage := func() error {
+		for _, t := range targets {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			changed := true
-			if t.kind == 0 {
-				data = raw
-				changed = false
-				if t.cuesDiff {
-					next, c, rerr := rekordbox.RewriteANLZCues(data, t.cues, t.ext > 0, t.ext == 2)
-					if rerr != nil {
-						err = fmt.Errorf("writeback: %s: %w", t.rel, rerr)
-					} else if c && !bytes.Equal(next, data) {
-						data = next
-						changed = true
-					}
+			var data []byte
+			if t.kind != rbstate.OneLibrary {
+				raw, err := os.ReadFile(t.full)
+				if t.kind == 0 && errors.Is(err, os.ErrNotExist) {
+					continue
+				} else if err != nil {
+					return err
 				}
-				if err == nil && t.gridDiff && t.ext < 2 {
-					next, c, rerr := rekordbox.RewriteANLZGrid(data, t.beats, t.ext > 0)
-					if rerr != nil {
-						err = fmt.Errorf("writeback: %s: %w", t.rel, rerr)
-					} else if c {
-						data = next
-						changed = true
+				changed := true
+				if t.kind == 0 {
+					data = raw
+					changed = false
+					if t.cuesDiff {
+						next, c, rerr := rekordbox.RewriteANLZCues(data, t.cues, t.ext > 0, t.ext == 2)
+						if rerr != nil {
+							err = fmt.Errorf("writeback: %s: %w", t.rel, rerr)
+						} else if c && !bytes.Equal(next, data) {
+							data = next
+							changed = true
+						}
 					}
-				}
-			} else {
-				data, err = rekordbox.RewritePDBMetadata(raw, pdbMeta)
-				if err != nil {
-					err = fmt.Errorf("writeback: %s: %w", t.rel, err)
+					if err == nil && t.gridDiff && t.ext < 2 {
+						next, c, rerr := rekordbox.RewriteANLZGrid(data, t.beats, t.ext > 0)
+						if rerr != nil {
+							err = fmt.Errorf("writeback: %s: %w", t.rel, rerr)
+						} else if c {
+							data = next
+							changed = true
+						}
+					}
 				} else {
-					parsed, perr := rekordbox.ParsePDB(bytes.NewReader(data), int64(len(data)))
-					if perr != nil {
-						return nil, nil, fmt.Errorf("writeback: verify rewritten %s: %w", t.rel, perr)
-					}
-					byID := make(map[uint32]string, len(parsed.Tracks))
-					for _, tr := range parsed.Tracks {
-						byID[tr.ID] = tr.RecordHash
-					}
-					for _, ch := range changes {
-						if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && ch.metadata[rbstate.DeviceLibrary] {
-							setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID])
+					data, err = rekordbox.RewritePDBMetadata(raw, pdbMeta)
+					if err != nil {
+						err = fmt.Errorf("writeback: %s: %w", t.rel, err)
+					} else {
+						parsed, perr := rekordbox.ParsePDB(bytes.NewReader(data), int64(len(data)))
+						if perr != nil {
+							return fmt.Errorf("writeback: verify rewritten %s: %w", t.rel, perr)
+						}
+						byID := make(map[uint32]string, len(parsed.Tracks))
+						for _, tr := range parsed.Tracks {
+							byID[tr.ID] = tr.RecordHash
+						}
+						for _, ch := range changes {
+							if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && ch.metadata[rbstate.DeviceLibrary] {
+								setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], true)
+							}
 						}
 					}
 				}
-			}
-			if err != nil {
-				return nil, nil, err
-			} else if !changed {
-				continue
-			}
-		}
-		n, err := ensureFirstOriginalBackup(p.mount, backupRoot, dateDir, t.rel)
-		if err != nil {
-			return nil, nil, err
-		}
-		tmp := filepath.Join(filepath.Dir(t.full), t.tmp)
-		f, err := createStaged(tmp)
-		if err != nil {
-			return nil, nil, err
-		}
-		size := int64(len(data))
-		if t.kind == rbstate.OneLibrary {
-			_ = f.Close()
-			started := time.Now()
-			var upd rekordbox.UpdateTimes
-			var err error
-			if p.preparedOne != nil && p.preparedOne.MatchesPath(t.full) {
-				upd, err = p.preparedOne.UpdateAndWrite(ctx, oneCues, oneMeta, oneGrids, tmp)
-				p.closePrepared()
-			} else {
-				upd, err = rekordbox.UpdateOneLibraryAllKeys(ctx, t.full, oneCues, oneMeta, oneGrids, tmp, p.keys)
-			}
-			p.phase["decrypt"] += upd.Decrypt
-			p.phase["edit"] += upd.Edit
-			p.phase["encrypt"] += time.Since(started) - upd.Decrypt - upd.Edit
-			if err != nil {
-				_ = rbstate.RemoveFile(tmp)
-				return nil, nil, err
-			}
-			for _, ch := range changes {
-				tr, ok := ch.refs[rbstate.OneLibrary]
-				if !ok {
+				if err != nil {
+					return err
+				} else if !changed {
 					continue
 				}
-				updated := false
-				if _, wroteCues := oneCues[tr.ID]; wroteCues {
-					tr.Cues = upd.WrittenCues[tr.ID]
-					updated = true
-				}
-				if m, wroteMeta := upd.WrittenMetadata[tr.ID]; wroteMeta {
-					tr.Genre, tr.Comment, tr.Label = m.Genre, m.Comment, m.Label
-					updated = true
-				}
-				if bpm, wroteBPM := upd.WrittenBPM[tr.ID]; wroteBPM {
-					tr.BPM = bpm
-					updated = true
-				}
-				if updated {
-					setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr))
-				}
 			}
-			if st, err := os.Stat(tmp); err == nil {
-				size = st.Size()
+			n, err := ensureFirstOriginalBackup(p.mount, backupRoot, dateDir, t.rel)
+			if err != nil {
+				return err
 			}
-		} else if _, err := writeSynced(f, bytes.NewReader(data)); err != nil {
-			return nil, nil, err
+			tmp := filepath.Join(filepath.Dir(t.full), t.tmp)
+			f, err := createStaged(tmp)
+			if err != nil {
+				return err
+			}
+			size := int64(len(data))
+			if t.kind == rbstate.OneLibrary {
+				_ = f.Close()
+				started := time.Now()
+				var upd rekordbox.UpdateTimes
+				var err error
+				if p.preparedOne != nil && p.preparedOne.MatchesPath(t.full) {
+					upd, err = p.preparedOne.UpdateAndWrite(ctx, oneCues, oneMeta, oneGrids, tmp)
+					p.closePrepared()
+				} else {
+					upd, err = rekordbox.UpdateOneLibraryAllKeys(ctx, t.full, oneCues, oneMeta, oneGrids, tmp, p.keys)
+				}
+				p.phase["decrypt"] += upd.Decrypt
+				p.phase["edit"] += upd.Edit
+				p.phase["encrypt"] += time.Since(started) - upd.Decrypt - upd.Edit
+				if err != nil {
+					_ = rbstate.RemoveFile(tmp)
+					return err
+				}
+				for _, ch := range changes {
+					tr, ok := ch.refs[rbstate.OneLibrary]
+					if !ok {
+						continue
+					}
+					updated := false
+					if _, wroteCues := oneCues[tr.ID]; wroteCues {
+						tr.Cues = upd.WrittenCues[tr.ID]
+						updated = true
+					}
+					m, wroteMeta := upd.WrittenMetadata[tr.ID]
+					if wroteMeta {
+						tr.Genre, tr.Comment, tr.Label = m.Genre, m.Comment, m.Label
+						updated = true
+					}
+					if bpm, wroteBPM := upd.WrittenBPM[tr.ID]; wroteBPM {
+						tr.BPM = bpm
+						updated = true
+					}
+					if updated {
+						setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta)
+					}
+				}
+				if st, err := os.Stat(tmp); err == nil {
+					size = st.Size()
+				}
+			} else if _, err := writeSynced(f, bytes.NewReader(data)); err != nil {
+				return err
+			}
+			p.res.BytesWritten += n + size
+			writeBackCut("temp " + t.full)
+			staged = append(staged, t)
 		}
-		p.res.BytesWritten += n + size
-		writeBackCut("temp " + t.full)
-		staged = append(staged, t)
-	}
 
-	for _, t := range staged {
-		if p.opts.BeforeRename != nil {
-			if err := p.opts.BeforeRename(t.full); err != nil {
-				return nil, nil, err
+		for _, t := range staged {
+			if p.opts.BeforeRename != nil {
+				if err := p.opts.BeforeRename(t.full); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
+	}
+	// A pass that fails before its first rename leaves none of its staged copies behind. The next pass writes a new mark,
+	// which does not name them: on a full stick every try left another set of hidden files the size of the originals.
+	if err := stage(); err != nil {
+		for _, t := range staged {
+			_ = rbstate.RemoveFile(filepath.Join(filepath.Dir(t.full), t.tmp))
+		}
+		return nil, nil, err
 	}
 	started := time.Now()
 	written := map[string][]rbstate.FileSig{}
@@ -496,8 +508,11 @@ func stagedWholeCtxKeys(ctx context.Context, tmp, dst string, keys *rekordbox.Ke
 	}
 	switch strings.ToLower(filepath.Base(dst)) {
 	case "export.pdb":
-		_, err := rekordbox.ReadPDB(tmp)
-		return err == nil && rekordbox.CheckPDBExtent(tmp) == nil
+		if rekordbox.CheckPDBExtent(tmp) != nil {
+			return false
+		}
+		lib, err := rekordbox.ReadPDB(tmp)
+		return err == nil && len(lib.Tracks) > 0 && lib.Validate() == nil
 	case "exportlibrary.db", "exportonelibrary.db":
 		_, err := rekordbox.ReadSQLiteWholeKeys(ctx, tmp, keys)
 		return err == nil
@@ -526,11 +541,22 @@ func putBackCtxKeys(ctx context.Context, mount, rel, name string, keys *rekordbo
 		return false
 	}
 	dst := filepath.Join(mount, rel)
-	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
-		return true
+	pdb := strings.EqualFold(filepath.ToSlash(rel), devicePDB) || strings.EqualFold(filepath.ToSlash(rel), "."+devicePDB)
+	st, err := os.Lstat(dst)
+	if err == nil {
+		// A zero-length entry can survive a lost rename on FAT. Never
+		// roll back a nonempty database, even when a parser rejects it.
+		if !pdb || !st.Mode().IsRegular() || st.Size() != 0 {
+			return true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if pdb && !strings.HasPrefix(name, ".enginex-pdb-") {
+		return false
 	}
 	staged := filepath.Join(filepath.Dir(dst), name)
-	if st, err := os.Lstat(staged); err == nil && st.Mode().IsRegular() && stagedWholeCtxKeys(ctx, staged, dst, keys) && replaceFile(staged, dst) == nil {
+	if st, err := os.Lstat(staged); err == nil && st.Mode().IsRegular() && stagedWholeCtxKeys(ctx, staged, dst, keys) && ctx.Err() == nil && replaceFile(staged, dst) == nil {
 		log.Printf("rb-bridge: %s was missing after a cut write-back; its new copy put back", dst)
 		return true
 	}
@@ -539,13 +565,28 @@ func putBackCtxKeys(ctx context.Context, mount, rel, name string, keys *rekordbo
 		if ctx.Err() != nil {
 			return false
 		}
-		data, err := os.ReadFile(filepath.Join(mount, ".enginex-backup", entry.Name(), rel))
-		if !entry.IsDir() || err != nil {
+		if !entry.IsDir() {
+			continue
+		}
+		backupRel, ok := markPath(mount, filepath.Join(".enginex-backup", entry.Name(), rel), false)
+		if !ok {
+			continue
+		}
+		backup := filepath.Join(mount, backupRel)
+		if info, err := os.Lstat(backup); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(backup)
+		if err != nil {
 			continue
 		}
 		f, err := createStaged(filepath.Join(filepath.Dir(dst), newStagedName("restore")))
 		if err == nil {
 			_, err = writeSynced(f, bytes.NewReader(data))
+		}
+		if err == nil && pdb && (!stagedWholeCtxKeys(ctx, f.Name(), dst, keys) || ctx.Err() != nil) {
+			_ = rbstate.RemoveFile(f.Name())
+			continue
 		}
 		if err == nil && replaceFile(f.Name(), dst) == nil {
 			log.Printf("rb-bridge: %s was missing after a cut write-back; its original put back", dst)

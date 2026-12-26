@@ -1,7 +1,7 @@
 /* Live Stream tap (#50): the master pair that hook_master_output leaves for the DAC,
  * as 48 kHz s16le stereo on a FIFO that stream-sync's broadcaster reads.
  *
- * Audio thread (sc_tap_push): one relaxed load while nobody listens; otherwise two
+ * Audio thread (sc_tap_push): one load while nobody listens; otherwise two
  * memcpy into planar ring halves and one release store. Never a lock, an allocation,
  * a syscall or a wait. The ring overruns harmlessly: the drain thread notices and skips.
  *
@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "hook_mem.h"
 
 #define SC_TAP_FRAMES 65536u /* power of two; 0.68 s at 96 kHz */
 #define SC_TAP_OUT_RATE 48000u
@@ -33,7 +34,7 @@
 _Static_assert(SC_TAP_CHUNK * 4 <= PIPE_BUF, "a live tap write must be atomic");
 
 struct sc_tap {
-    float l[SC_TAP_FRAMES], r[SC_TAP_FRAMES];
+    float *l, *r;   /* SC_TAP_FRAMES each, one block, taken for the first listener; there whenever `on` is 1 */
     uint32_t head;  /* frames ever pushed (wraps); audio thread writes, release */
     int on;         /* a reader is connected; drain thread writes */
     /* Drain thread only. */
@@ -46,8 +47,25 @@ struct sc_tap {
     uint64_t dropped;       /* frames dropped (overrun or full pipe) */
 };
 
-static inline void sc_tap_push(struct sc_tap *t, const float *l, const float *r, uint32_t frames) {
-    if (!__atomic_load_n(&t->on, __ATOMIC_RELAXED) || !l || !frames) return;
+static inline int sc_tap_writer_enter(struct sc_tap *t) {
+    int expected = 0;
+    return __atomic_compare_exchange_n(&t->writer, &expected, 1, 0,
+                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+static inline void sc_tap_writer_leave(struct sc_tap *t) {
+    __atomic_store_n(&t->writer, 0, __ATOMIC_RELEASE);
+}
+
+static inline void sc_tap_set_source_rate(struct sc_tap *t, unsigned rate) {
+    __atomic_store_n(&t->source_rate, rate, __ATOMIC_RELEASE);
+}
+
+static inline int sc_tap_push_rate(struct sc_tap *t, const float *l, const float *r,
+                                   uint32_t frames, unsigned rate) {
+    if (!__atomic_load_n(&t->on, __ATOMIC_ACQUIRE) || !l || !frames) return 0;
+    sc_tap_set_source_rate(t, rate);
+    if (!sc_tap_writer_enter(t)) return 0;
     if (!r) r = l;
     if (frames > SC_TAP_FRAMES) { l += frames - SC_TAP_FRAMES; r += frames - SC_TAP_FRAMES; frames = SC_TAP_FRAMES; }
     uint32_t h = __atomic_load_n(&t->head, __ATOMIC_RELAXED);
@@ -62,6 +80,80 @@ static inline void sc_tap_push(struct sc_tap *t, const float *l, const float *r,
         memcpy(t->r, r + first, (frames - first) * sizeof(float));
     }
     __atomic_store_n(&t->head, h + frames, __ATOMIC_RELEASE);
+    sc_tap_writer_leave(t);
+    return 1;
+}
+
+static inline int sc_tap_push(struct sc_tap *t, const float *l, const float *r, uint32_t frames) {
+    return sc_tap_push_rate(t, l, r, frames, 0u);
+}
+
+static inline float sc_tap_capture_sample(const unsigned char *p, int format) {
+    if (format == 10) {
+        int32_t v;
+        memcpy(&v, p, sizeof v);
+        return (float)v / 2147483648.0f;
+    }
+    if (format == 6) {
+        int32_t v;
+        memcpy(&v, p, sizeof v);
+        v = (int32_t)((uint32_t)v << 8) >> 8;
+        return (float)v / 8388608.0f;
+    }
+    if (format == 2) {
+        int16_t v;
+        memcpy(&v, p, sizeof v);
+        return (float)v / 32768.0f;
+    }
+    if (format == 14) {
+        float v;
+        memcpy(&v, p, sizeof v);
+        return isfinite(v) ? v : 0.0f;
+    }
+    return 0.0f;
+}
+
+/* Interleaved capture is the post-codec stereo master on affected all-in-ones.
+ * The caller has already verified the PCM metadata off the audio thread. */
+static inline int sc_tap_capture_has_signal(const void *buffer, uint32_t frames,
+                                            unsigned frame_bytes, int format) {
+    if (!buffer || frame_bytes < 2u || frames == 0u) return 0;
+    const unsigned char *p = buffer;
+    for (uint32_t i = 0; i < frames; i++, p += frame_bytes) {
+        float l = sc_tap_capture_sample(p, format);
+        float r = sc_tap_capture_sample(p + frame_bytes / 2u, format);
+        if (fabsf(l) >= 1.2e-4f || fabsf(r) >= 1.2e-4f) return 1;
+    }
+    return 0;
+}
+
+static inline int sc_tap_push_capture(struct sc_tap *t, const void *buffer, uint32_t frames,
+                                      unsigned frame_bytes, int format) {
+    if (!__atomic_load_n(&t->on, __ATOMIC_ACQUIRE) || !buffer || !frames || frame_bytes < 2u)
+        return 0;
+    if (!sc_tap_writer_enter(t)) return 0;
+    if (frames > SC_TAP_FRAMES) {
+        size_t skip = (size_t)(frames - SC_TAP_FRAMES) * frame_bytes;
+        buffer = (const unsigned char *)buffer + skip;
+        frames = SC_TAP_FRAMES;
+    }
+    uint32_t h = __atomic_load_n(&t->head, __ATOMIC_RELAXED);
+    (void)__atomic_load_n(&t->tail, __ATOMIC_ACQUIRE);
+    const unsigned char *p = buffer;
+    for (uint32_t i = 0; i < frames; i++, p += frame_bytes) {
+        uint32_t at = (h + i) & (SC_TAP_FRAMES - 1u);
+        t->l[at] = sc_tap_capture_sample(p, format);
+        t->r[at] = sc_tap_capture_sample(p + frame_bytes / 2u, format);
+    }
+    __atomic_store_n(&t->head, h + frames, __ATOMIC_RELEASE);
+    sc_tap_writer_leave(t);
+    return 1;
+}
+
+static inline int sc_tap_push_capture_rate(struct sc_tap *t, const void *buffer, uint32_t frames,
+                                           unsigned frame_bytes, int format, unsigned rate) {
+    sc_tap_set_source_rate(t, rate);
+    return sc_tap_push_capture(t, buffer, frames, frame_bytes, format);
 }
 
 static inline uint64_t sc_tap_now_ns(void) {
@@ -95,6 +187,17 @@ static inline void sc_tap_off(struct sc_tap *t) {
     t->fd = -1;
 }
 
+/* Drain thread, before `on`: 0 = no memory, the tap stays off. */
+static inline int sc_tap_memory(struct sc_tap *t) {
+    static int said;
+    if (t->l) return 1;
+    float *ring = sc_mem_take(2u * SC_TAP_FRAMES * sizeof *ring, "the Live Stream tap", &said);
+    if (!ring) return 0;
+    t->l = ring;
+    t->r = ring + SC_TAP_FRAMES;
+    return 1;
+}
+
 /* Opens the FIFO if a reader waits. Creates it when missing; never replaces another file. */
 static inline int sc_tap_connect(struct sc_tap *t, const char *path) {
     struct stat st;
@@ -104,18 +207,17 @@ static inline int sc_tap_connect(struct sc_tap *t, const char *path) {
         return 0;
     }
     int fd;
-    do {
-        fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    } while (fd < 0 && errno == EINTR);
+    while ((fd = open(path, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)) < 0 &&
+           errno == EINTR) {}
     if (fd < 0) return 0; /* ENXIO: no reader yet */
-    if (fstat(fd, &st) || !S_ISFIFO(st.st_mode)) { close(fd); return 0; } /* swapped since lstat */
+    if (fstat(fd, &st) || !S_ISFIFO(st.st_mode) || !sc_tap_memory(t)) { close(fd); return 0; } /* swapped since lstat, or no memory */
     t->fd = fd;
     t->rate = 0;
     t->phase = 0;
     t->probe_head = __atomic_load_n(&t->head, __ATOMIC_ACQUIRE);
     __atomic_store_n(&t->tail, t->probe_head, __ATOMIC_RELEASE);
     t->probe_ns = sc_tap_now_ns();
-    __atomic_store_n(&t->on, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&t->on, 1, __ATOMIC_RELEASE); /* the ring is there */
     return 1;
 }
 
@@ -169,10 +271,10 @@ static inline uint32_t sc_tap_drain_once(struct sc_tap *t, const char *path) {
         __atomic_store_n(&t->tail, t->tail + used, __ATOMIC_RELEASE);
         t->phase -= used;
         if (!n) return written;
+        /* Interrupted before transfer: the reader is still present and the
+         * ring tail has advanced. Retry this exact chunk on the drain worker. */
         ssize_t w;
-        do {
-            w = write(t->fd, out, (size_t)n * 4);
-        } while (w < 0 && errno == EINTR);
+        while ((w = write(t->fd, out, (size_t)n * 4)) < 0 && errno == EINTR) {}
         if (w < 0) {
             if (errno == EAGAIN) { t->dropped += n; return written; } /* reader is slow: drop */
             sc_tap_off(t); /* EPIPE: reader gone */

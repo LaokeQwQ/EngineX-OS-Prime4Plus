@@ -30,12 +30,18 @@ func TestApplyPendingTrackMetadata(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("ApplyPending: n=%d err=%v", n, err)
 	}
-	var got struct{ genre, comment, label string }
-	if err := db.QueryRow(`SELECT genre, comment, label FROM Track WHERE id=2`).Scan(&got.genre, &got.comment, &got.label); err != nil {
+	var got struct {
+		genre, comment, label string
+		metadataChanged       bool
+	}
+	if err := db.QueryRow(`SELECT genre, comment, label, COALESCE(isMetadataOfPackedTrackChanged, 0) FROM Track WHERE id=2`).Scan(&got.genre, &got.comment, &got.label, &got.metadataChanged); err != nil {
 		t.Fatal(err)
 	}
 	if got.genre != "New Genre" || got.comment != "New Comment" || got.label != "New Label" {
 		t.Fatalf("metadata = %+v", got)
+	}
+	if !got.metadataChanged {
+		t.Fatal("isMetadataOfPackedTrackChanged was not set to 1")
 	}
 	if _, err := os.Stat(filepath.Join(root, "Engine Library", "Database2", PendingFile)); !os.IsNotExist(err) {
 		t.Fatalf("pending queue remains: %v", err)

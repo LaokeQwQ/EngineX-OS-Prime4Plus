@@ -21,7 +21,9 @@ const (
 	// 5 follows the stamp versions v2-v4 of earlier builds; 6: #318 MP3 encoder offset + M4A elst priming fallback;
 	// 7: #318 M4A priming after leading empty edits, and the refresh of on-demand rows filled under
 	// rules 5 and 6 (pkg/bridge/rules_reset.go).
-	Rules  = 7
+	// 8: MP3 tag-frame header restarts and the Engine player coordinate for AAC edit lists.
+	// 9: rekordbox grid conversion (PQTZ straight runs and global dynamic fits).
+	Rules  = 9
 	Format = 2 // of the snapshot file
 
 	// ModeFull is the full background-perf build mode (and empty legacy default).
@@ -47,9 +49,8 @@ const (
 // no export spells a list so by accident, and it reads "Stems" where the hook does not run.
 const StemsRowTitle = "Stems\u2060"
 
-// FolderStemsRow: write that row. The hook knows the armhf Engines (5.3.0 and 5.3.0-sclive4); on
-// arm64 (AZ04) the folders stay without it until the hook follows there.
-var FolderStemsRow = runtime.GOARCH == "arm"
+// FolderStemsRow: write that row. The hook knows every Engine we ship for, 32-bit and 64-bit.
+var FolderStemsRow = runtime.GOARCH == "arm" || runtime.GOARCH == "arm64"
 
 // LibraryKind names where a track's row comes from.
 type LibraryKind uint8
@@ -72,10 +73,11 @@ func (f FileSig) IsZero() bool { return f == FileSig{} }
 
 // SourceRef is a track's row in one library.
 type SourceRef struct {
-	Kind       LibraryKind `json:"k"`
-	Source     string      `json:"s,omitempty"` // the staged library's name for LinkLibrary
-	ID         uint32      `json:"i"`
-	RecordHash string      `json:"h,omitempty"`
+	Kind        LibraryKind `json:"k"`
+	PartialTags bool        `json:"pt,omitempty"` // this exact record received tags before another source was available
+	Source      string      `json:"s,omitempty"`  // the staged library's name for LinkLibrary
+	ID          uint32      `json:"i"`
+	RecordHash  string      `json:"h,omitempty"`
 }
 
 // Pending is the work that is not in m.db yet.
@@ -124,6 +126,9 @@ type Header struct {
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
 	DjayOneLibrary bool `json:"djayOneLibrary,omitempty"`
+	// CuesOwed: a row waits for the next insert to put its cues right (Track.CuesOwed). Not Pending: the stick's library is
+	// complete, and write-back goes on for every other track.
+	CuesOwed bool `json:"cuesOwed,omitempty"`
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
@@ -197,6 +202,13 @@ type Track struct {
 	SyncedHotColors  []byte `json:"shc,omitempty"`
 	SyncedLoopColors []byte `json:"slc,omitempty"`
 	ExportRefresh    bool   `json:"er,omitempty"`
+	// CuesOwed: Engine stored the row without rekordbox's cues, which it never had (pkg/bridge/cues_owed.go). CuesKept:
+	// a window has looked at the row and left it, since the DJ worked on it.
+	CuesOwed bool `json:"co,omitempty"`
+	CuesKept bool `json:"ck,omitempty"`
+
+	ANLZDeckOwned    bool  `json:"anlzDeckOwned,omitempty"` // Sticky: a local write-back is not an original import baseline.
+	WriteBackPending uint8 `json:"wbp,omitempty"`           // bit per outstanding Device/OneLibrary source kind
 }
 
 // List is one playlist or folder of the view.

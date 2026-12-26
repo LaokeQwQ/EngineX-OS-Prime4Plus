@@ -610,21 +610,16 @@ func TestOnDemandUpdateRowsZeroWriteFastPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Modify only export cue rows in exportLibrary.db (which changes vt.Hash -> Diff puts all 16 tracks
-	// in UpdateTracks while EVERY Track column + cover hash in m.db is already identical).
+	// Change only a field Engine's library has no column for (vt.Hash changes -> Diff puts all 16 tracks in UpdateTracks
+	// while EVERY Track column + cover hash in m.db, and every cue, is already identical). Changed cues do reach the rows:
+	// TestCuesChangedInRekordboxBeforeTheFirstLoad.
 	odb, err = sql.Open("sqlite", onePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := odb.Exec(`DELETE FROM cue`); err != nil {
+	if _, err := odb.Exec(`ALTER TABLE content ADD COLUMN bitDepth integer; UPDATE content SET bitDepth=24`); err != nil {
 		_ = odb.Close()
 		t.Fatal(err)
-	}
-	for id := 1; id <= trackCount; id++ {
-		if _, err := odb.Exec(`INSERT INTO cue(cue_id, content_id, kind, colorTableIndex, cueComment, isActiveLoop, beatLoopNumerator, beatLoopDenominator, inUsec, outUsec) VALUES (?, ?, 1, 0, '', 0, 0, 0, 5000000, -1)`, id, id); err != nil {
-			_ = odb.Close()
-			t.Fatal(err)
-		}
 	}
 	_ = odb.Close()
 	future := time.Now().Add(5 * time.Second)

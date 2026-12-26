@@ -12,11 +12,12 @@ import (
 // The PRIME 4 G2 of #291: /data is mmcblk0p12 (179:12), 21812719 KiB, with a filesystem of
 // 235431 KiB as statfs counts it (df); a mode-C install (#244) has a 64 MiB one there instead.
 const (
-	g2Sectors  = 21812719 * 2
-	g2Blocks   = g2Sectors * 512 / 4096
-	modeCAvail = 14336   // a 64 MiB fresh image after its journal and inode table, in 4 KiB blocks
-	report291  = 58857   // 235431 KiB
-	fullStatfs = 5333000 // a filesystem that fills p12: statfs leaves out ~2% metadata
+	g2Sectors    = 21812719 * 2
+	g2Blocks     = g2Sectors * 512 / 4096
+	modeCAvail   = 14336   // a 64 MiB fresh image after its journal and inode table, in 4 KiB blocks
+	modeC96Avail = 21960   // a 96 MiB fresh image after its journal and inode table, in 4 KiB blocks
+	report291    = 58857   // 235431 KiB
+	fullStatfs   = 5333000 // a filesystem that fills p12: statfs leaves out ~2% metadata
 )
 
 type fake struct {
@@ -90,7 +91,7 @@ func TestGrowsModeCDataToItsPartition(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		blocks uint64
-	}{{"mode C 64 MiB (#244)", modeCAvail}, {"230 MiB of #291", report291}} {
+	}{{"mode C 64 MiB (#244)", modeCAvail}, {"mode C 96 MiB", modeC96Avail}, {"230 MiB of #291", report291}} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFake(t, g2Compatible, g2MountInfo("ext4", "rw,relatime", "rw"), g2Sectors, true, tc.blocks)
 			r, err := Grow(f.env, "/data")

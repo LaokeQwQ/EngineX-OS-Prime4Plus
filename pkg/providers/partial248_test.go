@@ -176,7 +176,7 @@ func TestPartial248Listings(t *testing.T) {
 					if name == "soundcloud-web" {
 						s.ClientID, s.WebURL, s.SiteURL = "", base, base
 						scWebMu.Lock()
-						scWebIDs[base] = "fixture"
+						scWebIDs[base] = scWebIDEntry{id: "fixture", fetchedAt: time.Now()}
 						scWebMu.Unlock()
 						t.Cleanup(func() { scWebMu.Lock(); delete(scWebIDs, base); scWebMu.Unlock() })
 						want = []string{"1", "2", "51"}

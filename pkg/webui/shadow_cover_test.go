@@ -181,6 +181,16 @@ func TestOwnCoverOfARekordboxStickIsTheExportsPicture(t *testing.T) {
 	if err != nil || !bytes.Equal(got, pic.Bytes()) {
 		t.Fatalf("the cover of a rekordbox stick's track: %d bytes, err %v", len(got), err)
 	}
+	// rekordbox's larger picture of the same cover (discussion 567), while it is one.
+	var large bytes.Buffer
+	jpeg.Encode(&large, image.NewRGBA(image.Rect(0, 0, 60, 60)), nil)
+	largeFile := filepath.Join(stick, ".PIONEER", "Artwork", "00001", "a1_m.jpg")
+	for _, c := range []struct{ file, want []byte }{{large.Bytes(), large.Bytes()}, {[]byte("no picture"), pic.Bytes()}} {
+		os.WriteFile(largeFile, c.file, 0o644)
+		if got, err = s.ownCover(t.Context(), deckState{Path: track}); err != nil || !bytes.Equal(got, c.want) {
+			t.Fatalf("with a larger picture of %d bytes: %d bytes, want %d, err %v", len(c.file), len(got), len(c.want), err)
+		}
+	}
 	if now, err := os.ReadFile(filepath.Join(dbDir, "m.db")); err != nil || !bytes.Equal(now, dbBytes) {
 		t.Fatalf("serving the cover changed the stick's m.db (err %v)", err)
 	}

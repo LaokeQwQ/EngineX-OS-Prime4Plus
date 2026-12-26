@@ -39,6 +39,9 @@ class DataBundleBackstopTest(unittest.TestCase):
             p = self.bin_dir / cmd
             p.write_text("#!/bin/sh\nexit 0\n")
             p.chmod(0o755)
+        # boot-activate.sh stops what pgrep finds with the shell's own kill: never let it see this machine's processes.
+        (self.bin_dir / "pgrep").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin_dir / "pgrep").chmod(0o755)
         # Keep existing system PATH behind our stubs.
         self.env = {
             **os.environ,

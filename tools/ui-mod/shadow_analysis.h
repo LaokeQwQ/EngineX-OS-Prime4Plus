@@ -139,19 +139,15 @@ static int sc_shadow_regrid_path(const char *path, char *out, size_t cap, const 
     return (size_t)snprintf(out, cap, "%s%s", path, suffix) < cap;
 }
 
-static int sc_shadow_split_parent(const char *path, int *dirfd_out, const char **name_out) {
-    const char *slash = strrchr(path, '/');
-    if (!slash || slash == path || !slash[1]) return 0;
-    size_t dlen = (size_t)(slash - path);
-    char dir[640];
-    if (dlen >= sizeof dir) return 0;
-    memcpy(dir, path, dlen);
-    dir[dlen] = '\0';
-    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    *dirfd_out = fd;
-    *name_out = slash + 1;
-    return 1;
+// The source Engine's RGB overview of the copy's track, as Engine stores it (pkg/webui writeShadowRGB).
+#define SC_SHADOW_RGB ".rgbz"
+#define SC_SHADOW_RGB_MAX (1 << 20)
+
+static int sc_shadow_rgb_staged(const char *path) {
+    char sidecar[640];
+    struct stat st;
+    return sc_shadow_regrid_path(path, sidecar, sizeof sidecar, SC_SHADOW_RGB) &&
+        !lstat(sidecar, &st) && S_ISREG(st.st_mode) && st.st_size > 8 && st.st_size <= SC_SHADOW_RGB_MAX;
 }
 
 static int sc_shadow_analysis_staged(const char *path) {
@@ -374,6 +370,72 @@ static void sc_shadow_filled_put(long long id, const char *db, const char *path,
     pthread_mutex_unlock(&sc_shadow_filled_mu);
 }
 
+static unsigned char *sc_shadow_read(const char *path, size_t max, size_t *size) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    unsigned char *b = NULL;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size <= max && (b = malloc((size_t)st.st_size))) {
+        size_t at = 0;
+        *size = (size_t)st.st_size;
+        while (at < *size) {
+            ssize_t got = read(fd, b + at, *size - at);
+            if (got <= 0) break;
+            at += (size_t)got;
+        }
+        if (at != *size) {
+            free(b);
+            b = NULL;
+        }
+    }
+    close(fd);
+    return b;
+}
+
+static int sc_shadow_library_uuid(void *out, int n, char **values, char **names) {
+    (void)names;
+    char *uuid = out;
+    if (n == 1 && values[0] && strlen(values[0]) == 36 && strspn(values[0], "0123456789abcdefABCDEF-") == 36) strcpy(uuid, values[0]);
+    return 0;
+}
+
+// Engine keeps a track's RGB overview outside the database, as Database2/OverviewData/<library uuid>/<track id>.rgb, and
+// reads it when the track is loaded. A copy had none, so under the RGB waveform type this Engine decoded the whole track
+// for that picture alone, with a black small waveform until it was done. The source's own file goes there before Engine
+// asks: Engine is still reading the row. Whether the file is the source's now.
+static int sc_shadow_rgb_place(const struct sc_shadow_sqlite *q, void *db, long long id, const char *rel) {
+    char sidecar[640], uuid[40] = "", dest[768], tmp[800];
+    size_t size = 0, had = 0;
+    if ((size_t)snprintf(sidecar, sizeof sidecar, "%s/%s" SC_SHADOW_RGB, sc_shadow_root, rel) >= sizeof sidecar) return 0;
+    unsigned char *b = sc_shadow_read(sidecar, SC_SHADOW_RGB_MAX, &size);
+    if (!b) return 0;
+    int placed = 0;
+    const char *slash = strrchr(sc_shadow_library, '/');
+    int dir = slash ? (int)(slash - sc_shadow_library) : 0;
+    if (size <= 8 || !dir || q->exec(db, "SELECT uuid FROM main.Information LIMIT 1", sc_shadow_library_uuid, uuid, NULL) || !*uuid) goto out;
+    int at = snprintf(dest, sizeof dest, "%.*s/OverviewData", dir, sc_shadow_library);
+    if (at < 0 || (size_t)at + 80 > sizeof dest) goto out;
+    if (mkdir(dest, 0755) && errno != EEXIST) goto out;
+    at += snprintf(dest + at, sizeof dest - (size_t)at, "/%s", uuid);
+    if (mkdir(dest, 0755) && errno != EEXIST) goto out;
+    snprintf(tmp, sizeof tmp, "%s/.%lld.shadow", dest, id);
+    snprintf(dest + at, sizeof dest - (size_t)at, "/%lld.rgb", id);
+    unsigned char *old = sc_shadow_read(dest, SC_SHADOW_RGB_MAX, &had);
+    placed = old && had == size && !memcmp(old, b, size);
+    free(old);
+    if (!placed) {
+        int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if (fd >= 0) {
+            ssize_t put = write(fd, b, size);
+            placed = !close(fd) && put == (ssize_t)size && !rename(tmp, dest);
+            if (!placed) unlink(tmp);
+        }
+    }
+out:
+    free(b);
+    return placed;
+}
+
 static int sc_shadow_mark_regrid(const struct sc_shadow_sqlite *q, void *db, long long id, const char *path) {
     size_t pathlen = strlen(path);
     char *sql = malloc(256 + 2 * pathlen), *p = sql;
@@ -443,6 +505,7 @@ static int sc_shadow_analysis_fill_ex(const struct sc_shadow_sqlite *q, void *db
         }
         close(fd);
     }
+    if (root == sc_shadow_root) sc_shadow_rgb_place(q, db, id, rel);
     if (do_regrid && sc_shadow_mark_regrid(q, db, id, info.path)) filled = 1;
     return filled;
 }

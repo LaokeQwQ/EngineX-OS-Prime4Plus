@@ -958,13 +958,15 @@ func offlineTrackArtist(t providers.Track) string {
 	return ""
 }
 
-func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string]offlineGWEntry) {
+// Gateway track IDs, like the Stream cache keys, are provider scoped.
+// An ID-only fallback could copy an unrelated track's beat grid and cues
+// into an offline RBXA1 sidecar even when the right metadata was available.
+func (s *Server) loadOfflineGatewayMeta() map[string]offlineGWEntry {
 	byKey := map[string]offlineGWEntry{}
-	byID := map[string]offlineGWEntry{}
 
 	add := func(gwID int64, tr providers.Track) {
 		tid := strings.TrimSpace(tr.ID)
-		if tid == "" {
+		if tid == "" || !isOfflineService(tr.Provider) {
 			return
 		}
 		tr.Title = strings.TrimSpace(tr.Title)
@@ -972,42 +974,36 @@ func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string
 		tr.Album = strings.TrimSpace(tr.Album)
 		tr.Key = strings.TrimSpace(tr.Key)
 
-		merge := func(m map[string]offlineGWEntry, k string) {
-			e := m[k]
-			if e.Track.Title == "" && tr.Title != "" {
-				e.Track.Title = tr.Title
-			}
-			if e.Track.Artist == "" && tr.Artist != "" {
-				e.Track.Artist = tr.Artist
-			}
-			if e.Track.Album == "" && tr.Album != "" {
-				e.Track.Album = tr.Album
-			}
-			if e.Track.DurationMS == 0 && tr.DurationMS > 0 {
-				e.Track.DurationMS = tr.DurationMS
-			}
-			if e.Track.BPM == 0 && tr.BPM > 0 {
-				e.Track.BPM = tr.BPM
-			}
-			if e.Track.Key == "" && tr.Key != "" {
-				e.Track.Key = tr.Key
-			}
-			if e.Track.Provider == "" && isOfflineService(tr.Provider) {
-				e.Track.Provider = tr.Provider
-			}
-			if e.Track.ID == "" {
-				e.Track.ID = tid
-			}
-			if gwID > 0 && !slices.Contains(e.GWIDs, gwID) {
-				e.GWIDs = append(e.GWIDs, gwID)
-			}
-			m[k] = e
+		k := offlineTrackKey(tr.Provider, tid)
+		e := byKey[k]
+		if e.Track.Title == "" && tr.Title != "" {
+			e.Track.Title = tr.Title
 		}
-
-		if isOfflineService(tr.Provider) {
-			merge(byKey, offlineTrackKey(tr.Provider, tid))
+		if e.Track.Artist == "" && tr.Artist != "" {
+			e.Track.Artist = tr.Artist
 		}
-		merge(byID, tid)
+		if e.Track.Album == "" && tr.Album != "" {
+			e.Track.Album = tr.Album
+		}
+		if e.Track.DurationMS == 0 && tr.DurationMS > 0 {
+			e.Track.DurationMS = tr.DurationMS
+		}
+		if e.Track.BPM == 0 && tr.BPM > 0 {
+			e.Track.BPM = tr.BPM
+		}
+		if e.Track.Key == "" && tr.Key != "" {
+			e.Track.Key = tr.Key
+		}
+		if e.Track.Provider == "" {
+			e.Track.Provider = tr.Provider
+		}
+		if e.Track.ID == "" {
+			e.Track.ID = tid
+		}
+		if gwID > 0 && !slices.Contains(e.GWIDs, gwID) {
+			e.GWIDs = append(e.GWIDs, gwID)
+		}
+		byKey[k] = e
 	}
 
 	if s.tidal != nil {
@@ -1049,11 +1045,7 @@ func (s *Server) loadOfflineGatewayMeta() (map[string]offlineGWEntry, map[string
 		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
 		byKey[k] = e
 	}
-	for k, e := range byID {
-		sort.Slice(e.GWIDs, func(i, j int) bool { return e.GWIDs[i] > e.GWIDs[j] })
-		byID[k] = e
-	}
-	return byKey, byID
+	return byKey
 }
 
 func loadOfflineSTMTrackMeta() map[int64]offlineSTMTrackMeta {
@@ -1236,155 +1228,90 @@ func queryPerfRow(ctx context.Context, db *sql.DB, query string, args ...any) (o
 	return p, true
 }
 
+const offlineCompletePerf = `
+ SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
+ FROM Track t
+ JOIN PerformanceData p ON p.trackId = t.id
+ WHERE length(p.trackData) > 4
+   AND length(p.overviewWaveFormData) > 4
+   AND length(p.beatData) > 4`
+
+const offlinePerfByTitle = offlineCompletePerf + `
+ AND t.title = ? AND (t.artist = ? OR (t.artist IS NULL AND ? = ''))`
+
+// A basename or display label is a hint, not a track identity. Keep a legacy
+// hit only if all complete candidates agree on what the sidecar would contain.
+// Compare as we go (including across stores); never sort a library of blobs.
+func mergeOfflinePerf(ctx context.Context, db *sql.DB, first *offlinePerfBlobs, query string, args ...any) bool {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p offlinePerfBlobs
+		if err := rows.Scan(&p.TrackData, &p.Overview, &p.Beats, &p.QuickCues, &p.Loops); err != nil {
+			return false
+		}
+		if first.TrackData == nil {
+			*first = p
+			continue
+		}
+		if !bytes.Equal(first.TrackData, p.TrackData) || !bytes.Equal(first.Overview, p.Overview) ||
+			!bytes.Equal(first.Beats, p.Beats) || !bytes.Equal(first.QuickCues, p.QuickCues) ||
+			!bytes.Equal(first.Loops, p.Loops) {
+			return false
+		}
+	}
+	return rows.Err() == nil
+}
+
 func lookupOfflinePerfData(gwIDs []int64, realPath, title, artist string) (offlinePerfBlobs, bool) {
 	dbDir := offlineEngineDBDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// 1. Primary: read-only stm.db (never require t.isAnalyzed = 1 because Engine
-	// leaves isAnalyzed = 0 on analyzed stm.db streaming tracks).
-	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "stm.db")); err == nil {
-		defer db.Close()
+	// Prefer exact identities. Engine leaves isAnalyzed=0 on analyzed stm.db tracks.
+	stm, _ := openReadOnlySQLite(filepath.Join(dbDir, "stm.db"))
+	if stm != nil {
+		defer stm.Close()
 		for _, gwID := range gwIDs {
 			if gwID <= 0 {
 				continue
 			}
 			uri := fmt.Sprintf("streaming://TIDAL/Track/%d", gwID)
-			if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.uri = ?
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, uri); ok {
+			if p, ok := queryPerfRow(ctx, stm, offlineCompletePerf+" AND t.uri = ? ORDER BY t.id DESC LIMIT 1", uri); ok {
 				return p, true
 			}
 		}
-		if title != "" {
-			if artist != "" {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND t.artist = ?
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title, artist); ok {
-					return p, true
-				}
-			} else {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title); ok {
-					return p, true
-				}
+	}
+	lib, _ := openReadOnlySQLite(filepath.Join(dbDir, "m.db"))
+	if lib != nil {
+		defer lib.Close()
+		// Track.path is relative to Engine Library, not to its Database2 directory.
+		if rel, err := filepath.Rel(filepath.Dir(dbDir), realPath); err == nil {
+			if p, ok := queryPerfRow(ctx, lib, offlineCompletePerf+" AND t.path IN (?, ?) ORDER BY t.id DESC LIMIT 1", realPath, filepath.ToSlash(rel)); ok {
+				return p, true
 			}
 		}
 	}
 
-	// 2. Fallback: read-only m.db by indexed relative path / filename or exact (title, artist).
-	if db, err := openReadOnlySQLite(filepath.Join(dbDir, "m.db")); err == nil {
-		defer db.Close()
-		base := filepath.Base(realPath)
-		if base != "" {
-			relPath := ""
-			if rel, err := filepath.Rel(filepath.Dir(dbDir), realPath); err == nil && rel != "" {
-				relPath = filepath.ToSlash(rel)
-			}
-			streamRel := "../../../../enginex/Stream/" + base
-			if relPath == "" {
-				relPath = streamRel
-			}
-			seen := map[string]bool{}
-			var pathArgs []any
-			for _, raw := range []string{base, relPath, streamRel} {
-				for _, v := range unicodePathVariants(raw) {
-					if !seen[v] {
-						seen[v] = true
-						pathArgs = append(pathArgs, v)
-					}
-				}
-			}
-			if len(pathArgs) > 0 {
-				placeholders := strings.TrimRight(strings.Repeat("?,", len(pathArgs)), ",")
-				if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.path IN (`+placeholders+`)
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, pathArgs...); ok {
-					return p, true
-				}
-			}
-			baseVars := unicodePathVariants(base)
-			if len(baseVars) > 0 {
-				fnArgs := make([]any, len(baseVars))
-				for i, v := range baseVars {
-					fnArgs[i] = v
-				}
-				placeholders := strings.TrimRight(strings.Repeat("?,", len(fnArgs)), ",")
-				if p, ok := queryPerfRow(ctx, db, `
-				SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-				FROM Track t
-				JOIN PerformanceData p ON p.trackId = t.id
-				WHERE t.filename IN (`+placeholders+`)
-				  AND length(p.trackData) > 4
-				  AND length(p.overviewWaveFormData) > 4
-				  AND length(p.beatData) > 4
-				ORDER BY t.id DESC
-				LIMIT 1`, fnArgs...); ok {
-					return p, true
-				}
+	var first offlinePerfBlobs
+	if stm != nil && title != "" && !mergeOfflinePerf(ctx, stm, &first, offlinePerfByTitle, title, artist, artist) {
+		return offlinePerfBlobs{}, false
+	}
+	if lib != nil {
+		if base := filepath.Base(realPath); base != "" {
+			suffix := "/" + base
+			if !mergeOfflinePerf(ctx, lib, &first, offlineCompletePerf+" AND (t.path = ? OR substr(t.path, ?) = ?)", base, -utf8.RuneCountInString(suffix), suffix) {
+				return offlinePerfBlobs{}, false
 			}
 		}
-		if title != "" {
-			if artist != "" {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND t.artist = ?
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title, artist); ok {
-					return p, true
-				}
-			} else {
-				if p, ok := queryPerfRow(ctx, db, `
-					SELECT p.trackData, p.overviewWaveFormData, p.beatData, p.quickCues, p.loops
-					FROM Track t
-					JOIN PerformanceData p ON p.trackId = t.id
-					WHERE t.title = ? AND COALESCE(t.artist, '') = ''
-					  AND length(p.trackData) > 4
-					  AND length(p.overviewWaveFormData) > 4
-					  AND length(p.beatData) > 4
-					ORDER BY t.id DESC
-					LIMIT 1`, title); ok {
-					return p, true
-				}
-			}
+		if title != "" && !mergeOfflinePerf(ctx, lib, &first, offlinePerfByTitle, title, artist, artist) {
+			return offlinePerfBlobs{}, false
 		}
 	}
-
-	return offlinePerfBlobs{}, false
+	return first, first.TrackData != nil
 }
 
 func (s *Server) scanOfflineLibrary() offlineSnapshot {
@@ -1403,7 +1330,7 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 	}
 	s.offline.mu.Unlock()
 
-	gwByKey, gwByID := s.loadOfflineGatewayMeta()
+	gwByKey := s.loadOfflineGatewayMeta()
 
 	// Resolve real streamDir if it exists on disk.
 	type diskFile struct {
@@ -1573,9 +1500,6 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		if e, ok := gwByKey[key]; ok {
 			applyGW(e)
 		}
-		if e, ok := gwByID[id]; ok {
-			applyGW(e)
-		}
 
 		if (tv.Title == "" || tv.Artist == "" || tv.Duration == 0 || tv.BPM == 0) && len(gwIDs) > 0 {
 			sm := getSTMMeta()
@@ -1713,6 +1637,11 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 	}
 
 	// Build playlist summaries per service.
+	lang := sync.OnceValue(func() string {
+		s.uiMu.Lock()
+		defer s.uiMu.Unlock()
+		return s.loadUI().Language
+	})
 	for _, pl := range store.Playlists {
 		if !isOfflineService(pl.Service) || !isSafeOfflineID(pl.ID) {
 			continue
@@ -1726,7 +1655,7 @@ func (s *Server) scanOfflineLibrary() offlineSnapshot {
 		downloading := activeCopy[offlinePlaylistKey(pl.Service, pl.ID)]
 		snap.Playlists[pl.Service] = append(snap.Playlists[pl.Service], offlinePlaylistView{
 			ID:          pl.ID,
-			Name:        pl.Name,
+			Name:        listName(lang, pl.Service, providers.Playlist{ID: pl.ID, Title: pl.Name}),
 			TrackCount:  len(pl.TrackIDs),
 			CachedCount: cachedCount,
 			Downloading: downloading,
@@ -2189,7 +2118,7 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 	tags := readBasicAudioTags(realPath)
 	applyMeta(tags.Title, tags.Artist, tags.Album)
 
-	gwByKey, gwByID := s.loadOfflineGatewayMeta()
+	gwByKey := s.loadOfflineGatewayMeta()
 	var gwIDs []int64
 	collectGW := func(e offlineGWEntry) {
 		applyMeta(e.Track.Title, e.Track.Artist, e.Track.Album)
@@ -2201,11 +2130,6 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 	}
 	if svc != "" && id != "" {
 		if e, ok := gwByKey[offlineTrackKey(svc, id)]; ok {
-			collectGW(e)
-		}
-	}
-	if id != "" {
-		if e, ok := gwByID[id]; ok {
 			collectGW(e)
 		}
 	}
@@ -2378,23 +2302,9 @@ func cleanOfflineDirRoot(dirRoot *os.Root, keepA, keepB string) {
 }
 
 func writeAtomicInRoot(dirRoot *os.Root, name string, data []byte) error {
-	var (
-		tmp string
-		f   *os.File
-		err error
-	)
-	for range 8 {
-		var rnd [4]byte
-		_, _ = rand.Read(rnd[:])
-		tmp = ".tmp-" + hex.EncodeToString(rnd[:])
-		f, err = dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return err
-		}
-	}
+	// A valid analysis sidecar can already use all 255 bytes.
+	tmp := ".analysis-" + rand.Text() + ".tmp"
+	f, err := dirRoot.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}

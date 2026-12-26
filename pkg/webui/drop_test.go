@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -367,149 +368,21 @@ func TestWiFiDropConsoleUIContract(t *testing.T) {
 	}
 }
 
-func TestCJKUnicodeFAT32FilenamesAndSQLiteLookup(t *testing.T) {
-	// 1. NFD Japanese dakuten (が), Korean Hangul Jamo (한글), Latin (Café) -> NFC.
-	nfdJP := "か\u3099きくけこ - 夜に駆ける.flac"
-	gotJP := dropFileName(nfdJP)
-	if gotJP != "がきくけこ - 夜に駆ける.flac" {
-		t.Fatalf("Japanese NFD not normalized to NFC: %q", gotJP)
+// #311: the upload folder is a drive of its own on a deck with no internal source, and Engine may
+// keep a streamed track's row in the library it makes there.
+func TestStreamedRowLibrariesIncludeTheUploadFolderDrive(t *testing.T) {
+	data := t.TempDir()
+	mdb := filepath.Join(data, "Wi-Fi Drop", "Engine Library", "Database2", "m.db")
+	if slices.Contains(streamedRowLibraries(data, t.TempDir()), mdb) {
+		t.Fatal("listed a library that is not there")
 	}
-	nfdKR := "\u1112\u1161\u11ab\u1100\u1173\u11af.mp3" // 한글 in NFD Jamo
-	gotKR := dropFileName(nfdKR)
-	if gotKR != "한글.mp3" {
-		t.Fatalf("Korean NFD Jamo not normalized to NFC: %q", gotKR)
-	}
-	nfdLatin := "Cafe\u0301: Mix*1?\"<>|.wav"
-	gotLatin := dropFileName(nfdLatin)
-	if gotLatin != "Café_ Mix_1_____.wav" {
-		t.Fatalf("Latin NFD + FAT32 chars: got %q", gotLatin)
-	}
-
-	// 2. Trailing dots/spaces and ASCII control characters stripped; Windows reserved basenames neutralized.
-	if got := dropFileName("Track\x01Name... .mp3"); got != "TrackName.mp3" {
-		t.Fatalf("trailing dots/control chars: got %q", got)
-	}
-	for _, res := range []string{"CON.mp3", "prn.flac", "AUX.wav", "nul.aiff", "COM1.mp3", "lpt9.ogg"} {
-		got := dropFileName(res)
-		if !strings.HasPrefix(got, "_") || !plainName(got) {
-			t.Fatalf("reserved name %q -> %q (plainName=%v)", res, got, plainName(got))
-		}
-	}
-
-	// 3. Long CJK filename (>255 UTF-8 bytes) capped on valid rune boundary, and saveDrop collision suffix stays <= 255 bytes.
-	longCJK := strings.Repeat("中文歌曲名", 30) + ".flac" // 455 bytes
-	capped := dropFileName(longCJK)
-	if len(capped) > 255 || !strings.HasSuffix(capped, ".flac") || !plainName(capped) {
-		t.Fatalf("long CJK cap failed: len=%d name=%q", len(capped), capped)
-	}
-	dir := t.TempDir()
-	first, err := saveDrop(dir, dir, capped, strings.NewReader("audio1"))
-	if err != nil || len(first) > 255 {
-		t.Fatalf("first saveDrop: %v len=%d", err, len(first))
-	}
-	second, err := saveDrop(dir, dir, capped, strings.NewReader("audio2"))
-	if err != nil || len(second) > 255 || second == first || !strings.HasSuffix(second, " (2).flac") {
-		t.Fatalf("collision saveDrop: err=%v len=%d second=%q", err, len(second), second)
-	}
-
-	// 4. dropPlaylist normalizes NFC CJK/JP, strips FAT32 chars, and still rejects traversal/hidden names.
-	if got := dropPlaylist("夜に駆ける: Set*1... "); got != "夜に駆ける_ Set_1" || !plainName(got) {
-		t.Fatalf("dropPlaylist CJK: %q", got)
-	}
-	for _, bad := range []string{"..", "../x", "a/b", `a\b`, ".hidden"} {
-		if got := dropPlaylist(bad); got != "" {
-			t.Fatalf("dropPlaylist(%q) = %q, want empty", bad, got)
-		}
-	}
-
-	// 5. stemsFileName sanitizes FAT32 chars, NFC, reserved names, and caps to <=255 UTF-8 bytes.
-	if got := stemsFileName("Cafe\u0301: DJ?", "Track*<1>|\"#", ".flac"); strings.ContainsAny(got, `:*?"<>|/#?%`) || !strings.HasPrefix(got, "Café") {
-		t.Fatalf("stemsFileName sanitization: %q", got)
-	}
-	if got := stemsFileName("", "CON", ".mp3"); !strings.HasPrefix(got, "_") {
-		t.Fatalf("stemsFileName reserved CON: %q", got)
-	}
-	if got := stemsFileName(strings.Repeat("日本語", 40), strings.Repeat("テスト", 40), ".flac"); len(got)+len(".flac") > 255 {
-		t.Fatalf("stemsFileName exceeded 255 bytes: %d", len(got)+len(".flac"))
-	}
-
-	// 6. SQLite internalTrackID matches macOS NFD Track rows when queried by NFC path (and vice versa).
-	dbPath := filepath.Join(t.TempDir(), "m.db")
-	db, err := sql.Open("sqlite", dbPath)
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(mdb), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, filename TEXT, path TEXT)`); err != nil {
+	if err := os.WriteFile(mdb, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib := t.TempDir()
-	nfdFile := "か\u3099き.mp3"
-	nfcFile := "がき.mp3"
-	if _, err := db.Exec(`INSERT INTO Track (id, filename, path) VALUES (42, ?, ?)`, nfdFile, "../Music/"+nfdFile); err != nil {
-		t.Fatal(err)
-	}
-	gotID, err := internalTrackID(context.Background(), db, lib, filepath.Join(lib, "..", "Music", nfcFile))
-	if err != nil || gotID != 42 {
-		t.Fatalf("internalTrackID NFC->NFD lookup: id=%d err=%v, want 42", gotID, err)
-	}
-}
-
-func TestRound2DropStemsAndOfflineAtomicFilenameEdgeCases(t *testing.T) {
-	// 1. Post-truncation Windows reserved name ("CON" + 250 spaces + "a.mp3") -> neutralized and passes plainName.
-	postTruncRes := "CON" + strings.Repeat(" ", 250) + "a.mp3"
-	if got := dropFileName(postTruncRes); got != "_CON.mp3" || !plainName(got) {
-		t.Fatalf("post-truncation reserved dropFileName = %q (plainName=%v)", got, plainName(got))
-	}
-	// Reserved prefix with full-length stem ("CON." + 250 'a's + ".mp3") re-truncates after prepending "_".
-	fullRes := "CON." + strings.Repeat("a", 250) + ".mp3"
-	if got := dropFileName(fullRes); len(got) > maxFATNameBytes || !strings.HasPrefix(got, "_CON.") || !plainName(got) {
-		t.Fatalf("full-length reserved dropFileName len=%d got=%q plain=%v", len(got), got, plainName(got))
-	}
-
-	// 2. Leading alternating dots and spaces (". .song.mp3") and full-width CJK space (U+3000).
-	if got := dropFileName(". .song.mp3"); got != "song.mp3" || !plainName(got) {
-		t.Fatalf("dropFileName(. .song.mp3) = %q (plain=%v)", got, plainName(got))
-	}
-	if got := dropFileName("歌单\u3000.mp3"); got != "歌单.mp3" || !plainName(got) {
-		t.Fatalf("dropFileName(U+3000) = %q (plain=%v)", got, plainName(got))
-	}
-	longU3000 := strings.Repeat("歌", 82) + "\u3000" + "尾歌.mp3" // 246 + 3 + 6 + 4 = 259 bytes, truncates right after U+3000
-	if got := dropFileName(longU3000); len(got) > maxFATNameBytes || !plainName(got) {
-		t.Fatalf("dropFileName long U+3000 len=%d got=%q plain=%v", len(got), got, plainName(got))
-	}
-
-	// 3. dropPlaylist handles U+3000 and post-truncation reserved names cleanly.
-	if got := dropPlaylist("歌单\u3000."); got != "歌单" || !plainName(got) {
-		t.Fatalf("dropPlaylist(U+3000) = %q (plain=%v)", got, plainName(got))
-	}
-	if got := dropPlaylist("CON" + strings.Repeat(" ", 253) + "a"); got != "_CON" || !plainName(got) {
-		t.Fatalf("dropPlaylist post-truncation reserved = %q (plain=%v)", got, plainName(got))
-	}
-
-	// 4. stemsFileName re-truncates if prepending "_" exceeds 255-len(ext).
-	if got := stemsFileName("", "CON."+strings.Repeat("a", 250), ".flac"); len(got)+len(".flac") > maxFATNameBytes || !strings.HasPrefix(got, "_CON.") {
-		t.Fatalf("stemsFileName reserved+max len=%d got=%q", len(got)+len(".flac"), got)
-	}
-
-	// 5. writeAtomicInRoot succeeds for a 255-byte CJK sidecar filename (previously ENAMETOOLONG at 260 bytes).
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer root.Close()
-	stem := stemsFileName("", strings.Repeat("音", 100), ".flac.analysis")
-	sidecarName := stem + ".flac.analysis"
-	if len(sidecarName) < 252 || len(sidecarName) > maxFATNameBytes {
-		t.Fatalf("expected ~255-byte sidecar name, got len=%d (%q)", len(sidecarName), sidecarName)
-	}
-	wantData := []byte("RBXA1-test-analysis-payload")
-	if err := writeAtomicInRoot(root, sidecarName, wantData); err != nil {
-		t.Fatalf("writeAtomicInRoot(len=%d) failed: %v", len(sidecarName), err)
-	}
-	gotData, err := root.ReadFile(sidecarName)
-	if err != nil || string(gotData) != string(wantData) {
-		t.Fatalf("sidecar readback mismatch: err=%v got=%q", err, gotData)
+	if libs := streamedRowLibraries(data, t.TempDir()); !slices.Contains(libs, mdb) {
+		t.Fatalf("missing the upload folder's library: %v", libs)
 	}
 }

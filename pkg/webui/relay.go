@@ -74,18 +74,23 @@ func (s *Server) relayPage(flow *loginFlow) string {
 	return strings.TrimRight(base, "/") + "/m/" + flow.Provider + "?t=" + url.QueryEscape(flow.token)
 }
 
-// relayRegister tells the relay about a new QR code. Failure is only logged.
-func (s *Server) relayRegister(ctx context.Context, flow *loginFlow) {
+// relayRegister tells the relay about a new QR code. Failure is only logged: the relay opens a session by itself when a phone arrives first. It
+// returns false when nobody can sign in at that address: a computer at home that only makes Stems (run-home-worker --with-tunnel).
+func (s *Server) relayRegister(ctx context.Context, flow *loginFlow) bool {
+	if base, _ := s.relaySettings(); s.relayDirect(base) {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
 	defer cancel()
 	body, err := json.Marshal(map[string]string{"token": flow.token, "provider": flow.Provider, "spotifyClientId": s.spotifyClientID()})
 	if err != nil {
-		return
+		return true
 	}
 	var out struct{}
 	if err = s.relayCall(ctx, "POST", "/api/relay/session", strings.NewReader(string(body)), &out); err != nil {
 		log.Printf("stream-sync: relay registration failed: %v", err)
 	}
+	return !errors.Is(err, providers.StatusError(http.StatusNotFound))
 }
 
 // relayStatus returns the flow's status after asking the relay. Anything that
@@ -145,7 +150,16 @@ func (s *Server) relayCollect(session *Session, v relaySession) error {
 		if v.Deezer == nil || !providers.IsDeezerUserID(v.Deezer.UserID) {
 			return errRelayIncomplete
 		}
-		return s.saveDeezerOwner(p, deezerOwner{v.Deezer.UserID, v.Deezer.ARL})
+		arl := strings.TrimSpace(v.Deezer.ARL)
+		if arl == "" {
+			s.mu.Lock()
+			deleted := s.ownerDeleted["deezer"]
+			s.mu.Unlock()
+			if !deleted {
+				arl = strings.TrimSpace(s.savedDeezerOwner().ARL)
+			}
+		}
+		return s.saveDeezerOwner(p, deezerOwner{v.Deezer.UserID, arl})
 	}
 	return errRelayIncomplete
 }
@@ -202,7 +216,7 @@ func (s *Server) pullBPMConfig(ctx context.Context) error {
 
 func (s *Server) pullRelayConfig(ctx context.Context) error {
 	base, password := s.relaySettings()
-	if base == "" || password == "" {
+	if base == "" || password == "" || s.relayDirect(base) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, relayTimeout)
@@ -314,7 +328,7 @@ func (s *Server) pullRelayConfig(ctx context.Context) error {
 
 func (s *Server) pushRelayConfig(ctx context.Context, payload map[string]any) error {
 	base, password := s.relaySettings()
-	if base == "" || password == "" || len(payload) == 0 {
+	if base == "" || password == "" || len(payload) == 0 || s.relayDirect(base) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, relayTimeout)

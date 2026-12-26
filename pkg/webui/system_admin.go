@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,54 +83,139 @@ type SSHStatusView struct {
 	HasPassword      bool `json:"hasPassword"`
 	HasAuthorizedKey bool `json:"hasAuthorizedKey"`
 	Running          bool `json:"running"`
+	// CanClearPassword: this deck can take the root password away again (first generation, #494).
+	CanClearPassword bool `json:"canClearPassword"`
 }
 
 type sshPostRequest struct {
 	Enabled       *bool   `json:"enabled"`
 	Port          *int    `json:"port"`
 	Password      *string `json:"password"`
+	ClearPassword bool    `json:"clearPassword,omitempty"`
 	AuthorizedKey *string `json:"authorizedKey,omitempty"`
 }
 
 // sshRunDropInPath is the /run fallback for read-only roots (2nd-gen decks); a var for tests.
 var sshRunDropInPath = "/run/systemd/system/sshd.service.d/51-port.conf"
 
-// First-generation EngineX images run their own key-only sshd unit (az01_packer.py):
-// Conflicts=sshd.service, PasswordAuthentication no, keys in /data/enginex. Starting
+// First-generation EngineX images run their own sshd unit (az01_packer.py): Conflicts=sshd.service,
+// keys in /data/enginex, a per-deck host key, and an sshd_config that takes keys only. Starting
 // the stock sshd there stopped it (BH-GC2-9). Second-generation decks keep the stock
-// sshd.service and its read-only /etc.
+// sshd.service and its read-only /etc. Both take a root password set here (#299, #494).
 const gen1SSHUnit = "enginex-sshd"
 
 var gen1SSHDropInPath = "/etc/systemd/system/enginex-sshd.service.d/51-port.conf"
 
 // gen1SSHRunDropInPath: first-generation 5.3.0 roots are mounted read-only too (no etc.mount),
-// so the port drop-in goes to /run there; RestoreSSH writes it again on every boot.
+// so the drop-in goes to /run there; RestoreSSH writes it again on every boot.
 var gen1SSHRunDropInPath = "/run/systemd/system/enginex-sshd.service.d/51-port.conf"
 
-// writeGen1SSHPort writes the first-generation unit's port drop-in: /etc where it is
-// writable, /run otherwise (review of 03cf399: EROFS was ignored, the port silently not set).
-func writeGen1SSHPort(port int) error {
-	// -p overrides the Port of EngineX's own sshd_config.
-	dropIn := fmt.Sprintf("[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -f /usr/share/enginex/sshd_config -p %d\n", port)
-	if os.MkdirAll(filepath.Dir(gen1SSHDropInPath), 0o755) == nil && os.WriteFile(gen1SSHDropInPath, []byte(dropIn), 0o644) == nil {
-		return nil
+// gen1SSHPasswordOptions turn the root password on in the first generation's sshd. Options on
+// the command line come before its sshd_config (password off, keys only), and a key keeps working
+// beside the password. A login has 30 s to finish instead of 120 s: no key login needs more.
+const gen1SSHPasswordOptions = " -o PasswordAuthentication=yes -o PermitRootLogin=yes -o AuthenticationMethods=any -o LoginGraceTime=30"
+
+// gen1SSHDropIn is the first-generation unit's drop-in: the port (-p overrides the Port of
+// EngineX's own sshd_config) and, with a password store, the password options and a start
+// condition of "a key or a password" in place of the image's "a key". With neither, SSH stays
+// off as before (#46).
+func gen1SSHDropIn(port int, passwordStore, keyStore string) string {
+	unitSection, auth := "", ""
+	if passwordStore != "" {
+		unitSection = fmt.Sprintf("[Unit]\nConditionFileNotEmpty=\nConditionFileNotEmpty=|%s\nConditionFileNotEmpty=|%s\n", keyStore, passwordStore)
+		auth = gen1SSHPasswordOptions
 	}
-	if err := os.MkdirAll(filepath.Dir(gen1SSHRunDropInPath), 0o755); err != nil {
-		return err
+	return fmt.Sprintf("%s[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -f /usr/share/enginex/sshd_config -p %d%s\n", unitSection, port, auth)
+}
+
+// writeSSHDropIn replaces an SSH unit's drop-in atomically (writeAtomic: never a partial unit file,
+// also after a power cut): /etc where it is writable, /run otherwise (review of 03cf399: EROFS was
+// ignored, the port silently not set). changed is false when the drop-in in force already says the
+// same, so a restart of this service in the same boot does not restart sshd and end everyone's SSH
+// session, and true only once the new one is in place. A failed write to an /etc that already holds
+// one is an error: /etc outranks /run, so a copy in /run would never apply.
+func writeSSHDropIn(etcPath, runPath string, dropIn []byte) (changed bool, err error) {
+	for _, p := range []string{etcPath, runPath} {
+		if old, rerr := os.ReadFile(p); rerr == nil && bytes.Equal(old, dropIn) {
+			return false, nil
+		}
+		if err = writeAtomic(filepath.Dir(p), filepath.Base(p), dropIn); err == nil {
+			return true, nil
+		}
+		if _, serr := os.Lstat(p); serr == nil {
+			return false, err
+		}
 	}
-	return os.WriteFile(gen1SSHRunDropInPath, []byte(dropIn), 0o644)
+	return false, err
+}
+
+// writeGen1SSHDropIn writes the first-generation unit's drop-in (writeSSHDropIn).
+func writeGen1SSHDropIn(port int, passwordStore, keyStore string) (changed bool, err error) {
+	return writeSSHDropIn(gen1SSHDropInPath, gen1SSHRunDropInPath, []byte(gen1SSHDropIn(port, passwordStore, keyStore)))
+}
+
+// gen1BindShadow makes the stored password root's on the first generation: /etc is read-only on
+// 5.3.0+, so the store is bind-mounted over /etc/shadow, as on the second generation. A new
+// password replaces the store, and the bind of the old one is taken away instead of stacking.
+const gen1BindShadow = `cmp -s "$1" "$2" && exit 0
+while umount "$2" 2>/dev/null; do :; done
+mount --bind "$1" "$2"`
+
+// gen1UnbindShadow gives /etc/shadow back to the image (its root password cannot be reached).
+const gen1UnbindShadow = `while umount "$1" 2>/dev/null; do :; done`
+
+// sha512CryptHash is a whole SHA-512 crypt hash as sshSetPassword's `openssl passwd -6` writes it:
+// $6$, an optional rounds=N$, a salt of 1-16 and a hash of exactly 86 characters of [./0-9A-Za-z].
+var sha512CryptHash = regexp.MustCompile(`^\$6\$(rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$`)
+
+// usableShadowStore: a stored password is used only from a regular file of its own that is a whole
+// shadow file with one root line holding a whole hash (sha512CryptHash). It replaces all of
+// /etc/shadow: a damaged one (cut off by a power cut, say) could lock root out of key logins too,
+// so it is never mounted.
+func usableShadowStore(p string) bool {
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > 1<<20 {
+		return false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil || !bytes.HasSuffix(b, []byte("\n")) {
+		return false
+	}
+	roots := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Split(line, ":"); f[0] == "root" {
+			if len(f) != 9 || !sha512CryptHash.MatchString(f[1]) {
+				return false
+			}
+			roots++
+		}
+	}
+	return roots == 1
+}
+
+// gen1PasswordOn makes a stored password root's on a first-generation deck and returns its
+// store for the drop-in; "" (no password, or none stored) leaves password login off.
+func (s *Server) gen1PasswordOn(ctx context.Context, runner SystemRunner, cfg SSHConfig) (string, error) {
+	store := s.sshShadowStorePath()
+	if !cfg.HasPassword || !usableShadowStore(store) {
+		return "", nil
+	}
+	if _, err := runner(ctx, "sh", "-c", gen1BindShadow, "sh", store, "/etc/shadow"); err != nil {
+		return "", err
+	}
+	return store, nil
 }
 
 // RestoreSSH applies the console's SSH settings on a first-generation deck after a boot:
 // its prepare script starts the key-only unit on port 22 whenever a key is stored and never
-// reads them, and /run, where the port drop-in and the runtime mask live, is empty after a
-// reboot. Second-generation decks do this in boot-activate.sh. Without saved settings
-// nothing changes (#46, #116).
+// reads them, and /run, where the drop-in and the runtime mask live, is empty after a reboot,
+// as is the root password's bind mount. Second-generation decks do this in boot-activate.sh.
+// Without saved settings nothing changes (#46, #116).
 func (s *Server) RestoreSSH(ctx context.Context) {
 	if !onDeck() {
 		return
 	}
-	unit, _ := sshUnit()
+	unit := sshUnit()
 	if unit != gen1SSHUnit {
 		return
 	}
@@ -142,22 +229,30 @@ func (s *Server) RestoreSSH(ctx context.Context) {
 		_, _ = runner(ctx, "systemctl", "mask", "--runtime", unit)
 		return
 	}
-	if cfg.Port != 22 {
-		if err := writeGen1SSHPort(cfg.Port); err != nil {
-			log.Printf("ssh: port %d not restored: %v", cfg.Port, err)
-			return
-		}
+	store, err := s.gen1PasswordOn(ctx, runner, cfg)
+	if err != nil {
+		log.Printf("ssh: the root password was not restored, keys only: %v", err)
+	}
+	if cfg.Port == 22 && store == "" {
+		return
+	}
+	changed, err := writeGen1SSHDropIn(cfg.Port, store, s.sshKeyStorePath())
+	if err != nil {
+		log.Printf("ssh: settings (port %d) not restored: %v", cfg.Port, err)
+		return
+	}
+	if changed {
 		_, _ = runner(ctx, "systemctl", "daemon-reload")
 		_, _ = runner(ctx, "systemctl", "restart", unit)
 	}
 }
 
-// sshUnit is the SSH unit this deck runs, and whether it takes passwords.
-func sshUnit() (unit string, passwords bool) {
+// sshUnit is the SSH unit this deck runs.
+func sshUnit() string {
 	if dataBundleBoards[imagePrefix(deviceCompatible())] {
-		return "sshd", true
+		return "sshd"
 	}
-	return gen1SSHUnit, false
+	return gen1SSHUnit
 }
 
 // sshRunning: only "active" from systemctl is running; inactive, failed or no
@@ -166,17 +261,17 @@ func sshRunning(ctx context.Context, runner SystemRunner) bool {
 	if !onDeck() {
 		return false
 	}
-	unit, _ := sshUnit()
-	out, err := runner(ctx, "systemctl", "is-active", unit)
+	out, err := runner(ctx, "systemctl", "is-active", sshUnit())
 	return err == nil && strings.TrimSpace(string(out)) == "active"
 }
 
 // sshPersistKeyDir is where authorized_keys survives reboot; falls back to StateDir when absent.
 var sshPersistKeyDir = "/data/enginex"
 
-// chpasswd replaces files in /etc, which is read-only on Gen-2. Keep the shadow
-// copy on /data instead; openssl reads the password on stdin from a 0600 file so
-// it never appears in /proc/<pid>/cmdline.
+// chpasswd replaces files in /etc, which is read-only on both generations. Keep the shadow
+// copy on /data instead; openssl reads the password on stdin and produces crypt(3)'s SHA-512 hash.
+// The new copy is on disk before it is renamed over the old one, and the rename before the console
+// answers: a power cut leaves the old store or the new one, never part of one.
 const sshSetPassword = `set -eu
 umask 077
 hash=$(openssl passwd -6 -stdin < "$1")
@@ -187,13 +282,21 @@ $1 == "root" { $2=hash; $3=day; found=1 }
 { print }
 END { if (!found) exit 1 }
 ' "$2" > "$2.tmp"
-mv "$2.tmp" "$2"`
+sync
+mv "$2.tmp" "$2"
+sync`
 
 func (s *Server) sshKeyStorePath() string {
 	if st, err := os.Stat(sshPersistKeyDir); err == nil && st.IsDir() {
 		return filepath.Join(sshPersistKeyDir, "authorized_keys")
 	}
 	return filepath.Join(s.cfg.StateDir, "authorized_keys")
+}
+
+// sshShadowStorePath is the copy of /etc/shadow with the root password set here, beside the keys
+// (0600, only the hash). Both generations bind-mount it over the read-only /etc/shadow.
+func (s *Server) sshShadowStorePath() string {
+	return filepath.Join(filepath.Dir(s.sshKeyStorePath()), "ssh-shadow")
 }
 
 func (s *Server) sshConfigPath() string {
@@ -337,6 +440,7 @@ func (s *Server) handleSSHGet(w http.ResponseWriter, r *http.Request) {
 		HasPassword:      cfg.HasPassword,
 		HasAuthorizedKey: cfg.HasAuthorizedKey,
 		Running:          running,
+		CanClearPassword: sshUnit() == gen1SSHUnit,
 	})
 }
 
@@ -375,6 +479,15 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("invalid public key: NUL is not allowed"))
 		return
 	}
+	clearPassword := in.ClearPassword
+	if clearPassword && setPassword {
+		fail(w, http.StatusBadRequest, errors.New("set a new password or remove it, not both"))
+		return
+	}
+	if clearPassword && sshUnit() != gen1SSHUnit {
+		fail(w, http.StatusBadRequest, errors.New("this deck cannot remove the password here"))
+		return
+	}
 
 	s.uiMu.Lock()
 	defer s.uiMu.Unlock()
@@ -384,11 +497,7 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 	// Off a deck (a developer machine, a build host running tests) the settings
 	// are only saved: never a drop-in for that machine's sshd, never a command (r3).
 	deck := onDeck()
-	unit, passwords := sshUnit()
-	if setPassword && deck && !passwords {
-		fail(w, http.StatusBadRequest, errors.New("this deck's SSH takes public keys only: add a public key instead of a password"))
-		return
-	}
+	unit := sshUnit()
 
 	if setKey {
 		store := s.sshKeyStorePath()
@@ -407,7 +516,7 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 	if in.Port != nil {
 		cfg.Port = *in.Port
 	}
-	shadowStore := filepath.Join(filepath.Dir(s.sshKeyStorePath()), "ssh-shadow")
+	shadowStore := s.sshShadowStorePath()
 	if setPassword && deck {
 		if err := os.MkdirAll(filepath.Dir(shadowStore), 0o700); err != nil {
 			fail(w, http.StatusInternalServerError, errors.New("could not set root password"))
@@ -437,12 +546,30 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.HasPassword = true
 	}
-	if in.Port != nil && deck && unit == gen1SSHUnit {
-		if err := writeGen1SSHPort(cfg.Port); err != nil {
-			fail(w, http.StatusInternalServerError, errors.New("could not set the ssh port"))
+	if clearPassword {
+		cfg.HasPassword = false
+	}
+	if deck && unit == gen1SSHUnit && (in.Port != nil || setPassword || clearPassword || in.Enabled != nil && *in.Enabled) {
+		// First generation (#494): the same password as on the second generation, in EngineX's own unit.
+		store, err := s.gen1PasswordOn(r.Context(), runner, cfg)
+		if err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not activate root password"))
 			return
 		}
-		_, _ = runner(r.Context(), "systemctl", "daemon-reload")
+		if _, err := writeGen1SSHDropIn(cfg.Port, store, s.sshKeyStorePath()); err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not configure SSH"))
+			return
+		}
+		_, _ = runner(r.Context(), "systemctl", "daemon-reload") // the drop-in is ignored until reloaded
+		if clearPassword {
+			// sshd asks for no password any more once restarted below; the image's /etc/shadow comes back
+			// and the hash goes.
+			_, _ = runner(r.Context(), "sh", "-c", gen1UnbindShadow, "sh", "/etc/shadow")
+			if err := os.Remove(shadowStore); err != nil && !errors.Is(err, os.ErrNotExist) {
+				fail(w, http.StatusInternalServerError, errors.New("could not remove the root password"))
+				return
+			}
+		}
 	} else if deck && unit != gen1SSHUnit && (in.Port != nil || setPassword || in.Enabled != nil && *in.Enabled) {
 		auth := ""
 		if _, err := os.Stat(shadowStore); cfg.HasPassword && err == nil {
@@ -453,15 +580,14 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 			// Command-line options take precedence over stock 10-az0x.conf.
 			auth = " -o PasswordAuthentication=yes -o PermitRootLogin=yes"
 		}
+		// No -h: boot-activate.sh binds this deck's own host key over the firmware's shared one, where the
+		// stock config looks (#494). An -h key comes on top of the one the config names, and sshd offers
+		// clients every key it holds.
 		portDropIn := fmt.Sprintf("[Service]\nExecStart=\nExecStart=/usr/sbin/sshd -D -e -p %d%s\n", cfg.Port, auth)
-		_ = os.MkdirAll(filepath.Dir(sshPortDropInPath), 0o755)
-		if err := os.WriteFile(sshPortDropInPath, []byte(portDropIn), 0o644); err != nil {
-			// read-only /etc (2nd-gen decks): /run is honoured by systemd until reboot
-			_ = os.MkdirAll(filepath.Dir(sshRunDropInPath), 0o755)
-			if err := os.WriteFile(sshRunDropInPath, []byte(portDropIn), 0o644); err != nil {
-				fail(w, http.StatusInternalServerError, errors.New("could not configure SSH"))
-				return
-			}
+		// read-only /etc (2nd-gen decks): /run is honoured by systemd until reboot
+		if _, err := writeSSHDropIn(sshPortDropInPath, sshRunDropInPath, []byte(portDropIn)); err != nil {
+			fail(w, http.StatusInternalServerError, errors.New("could not configure SSH"))
+			return
 		}
 		_, _ = runner(r.Context(), "systemctl", "daemon-reload") // the drop-in is ignored until reloaded
 	}
@@ -482,7 +608,8 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 				_, _ = runner(r.Context(), "systemctl", "mask", "--runtime", unit)
 			}
 		}
-	} else if (in.Port != nil || setPassword) && cfg.Enabled && deck {
+	} else if (in.Port != nil || setPassword || clearPassword) && cfg.Enabled && deck {
+		// Without a key the unit's start condition now fails: removing the password stops SSH (#46).
 		_, _ = runner(r.Context(), "systemctl", "restart", unit)
 	} else if setKey && cfg.Enabled && deck {
 		// A first key lets the key-only unit start (ConditionFileNotEmpty); it
@@ -501,6 +628,7 @@ func (s *Server) handleSSHPost(w http.ResponseWriter, r *http.Request) {
 		HasPassword:      cfg.HasPassword,
 		HasAuthorizedKey: cfg.HasAuthorizedKey,
 		Running:          sshRunning(r.Context(), runner),
+		CanClearPassword: unit == gen1SSHUnit,
 	})
 }
 
@@ -1168,8 +1296,10 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	// that fails is reported (the settings are kept) instead of answering 200 with mounted: true.
 	if existingIdx >= 0 && mountedAt(list[existingIdx].MountPoint) {
 		old := list[existingIdx]
-		if err := s.unmountRemote(r.Context(), &old); err != nil && !enabled {
-			log.Printf("webui: unmount %s: %v", old.MountPoint, err)
+		if err := s.unmountRemote(r.Context(), &old); err != nil {
+			// Never stack another share on a busy mount or switch its NAS record.
+			fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+			return
 		}
 	}
 	var mountErr error
@@ -1246,7 +1376,12 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, errNASFile) // its NAS source cannot be dropped: nothing changes
 		return
 	}
-	_ = s.unmountRemote(r.Context(), &target)
+	// Keep the entry for retry on a busy mount. A userspace-only share
+	// or one already gone after a reboot can still be forgotten.
+	if err := s.unmountRemote(r.Context(), &target); err != nil && mountedAt(target.MountPoint) {
+		fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+		return
+	}
 	list = append(list[:found], list[found+1:]...)
 
 	if err := s.saveMountsLocked(list); err != nil {
@@ -1271,284 +1406,4 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respond(w, map[string]any{"ok": true, "deleted": target.ID})
-}
-
-// --------------------------------------------------------------------------
-// Automix State Machine (#114)
-// --------------------------------------------------------------------------
-
-type AutomixTrack struct {
-	ID          string  `json:"id"`
-	Title       string  `json:"title"`
-	Artist      string  `json:"artist,omitempty"`
-	Album       string  `json:"album,omitempty"`
-	DurationSec float64 `json:"durationSec"`
-	Path        string  `json:"path,omitempty"`
-	BPM         float64 `json:"bpm,omitempty"`
-}
-
-type AutomixStatus struct {
-	Enabled      bool           `json:"enabled"`
-	FadeSeconds  int            `json:"fadeSeconds"`
-	State        string         `json:"state"` // "idle", "playing", "fading", "stopped"
-	CurrentDeck  int            `json:"currentDeck"`
-	CurrentIndex int            `json:"currentIndex"`
-	CurrentTrack *AutomixTrack  `json:"currentTrack,omitempty"`
-	NextTrack    *AutomixTrack  `json:"nextTrack,omitempty"`
-	Crossfade    float64        `json:"crossfade"` // 0.0 (Deck 1) .. 1.0 (Deck 2)
-	PositionSec  float64        `json:"positionSec"`
-	Tracks       []AutomixTrack `json:"tracks"`
-}
-
-type AutomixManager struct {
-	mu           sync.Mutex
-	filePath     string
-	enabled      bool
-	fadeSeconds  int
-	state        string
-	currentDeck  int
-	currentIndex int
-	positionSec  float64
-	crossfade    float64
-	tracks       []AutomixTrack
-}
-
-func newAutomixManager(path string) *AutomixManager {
-	mgr := &AutomixManager{
-		filePath:    path,
-		enabled:     false,
-		fadeSeconds: 10,
-		state:       "idle",
-		currentDeck: 1,
-		crossfade:   0.0,
-		tracks:      []AutomixTrack{},
-	}
-	if b, err := os.ReadFile(path); err == nil {
-		var saved struct {
-			Enabled     bool           `json:"enabled"`
-			FadeSeconds int            `json:"fadeSeconds"`
-			Tracks      []AutomixTrack `json:"tracks"`
-		}
-		if err := json.Unmarshal(b, &saved); err == nil {
-			mgr.enabled = saved.Enabled
-			if saved.FadeSeconds >= 4 && saved.FadeSeconds <= 30 {
-				mgr.fadeSeconds = saved.FadeSeconds
-			}
-			mgr.tracks = saved.Tracks
-			if len(mgr.tracks) > 0 && mgr.enabled {
-				mgr.state = "playing"
-			}
-		}
-	}
-	return mgr
-}
-
-func (m *AutomixManager) saveLocked() {
-	if m.filePath == "" {
-		return
-	}
-	saved := struct {
-		Enabled     bool           `json:"enabled"`
-		FadeSeconds int            `json:"fadeSeconds"`
-		Tracks      []AutomixTrack `json:"tracks"`
-	}{
-		Enabled:     m.enabled,
-		FadeSeconds: m.fadeSeconds,
-		Tracks:      m.tracks,
-	}
-	_ = providers.SaveJSON(m.filePath, saved)
-}
-
-func (m *AutomixManager) Status() AutomixStatus {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.statusLocked()
-}
-
-func (m *AutomixManager) statusLocked() AutomixStatus {
-	var cur, next *AutomixTrack
-	if len(m.tracks) > 0 {
-		idx := m.currentIndex % len(m.tracks)
-		cur = &m.tracks[idx]
-		if len(m.tracks) > 1 {
-			nextIdx := (idx + 1) % len(m.tracks)
-			next = &m.tracks[nextIdx]
-		}
-	}
-	return AutomixStatus{
-		Enabled:      m.enabled,
-		FadeSeconds:  m.fadeSeconds,
-		State:        m.state,
-		CurrentDeck:  m.currentDeck,
-		CurrentIndex: m.currentIndex,
-		CurrentTrack: cur,
-		NextTrack:    next,
-		Crossfade:    m.crossfade,
-		PositionSec:  m.positionSec,
-		Tracks:       m.tracks,
-	}
-}
-
-func (m *AutomixManager) SetEnabled(enabled bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.enabled = enabled
-	if !enabled {
-		m.state = "stopped"
-	} else if len(m.tracks) > 0 {
-		m.state = "playing"
-	} else {
-		m.state = "idle"
-	}
-	m.saveLocked()
-}
-
-func (m *AutomixManager) SetFadeSeconds(sec int) error {
-	if sec < 4 || sec > 30 {
-		return errors.New("fadeSeconds must be between 4 and 30")
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.fadeSeconds = sec
-	m.saveLocked()
-	return nil
-}
-
-func (m *AutomixManager) SetTracks(tracks []AutomixTrack) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.tracks = tracks
-	if m.currentIndex >= len(tracks) {
-		m.currentIndex = 0
-	}
-	if len(tracks) == 0 {
-		m.state = "idle"
-	} else if m.enabled && m.state == "idle" {
-		m.state = "playing"
-	}
-	m.saveLocked()
-}
-
-// Next transitions to the next track smoothly, switching decks.
-func (m *AutomixManager) Next() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.tracks) == 0 {
-		return
-	}
-	m.currentIndex = (m.currentIndex + 1) % len(m.tracks)
-	if m.currentDeck == 1 {
-		m.currentDeck = 2
-		m.crossfade = 1.0
-	} else {
-		m.currentDeck = 1
-		m.crossfade = 0.0
-	}
-	m.positionSec = 0
-	if m.enabled {
-		m.state = "playing"
-	}
-}
-
-// Tick advances the Automix playback clock by dt seconds and handles automated crossfades.
-func (m *AutomixManager) Tick(dt float64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if !m.enabled || len(m.tracks) == 0 || m.state == "stopped" {
-		return
-	}
-	m.positionSec += dt
-	cur := m.tracks[m.currentIndex%len(m.tracks)]
-	if cur.DurationSec <= 0 {
-		return
-	}
-	remaining := cur.DurationSec - m.positionSec
-	fadeSec := float64(m.fadeSeconds)
-	if remaining <= fadeSec && remaining > 0 {
-		m.state = "fading"
-		progress := (fadeSec - remaining) / fadeSec
-		if m.currentDeck == 1 {
-			m.crossfade = progress // 0.0 -> 1.0 (towards Deck 2)
-		} else {
-			m.crossfade = 1.0 - progress // 1.0 -> 0.0 (towards Deck 1)
-		}
-	} else if remaining <= 0 {
-		// Completed song: transition to next track
-		m.currentIndex = (m.currentIndex + 1) % len(m.tracks)
-		if m.currentDeck == 1 {
-			m.currentDeck = 2
-			m.crossfade = 1.0
-		} else {
-			m.currentDeck = 1
-			m.crossfade = 0.0
-		}
-		m.positionSec = 0
-		m.state = "playing"
-	}
-}
-
-func (s *Server) automixConfigPath() string {
-	if s.cfg.StateDir != "" {
-		return filepath.Join(s.cfg.StateDir, "automix.json")
-	}
-	return filepath.Join(s.uiDir(), "automix.json")
-}
-
-func (s *Server) handleAutomix(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.handleAutomixGet(w, r)
-	case http.MethodPost:
-		s.handleAutomixPost(w, r)
-	default:
-		fail(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
-	}
-}
-
-func (s *Server) handleAutomixGet(w http.ResponseWriter, r *http.Request) {
-	if s.automix == nil {
-		s.automix = newAutomixManager(s.automixConfigPath())
-	}
-	respond(w, s.automix.Status())
-}
-
-func (s *Server) handleAutomixPost(w http.ResponseWriter, r *http.Request) {
-	if s.automix == nil {
-		s.automix = newAutomixManager(s.automixConfigPath())
-	}
-
-	var in struct {
-		Enabled     *bool          `json:"enabled"`
-		FadeSeconds *int           `json:"fadeSeconds"`
-		Tracks      []AutomixTrack `json:"tracks"`
-		Action      string         `json:"action"` // "next", "stop", "play"
-		Next        *bool          `json:"next"`
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 65536)
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
-		return
-	}
-
-	if in.FadeSeconds != nil {
-		if err := s.automix.SetFadeSeconds(*in.FadeSeconds); err != nil {
-			fail(w, http.StatusBadRequest, err)
-			return
-		}
-	}
-
-	if in.Tracks != nil {
-		s.automix.SetTracks(in.Tracks)
-	}
-
-	if in.Enabled != nil {
-		s.automix.SetEnabled(*in.Enabled)
-	}
-
-	if strings.EqualFold(in.Action, "next") || (in.Next != nil && *in.Next) {
-		s.automix.Next()
-	}
-
-	respond(w, s.automix.Status())
 }

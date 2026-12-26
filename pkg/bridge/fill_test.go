@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -466,26 +468,39 @@ func TestFillYieldsToAPlayingDeck(t *testing.T) {
 	old, oldCache := playingReadGap, fromCache
 	playingReadGap, fromCache = 10*time.Millisecond, 0 // the fixture's reads come from memory: count them all
 	defer func() { playingReadGap, fromCache = old, oldCache }()
-	run := func(active bool) time.Duration {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	// run returns how long the job took and what its own log line says of its pacing.
+	run := func(active bool) (time.Duration, string) {
 		root, snap := fillStick(t, 1)
 		bigPWV7(t, root)
 		writeSnapshot(t, root, func(*rbstate.Snapshot) {})
 		setDeck(t, active)
+		logs.Reset()
 		start := time.Now()
 		res := mustFill(t, root, FillOptions{Stage: stageOf(t, snap)})
 		if res.Staged != 1 {
 			t.Fatalf("fill: %+v", res)
 		}
-		return time.Since(start)
+		return time.Since(start), logs.String()
 	}
-	idle := run(false)
-	playing := run(true)
+	_, idle := run(false)
+	playing, paced := run(true)
 	// 600 KB in 64 KiB reads is 10 paced reads of the .2EX alone.
 	if playing < 10*playingReadGap {
 		t.Fatalf("with a deck playing the job took %s, want at least %s of pauses", playing, 10*playingReadGap)
 	}
-	if idle >= playing/2 {
-		t.Fatalf("idle %s, playing %s: the idle job paused", idle, playing)
+	left := regexp.MustCompile(`then left alone ([0-9.]+m?s)`).FindStringSubmatch(paced)
+	if left == nil {
+		t.Fatalf("with a deck playing the job counted no pauses:\n%s", paced)
+	}
+	if d, err := time.ParseDuration(left[1]); err != nil || d < 10*playingReadGap {
+		t.Fatalf("with a deck playing the stick was left alone %s, want at least %s", left[1], 10*playingReadGap)
+	}
+	// The job's count, not the clock: an idle job on a busy host takes as long as it takes.
+	if !strings.Contains(idle, "; no deck playing; ") {
+		t.Fatalf("the idle job paused:\n%s", idle)
 	}
 }
 

@@ -11,6 +11,7 @@
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "%d: %s\n", __LINE__, #x); ++failures; } } while (0)
 enum { RATE = 48000, BLOCK = 128 };
+#include "test_fx_memory.h"
 static struct sc_pfx_instance fx;
 static struct sc_pioneer_fx bank;
 
@@ -57,7 +58,7 @@ static void test_stable_at_max(void) {
     static const float times[] = {0, 0.5f, 1};
     for (unsigned kind = 0; kind < 3; ++kind)
         for (unsigned t = 0; t < 3; ++t) {
-            memset(&fx, 0, sizeof fx);
+            fresh_instance(&fx);
             float peak = 0, tail = 0;
             for (unsigned n = 0; n < 75u * RATE; n += BLOCK) {
                 float l[BLOCK], r[BLOCK];
@@ -114,7 +115,7 @@ static void test_resonance(void) {
 static void test_bass_and_loudness(void) {
     static const float params[] = {0, 0.5f, 1};
     for (unsigned p = 0; p < 3; ++p) {
-        memset(&fx, 0, sizeof fx);
+        fresh_instance(&fx);
         double bass_in = 0, bass_out = 0, low = 1e9, high = 0;
         for (unsigned n = 0; n < 8u * RATE; n += BLOCK) {
             float l[BLOCK], r[BLOCK], dry[BLOCK];
@@ -132,7 +133,7 @@ static void test_bass_and_loudness(void) {
         }
         CHECK(low > 0.60 && high < 1.25); /* within about 4 dB of the dry tone everywhere in the sweep */
 
-        memset(&fx, 0, sizeof fx);
+        fresh_instance(&fx);
         double in = 0, out = 0;
         float lp = 0;
         for (unsigned n = 0; n < 16u * RATE; n += BLOCK) {
@@ -149,7 +150,7 @@ static void test_bass_and_loudness(void) {
 
 /* Wet 0 is the untouched input; an off/on event starts from silence, not from the old sweep. */
 static void test_bypass_and_flush(void) {
-    memset(&fx, 0, sizeof fx);
+    fresh_instance(&fx);
     for (unsigned n = 0; n < RATE; n += BLOCK) {
         float l[BLOCK], r[BLOCK], dl[BLOCK], dr[BLOCK];
         for (unsigned i = 0; i < BLOCK; ++i) { dl[i] = l[i] = 0.5f * noise(); dr[i] = r[i] = 0.5f * noise(); }
@@ -173,7 +174,7 @@ static void test_bypass_and_flush(void) {
     for (unsigned u = 0; u < sizeof unknown / sizeof *unknown; ++u) {
         float l[BLOCK], r[BLOCK], d[BLOCK];
         for (unsigned i = 0; i < BLOCK; ++i) d[i] = l[i] = r[i] = 0.5f * noise();
-        memset(&fx, 0, sizeof fx);
+        fresh_instance(&fx);
         for (unsigned n = 0; n < 8; ++n) { sc_pfx_instance_prepare(&fx); sc_pfx_process(&fx, l, r, BLOCK, unknown[u], 0.5f, 0.5f, 1.0f); }
         CHECK(!memcmp(l, d, sizeof l));
     }

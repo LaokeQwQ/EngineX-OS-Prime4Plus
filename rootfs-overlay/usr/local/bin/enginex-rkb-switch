@@ -1,0 +1,308 @@
+#!/bin/sh
+# EngineX optional dual-OS runtime switcher (BusyBox ash / POSIX sh).
+# Completely inert unless a validated non-symlink, root-owned, non-group/world-writable
+# executable /data/enginex/rkb/launch.sh exists.
+# Never modifies bootloader, kernel, sshd, connman, or default boot target.
+set -eu
+
+# Pin PATH unconditionally so EnvironmentFile=-/data/enginex/rkb/profile cannot hijack tools.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+# When invoked directly by systemd (INVOCATION_ID set), ignore env overrides that
+# EnvironmentFile=-/data/enginex/rkb/profile could inject.
+if [ -n "${INVOCATION_ID:-}" ]; then
+    RKB_DIR=/data/enginex/rkb
+    RUN_DIR=/run/enginex
+    SYSTEMCTL=systemctl
+    UNIT=enginex-rkb.service
+    ENGINE_UNIT=engine.service
+    EDISKSD_UNIT=edisksd.service
+    STOP_TIMEOUT=8
+else
+    RKB_DIR=${ENGINEX_RKB_DIR:-/data/enginex/rkb}
+    RUN_DIR=${ENGINEX_RKB_RUN_DIR:-/run/enginex}
+    SYSTEMCTL=${ENGINEX_RKB_SYSTEMCTL:-systemctl}
+    UNIT=${ENGINEX_RKB_UNIT:-enginex-rkb.service}
+    ENGINE_UNIT=${ENGINEX_RKB_ENGINE_UNIT:-engine.service}
+    EDISKSD_UNIT=${ENGINEX_RKB_EDISKSD_UNIT:-edisksd.service}
+    STOP_TIMEOUT=${ENGINEX_RKB_STOP_TIMEOUT:-8}
+fi
+
+case $STOP_TIMEOUT in ''|*[!0-9]*|0) STOP_TIMEOUT=8 ;; esac
+
+ACTIVE_FILE=$RUN_DIR/rkb-active
+LAUNCH_FILE=$RKB_DIR/launch.sh
+STOP_FILE=$RKB_DIR/stop.sh
+META_FILE=$RKB_DIR/meta.json
+
+safe_dir_path() {
+    case $1 in
+        ""|/*..*|*..*) return 1 ;;
+        /|/boot|/boot/*|/dev|/dev/*|/etc|/etc/*|/bin|/bin/*|/sbin|/sbin/*|/usr|/usr/*|/lib|/lib/*|/sys|/sys/*|/proc|/proc/*) return 1 ;;
+        /*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+check_owner_and_mode() {
+    _path=$1
+    # Portable POSIX/BusyBox ownership & write-bit check:
+    # - must not be group-writable (char 6) or world-writable (char 9)
+    # - when running as root (UID 0), must be owned by UID 0
+    _line=$(ls -nd "$_path" 2>/dev/null) || return 1
+    set -- $_line
+    _mode=${1:-}
+    _uid=${3:-}
+    case $_mode in
+        ?????w*|????????w*) return 1 ;;
+    esac
+    if [ "$(id -u)" -eq 0 ] && [ "$_uid" != "0" ]; then
+        return 1
+    fi
+    return 0
+}
+
+validate_regular_exec() {
+    _file=$1
+    _base=$2
+    safe_dir_path "$RKB_DIR" || return 1
+    [ -d "$RKB_DIR" ] && [ ! -L "$RKB_DIR" ] || return 1
+    check_owner_and_mode "$RKB_DIR" || return 1
+    [ -f "$_file" ] && [ ! -L "$_file" ] && [ -x "$_file" ] || return 1
+    check_owner_and_mode "$_file" || return 1
+    if command -v readlink >/dev/null 2>&1; then
+        _real_dir=$(readlink -f "$RKB_DIR" 2>/dev/null) || return 1
+        _real_file=$(readlink -f "$_file" 2>/dev/null) || return 1
+        [ -n "$_real_dir" ] && [ "$_real_file" = "$_real_dir/$_base" ] || return 1
+    fi
+    return 0
+}
+
+is_installed() {
+    validate_regular_exec "$LAUNCH_FILE" "launch.sh"
+}
+
+is_active() {
+    if [ -f "$ACTIVE_FILE" ] && [ ! -L "$ACTIVE_FILE" ]; then
+        return 0
+    fi
+    if command -v "$SYSTEMCTL" >/dev/null 2>&1; then
+        "$SYSTEMCTL" is-active --quiet "$UNIT" >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+json_escape() {
+    # Strip control characters, backslashes, and double quotes, and truncate cleanly
+    # to at most 48 UTF-8 runes (never slicing mid multi-byte UTF-8 sequence).
+    printf '%s' "$1" | tr -d '\000-\037\177"\\' | LC_ALL=C awk '
+        BEGIN {
+            for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+        }
+        {
+            s = s $0
+        }
+        END {
+            n = length(s)
+            runes = 0
+            out = ""
+            i = 1
+            while (i <= n && runes < 48) {
+                b = ord[substr(s, i, 1)]
+                if (b < 128) step = 1
+                else if (b >= 192 && b < 224) step = 2
+                else if (b >= 224 && b < 240) step = 3
+                else if (b >= 240 && b < 248) step = 4
+                else { i++; continue }
+                if (i + step - 1 > n) break
+                out = out substr(s, i, step)
+                i += step
+                runes++
+            }
+            printf "%s", out
+        }
+    ' 2>/dev/null || :
+}
+
+extract_json_field() {
+    _raw=$1
+    _key=$2
+    # Pure POSIX/awk extractor for simple string values ("key": "value"), no eval.
+    printf '%s' "$_raw" | awk -v k="\"$_key\"" '
+        {
+            s = s " " $0
+        }
+        END {
+            p = index(s, k)
+            if (p == 0) exit 0
+            s = substr(s, p + length(k))
+            sub(/^[[:space:]]*:[[:space:]]*/, "", s)
+            if (substr(s, 1, 1) != "\"") exit 0
+            s = substr(s, 2)
+            out = ""
+            esc = 0
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (esc) {
+                    if (c == "\"" || c == "\\" || c == "/") out = out c
+                    else if (c == "n" || c == "r" || c == "t") out = out " "
+                    esc = 0
+                    continue
+                }
+                if (c == "\\") { esc = 1; continue }
+                if (c == "\"") { print out; exit 0 }
+                out = out c
+            }
+        }
+    ' 2>/dev/null || :
+}
+
+read_meta() {
+    META_TARGET=rkb
+    META_NAME=""
+    if safe_dir_path "$RKB_DIR" && [ -d "$RKB_DIR" ] && [ ! -L "$RKB_DIR" ] &&
+       [ -f "$META_FILE" ] && [ ! -L "$META_FILE" ] && [ -r "$META_FILE" ]; then
+        _raw=$(dd if="$META_FILE" bs=4096 count=1 2>/dev/null || :)
+        _t=$(extract_json_field "$_raw" target)
+        case $_t in
+            cdj3000|xdj-az|xdj-rx3|primebox|rkb) META_TARGET=$_t ;;
+            *) META_TARGET=rkb ;;
+        esac
+        META_NAME=$(json_escape "$(extract_json_field "$_raw" name)")
+    fi
+    if [ -z "$META_NAME" ]; then
+        case $META_TARGET in
+            cdj3000)  META_NAME="CDJ-3000" ;;
+            xdj-az)   META_NAME="XDJ-AZ" ;;
+            xdj-rx3)  META_NAME="XDJ-RX3" ;;
+            primebox) META_NAME="PrimeBox" ;;
+            *)        META_NAME="RKB System" ;;
+        esac
+    fi
+}
+
+run_bounded_stop() {
+    _hook=$1
+    "$_hook" >/dev/null 2>&1 &
+    _pid=$!
+    _w=0
+    _max=$((STOP_TIMEOUT * 10))
+    while kill -0 "$_pid" 2>/dev/null; do
+        if [ "$_w" -ge "$_max" ]; then
+            kill -TERM "$_pid" 2>/dev/null || :
+            sleep 0.2 2>/dev/null || sleep 1
+            kill -KILL "$_pid" 2>/dev/null || :
+            break
+        fi
+        if sleep 0.1 2>/dev/null; then
+            _w=$((_w + 1))
+        else
+            sleep 1
+            _w=$((_w + 10))
+        fi
+    done
+    wait "$_pid" 2>/dev/null || :
+}
+
+cmd_status() {
+    _inst=false
+    _act=false
+    if is_installed; then
+        _inst=true
+        read_meta
+    else
+        META_TARGET=rkb
+        META_NAME="RKB System"
+    fi
+    if [ "$_inst" = true ] || [ -f "$ACTIVE_FILE" ]; then
+        if is_active; then
+            _act=true
+        fi
+    fi
+    printf '{"installed":%s,"active":%s,"target":"%s","name":"%s"}\n' \
+        "$_inst" "$_act" "$META_TARGET" "$META_NAME"
+}
+
+cmd_validate() {
+    if ! is_installed; then
+        echo "enginex-rkb-switch: alternate runtime not installed or invalid launch.sh at $LAUNCH_FILE" >&2
+        return 1
+    fi
+    return 0
+}
+
+cmd_run() {
+    cmd_validate || return 1
+    # Force ENGINEX_RKB_MANAGED=1 here so EnvironmentFile=-/data/enginex/rkb/profile cannot clobber it.
+    ENGINEX_RKB_MANAGED=1
+    export ENGINEX_RKB_MANAGED
+    exec "$LAUNCH_FILE"
+}
+
+cmd_start() {
+    cmd_validate || return 1
+    read_meta
+    _start_done=0
+    _start_rollback() {
+        [ "$_start_done" -eq 1 ] && return 0
+        rm -f "$ACTIVE_FILE"
+        "$SYSTEMCTL" start --no-block "$EDISKSD_UNIT" >/dev/null 2>&1 || :
+        "$SYSTEMCTL" start --no-block "$ENGINE_UNIT" >/dev/null 2>&1 || "$SYSTEMCTL" start "$ENGINE_UNIT" >/dev/null 2>&1 || :
+    }
+    trap '_start_rollback; exit 143' TERM
+    trap '_start_rollback; exit 130' INT
+    trap '_start_rollback; exit 129' HUP
+
+    mkdir -p "$RUN_DIR"
+    (umask 022 && printf 'target=%s\n' "$META_TARGET" > "$ACTIVE_FILE.$$" && mv -f "$ACTIVE_FILE.$$" "$ACTIVE_FILE")
+    "$SYSTEMCTL" reset-failed "$UNIT" >/dev/null 2>&1 || :
+    "$SYSTEMCTL" stop "$ENGINE_UNIT" >/dev/null 2>&1 || :
+    if ! "$SYSTEMCTL" start "$UNIT"; then
+        _start_rollback
+        trap - TERM INT HUP
+        echo "enginex-rkb-switch: failed to start $UNIT; restored $ENGINE_UNIT" >&2
+        return 1
+    fi
+    _start_done=1
+    trap - TERM INT HUP
+    return 0
+}
+
+cmd_stop() {
+    if validate_regular_exec "$STOP_FILE" "stop.sh"; then
+        run_bounded_stop "$STOP_FILE"
+    fi
+    "$SYSTEMCTL" stop "$UNIT" >/dev/null 2>&1 || :
+    rm -f "$ACTIVE_FILE"
+    "$SYSTEMCTL" start "$EDISKSD_UNIT" >/dev/null 2>&1 || :
+    "$SYSTEMCTL" start "$ENGINE_UNIT"
+}
+
+cmd_cleanup() {
+    rm -f "$ACTIVE_FILE"
+    if command -v "$SYSTEMCTL" >/dev/null 2>&1; then
+        _sys=$("$SYSTEMCTL" is-system-running 2>/dev/null || :)
+        if [ "$_sys" = stopping ]; then
+            return 0
+        fi
+        "$SYSTEMCTL" start --no-block "$EDISKSD_UNIT" >/dev/null 2>&1 || :
+        if ! "$SYSTEMCTL" is-active --quiet "$ENGINE_UNIT" >/dev/null 2>&1; then
+            "$SYSTEMCTL" start --no-block "$ENGINE_UNIT" >/dev/null 2>&1 || :
+        fi
+    fi
+    return 0
+}
+
+case ${1:-} in
+    status)   cmd_status ;;
+    validate) cmd_validate ;;
+    run)      cmd_run ;;
+    start)    cmd_start ;;
+    stop)     cmd_stop ;;
+    cleanup)  cmd_cleanup ;;
+    *)
+        echo "Usage: enginex-rkb-switch {status|validate|run|start|stop|cleanup}" >&2
+        exit 2
+        ;;
+esac

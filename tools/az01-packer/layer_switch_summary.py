@@ -16,6 +16,9 @@ def toggles(work):
         for m in re.finditer(r"LSW T0\|(\d+)\|(\w+)\|(\d+)\|set=(\d+)\|from=(\d+)\|to=(\d+)\|cpuset=(\d+)", text):
             i, t0 = int(m[1]), int(m[3])
             before = [s for s in swaps if t0 - 900 <= s < t0]
+            if len(before) < 2:  # an overloaded host drew one picture in 0.9 s: nothing to compare this toggle with
+                print(f"{run}: toggle {i} left out, {len(before)} picture(s) in the 0.9 s before it")
+                continue
             base = statistics.median(b - a for a, b in zip(before, before[1:]))
             limit = max(2 * base, base + 10)
             last = max(s for s in swaps if s < t0)
