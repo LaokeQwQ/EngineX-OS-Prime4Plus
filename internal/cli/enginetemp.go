@@ -33,25 +33,6 @@ func cleanEngineTemp(dir, proc string, budget, minFree int64) (removed int, free
 }
 
 func cleanEngineTempAt(dir, proc string, budget, minFree int64, now time.Time) (removed int, freed int64) {
-	var c engineTempCleaner
-	return c.cleanAt(dir, proc, budget, minFree, now)
-}
-
-type engineRunID struct {
-	pid   string
-	ticks int64
-}
-
-// engineTempCleaner tracks the current Engine instance's monotonic start identity
-// across sweeps so forward CLOCK_REALTIME / /proc/stat btime jumps (NTP or SetTime
-// on RTC-less decks) never falsely classify this run's live copies as leftovers.
-type engineTempCleaner struct {
-	lastID        engineRunID
-	earliestStart time.Time
-	firstBtime    int64
-}
-
-func (c *engineTempCleaner) cleanAt(dir, proc string, budget, minFree int64, now time.Time) (removed int, freed int64) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, 0
@@ -149,8 +130,6 @@ func engineState(dir, proc string, pids []os.DirEntry) (bool, time.Time, map[str
 	openSourceBase := map[string]bool{}
 	running := false
 	unknownStart := false
-	var runID engineRunID
-	var btime int64
 	var start time.Time
 	for _, p := range pids {
 		if _, err := strconv.Atoi(p.Name()); err != nil {
@@ -163,13 +142,10 @@ func engineState(dir, proc string, pids []os.DirEntry) (bool, time.Time, map[str
 		isEngine := string(exe) == "/usr/Engine/Engine"
 		if isEngine {
 			running = true
-			t, ticks, bt := startTimeInfo(proc, base)
-			if t.IsZero() {
+			if t := startTime(proc, base); t.IsZero() {
 				unknownStart = true
 			} else if t.After(start) {
 				start = t
-				btime = bt
-				runID = engineRunID{pid: p.Name(), ticks: ticks}
 			}
 		}
 		fds, _ := os.ReadDir(filepath.Join(base, "fd"))
@@ -187,16 +163,13 @@ func engineState(dir, proc string, pids []os.DirEntry) (bool, time.Time, map[str
 	}
 	if unknownStart {
 		start = time.Time{}
-		runID = engineRunID{}
-		btime = 0
 	}
-	return running, runID, btime, start, open, openSourceBase
+	return running, start, open, openSourceBase
 }
 
-// startTimeInfo reads field 22 of <base>/stat (clock ticks after boot, USER_HZ 100)
-// and /proc/stat btime. An unreadable time returns zero (unknown), so callers fall
-// back to grace and open-fd checks.
-func startTimeInfo(proc, base string) (time.Time, int64, int64) {
+// startTime reads field 22 of <base>/stat (clock ticks after boot, USER_HZ 100).
+// An unreadable time returns zero (unknown), so callers fall back to grace and open-fd checks.
+func startTime(proc, base string) time.Time {
 	stat, _ := os.ReadFile(filepath.Join(base, "stat"))
 	sys, _ := os.ReadFile(filepath.Join(proc, "stat"))
 	var ticks, btime int64
@@ -211,15 +184,14 @@ func startTimeInfo(proc, base string) (time.Time, int64, int64) {
 		}
 	}
 	if ticks <= 0 || btime <= 0 {
-		return time.Time{}, 0, 0
+		return time.Time{}
 	}
-	return time.Unix(btime, 0).Add(time.Duration(ticks) * time.Second / 100), ticks, btime
+	return time.Unix(btime, 0).Add(time.Duration(ticks) * time.Second / 100)
 }
 
 func watchEngineTemp(ctx context.Context) {
-	var cleaner engineTempCleaner
 	for {
-		if n, freed := cleaner.cleanAt(engineTempDir, "/proc", engineTempBudget, engineTempMinFree, time.Now()); n > 0 {
+		if n, freed := cleanEngineTemp(engineTempDir, "/proc", engineTempBudget, engineTempMinFree); n > 0 {
 			log.Printf("stream-sync: removed %d unused Engine temp copies (%d MiB)", n, freed>>20)
 		}
 		select {

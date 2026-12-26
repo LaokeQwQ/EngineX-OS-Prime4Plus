@@ -72,7 +72,7 @@ func Inspect(path string) (Quality, error) {
 	count := 0
 	sr := 0
 	var totalKbps int
-	for count < trustedFrames {
+	for {
 		h, err := r.Peek(4)
 		if err == io.EOF {
 			break

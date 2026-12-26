@@ -50,10 +50,7 @@ func rbxMedia(key string) (ip string, slot byte) {
 	if !ok {
 		return key, 0
 	}
-	n, err := strconv.ParseUint(s, 10, 8)
-	if err != nil {
-		return ip, 0
-	}
+	n, _ := strconv.Atoi(s)
 	return ip, byte(n)
 }
 

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // uiViews is the deck's five Layout Manager views (#99): Engine has three and
@@ -20,7 +21,15 @@ type uiViews struct {
 	Views  map[string]map[string]any `json:"views"`
 }
 
-const viewsFile = "views.json"
+const (
+	viewsFile              = "views.json"
+	linkedViewMigratedFile = "linked-view-migrated"
+)
+
+func (s *Server) isPlayerOrUnmockedBoard() bool {
+	board := imagePrefix(deviceCompatible())
+	return board == "" || playerBoards[board]
+}
 
 // readViewsLocked must be called with uiMu held.
 func (s *Server) readViewsLocked() uiViews {
@@ -181,6 +190,7 @@ func (v uiViews) valid() error {
 
 func (s *Server) viewsGet(w http.ResponseWriter, r *http.Request) {
 	s.uiMu.Lock()
+	s.migrateLinkedViewLocked()
 	v := s.readViewsLocked()
 	s.uiMu.Unlock()
 	respond(w, v)
@@ -199,6 +209,9 @@ func (s *Server) viewsPost(w http.ResponseWriter, r *http.Request) {
 	b, _ := v.file()
 	s.uiMu.Lock()
 	err := writeAtomic(s.uiDir(), viewsFile, b)
+	if err == nil && s.isPlayerOrUnmockedBoard() && hasFourDeckWaveformConf(s.uiDir()) {
+		s.markLinkedViewMigratedLocked()
+	}
 	s.uiMu.Unlock()
 	if err != nil {
 		fail(w, 500, err)

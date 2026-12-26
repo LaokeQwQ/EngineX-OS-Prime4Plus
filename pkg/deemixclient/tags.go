@@ -29,7 +29,7 @@ func TagInPlace(path, title, artist, album string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	tmpPath := filepath.Join(filepath.Dir(path), ".part-tag-"+strconv.Itoa(os.Getpid())+"-"+strconv.FormatUint(tagInPlaceSeq.Add(1), 10)+".tmp")
+	tmpPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"."+strconv.FormatUint(tagInPlaceSeq.Add(1), 10)+".tag.tmp")
 	tagged, err := CopyTagged(path, tmpPath, title, artist, album)
 	if err != nil {
 		_ = os.Remove(tmpPath)
@@ -60,15 +60,6 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 	if title == "" {
 		return false, nil
 	}
-	kind, err := coverAudioKind(src)
-	if err != nil {
-		return false, err
-	}
-	isFLAC := kind == "flac"
-	isMP3 := kind == "mpeg" && strings.EqualFold(filepath.Ext(src), ".mp3")
-	if !isFLAC && !isMP3 {
-		return false, nil
-	}
 	f, err := os.Open(src)
 	if err != nil {
 		return false, err
@@ -92,8 +83,11 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 		}
 	case isFLAC:
 		r.Discard(4)
-		if found, err := flacHasVorbisField(r, "TITLE"); err == nil {
-			has = found
+		if blocks, err := readFLACBlocks(r); err == nil {
+			has = false
+			for _, b := range blocks {
+				has = has || (b.kind == 4 && vorbisHasField(b.data, "TITLE"))
+			}
 		}
 	case isMP3 && len(head) >= 3 && string(head[:3]) == "ID3":
 		if tag, _, err := readID3(r); err == nil {
@@ -136,8 +130,6 @@ func CopyTagged(src, dst, title, artist, album string) (bool, error) {
 	})
 }
 
-const maxFLACMetaBytes = 16 << 20
-
 type flacMeta struct {
 	kind byte
 	data []byte
@@ -146,26 +138,16 @@ type flacMeta struct {
 // readFLACBlocks reads the metadata blocks that follow the "fLaC" marker.
 func readFLACBlocks(r io.Reader) ([]flacMeta, error) {
 	var blocks []flacMeta
-	var total int64
 	for {
 		var h [4]byte
 		if _, err := io.ReadFull(r, h[:]); err != nil {
 			return nil, err
 		}
-		kind := h[0] & 0x7f
-		size := int(h[1])<<16 | int(h[2])<<8 | int(h[3])
-		if len(blocks) == 0 && (kind != 0 || size != 34) {
-			return nil, errors.New("tags: unexpected FLAC layout")
-		}
-		if total+int64(size) > maxFLACMetaBytes {
-			return nil, errors.New("tags: FLAC metadata too large")
-		}
-		total += int64(size)
-		data := make([]byte, size)
+		data := make([]byte, int(h[1])<<16|int(h[2])<<8|int(h[3]))
 		if _, err := io.ReadFull(r, data); err != nil {
 			return nil, err
 		}
-		blocks = append(blocks, flacMeta{kind, data})
+		blocks = append(blocks, flacMeta{h[0] & 0x7f, data})
 		if h[0]&0x80 != 0 {
 			break
 		}
@@ -173,81 +155,10 @@ func readFLACBlocks(r io.Reader) ([]flacMeta, error) {
 			return nil, errors.New("tags: too many FLAC metadata blocks")
 		}
 	}
+	if blocks[0].kind != 0 {
+		return nil, errors.New("tags: unexpected FLAC layout")
+	}
 	return blocks, nil
-}
-
-// flacHasVorbisField walks FLAC metadata blocks after "fLaC" and skips
-// non-VORBIS_COMMENT payloads without loading large PICTURE blocks into RAM.
-func flacHasVorbisField(r *bufio.Reader, name string) (bool, error) {
-	var total int64
-	has := false
-	for count := 0; ; {
-		var h [4]byte
-		if _, err := io.ReadFull(r, h[:]); err != nil {
-			return false, err
-		}
-		kind := h[0] & 0x7f
-		size := int(h[1])<<16 | int(h[2])<<8 | int(h[3])
-		if count == 0 && (kind != 0 || size != 34) {
-			return false, errors.New("tags: unexpected FLAC layout")
-		}
-		if total+int64(size) > maxFLACMetaBytes {
-			return false, errors.New("tags: FLAC metadata too large")
-		}
-		total += int64(size)
-		if kind == 4 && !has {
-			data := make([]byte, size)
-			if _, err := io.ReadFull(r, data); err != nil {
-				return false, err
-			}
-			has = vorbisHasField(data, name)
-		} else {
-			if _, err := r.Discard(size); err != nil {
-				return false, err
-			}
-		}
-		count++
-		if h[0]&0x80 != 0 {
-			return has, nil
-		}
-		if count >= 128 {
-			return false, errors.New("tags: too many FLAC metadata blocks")
-		}
-	}
-}
-
-// parseVorbisComments decodes the user comment strings from a VORBIS_COMMENT block.
-func parseVorbisComments(b []byte) []string {
-	next := func() ([]byte, bool) {
-		if len(b) < 4 {
-			return nil, false
-		}
-		n := int(binary.LittleEndian.Uint32(b))
-		if n < 0 || n > len(b)-4 {
-			return nil, false
-		}
-		v := b[4 : 4+n]
-		b = b[4+n:]
-		return v, true
-	}
-	if _, ok := next(); !ok || len(b) < 4 { // vendor
-		return nil
-	}
-	count := binary.LittleEndian.Uint32(b)
-	b = b[4:]
-	// Each comment needs at least a 4-byte length prefix, bounding count by len(b)/4.
-	if int64(count) > int64(len(b)/4) {
-		count = uint32(len(b) / 4)
-	}
-	out := make([]string, 0, count)
-	for ; count > 0; count-- {
-		v, ok := next()
-		if !ok {
-			break
-		}
-		out = append(out, string(v))
-	}
-	return out
 }
 
 // vorbisHasField reports whether a VORBIS_COMMENT block has a non-empty name= field.
@@ -281,9 +192,8 @@ func vorbisHasField(b []byte, name string) bool {
 	return false
 }
 
-// tagFLAC writes the file with one VORBIS_COMMENT block holding fields plus any
-// existing Vorbis comments (BPM, KEY, ISRC, REPLAYGAIN, etc.), right after
-// STREAMINFO, which must stay first. The other blocks are kept in order.
+// tagFLAC writes the file with one VORBIS_COMMENT block holding fields, right
+// after STREAMINFO, which must stay first. The other blocks are kept in order.
 func tagFLAC(in io.Reader, out io.Writer, fields [][2]string) error {
 	var magic [4]byte
 	if _, err := io.ReadFull(in, magic[:]); err != nil {
@@ -296,34 +206,21 @@ func tagFLAC(in io.Reader, out io.Writer, fields [][2]string) error {
 	if err != nil {
 		return err
 	}
-	var entries []string
-	overridden := make(map[string]bool, len(fields))
-	for _, f := range fields {
-		if f[1] != "" {
-			entries = append(entries, f[0]+"="+f[1])
-			overridden[strings.ToUpper(f[0])] = true
-		}
-	}
-	for _, b := range blocks[1:] {
-		if b.kind != 4 {
-			continue
-		}
-		for _, existing := range parseVorbisComments(b.data) {
-			if k, _, found := strings.Cut(existing, "="); found && overridden[strings.ToUpper(k)] {
-				continue
-			}
-			entries = append(entries, existing)
-		}
-	}
 	var comment []byte
 	put := func(s string) {
 		comment = binary.LittleEndian.AppendUint32(comment, uint32(len(s)))
 		comment = append(comment, s...)
 	}
 	put("EngineX")
-	comment = binary.LittleEndian.AppendUint32(comment, uint32(len(entries)))
-	for _, e := range entries {
-		put(e)
+	var kept [][2]string
+	for _, f := range fields {
+		if f[1] != "" {
+			kept = append(kept, f)
+		}
+	}
+	comment = binary.LittleEndian.AppendUint32(comment, uint32(len(kept)))
+	for _, f := range kept {
+		put(f[0] + "=" + f[1])
 	}
 	result := []flacMeta{blocks[0], {4, comment}}
 	for _, b := range blocks[1:] {
@@ -490,32 +387,10 @@ func tagSpan(f *os.File, size int64) [2]int64 {
 		}
 	case string(head) == "fLaC":
 		r.Discard(4)
-		pos := int64(4)
-		var total int64
-		for count := 0; ; {
-			var h [4]byte
-			if _, err := io.ReadFull(r, h[:]); err != nil {
-				return 0
-			}
-			kind := h[0] & 0x7f
-			size := int(h[1])<<16 | int(h[2])<<8 | int(h[3])
-			if count == 0 && (kind != 0 || size != 34) {
-				return 0
-			}
-			if total+int64(size) > maxFLACMetaBytes {
-				return 0
-			}
-			total += int64(size)
-			if _, err := r.Discard(size); err != nil {
-				return 0
-			}
-			pos += 4 + int64(size)
-			count++
-			if h[0]&0x80 != 0 {
-				return pos
-			}
-			if count >= 128 {
-				return 0
+		if blocks, err := readFLACBlocks(r); err == nil {
+			n := int64(4)
+			for _, b := range blocks {
+				n += 4 + int64(len(b.data))
 			}
 			return [2]int64{0, n}
 		}
@@ -523,14 +398,6 @@ func tagSpan(f *os.File, size int64) [2]int64 {
 		if tag, _, err := readID3(r); err == nil {
 			return [2]int64{0, 10 + int64(len(tag.frames))}
 		}
-		if string(h[:3]) != "ID3" || (h[3] != 3 && h[3] != 4) || h[5] != 0 {
-			return 0
-		}
-		size := int64(h[6]&0x7f)<<21 | int64(h[7]&0x7f)<<14 | int64(h[8]&0x7f)<<7 | int64(h[9]&0x7f)
-		if size > maxID3Tag || 10+size > st.Size() {
-			return 0
-		}
-		return 10 + size
 	}
 	return [2]int64{}
 }

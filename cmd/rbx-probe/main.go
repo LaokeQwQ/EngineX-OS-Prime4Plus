@@ -105,31 +105,21 @@ func main() {
 		fmt.Printf("rpc_src_port: %d\n", *srcPort)
 	}
 
-	playerNum := byte(min(max(*asPlayer, 0), 255))
-	var trackArg uint32
-	if *specificTrack > 0 {
-		if uint64(*specificTrack) > 1<<32-1 {
-			trackArg = 1<<32 - 1
-		} else {
-			trackArg = uint32(*specificTrack)
-		}
-	}
-
 	if *wake {
-		stopWake := wakeTargets(targets, playerNum, red)
+		stopWake := wakeTargets(targets, byte(*asPlayer), red)
 		defer stopWake()
 	}
 
 	var seenNums map[string]byte
 	if *listenDur > 0 {
-		seenNums = probeUDPPassive(targets, *listenDur, playerNum, red)
+		seenNums = probeUDPPassive(targets, *listenDur, byte(*asPlayer), red)
 	}
 
 	for _, ip := range targets {
 		fmt.Printf("\n========================================\n")
 		fmt.Printf("TARGET: %s\n", red.ip(ip))
 		fmt.Printf("========================================\n")
-		paths := probeDBServer(ip, playerNum, *maxTracks, trackArg, *timeout, seenNums[ip.String()] == 0, red)
+		paths := probeDBServer(ip, byte(*asPlayer), *maxTracks, uint32(*specificTrack), *timeout, seenNums[ip.String()] == 0, red)
 		probeNFS(ip, paths, *srcPort, *timeout, red)
 	}
 }
@@ -247,21 +237,19 @@ func replaceCaseInsensitive(s, old, repl string) string {
 	if old == "" {
 		return s
 	}
-	sr := []rune(s)
-	n := len([]rune(old))
-	if n > len(sr) {
-		return s
-	}
+	lo := strings.ToLower(s)
+	lold := strings.ToLower(old)
 	var out strings.Builder
-	out.Grow(len(s))
-	for i := 0; i < len(sr); {
-		if i+n <= len(sr) && strings.EqualFold(string(sr[i:i+n]), old) {
-			out.WriteString(repl)
-			i += n
-			continue
+	i := 0
+	for {
+		idx := strings.Index(lo[i:], lold)
+		if idx < 0 {
+			out.WriteString(s[i:])
+			break
 		}
-		out.WriteRune(sr[i])
-		i++
+		out.WriteString(s[i : i+idx])
+		out.WriteString(repl)
+		i += idx + len(lold)
 	}
 	return out.String()
 }
@@ -768,12 +756,7 @@ func encodeDBReq(tx uint32, kind uint16, args ...dbField) []byte {
 			_ = binary.Write(&b, binary.BigEndian, a.num)
 		case 0x02:
 			u := utf16.Encode([]rune(a.str))
-			var cu uint32
-			if uint64(len(u))+1 > 1<<32-1 {
-				cu = 1<<32 - 1
-			} else {
-				cu = uint32(len(u) + 1)
-			}
+			cu := uint32(len(u) + 1)
 			b.WriteByte(0x26)
 			_ = binary.Write(&b, binary.BigEndian, cu)
 			for _, v := range u {
@@ -782,15 +765,8 @@ func encodeDBReq(tx uint32, kind uint16, args ...dbField) []byte {
 			b.Write([]byte{0, 0})
 		case 0x03:
 			b.WriteByte(0x14)
-			var bl uint32
-			blob := a.blob
-			if uint64(len(blob)) > 1<<32-1 {
-				bl = 1<<32 - 1
-			} else {
-				bl = uint32(len(blob))
-			}
-			_ = binary.Write(&b, binary.BigEndian, bl)
-			b.Write(blob)
+			_ = binary.Write(&b, binary.BigEndian, uint32(len(a.blob)))
+			b.Write(a.blob)
 		}
 	}
 	return b.Bytes()
@@ -1772,15 +1748,9 @@ func (x *xdrBuf) u32(v uint32) *xdrBuf {
 }
 
 func (x *xdrBuf) opaque(b []byte) *xdrBuf {
-	var bl uint32
-	if uint64(len(b)) > 1<<32-1 {
-		bl = 1<<32 - 1
-	} else {
-		bl = uint32(len(b))
-	}
-	x.u32(bl)
+	x.u32(uint32(len(b)))
 	x.Write(b)
-	x.Write(make([]byte, (4-int(bl%4))%4))
+	x.Write(make([]byte, (4-len(b)%4)%4))
 	return x
 }
 

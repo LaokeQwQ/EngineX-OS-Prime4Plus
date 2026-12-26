@@ -2,7 +2,6 @@
 package deezer
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/cipher"
@@ -19,7 +18,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/redirect"
@@ -30,15 +28,6 @@ const (
 	deezerGW  = "https://www.deezer.com/ajax/gw-light.php"
 	userAgent = "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
 )
-
-// ErrSessionExpired marks errors indicating a cached Deezer session token or license
-// token is no longer accepted and warrants a fresh Login.
-var ErrSessionExpired = errors.New("deezer: session expired")
-
-// IsAuthError reports whether err indicates an expired or rejected Deezer session.
-func IsAuthError(err error) bool {
-	return errors.Is(err, ErrSessionExpired)
-}
 
 var arlRe = regexp.MustCompile(`^[0-9a-fA-F]{120,300}$`)
 
@@ -53,13 +42,6 @@ type Session struct {
 	UserName     string
 	Lossless     bool
 	HQ           bool
-}
-
-// CloseIdleConnections releases idle HTTP connections owned by this session.
-func (s *Session) CloseIdleConnections() {
-	if s != nil && s.hc != nil {
-		s.hc.CloseIdleConnections()
-	}
 }
 
 func Login(ctx context.Context, arl string) (*Session, error) {
@@ -188,9 +170,6 @@ func (s *Session) DownloadTrack(ctx context.Context, trackID, dst string, opts D
 	sngID, token := song.Results.SNGID.String(), song.Results.TrackToken
 	try := func(sngID, token string) (string, error) {
 		if token == "" || sngID == "" {
-			if len(song.Error) > 0 && string(song.Error) != "[]" && string(song.Error) != "{}" && string(song.Error) != "null" {
-				return "", fmt.Errorf("deezer: no track token: %w", ErrSessionExpired)
-			}
 			return "", errors.New("deezer: no track token")
 		}
 		srcURL, format, err := s.mediaURL(ctx, token, opts)
@@ -260,15 +239,10 @@ func (s *Session) mediaURL(ctx context.Context, trackToken string, opts Download
 			}
 		}
 		if len(d.Errors) > 0 {
-			msg := d.Errors[0].Message
-			lower := strings.ToLower(msg)
-			if strings.Contains(lower, "token") || strings.Contains(lower, "license") || strings.Contains(lower, "auth") || strings.Contains(lower, "expired") || strings.Contains(lower, "unauthorized") {
-				return "", "", fmt.Errorf("deezer media: %s: %w", msg, ErrSessionExpired)
-			}
-			return "", "", fmt.Errorf("deezer media: %s", msg)
+			return "", "", fmt.Errorf("deezer media: %s", d.Errors[0].Message)
 		}
 	}
-	return "", "", fmt.Errorf("deezer media: no source (ARL lacks rights?): %w", ErrSessionExpired)
+	return "", "", errors.New("deezer media: no source (ARL lacks rights?)")
 }
 
 func blowfishKey(sngID string) []byte {
@@ -434,31 +408,21 @@ func decryptStripe(r io.Reader, w io.Writer, key []byte) error {
 	if err != nil {
 		return err
 	}
-	bw := bufio.NewWriterSize(w, 64<<10)
 	iv := []byte{0, 1, 2, 3, 4, 5, 6, 7}
-	dec := cipher.NewCBCDecrypter(bf, iv)
-	setIV, canResetIV := dec.(interface{ SetIV([]byte) })
 	buf := make([]byte, 2048)
 	for i := 0; ; i++ {
 		n, err := io.ReadFull(r, buf)
 		if n > 0 {
 			chunk := buf[:n]
 			if i%3 == 0 && n == 2048 {
-				if i > 0 {
-					if canResetIV {
-						setIV.SetIV(iv)
-					} else {
-						dec = cipher.NewCBCDecrypter(bf, iv)
-					}
-				}
-				dec.CryptBlocks(chunk, chunk)
+				cipher.NewCBCDecrypter(bf, iv).CryptBlocks(chunk, chunk)
 			}
-			if _, werr := bw.Write(chunk); werr != nil {
+			if _, werr := w.Write(chunk); werr != nil {
 				return werr
 			}
 		}
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
-			return bw.Flush()
+			return nil
 		}
 		if err != nil {
 			return err

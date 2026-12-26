@@ -232,15 +232,20 @@ func TestPartial248Listings(t *testing.T) {
 func TestPartial248ChartsAfterPlaylists(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/my/playlists/" {
-			io.WriteString(w, `{"results":[{"id":1,"name":"Mine"}]}`)
+			if r.URL.Query().Get("page") == "2" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			io.WriteString(w, `{"results":[{"id":1,"name":"Mine"}],"next":"/my/playlists/?page=2","count":60}`)
 			return
 		}
-		w.WriteHeader(http.StatusServiceUnavailable)
+		t.Errorf("unexpected request to %s when user has own playlists", r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
 	b := &Beatport{BaseURL: srv.URL, loaded: true, tok: BeatportToken{Access: "fixture"}}
 	lists, err := b.Playlists(context.Background())
 	if len(lists) != 1 || lists[0].ID != "1" || !errors.Is(err, StatusError(503)) {
-		t.Fatalf("prefix=%v err=%v; want own playlist and charts error", lists, err)
+		t.Fatalf("prefix=%v err=%v; want own playlist and page-2 error", lists, err)
 	}
 }

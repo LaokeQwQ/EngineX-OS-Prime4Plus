@@ -236,7 +236,7 @@ func (a *darwinAPI) queryInterface(service uint32) (*darwinCOM, error) {
 		return nil, err
 	}
 	defer a.cfRelease(pluginID)
-	interfaceID, err := a.uuid("8FDB8455-74A6-11D6-97B1-003065D3608E") // kIOUSBInterfaceInterfaceID190
+	interfaceID, err := a.uuid("4923AC4C-4896-11D5-9208-000A27801E86")
 	if err != nil {
 		return nil, err
 	}
@@ -255,14 +255,6 @@ func (a *darwinAPI) queryInterface(service uint32) (*darwinCOM, error) {
 	var iface *darwinCOM
 	lo, hi := uuidWords(a.uuidBytes(interfaceID))
 	status := query(plugin, lo, hi, &iface)
-	if status != 0 {
-		fallbackID, ferr := a.uuid("4923AC4C-4896-11D5-9208-000A27801E86") // kIOUSBInterfaceInterfaceID182
-		if ferr == nil {
-			defer a.cfRelease(fallbackID)
-			lo, hi = uuidWords(a.uuidBytes(fallbackID))
-			status = query(plugin, lo, hi, &iface)
-		}
-	}
 	if status != 0 {
 		return nil, fault("QueryInterface", Binding, false, fmt.Errorf("HRESULT 0x%08x", uint32(status)))
 	}
@@ -705,11 +697,7 @@ func (d *darwinDevice) Control(parent context.Context, typ, request uint8, value
 
 func (d *darwinDevice) resetPipe(pipe uint8, op string) error {
 	var clear func(*darwinCOM, uint8) int32
-	slot := d.object.Table[45] // ClearPipeStallBothEnds (IOUSBInterfaceInterface190)
-	if slot == 0 {
-		slot = d.object.Table[30] // ClearPipeStall fallback (IOUSBInterfaceInterface182)
-	}
-	purego.RegisterFunc(&clear, slot)
+	purego.RegisterFunc(&clear, d.object.Table[30])
 	return darwinError(op, clear(d.object, pipe), false)
 }
 func (d *darwinDevice) ClearHalt(parent context.Context, ep uint8) error {

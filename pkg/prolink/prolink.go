@@ -280,12 +280,7 @@ func ParsePacket(b []byte, port int, remote net.IP) (Device, error) {
 		}
 		// 0xb4 is not a timestamp (0xb7 is CDJ-3000 media presence).
 		if d.Beat > 0 && d.BPM > 0 {
-			ms := float64(d.Beat-1) * 60000.0 / d.BPM
-			if ms >= math.MaxUint32 {
-				d.PlayPositionMS = math.MaxUint32
-			} else if ms > 0 {
-				d.PlayPositionMS = uint32(ms)
-			}
+			d.PlayPositionMS = uint32(float64(d.Beat-1) * 60000.0 / d.BPM)
 		}
 		d.BeatPhase = deviceBeatPhase(d)
 	default:
@@ -326,25 +321,25 @@ func ExtractANLZ(a *rekordbox.Analysis) (waveform [][3]byte, beats []BeatGridPoi
 	if a.DurationMS > 0 && (wave == nil || wave.Tag != "PWV7" && wave.Tag != "PWV5" && wave.Tag != "PWV3") {
 		durationMS = a.DurationMS
 	}
-	if wave != nil && uint64(wave.EntryBytes) <= uint64(len(wave.Data)) {
-		total := uint64(len(wave.Data)) / uint64(wave.EntryBytes)
+	if wave != nil && int(wave.EntryBytes) <= len(wave.Data) {
+		total := len(wave.Data) / int(wave.EntryBytes)
 		if total <= 256 {
-			waveform = make([][3]byte, int(total))
-			for i := 0; i < int(total); i++ {
+			waveform = make([][3]byte, total)
+			for i := 0; i < total; i++ {
 				waveform[i] = enginedb.WaveRGB(*wave, i)
 			}
 		} else {
 			const bins = 256
 			waveform = make([][3]byte, bins)
 			for i := 0; i < bins; i++ {
-				lo := uint64(i) * total / bins
-				hi := uint64(i+1) * total / bins
+				lo := i * total / bins
+				hi := (i + 1) * total / bins
 				if hi <= lo {
 					hi = lo + 1
 				}
 				var peak [3]byte
 				for j := lo; j < hi && j < total; j++ {
-					col := enginedb.WaveRGB(*wave, int(j))
+					col := enginedb.WaveRGB(*wave, j)
 					if col[0] > peak[0] {
 						peak[0] = col[0]
 					}
@@ -380,12 +375,8 @@ func ComputeDeckSync(d, master Device) DeckSyncInfo {
 	if effBPM <= 0 {
 		return DeckSyncInfo{MasterNumber: master.Number}
 	}
-	dBPM := d.EffectiveBPM
-	if dBPM <= 0 {
-		dBPM = d.BPM
-	}
 	masterBeatMS := 60000.0 / effBPM
-	bpmDelta := dBPM - effBPM
+	bpmDelta := d.EffectiveBPM - master.EffectiveBPM
 	dPhase := d.BeatPhase
 	if dPhase == 0 && d.PlayPositionMS > 0 {
 		dPhase = deviceBeatPhase(d)
@@ -426,7 +417,7 @@ func BuildSnapshot(devices []Device) Snapshot {
 		if d.LastSeen.IsZero() || now.Sub(d.LastSeen) <= DeviceTimeout {
 			d.BeatPhase = deviceBeatPhase(d)
 			active = append(active, d)
-			if d.Master && (masterDev == nil || d.Number < masterDev.Number || (d.Number == masterDev.Number && d.Address < masterDev.Address)) {
+			if d.Master && masterDev == nil {
 				dCopy := d
 				masterDev = &dCopy
 			}
@@ -480,8 +471,6 @@ type cachedTrack struct {
 type Discovery struct {
 	mu         sync.RWMutex
 	devices    map[string]Device
-	seq        uint64
-	devSeq     map[string]uint64
 	anlzRoot   string
 	resolver   func(Device) (*rekordbox.Analysis, string, string)
 	trackCache map[string]cachedTrack
@@ -552,7 +541,6 @@ func (d *Discovery) hostIP(n byte) net.IP {
 func NewDiscovery() *Discovery {
 	return &Discovery{
 		devices:    map[string]Device{},
-		devSeq:     map[string]uint64{},
 		trackCache: map[string]cachedTrack{},
 	}
 }
@@ -673,47 +661,10 @@ func (d *Discovery) defaultResolve(device Device) (*rekordbox.Analysis, string, 
 	return defaultResolveWithRoot(d.anlzRoot, device)
 }
 
-func applyDeviceBeatPos(device *Device) {
-	if !device.PrecisePosition && device.Beat > 0 {
-		// Unsigned 64-bit check prevents 32-bit ARM negative wrap when Beat >= 0x80000001.
-		idx := uint64(device.Beat - 1)
-		if idx < uint64(len(device.fullBeats)) {
-			device.PlayPositionMS = device.fullBeats[int(idx)].TimeMS
-		} else if idx < uint64(len(device.Beats)) {
-			device.PlayPositionMS = device.Beats[int(idx)].TimeMS
-		}
-	}
-	device.BeatPhase = deviceBeatPhase(*device)
-}
-
-func applyCachedTrack(device *Device, cached cachedTrack) {
-	if len(device.Waveform) == 0 {
-		device.Waveform = cached.waveform
-	}
-	if len(device.Beats) == 0 {
-		device.Beats = cached.beats
-	}
-	if len(device.fullBeats) == 0 && cached.analysis != nil {
-		device.fullBeats = cached.analysis.Beats
-	}
-	if device.DurationMS == 0 {
-		device.DurationMS = cached.durationMS
-	}
-	if device.Title == "" {
-		device.Title = cached.title
-	}
-	if device.Artist == "" {
-		device.Artist = cached.artist
-	}
-}
-
 func (d *Discovery) Observe(device Device) Device {
 	d.mu.Lock()
 	if d.devices == nil {
 		d.devices = map[string]Device{}
-	}
-	if d.devSeq == nil {
-		d.devSeq = map[string]uint64{}
 	}
 	now := time.Now()
 	d.prune(now)
@@ -731,7 +682,6 @@ func (d *Discovery) Observe(device Device) Device {
 		if device.PacketType == 0x28 {
 			// Beat packets carry tempo/bar phase, not status flags or track position.
 			device.Master, device.Sync, device.OnAir = old.Master, old.Sync, old.OnAir
-			device.BPMSync, device.MasterHandoff, device.PlayState1 = old.BPMSync, old.MasterHandoff, old.PlayState1
 			device.Beat, device.PlayPositionMS = old.Beat, old.PlayPositionMS
 			device.PrecisePosition, device.lastPrecise = old.PrecisePosition, old.lastPrecise
 		}
@@ -767,7 +717,6 @@ func (d *Discovery) Observe(device Device) Device {
 		}
 		if device.PacketType == 0x0b {
 			device.Master, device.Sync, device.OnAir = old.Master, old.Sync, old.OnAir
-			device.BPMSync, device.MasterHandoff, device.PlayState1 = old.BPMSync, old.MasterHandoff, old.PlayState1
 			if device.Beat == 0 {
 				device.Beat = old.Beat
 			}
@@ -794,9 +743,7 @@ func (d *Discovery) Observe(device Device) Device {
 				device.lastPrecise = device.LastSeen
 			}
 		}
-		if device.PacketType != 0x0b && old.PrecisePosition && now.Sub(old.lastPrecise) <= time.Second &&
-			!(device.PacketType == 0x0a && device.TrackID == 0) &&
-			(device.TrackID == 0 || old.TrackID == 0 || device.TrackID == old.TrackID) {
+		if device.PacketType != 0x0b && old.PrecisePosition && now.Sub(old.lastPrecise) <= time.Second && (device.TrackID == 0 || old.TrackID == 0 || device.TrackID == old.TrackID) {
 			device.PlayPositionMS = old.PlayPositionMS
 			device.PrecisePosition = true
 			device.lastPrecise = old.lastPrecise
@@ -832,15 +779,6 @@ func (d *Discovery) Observe(device Device) Device {
 			if !device.Sync {
 				device.Sync = old.Sync
 			}
-			if !device.BPMSync {
-				device.BPMSync = old.BPMSync
-			}
-			if device.MasterHandoff == 0 {
-				device.MasterHandoff = old.MasterHandoff
-			}
-			if device.PlayState1 == 0 {
-				device.PlayState1 = old.PlayState1
-			}
 		}
 	}
 
@@ -869,12 +807,27 @@ func (d *Discovery) Observe(device Device) Device {
 			cacheKey += ":" + d.media.MediaIdentity(device, host)
 		}
 		// Only full status packets need to probe for a replacement medium. Beat,
-		// keepalive and 30ms position packets reuse the matching local generation
-		// and never block UDP reception waiting on remote NFS resolution.
+		// keepalive and 30ms position packets reuse the matching local generation.
 		if cached, ok := d.trackCache[cacheKey]; ok && (!mediaOn || device.PacketType != 0x0a) {
-			applyCachedTrack(&device, cached)
-		} else if (d.resolver != nil || d.anlzRoot != "" || d.media != nil) &&
-			device.PacketType != 0x0b && device.PacketType != 0x28 && device.PacketType != 0x06 {
+			if len(device.Waveform) == 0 {
+				device.Waveform = cached.waveform
+			}
+			if len(device.Beats) == 0 {
+				device.Beats = cached.beats
+			}
+			if len(device.fullBeats) == 0 && cached.analysis != nil {
+				device.fullBeats = cached.analysis.Beats
+			}
+			if device.DurationMS == 0 {
+				device.DurationMS = cached.durationMS
+			}
+			if device.Title == "" {
+				device.Title = cached.title
+			}
+			if device.Artist == "" {
+				device.Artist = cached.artist
+			}
+		} else if d.resolver != nil || d.anlzRoot != "" || d.media != nil {
 			needsResolve = true
 			resolver = d.resolver
 			anlzRoot = d.anlzRoot
@@ -884,18 +837,10 @@ func (d *Discovery) Observe(device Device) Device {
 	}
 
 	if needsResolve {
-		applyDeviceBeatPos(&device)
-		d.seq++
-		mySeq := d.seq
-		d.devices[key] = device
-		d.devSeq[key] = mySeq
-
 		flightKey := fmt.Sprintf("%s:%d:%d:%d", host, device.SourcePlayer, device.SourceSlot, device.TrackID)
 		if d.resolving == nil {
 			d.resolving = make(map[string]chan struct{})
 		}
-		var resolvedEntry cachedTrack
-		var haveResolved bool
 		if wait, inflight := d.resolving[flightKey]; inflight {
 			d.mu.Unlock()
 			<-wait
@@ -904,9 +849,24 @@ func (d *Discovery) Observe(device Device) Device {
 				cacheKey = fmt.Sprintf("%s:%d:%d:%d:%s", host, device.SourcePlayer, device.SourceSlot, device.TrackID, media.MediaIdentity(device, host))
 			}
 			if cached, ok := d.trackCache[cacheKey]; ok {
-				resolvedEntry = cached
-				haveResolved = true
-				applyCachedTrack(&device, cached)
+				if len(device.Waveform) == 0 {
+					device.Waveform = cached.waveform
+				}
+				if len(device.Beats) == 0 {
+					device.Beats = cached.beats
+				}
+				if len(device.fullBeats) == 0 && cached.analysis != nil {
+					device.fullBeats = cached.analysis.Beats
+				}
+				if device.DurationMS == 0 {
+					device.DurationMS = cached.durationMS
+				}
+				if device.Title == "" {
+					device.Title = cached.title
+				}
+				if device.Artist == "" {
+					device.Artist = cached.artist
+				}
 			}
 		} else {
 			wait := make(chan struct{})
@@ -915,27 +875,16 @@ func (d *Discovery) Observe(device Device) Device {
 
 			var anlz *rekordbox.Analysis
 			var title, artist string
-			func() {
-				defer func() {
-					if p := recover(); p != nil {
-						d.mu.Lock()
-						delete(d.resolving, flightKey)
-						close(wait)
-						d.mu.Unlock()
-						panic(p)
-					}
-				}()
-				if resolver != nil {
-					anlz, title, artist = resolver(device)
-				} else {
-					if media != nil {
-						anlz, title, artist = media.resolve(device, host)
-					}
-					if anlz == nil && title == "" && anlzRoot != "" {
-						anlz, title, artist = defaultResolveWithRoot(anlzRoot, device)
-					}
+			if resolver != nil {
+				anlz, title, artist = resolver(device)
+			} else {
+				if media != nil {
+					anlz, title, artist = media.resolve(device, host)
 				}
-			}()
+				if anlz == nil && title == "" && anlzRoot != "" {
+					anlz, title, artist = defaultResolveWithRoot(anlzRoot, device)
+				}
+			}
 			var wf [][3]byte
 			var bts []BeatGridPoint
 			var dur uint32
@@ -970,28 +919,37 @@ func (d *Discovery) Observe(device Device) Device {
 				d.trackKeys = append(d.trackKeys, cacheKey)
 			}
 			d.trackCache[cacheKey] = entry
-			resolvedEntry = entry
-			haveResolved = true
-			applyCachedTrack(&device, entry)
-		}
-
-		applyDeviceBeatPos(&device)
-		if d.devSeq[key] == mySeq {
-			d.devices[key] = device
-		} else if haveResolved {
-			if cur, ok := d.devices[key]; ok && cur.TrackID == device.TrackID && cur.SourcePlayer == device.SourcePlayer && cur.SourceSlot == device.SourceSlot {
-				applyCachedTrack(&cur, resolvedEntry)
-				applyDeviceBeatPos(&cur)
-				d.devices[key] = cur
+			if len(device.Waveform) == 0 {
+				device.Waveform = wf
+			}
+			if len(device.Beats) == 0 {
+				device.Beats = bts
+			}
+			if len(device.fullBeats) == 0 && anlz != nil {
+				device.fullBeats = anlz.Beats
+			}
+			if device.DurationMS == 0 {
+				device.DurationMS = dur
+			}
+			if device.Title == "" {
+				device.Title = title
+			}
+			if device.Artist == "" {
+				device.Artist = artist
 			}
 		}
-		d.mu.Unlock()
-		return device
 	}
 
-	applyDeviceBeatPos(&device)
-	d.seq++
-	d.devSeq[key] = d.seq
+	if !device.PrecisePosition && device.Beat > 0 {
+		idx := int(device.Beat - 1)
+		if idx < len(device.fullBeats) {
+			device.PlayPositionMS = device.fullBeats[idx].TimeMS
+		} else if idx < len(device.Beats) {
+			device.PlayPositionMS = device.Beats[idx].TimeMS
+		}
+	}
+	device.BeatPhase = deviceBeatPhase(device)
+
 	d.devices[key] = device
 	d.mu.Unlock()
 	return device
@@ -1015,7 +973,6 @@ func (d *Discovery) prune(now time.Time) {
 	for key, device := range d.devices {
 		if now.Sub(device.LastSeen) > DeviceTimeout {
 			delete(d.devices, key)
-			delete(d.devSeq, key)
 		}
 	}
 }

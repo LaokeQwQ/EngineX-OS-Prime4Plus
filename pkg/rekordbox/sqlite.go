@@ -345,8 +345,10 @@ func parseSQLiteCue(r sqlRecordLike) (Cue, bool) {
 						loop = true
 						endMS = timeMS + 1
 					} else {
-						loop = true
+						endMS = 0
 					}
+				} else {
+					loop = true
 				}
 			}
 		}
@@ -687,10 +689,6 @@ func buildOneLibraryTrack(values []driver.Value, p contentProjection, lookups ma
 	} else if fsz := driverDecimalAt(values, p.fileSize); fsz > 0 && fsz < 0x1p63 {
 		fileSize = int64(fsz)
 	}
-	duration := driverDecimalAt(values, p.length)
-	if math.IsNaN(duration) || math.IsInf(duration, 0) || duration < 0 {
-		duration = 0
-	}
 	t := Track{
 		ID:           driverNumAt(values, p.id),
 		Path:         path,
@@ -704,7 +702,7 @@ func buildOneLibraryTrack(values []driver.Value, p contentProjection, lookups ma
 		Label:        lookups["label"][driverNumAt(values, p.labelID)],
 		Key:          key,
 		BPM:          bpm,
-		Duration:     duration,
+		Duration:     driverDecimalAt(values, p.length),
 		SampleRate:   int(driverNumAt(values, p.sampleRate)),
 		BitDepth:     int(driverNumAt(values, p.bitDepth)),
 		Bitrate:      int(driverNumAt(values, p.bitRate)),
@@ -1000,27 +998,24 @@ func driverDecimalAt(values []driver.Value, index int) float64 {
 }
 
 func driverDecimal(v driver.Value) float64 {
-	var f float64
 	switch x := v.(type) {
 	case int64:
-		f = float64(x)
+		return float64(x)
 	case int:
-		f = float64(x)
+		return float64(x)
 	case uint64:
-		f = float64(x)
+		return float64(x)
 	case float64:
-		f = x
+		return x
 	case []byte:
-		f, _ = strconv.ParseFloat(string(x), 64)
+		f, _ := strconv.ParseFloat(string(x), 64)
+		return f
 	case string:
-		f, _ = strconv.ParseFloat(x, 64)
+		f, _ := strconv.ParseFloat(x, 64)
+		return f
 	default:
 		return 0
 	}
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return 0
-	}
-	return f
 }
 
 func parseContentBPM(values []driver.Value, p contentProjection) float64 {
@@ -1032,7 +1027,7 @@ func parseContentBPM(values []driver.Value, p contentProjection) float64 {
 			return float64(iv) / 100
 		}
 		fv := driverDecimalAt(values, p.bpmX100)
-		if math.IsNaN(fv) || math.IsInf(fv, 0) || fv <= 0 || fv == 0x7fffffff || fv == 0xffffffff {
+		if fv <= 0 || fv == 0x7fffffff || fv == 0xffffffff {
 			return 0
 		}
 		return fv / 100
@@ -1041,9 +1036,6 @@ func parseContentBPM(values []driver.Value, p contentProjection) float64 {
 		return 0
 	}
 	bpm := driverDecimalAt(values, p.bpm)
-	if math.IsNaN(bpm) || math.IsInf(bpm, 0) || bpm <= 0 {
-		return 0
-	}
 	if bpm > 1000 {
 		bpm /= 100
 	}

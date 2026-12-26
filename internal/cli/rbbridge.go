@@ -56,6 +56,7 @@ func RBBridge(args []string, stdout io.Writer) error {
 func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("rb-bridge", flag.ContinueOnError)
 	mount := fs.String("mount-path", "", "mounted USB/export root")
+	verifyANLZ := fs.Bool("verify-anlz", false, "silent settled-volume ANLZ verification with --import-path")
 	importPath := fs.String("import-path", "", "finish the first import a --mount-path run left on this volume, after its mount (#301)")
 	remount := fs.String("remount", "", "after the deck UI ejects this volume to publish its import, mount it again through edisksd (#301)")
 	link := fs.Bool("prolink", false, "listen for Rekordbox / Pro DJ Link announcements and player status")
@@ -104,7 +105,7 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 			return runRemount(ctx, *remount)
 		}
 		importSettings = *uiSettings
-		return runImportJob(ctx, *importPath)
+		return importJob(ctx, *importPath, *verifyANLZ)
 	}
 	if !*link && *mount == "" {
 		fs.Usage()
@@ -146,19 +147,14 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		rep := newDriveReporter(*mount)
 		rep.Start()
 		started := false
-		var smartMatch uint32
-		if uint64(*smart) > 1<<32-1 {
-			smartMatch = 1<<32 - 1
-		} else {
-			smartMatch = uint32(*smart)
-		}
 		opts := bridge.MountOptions{
-			Full:       *full,
-			OnDemand:   rbOnDemandEnabled(),
-			SmartMatch: smartMatch,
-			Settings:   *uiSettings,
-			Publish:    takePublishMark(*mount),
-			Progress:   func(done, total int) { rep.Report(done, total, false) },
+			StartVerification: func() error { return startVerify(*mount) },
+			Full:              *full,
+			OnDemand:          rbOnDemandEnabled(),
+			SmartMatch:        uint32(*smart),
+			Settings:          *uiSettings,
+			Publish:           takePublishMark(*mount),
+			Progress:          func(done, total int) { rep.Report(done, total, false) },
 			// Before the window does anything that can take long: a window the hook kills has
 			// still left the job running (the 2026-11-24 deck test).
 			StartBackground: func() error {

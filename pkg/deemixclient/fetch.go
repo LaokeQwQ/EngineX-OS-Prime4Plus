@@ -113,13 +113,9 @@ func chmodPerm(path string, mode os.FileMode) error {
 
 // removeOtherFormats keeps only keep among name's audio extensions so Cached always finds the latest download.
 func (c *Client) removeOtherFormats(name, keep string) {
-	if badName(name) || strings.Contains(name, "..") {
-		return
-	}
-	baseDir := filepath.Clean(c.DownloadDir)
 	for _, ext := range []string{".flac", ".mp3", ".mp4", ".ogg"} {
-		other := filepath.Clean(filepath.Join(baseDir, name+ext))
-		if !strings.HasPrefix(other, baseDir+string(filepath.Separator)) || other == filepath.Clean(keep) {
+		other := filepath.Join(c.DownloadDir, name+ext)
+		if other == keep {
 			continue
 		}
 		if os.Remove(other) == nil {
@@ -159,21 +155,16 @@ func (c *Client) Cached(name string) *Download {
 }
 
 func (c *Client) cachedLookup(name string) *Download {
-	if badName(name) || strings.Contains(name, "..") {
+	if badName(name) {
 		return nil
 	}
-	baseDir := filepath.Clean(c.DownloadDir)
 	for _, ext := range []string{".flac", ".mp3"} {
-		cand := filepath.Clean(filepath.Join(baseDir, name+ext))
-		if !strings.HasPrefix(cand, baseDir+string(filepath.Separator)) {
-			continue
-		}
-		if dl, err := c.accept(cand); err == nil {
+		if dl, err := c.accept(filepath.Join(c.DownloadDir, name+ext)); err == nil {
 			return dl
 		}
 	}
-	path := filepath.Clean(filepath.Join(baseDir, name+".mp4"))
-	if strings.HasPrefix(path, baseDir+string(filepath.Separator)) && isMP4(path) {
+	path := filepath.Join(c.DownloadDir, name+".mp4")
+	if isMP4(path) {
 		return &Download{Path: path, Quality: Quality{Label: "[AAC]", Format: "mp4"}}
 	}
 
@@ -181,14 +172,7 @@ func (c *Client) cachedLookup(name string) *Download {
 }
 
 func (c *Client) cachedOgg(name string) *Download {
-	if badName(name) || strings.Contains(name, "..") {
-		return nil
-	}
-	baseDir := filepath.Clean(c.DownloadDir)
-	oggPath := filepath.Clean(filepath.Join(baseDir, name+".ogg"))
-	if !strings.HasPrefix(oggPath, baseDir+string(filepath.Separator)) {
-		return nil
-	}
+	oggPath := filepath.Join(c.DownloadDir, name+".ogg")
 	if st, err := os.Stat(oggPath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 		if q, err := Inspect(oggPath); err == nil {
 			return &Download{Path: oggPath, Quality: q}
@@ -219,9 +203,6 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	if ext != "mp3" && ext != "mp4" {
 		return nil, errors.New("audio: unsupported format")
 	}
-	if len(urls) == 0 {
-		return nil, errors.New("audio: no segments")
-	}
 	if err := os.MkdirAll(c.DownloadDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -231,15 +212,7 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if len(urls) == 1 {
-		err = c.fetchSingle(ctx, f, urls[0])
-	} else {
-		err = c.fetchParts(ctx, f, wholeParts(urls))
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err = f.Sync(); err != nil {
+	if err = c.fetchParts(ctx, f, wholeParts(urls)); err != nil {
 		return nil, err
 	}
 	if err = f.Close(); err != nil {
@@ -272,91 +245,6 @@ func (c *Client) SaveParts(ctx context.Context, name, ext string, urls []string)
 	c.rememberActive(dl.Path)
 	c.Trim(dl.Path)
 	return dl, nil
-}
-
-func retryablePartStatus(code int) bool {
-	switch code {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusGone:
-		return false
-	default:
-		return true
-	}
-}
-
-func waitRetryBackoff(ctx context.Context, attempt int) error {
-	if attempt <= 0 {
-		return nil
-	}
-	delay := time.Duration(100<<(attempt-1)) * time.Millisecond
-	t := time.NewTimer(delay)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// fetchSingle streams one whole-file URL directly to f with retries and no 64 MiB RAM buffer.
-func (c *Client) fetchSingle(ctx context.Context, f *os.File, address string) error {
-	var last error
-	buf := make([]byte, 64<<10)
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := waitRetryBackoff(ctx, attempt); err != nil {
-			return err
-		}
-		if attempt > 0 {
-			if _, err := f.Seek(0, io.SeekStart); err != nil {
-				return err
-			}
-			if err := f.Truncate(0); err != nil {
-				return err
-			}
-		}
-		req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-		if err != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
-			return errors.New("audio: invalid address")
-		}
-		resp, err := c.media().Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			last = errors.New("audio: transfer failed")
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			last = fmt.Errorf("audio: HTTP %d", resp.StatusCode)
-			if !retryablePartStatus(resp.StatusCode) {
-				return last
-			}
-			continue
-		}
-		if resp.ContentLength > maxMediaBytes {
-			resp.Body.Close()
-			return errors.New("audio: incomplete or oversized transfer")
-		}
-		n, copyErr := io.CopyBuffer(f, io.LimitReader(resp.Body, maxMediaBytes+1), buf)
-		resp.Body.Close()
-		if copyErr != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			last = errors.New("audio: transfer interrupted")
-			continue
-		}
-		if n > maxMediaBytes {
-			return errors.New("audio: incomplete or oversized transfer")
-		}
-		if resp.ContentLength >= 0 && n != resp.ContentLength {
-			last = errors.New("audio: transfer interrupted")
-			continue
-		}
-		return nil
-	}
-	return last
 }
 
 // part is one request of a download: a whole address, or bytes from..to of it.
@@ -664,9 +552,6 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 	if err = overCuts(ctx, f, func() error { return c.fetchSplit(ctx, f, address) }); err != nil {
 		return nil, err
 	}
-	if err = f.Sync(); err != nil {
-		return nil, err
-	}
 	if err = f.Close(); err != nil {
 		return nil, err
 	}
@@ -842,8 +727,8 @@ func (c *Client) trim(grace time.Duration, keep []string) {
 	short := func() bool { return false }
 	if c.MinFree > 0 {
 		short = func() bool {
-			free, ok := statfsFreeBytes(c.DownloadDir)
-			return ok && free < c.MinFree
+			var st syscall.Statfs_t
+			return syscall.Statfs(c.DownloadDir, &st) == nil && int64(st.Bavail)*int64(st.Bsize) < c.MinFree
 		}
 	}
 	entries, err := os.ReadDir(c.DownloadDir)
@@ -939,7 +824,7 @@ func (c *Client) trim(grace time.Duration, keep []string) {
 	sort.Slice(files, func(i, j int) bool { return files[i].used.Before(files[j].used) })
 next:
 	for _, f := range files {
-		if (c.MaxCache <= 0 || total <= c.MaxCache) && !short() {
+		if total <= c.MaxCache && !short() {
 			return
 		}
 		for _, n := range f.names {

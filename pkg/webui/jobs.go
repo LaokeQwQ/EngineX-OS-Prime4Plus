@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
+	"github.com/Cd1s/EngineX-OS/pkg/beatgrid"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
@@ -88,8 +90,7 @@ type Jobs struct {
 	closed      bool
 	// sources maps trackKey to the file name it was saved as, kept on disk so a
 	// restart finds a Spotify/TIDAL track's Deezer file without asking Deezer.
-	sources        map[string]string
-	sourcesWriteMu sync.Mutex
+	sources map[string]string
 
 	// Playlists each streamed track was queued for, so a guest playing a
 	// track the owner already downloaded still gets it in the guest playlist.
@@ -193,7 +194,7 @@ func NewJobs(p Pipeline) *Jobs {
 		p.Guard = resourceguard.New(resourceguard.DefaultConfig())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]chan struct{}), queued: make(map[string]bool)}
+	j := &Jobs{p: p, ctx: ctx, cancel: cancel, queue: make(chan string, 16), done: make(chan struct{}), items: make(map[string]Job), results: make(map[string]*analyzer.Result), files: make(map[string]fetched), fetches: make(map[string]*downloadFlight), queued: make(map[string]bool)}
 	go j.worker()
 	return j
 }
@@ -223,6 +224,9 @@ func (j *Jobs) File(t providers.Track) string {
 // nothing once the NAS changed since. The check and the lookup are one step
 // under j.mu, which the reset takes (#335).
 func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
+	if isCloud(t.Provider) && (j.cloudActive == nil || !j.cloudActive(t)) {
+		return ""
+	}
 	if j.peerAlive != nil && !j.peerAlive(t) {
 		return ""
 	}
@@ -318,6 +322,17 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 // their requesting provider prefix, as do Apple Music and Beatport files.
 func (j *Jobs) reusable(t providers.Track, path string) bool {
 	base := filepath.Base(path)
+	if isCloud(t.Provider) {
+		if base != providers.CloudCacheName(t.Provider, t.ID)+filepath.Ext(t.ID) || j.p.Deemix == nil {
+			return false
+		}
+		f, _, e := providers.OpenCloudAudio(j.p.Deemix.DownloadDir, base)
+		if e != nil {
+			return false
+		}
+		f.Close()
+		return true
+	}
 	switch t.Provider {
 	case "spotify":
 		return strings.HasPrefix(base, "spotify-")
@@ -377,104 +392,36 @@ func (j *Jobs) loadSources() map[string]string {
 	return j.sources
 }
 
-// saveSource records key's file and drops entries whose file was evicted; runs
-// filesystem stat and disk persistence outside j.mu.
-func (j *Jobs) saveSource(key, path string, allow func() bool) {
-	if j.p.Deemix == nil {
-		return
-	}
-	dir := filepath.Clean(j.p.Deemix.DownloadDir)
-	cleanPath := filepath.Clean(path)
-	if !strings.HasPrefix(cleanPath, dir+string(filepath.Separator)) {
-		// Allow symlinked DownloadDir roots after evaluating base.
-		if rd, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = filepath.Clean(rd)
-		}
-		if rp, err := filepath.EvalSymlinks(cleanPath); err == nil {
-			cleanPath = filepath.Clean(rp)
-		}
-		if !strings.HasPrefix(cleanPath, dir+string(filepath.Separator)) {
-			return
-		}
-	}
-	base := filepath.Base(cleanPath)
-	if base == "" || base == "." || base == ".." || strings.ContainsAny(base, `/\`) {
-		return
-	}
-	direct := filepath.Clean(filepath.Join(dir, base))
-	if !strings.HasPrefix(direct, dir+string(filepath.Separator)) {
+// saveSource records key's file and drops entries whose file was evicted; j.mu
+// must be held. A lost index only costs one catalog lookup per track.
+func (j *Jobs) saveSource(key, path string) {
+	dir := j.p.Deemix.DownloadDir
+	sources := j.loadSources()
+	if sources[key] == filepath.Base(path) {
 		return
 	}
 	// Only files directly in the download directory (paths may be symlink-resolved).
-	a, err := os.Stat(cleanPath)
-	if err != nil {
+	if a, err := os.Stat(path); err != nil {
+		return
+	} else if b, err := os.Stat(filepath.Join(dir, filepath.Base(path))); err != nil || !os.SameFile(a, b) {
 		return
 	}
-	if b, err := os.Stat(direct); err != nil || !os.SameFile(a, b) {
-		return
-	}
-
-	j.mu.Lock()
-	if allow != nil && !allow() {
-		j.mu.Unlock()
-		return
-	}
-	sources := j.loadSources()
-	if sources[key] == base {
-		j.mu.Unlock()
-		return
-	}
-	sources[key] = base
-	snapshot := make(map[string]string, len(sources))
+	sources[key] = filepath.Base(path)
 	for k, name := range sources {
-		snapshot[k] = name
-	}
-	j.mu.Unlock()
-
-	var missing []string
-	for k, name := range snapshot {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			missing = append(missing, k)
-			continue
-		}
-		cand := filepath.Clean(filepath.Join(dir, name))
-		if !strings.HasPrefix(cand, dir+string(filepath.Separator)) {
-			missing = append(missing, k)
-			continue
-		}
-		if _, err := os.Stat(cand); err != nil {
-			missing = append(missing, k)
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			delete(sources, k)
 		}
 	}
-	if len(missing) > 0 {
-		j.mu.Lock()
-		for _, k := range missing {
-			if j.sources[k] == snapshot[k] {
-				delete(j.sources, k)
-			}
-		}
-		j.mu.Unlock()
-	}
-	j.flushSources()
+	j.writeSources()
 }
 
-// flushSources snapshots the source index under j.mu and persists it atomically
-// outside j.mu, serialized by sourcesWriteMu so older snapshots never overwrite newer ones.
-func (j *Jobs) flushSources() {
-	if j.p.Deemix == nil {
-		return
-	}
-	j.sourcesWriteMu.Lock()
-	defer j.sourcesWriteMu.Unlock()
-	j.mu.Lock()
-	out := make(map[string]string, len(j.sources)+1)
-	out[sourcesRootKey] = j.nasRoot
+// writeSources stores the source index owner-only and atomically; j.mu must be held.
+func (j *Jobs) writeSources() {
+	out := map[string]string{sourcesRootKey: j.nasRoot}
 	for k, v := range j.sources {
 		out[k] = v
 	}
-	dir := j.p.Deemix.DownloadDir
-	j.mu.Unlock()
-	if err := saveState(filepath.Join(dir, sourcesFile), out); err != nil {
+	if err := saveState(filepath.Join(j.p.Deemix.DownloadDir, sourcesFile), out); err != nil {
 		log.Printf("webui: source index not saved (%T)", err)
 	}
 }
@@ -486,24 +433,24 @@ func (j *Jobs) forgetCachedPath(path string) {
 	}
 	base := filepath.Base(path)
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	for k, f := range j.files {
 		if f.dl != nil && (f.dl.Path == path || filepath.Base(f.dl.Path) == base) {
 			delete(j.files, k)
 		}
 	}
-	changed := false
 	if j.p.Deemix != nil {
 		sources := j.loadSources()
+		changed := false
 		for k, name := range sources {
 			if name == base || filepath.Base(name) == base {
 				delete(sources, k)
 				changed = true
 			}
 		}
-	}
-	j.mu.Unlock()
-	if changed {
-		j.flushSources()
+		if changed {
+			j.writeSources()
+		}
 	}
 }
 
@@ -542,6 +489,7 @@ func (j *Jobs) resetNAS(root string, also func()) {
 	j.importMu.Lock() // waits for an import running now; later ones see the new generation
 	defer j.importMu.Unlock()
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.nasGen.Add(1)
 	j.nasRoot, j.nasUnknown = root, false
 	if j.pause != nil {
@@ -560,18 +508,18 @@ func (j *Jobs) resetNAS(root string, also func()) {
 			delete(j.queued, k)
 		}
 	}
+	if j.p.Deemix == nil {
+		return
+	}
 	changed := false
-	if j.p.Deemix != nil {
-		for k := range j.loadSources() {
-			if isNASKey(k) {
-				delete(j.sources, k)
-				changed = true
-			}
+	for k := range j.loadSources() {
+		if isNASKey(k) {
+			delete(j.sources, k)
+			changed = true
 		}
 	}
-	j.mu.Unlock()
 	if changed {
-		j.flushSources()
+		j.writeSources()
 	}
 }
 
@@ -591,6 +539,7 @@ func (j *Jobs) dropServers(gone map[string]bool) {
 		return isServer && ok && gone[server]
 	}
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	for k := range j.files {
 		if dropped(k) {
 			delete(j.files, k)
@@ -601,18 +550,18 @@ func (j *Jobs) dropServers(gone map[string]bool) {
 			delete(j.queued, k)
 		}
 	}
+	if j.p.Deemix == nil {
+		return
+	}
 	changed := false
-	if j.p.Deemix != nil {
-		for k := range j.loadSources() {
-			if dropped(k) {
-				delete(j.sources, k)
-				changed = true
-			}
+	for k := range j.loadSources() {
+		if dropped(k) {
+			delete(j.sources, k)
+			changed = true
 		}
 	}
-	j.mu.Unlock()
 	if changed {
-		j.flushSources()
+		j.writeSources()
 	}
 }
 
@@ -643,20 +592,21 @@ func (j *Jobs) adoptNAS(root string) {
 		return
 	}
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	same := j.nasRoot == root
 	j.nasRoot, j.nasUnknown = root, false
+	if same || j.p.Deemix == nil {
+		return
+	}
 	changed := false
-	if !same && j.p.Deemix != nil {
-		for k := range j.loadSources() {
-			if isNASKey(k) {
-				delete(j.sources, k)
-				changed = true
-			}
+	for k := range j.loadSources() {
+		if isNASKey(k) {
+			delete(j.sources, k)
+			changed = true
 		}
 	}
-	j.mu.Unlock()
 	if changed {
-		j.flushSources()
+		j.writeSources()
 	}
 }
 
@@ -1004,13 +954,14 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			continue
 		}
 		if !ok {
+			ownerFlight = busy
 			break
 		}
 		if j.pause != nil {
 			j.pause("wait")
 		}
 		select {
-		case <-busy:
+		case <-busy.done:
 			if j.pause != nil {
 				j.pause("woke")
 			}
@@ -1104,27 +1055,18 @@ func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.
 
 func (j *Jobs) putFile(key string, f fetched) {
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	j.putFileLocked(key, f)
-	j.mu.Unlock()
-	if j.p.Deemix != nil {
-		j.saveSource(key, f.dl.Path, nil)
-	}
 }
 
 // putFileIfGen is putFile for a download that began at NAS generation gen.
 func (j *Jobs) putFileIfGen(key string, f fetched, gen uint64) bool {
 	j.mu.Lock()
+	defer j.mu.Unlock()
 	if isNASKey(key) && gen != j.nasGen.Load() {
-		j.mu.Unlock()
 		return false
 	}
 	j.putFileLocked(key, f)
-	j.mu.Unlock()
-	if j.p.Deemix != nil {
-		j.saveSource(key, f.dl.Path, func() bool {
-			return !isNASKey(key) || gen == j.nasGen.Load()
-		})
-	}
 	return true
 }
 
@@ -1138,6 +1080,9 @@ func (j *Jobs) putFileLocked(key string, f fetched) {
 		}
 	}
 	j.files[key] = f
+	if j.p.Deemix != nil {
+		j.saveSource(key, f.dl.Path)
+	}
 }
 
 // acquire tries the deck's own Deemix service first, which costs no NetEase
@@ -1145,6 +1090,10 @@ func (j *Jobs) putFileLocked(key string, f fetched) {
 // straight to NetEase unless the owner chose Deemix first. All audio lands on
 // the deck.
 func (j *Jobs) acquire(ctx context.Context, session string, t providers.Track, guest bool, progress func(deemixclient.QueueStatus)) (providers.Track, *deemixclient.Download, error) {
+	if isCloud(t.Provider) {
+		dl, e := j.fromCloud(ctx, session, t, guest)
+		return t, dl, e
+	}
 	// Spotify and SoundCloud may match other connected services.
 	switch t.Provider {
 	case "soundcloud":
@@ -2043,6 +1992,9 @@ func (j *Jobs) run(ctx context.Context, v Job, t *resourceguard.Throttle) error 
 	}
 	if err := t.Tick(); err != nil {
 		return err
+	}
+	if !j.cloudAllowed(v.SessionID, v.Track, v.Playlist == providers.GuestPlaylist) {
+		return providers.ErrCloudSignIn
 	}
 	matched, dl := v.matched, v.dl
 	if dl == nil {

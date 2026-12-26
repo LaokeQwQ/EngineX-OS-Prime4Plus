@@ -9,9 +9,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
 	"log"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -19,31 +17,7 @@ import (
 	"time"
 )
 
-const (
-	deckOnlineTTL = 2 * time.Minute
-	maxDecks      = 64
-)
-
-func validConsoleURL(raw string) bool {
-	if raw == "" || len(raw) > 256 || strings.ContainsAny(raw, " \t\r\n") {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
-}
-
-func validDeckLANIP(raw string) bool {
-	if raw == "" {
-		return true
-	}
-	if raw == migration.PlaceholderHost || raw == "enginex.lan" {
-		return true
-	}
-	return net.ParseIP(raw) != nil
-}
+const deckOnlineTTL = 2 * time.Minute
 
 type deckInfo struct {
 	ID         string    `json:"id"`                   // 唯一标识，如主机序列号/NetworkId 或 IP
@@ -197,7 +171,7 @@ func (ds *deckStore) checkAccessCode(pw string) bool {
 		return false
 	}
 	norm := normalizeDeckCode(pw)
-	if len(norm) < 8 || len(norm) > 64 {
+	if len(norm) < 4 || len(norm) > 64 {
 		return false
 	}
 	ds.mu.Lock()
@@ -205,7 +179,7 @@ func (ds *deckStore) checkAccessCode(pw string) bool {
 	matched := false
 	for _, d := range ds.m {
 		code := normalizeDeckCode(d.AccessCode)
-		if len(code) >= 8 && subtle.ConstantTimeCompare([]byte(norm), []byte(code)) == 1 {
+		if code != "" && subtle.ConstantTimeCompare([]byte(norm), []byte(code)) == 1 {
 			matched = true
 		}
 	}
@@ -218,17 +192,11 @@ func (ds *deckStore) upsert(in deckInfo) deckInfo {
 
 	in.ID = strings.TrimSpace(in.ID)
 	in.LANIP = strings.TrimSpace(in.LANIP)
-	if !validDeckLANIP(in.LANIP) {
-		in.LANIP = ""
-	}
 	in.Role = strings.TrimSpace(in.Role)
 	in.Model = strings.TrimSpace(in.Model)
 	in.Version = strings.TrimSpace(in.Version)
 	in.Name = strings.TrimSpace(in.Name)
 	in.ConsoleURL = strings.TrimSpace(in.ConsoleURL)
-	if in.ConsoleURL != "" && !validConsoleURL(in.ConsoleURL) {
-		in.ConsoleURL = ""
-	}
 	in.AccessCode = strings.TrimSpace(in.AccessCode)
 
 	if in.ID == "" {
@@ -262,19 +230,6 @@ func (ds *deckStore) upsert(in deckInfo) deckInfo {
 		}
 	}
 
-	if !exists && len(ds.m) >= maxDecks {
-		var oldestKey string
-		var oldestTime time.Time
-		for k, v := range ds.m {
-			if oldestKey == "" || v.LastSeen.Before(oldestTime) {
-				oldestKey, oldestTime = k, v.LastSeen
-			}
-		}
-		if oldestKey != "" {
-			delete(ds.m, oldestKey)
-		}
-	}
-
 	model := cmp.Or(in.Model, old.Model, "SC5000")
 	role := cmp.Or(in.Role, old.Role)
 	version := cmp.Or(in.Version, old.Version)
@@ -284,11 +239,8 @@ func (ds *deckStore) upsert(in deckInfo) deckInfo {
 	consoleURL := in.ConsoleURL
 	if consoleURL == "" {
 		if lanIP != "" {
-			cand := "http://" + net.JoinHostPort(lanIP, "8080")
-			if validConsoleURL(cand) {
-				consoleURL = cand
-			}
-		} else if validConsoleURL(old.ConsoleURL) {
+			consoleURL = "http://" + lanIP + ":8080"
+		} else {
 			consoleURL = old.ConsoleURL
 		}
 	}

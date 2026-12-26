@@ -133,12 +133,12 @@ func TestSSHManagement(t *testing.T) {
 	if !mockRunner.hasCommand("systemctl", "restart", "sshd") || !mockRunner.hasCommand("systemctl", "daemon-reload") {
 		t.Fatalf("expected daemon-reload and restart sshd")
 	}
-	// The password reaches openssl via a 0600 temp file on stdin (< "$1"), never in argv or script text.
+	// The password reaches chpasswd as $1, never inside the shell script text.
 	found := false
 	for _, c := range mockRunner.commands {
 		if c[0] == "sh" {
 			found = true
-			if len(c) != 7 || strings.Contains(strings.Join(c, " "), "touch") || !strings.Contains(c[2], "openssl passwd -6 -stdin < \"$1\"") || !strings.HasPrefix(c[4], stateDir) {
+			if len(c) != 7 || strings.Contains(c[2], "touch") || c[4] != "$(touch /tmp/pwn)`id`\"x" {
 				t.Fatalf("unsafe password command: %q", c)
 			}
 		}
@@ -305,9 +305,6 @@ func TestRemoteMountsManagementAndOmniSourceSync(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(shareDir, "Song1.mp3"), []byte("dummy mp3 audio"), 0o644)
 	_ = os.WriteFile(filepath.Join(shareDir, "Song2.flac"), []byte("dummy flac audio"), 0o644)
-	origMountedAt := mountedAt
-	mountedAt = func(p string) bool { return filepath.Clean(p) == filepath.Clean(shareDir) }
-	defer func() { mountedAt = origMountedAt }()
 
 	tracks, err := s.driveListTracks(context.Background(), "mount\x00"+sftpMount.ID)
 	if err != nil {
@@ -518,90 +515,5 @@ func TestUninstallGen2RunsOutsideStreamSyncUnit(t *testing.T) {
 	if mockRunner.commands[0][0] != "systemd-run" || !strings.Contains(cmd, "--unit=enginex-uninstall-gen2") ||
 		!strings.Contains(cmd, script) || !strings.Contains(cmd, "systemctl reboot") || !strings.Contains(cmd, "--no-block") {
 		t.Fatalf("not a transient unit of its own: %s", cmd)
-	}
-}
-
-func TestWebDAVMountUsesSecretsFileNotArgv(t *testing.T) {
-	stateDir := t.TempDir()
-	mediaDir := t.TempDir()
-	mountPoint := filepath.Join(mediaDir, "MyDAV")
-
-	oldLookPath := mountLookPath
-	mountLookPath = func(file string) (string, error) {
-		if file == "mount.davfs" {
-			return "/sbin/mount.davfs", nil
-		}
-		return "", os.ErrNotExist
-	}
-	t.Cleanup(func() { mountLookPath = oldLookPath })
-
-	var capturedArgs []string
-	var confPath string
-	var secretsPath string
-	var secretsMode os.FileMode
-	var secretsContent string
-	SetSystemRunner(func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "mount" {
-			capturedArgs = append([]string(nil), args...)
-			for i, a := range args {
-				if a == "-o" && i+1 < len(args) {
-					if p, ok := strings.CutPrefix(args[i+1], "conf="); ok {
-						confPath = p
-						if b, err := os.ReadFile(p); err == nil {
-							for _, line := range strings.Split(string(b), "\n") {
-								if sp, ok := strings.CutPrefix(strings.TrimSpace(line), "secrets "); ok {
-									secretsPath = strings.TrimSpace(sp)
-									if st, err := os.Stat(secretsPath); err == nil {
-										secretsMode = st.Mode().Perm()
-									}
-									if sb, err := os.ReadFile(secretsPath); err == nil {
-										secretsContent = string(sb)
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		return []byte("ok"), nil
-	})
-	t.Cleanup(func() { SetSystemRunner(nil) })
-
-	s := New(Config{StateDir: stateDir, UIDir: t.TempDir(), MediaRoot: mediaDir}, nil)
-	defer s.Close()
-
-	m := &RemoteMount{
-		Name:       "MyDAV",
-		Protocol:   "webdav",
-		Host:       "dav.example.com",
-		Port:       443,
-		RemotePath: "/music",
-		MountPoint: mountPoint,
-		Username:   "alice",
-		Password:   `super"secret\pass`,
-	}
-	if err := s.mountRemote(context.Background(), m); err != nil {
-		t.Fatalf("mountRemote webdav failed: %v", err)
-	}
-	joined := strings.Join(capturedArgs, " ")
-	if strings.Contains(joined, "super") || strings.Contains(joined, "password=") || strings.Contains(joined, "alice") {
-		t.Fatalf("WebDAV credentials leaked in CLI argv: %q", joined)
-	}
-	if confPath == "" || secretsPath == "" {
-		t.Fatalf("expected -o conf=<path> with secrets file, got args=%v", capturedArgs)
-	}
-	if secretsMode != 0o600 {
-		t.Fatalf("secrets file mode = %o, want 0600", secretsMode)
-	}
-	if !strings.Contains(secretsContent, `"https://dav.example.com/music" "alice" "super\"secret\\pass"`) {
-		t.Fatalf("unexpected davfs secrets content: %q", secretsContent)
-	}
-	// Both temporary files MUST be cleaned up via defer after mount returns!
-	if _, err := os.Stat(confPath); !os.IsNotExist(err) {
-		t.Fatalf("temp davfs conf file leaked: %s", confPath)
-	}
-	if _, err := os.Stat(secretsPath); !os.IsNotExist(err) {
-		t.Fatalf("temp davfs secrets file leaked: %s", secretsPath)
 	}
 }

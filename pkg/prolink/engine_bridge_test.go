@@ -629,7 +629,8 @@ func TestEngineBridgeIncrementalAndWALRefresh(t *testing.T) {
 		t.Fatal("deferred track lost its actual audio metadata")
 	}
 	lastWave := bridgeReadAnalysis(t, root, strings.TrimSuffix(lib.Tracks[69].AnalysisPath, "DAT")+"2EX")
-	if len(lastWave.Waveforms) != 1 || len(lastWave.Waveforms[0].Data) != 600*3 {
+	if len(lastWave.Waveforms) != 2 || lastWave.Waveforms[0].Tag != "PWV7" || len(lastWave.Waveforms[0].Data) != 600*3 ||
+		lastWave.Waveforms[1].Tag != "PWV6" || lastWave.Waveforms[1].EntryBytes != 3 || len(lastWave.Waveforms[1].Data) != 1200*3 {
 		t.Fatal("background waveform did not complete")
 	}
 	pdbAfter, err := os.ReadFile(filepath.Join(root, "PIONEER/rekordbox/export.pdb"))

@@ -51,7 +51,6 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
-	"golang.org/x/text/unicode/norm"
 )
 
 const shadowBeaconPort = 50199 // EngineX players find each other here
@@ -249,8 +248,9 @@ type shadowCue struct {
 
 type peerDeck struct {
 	deckState
-	ip string
-	at time.Time
+	ip        string
+	at        time.Time
+	gridSince time.Time // receipt-clock time of this load and grid generation
 	// The playhead line as of the last version bump: what the QML extrapolates
 	// from until the next bump. Updates on this line do not bump (see takePeer).
 	anchorPos float64
@@ -674,17 +674,26 @@ func (s *Server) releaseShadowMemory() {
 // and Engine keeps a path's analysis; new paths get the source's (#49).
 func (s *Server) shadowDir() string { return filepath.Join(filepath.Dir(s.uiDir()), "shadow-v3") }
 
-var shadowValidRoles = []string{"13", "24", "12", "34", "1", "2"}
-
-// activeRole reads fourDeckRolePath when present (PRIME 4+ uses Stage 1
-// ConsoleLineView instead and never writes fourDeckRolePath).
-func (s *Server) activeRole(uiSettings) string {
-	b, err := os.ReadFile(fourDeckRolePath)
-	if err != nil {
+// activeRole is the role engine-ui-guard applied ("13", "24", "12", "34", "1", "2"),
+// or "" without the 4-deck layout.
+func (s *Server) activeRole(v uiSettings) string {
+	if !v.FourDeckWaveform {
 		return ""
 	}
-	if role := strings.TrimSpace(string(b)); slices.Contains(shadowValidRoles, role) {
+	b, err := os.ReadFile(fourDeckRolePath)
+	if role := strings.TrimSpace(string(b)); slices.Contains(uiFourDeckRoles[1:], role) {
 		return role
+	}
+	// #160: on an all-in-one console (PRIME 4 / PRIME 4+ / PRIME 4 G2 / SC LIVE 4)
+	// Engine already has its decks and needs no player assignment bind-mount; when
+	// engine-ui-guard has not written fourDeckRolePath yet, resolve the role directly.
+	if err != nil && os.IsNotExist(err) {
+		if p := imagePrefix(deviceCompatible()); p != "" && !playerBoards[p] {
+			if slices.Contains(uiFourDeckRoles[1:], v.FourDeckRole) {
+				return v.FourDeckRole
+			}
+			return "12"
+		}
 	}
 	return ""
 }
@@ -741,26 +750,15 @@ func netPathFile(np, dataRoot, mediaRoot string) string {
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
 		return ""
 	}
-	cleanMedia := filepath.Clean(mediaRoot)
-	cleanData := filepath.Clean(dataRoot)
-	if strings.Contains(parts[1], "..") || strings.ContainsAny(parts[1], `/\`) {
-		return ""
-	}
-	base := filepath.Clean(filepath.Join(cleanMedia, parts[1]))
+	base := filepath.Join(mediaRoot, parts[1])
 	if parts[1] == "(Unknown)" {
-		base = cleanData
-	} else if !strings.HasPrefix(base, cleanMedia+string(filepath.Separator)) {
-		return ""
+		base = dataRoot
 	}
 	rel, ok := prolink.SafeRel(parts[2])
-	if !ok {
+	if !ok || strings.Contains(parts[1], "..") {
 		return ""
 	}
-	out := filepath.Clean(filepath.Join(base, rel))
-	if !strings.HasPrefix(out, base+string(filepath.Separator)) {
-		return ""
-	}
-	return out
+	return filepath.Join(base, rel)
 }
 
 var shadowAudioExt = []string{".mp3", ".flac", ".wav", ".aif", ".aiff", ".m4a", ".mp4", ".aac", ".ogg", ".alac"}
@@ -793,13 +791,9 @@ func resolveNetPathFile(np, dataRoot, mediaRoot string, engineCache bool) string
 		return ""
 	}
 	if i := strings.LastIndex(parts[1], " ("); i > 0 && strings.HasSuffix(parts[1], ")") {
-		cleanMedia := filepath.Clean(mediaRoot)
-		vol := parts[1][:i]
-		if !strings.Contains(vol, "..") && !strings.ContainsAny(vol, `/\`) {
-			candidate := filepath.Clean(filepath.Join(cleanMedia, vol, rel))
-			if strings.HasPrefix(candidate, cleanMedia+string(filepath.Separator)) && regularAudioFile(candidate) {
-				return candidate
-			}
+		candidate := filepath.Join(mediaRoot, parts[1][:i], rel)
+		if regularAudioFile(candidate) {
+			return candidate
 		}
 	}
 	entries, _ := os.ReadDir(mediaRoot)
@@ -1525,6 +1519,7 @@ func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, 
 	}
 	master := d.Master != nil && *d.Master
 	lead := d.Lead != nil && *d.Lead
+	ageMS := max(int64(0), max(now.UnixMilli()-at, now.Sub(lastSeen).Milliseconds()))
 	return clockDeck{
 		TrackKey: d.Key, Title: d.Title, LightTag: d.LightTag, LightCues: d.LightCues,
 		Deck:          d.Deck,
@@ -1630,20 +1625,23 @@ func (s *Server) deckClockGet(w http.ResponseWriter, r *http.Request) {
 		} else {
 			beat = wrapBarBeat(beat)
 		}
+		devAgeMS := max(int64(0), now.Sub(dev.LastSeen).Milliseconds())
 		out = append(out, clockDeck{
-			Deck:       int(dev.Number),
-			Source:     "prolink",
-			SourceID:   fmt.Sprintf("prolink:%d", dev.Number),
-			Master:     dev.Master,
-			Lead:       dev.Master,
-			Playing:    playing,
-			Cue:        cue,
-			BPM:        dev.BPM,
-			CurrentBPM: tempo,
-			Pitch:      dev.Pitch,
-			Beat:       beat,
-			PositionMS: float64(dev.PlayPositionMS),
-			At:         nowMS,
+			Deck:          int(dev.Number),
+			Source:        "prolink",
+			SourceID:      fmt.Sprintf("prolink:%d", dev.Number),
+			Master:        dev.Master,
+			Lead:          dev.Master,
+			Playing:       playing,
+			Cue:           cue,
+			BPM:           dev.BPM,
+			CurrentBPM:    tempo,
+			Pitch:         dev.Pitch,
+			Beat:          beat,
+			PositionMS:    float64(dev.PlayPositionMS),
+			At:            nowMS,
+			ObservedAt:    dev.LastSeen.UnixMilli(),
+			ObservedAgeMs: &devAgeMS,
 		})
 	}
 	respond(w, map[string]any{"clockApi": true, "now": nowMS, "decks": out})
@@ -2222,10 +2220,20 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
 		}
+		// A heartbeat must not restart the stability window. A new load,
+		// stale peer, or generation starts a new window.
+		if d.GridGen != "" && d.Key != "" && !d.Stale {
+			p.gridSince = now
+			if ok && old.Key == d.Key && old.GridGen == d.GridGen &&
+				!old.Stale && now.Sub(old.at) < 2*time.Second && !old.gridSince.IsZero() {
+				p.gridSince = old.gridSince
+			}
+		}
 		if d.Scratch {
 			p.refAt = time.Time{}
 		}
-		if ok && samePeerPictureWithDrift(old, d, now, driftMS) {
+		if ok && samePeerPictureWithDrift(old, d, now, driftMS) &&
+			(!sh.askConsole.Load() || old.emptyConsoleLane() == p.emptyConsoleLane()) {
 			p.anchorPos, p.anchorAt, p.refPos, p.refAt = old.anchorPos, old.anchorAt, old.refPos, old.refAt
 			if d.Phase != nil && rawPhaseAge == 0 && !old.phaseAt.IsZero() {
 				p.phaseAt = old.phaseAt
@@ -2327,10 +2335,6 @@ func fnvSum(v string) uint64 { h := fnv.New64a(); h.Write([]byte(v)); return h.S
 // peerDecksGet serves this deck's own decks to the other EngineX player (LAN,
 // read-only: deck state and the loaded track, nothing else).
 func (s *Server) peerDecksGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	sh := s.shadow
 	now := time.Now()
 	if r.URL.Query().Get("light") == "1" { // the asking player runs the Maestro Mod: our decks carry their light tags for a while
@@ -2397,10 +2401,6 @@ func (s *Server) shareDisplayOnly(w http.ResponseWriter) bool {
 }
 
 func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2426,10 +2426,6 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 // its silent copy: Engine takes a local file's cover from its tags, and the copy of a track whose
 // cover lives in the library (a rekordbox export, Engine's Artwork folder) had none (2026-11-29).
 func (s *Server) peerArtGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -2496,10 +2492,6 @@ func (s *Server) ownCover(ctx context.Context, d deckState) ([]byte, error) {
 // peerPerfGet serves the current deck's analysis as EXPF (#49) or as the
 // original compressed blobs for a peer that can fill its shadow row at load.
 func (s *Server) peerPerfGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	if s.shareDisplayOnly(w) {
 		return
 	}
@@ -3681,15 +3673,10 @@ func (sh *shadowState) streamFingerprint(path string, st os.FileInfo) (string, e
 	return fp, nil
 }
 
-const shadowSidecarMaxSuffix = ".perf.regrid.run"
-
 // displayFileName is "Artist - Title<ext>" without the characters a file name
-// cannot carry; "" when there is no usable title. Normalizes to NFC, guards
-// empty stems / leading dots / Windows reserved names, and caps UTF-8 byte
-// length to 255 - len(ext) - len(".perf.regrid.run") on a rune boundary.
+// cannot carry; "" when there is no title.
 func displayFileName(artist, title, ext string) string {
 	clean := func(v string) string {
-		v = norm.NFC.String(v)
 		v = strings.Map(func(r rune) rune {
 			if r < 0x20 || r == 0x7f || strings.ContainsRune(`/\:*?"<>|`, r) {
 				return -1
@@ -3705,12 +3692,8 @@ func displayFileName(artist, title, ext string) string {
 	if artist != "" {
 		title = artist + " - " + title
 	}
-	outExt := ext
-	stem := title
-	if ext != "" && strings.EqualFold(filepath.Ext(title), ext) {
-		// a tagless file is titled by its name: no "x.mp3.mp3", preserve its ext case
-		outExt = filepath.Ext(title)
-		stem = strings.TrimSuffix(title, outExt)
+	if r := []rune(title); len(r) > 120 {
+		title = string(r[:120])
 	}
 	title = strings.TrimRight(title, ". ")
 	if strings.EqualFold(filepath.Ext(title), ext) {
@@ -4026,7 +4009,11 @@ func (s *Server) shadowComposeMode(mode, role string, now time.Time, lines ...[]
 	out := s.shadowComposeModeBase(mode, role, now, lines...)
 	if lanes := s.consoleLanes(role, out, now); len(lanes) > 0 { // the row Show Console: after everyone else is placed
 		for _, l := range lanes {
-			out = append(out, l.d)
+			if i := slices.IndexFunc(out, func(d deckState) bool { return d.Deck == l.d.Deck }); i >= 0 {
+				out[i] = l.d // the layout lends this empty player layer; never emit two owners
+			} else {
+				out = append(out, l.d)
+			}
 		}
 		slices.SortFunc(out, func(a, b deckState) int { return a.Deck - b.Deck })
 	}
@@ -4271,6 +4258,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		silent := now.Sub(p.at) >= 2*time.Second // the deck is kept a while, its player is asked for nothing meanwhile
 		d := p.deckState
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		d.Src = 0
 		if d.Deck != deck {
@@ -4489,6 +4477,12 @@ func peerDeckLoaded(p peerDeck) bool {
 	return p.Net != "" || p.Key != "" || p.Playing || p.Title != "" || p.Loading
 }
 
+// Classify the raw advertised deck, before either renderer rewrites its fields.
+func (p peerDeck) emptyConsoleLane() bool {
+	return !peerDeckLoaded(p) && !p.SongLoading && !p.MetadataOnly && !p.Cue && !p.Scratch &&
+		p.DurationMS == 0 && p.Name == "" && p.Artist == "" && p.StreamURI == ""
+}
+
 func cdjLoaded(dev prolink.Device) bool {
 	return dev.TrackID != 0 || dev.Playing
 }
@@ -4660,7 +4654,7 @@ func (s *Server) shadowFetchCDJ(key string, host net.IP, slot byte, id uint32) {
 				if info.Samples > 0 {
 					t.SampleCount = info.Samples
 				}
-				t.StartOffsetSamples = info.RekordboxOffset()
+				t.StartOffsetSamples = offsetengine.RekordboxOffset(info)
 			}
 			if p, err := enginedb.EncodePerformance(t, a); err == nil && p.Complete {
 				perf, _ = perfFromBlobs(t.BPM, p.TrackData, p.Beats, p.Overview)
@@ -5005,6 +4999,10 @@ func (s *Server) shadowCopyGridGen(key, gen string) {
 	}
 	s.shadow.copyGridGens[key] = gen
 }
+
+// The existing native shadow poll checks this deadline; no timer or
+// goroutine is needed to track an unsettled edit.
+const shadowGridSettle = 350 * time.Millisecond
 
 const shadowRegridSockPath = "/run/enginex/shadow-regrid.sock"
 const shadowRegridMaxTries = 12
@@ -5691,7 +5689,7 @@ func (s *Server) shadowLoop() {
 				if err != nil {
 					return
 				}
-				if addr != nil && addr.IP != nil && !isLocalIP(addr.IP) && s.isLocalSubnetIP(addr.IP.String()) {
+				if !isLocalIP(addr.IP) {
 					sh.handleUDP(conn, b[:n], addr, time.Now())
 				}
 			}

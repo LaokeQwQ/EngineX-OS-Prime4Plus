@@ -50,6 +50,47 @@ func buildXingLAMEStream(ver, srIdx, bitrateIdx, mode int, tag, encoder string, 
 	return append(append(f0, f1...), f2...)
 }
 
+func buildCRCProtectedXingStream(ver, srIdx, bitrateIdx, mode int, tag, encoder string, withCRC bool) []byte {
+	base := buildXingLAMEStream(ver, srIdx, bitrateIdx, mode, tag, encoder, 576, 0)
+	f, _ := decodeMPEGHeader(binary.BigEndian.Uint32(base[:4]))
+	out := make([]byte, 0, len(base))
+	for off := 0; off+f.frameSize <= len(base); off += f.frameSize {
+		in := base[off : off+f.frameSize]
+		frame := make([]byte, f.frameSize)
+		binary.BigEndian.PutUint32(frame[:4], binary.BigEndian.Uint32(in[:4])&^uint32(0x10000))
+		if withCRC {
+			// A structurally CRC-protected frame has two CRC bytes after the MPEG header.
+			copy(frame[6:], in[4:f.frameSize-2])
+		} else {
+			// LAME -p places the tag at the legacy 4+sideInfo offset even though the
+			// MPEG protection bit is clear.
+			copy(frame[4:], in[4:])
+		}
+		out = append(out, frame...)
+	}
+	return out
+}
+
+func buildCRCProtectedVBRIStream() []byte {
+	base, _ := buildMPEGFrame(1, 1, 11, 0, 0)
+	frames := make([]byte, 0, len(base)*3)
+	for i := 0; i < 3; i++ {
+		frame := make([]byte, len(base))
+		binary.BigEndian.PutUint32(frame[:4], binary.BigEndian.Uint32(base[:4])&^uint32(0x10000))
+		copy(frame[6:], base[4:len(base)-2])
+		if i == 0 {
+			p := 38
+			copy(frame[p:p+4], "VBRI")
+			binary.BigEndian.PutUint16(frame[p+4:p+6], 1)
+			binary.BigEndian.PutUint16(frame[p+6:p+8], 0)
+			binary.BigEndian.PutUint32(frame[p+10:p+14], uint32(len(base)*2))
+			binary.BigEndian.PutUint32(frame[p+14:p+18], 2)
+		}
+		frames = append(frames, frame...)
+	}
+	return frames
+}
+
 func makeID3v2(version, flags byte, payload []byte) []byte {
 	n := len(payload)
 	h := []byte{
@@ -190,6 +231,70 @@ func TestReadMP3SyntheticVersionsEncodersAndEdgeCases(t *testing.T) {
 	}
 }
 
+func TestReadMP3CRCProtectedXingChecksBothLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		stream  []byte
+		wantTag string
+	}{
+		{"lame-p-quirk", buildCRCProtectedXingStream(1, 0, 9, 0, "Info", "LAME3.100", false), "Info"},
+		{"spec-crc", buildCRCProtectedXingStream(1, 0, 9, 0, "Info", "LAME3.100", true), "Info"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ReadMP3(bytes.NewReader(tc.stream), int64(len(tc.stream)))
+			if err != nil || got.Tag != tc.wantTag || got.StartOffsetSamples != 2257 {
+				t.Fatalf("ReadMP3 = %+v, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestPeekMP3CRCProtectedXingChecksBothLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stream []byte
+	}{
+		{"lame-p-quirk", buildCRCProtectedXingStream(1, 0, 9, 0, "Info", "LAME3.100", false)},
+		{"spec-crc", buildCRCProtectedXingStream(1, 0, 9, 0, "Info", "LAME3.100", true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := PeekMP3StartOffset(bufio.NewReader(bytes.NewReader(tc.stream))); got != 2257 {
+				t.Fatalf("PeekMP3StartOffset = %d, want 2257", got)
+			}
+		})
+	}
+}
+
+func TestReadAndPeekMP3CRCProtectedVBRI(t *testing.T) {
+	stream := buildCRCProtectedVBRIStream()
+	got, err := ReadMP3(bytes.NewReader(stream), int64(len(stream)))
+	if err != nil || got.Tag != "VBRI" || got.StartOffsetSamples != 0 {
+		t.Fatalf("ReadMP3 = %+v, err=%v", got, err)
+	}
+	if got := PeekMP3StartOffset(bufio.NewReader(bytes.NewReader(stream))); got != 1152 {
+		t.Fatalf("PeekMP3StartOffset = %d, want 1152", got)
+	}
+}
+
+func TestReadMP3PostID3ZeroPaddingMatchesLavf(t *testing.T) {
+	stream := append(makeID3v2(4, 0, []byte("tag")), []byte{0, 0, 0, 0}...)
+	stream = append(stream, buildXingLAMEStream(1, 0, 9, 0, "Info", "LAME3.100", 576, 0)...)
+	got, err := ReadMP3(bytes.NewReader(stream), int64(len(stream)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Tag != "" || got.JunkTag != "Info" || got.JunkTagSkipped || got.StartOffsetSamples != 0 {
+		t.Fatalf("post-ID3 padding parsed as a gapless tag: %+v", got)
+	}
+	br := bufio.NewReader(bytes.NewReader(stream))
+	if err := SkipID3NoPadding(br); err != nil {
+		t.Fatal(err)
+	}
+	if got := PeekMP3StartOffset(br); got != 0 {
+		t.Fatalf("PeekMP3StartOffset after post-ID3 padding = %d, want 0", got)
+	}
+}
+
 func TestPeekMP3StartOffsetMatchesReadMP3OnZeroFlagLAMETag(t *testing.T) {
 	f0, side := buildMPEGFrame(1, 0, 9, 0, 0)
 	p := 4 + side
@@ -231,5 +336,29 @@ func TestInfoLavcRekordboxOffsetIsTheDecoderDelay(t *testing.T) {
 	// Engine's decode at 6612.5. One number for USB, Link and a CDJ's copy.
 	if got.RekordboxOffsetSamples != 1105 {
 		t.Fatalf("rekordbox offset = %d, want 1105", got.RekordboxOffsetSamples)
+	}
+}
+
+func TestShortXingFrameDoesNotPanic(t *testing.T) {
+	for _, tag := range []string{"Xing", "Info"} {
+		t.Run(tag, func(t *testing.T) {
+			// MPEG-2 Layer III, 22050 Hz, 8 kbps, stereo: 26-byte frame with 17-byte side info (p = 21).
+			frame, side := buildMPEGFrame(2, 0, 1, 0, 0)
+			if len(frame) != 26 || side != 17 {
+				t.Fatalf("unexpected MPEG-2 frame shape: len=%d side=%d, want 26 and 17", len(frame), side)
+			}
+			copy(frame[4+side:4+side+4], tag)
+
+			if got := PeekMP3StartOffset(bufio.NewReader(bytes.NewReader(frame))); got != 0 {
+				t.Fatalf("PeekMP3StartOffset = %d, want 0", got)
+			}
+			info, err := ReadMP3(bytes.NewReader(frame), int64(len(frame)))
+			if err != nil {
+				t.Fatalf("ReadMP3 error: %v", err)
+			}
+			if info.HasXing {
+				t.Fatalf("HasXing = true on truncated 26-byte frame, want false")
+			}
+		})
 	}
 }

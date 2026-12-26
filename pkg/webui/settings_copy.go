@@ -40,6 +40,7 @@ var copyUILists = map[string]struct {
 	count   int
 	choices []string
 }{
+	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 	"customPads":   {len(uiCustomPadDefaults), uiCustomPadJobs},
 }
@@ -287,6 +288,7 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if err := json.Unmarshal(b, &result); err != nil {
 		return current, nil, err
 	}
+	result.PairedView = false
 	sort.Strings(skipped)
 	return result, skipped, nil
 }

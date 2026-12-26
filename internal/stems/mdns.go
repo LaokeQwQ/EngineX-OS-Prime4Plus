@@ -86,11 +86,7 @@ func mdnsAnswer(id uint16, legacy bool, b Beacon, ip net.IP) []byte {
 		m = append(m, rdata...)
 	}
 	rr(appendName(nil, serviceLabels...), typePTR, 1, appendName(nil, inst...))
-	port := b.Port
-	if port < 0 || port > 65535 {
-		port = 0
-	}
-	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(port))
+	srv := binary.BigEndian.AppendUint16([]byte{0, 0, 0, 0}, uint16(b.Port))
 	rr(appendName(nil, inst...), typeSRV, 0x8001, appendName(srv, host, "local"))
 	var txt []byte
 	words := []string{"service=" + beaconService, "version=" + strconv.Itoa(b.Version), "backend=" + b.Backend, "host=" + b.Hostname}
@@ -131,8 +127,7 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 	}
 	var b Beacon
 	var srvTarget string
-	var firstA net.IP
-	aRecords := map[string]net.IP{}
+	var firstA, targetA net.IP
 	ptr := false
 	records := int(binary.BigEndian.Uint16(msg[6:])) + int(binary.BigEndian.Uint16(msg[8:])) + int(binary.BigEndian.Uint16(msg[10:]))
 	for ; records > 0; records-- {
@@ -177,9 +172,8 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 			if firstA == nil {
 				firstA = ip
 			}
-			key := strings.ToLower(name)
-			if _, exists := aRecords[key]; !exists {
-				aRecords[key] = ip
+			if srvTarget != "" && strings.EqualFold(name, srvTarget) {
+				targetA = ip
 			}
 		}
 		off = data + size
@@ -188,10 +182,7 @@ func parseMDNSWithIP(msg []byte) (Beacon, net.IP, bool) {
 		return Beacon{}, nil, false
 	}
 	b.Service = beaconService
-	var chosenIP net.IP
-	if srvTarget != "" {
-		chosenIP = aRecords[strings.ToLower(srvTarget)]
-	}
+	chosenIP := targetA
 	if chosenIP == nil {
 		chosenIP = firstA
 	}

@@ -7,13 +7,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,13 +23,14 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/internal/release"
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // EngineX checks its own GitHub repository for releases; the UI pack hides
 // Engine's Denon firmware check, whose updates would replace the whole mod.
 
 const (
-	defaultGitHubRepo = "LaokeQwQ/EngineX-OS-Prime4Plus"
+	defaultGitHubRepo = "Cd1s/EngineX-OS"
 	// releaseTagName holds the tag of the release a build belongs to, e.g. v5.3.0.4-r2.
 	// build-release.sh puts it in the image and build-data-bundle.py in the bundle.
 	releaseTagName   = "release-tag"
@@ -61,8 +60,6 @@ var (
 	imageVersionFile      = migration.ImageDir + "/version.txt"
 	bundleCustomDir       = realDeckCustomDir
 	legacyBundleCustomDir = realLegacyCustomDir
-	az01UpdateTimeout     = 10 * time.Minute
-	bundleInstallTimeout  = 5 * time.Minute
 )
 
 func isDeckDataDir(dir string) bool {
@@ -99,33 +96,21 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 	repo := s.loadUI().GitHubRepo
 	s.uiMu.Unlock()
 	s.updateMu.Lock()
-	needCheck := !s.updateCache.Updating && (s.updateCache.Repo != repo || time.Since(s.updateCache.checked) > updateCacheFor)
-	cached := s.updateCache
-	s.updateMu.Unlock()
-
-	if needCheck {
-		// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
-		fresh := s.checkRelease(context.WithoutCancel(r.Context()), repo)
-		s.updateMu.Lock()
-		if !s.updateCache.Updating {
-			s.updateCache = fresh
+	defer s.updateMu.Unlock()
+	if !s.updateCache.Updating {
+		if v := s.updateCache; v.Repo != repo || time.Since(v.checked) > updateCacheFor {
+			// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
+			s.updateCache = s.checkRelease(context.WithoutCancel(r.Context()), repo)
 		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
-	}
-
-	if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" {
-		s.updateMu.Lock()
-		if !s.updateCache.Updating && s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
+		if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" &&
+			s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
 			s.updateCache.Updating = true
 			s.updateCache.Progress = 0.05
 			s.updateCache.Error = ""
 			go s.applyOnlineUpdate(s.updateCache.DownloadURL, s.updateCache.Latest)
 		}
-		cached = s.updateCache
-		s.updateMu.Unlock()
 	}
-	respond(w, cached)
+	respond(w, s.updateCache)
 }
 
 func hasValidAZ01Image(path string) bool {
@@ -204,130 +189,101 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		_ = os.Remove(staged + ".url")
 		_ = os.Remove(staged) // not this release's image: it only holds space the download may need
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
+		if err != nil {
+			cancel()
+			s.setUpdateProgress(0, "update download failed", true)
+			return
+		}
+		req.Header.Set("User-Agent", "EngineX-OS")
 		hc := s.cfg.HTTP
 		if hc == nil {
 			hc = &http.Client{Timeout: 20 * time.Minute}
+		}
+		resp, err := hc.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			cancel()
+			s.setUpdateProgress(0, "update download failed", true)
+			return
 		}
 		// Second-generation images carry a bundle that is unpacked and staged next to the download.
 		var unpack int64
 		if dataBundleBoards[imagePrefix(deviceCompatible())] {
 			unpack = bundleInstallPeak
 		}
-		candidates := s.githubCandidateURLs(ctx, downloadURL)
-		downloaded := false
-		lastMsg := "update download failed"
-		for i, cand := range candidates {
-			hasFallback := i < len(candidates)-1 && ctx.Err() == nil
-			resp, err := githubDoCandidateGET(ctx, hc, downloadURL, cand.url, i, len(candidates), nil)
-			if err != nil || resp.StatusCode != http.StatusOK {
-				if resp != nil {
-					resp.Body.Close()
-				}
-				lastMsg = "update download failed"
-				if hasFallback {
-					continue
-				}
-				cancel()
-				s.setUpdateProgress(0, lastMsg, true)
-				return
-			}
-			limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
-			if nospace != "" {
-				resp.Body.Close()
-				cancel()
-				s.setUpdateProgress(0, nospace, true)
-				return
-			}
-			out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-			if err != nil {
-				resp.Body.Close()
-				cancel()
-				s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
-				return
-			}
-			total := resp.ContentLength
-			var written int64
-			sum := sha256.New()
-			buf := make([]byte, 256*1024)
-			retry := false
-			for {
-				n, rerr := resp.Body.Read(buf)
-				if n > 0 {
-					written += int64(n)
-					if written > limit {
-						out.Close()
-						resp.Body.Close()
-						_ = os.Remove(part)
-						if limit < updateMaxDownload {
-							cancel()
-							s.setUpdateProgress(0, msgUpdateNoSpace, true) // more than the room left for it
-							return
-						}
-						lastMsg = "update download too large"
-						if hasFallback {
-							retry = true
-							break
-						}
-						cancel()
-						s.setUpdateProgress(0, lastMsg, true)
-						return
-					}
-					sum.Write(buf[:n])
-					if _, werr := out.Write(buf[:n]); werr != nil {
-						out.Close()
-						resp.Body.Close()
-						cancel()
-						_ = os.Remove(part)
-						s.setUpdateProgress(0, "disk write failed", true)
-						return
-					}
-					if total > 0 {
-						p := 0.05 + 0.88*(float64(written)/float64(total))
-						if p > 0.93 {
-							p = 0.93
-						}
-						s.setUpdateProgress(p, "", false)
-					}
-				}
-				if rerr == io.EOF {
-					break
-				}
-				if rerr != nil {
+		limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
+		if nospace != "" {
+			resp.Body.Close()
+			cancel()
+			s.setUpdateProgress(0, nospace, true)
+			return
+		}
+		out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+		if err != nil {
+			resp.Body.Close()
+			cancel()
+			s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
+			return
+		}
+		total := resp.ContentLength
+		var written int64
+		sum := sha256.New()
+		buf := make([]byte, 256*1024)
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				written += int64(n)
+				if written > limit {
 					out.Close()
 					resp.Body.Close()
-					_ = os.Remove(part)
-					lastMsg = "download interrupted"
-					if hasFallback {
-						retry = true
-						break
-					}
 					cancel()
-					s.setUpdateProgress(0, lastMsg, true)
+					_ = os.Remove(part)
+					tooBig := "update download too large"
+					if limit < updateMaxDownload {
+						tooBig = msgUpdateNoSpace // more than the room left for it
+					}
+					s.setUpdateProgress(0, tooBig, true)
 					return
 				}
-			}
-			if retry {
-				continue
-			}
-			_ = out.Sync()
-			out.Close()
-			resp.Body.Close()
-			if hex.EncodeToString(sum.Sum(nil)) != want {
-				_ = os.Remove(part)
-				lastMsg = msgUpdateMismatch
-				if hasFallback {
-					continue
+				sum.Write(buf[:n])
+				if _, werr := out.Write(buf[:n]); werr != nil {
+					out.Close()
+					resp.Body.Close()
+					cancel()
+					_ = os.Remove(part)
+					s.setUpdateProgress(0, "disk write failed", true)
+					return
 				}
+				if total > 0 {
+					p := 0.05 + 0.88*(float64(written)/float64(total))
+					if p > 0.93 {
+						p = 0.93
+					}
+					s.setUpdateProgress(p, "", false)
+				}
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				out.Close()
+				resp.Body.Close()
 				cancel()
-				s.setUpdateProgress(0, msgUpdateMismatch, true)
+				_ = os.Remove(part)
+				s.setUpdateProgress(0, "download interrupted", true)
 				return
 			}
-			downloaded = true
-			break
 		}
+		_ = out.Sync()
+		out.Close()
+		resp.Body.Close()
 		cancel()
-		if !downloaded {
-			s.setUpdateProgress(0, lastMsg, true)
+		if hex.EncodeToString(sum.Sum(nil)) != want {
+			_ = os.Remove(part)
+			s.setUpdateProgress(0, msgUpdateMismatch, true)
 			return
 		}
 		if s.tryApplyGen2Image(part) {
@@ -345,9 +301,7 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		s.setUpdateProgress(0, err.Error(), true)
 		return
 	}
-	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), az01UpdateTimeout)
-	defer cmdCancel()
-	cmd := exec.CommandContext(cmdCtx, az01UpdateBin, "--file", staged)
+	cmd := exec.Command(az01UpdateBin, "--file", staged)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -465,35 +419,20 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	rawURL := base + "/repos/" + repo + "/releases/latest"
-	h := http.Header{"Accept": {"application/vnd.github+json"}}
-	hc := s.cfg.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Second}
+	var rel struct {
+		Tag    string `json:"tag_name"`
+		URL    string `json:"html_url"`
+		Assets []struct {
+			Name string `json:"name"`
+			URL  string `json:"browser_download_url"`
+		} `json:"assets"`
 	}
-	prefix := imagePrefix(deviceCompatible())
-
-	var rel githubReleaseResp
-	lastStatus, sawInvalidBody, sawTransportErr, decoded := s.fetchJSONCandidates(ctx, hc, rawURL, h, func(body io.Reader) bool {
-		var cand githubReleaseResp
-		if json.NewDecoder(body).Decode(&cand) != nil || strings.TrimSpace(cand.Tag) == "" {
-			return false
-		}
-		rel = cand
-		return true
-	})
-	webAllowed := s.cfg.GitHubURL == "" || (githubWebBase != "https://github.com" && strings.HasPrefix(githubWebBase, "https://"))
-	rateLimited := lastStatus == http.StatusForbidden || lastStatus == http.StatusTooManyRequests
-	if !decoded && webAllowed && (rateLimited || (sawTransportErr && !sawInvalidBody && prefix != "")) {
-		if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok {
-			rel = webRel
-			decoded = true
-		}
-	}
-	if !decoded {
-		v.Error = "GitHub unreachable"
-		if lastStatus == http.StatusNotFound {
-			v.Error = "no release found (no releases yet, or the repository is private)"
+	h := http.Header{"Accept": {"application/vnd.github+json"}, "User-Agent": {"EngineX-OS"}}
+	if err := providers.JSON(ctx, s.cfg.HTTP, "GET", base+"/repos/"+repo+"/releases/latest", nil, h, &rel); err != nil {
+		// GitHub answers 404 both for no release yet and for a private repository.
+		v.Error = "no release found (no releases yet, or the repository is private)"
+		if !strings.Contains(err.Error(), "HTTP 404") {
+			v.Error = "GitHub unreachable"
 		}
 		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
 		return v
@@ -507,7 +446,7 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	}
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
-	if prefix != "" {
+	if prefix := imagePrefix(deviceCompatible()); prefix != "" {
 		// All models use <PREFIX>-<version>-...Update.img; Gen-2 images carry the /data bundle.
 		find := func(suffix string) string {
 			for _, a := range rel.Assets {
@@ -529,8 +468,6 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	}
 	return v
 }
-
-const defaultDeviceCompatiblePath = "/sys/firmware/devicetree/base/compatible"
 
 // deviceCompatiblePath lists the board's device-tree compatible strings.
 var deviceCompatiblePath = sysfsCompatiblePath
@@ -601,6 +538,16 @@ var consoleLineBoards = map[string]bool{"PRIME4": true, "PRIME4PLUS": true, "SCL
 
 // mixstreamBoards are the compact 4-pad Numark Mixstream consoles (hasNHFx, no AutoLoop knob; #166).
 var mixstreamBoards = map[string]bool{"MIXSTREAMPRO": true, "MIXSTREAMPROPLUS": true, "MIXSTREAMPROGO": true}
+
+// parameterButtonBoards have physical Parameter arrows and the controller's Parameter module.
+var parameterButtonBoards = map[string]bool{
+	"JP07": true, "JP08": true, "JP13": true, "JP14": true,
+	"JC11": true, "JC11S": true, "JC16": true, "JC20": true,
+	"JP20": true, "JP21": true, "JP24": true, "RMZ2": true,
+	"SC5000": true, "SC5000M": true, "SC6000": true, "SC6000M": true,
+	"PRIME4": true, "PRIME2": true, "SCLIVE4": true, "SCLIVE2": true,
+	"PRIME4PLUS": true, "PRIME4G2": true, "SYSTEMONE": true,
+}
 
 // noTrackSkipKeyBoards lack physical Previous/Next Track keys (#146).
 var noTrackSkipKeyBoards = map[string]bool{
@@ -757,9 +704,7 @@ func (s *Server) installDataBundleReader(r io.Reader, work string) {
 		fail("bundle downgrade is no longer supported; upgrade to the latest EngineX OS")
 		return
 	}
-	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), bundleInstallTimeout)
-	defer cmdCancel()
-	cmd := exec.CommandContext(cmdCtx, "sh", filepath.Join(top, "install.sh"))
+	cmd := exec.Command("sh", filepath.Join(top, "install.sh"))
 	cmd.Env = os.Environ()
 	if !isDeckDataDir(customDir) { // sandbox / test: no /data to write the runtime dir or ALSA file to
 		// Tests install outside the deck's /data.
@@ -825,108 +770,67 @@ var (
 
 // downloadBundle fetches url into dest, at most bundleMaxDown bytes, and checks that its
 // SHA-256 is want (from the signed SHA256SUMS.txt); it returns an error message or "".
-func (s *Server) downloadBundle(rawURL, dest, want string) string {
+func (s *Server) downloadBundle(url, dest, want string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return "update download failed"
+	}
+	req.Header.Set("User-Agent", "EngineX-OS")
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Minute}
 	}
-	candidates := s.githubCandidateURLs(ctx, rawURL)
-	lastMsg := "update download failed"
-	for i, cand := range candidates {
-		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
-		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), nil)
-		if err != nil {
-			lastMsg = "update download failed"
-			if hasFallback {
-				continue
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "update download failed"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "update download failed"
+	}
+	// The unpacked bundle and the install's staged copy need room next to the download.
+	limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
+	if nospace != "" {
+		return nospace
+	}
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "disk write failed"
+	}
+	defer out.Close()
+	var written int64
+	sum := sha256.New()
+	buf := make([]byte, 128*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > limit {
+				if limit < bundleMaxDown {
+					return msgUpdateNoSpace
+				}
+				return "update download too large"
 			}
-			return lastMsg
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			lastMsg = "update download failed"
-			if hasFallback {
-				continue
+			sum.Write(buf[:n])
+			if _, werr := out.Write(buf[:n]); werr != nil {
+				return "disk write failed"
 			}
-			return lastMsg
-		}
-		// The unpacked bundle and the install's staged copy need room next to the download.
-		limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
-		if nospace != "" {
-			resp.Body.Close()
-			return nospace
-		}
-		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
-			resp.Body.Close()
-			return "disk write failed"
-		}
-		var written int64
-		sum := sha256.New()
-		buf := make([]byte, 128*1024)
-		retry := false
-		for {
-			n, rerr := resp.Body.Read(buf)
-			if n > 0 {
-				written += int64(n)
-				if written > limit {
-					out.Close()
-					resp.Body.Close()
-					_ = os.Remove(dest)
-					if limit < bundleMaxDown {
-						return msgUpdateNoSpace
-					}
-					lastMsg = "update download too large"
-					if hasFallback {
-						retry = true
-						break
-					}
-					return lastMsg
-				}
-				sum.Write(buf[:n])
-				if _, werr := out.Write(buf[:n]); werr != nil {
-					out.Close()
-					resp.Body.Close()
-					_ = os.Remove(dest)
-					return "disk write failed"
-				}
-				if total := resp.ContentLength; total > 0 {
-					s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
-				}
-			}
-			if rerr == io.EOF {
-				out.Close()
-				resp.Body.Close()
-				if hex.EncodeToString(sum.Sum(nil)) != want {
-					_ = os.Remove(dest)
-					lastMsg = msgUpdateMismatch
-					if hasFallback {
-						retry = true
-						break
-					}
-					return msgUpdateMismatch
-				}
-				return ""
-			}
-			if rerr != nil {
-				out.Close()
-				resp.Body.Close()
-				_ = os.Remove(dest)
-				lastMsg = "download interrupted"
-				if hasFallback {
-					retry = true
-					break
-				}
-				return lastMsg
+			if total := resp.ContentLength; total > 0 {
+				s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
 			}
 		}
-		if retry {
-			continue
+		if rerr == io.EOF {
+			if hex.EncodeToString(sum.Sum(nil)) != want {
+				return msgUpdateMismatch
+			}
+			return ""
+		}
+		if rerr != nil {
+			return "download interrupted"
 		}
 	}
-	return lastMsg
 }
 
 // unpackBundle extracts a bundle into dir, refusing anything but plain files
@@ -973,15 +877,7 @@ func unpackBundleReader(r io.Reader, dir string) (string, error) {
 		} else if parts[0] != top {
 			return "", bad
 		}
-		if strings.Contains(name, "..") || strings.Contains(name, "\\") {
-			return "", bad
-		}
-		dirClean := filepath.Clean(dir)
-		dest := filepath.Clean(filepath.Join(dirClean, filepath.FromSlash(name)))
-		rel, rErr := filepath.Rel(dirClean, dest)
-		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(dest, dirClean+string(filepath.Separator)) {
-			return "", bad
-		}
+		dest := filepath.Join(dir, filepath.FromSlash(name))
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(dest, 0o755); err != nil {

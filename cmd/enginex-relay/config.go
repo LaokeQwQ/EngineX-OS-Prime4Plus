@@ -89,10 +89,7 @@ func loadConfig(path string) (*configStore, error) {
 		if err := writeFileAtomic(initial, []byte(pw+"\n"), 0o600); err != nil {
 			return nil, err
 		}
-		h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
-		if err != nil {
-			return nil, err
-		}
+		h, _ := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 		cs.c.PasswordHash = string(h)
 		changed = true
 		log.Printf("config: initial console password written to %s; change it in the console", initial)
@@ -142,7 +139,7 @@ func (cs *configStore) update(fn func(*config)) error {
 	fn(&next)
 	b, _ := json.MarshalIndent(next, "", "  ")
 	if err := writeFileAtomic(cs.path, b, 0o600); err != nil {
-		return fmt.Errorf("保存配置失败：%v", err)
+		return newErr("cfg.saveErr", err)
 	}
 	cs.c = next
 	return nil
@@ -172,7 +169,7 @@ func (cs *configStore) checkPassword(pw string) bool {
 
 func (cs *configStore) setPassword(pw string) error {
 	if len(pw) < 8 || len(pw) > 128 {
-		return errors.New("新密码长度需为 8~128 位")
+		return newErr("cfg.pwLen")
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 	if err != nil {
@@ -209,11 +206,8 @@ func (cs *configStore) issueCookie(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func clearCookie(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name: authCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
-		Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode,
-	})
+func clearCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 }
 
 func (cs *configStore) validCookie(v string) bool {
@@ -229,15 +223,7 @@ func (cs *configStore) validCookie(v string) bool {
 }
 
 func isHTTPS(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && trustedProxy(ip) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 // passwordFromRequest returns the password presented by an API client.

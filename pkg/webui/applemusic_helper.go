@@ -31,7 +31,6 @@ func (s *Server) loadAppleMusicHelper() {
 		_ = json.Unmarshal(b, &saved)
 	}
 	cfg := saved.AppleMusicHelperConfig
-	s.appleMusicHelperMu.Lock()
 	s.appleMusicHelperTokenCleared = saved.TokenCleared
 	if cfg.URL == "" {
 		cfg.URL = s.cfg.AppleMusicHelperURL
@@ -42,7 +41,6 @@ func (s *Server) loadAppleMusicHelper() {
 		cfg.Token = s.cfg.AppleMusicHelperToken
 	}
 	s.appleMusic.SetHelper(cfg.URL, cfg.LoginURL, cfg.Token)
-	s.appleMusicHelperMu.Unlock()
 }
 
 func (s *Server) helperLoginPageURL() string {

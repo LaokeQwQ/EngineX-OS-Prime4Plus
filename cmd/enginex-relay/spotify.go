@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -108,10 +107,7 @@ func (a *spotifyAuth) authorizeURL(clientID, redirect, state, verifier string) s
 
 // rejects reports whether Spotify rejects redirect for clientID before login.
 func (a *spotifyAuth) rejects(ctx context.Context, clientID, redirect string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", a.authorizeURL(clientID, redirect, "probe", "probe-verifier-0000000000000000000000000000"), nil)
-	if err != nil {
-		return false, err
-	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", a.authorizeURL(clientID, redirect, "probe", "probe-verifier-0000000000000000000000000000"), nil)
 	resp, err := a.hc.Do(req)
 	if err != nil {
 		return false, err
@@ -188,10 +184,7 @@ func (a *spotifyAuth) exchange(ctx context.Context, clientID, code, verifier, re
 		"client_id":     {clientID},
 		"code_verifier": {verifier},
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", spotifyAccounts+"/api/token", strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
+	req, _ := http.NewRequestWithContext(ctx, "POST", spotifyAccounts+"/api/token", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := a.hc.Do(req)
 	if err != nil {
@@ -234,7 +227,7 @@ func (a *spotifyAuth) exchange(ctx context.Context, clientID, code, verifier, re
 func parsePastedCode(in string) (code, redirect string, err error) {
 	in = strings.TrimSpace(in)
 	if in == "" {
-		return "", "", errors.New("请粘贴授权后的地址或 code")
+		return "", "", newErr("err.spEmpty")
 	}
 	if i := strings.IndexAny(in, " \t\r\n"); i > 0 && strings.Contains(in, "code=") {
 		// Tolerate text copied around the URL.
@@ -255,10 +248,10 @@ func parsePastedCode(in string) (code, redirect string, err error) {
 		}
 		q, perr := url.ParseQuery(raw)
 		if perr != nil {
-			return "", "", errors.New("无法解析粘贴的地址")
+			return "", "", newErr("err.spBadURL")
 		}
 		if e := q.Get("error"); e != "" {
-			return "", "", fmt.Errorf("授权返回错误：%s", e)
+			return "", "", newErr("err.spAuthErr", e)
 		}
 		code = q.Get("code")
 		redirect = spotifyLoopbackURI
@@ -270,7 +263,7 @@ func parsePastedCode(in string) (code, redirect string, err error) {
 		redirect = spotifyLoopbackURI
 	}
 	if code == "" || strings.ContainsAny(code, " /") || len(code) > 2048 {
-		return "", "", errors.New("没有找到有效的 code")
+		return "", "", newErr("err.spNoCode")
 	}
 	return code, redirect, nil
 }

@@ -3,8 +3,6 @@ package webui
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,9 +28,6 @@ var (
 
 	// cloudflaredGOARCH defaults to runtime.GOARCH; tests may override it.
 	cloudflaredGOARCH = runtime.GOARCH
-
-	// cloudflaredMaxBytes caps downloaded cloudflared binary size; tests may lower it.
-	cloudflaredMaxBytes int64 = 128 << 20
 
 	// cloudflaredSearchPaths lists candidate locations checked before PATH.
 	cloudflaredSearchPaths = []string{
@@ -70,11 +65,10 @@ type TunnelStatus struct {
 
 // TunnelManager manages the cloudflared Quick Tunnel or Named Tunnel process.
 type TunnelManager struct {
-	mu             sync.Mutex
-	stateDir       string
-	localURL       string
-	httpClient     *http.Client
-	mirrorSettings func() (mode, tz string)
+	mu         sync.Mutex
+	stateDir   string
+	localURL   string
+	httpClient *http.Client
 
 	enabled   bool
 	token     string
@@ -186,25 +180,28 @@ func (m *TunnelManager) findBinary() (string, bool) {
 	return "", false
 }
 
-type execMagicSniffer struct {
-	buf [4]byte
-	n   int
-}
-
-func (s *execMagicSniffer) Write(p []byte) (int, error) {
-	if s.n < len(s.buf) {
-		s.n += copy(s.buf[s.n:], p)
+func (m *TunnelManager) installBinary(ctx context.Context) (string, error) {
+	asset, err := cloudflaredAssetName(cloudflaredGOARCH)
+	if err != nil {
+		return "", err
 	}
-	return len(p), nil
-}
-
-func (s *execMagicSniffer) isExecutable() bool {
-	b := s.buf[:s.n]
-	return (len(b) >= 4 && b[0] == 0x7f && b[1] == 'E' && b[2] == 'L' && b[3] == 'F') ||
-		(len(b) >= 2 && b[0] == '#' && b[1] == '!')
-}
-
-func (m *TunnelManager) prepareInstallPath() (string, error) {
+	hc := m.httpClient
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Minute}
+	}
+	dlURL := strings.TrimRight(cloudflaredDownloadBaseURL, "/") + "/" + asset
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", asset, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
+	}
 	dst := m.InstallPath()
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -218,123 +215,33 @@ func (m *TunnelManager) prepareInstallPath() (string, error) {
 			return "", err
 		}
 	}
-	return dst, nil
-}
-
-func (m *TunnelManager) downloadCloudflaredCandidate(
-	ctx context.Context,
-	hc *http.Client,
-	rawURL, targetURL string,
-	idx, total int,
-	asset string,
-	maxBytes int64,
-	wantSHA string,
-) (string, error) {
-	resp, err := githubDoCandidateGET(ctx, hc, rawURL, targetURL, idx, total, nil)
-	if err != nil {
-		return "", fmt.Errorf("download %s: %w", asset, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
-	}
-	dst, err := m.prepareInstallPath()
+	tmp := filepath.Join(dir, fmt.Sprintf(".cloudflared.%d.tmp", time.Now().UnixNano()))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(filepath.Dir(dst), ".cloudflared-*.tmp")
-	if err != nil {
-		return "", err
+	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, 128<<20))
+	if copyErr == nil {
+		copyErr = f.Sync() // the content is on the drive before the rename gives it its name
 	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-
-	h := sha256.New()
-	var magic execMagicSniffer
-	n, copyErr := io.Copy(io.MultiWriter(f, h, &magic), io.LimitReader(resp.Body, maxBytes+1))
-	if copyErr != nil {
-		_ = f.Close()
-		return "", fmt.Errorf("download %s: %w", asset, copyErr)
-	}
-	if n == 0 || n > maxBytes {
-		_ = f.Close()
-		return "", fmt.Errorf("download %s: invalid size %d", asset, n)
-	}
-	if resp.ContentLength >= 0 && n != resp.ContentLength {
-		_ = f.Close()
-		return "", fmt.Errorf("download %s: truncated body (%d of %d bytes)", asset, n, resp.ContentLength)
-	}
-	if !magic.isExecutable() {
-		_ = f.Close()
-		return "", fmt.Errorf("download %s: unexpected non-executable payload", asset)
-	}
-	if wantSHA != "" {
-		gotSHA := hex.EncodeToString(h.Sum(nil))
-		if !strings.EqualFold(gotSHA, wantSHA) {
-			_ = f.Close()
-			return "", fmt.Errorf("download %s: SHA-256 mismatch (got %s)", asset, gotSHA)
-		}
-	}
-	syncErr := f.Sync() // the content is on the drive before the rename gives it its name
 	closeErr := f.Close()
-	if syncErr != nil {
-		return "", syncErr
+	if copyErr != nil {
+		_ = os.Remove(tmp)
+		return "", copyErr
 	}
 	if closeErr != nil {
+		_ = os.Remove(tmp)
 		return "", closeErr
 	}
 	if err := os.Chmod(tmp, 0o755); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
 		return "", err
 	}
-	cleanup = false
 	return dst, nil
-}
-
-func (m *TunnelManager) installBinary(ctx context.Context) (string, error) {
-	asset, err := cloudflaredAssetName(cloudflaredGOARCH)
-	if err != nil {
-		return "", err
-	}
-	hc := m.httpClient
-	if hc == nil {
-		hc = &http.Client{Timeout: 10 * time.Minute}
-	}
-	dlURL := strings.TrimRight(cloudflaredDownloadBaseURL, "/") + "/" + asset
-	mode, tz := "auto", ""
-	if m.mirrorSettings != nil {
-		mode, tz = m.mirrorSettings()
-	}
-	candidates := githubCandidateURLs(ctx, dlURL, mode, tz)
-	maxBytes := cloudflaredMaxBytes
-	if maxBytes <= 0 {
-		maxBytes = 128 << 20
-	}
-	wantSHA := strings.TrimSpace(os.Getenv("ENGINEX_CLOUDFLARED_SHA256"))
-	var lastErr error
-	for i, cand := range candidates {
-		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
-		dst, err := m.downloadCloudflaredCandidate(ctx, hc, dlURL, cand.url, i, len(candidates), asset, maxBytes, wantSHA)
-		if err != nil {
-			lastErr = err
-			if hasFallback {
-				continue
-			}
-			return "", err
-		}
-		return dst, nil
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", fmt.Errorf("download %s: no candidates", asset)
 }
 
 func validTunnelToken(tok string) error {
@@ -620,7 +527,6 @@ func (s *Server) TunnelManager() *TunnelManager {
 		return v.(*TunnelManager)
 	}
 	mgr := NewTunnelManager(s.cfg.StateDir, "http://"+ForwardAddr, s.cfg.HTTP)
-	mgr.mirrorSettings = s.githubMirrorSettings
 	tunnelManagers.Store(s, mgr)
 	return mgr
 }

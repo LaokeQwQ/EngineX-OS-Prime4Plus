@@ -33,24 +33,11 @@ var (
 	reserveWritable        = writable
 	reserveLink            = os.Link
 	reserveRename          = os.Rename
-	reserveChmod           = os.Chmod
 	reserveAfterHeaderRead func(string)
 	reserveBeforeCopy      func(string)
 	reserveBeforeRename    func(string)
 	reserveAfterRename     func(string)
 )
-
-// ignoreChmodErr ignores chmod errors returned by FAT32/exFAT/FUSE mounts without quiet.
-func ignoreChmodErr(err error) error {
-	if err == nil ||
-		errors.Is(err, syscall.EPERM) ||
-		errors.Is(err, syscall.EOPNOTSUPP) ||
-		errors.Is(err, syscall.ENOTSUP) ||
-		errors.Is(err, syscall.ENOSYS) {
-		return nil
-	}
-	return err
-}
 
 // reserveBeforeSidecarUnlink, in tests, runs between the cleanup's validation and its unlinks.
 var reserveBeforeSidecarUnlink func(string)
@@ -62,17 +49,17 @@ func Reserve(path string) (reserve byte, ok bool, err error) {
 }
 
 func reserveHeaderContext(ctx context.Context, path string) (reserve byte, ok bool, err error) {
-	_, _, reserve, ok, err = readMainMountHeaderContext(ctx, path)
+	_, _, reserve, ok, err = readReserveHeaderInfoContext(ctx, path)
 	return reserve, ok, err
 }
 
-// readMainMountHeaderContext inspects the 100-byte SQLite header of a database
-// file. When kernel-verified Linux OFD locking is active (so closing a read
-// descriptor cannot strip another same-process SQLite lock) and no test header
-// hook is installed, it reads directly in-process (~15 us) instead of spawning
-// /bin/sh + dd (~2 ms), preserving short mount budgets across m.db and sibling
-// .db probes. Under POSIX fallback or when a header hook is active, it
-// delegates to the isolated subprocess read.
+// readMainMountHeaderContext inspects the 100-byte SQLite header of m.db for
+// healMountContext. When kernel-verified Linux OFD locking is active (so
+// closing a read descriptor cannot strip another same-process SQLite lock) and
+// no test header hook is installed, it reads directly in-process (~15 us)
+// instead of spawning /bin/sh + dd (~2 ms), preserving short mount budgets for
+// resumable NFD/Dropbox localization. Under POSIX fallback or when a header
+// hook is active, it delegates to the isolated subprocess read.
 func readMainMountHeaderContext(ctx context.Context, path string) (size int64, changeCounter uint32, reserve byte, ok bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -82,16 +69,6 @@ func readMainMountHeaderContext(ctx context.Context, path string) (size int64, c
 	}
 	if !sqlite.OFDLockingEnabled() || reserveAfterHeaderRead != nil || !ofdLockingSupportedByKernel() {
 		return readReserveHeaderInfoContext(ctx, path)
-	}
-	st, serr := os.Stat(path)
-	if serr != nil {
-		return 0, 0, 0, false, serr
-	}
-	if st.IsDir() {
-		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.EISDIR}
-	}
-	if !st.Mode().IsRegular() {
-		return 0, 0, 0, false, &os.PathError{Op: "read", Path: path, Err: syscall.ESPIPE}
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -427,7 +404,7 @@ func normalizeReserveContext(ctx context.Context, path string, validate func(con
 		os.Remove(tmp)
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
-	if err = ignoreChmodErr(reserveChmod(tmp, origInfo.Mode().Perm())); err != nil {
+	if err = os.Chmod(tmp, origInfo.Mode().Perm()); err != nil {
 		os.Remove(tmp)
 		return false, err
 	}

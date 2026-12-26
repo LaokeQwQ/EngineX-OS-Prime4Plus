@@ -123,12 +123,11 @@ func putArtworkBounded(dir string, sum, data []byte, stop func() error) error {
 	if err := stop(); err != nil {
 		return err
 	}
-	f, e := os.CreateTemp(filepath.Dir(p), ".art-*.tmp")
+	tmp := p + ".tmp"
+	f, e := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if e != nil {
 		return e
 	}
-	tmp := f.Name()
-	_ = f.Chmod(0o644) // best-effort; FAT32/exFAT mounts may reject chmod
 	chunk := legacyArtworkWriteChunk
 	if chunk <= 0 {
 		chunk = 64 << 10
@@ -146,11 +145,6 @@ func putArtworkBounded(dir string, sum, data []byte, stop func() error) error {
 			return e
 		}
 		off = end
-	}
-	if e = f.Sync(); e != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return e
 	}
 	if e = f.Close(); e != nil {
 		_ = os.Remove(tmp)
@@ -288,9 +282,7 @@ func extractEmbeddedArtworkFromReadSeeker(ctx context.Context, rs io.ReadSeeker,
 		return nil, false, nil
 	}
 
-	var triedMP3, triedFLAC, triedMP4 bool
 	if string(hdr[:3]) == "ID3" {
-		triedMP3 = true
 		if art, ok, err := tryParse(extractMP3ArtworkContext); err != nil {
 			return nil, err
 		} else if ok {
@@ -298,7 +290,6 @@ func extractEmbeddedArtworkFromReadSeeker(ctx context.Context, rs io.ReadSeeker,
 		}
 	}
 	if string(hdr[:4]) == "fLaC" {
-		triedFLAC = true
 		if art, ok, err := tryParse(extractFLACArtworkContext); err != nil {
 			return nil, err
 		} else if ok {
@@ -307,7 +298,6 @@ func extractEmbeddedArtworkFromReadSeeker(ctx context.Context, rs io.ReadSeeker,
 	}
 	if (n >= 8 && (string(hdr[4:8]) == "ftyp" || string(hdr[4:8]) == "moov")) ||
 		ext == ".m4a" || ext == ".mp4" {
-		triedMP4 = true
 		if art, ok, err := tryParse(extractMP4ArtworkContext); err != nil {
 			return nil, err
 		} else if ok {
@@ -316,18 +306,12 @@ func extractEmbeddedArtworkFromReadSeeker(ctx context.Context, rs io.ReadSeeker,
 	}
 
 	// General fallbacks in case header check was indeterminate
-	for _, cand := range []struct {
-		tried bool
-		fn    func(context.Context, io.ReadSeeker) ([]byte, error)
-	}{
-		{triedMP3, extractMP3ArtworkContext},
-		{triedFLAC, extractFLACArtworkContext},
-		{triedMP4, extractMP4ArtworkContext},
+	for _, fn := range []func(context.Context, io.ReadSeeker) ([]byte, error){
+		extractMP3ArtworkContext,
+		extractFLACArtworkContext,
+		extractMP4ArtworkContext,
 	} {
-		if cand.tried {
-			continue
-		}
-		if art, ok, err := tryParse(cand.fn); err != nil {
+		if art, ok, err := tryParse(fn); err != nil {
 			return nil, err
 		} else if ok {
 			return art, nil
@@ -551,16 +535,7 @@ func parseMP4Atoms(f io.ReadSeeker, start, length int64) ([]byte, error) {
 	return parseMP4AtomsContext(context.Background(), f, start, length)
 }
 
-const maxMP4AtomDepth = 16
-
 func parseMP4AtomsContext(ctx context.Context, f io.ReadSeeker, start, length int64) ([]byte, error) {
-	return parseMP4AtomsDepth(ctx, f, start, length, 0)
-}
-
-func parseMP4AtomsDepth(ctx context.Context, f io.ReadSeeker, start, length int64, depth int) ([]byte, error) {
-	if depth > maxMP4AtomDepth {
-		return nil, ErrNoArtwork
-	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -611,7 +586,7 @@ func parseMP4AtomsDepth(ctx context.Context, f io.ReadSeeker, start, length int6
 
 		switch atomType {
 		case "moov", "udta", "ilst":
-			art, err := parseMP4AtomsDepth(ctx, f, curr+headerLen, atomSize-headerLen, depth+1)
+			art, err := parseMP4AtomsContext(ctx, f, curr+headerLen, atomSize-headerLen)
 			if err == nil && art != nil {
 				return art, nil
 			}
@@ -621,7 +596,7 @@ func parseMP4AtomsDepth(ctx context.Context, f io.ReadSeeker, start, length int6
 		case "meta":
 			metaOffset := headerLen + 4
 			if atomSize > metaOffset {
-				art, err := parseMP4AtomsDepth(ctx, f, curr+metaOffset, atomSize-metaOffset, depth+1)
+				art, err := parseMP4AtomsContext(ctx, f, curr+metaOffset, atomSize-metaOffset)
 				if err == nil && art != nil {
 					return art, nil
 				}

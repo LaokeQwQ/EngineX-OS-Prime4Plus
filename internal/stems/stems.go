@@ -757,20 +757,10 @@ func (t tap) Read(p []byte) (int, error) {
 	return n, e
 }
 
-type frameWriter struct {
-	w   io.Writer
-	buf []byte
-}
+type frameWriter struct{ w io.Writer }
 
-func (f *frameWriter) frame(kind byte, p []byte) error {
-	if len(p) > maxFrame {
-		return errors.New("stems: frame payload too large")
-	}
-	need := 5 + len(p)
-	if cap(f.buf) < need {
-		f.buf = make([]byte, need)
-	}
-	b := f.buf[:need]
+func (f frameWriter) frame(kind byte, p []byte) error {
+	b := make([]byte, 5+len(p))
 	b[0] = kind
 	binary.BigEndian.PutUint32(b[1:], uint32(len(p)))
 	copy(b[5:], p)
@@ -778,7 +768,7 @@ func (f *frameWriter) frame(kind byte, p []byte) error {
 	return e
 }
 
-func (f *frameWriter) Write(p []byte) (int, error) {
+func (f frameWriter) Write(p []byte) (int, error) {
 	for done := 0; done < len(p); {
 		n := min(len(p)-done, maxFrame)
 		if e := f.frame('D', p[done:done+n]); e != nil {
@@ -1092,7 +1082,6 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Hour)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, b.Worker[0], b.Worker[1:]...)
-	configureWorkerCmd(cmd)
 	stdin, e := cmd.StdinPipe()
 	if e != nil {
 		http.Error(w, "worker pipe", 500)
@@ -1106,7 +1095,6 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	cmd.Stderr = b.Log
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Stems-Protocol", Protocol)
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Trailer", "X-Stems-Status")
@@ -1174,15 +1162,14 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		done <- err
 	}()
 	var dst io.Writer = &flushWriter{w: w, body: body}
-	var fw *frameWriter
 	if framed {
-		fw = &frameWriter{w: dst}
-		dst = fw
+		dst = frameWriter{dst}
 	}
 	if framing == "2" {
 		pw := newPackWriter(dst)
 		pw.allStems = allStems
 		if aac {
+			fw := dst.(frameWriter)
 			pw.aac = func(m []byte) error { return fw.frame('A', m) }
 			pw.allowNoPCM = enc == EncodeAAC2
 		}
@@ -1199,13 +1186,13 @@ func (b *Backend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status = "ok"
 	}
 	if framed {
-		(&frameWriter{w: &flushWriter{w: w}}).frame('E', []byte(status))
+		frameWriter{&flushWriter{w: w}}.frame('E', []byte(status))
 	}
 	w.Header().Set("X-Stems-Status", status)
 	cancel()
 	body.stop()
-	<-done
 	r.Body.Close()
+	<-done
 	if e != nil && b.Log != nil {
 		var ne net.Error
 		if copyErr != nil && (errors.Is(copyErr, os.ErrDeadlineExceeded) || errors.As(copyErr, &ne) && ne.Timeout()) {

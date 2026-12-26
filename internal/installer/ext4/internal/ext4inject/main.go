@@ -109,21 +109,7 @@ func readTar(r io.Reader, gz bool) (map[string]member, []string, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		rawName := strings.TrimSuffix(h.Name, "/")
-		if rawName == "" || strings.HasPrefix(rawName, "/") || strings.Contains(rawName, "\\") {
-			return nil, nil, fmt.Errorf("unsafe tar entry path %q", h.Name)
-		}
-		bad := false
-		for _, seg := range strings.Split(rawName, "/") {
-			if seg == "" || seg == "." || seg == ".." {
-				bad = true
-				break
-			}
-		}
-		name := path.Clean(rawName)
-		if bad || name == "." || strings.HasPrefix(name, "..") || strings.HasPrefix(name, "/") {
-			return nil, nil, fmt.Errorf("unsafe tar entry path %q", h.Name)
-		}
+		name := strings.TrimPrefix(path.Clean("/"+h.Name), "/")
 		switch h.Typeflag {
 		case tar.TypeDir:
 			dirs = append(dirs, name)
@@ -297,31 +283,6 @@ func inject(args []string) error {
 			return err
 		} else if kind == ext4.Regular || kind == ext4.Symlink {
 			cs.Remove = append(cs.Remove, old)
-		}
-	}
-	newTag := ""
-	if b, ok := get("release-tag"); ok {
-		newTag = strings.TrimSpace(string(b))
-	}
-	readTrimmed := func(p string) string {
-		if k, err := fs.Lstat(p); err != nil || k != ext4.Regular {
-			return ""
-		}
-		b, err := fs.ReadFile(p, 256)
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(string(b))
-	}
-	if readTrimmed(root+"/ui/.pack-version") != version || (newTag != "" && readTrimmed(root+"/bundle/release-tag") != newTag) {
-		for _, m := range []string{"safe-mode", "mods-quarantined", "boot-count", "boot-token", "boot-ready",
-			"last-crash", "boot-failures", "boot-window", "boot-progress", "boot-stage", "boot-report-latest"} {
-			p := root + "/ui/" + m
-			if kind, err := fs.Lstat(p); err != nil {
-				return err
-			} else if kind == ext4.Regular || kind == ext4.Symlink {
-				cs.Remove = append(cs.Remove, p)
-			}
 		}
 	}
 	if err := fs.Apply(context.Background(), cs); err != nil {

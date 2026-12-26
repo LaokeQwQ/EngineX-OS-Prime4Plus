@@ -107,6 +107,46 @@ func SkipID3(r *bufio.Reader) error {
 	}
 }
 
+// SkipID3NoPadding skips validated ID3v2 tags but leaves bytes after the final
+// tag untouched. MP3's lavf58 resync starts at the exact post-tag offset, so
+// zero padding there must remain visible as junk to the MP3 parser.
+func SkipID3NoPadding(r *bufio.Reader) error {
+	for count := 0; ; count++ {
+		prefix, err := r.Peek(3)
+		if err != nil {
+			if count == 0 {
+				return err
+			}
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+		if string(prefix) != "ID3" {
+			return nil
+		}
+		if count >= maxID3Tags {
+			return errors.New("audio: too many ID3 headers")
+		}
+		var h [10]byte
+		if _, err = io.ReadFull(r, h[:]); err != nil {
+			return err
+		}
+		n, footer, err := parseID3Header(h)
+		if err != nil {
+			return err
+		}
+		if _, err = io.CopyN(io.Discard, r, n); err != nil {
+			return err
+		}
+		if footer {
+			if err := checkID3Footer(r, h); err != nil {
+				return err
+			}
+		}
+	}
+}
+
 // SkipID3Seeker skips zero or more consecutive validated ID3v2 tags (plus
 // bounded post-tag NUL padding) at the start of r using Seek so large embedded
 // pictures are never read into memory.
@@ -184,6 +224,60 @@ func SkipID3Seeker(r io.ReadSeeker, fileSize int64) (int64, error) {
 			}
 			off += 10
 		}
+	}
+	return off, nil
+}
+
+// SkipID3SeekerNoPadding is the seeker equivalent of SkipID3NoPadding.
+func SkipID3SeekerNoPadding(r io.ReadSeeker, fileSize int64) (int64, error) {
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	var off int64
+	for count := 0; ; count++ {
+		if fileSize-off < 3 {
+			break
+		}
+		if _, err := r.Seek(off, io.SeekStart); err != nil {
+			return 0, err
+		}
+		var h [10]byte
+		readLen := int(min(int64(len(h)), fileSize-off))
+		if _, err := io.ReadFull(r, h[:readLen]); err != nil {
+			return 0, err
+		}
+		if string(h[:3]) != "ID3" {
+			break
+		}
+		if count >= maxID3Tags {
+			return 0, errors.New("audio: too many ID3 headers")
+		}
+		if readLen < 10 {
+			return 0, io.ErrUnexpectedEOF
+		}
+		n, footer, err := parseID3Header(h)
+		if err != nil {
+			return 0, err
+		}
+		off += 10 + n
+		if off > fileSize {
+			return 0, io.ErrUnexpectedEOF
+		}
+		if footer {
+			if fileSize-off < 10 {
+				return 0, io.ErrUnexpectedEOF
+			}
+			if _, err := r.Seek(off, io.SeekStart); err != nil {
+				return 0, err
+			}
+			if err := checkID3Footer(r, h); err != nil {
+				return 0, err
+			}
+			off += 10
+		}
+	}
+	if _, err := r.Seek(off, io.SeekStart); err != nil {
+		return 0, err
 	}
 	return off, nil
 }

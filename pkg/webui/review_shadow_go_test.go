@@ -157,9 +157,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		s.shadow.own = []deckState{{Deck: 1, Key: "early", Path: filepath.Join(vol, "early.wav"), libraryPath: filepath.Join(vol, "early.wav")}}
 		for _, q := range []string{"", "&format=native"} {
 			w := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key=early"+q, nil)
-			req.RemoteAddr = "192.168.1.20:1234"
-			s.mux.ServeHTTP(w, req)
+			s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key=early"+q, nil))
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("query %q on isAnalyzed=0 row: status=%d, want 404", q, w.Code)
 			}
@@ -495,9 +493,7 @@ func TestReviewShadowFix4TempFileStaleValidationReturns503(t *testing.T) {
 	}
 	// Initial fetch succeeds with A's 122 BPM analysis.
 	w := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key="+url.QueryEscape(d.Key), nil)
-	req.RemoteAddr = "192.168.1.20:1234"
-	s.mux.ServeHTTP(w, req)
+	s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key="+url.QueryEscape(d.Key), nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("initial /perf status=%d body=%q", w.Code, w.Body.String())
 	}
@@ -522,9 +518,7 @@ func TestReviewShadowFix4TempFileStaleValidationReturns503(t *testing.T) {
 	}
 	for _, q := range []string{"", "&format=native", "&format=rgb"} {
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key="+url.QueryEscape(d.Key)+q, nil)
-		req.RemoteAddr = "192.168.1.20:1234"
-		s.mux.ServeHTTP(w, req)
+		s.mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/peer/decks/1/perf?key="+url.QueryEscape(d.Key)+q, nil))
 		if w.Code != http.StatusServiceUnavailable {
 			t.Fatalf("stale temp /perf%s status=%d, want 503 (never wrong track B)", q, w.Code)
 		}

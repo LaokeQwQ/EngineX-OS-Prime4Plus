@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"log"
 	"mime"
 	"net"
@@ -70,16 +67,17 @@ func firstOf(v url.Values, keys ...string) string {
 // ---- phone pages (token-protected, no password, no Origin checks) ----
 
 func (s *server) handleMobileGet(w http.ResponseWriter, r *http.Request) {
+	lang := requestLang(r)
 	provider := r.PathValue("provider")
 	token := r.URL.Query().Get("t")
 	cfg := s.cfg.get()
 	if !s.allowNewSession(r, token) {
-		renderPage(w, 429, "errorPage", pageData{Title: "请求过于频繁", Message: "请稍后再试。"})
+		renderPage(w, r, 429, "errorPage", pageData{Lang: lang, Title: tr(lang, "err.rateTitle"), Message: tr(lang, "err.rateMsg")})
 		return
 	}
 	sess, ok := s.sessions.open(token, provider, cfg.SpotifyClientID)
 	if !ok {
-		renderPage(w, 400, "errorPage", pageData{Title: "二维码无效或已过期", Message: "请在碟机上重新生成二维码后再扫码。"})
+		renderPage(w, r, 400, "errorPage", pageData{Lang: lang, Title: tr(lang, "err.invalidQRTitle"), Message: tr(lang, "err.invalidQRMsg")})
 		return
 	}
 	if provider == "spotify" {
@@ -88,7 +86,7 @@ func (s *server) handleMobileGet(w http.ResponseWriter, r *http.Request) {
 			sess.SpotifyClientID = id
 		}
 		if !validClientID(sess.SpotifyClientID) { // no built-in app: the deck sends its owner's
-			renderPage(w, 400, "errorPage", pageData{Title: "Spotify Client ID", Message: "Please set your own Spotify Client ID in the deck's web console first. / 请先在碟机网页控制台填入你自己的 Spotify Client ID。"})
+			renderPage(w, r, 400, "errorPage", pageData{Lang: lang, Title: "Spotify Client ID", Message: tr(lang, "err.spotifyCIDMsg")})
 			return
 		}
 		// Go straight to the service's own login when its redirect is known to work.
@@ -101,24 +99,24 @@ func (s *server) handleMobileGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if provider == "soundcloud" {
-		d := s.soundCloudPageData(sess, token, "")
+		d := s.soundCloudPageData(lang, sess, token, "")
 		if straightToLogin(r, sess) && d.AuthLoopback != "" {
 			http.Redirect(w, r, d.AuthLoopback, http.StatusFound)
 			return
 		}
-		renderPage(w, 200, "soundcloudPage", d)
+		renderPage(w, r, 200, "soundcloudPage", d)
 		return
 	}
 	if provider == "beatport" {
-		renderPage(w, 200, "beatportPage", pageData{Title: "连接 Beatport", Token: token, Done: sess.Status == "done"})
+		renderPage(w, r, 200, "beatportPage", pageData{Lang: lang, Title: tr(lang, "bp.title"), Token: token, Done: sess.Status == "done"})
 		return
 	}
 	if sess.Status == "done" {
 		s.browser.closeToken(token)
-		renderPage(w, 200, "donePage", pageData{Title: "已完成连接", Provider: "deezer"})
+		renderPage(w, r, 200, "donePage", pageData{Lang: lang, Title: tr(lang, "done.title"), Provider: "deezer"})
 		return
 	}
-	renderPage(w, 200, "deezerPage", pageData{Title: "连接 Deezer", Token: token, Done: sess.Status == "done", UserID: cfg.DeezerUserID})
+	renderPage(w, r, 200, "deezerPage", pageData{Lang: lang, Title: tr(lang, "dz.title"), Token: token, Done: sess.Status == "done", UserID: cfg.DeezerUserID})
 }
 
 func straightToLogin(r *http.Request, sess session) bool {
@@ -133,12 +131,12 @@ func (s *server) handleMobilePost(w http.ResponseWriter, r *http.Request) {
 		token = v.Get("t")
 	}
 	if !s.allowNewSession(r, token) {
-		s.mobileResult(w, r, provider, token, 429, errors.New("请求过于频繁，请稍后再试"))
+		s.mobileResult(w, r, provider, token, 429, newErr("err.tooFast"))
 		return
 	}
 	sess, ok := s.sessions.open(token, provider, s.cfg.get().SpotifyClientID)
 	if !ok {
-		s.mobileResult(w, r, provider, token, 400, errors.New("二维码无效或已过期，请在碟机上重新生成二维码"))
+		s.mobileResult(w, r, provider, token, 400, newErr("err.qrExpired"))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -161,9 +159,9 @@ func (s *server) handleMobilePost(w http.ResponseWriter, r *http.Request) {
 		partialApp := (info.ClientID != "") != (info.Secret != "")
 		hasSubmittedApp := info.ClientID != "" && info.Secret != ""
 		if partialApp {
-			err = errors.New("请同时填写 Client ID 和 Client Secret，或将两项都留空")
+			err = newErr("err.scPair")
 		} else if info.User == "" && info.Token == "" && !hasSubmittedApp && !(sess.Trusted && hasApp) {
-			err = errors.New("请填写 SoundCloud 主页链接 / 用户名、Client ID 和 Client Secret，或者 OAuth Token")
+			err = newErr("err.scMissing")
 		}
 		if err == nil {
 			err = s.sessions.replace(token, "soundcloud", func(trusted bool) error {
@@ -221,7 +219,7 @@ func (s *server) handleMobilePost(w http.ResponseWriter, r *http.Request) {
 		err = s.finishSpotify(ctx, sess, code, redirect)
 	}
 	if err != nil && !wantsJSON(r) {
-		s.renderSpotify(w, r, sess, err.Error())
+		s.renderSpotify(w, r, sess, errText(requestLang(r), err))
 		return
 	}
 	s.mobileResult(w, r, provider, token, 200, err)
@@ -238,7 +236,7 @@ func (s *server) connectBeatport(ctx context.Context, user, password, token stri
 			err = b.SetToken(t)
 		}
 	} else if user == "" || password == "" {
-		return providers.BeatportToken{}, errors.New("请填写 Beatport 账号和密码，或者粘贴 Token")
+		return providers.BeatportToken{}, newErr("err.bpMissing")
 	} else {
 		err = b.Login(ctx, user, password)
 	}
@@ -247,7 +245,7 @@ func (s *server) connectBeatport(ctx context.Context, user, password, token stri
 	}
 	if err != nil {
 		log.Printf("beatport: login failed: %v", err)
-		return providers.BeatportToken{}, errors.New("Beatport 登录失败，请检查账号密码或 Token")
+		return providers.BeatportToken{}, newErr("err.bpFailed")
 	}
 	return b.Token(), nil
 }
@@ -258,14 +256,14 @@ func (s *server) connectBeatport(ctx context.Context, user, password, token stri
 // the result back to their deck.
 func (s *server) connectDeezer(ctx context.Context, user, arl string) (*deezerInfo, string, error) {
 	if user == "" && arl == "" {
-		return nil, "", errors.New("请填写 Deezer 链接 / 用户 ID，或 ARL Cookie")
+		return nil, "", newErr("err.dzMissing")
 	}
 	info := &deezerInfo{}
 	var arlUser, arlName string
 	if arl != "" {
 		ses, err := s.deezer.login(ctx, arl)
 		if err != nil {
-			return nil, "", fmt.Errorf("%v（如只想用链接连接，请清空 ARL 输入框）", err)
+			return nil, "", newErr("err.dzARLWrap", err)
 		}
 		info.ARL, arlUser, arlName = arl, ses.UserID, ses.UserName
 	}
@@ -282,7 +280,7 @@ func (s *server) connectDeezer(ctx context.Context, user, arl string) (*deezerIn
 	// need no public playlists and must not hit api.deezer.com quota limits.
 	if info.ARL == "" {
 		if err := s.deezer.userPlaylistsOK(ctx, info.UserID); err != nil {
-			return nil, "", fmt.Errorf("Deezer 用户 %s 的歌单无法访问：%v", info.UserID, err)
+			return nil, "", newErr("err.dzPlaylists", info.UserID, err)
 		}
 	}
 	log.Printf("deezer: connected user %s (arl: %v)", info.UserID, info.ARL != "")
@@ -290,12 +288,13 @@ func (s *server) connectDeezer(ctx context.Context, user, arl string) (*deezerIn
 }
 
 func (s *server) mobileResult(w http.ResponseWriter, r *http.Request, provider, token string, code int, err error) {
+	lang := requestLang(r)
 	if err != nil && code == 200 {
 		code = 400
 	}
 	if wantsJSON(r) {
 		if err != nil {
-			writeJSON(w, code, map[string]any{"ok": false, "error": err.Error()})
+			writeJSON(w, code, map[string]any{"ok": false, "error": errText(lang, err)})
 			return
 		}
 		sess, _ := s.sessions.get(token)
@@ -303,26 +302,28 @@ func (s *server) mobileResult(w http.ResponseWriter, r *http.Request, provider, 
 		return
 	}
 	if err != nil && provider == "beatport" {
-		renderPage(w, code, "beatportPage", pageData{Title: "连接 Beatport", Token: token, Error: err.Error()})
+		renderPage(w, r, code, "beatportPage", pageData{Lang: lang, Title: tr(lang, "bp.title"), Token: token, Error: errText(lang, err)})
 		return
 	}
 	if err != nil && provider == "soundcloud" {
 		sess, _ := s.sessions.get(token)
-		renderPage(w, code, "soundcloudPage", s.soundCloudPageData(sess, token, err.Error()))
+		renderPage(w, r, code, "soundcloudPage", s.soundCloudPageData(lang, sess, token, errText(lang, err)))
 		return
 	}
 	if err != nil {
-		renderPage(w, code, "deezerPage", pageData{Title: "连接 Deezer", Token: token, Error: err.Error(), UserID: s.cfg.get().DeezerUserID})
+		renderPage(w, r, code, "deezerPage", pageData{Lang: lang, Title: tr(lang, "dz.title"), Token: token, Error: errText(lang, err), UserID: s.cfg.get().DeezerUserID})
 		return
 	}
-	renderPage(w, 200, "donePage", pageData{Title: "已完成连接", Provider: provider})
+	renderPage(w, r, 200, "donePage", pageData{Lang: lang, Title: tr(lang, "done.title"), Provider: provider})
 }
 
 func (s *server) renderSpotify(w http.ResponseWriter, r *http.Request, sess session, errMsg string) {
+	lang := requestLang(r)
 	auto := s.spotify.useHTTPS(r.Context(), sess.SpotifyClientID)
 	httpsRedir := s.spotifyHTTPSRedirect()
 	d := pageData{
-		Title:         "连接 Spotify",
+		Lang:          lang,
+		Title:         tr(lang, "sp.title"),
 		Token:         sess.Token,
 		Done:          sess.Status == "done",
 		Error:         errMsg,
@@ -336,12 +337,12 @@ func (s *server) renderSpotify(w http.ResponseWriter, r *http.Request, sess sess
 	if errMsg != "" {
 		code = 400
 	}
-	renderPage(w, code, "spotifyPage", d)
+	renderPage(w, r, code, "spotifyPage", d)
 }
 
 func (s *server) finishSpotify(ctx context.Context, sess session, code, redirect string) error {
 	if sess.Verifier == "" {
-		return errors.New("会话缺少 PKCE 信息，请重新打开扫码页面")
+		return newErr("err.spNoPKCE")
 	}
 	if s.sessions.isDone(sess.Token) {
 		return nil
@@ -353,7 +354,7 @@ func (s *server) finishSpotify(ctx context.Context, sess session, code, redirect
 			return nil
 		}
 		log.Printf("spotify: exchange failed: %v", err)
-		return fmt.Errorf("Spotify 换取令牌失败：%v", err)
+		return newErr("err.spToken", err)
 	}
 	if redirect == s.spotifyHTTPSRedirect() {
 		s.spotify.learnHTTPS(sess.SpotifyClientID)
@@ -362,24 +363,25 @@ func (s *server) finishSpotify(ctx context.Context, sess session, code, redirect
 }
 
 func (s *server) handleSpotifyCallback(w http.ResponseWriter, r *http.Request) {
+	lang := requestLang(r)
 	q := r.URL.Query()
 	token := q.Get("state")
 	sess, ok := s.sessions.get(token)
 	if !ok {
-		renderPage(w, 400, "errorPage", pageData{Title: "会话已过期", Message: "请在碟机上重新生成二维码后再扫码。"})
+		renderPage(w, r, 400, "errorPage", pageData{Lang: lang, Title: tr(lang, "err.expiredTitle"), Message: tr(lang, "err.invalidQRMsg")})
 		return
 	}
 	if e := q.Get("error"); e != "" {
-		s.renderSpotify(w, r, sess, "Spotify 拒绝了授权："+e)
+		s.renderSpotify(w, r, sess, tr(lang, "err.spDenied", e))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	if err := s.finishSpotify(ctx, sess, q.Get("code"), s.spotifyHTTPSRedirect()); err != nil {
-		s.renderSpotify(w, r, sess, err.Error())
+		s.renderSpotify(w, r, sess, errText(lang, err))
 		return
 	}
-	renderPage(w, 200, "donePage", pageData{Title: "已完成连接", Provider: "spotify"})
+	renderPage(w, r, 200, "donePage", pageData{Lang: lang, Title: tr(lang, "done.title"), Provider: "spotify"})
 }
 
 // ---- password-protected API ----
@@ -454,15 +456,10 @@ func localAppleMusicHelper(ctx context.Context) (helperURL, loginURL, token stri
 	if err != nil {
 		return "", "", ""
 	}
-	hc := &http.Client{
-		Timeout:   250 * time.Millisecond,
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-	}
-	resp, err := hc.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", "", ""
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", "", ""
@@ -562,6 +559,7 @@ func (s *server) handleConfigGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) handleConfigPost(w http.ResponseWriter, r *http.Request) {
 	v := formValues(w, r)
+	lang := requestLang(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	var msgs []string
@@ -570,56 +568,56 @@ func (s *server) handleConfigPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if v.Get("clearArl") == "1" || v.Get("clearArl") == "true" {
 		if err := s.cfg.update(func(c *config) { c.DeezerARL, c.DeezerARLUserName = "", "" }); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "已清除 ARL")
+		msgs = append(msgs, tr(lang, "api.arlCleared"))
 	}
 	if arl := strings.TrimSpace(v.Get("deezerArl")); arl != "" {
 		ses, err := s.deezer.login(ctx, arl)
 		if err != nil {
-			fail(400, err.Error())
+			fail(400, errText(lang, err))
 			return
 		}
 		if err := s.cfg.update(func(c *config) {
 			c.DeezerARL, c.DeezerARLUserName, c.DeezerARLChecked, c.DeezerUserID = arl, ses.UserName, time.Now().UTC(), ses.UserID
 		}); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "ARL 有效，已登录 Deezer 用户 "+ses.UserID)
+		msgs = append(msgs, tr(lang, "api.arlValid", ses.UserID))
 	}
 	if u := strings.TrimSpace(v.Get("deezerUserId")); u != "" && u != s.cfg.get().DeezerUserID {
 		id, err := s.deezer.resolveUser(ctx, u)
 		if err != nil {
-			fail(400, err.Error())
+			fail(400, errText(lang, err))
 			return
 		}
 		if err := s.cfg.update(func(c *config) { c.DeezerUserID = id }); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "Deezer User ID 已设为 "+id)
+		msgs = append(msgs, tr(lang, "api.uidSet", id))
 	}
 	if id := strings.TrimSpace(v.Get("spotifyClientId")); id != "" {
 		if !validClientID(id) {
-			fail(400, "Spotify Client ID 应为 32 位十六进制")
+			fail(400, tr(lang, "api.cidBad"))
 			return
 		}
 		if err := s.cfg.update(func(c *config) { c.SpotifyClientID = strings.ToLower(id) }); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "Spotify Client ID 已保存")
+		msgs = append(msgs, tr(lang, "api.cidSaved"))
 	}
 	if v.Get("clearBpm") == "1" {
 		if err := s.cfg.update(func(c *config) {
 			c.SoundCloudClientID, c.SoundCloudSecret, c.SoundCloudToken, c.GetSongBPMKey = "", "", "", ""
 		}); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "已清除 BPM 服务密钥")
+		msgs = append(msgs, tr(lang, "api.bpmCleared"))
 	}
 	cid, secret, token, key := strings.TrimSpace(v.Get("soundcloudClientId")), strings.TrimSpace(v.Get("soundcloudClientSecret")), strings.TrimSpace(v.Get("soundcloudToken")), strings.TrimSpace(v.Get("getSongBpmKey"))
 	if cid+secret+token+key != "" {
@@ -637,26 +635,26 @@ func (s *server) handleConfigPost(w http.ResponseWriter, r *http.Request) {
 				c.GetSongBPMKey = key
 			}
 		}); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "BPM 服务密钥已保存，EngineX OS 碟机会在一小时内同步（重启 stream-sync 立即同步）")
+		msgs = append(msgs, tr(lang, "api.bpmSaved"))
 	}
 	if v.Get("clearAppleMusicHelper") == "1" || v.Get("clearAppleMusicHelper") == "true" {
 		if err := s.cfg.update(func(c *config) {
 			c.AppleMusicHelperURL, c.AppleMusicHelperLoginURL, c.AppleMusicHelperToken = "", "", ""
 		}); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "已清除 Apple Music 助手配置")
+		msgs = append(msgs, tr(lang, "api.amCleared"))
 	}
 	if v.Has("appleMusicHelperUrl") || v.Has("appleMusicHelperLoginUrl") || strings.TrimSpace(v.Get("appleMusicHelperToken")) != "" {
 		amURL := strings.TrimSpace(v.Get("appleMusicHelperUrl"))
 		amLoginURL := strings.TrimSpace(v.Get("appleMusicHelperLoginUrl"))
 		amTok := strings.TrimSpace(v.Get("appleMusicHelperToken"))
 		if (v.Has("appleMusicHelperUrl") && !validHelperURL(amURL)) || (v.Has("appleMusicHelperLoginUrl") && !validHelperURL(amLoginURL)) {
-			fail(400, "Apple Music 助手地址必须是有效的 http/https URL（不含查询参数或片段）")
+			fail(400, tr(lang, "api.amBadURL"))
 			return
 		}
 		if err := s.cfg.update(func(c *config) {
@@ -675,23 +673,23 @@ func (s *server) handleConfigPost(w http.ResponseWriter, r *http.Request) {
 				c.AppleMusicHelperToken = ""
 			}
 		}); err != nil {
-			fail(500, err.Error())
+			fail(500, errText(lang, err))
 			return
 		}
-		msgs = append(msgs, "Apple Music 助手配置已保存，EngineX OS 碟机会在同步周期内自动生效")
+		msgs = append(msgs, tr(lang, "api.amSaved"))
 	}
 	if np := v.Get("newPassword"); np != "" {
 		cur := v.Get("currentPassword")
 		if !s.cfg.checkPassword(cur) {
-			fail(403, "当前密码不正确")
+			fail(403, tr(lang, "api.pwWrong"))
 			return
 		}
 		if err := s.cfg.setPassword(np); err != nil {
-			fail(400, err.Error())
+			fail(400, errText(lang, err))
 			return
 		}
 		s.cfg.issueCookie(w, r) // old cookies are now invalid; keep this browser in
-		msgs = append(msgs, "密码已修改（其它已登录设备需重新登录，EngineX OS 碟机需填写新密码）")
+		msgs = append(msgs, tr(lang, "api.pwChanged"))
 		log.Printf("config: password changed from %s", clientIP(r))
 	}
 	view := s.configViewWithContext(r.Context())
@@ -701,14 +699,16 @@ func (s *server) handleConfigPost(w http.ResponseWriter, r *http.Request) {
 // ---- web console ----
 
 func (s *server) handlePanel(w http.ResponseWriter, r *http.Request) {
+	lang := requestLang(r)
 	// Cookie only: password guessing goes through /login and its limiter.
 	c, err := r.Cookie(authCookie)
 	if err != nil || !s.cfg.validCookie(c.Value) {
-		renderPage(w, 200, "loginPage", pageData{Title: "EngineX OS 登录"})
+		renderPage(w, r, 200, "loginPage", pageData{Lang: lang, Title: tr(lang, "login.title")})
 		return
 	}
-	renderPage(w, 200, "panelPage", pageData{
-		Title:     "EngineX OS 控制台",
+	renderPage(w, r, 200, "panelPage", pageData{
+		Lang:      lang,
+		Title:     tr(lang, "panel.title"),
 		Backend:   s.publicURL(),
 		TunnelURL: s.quickTunnelURL(),
 		Decks:     s.decks.listView(time.Now()),
@@ -717,16 +717,17 @@ func (s *server) handlePanel(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	lang := requestLang(r)
 	ip := clientIP(r)
 	if s.fails.blocked(ip) {
-		renderPage(w, 429, "loginPage", pageData{Title: "EngineX OS 登录", Error: "失败次数过多，请 5 分钟后再试"})
+		renderPage(w, r, 429, "loginPage", pageData{Lang: lang, Title: tr(lang, "login.title"), Error: tr(lang, "err.loginRate")})
 		return
 	}
 	v := formValues(w, r)
 	pw := v.Get("password")
 	if !s.cfg.checkPassword(pw) && !s.decks.checkAccessCode(pw) {
 		s.fails.fail(ip)
-		renderPage(w, 401, "loginPage", pageData{Title: "EngineX OS 登录", Error: "密码不正确"})
+		renderPage(w, r, 401, "loginPage", pageData{Lang: lang, Title: tr(lang, "login.title"), Error: tr(lang, "err.loginBadPW")})
 		return
 	}
 	s.cfg.issueCookie(w, r)
@@ -734,6 +735,6 @@ func (s *server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	clearCookie(w, r)
+	clearCookie(w)
 	http.Redirect(w, r, "./", http.StatusSeeOther)
 }

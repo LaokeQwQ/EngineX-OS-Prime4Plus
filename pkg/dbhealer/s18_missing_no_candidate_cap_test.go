@@ -135,13 +135,13 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("insert 1 unexpectedly rewrote %d rows without candidates", r1.PathsNormalized)
 		}
 		cur1 := readCleanProbeCursor(root, libUUID)
-		t.Logf("insert 1: elapsed=%s last_id=%d deferred=%v", d1, cur1.lastID, r1.BaseHealDeferred)
+		t.Logf("insert 1: elapsed=%s last_id=%d reanalysis=%d", d1, cur1.lastID, r1.ReanalysisPending)
 		if cur1.lastID <= 0 || cur1.lastID >= int64(missingPrefix) {
-			t.Fatalf("insert 1 swept past/without cursor (last_id=%d, missingPrefix=%d, deferred=%v, elapsed=%s); missing rows without candidate bypassed 500 ms idle cap",
-				cur1.lastID, missingPrefix, r1.BaseHealDeferred, d1)
+			t.Fatalf("insert 1 swept past/without cursor (last_id=%d, missingPrefix=%d, reanalysis=%d, elapsed=%s); missing rows without candidate bypassed 500 ms idle cap",
+				cur1.lastID, missingPrefix, r1.ReanalysisPending, d1)
 		}
-		if !r1.BaseHealDeferred {
-			t.Fatalf("insert 1 did not defer base heal while probe capped (deferred=%v)", r1.BaseHealDeferred)
+		if r1.ReanalysisPending != 0 {
+			t.Fatalf("insert 1 did not defer base heal while probe capped (reanalysis=%d)", r1.ReanalysisPending)
 		}
 
 		completed := false
@@ -156,9 +156,9 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			}
 			_, curErr := os.Stat(cleanProbeCursorPath(root))
 			curN := readCleanProbeCursor(root, libUUID)
-			t.Logf("insert %d: elapsed=%s cursor=%t last_id=%d deferred=%v",
-				inserts, dN, curErr == nil, curN.lastID, rN.BaseHealDeferred)
-			if os.IsNotExist(curErr) && !rN.BaseHealDeferred {
+			t.Logf("insert %d: elapsed=%s cursor=%t last_id=%d reanalysis=%d",
+				inserts, dN, curErr == nil, curN.lastID, rN.ReanalysisPending)
+			if os.IsNotExist(curErr) && rN.ReanalysisPending > 0 {
 				completed = true
 				break
 			}
@@ -178,13 +178,13 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("steady insert failed: healthy=%v err=%v", rS.Healthy, err)
 		}
 		curS := readCleanProbeCursor(root, libUUID)
-		t.Logf("steady insert: elapsed=%s last_id=%d deferred=%v", dS, curS.lastID, rS.BaseHealDeferred)
+		t.Logf("steady insert: elapsed=%s last_id=%d reanalysis=%d", dS, curS.lastID, rS.ReanalysisPending)
 		if curS.lastID <= 0 || curS.lastID >= int64(missingPrefix) {
-			t.Fatalf("steady insert bypassed 500 ms idle cap (last_id=%d, missingPrefix=%d, deferred=%v, elapsed=%s)",
-				curS.lastID, missingPrefix, rS.BaseHealDeferred, dS)
+			t.Fatalf("steady insert bypassed 500 ms idle cap (last_id=%d, missingPrefix=%d, reanalysis=%d, elapsed=%s)",
+				curS.lastID, missingPrefix, rS.ReanalysisPending, dS)
 		}
-		if !rS.BaseHealDeferred {
-			t.Fatalf("steady insert ran uncapped base heal (deferred=%v)", rS.BaseHealDeferred)
+		if rS.ReanalysisPending != 0 {
+			t.Fatalf("steady insert ran uncapped base heal (reanalysis=%d)", rS.ReanalysisPending)
 		}
 	})
 
@@ -210,14 +210,17 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("insert 1 unexpectedly rewrote %d rows", r1.PathsNormalized)
 		}
 		cur1 := readCleanProbeCursor(root, libUUID)
-		t.Logf("insert 1: elapsed=%s last_id=%d deferred=%v", d1, cur1.lastID, r1.BaseHealDeferred)
-		if d1 > 2*time.Second || (r1.BaseHealDeferred && (cur1.lastID <= 0 || cur1.lastID >= total)) || (!r1.BaseHealDeferred && cur1.lastID != 0) {
-			t.Fatalf("insert 1 swept too far into 50,000-track library without stopping at 500 ms cap (last_id=%d, deferred=%v, elapsed=%s)",
-				cur1.lastID, r1.BaseHealDeferred, d1)
+		t.Logf("insert 1: elapsed=%s last_id=%d reanalysis=%d", d1, cur1.lastID, r1.ReanalysisPending)
+		if cur1.lastID <= 0 || cur1.lastID >= total/2 {
+			t.Fatalf("insert 1 swept too far into 50,000-track library without stopping at 500 ms cap (last_id=%d, reanalysis=%d, elapsed=%s)",
+				cur1.lastID, r1.ReanalysisPending, d1)
+		}
+		if r1.ReanalysisPending != 0 {
+			t.Fatalf("insert 1 did not defer base heal (reanalysis=%d)", r1.ReanalysisPending)
 		}
 
-		completed := !r1.BaseHealDeferred
-		for inserts := 2; !completed && inserts <= 96; inserts++ {
+		completed := false
+		for inserts := 2; inserts <= 96; inserts++ {
 			ctx, cancel := context.WithTimeout(context.Background(), budget)
 			tN := time.Now()
 			rN, err := HealMountDataOnlyContext(ctx, root, 0)
@@ -228,9 +231,9 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			}
 			_, curErr := os.Stat(cleanProbeCursorPath(root))
 			curN := readCleanProbeCursor(root, libUUID)
-			t.Logf("insert %d: elapsed=%s cursor=%t last_id=%d deferred=%v",
-				inserts, dN, curErr == nil, curN.lastID, rN.BaseHealDeferred)
-			if os.IsNotExist(curErr) && !rN.BaseHealDeferred {
+			t.Logf("insert %d: elapsed=%s cursor=%t last_id=%d reanalysis=%d",
+				inserts, dN, curErr == nil, curN.lastID, rN.ReanalysisPending)
+			if os.IsNotExist(curErr) && rN.ReanalysisPending > 0 {
 				completed = true
 				break
 			}
@@ -239,7 +242,7 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("scattered missing sweep did not finish within 96 inserts")
 		}
 
-		// Steady-state next insert must also honor the 500 ms probe cap.
+		// Steady-state next insert must also stop at the 500 ms probe cap.
 		ctxSteady, cancelSteady := context.WithTimeout(context.Background(), budget)
 		tS := time.Now()
 		rS, err := HealMountDataOnlyContext(ctxSteady, root, 0)
@@ -249,10 +252,10 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 			t.Fatalf("steady insert failed: healthy=%v err=%v", rS.Healthy, err)
 		}
 		curS := readCleanProbeCursor(root, libUUID)
-		t.Logf("steady insert: elapsed=%s last_id=%d deferred=%v", dS, curS.lastID, rS.BaseHealDeferred)
-		if dS > 2*time.Second || (rS.BaseHealDeferred && (curS.lastID <= 0 || curS.lastID >= total)) || (!rS.BaseHealDeferred && curS.lastID != 0) {
-			t.Fatalf("steady insert bypassed 500 ms probe cap (last_id=%d, deferred=%v, elapsed=%s)",
-				curS.lastID, rS.BaseHealDeferred, dS)
+		t.Logf("steady insert: elapsed=%s last_id=%d reanalysis=%d", dS, curS.lastID, rS.ReanalysisPending)
+		if curS.lastID <= 0 || curS.lastID >= total || rS.ReanalysisPending != 0 {
+			t.Fatalf("steady insert bypassed 500 ms probe cap (last_id=%d, reanalysis=%d, elapsed=%s)",
+				curS.lastID, rS.ReanalysisPending, dS)
 		}
 	})
 }

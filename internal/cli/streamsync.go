@@ -157,7 +157,7 @@ func StreamSync(args []string) error {
 	// background affinity. Never set affinity for Engine/ALSA/Qt processes here.
 	webui.UnblockRadios("/sys/class/rfkill", "/var/lib/connman/settings")
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	defer applyDefaultMemLimit(adaptiveMemLimitBytes())()
+	defer applyDefaultMemLimit(defaultMemLimitBytes)()
 	guard := resourceguard.New(cfg)
 	reports, err := guard.ApplyToProcess(0)
 	if err != nil {
@@ -166,18 +166,8 @@ func StreamSync(args []string) error {
 	for _, r := range reports {
 		log.Printf("stream-sync guard: %s", r.String())
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	var bg sync.WaitGroup
-	goBG := func(name string, fn func()) {
-		bg.Add(1)
-		go func() {
-			defer bg.Done()
-			runRecovered(name, fn)
-		}()
-	}
 	// After the guard, so its busctl calls stay on the background CPUs like the rest.
-	goBG("bluetooth-off", func() { webui.BluetoothOffAsStored(ctx) })
+	go webui.BluetoothOffAsStored(context.Background())
 	if *pid > 0 {
 		if reports, err = guard.ApplyToProcess(*pid); err != nil {
 			return err
@@ -187,8 +177,7 @@ func StreamSync(args []string) error {
 		}
 	}
 	// The TIDAL gateway and console must run without a front SD card; only
-	// importing into an Engine library needs one. Prefer internal SATA SSD over
-	// eMMC /data so FLAC downloads do not wear the system flash.
+	// importing into an Engine library needs one.
 	var importer webui.Importer
 	var internal bool
 	if library, err := analyzer.OpenLibrary(*dbPath); err != nil {
@@ -245,12 +234,6 @@ func StreamSync(args []string) error {
 	}
 	prolinkMgr := newEmbeddedProlink(*embedProlink, prolinkIP, *prolinkStateFile, *prolinkAnlzRoot, *prolinkMediaCache, ui.SettingsConfPath(), ui)
 	defer prolinkMgr.Stop()
-	// Cancel ctx and drain all background workers BEFORE LIFO defers tear down
-	// embedded services, ui, jobs, and SQLite library handles.
-	defer func() {
-		stop()
-		bg.Wait()
-	}()
 
 	reconcileCh := make(chan struct{}, 1)
 	triggerReconcile := func() {
@@ -267,24 +250,20 @@ func StreamSync(args []string) error {
 	ui.SetOnPerfModeChange(func(string) { triggerReconcile() })
 	deemixMgr.Reconcile()
 	prolinkMgr.Reconcile()
-	goBG("reconcile-loop", func() {
+	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-reconcileCh:
-				runRecovered("deemix-reconcile", deemixMgr.Reconcile)
-				runRecovered("prolink-reconcile", prolinkMgr.Reconcile)
+				deemixMgr.Reconcile()
+				prolinkMgr.Reconcile()
 			}
 		}
-	})
-	goBG("file-watch", func() {
-		watchFileDirs(ctx, []string{deemixdPausedFlag, webui.HookDisablePath(), ui.SettingsConfPath()}, triggerReconcile)
-	})
+	}()
+	go watchFileDirs(ctx, []string{deemixdPausedFlag, webui.HookDisablePath(), ui.SettingsConfPath()}, triggerReconcile)
 	if !useEmbeddedDeemix && supervisesDeemixd(*deemixd, *socket, *base) {
-		goBG("supervise-deemixd", func() {
-			superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
-		})
+		go superviseDeemixd(ctx, deemixdAddr, *deemixd, "-state-dir", *state, "-download-dir", *downloads)
 	}
 	// This is the one intentional local credential output: the operator needs
 	// it to pair the touch/phone console. No provider credentials are logged.
@@ -298,10 +277,10 @@ func StreamSync(args []string) error {
 		fmt.Fprintf(os.Stderr, "Stream Sync: %s\n控制台访问码: 见 %s\n", *public, filepath.Join(*state, "access-token"))
 	}
 	server := &http.Server{Addr: *listen, Handler: ui, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	goBG("sync-relay", func() { ui.SyncRelaySettings(ctx) })
-	goBG("restore-ssh", func() { ui.RestoreSSH(ctx) }) // first generation: the console's SSH settings after a boot
-	goBG("guard-wifi-ps", func() { webui.GuardWiFiPowerSave(ctx) })
-	goBG("guard-routes", func() { webui.GuardRoutes(ctx) })
+	go ui.SyncRelaySettings(ctx)
+	go ui.RestoreSSH(ctx) // first generation: the console's SSH settings after a boot
+	go webui.GuardWiFiPowerSave(ctx)
+	go webui.GuardRoutes(ctx)
 	dl.RemoveStaleParts()
 	dl.Trim("")
 	if dl.MaxCache > 0 {
@@ -329,16 +308,16 @@ func StreamSync(args []string) error {
 	// Tunnels and Tailscale forward to a loopback console listener of their own,
 	// which has no route to the deck-local streaming gateway.
 	forward := &http.Server{Addr: webui.ForwardAddr, Handler: ui.ForwardHandler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
-	goBG("forward-listener", func() {
+	go func() {
 		if err := forward.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "stream-sync: remote console listener %s: %v\n", webui.ForwardAddr, err)
 		}
-	})
+	}()
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	select {
 	case err = <-done:
-		_ = forward.Close()
+		forward.Close()
 		if err != http.ErrServerClosed {
 			return err
 		}

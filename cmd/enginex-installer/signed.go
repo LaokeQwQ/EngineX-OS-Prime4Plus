@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,8 +41,13 @@ func trustedKeys() ([]ed25519.PublicKey, error) {
 	return keys, nil
 }
 
-func getBytesCandidate(ctx context.Context, o *options, rawURL, target string, idx, total int, limit int64) ([]byte, error) {
-	resp, err := doGitHubCandidateGET(ctx, o, rawURL, target, idx, total, "")
+func getBytes(ctx context.Context, o *options, url string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "enginex-installer")
+	resp, err := o.HTTP.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -57,22 +63,6 @@ func getBytesCandidate(ctx context.Context, o *options, rawURL, target string, i
 		return nil, errors.New("file exceeds size limit")
 	}
 	return data, nil
-}
-
-func getBytes(ctx context.Context, o *options, url string, limit int64) ([]byte, error) {
-	candidates := githubCandidates(ctx, o, url)
-	var lastErr error
-	for i, target := range candidates {
-		data, err := getBytesCandidate(ctx, o, url, target, i, len(candidates), limit)
-		if err == nil {
-			return data, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-	}
-	return nil, lastErr
 }
 
 // signedSums downloads SHA256SUMS.txt and its signature from rel, verifies the signature and
@@ -97,46 +87,20 @@ func signedSums(ctx context.Context, o *options, rel *release) (sums, sig []byte
 	if err != nil {
 		return nil, nil, err
 	}
-	sumsCands := githubCandidates(ctx, o, sumsURL)
-	sigCands := githubCandidates(ctx, o, sigURL)
-	n := min(len(sumsCands), len(sigCands))
-	var lastErr error
-	for i := 0; i < n; i++ {
-		hasFallback := i < n-1 && ctx.Err() == nil
-		candSums, serr := getBytesCandidate(ctx, o, sumsURL, sumsCands[i], i, n, releasesig.MaxSumsSize)
-		if serr != nil {
-			lastErr = fmt.Errorf("%s: %w", sumsFile, serr)
-			if hasFallback {
-				continue
-			}
-			return nil, nil, lastErr
-		}
-		candSig, gerr := getBytesCandidate(ctx, o, sigURL, sigCands[i], i, n, releasesig.MaxSigSize)
-		if gerr != nil {
-			lastErr = fmt.Errorf("%s: %w", sigFile, gerr)
-			if hasFallback {
-				continue
-			}
-			return nil, nil, lastErr
-		}
-		if err := releasesig.VerifySignature(candSums, candSig, keys); err != nil {
-			lastErr = fmt.Errorf("release %s 的签名无效，拒绝刷写 / the signature of release %s is not valid; nothing flashed", rel.Tag, rel.Tag)
-			if hasFallback {
-				continue
-			}
-			return nil, nil, lastErr
-		}
-		// File names carry no -rN revision: the signed tag entry ties the list to the release it is shown under.
-		if err := releasesig.VerifyTag(candSums, rel.Tag); err != nil {
-			lastErr = fmt.Errorf("签名清单不属于 release %s（可能是另一个版本被换了标签），拒绝刷写 / the signed list is not the one of release %s (another release under this tag?); nothing flashed", rel.Tag, rel.Tag)
-			if hasFallback {
-				continue
-			}
-			return nil, nil, lastErr
-		}
-		return candSums, candSig, nil
+	if sums, err = getBytes(ctx, o, sumsURL, releasesig.MaxSumsSize); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", sumsFile, err)
 	}
-	return nil, nil, lastErr
+	if sig, err = getBytes(ctx, o, sigURL, releasesig.MaxSigSize); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", sigFile, err)
+	}
+	if err := releasesig.VerifySignature(sums, sig, keys); err != nil {
+		return nil, nil, fmt.Errorf("release %s 的签名无效，拒绝刷写 / the signature of release %s is not valid; nothing flashed", rel.Tag, rel.Tag)
+	}
+	// File names carry no -rN revision: the signed tag entry ties the list to the release it is shown under.
+	if err := releasesig.VerifyTag(sums, rel.Tag); err != nil {
+		return nil, nil, fmt.Errorf("签名清单不属于 release %s（可能是另一个版本被换了标签），拒绝刷写 / the signed list is not the one of release %s (another release under this tag?); nothing flashed", rel.Tag, rel.Tag)
+	}
+	return sums, sig, nil
 }
 
 // signedDigest is the SHA-256 the verified sums give for the release file name. When GitHub also

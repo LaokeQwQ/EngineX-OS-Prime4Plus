@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -37,7 +36,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
@@ -158,8 +156,8 @@ func sourceFailedTitle(lang, provider string, err error) string {
 
 var (
 	tidalNS        = uuid.MustParse("6f1c5a52-3c55-4c2e-9d0b-5c5000000000")
-	providerLabels = map[string]string{"netease": "网易云音乐", "spotify": "Spotify", "deezer": "Deezer", "soundcloud": "SoundCloud", "beatport": "Beatport", localProvider: "USB/SD", "applemusic": "Apple Music", rekordboxScope: "rekordbox", "nas": "NAS", "webdav": "WebDAV"}
-	providerOrder  = map[string]int{"netease": 0, "spotify": 1, "deezer": 2, "soundcloud": 3, "beatport": 4, "applemusic": 5}
+	providerLabels = map[string]string{"netease": "网易云音乐", "spotify": "Spotify", "deezer": "Deezer", "soundcloud": "SoundCloud", "beatport": "Beatport", localProvider: "USB/SD", "applemusic": "Apple Music", "googledrive": "Google Drive", "onedrive": "OneDrive", rekordboxScope: "rekordbox", "nas": "NAS", "webdav": "WebDAV"}
+	providerOrder  = map[string]int{"netease": 0, "spotify": 1, "deezer": 2, "soundcloud": 3, "beatport": 4, "applemusic": 5, providers.GoogleDrive: 6, providers.OneDrive: 7}
 )
 
 type trackRef struct {
@@ -1021,6 +1019,13 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if isDeviceAuth {
+				// Pairing is unauthenticated. Its failures are not expired sessions.
+				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+					return normalizeTidalPairing(resp)
+				}
+				return nil
+			}
 			if strings.HasSuffix(clean, "/oauth2/token") {
 				if isRefreshGrant {
 					refreshResponseReceived.Store(true)
@@ -1142,6 +1147,11 @@ func (g *tidalGateway) proxyToTidal(w http.ResponseWriter, r *http.Request, clea
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if isDeviceAuth {
+				w.Header().Set("Cache-Control", "no-store")
+				fail(w, http.StatusBadGateway, errors.New("TIDAL pairing unavailable; check the connection and reopen TIDAL sign-in"))
+				return
+			}
 			if isRefreshGrant && !refreshResponseReceived.Load() && !errors.Is(err, errTidalTransient) && errors.Is(err, errTidalNotSent) {
 				// Confirmed pre-connect failure on every attempt: grant never reached upstream.
 				g.clearUncertainIfGrant(refreshTok)
@@ -1437,7 +1447,7 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 	}
 	var out []*Session
 	for _, v := range s.sessions {
-		if v.Ready && (scope == "" || v.Provider == scope) {
+		if v.Ready && (!isCloud(v.Provider) || ready(v.p)) && (scope == "" || v.Provider == scope) {
 			out = append(out, v)
 		}
 	}
@@ -1455,6 +1465,8 @@ func (g *tidalGateway) sourcesFor(scope string) []*Session {
 }
 func ready(p providers.Provider) bool {
 	switch v := p.(type) {
+	case *providers.Cloud:
+		return v.Ready()
 	case *providers.Spotify:
 		return v.HasToken() || v.HasStoredCredentials() || v.HasLinks()
 	case *providers.Netease:
@@ -1733,58 +1745,9 @@ func (g *tidalGateway) artGenGet(w http.ResponseWriter, r *http.Request) {
 // artClient pools connections: a list opens a dozen covers from one CDN at once. No
 // redirect carries a Referer, and a cover URL that carries a credential (a signed NAS
 // cover, marked by artBytes) follows redirects only within its own origin (#335).
-func disallowedArtIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return true
-	}
-	if addr == netip.MustParseAddr("fd00:ec2::254") {
-		return true
-	}
-	if !testing.Testing() && addr.IsLoopback() {
-		return true
-	}
-	return false
-}
-
-func disallowedArtHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return disallowedArtIP(ip)
-	}
-	return false
-}
-
 var artClient = func() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 8
-	dialer := &net.Dialer{Timeout: 6 * time.Second, KeepAlive: 30 * time.Second}
-	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, errors.New("art: host resolution failed")
-		}
-		for _, ipa := range ips {
-			if disallowedArtIP(ipa.IP) {
-				return nil, errors.New("art: blocked address")
-			}
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-	}
 	return &http.Client{Timeout: 6 * time.Second, Transport: t, CheckRedirect: providers.CheckRedirect(false, nil)}
 }()
 
@@ -1913,18 +1876,15 @@ func credentialContext(ctx context.Context, address string) context.Context {
 }
 
 func fetchArt(ctx context.Context, address string) []byte {
-	u, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || disallowedArtHost(u.Hostname()) {
+	// Bound the whole wait (including admission). Cached art bypasses this
+	// path, and a slow CDN does not hold the Link CPU/decode slot.
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if !networkCovers.take(ctx) {
 		return nil
 	}
-	cleanTarget := (&url.URL{
-		Scheme:   u.Scheme,
-		Host:     u.Host,
-		Path:     u.Path,
-		RawPath:  u.RawPath,
-		RawQuery: u.RawQuery,
-	}).String()
-	req, err := http.NewRequestWithContext(ctx, "GET", cleanTarget, nil)
+	defer networkCovers.release()
+	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return nil
 	}
@@ -1933,8 +1893,11 @@ func fetchArt(ctx context.Context, address string) []byte {
 		return nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxArtBytes {
+		return nil
+	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxArtBytes+1))
-	if err != nil || resp.StatusCode != http.StatusOK || len(data) > maxArtBytes {
+	if err != nil || ctx.Err() != nil || len(data) > maxArtBytes || networkCoverOversized(data) {
 		return nil
 	}
 	return data
@@ -2066,15 +2029,9 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 		if os.MkdirAll(filepath.Dir(file), 0o755) != nil {
 			return false
 		}
-		tf, err := os.CreateTemp(filepath.Dir(file), ".art-*.part")
-		if err != nil {
-			return false
-		}
-		tmp := tf.Name()
-		_, werr := tf.Write(data)
-		cerr := tf.Close()
-		if werr != nil || cerr != nil || os.Chmod(tmp, 0o644) != nil || os.Rename(tmp, file) != nil {
-			_ = os.Remove(tmp)
+		tmp := file + ".part"
+		if os.WriteFile(tmp, data, 0o644) != nil || os.Rename(tmp, file) != nil {
+			os.Remove(tmp)
 			return false
 		}
 	}
@@ -2625,38 +2582,9 @@ func sortStreamingTracks(refs []trackRef, role, order string) {
 // result is reused for a short while. Tests set it to 0.
 var ratingCacheTTL = 30 * time.Second
 
-type ratingDBSig struct {
-	stmPresent    bool
-	stmSig        fileStatSig
-	stmWalPresent bool
-	stmWalSig     fileStatSig
-	mPresent      bool
-	mSig          fileStatSig
-	mWalPresent   bool
-	mWalSig       fileStatSig
-}
-
-func statRatingDBs(libDir string) ratingDBSig {
-	statOne := func(name string) (bool, fileStatSig) {
-		st, err := os.Stat(filepath.Join(libDir, name))
-		if err != nil || !st.Mode().IsRegular() {
-			return false, fileStatSig{}
-		}
-		return true, statSigOf(st)
-	}
-	var s ratingDBSig
-	s.stmPresent, s.stmSig = statOne("stm.db")
-	s.stmWalPresent, s.stmWalSig = statOne("stm.db-wal")
-	s.mPresent, s.mSig = statOne("m.db")
-	s.mWalPresent, s.mWalSig = statOne("m.db-wal")
-	return s
-}
-
 var ratingCache struct {
 	sync.Mutex
 	dir          string
-	loaded       bool
-	sig          ratingDBSig
 	at           time.Time
 	ids, byNames map[string]int
 }
@@ -2737,23 +2665,14 @@ func loadRatings(ctx context.Context, libDir string) (idRatings, nameRatings map
 
 func cachedRatings(ctx context.Context) (map[string]int, map[string]int) {
 	libDir := filepath.Join(shadowDataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
-	sig := statRatingDBs(libDir)
 	ratingCache.Lock()
-	if ratingCache.loaded && ratingCache.dir == libDir && ratingCacheTTL > 0 && ratingCache.sig == sig && time.Since(ratingCache.at) < ratingCacheTTL {
-		ids, names := ratingCache.ids, ratingCache.byNames
-		ratingCache.Unlock()
-		return ids, names
+	defer ratingCache.Unlock()
+	if ratingCache.dir == libDir && time.Since(ratingCache.at) < ratingCacheTTL {
+		return ratingCache.ids, ratingCache.byNames
 	}
-	ratingCache.Unlock()
-
 	ids, names, ok := loadRatings(ctx, libDir)
 	if ok {
-		afterSig := statRatingDBs(libDir)
-		if afterSig == sig {
-			ratingCache.Lock()
-			ratingCache.dir, ratingCache.loaded, ratingCache.sig, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, true, sig, time.Now(), ids, names
-			ratingCache.Unlock()
-		}
+		ratingCache.dir, ratingCache.at, ratingCache.ids, ratingCache.byNames = libDir, time.Now(), ids, names
 	}
 	return ids, names
 }
@@ -3591,16 +3510,20 @@ func (g *tidalGateway) rekordboxLoaded(net string) (ip string, id uint32, ok boo
 		return "", 0, false
 	}
 	n, err := strconv.ParseUint(parts[2], 10, 32)
-	if err != nil || n > 1<<32-1 {
-		return "", 0, false
-	}
-	return parts[1], uint32(n), true
+	return parts[1], uint32(n), err == nil
 }
 
 // playable is lookup for a row about to play: a rekordbox row first gets its audio file on
 // the deck, which can take a while (a copy over the network), then it is a drive row.
 func (g *tidalGateway) playable(w http.ResponseWriter, r *http.Request, raw string) (int64, trackRef, bool) {
 	id, ref, ok := g.lookup(w, raw)
+	if ok && isCloud(ref.track.Provider) {
+		p := g.s.cloudFor(ref.session, ref.track.Provider, ref.guest)
+		if p == nil || !p.Owns(ref.track.ID) {
+			fail(w, 404, providers.ErrCloudSignIn)
+			return 0, trackRef{}, false
+		}
+	}
 	if ok && ref.track.Provider == rekordboxScope {
 		http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		var err error
@@ -3719,6 +3642,10 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 		case ".mp4", ".m4a", ".aac":
 			// Engine saves this codec as .mp4, which its AAC reader opens.
 			codec, ext = "mp4a.40.2", "mp4"
+		case ".aif", ".aiff":
+			codec, ext = "aiff", "aiff"
+		case ".alac":
+			codec, ext = "alac", "mp4"
 		case ".wav":
 			codec, ext = "wav", "wav"
 		}
@@ -3742,7 +3669,8 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 }
 
 // Spotify defers a cold match to the media request to preserve #269 carrier
-// isolation. Other variable-codec sources download before returning a manifest.
+// isolation. Apple Music has a fixed FLAC carrier and can stream its cold body
+// progressively. Other variable-codec sources download before returning a manifest.
 // fetchFailStatus: a NAS track listed before the NAS changed is gone (#335).
 func fetchFailStatus(err error) int {
 	if errors.Is(err, errNASChanged) || errors.Is(err, errServerGone) {
@@ -3799,10 +3727,16 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	if g.pause != nil {
 		g.pause("codec")
 	}
-	if ref.file != "" || ref.track.Provider == "spotify" || j == nil {
+	if ref.file != "" || ref.track.Provider == "spotify" || ref.track.Provider == "applemusic" || j == nil {
 		return true
 	}
 	if local := j.FileAt(ref.track, ref.gen); local != "" {
+		if isCloud(ref.track.Provider) {
+			if _, _, e := providers.CloudCodec(j.p.Deemix.DownloadDir, filepath.Base(local)); e != nil {
+				fail(w, 422, e)
+				return false
+			}
+		}
 		if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 {
 			if id == 0 {
 				g.mu.Lock()
@@ -3837,6 +3771,12 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		g.failFetch(w, err)
 		return false
 	}
+	if isCloud(ref.track.Provider) {
+		if _, _, e := providers.CloudCodec(j.p.Deemix.DownloadDir, filepath.Base(local)); e != nil {
+			fail(w, 422, e)
+			return false
+		}
+	}
 	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
 		if id == 0 {
 			g.mu.Lock()
@@ -3856,6 +3796,24 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 		}
 	}
 	return true
+}
+func streamAudioMIME(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".mp3":
+		return "audio/mpeg"
+	case ".mp4", ".alac", ".m4a":
+		return "audio/mp4"
+	case ".aif", ".aiff":
+		return "audio/aiff"
+	case ".wav":
+		return "audio/wav"
+	case ".aac":
+		return "audio/aac"
+	case ".ogg":
+		return "audio/ogg"
+	default:
+		return "audio/flac"
+	}
 }
 func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	id, ref, ok := g.playable(w, r, r.PathValue("id"))
@@ -4017,50 +3975,21 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)}), "trackId": ids[p]})
 }
 
-func allowedStemsLookupPath(p string) bool {
-	clean := filepath.Clean(p)
-	if !filepath.IsAbs(clean) || strings.ContainsRune(clean, '\x00') || filepath.Base(clean) == string(filepath.Separator) {
-		return false
-	}
-	roots := []string{
-		filepath.Clean(shadowDataRoot),
-		"/media",
-		"/data",
-	}
-	if testing.Testing() {
-		roots = append(roots, filepath.Clean(os.TempDir()), "/tmp")
-	}
-	for _, r := range roots {
-		if r == "" || r == "." {
-			continue
-		}
-		if rel, err := filepath.Rel(r, clean); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
 // stemsTrackID answers the internal library id of an imported file.
 // The UI cannot resolve it itself: while a streaming collection is open, its
 // collectionController does not see the internal m.db. Read-only (#49); 0 = not imported yet.
 func (g *tidalGateway) stemsTrackID(w http.ResponseWriter, r *http.Request) {
-	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if !filepath.IsAbs(rawPath) || filepath.Base(rawPath) == string(filepath.Separator) {
+	p := r.URL.Query().Get("path")
+	if !filepath.IsAbs(p) || filepath.Base(p) == string(filepath.Separator) {
 		fail(w, 400, errors.New("path required"))
 		return
 	}
-	cleanPath := filepath.Clean(rawPath)
-	if !allowedStemsLookupPath(cleanPath) {
-		respond(w, map[string]any{"trackId": int64(0)})
-		return
-	}
-	ids, err := internalTrackIDs(r.Context(), cleanPath)
+	ids, err := internalTrackIDs(r.Context(), p)
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	respond(w, map[string]any{"trackId": ids[cleanPath]})
+	respond(w, map[string]any{"trackId": ids[p]})
 }
 
 // internalLibrary is Engine's library on the deck's own storage: a file under
@@ -4123,8 +4052,6 @@ func internalTrackID(ctx context.Context, db *sql.DB, lib, p string) (int64, err
 		return 0, err
 	}
 	defer rows.Close()
-	cleanWant := filepath.Clean(p)
-	cleanWantNFC := norm.NFC.String(cleanWant)
 	want, wantErr := os.Stat(p)
 	clean := filepath.Clean(p)
 	var fallback int64
@@ -4204,7 +4131,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	suffix := path.Ext(file)
 	switch suffix {
-	case ".flac", ".mp3", ".mp4", ".m4a", ".aac", ".ogg", ".wav", ".aif", ".aiff", ".aifc":
+	case ".flac", ".mp3", ".mp4", ".ogg", ".wav", ".aif", ".aiff", ".aifc", ".aac":
 	default:
 		http.NotFound(w, r)
 		return
@@ -4292,31 +4219,30 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		g.failFetch(w, err)
 		return
 	}
-	switch strings.ToLower(filepath.Ext(p)) {
-	case ".mp4", ".m4a", ".aac":
-		w.Header().Set("Content-Type", "audio/mp4")
-	case ".mp3":
-		w.Header().Set("Content-Type", "audio/mpeg")
-	case ".ogg":
-		w.Header().Set("Content-Type", "audio/ogg")
-	case ".wav":
-		w.Header().Set("Content-Type", "audio/wav")
-	case ".aif", ".aiff", ".aifc":
-		w.Header().Set("Content-Type", "audio/aiff")
-	default:
-		w.Header().Set("Content-Type", "audio/flac")
+	w.Header().Set("Content-Type", streamAudioMIME(p))
+	serve := func() { http.ServeFile(w, r, p) }
+	if isCloud(ref.track.Provider) {
+		if !g.s.jobs.cloudAllowed(ref.session, ref.track, ref.guest) {
+			fail(w, 404, providers.ErrCloudSignIn)
+			return
+		}
+		f, st, e := providers.OpenCloudAudio(g.s.jobs.p.Deemix.DownloadDir, filepath.Base(p))
+		if e != nil {
+			fail(w, 404, e)
+			return
+		}
+		defer f.Close()
+		serve = func() { http.ServeContent(w, r, filepath.Base(p), st.ModTime(), f) }
 	}
 	log.Printf("stream-sync: load track=%d provider=%s step=stream result=ready elapsed=%s canceled=%t mime=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, w.Header().Get("Content-Type"))
 	g.s.enqueueStreamOverviewStep(id, ref.track.Provider, p, fmt.Sprintf("streaming://TIDAL/Track/%d", id), "stream")
-	if r.Header.Get("Range") == "" || !g.s.offlineTrackRecorded(ref.track, p) {
-		g.s.recordOfflineTrack(ref.track, p)
-	}
+	g.s.recordOfflineTrack(ref.track, p)
 	if g.coverStaged(id) {
 		touchCoverLoading()
 	} else {
 		g.stageAlbumArtLater(id, ref.track)
 	}
-	http.ServeFile(w, r, p)
+	serve()
 }
 
 const maxConcurrentCoverRetries = 16

@@ -200,10 +200,9 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 
 func main() {
 	if err := run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(0)
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintln(os.Stderr, "enginex-sign:", err)
 		}
-		fmt.Fprintln(os.Stderr, "enginex-sign:", err)
 		os.Exit(1)
 	}
 }

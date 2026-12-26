@@ -24,6 +24,15 @@ type mapper struct {
 	presetErrors                                 []string
 	enabled                                      bool
 	targetDeck                                   int
+	routed                                       []routedBatch // pending packets still belonging to a previous deck
+	lastPolledDeck                               int
+	waitForDeckState                             bool
+	held                                         map[string]bool // momentary controls sent on this target since its reset
+	finalReleaseDeck                             int
+	msb                                          [16]byte
+	hasMSB                                       [16]bool
+	inputGeneration                              uint64
+	noteGeneration                               [16][128]uint64
 	presetID, selectedDevice                     string
 	vinylMode                                    bool
 	deckState                                    object
@@ -169,12 +178,12 @@ func (f *mapper) statusLocked() object {
 		indicator = "▼"
 	}
 	return object{
-		"enabled": f.enabled, "running": f.enabled && f.connected, "connected": f.connected, "connectedDevice": f.connectedName, "selectedDevice": f.selectedDevice, "matchHint": hint,
+		"enabled": f.enabled, "safetyReleasePending": f.finalReleaseDeck != 0, "running": f.enabled && f.connected, "connected": f.connected, "connectedDevice": f.connectedName, "selectedDevice": f.selectedDevice, "matchHint": hint,
 		"alsaAvailable": f.backend != nil, "threadAlive": alive, "threadError": f.threadError, "devices": f.listDevicesLocked(), "targetDeck": f.targetDeck,
 		"presetId": f.presetID, "presetName": get(preset, "name", f.presetID), "presets": presets, "presetErrors": append([]string{}, f.presetErrors...), "vinylMode": f.vinylMode,
 		"softTakeover":         object{"locked": f.softLocked, "faderNorm": round(f.faderNorm, 4), "deckSpeedNorm": round(num(f.deckState, "speed", 0.5), 4), "speedOffsetUp": f.speedOffsetUp, "speedOffsetDown": f.speedOffsetDown, "speedNeutral": f.speedNeutral, "indicator": indicator},
 		"telemetry":            object{"nice": f.niceLevel, "cpuPercent": f.cpuPercent, "eventCount": f.eventCount, "malformedCount": f.malformedCount, "eventsPerSec": f.eventsPerSec, "lastMidiHex": f.lastMIDIHex, "lastControl": f.lastControlLabel, "jogVelocity": f.jogVelocity, "jogTouched": f.jogTouched, "lastDeltaPosSec": f.lastDeltaPosSec, "latency": f.latencySummaryLocked()},
-		"ledFeedbackSupported": truth(led["supported"]), "ledFeedbackNote": get(led, "note", ""), "error": f.errorText,
+		"ledFeedbackSupported": false, "ledFeedbackNote": get(led, "note", ""), "error": f.errorText,
 	}
 }
 
@@ -244,6 +253,9 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 			return nil, err
 		}
 	case "restart_worker":
+		if f.enabled {
+			f.queueSafetyResetLocked()
+		}
 		f.errorText = ""
 		f.malformedCount = 0
 		f.startWorkerLocked()
@@ -251,12 +263,27 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 			f.tryConnectDeviceLocked()
 		}
 	case "configure":
+		nextDeck := f.targetDeck
 		if v, ok := req["targetDeck"]; ok {
 			td, err := strictInt(v, "targetDeck", 1, 4)
 			if err != nil {
 				return nil, err
 			}
-			f.targetDeck = td
+			nextDeck = td
+		}
+		// Validate the complete request before changing a live mapping.
+		if v, ok := req["enabled"]; ok {
+			if _, ok := v.(bool); !ok {
+				return nil, modkit.Bad("enabled must be a boolean")
+			}
+		}
+		if v, ok := req["selectedDevice"]; ok {
+			if _, ok := v.(string); !ok {
+				return nil, modkit.Bad("selectedDevice must be a string")
+			}
+		}
+		if nextDeck != f.targetDeck && !f.canRouteLocked() {
+			return nil, modkit.Bad("pending deck changes; poll before switching")
 		}
 		if v, ok := req["presetId"]; ok {
 			pid, ok := v.(string)
@@ -267,6 +294,10 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 			if f.presets[pid] == nil {
 				return nil, modkit.Bad("unknown preset '%s'", pid)
 			}
+			if f.presetID != pid && f.enabled {
+				f.queueSafetyResetLocked()
+				f.disconnectLocked()
+			}
 			f.presetID = pid
 			f.vinylMode = get(obj(f.currentPreset()["jog"]), "modeDefault", "vinyl") == "vinyl"
 		}
@@ -274,6 +305,9 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 			dev, ok := v.(string)
 			if !ok {
 				return nil, modkit.Bad("selectedDevice must be a string")
+			}
+			if f.selectedDevice != dev && f.enabled {
+				f.queueSafetyResetLocked()
 			}
 			f.selectedDevice = dev
 			f.disconnectLocked()
@@ -291,6 +325,7 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 				f.queueSafetyResetLocked()
 			}
 		}
+		f.switchDeckLocked(nextDeck)
 		if f.enabled {
 			f.tryConnectDeviceLocked()
 		} else {
@@ -330,14 +365,20 @@ func (f *mapper) action(req map[string]any, rawPreset json.RawMessage, declarati
 }
 
 func (f *mapper) queueSafetyResetLocked() {
+	// Never ship pending seeks, playback actions or fader writes after unplug.
+	f.pendingValues = object{}
+	f.pendingActions = []object{}
+	f.routed = nil
+	f.finalReleaseDeck = f.lastPolledDeck
+	if f.finalReleaseDeck == 0 {
+		f.finalReleaseDeck = f.targetDeck
+	}
+	f.held = nil
+	f.resetInputLocked()
 	f.jogVelocity = 0
 	f.jogTouched = false
 	f.pitchBendDir = 0
 	f.pitchBendAmount = 0
-	f.pendingValues["nudgeFwd"] = 0.0
-	f.pendingValues["nudgeBwd"] = 0.0
-	f.pendingValues["cueHold"] = false
-	f.pendingValues["jogTouch"] = false
 }
 func (f *mapper) autoDisableLocked(reason string) {
 	f.enabled = false
@@ -457,6 +498,33 @@ func (f *mapper) pollBridgeLocked(state object, ack *int64, apply *float64, now 
 	if len(f.inflightBatches) > 64 {
 		clear(f.inflightBatches)
 	}
+	if f.finalReleaseDeck != 0 {
+		deck := f.finalReleaseDeck
+		f.finalReleaseDeck = 0
+		f.seq++
+		f.lastPolledDeck = deck
+		return object{"enabled": f.enabled, "targetDeck": deck, "seq": f.seq, "values": releaseValues(), "actions": []object{}}, nil
+	}
+	if len(f.routed) > 0 {
+		b := f.routed[0]
+		f.routed[0] = routedBatch{}
+		f.routed = f.routed[1:]
+		f.seq++
+		f.lastPolledDeck = b.deck
+		return object{"enabled": f.enabled, "targetDeck": b.deck, "seq": f.seq, "values": b.values, "actions": b.actions}, nil
+	}
+	if f.waitForDeckState {
+		if f.lastPolledDeck == f.targetDeck && state != nil && state["speed"] != nil {
+			if err := f.updateDeckStateLocked(state); err != nil {
+				return nil, err
+			}
+			state = nil
+			f.waitForDeckState = false
+		} else {
+			state = nil
+		}
+	}
+	f.lastPolledDeck = f.targetDeck
 	if err := f.updateDeckStateLocked(state); err != nil {
 		return nil, err
 	}
@@ -475,6 +543,7 @@ func (f *mapper) pollBridgeLocked(state object, ack *int64, apply *float64, now 
 	f.pendingBatchT0 = nil
 	f.preWriteSpeed = nil
 	values, actions := f.pendingValues, f.pendingActions
+	f.trackHolds(values)
 	if !f.enabled {
 		actions = []object{}
 	}
@@ -508,3 +577,65 @@ func (f *mapper) latencySummaryLocked() object {
 	return object{"count": len(s), "p50Ms": p50, "p95Ms": p95, "maxMs": maxMS, "avgMs": avg}
 }
 func (f *mapper) Close() { f.lifecycle.Lock(); defer f.lifecycle.Unlock(); f.stopWorker() }
+
+type routedBatch struct {
+	deck    int
+	values  object
+	actions []object
+}
+
+func releaseValues() object {
+	return object{"cueHold": false, "jogTouch": false, "nudgeFwd": 0.0, "nudgeBwd": 0.0}
+}
+func (f *mapper) trackHolds(v object) {
+	for _, k := range []string{"cueHold", "jogTouch", "nudgeFwd", "nudgeBwd"} {
+		if x, ok := v[k]; ok {
+			if truth(x) {
+				if f.held == nil {
+					f.held = make(map[string]bool)
+				}
+				f.held[k] = true
+			} else {
+				delete(f.held, k)
+			}
+		}
+	}
+}
+func (f *mapper) resetInputLocked() {
+	f.jogTouched, f.wasPlayingBeforeTouch, f.faderSeen, f.softLocked, f.virtualPosValid = false, false, false, false, false
+	f.jogVelocity, f.pitchBendDir = 0, 0
+	f.lastJogStepAt, f.pitchBendAmount = 0, 0
+	f.preWriteSpeed, f.lastWrittenSpeed = nil, nil
+	f.hasMSB = [16]bool{}
+	f.inputGeneration++
+}
+func (f *mapper) canRouteLocked() bool { return len(f.routed) <= 62 } // room for data and release
+func (f *mapper) switchDeckLocked(d int) bool {
+	if d == f.targetDeck {
+		return true
+	}
+	if !f.canRouteLocked() {
+		return false
+	}
+	if len(f.pendingValues) != 0 || len(f.pendingActions) != 0 {
+		f.trackHolds(f.pendingValues)
+		f.routed = append(f.routed, routedBatch{f.targetDeck, f.pendingValues, f.pendingActions})
+	}
+	if len(f.held) > 0 {
+		release := object{}
+		for key, val := range releaseValues() {
+			if f.held[key] {
+				release[key] = val
+			}
+		}
+		f.routed = append(f.routed, routedBatch{f.targetDeck, release, []object{}})
+	}
+	f.pendingValues = object{}
+	f.pendingActions = []object{}
+	f.pendingBatchT0 = nil
+	f.held = nil
+	f.resetInputLocked()
+	f.waitForDeckState = true
+	f.targetDeck = d
+	return true
+}

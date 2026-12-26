@@ -139,10 +139,8 @@ func (c *Client) SafePath(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rootClean := filepath.Clean(root)
-	p = filepath.Clean(p)
-	rel, err := filepath.Rel(rootClean, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(p, rootClean+string(filepath.Separator)) {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("deemix: result outside download directory")
 	}
 	st, err := os.Stat(p)
@@ -288,40 +286,25 @@ func (c *Client) DownloadAs(ctx context.Context, t providers.Track, name string,
 // LinkAs gives the file of src a second name, name.flac/.mp3 (a hard link, or a
 // copy where links are not possible).
 func (c *Client) LinkAs(src *Download, name string) (*Download, error) {
-	if badName(name) || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+	if badName(name) {
 		return nil, errors.New("deemix: invalid file name")
 	}
-	baseDir := filepath.Clean(c.DownloadDir)
-	dst := filepath.Clean(filepath.Join(baseDir, name+filepath.Ext(src.Path)))
-	if !strings.HasPrefix(dst, baseDir+string(filepath.Separator)) {
-		return nil, errors.New("deemix: invalid file name")
-	}
+	dst := filepath.Join(c.DownloadDir, name+filepath.Ext(src.Path))
 	if dst == src.Path {
 		return src, nil
 	}
 	c.linkMu.Lock()
 	defer c.linkMu.Unlock()
-	if srcInfo, err := os.Stat(src.Path); err == nil {
-		if dstInfo, err := os.Stat(dst); err == nil && os.SameFile(srcInfo, dstInfo) {
-			c.removeOtherFormats(name, dst)
-			c.rememberActive(src.Path)
-			c.rememberActive(dst)
-			c.Trim(dst, src.Path)
-			return &Download{Path: dst, Quality: src.Quality}, nil
-		}
-	}
-	tmp := filepath.Clean(filepath.Join(baseDir, ".part-as-"+name))
-	if !strings.HasPrefix(tmp, baseDir+string(filepath.Separator)) {
-		return nil, errors.New("deemix: invalid file name")
-	}
+	tmp := filepath.Join(c.DownloadDir, ".part-as-"+name)
 	os.Remove(tmp)
-	defer os.Remove(tmp)
 	if err := os.Link(src.Path, tmp); err != nil {
 		if err = copyFile(src.Path, tmp); err != nil {
+			os.Remove(tmp)
 			return nil, err
 		}
 	}
 	if err := os.Rename(tmp, dst); err != nil {
+		os.Remove(tmp)
 		return nil, err
 	}
 	c.removeOtherFormats(name, dst)
@@ -342,10 +325,6 @@ func copyFile(from, to string) error {
 		return err
 	}
 	if _, err = io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	if err = out.Sync(); err != nil {
 		out.Close()
 		return err
 	}

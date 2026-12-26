@@ -150,13 +150,8 @@ func OpenCopy(ctx context.Context, original Source, dest string) (img *Image, er
 		}
 		n := min(int64(len(buf)), size-off)
 		chunk := buf[:n]
-		got, rerr := original.ReadAt(chunk, off)
-		if rerr != nil {
-			if !(errors.Is(rerr, io.EOF) && off+n == size && got == int(n)) {
-				return nil, fmt.Errorf("ext4: read backup: %w", rerr)
-			}
-		} else if got != int(n) {
-			return nil, fmt.Errorf("ext4: read backup: short read (%d of %d bytes)", got, n)
+		if _, err = original.ReadAt(chunk, off); err != nil && !(errors.Is(err, io.EOF) && off+n == size) {
+			return nil, fmt.Errorf("ext4: read backup: %w", err)
 		}
 		err = nil
 		for b := int64(0); b < n; b += 4096 {
@@ -619,7 +614,7 @@ func (f *fsys) hashFile(in *inode) ([32]byte, error) {
 	if err != nil {
 		return [32]byte{}, err
 	}
-	buf := f.scratchBuf(1 << 20)
+	buf := make([]byte, 1<<20)
 	size := in.size()
 	for off := uint64(0); off < size; off += uint64(len(buf)) {
 		n := min(uint64(len(buf)), size-off)

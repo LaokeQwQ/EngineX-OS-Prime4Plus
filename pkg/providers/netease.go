@@ -82,6 +82,14 @@ func neteaseCover(pic string) string {
 	return strings.Replace(pic, "http://", "https://", 1) + "?param=500y500"
 }
 
+func remarshal(a, b any) error {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, b)
+}
+
 // LoggedIn reports whether a user cookie is bound, safe against concurrent login.
 func (n *Netease) LoggedIn() bool {
 	n.mu.Lock()
@@ -102,29 +110,23 @@ func (n *Netease) get(ctx context.Context, path string, q url.Values, out any) e
 		q.Set("cookie", cookie)
 	}
 	h := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
-	var raw json.RawMessage
+	var r map[string]any
 	var err error
 	if n.BaseURL == "" {
-		raw, err = n.webRaw(ctx, path, q)
+		r, err = n.web(ctx, path, q)
 	} else {
-		err = JSON(ctx, n.HTTP, "POST", endpoint(n.BaseURL, path, nil), strings.NewReader(q.Encode()), h, &raw)
+		err = JSON(ctx, n.HTTP, "POST", endpoint(n.BaseURL, path, nil), strings.NewReader(q.Encode()), h, &r)
 	}
 	if err != nil {
 		return err
 	}
-	var env struct {
-		Code *float64 `json:"code"`
-	}
-	if json.Unmarshal(raw, &env) == nil && env.Code != nil {
-		code := *env.Code
-		if code != 200 && code != 800 && code != 801 && code != 802 && code != 803 {
-			if int(code) == 301 || int(code) == 302 {
-				return fmt.Errorf("netease: login expired (code %d): %w", int(code), StatusError(401))
-			}
-			return fmt.Errorf("netease: API rejected request (code %v)", code)
+	if code, ok := r["code"].(float64); ok && code != 200 && code != 800 && code != 801 && code != 802 && code != 803 {
+		if int(code) == 301 || int(code) == 302 {
+			return fmt.Errorf("netease: login expired (code %d): %w", int(code), StatusError(401))
 		}
+		return fmt.Errorf("netease: API rejected request (code %v)", code)
 	}
-	return json.Unmarshal(raw, out)
+	return remarshal(r, out)
 }
 func (n *Netease) BeginQR(ctx context.Context) (QRLogin, error) {
 	var k struct {
@@ -204,20 +206,17 @@ func (n *Netease) Playlists(ctx context.Context) ([]Playlist, error) {
 	var albums []Album
 	var radios []Playlist
 	var albumErr, radioErr error
-	subCtx, cancelSub := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		albums, albumErr = n.FavoriteAlbums(subCtx)
+		albums, albumErr = n.FavoriteAlbums(ctx)
 	}()
 	go func() {
 		defer wg.Done()
-		radios, radioErr = n.favoriteRadios(subCtx)
+		radios, radioErr = n.favoriteRadios(ctx)
 	}()
-	// LIFO: cancelSub runs before wg.Wait so early returns stop sibling requests immediately.
 	defer wg.Wait()
-	defer cancelSub()
 	withSaved := func() ([]Playlist, error) {
 		wg.Wait()
 		for _, a := range albums {
@@ -376,9 +375,6 @@ func (n *Netease) Tracks(ctx context.Context, id string) ([]Track, error) {
 	}
 	if radio, ok := strings.CutPrefix(id, radioPrefix); ok {
 		return n.radioTracks(ctx, radio)
-	}
-	if !validNeteaseID(id) {
-		return nil, errors.New("netease: invalid playlist ID")
 	}
 	// playlist/detail trackIds is complete even when tracks is truncated.
 	var p struct {

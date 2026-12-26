@@ -121,7 +121,7 @@ type Header struct {
 	// so cue write-back metadata bumps (Applied/Stamp) do not invalidate an unchanged browse index.
 	BrowseAt    int64  `json:"browseAt,omitempty"`
 	BrowseStamp string `json:"browseStamp,omitempty"`
-	// AllSettled reports that every non-native track in the snapshot already has a baseline Synced digest.
+	// AllSettled reports that no non-native track needs a baseline settle or write-back retry.
 	AllSettled bool `json:"allSettled,omitempty"`
 	// DjayOneLibrary reports that exportLibrary.db contains Algoriddim djay vendor tables
 	// (djay_content / djay_migrations), so cue write-back stays read-only until verified (#112).
@@ -132,13 +132,13 @@ type Header struct {
 }
 
 // ComputeAllSettled reports whether every non-native track in s has a recorded Synced digest
-// or has already been covered by SettleCursor.
+// or has been covered by SettleCursor, and no separate write-back target is pending.
 func ComputeAllSettled(s *Snapshot) bool {
 	if s == nil {
 		return false
 	}
 	for _, t := range s.Tracks {
-		if t != nil && !t.Native && len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor) {
+		if t != nil && !t.Native && (t.WriteBackPending != 0 || len(t.Synced) == 0 && (t.EngineID == 0 || t.EngineID > s.Header.SettleCursor)) {
 			return false
 		}
 	}
@@ -158,6 +158,7 @@ const (
 
 // TrackSig is everything a track's staged data was built from.
 type TrackSig struct {
+	ANLZHash [32]byte `json:"anlzHash,omitzero"` // Optional content baseline witnessed on both sides of decoding; not part of stat-only Equal.
 	// Rules: the rules it was built under. An on-demand row has no other Built: the rules refresh
 	// (#318) sets Rules alone once it has looked at the row under them.
 	Rules   int       `json:"v,omitempty"`

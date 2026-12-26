@@ -107,7 +107,7 @@ func TestRemoteLoaderChecks(t *testing.T) {
 	if r, _, _ := l.submit(4, "a.mp3", "STICK", "a.mp3", "/x/a.mp3", true); r == nil || r.Status != "pending" {
 		t.Errorf("submit = %+v", r)
 	}
-	now = now.Add(3 * time.Second)
+	now = now.Add(remoteStateTTL + time.Second)
 	check("stale", 4, true, 503)
 	if _, code, _ := remoteTestLoader(&now).submit(1, "a", "", "a", "", true); code != 503 {
 		t.Errorf("no state = %d", code)
@@ -294,11 +294,12 @@ func TestResolveRemoteFile(t *testing.T) {
 }
 
 func TestRemoteSide(t *testing.T) {
-	for _, board := range []string{"SCLIVE4", "JP21", "PRIME4PLUS", "JC11S"} {
-		for deck, want := range map[int]string{1: "left", 2: "right", 3: "left", 4: "right", 5: ""} {
-			if got := remoteSide(board, deck); got != want {
-				t.Errorf("%s deck %d = %q, want %q", board, deck, got, want)
-			}
+	for deck, want := range map[int]string{1: "left", 2: "right", 3: "left", 4: "right", 5: ""} {
+		if got := remoteSide("SCLIVE4", deck); got != want {
+			t.Errorf("SCLIVE4 deck %d = %q, want %q", deck, got, want)
+		}
+		if got := remoteSide("JP21", deck); got != want {
+			t.Errorf("JP21 deck %d = %q, want %q", deck, got, want)
 		}
 	}
 	if remoteSide("JP07", 1) != "" {
@@ -942,5 +943,19 @@ func TestRemoteLoadOverHTTPS(t *testing.T) {
 	respTunnel.Body.Close()
 	if respTunnel.StatusCode != http.StatusForbidden {
 		t.Fatalf("tunnel over HTTPS: %d want 403", respTunnel.StatusCode)
+	}
+}
+
+// QML reports every 1 s at rest; a slow tick (a forced collection, a busy GUI thread)
+// must not turn the deck state stale and refuse the next request with 503.
+func TestRemoteStateOutlastsTwoMissedPolls(t *testing.T) {
+	now := time.Unix(1000, 0)
+	l := remoteTestLoader(&now, remoteDeck{Deck: 1, Local: true})
+	now = now.Add(2500 * time.Millisecond)
+	if _, code, err := l.submit(1, "a.mp3", "STICK", "a.mp3", "/x/a.mp3", true); code != 202 {
+		t.Fatalf("2.5 s after the last report: %d %v, want 202", code, err)
+	}
+	if remoteStateTTL > 4*time.Second {
+		t.Fatalf("remoteStateTTL %v: a deck that started playing would count as idle too long", remoteStateTTL)
 	}
 }

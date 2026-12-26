@@ -61,11 +61,15 @@ func isConsoleModel(model string) bool { return consoleLineBoards[model] }
 func (s *Server) applyShadowFlags(v uiSettings) {
 	s.scopeAtom.Store(v.Scope)
 	sh := s.shadow
+	askCon := v.ConsoleDecks && playerBoards[sh.model]
 	hearLine := v.ConsoleLineView && consoleLineBoards[sh.model]
-	sh.askConsole.Store(false)
+	shareDecks := v.ShareDecks && !v.FourDeckWaveform && playerBoards[sh.model]
+	sh.askConsole.Store(askCon)
 	s.consoleAskSync(hearLine)
-	s.shareAskSync(false)
-	if sh.shadowFeatureOn.Swap(hearLine) && !hearLine {
+	// Share Decks takes effect in the Stock layout only: in the 4-deck layout the player beacons and is shown anyway.
+	s.shareAskSync(shareDecks)
+	activeFlags := v.FourDeckWaveform || hearLine || shareDecks || askCon
+	if sh.shadowFeatureOn.Swap(activeFlags) && !activeFlags {
 		s.releaseShadowMemory()
 	}
 }
@@ -225,32 +229,21 @@ func (s *Server) consoleSendGet(w http.ResponseWriter, r *http.Request) {
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		}
-		var (
-			expireTimer *time.Timer
-			expire      <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
-		)
+		var expire <-chan time.Time // only while asked: the moment the last ask runs out is not announced by anything else
 		if asked {
-			expireTimer = time.NewTimer(time.Second)
-			expire = expireTimer.C
-		}
-		stopExpire := func() {
-			if expireTimer != nil {
-				expireTimer.Stop()
-			}
+			t := time.NewTimer(time.Second)
+			defer t.Stop()
+			expire = t.C
 		}
 		select {
 		case <-changed:
-			stopExpire()
 		case <-expire:
 		case <-deadline.C:
-			stopExpire()
 			respond(w, map[string]any{"asked": asked, "session": current})
 			return
 		case <-r.Context().Done():
-			stopExpire()
 			return
 		case <-s.closed:
-			stopExpire()
 			return
 		}
 	}
@@ -365,11 +358,9 @@ func splitConsole(decks []deckState) (console, others []deckState) {
 	return console, others
 }
 
-// consoleLanes puts the console's decks in the lanes still free once the player's own, its peers' and the
-// CDJs' are placed (taken, as composed). Nothing already placed is moved, and a console deck keeps the lane it
-// has while that lane stays free: a deck lands on the lane of its own number when that is free, else on the
-// lowest free one, in ascending console deck number; one that finds none is left out, and never takes a lane
-// from a deck that keeps it. Called with the row on only.
+// consoleLanes preserves own, loaded player and CDJ lanes. A console deck keeps
+// its lane while eligible; for a new assignment prefer a vacant lane to an
+// empty peer layer, then its native number, then the lowest number.
 func (s *Server) consoleLanes(role string, taken []deckState, now time.Time) []consoleLane {
 	sh := s.shadow
 	if !sh.askConsole.Load() || role == "" {
@@ -390,38 +381,45 @@ func (s *Server) consoleLanes(role string, taken []deckState, now time.Time) []c
 			delete(sh.consoleLane, n)
 		}
 	}
-	free := map[int]bool{}
+	// 0: occupied/own, 1: advertised but empty player, 2: unused.
+	var free [5]int
 	for n := 1; n <= 4; n++ {
-		if !strings.Contains(role, strconv.Itoa(n)) && !slices.ContainsFunc(taken, func(d deckState) bool { return d.Deck == n }) {
-			free[n] = true
+		if !strings.Contains(role, strconv.Itoa(n)) {
+			free[n] = 2
+		}
+	}
+	for _, d := range taken {
+		if d.Deck < 1 || d.Deck > 4 {
+			continue
+		}
+		if d.emptyPeer && free[d.Deck] != 0 {
+			free[d.Deck] = 1
+		} else {
+			free[d.Deck] = 0
 		}
 	}
 	place := map[int]int{}    // console deck -> lane
 	for _, p := range decks { // the lane a deck holds stays its own while it is free
-		if lane := sh.consoleLane[p.Deck]; free[lane] {
+		if lane := sh.consoleLane[p.Deck]; lane >= 1 && lane <= 4 && free[lane] != 0 {
 			place[p.Deck] = lane
-			free[lane] = false
+			free[lane] = 0
 		}
 	}
 	for _, p := range decks {
 		if _, ok := place[p.Deck]; ok {
 			continue
 		}
-		lane := 0
-		if free[p.Deck] {
-			lane = p.Deck
-		} else {
-			for n := 1; n <= 4 && lane == 0; n++ {
-				if free[n] {
-					lane = n
-				}
+		lane := p.Deck
+		for n := 1; n <= 4; n++ {
+			if free[n] > free[lane] {
+				lane = n
 			}
 		}
-		if lane == 0 {
-			continue // no lane left: left out
+		if free[lane] == 0 {
+			continue
 		}
 		place[p.Deck] = lane
-		free[lane] = false
+		free[lane] = 0
 	}
 	sh.consoleLane = place
 	sh.mu.Unlock()
@@ -487,7 +485,7 @@ func (s *Server) sharePush() {
 }
 
 // consoleDeckEntry is the display data of a console's deck as the lane at (deck, key) shows it.
-func (s *Server) consoleDeckEntry(console int, now time.Time) *shadowDisplayEntry {
+func (s *Server) consoleDeckEntry(console int, key string, now time.Time) *shadowDisplayEntry {
 	sh := s.shadow
 	sh.mu.Lock()
 	p, ok := sh.consoleDecks[console]
@@ -495,5 +493,9 @@ func (s *Server) consoleDeckEntry(console int, now time.Time) *shadowDisplayEntr
 	if !ok {
 		return nil
 	}
-	return s.ensureShadowDisplay(s.localPeerTrack(p, now), now)
+	p = s.localPeerTrack(p, now)
+	if displayTrackKey(p) != key { // the console reloaded between compose and this lookup
+		return nil
+	}
+	return s.ensureShadowDisplay(p, now)
 }

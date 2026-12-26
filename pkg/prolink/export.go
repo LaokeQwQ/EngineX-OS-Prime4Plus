@@ -128,10 +128,10 @@ type ExportDeck struct {
 	// Track, when not 0, is a rekordbox track id loaded from player Source's Slot
 	// (a computer's collection: 4) of Type (1, rekordbox); the status says so as a
 	// CDJ that loaded it over the link does, and rekordbox shows that track.
-	Source, Slot, Type byte
-	Track              uint32
-	Playing, Master    bool
-	BPM, Pitch         float64 // the track's BPM; pitch in percent
+	Source, Slot, Type    byte
+	Track                 uint32
+	Playing, Master, Sync bool
+	BPM, Pitch            float64 // the track's BPM; pitch in percent
 	// Beat is Engine's BeatNumber when read at At: beats into the bar, 0..4
 	// (the integer part is the beat, the fraction the phase). As master and
 	// playing, the export sends a beat packet (0x28) on every beat from it.
@@ -1264,13 +1264,11 @@ func (r *exportRun) close() {
 		r.db.Close()
 	}
 	if r.nfs != nil {
-		stopEngineExportWorker(r.nfs.Root)
 		r.nfs.Close()
 	}
 	r.wg.Wait()
 }
 func (r *exportRun) chooseLocked(now time.Time) {
-	r.reclaimMasterLocked(now)
 	used := [7]bool{}
 	playerPeers := 0
 	allowSix := true
@@ -1364,32 +1362,13 @@ func (r *exportRun) deckLocked(n byte) ExportDeck {
 	}
 	return r.deck
 }
-
-// readRetryWait pauses briefly after a transient UDP read error unless export is closing.
-func (r *exportRun) readRetryWait() bool {
-	timer := time.NewTimer(20 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-r.done:
-		return false
-	case <-timer.C:
-		return true
-	}
-}
-
 func (r *exportRun) receivePeers() {
 	defer r.wg.Done()
 	b := make([]byte, 2048)
 	for {
 		n, addr, err := r.discovery.ReadFromUDP(b)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if !r.readRetryWait() {
-				return
-			}
-			continue
+			return
 		}
 		if n >= 0x26 && string(b[:10]) == magic && (b[10] == 0 || b[10] == 2 || b[10] == 4) && r.network.Contains(addr.IP) {
 			r.mu.Lock()
@@ -1520,16 +1499,10 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 	for {
 		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if !r.readRetryWait() {
-				return
-			}
-			continue
+			return
 		}
 		if r.observe != nil {
-			if d, err := ParsePacket(b[:n], 50002, addr.IP); err == nil && ((d.Number >= 1 && d.Number <= 6) || IsRekordbox(d)) && r.network.Contains(addr.IP) {
+			if d, err := ParsePacket(b[:n], 50002, addr.IP); err == nil && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
 				select {
 				case r.updates <- d:
 				default:
@@ -1621,7 +1594,6 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	if r.masters == nil {
 		r.masters = map[byte]time.Time{}
 	}
-	r.peerMasterLocked(now) // prune expired entries before checking the 16-entry cap
 	if len(r.masters) < 16 || !r.masters[number].IsZero() {
 		r.masters[number] = now
 	}
@@ -1652,27 +1624,15 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	}
 }
 
-// peerMasterLocked prunes expired peer masters and reports whether another player's
-// status claimed tempo master within the last second (they send one every 200 ms).
-// Caller holds r.mu.
+// peerMasterLocked: another player's status claimed tempo master within the
+// last second (they send one every 200 ms). Caller holds r.mu.
 func (r *exportRun) peerMasterLocked(now time.Time) bool {
-	active := false
-	for number, at := range r.masters {
-		if now.Sub(at) >= time.Second {
-			delete(r.masters, number)
-		} else {
-			active = true
+	for _, at := range r.masters {
+		if now.Sub(at) < time.Second {
+			return true
 		}
 	}
-	return active
-}
-
-// reclaimMasterLocked prunes expired peer masters and clears yielded once no live
-// peer holds tempo master and our master deck is playing. Caller holds r.mu.
-func (r *exportRun) reclaimMasterLocked(now time.Time) {
-	if !r.peerMasterLocked(now) && r.yielded && r.deck.Master && r.deckLocked(r.masterPlayerLocked()).Playing {
-		r.yielded = false
-	}
+	return false
 }
 
 // leadPlaysLocked: the deck that is Engine's master plays. A CDJ can have the number of that deck, then another of our players speaks for it.
@@ -1709,13 +1669,7 @@ func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 	for {
 		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				return
-			}
-			if !r.readRetryWait() {
-				return
-			}
-			continue
+			return
 		}
 		noteForm(b[:n], 50001, r.network.Contains(addr.IP))
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
@@ -1737,6 +1691,12 @@ func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 				r.sendLocked(r.beat, r.handoffPacket(0x27, 0x2c), &net.UDPAddr{IP: addr.IP, Port: 50001})
 				r.handoff, r.askUntil = asker, time.Time{}
 			}
+			r.mu.Unlock()
+			continue
+		}
+		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x2a && r.network.Contains(addr.IP) {
+			r.mu.Lock()
+			r.applySyncControlLocked(b)
 			r.mu.Unlock()
 			continue
 		}
@@ -2074,9 +2034,7 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 	binary.BigEndian.PutUint16(b[0xa4:], 0x01ff) // no saved cue ahead
 	master := false
 	if unit {
-		now := time.Now()
-		r.reclaimMasterLocked(now)
-		master = r.masterLocked(now)
+		master = r.masterLocked(time.Now())
 		if r.wasMaster && !master {
 			r.syncN = max(r.syncN, r.syncMax) + 1 // as a player does when it gives master up
 		}
@@ -2108,6 +2066,9 @@ func (r *exportRun) statusFor(n byte, d ExportDeck, unit bool) []byte {
 			if d.BPM <= 0 {
 				b[0x9e] = 2 // master that cannot send tempo and beat (a player's non-rekordbox track): our deck has no beat data
 			}
+		}
+		if d.Sync {
+			b[0x89] |= 0x10
 		}
 		if d.BPM > 0 {
 			binary.BigEndian.PutUint16(b[0x90:], 0x8000)
@@ -2168,37 +2129,30 @@ func (r *exportRun) peerIPsLocked(announced ...time.Time) []net.IP {
 
 func (r *exportRun) sendStatus() bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	now := time.Now()
-	r.reclaimMasterLocked(now)
-	hasPeers := r.hasLivePeersLocked(now)
 	if r.player == 0 {
 		r.announced = time.Time{}
-		r.mu.Unlock()
-		return hasPeers
+		return r.hasLivePeersLocked(now)
 	}
 	if r.announced.IsZero() {
 		r.announced = now
 	}
 	peers := r.peerIPsLocked(r.announced)
 	if len(peers) == 0 {
-		r.mu.Unlock()
-		return hasPeers
+		return r.hasLivePeersLocked(now)
 	}
-	masterPlayer := r.masterPlayerLocked()
-	pkts := make([][]byte, 0, max(1, len(r.players)))
-	pkts = append(pkts, r.statusPacket())
+	pkt := r.statusPacket() // identical for every peer
+	for _, ip := range peers {
+		r.sendLocked(r.status, pkt, &net.UDPAddr{IP: ip, Port: 50002})
+	}
 	for _, n := range r.players {
-		if n != masterPlayer {
-			pkts = append(pkts, r.statusFor(n, r.deckLocked(n), false))
+		if n != r.masterPlayerLocked() {
+			pkt := r.statusFor(n, r.deckLocked(n), false)
+			for _, ip := range peers {
+				r.sendLocked(r.status, pkt, &net.UDPAddr{IP: ip, Port: 50002})
+			}
 		}
 	}
-	conn := r.status
-	r.mu.Unlock()
-
-	for _, pkt := range pkts {
-		for _, ip := range peers {
-			r.sendLocked(conn, pkt, &net.UDPAddr{IP: ip, Port: 50002})
-		}
-	}
-	return hasPeers
+	return r.hasLivePeersLocked(now)
 }

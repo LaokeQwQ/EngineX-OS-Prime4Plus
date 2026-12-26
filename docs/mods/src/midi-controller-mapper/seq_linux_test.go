@@ -195,7 +195,8 @@ func TestWorkerReadsMIDIAndAnnounce(t *testing.T) {
 	f.openSequencer = func() (sequencer, error) { return fake, nil }
 	st := action(t, f, object{"action": "enable"})
 	mustBool(t, st["running"], true)
-	fake.events <- []inputEvent{makeNote(6, 0, 0, 127), makeNote(6, 0, 1, 127)}
+	from := func(client, port uint8, e inputEvent) inputEvent { e.Event.Source = seqAddr{client, port}; return e }
+	fake.events <- []inputEvent{from(21, 0, makeNote(6, 0, 1, 127)), from(20, 0, makeNote(6, 0, 0, 127)), from(20, 0, makeNote(6, 0, 1, 127))}
 	// The worker's lock synchronizes these observations with transport decoding.
 	waitFor := func(check func() bool) {
 		t.Helper()
@@ -217,10 +218,10 @@ func TestWorkerReadsMIDIAndAnnounce(t *testing.T) {
 	if !reflect.DeepEqual(b["actions"], []object{{"action": "toggle_play"}}) {
 		t.Fatal(b)
 	}
-	fake.events <- []inputEvent{makeInput(61, 99, 0, 0), makeInput(64, 20|1<<8, 0, 0)}
-	fake.events <- []inputEvent{makeNote(6, 0, 0, 127)}
+	fake.events <- []inputEvent{from(0, 1, makeInput(61, 99, 0, 0)), from(0, 1, makeInput(64, 20|1<<8, 0, 0))}
+	fake.events <- []inputEvent{from(20, 0, makeNote(6, 0, 0, 127))}
 	waitFor(func() bool { return f.eventCount == 3 })
-	fake.events <- []inputEvent{makeInput(64, 20, 0, 0)}
+	fake.events <- []inputEvent{from(0, 1, makeInput(64, 20, 0, 0))}
 	waitFor(func() bool { return !f.enabled })
 	flush := action(t, f, object{"action": "poll"})
 	mustBool(t, values(flush)["cueHold"], false)

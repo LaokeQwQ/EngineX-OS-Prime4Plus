@@ -76,6 +76,9 @@ type Library struct {
 
 func RecordHash(t Track) string {
 	t.RecordHash = ""
+	// Keep the historical fingerprint of every existing track. The DeviceSQL
+	// raw-row digest already includes the color byte.
+	t.ColorID = 0
 	if math.IsNaN(t.BPM) || math.IsInf(t.BPM, 0) || math.IsNaN(t.Duration) || math.IsInf(t.Duration, 0) {
 		return hashRecordBytes(nil)
 	}
@@ -281,6 +284,9 @@ func appendTrackJSON(b []byte, t Track) []byte {
 			b = appendCueJSON(b, c)
 		}
 		b = append(b, ']')
+	}
+	if t.ColorID != 0 {
+		b = appendJSONUint(appendJSONField(b, &first, "ColorID"), uint64(t.ColorID))
 	}
 	return append(b, '}')
 }

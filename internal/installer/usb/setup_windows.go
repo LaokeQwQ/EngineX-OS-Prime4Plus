@@ -176,14 +176,6 @@ func ConfigureWindowsDriver(ctx context.Context, instance, arrival string) error
 		key := registry.Key(handle)
 		defer key.Close()
 		guids, _, err := key.GetStringsValue("DeviceInterfaceGUIDs")
-		if errors.Is(err, registry.ErrUnexpectedType) {
-			if single, _, serr := key.GetStringValue("DeviceInterfaceGUIDs"); serr == nil {
-				if single = strings.TrimSpace(single); single != "" {
-					guids = []string{single}
-				}
-				err = nil
-			}
-		}
 		if err != nil && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 			return err
 		}
@@ -232,7 +224,7 @@ func prepareWindows(ctx context.Context, a winAttachment) (winAttachment, error)
 	if windows.GetCurrentProcessToken().IsElevated() {
 		err = ConfigureWindowsDriver(ctx, a.instance, a.arrival)
 	} else {
-		err = elevateDriverSetup(ctx, a.instance, a.arrival)
+		err = elevateDriverSetup(a.instance, a.arrival)
 	}
 	if err != nil {
 		if errors.Is(err, windows.ERROR_SUCCESS_REBOOT_REQUIRED) {

@@ -67,8 +67,9 @@ type prolinkDiag struct {
 	Model    string    `json:"model"`
 	Time     time.Time `json:"time"`
 	Settings struct {
-		ProlinkShare    bool `json:"prolinkShare"`
-		ConsoleLineView bool `json:"consoleLineView"`
+		ProlinkShare       bool   `json:"prolinkShare"`
+		FourDeckWaveform   bool   `json:"fourDeckWaveform"`
+		FourDeckRoleActive string `json:"fourDeckRoleActive"`
 	} `json:"settings"`
 	Export      prolink.ExportStatus `json:"export"`
 	ExportNFS   string               `json:"exportNfs,omitempty"`
@@ -103,7 +104,8 @@ func (s *Server) prolinkDiag(ctx context.Context, now time.Time) prolinkDiag {
 	s.uiMu.Lock()
 	v := s.loadUI()
 	s.uiMu.Unlock()
-	d.Settings.ProlinkShare, d.Settings.ConsoleLineView = v.ProlinkShare, v.ConsoleLineView
+	d.Settings.ProlinkShare, d.Settings.FourDeckWaveform = v.ProlinkShare, v.FourDeckWaveform
+	d.Settings.FourDeckRoleActive = s.activeRole(v)
 	if s.prolinkExport != nil {
 		d.Export = s.prolinkExport.Status()
 	}
@@ -286,6 +288,9 @@ func (d prolinkDiag) checks() []diagCheck {
 			}
 		}
 	}
+	if d.Settings.FourDeckWaveform && d.Settings.FourDeckRoleActive == "" {
+		add("WARN", "4-deck role", "4-deck waveform is on but Engine has not applied a role yet: restart Engine")
+	}
 
 	up := 0
 	for _, i := range d.Interfaces {
@@ -354,7 +359,7 @@ func (d prolinkDiag) markdown() string {
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("### EngineX OS Pro DJ Link diagnostic\n\n")
 	p("| | |\n|---|---|\n| Version | %s |\n| Model / board | %s / %s |\n| Time (UTC) | %s |\n", d.Version, d.Model, d.Board, d.Time.Format(time.RFC3339))
-	p("| prolinkShare | %s |\n| consoleLineView | %s |\n| fourDeckWaveform | %s |\n| fourDeckRoleActive | %s |\n", yes(d.Settings.ProlinkShare), yes(d.Settings.ConsoleLineView), yes(d.Settings.FourDeckWaveform), d.Settings.FourDeckRoleActive)
+	p("| prolinkShare | %s |\n| fourDeckWaveform | %s |\n| fourDeckRoleActive | %s |\n", yes(d.Settings.ProlinkShare), yes(d.Settings.FourDeckWaveform), d.Settings.FourDeckRoleActive)
 	p("| Export | running=%s player=%d security=%s NFS=%s |\n| Shadow decks | %d |\n\n", yes(d.Export.Enabled), d.Export.Number, d.Export.SecurityMode, d.ExportNFS, d.ShadowDecks)
 	p("#### Checks\n\n| Result | Item | Detail |\n|---|---|---|\n")
 	for _, c := range d.Checks {

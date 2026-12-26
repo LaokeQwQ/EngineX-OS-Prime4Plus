@@ -97,7 +97,7 @@ func TestBeatportLoginRefreshAndBrowse(t *testing.T) {
 		t.Fatalf("credential file: %v %v", st, err)
 	}
 	lists, err := b.Playlists(ctx)
-	if err != nil || len(lists) != 2 || lists[0] != (Playlist{"11", "Peak", 2}) || lists[1] != (Playlist{"chart:7", "【榜单】Top 10", 10}) {
+	if err != nil || len(lists) != 1 || lists[0] != (Playlist{"11", "Peak", 2}) {
 		t.Fatalf("playlists %+v %v", lists, err)
 	}
 	if refreshes != 1 {

@@ -124,7 +124,7 @@ func (s *Server) handleTrackMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func trackExists(ctx context.Context, dbPath string, trackID int64) bool {
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)")
 	if err != nil {
 		return false
 	}
@@ -165,7 +165,7 @@ func (s *Server) resolveTrackDrive(ctx context.Context, drive string, trackID in
 				continue
 			}
 			dbPath := filepath.Join(dir, "Engine Library", "Database2", "m.db")
-			db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+			db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: dbPath}).String()+"?mode=ro&_pragma=query_only(1)")
 			if err != nil {
 				continue
 			}

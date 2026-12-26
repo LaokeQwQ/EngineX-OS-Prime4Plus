@@ -95,8 +95,6 @@ type mirroring struct {
 	nextPath   string
 	fresh      bool
 	syncedSize int64
-	inTx       bool
-	txTook     time.Duration
 }
 
 // MirrorLibrary brings the file next up to the library live: rows of the live library that are new or
@@ -194,39 +192,23 @@ func MirrorLibrary(ctx context.Context, live, next string, m *Mirror, pace func(
 	return mr.out, err
 }
 
-func (mr *mirroring) execRaw(q string, args ...any) (time.Duration, error) {
-	if err := mr.ctx.Err(); err != nil {
-		return 0, err
-	}
-	start := time.Now()
-	if _, err := mr.db.ExecContext(mr.ctx, q, args...); err != nil {
-		if strings.Contains(err.Error(), "constraint failed") {
-			return time.Since(start), fmt.Errorf("%w: %v", ErrMirrorConflict, err)
-		}
-		return time.Since(start), err
-	}
-	return time.Since(start), mr.ctx.Err()
-}
-
 func (mr *mirroring) exec(q string, args ...any) error {
-	if mr.inTx {
-		took, err := mr.execRaw(q, args...)
-		mr.txTook += took
-		return err
-	}
 	if mr.pace != nil {
 		if err := mr.pace(0); err != nil {
 			return err
 		}
 	}
-	took, err := mr.execRaw(q, args...)
-	if err != nil {
+	start := time.Now()
+	if _, err := mr.db.ExecContext(mr.ctx, q, args...); err != nil {
+		if strings.Contains(err.Error(), "constraint failed") {
+			return fmt.Errorf("%w: %v", ErrMirrorConflict, err)
+		}
 		return err
 	}
 	if mr.pace != nil {
-		return mr.pace(took)
+		return mr.pace(time.Since(start))
 	}
-	return nil
+	return mr.ctx.Err()
 }
 
 // strings1 are the first column of a query's rows.
@@ -276,7 +258,7 @@ func (mr *mirroring) plain(do func() error) error {
 		if err == nil && len(names) > 0 {
 			err = mr.transaction(func() error {
 				for _, name := range names {
-					if err := mr.exec(`DROP TRIGGER main.` + quoteSQLIdent(name)); err != nil {
+					if err := mr.exec(`DROP TRIGGER main."` + name + `"`); err != nil {
 						return err
 					}
 				}
@@ -292,30 +274,13 @@ func (mr *mirroring) plain(do func() error) error {
 }
 
 func (mr *mirroring) transaction(do func() error) error {
-	if mr.pace != nil {
-		if err := mr.pace(0); err != nil {
-			return err
-		}
-	}
-	took, err := mr.execRaw(`BEGIN IMMEDIATE`)
+	err := mr.exec(`BEGIN IMMEDIATE`)
 	if err == nil {
-		mr.inTx = true
-		mr.txTook = took
 		if err = do(); err == nil {
-			var commitTook time.Duration
-			commitTook, err = mr.execRaw(`COMMIT`)
-			mr.txTook += commitTook
+			err = mr.exec(`COMMIT`)
 		}
 		if err != nil {
-			rbStart := time.Now()
 			_, _ = mr.db.ExecContext(context.WithoutCancel(mr.ctx), `ROLLBACK`)
-			mr.txTook += time.Since(rbStart)
-		}
-		took = mr.txTook
-		mr.inTx = false
-		mr.txTook = 0
-		if err == nil && mr.pace != nil {
-			err = mr.pace(took)
 		}
 	}
 	if err == nil && mr.fresh && mr.nextPath != "" {
@@ -352,9 +317,9 @@ func (mr *mirroring) print(table string) (string, error) {
 			return "", err
 		}
 		if strings.Contains(kind, "BLOB") {
-			parts = append(parts, `ifnull(length(`+quoteSQLIdent(col)+`),-1)`)
+			parts = append(parts, `ifnull(length("`+col+`"),-1)`)
 		} else {
-			parts = append(parts, `quote(`+quoteSQLIdent(col)+`)`)
+			parts = append(parts, `quote("`+col+`")`)
 		}
 	}
 	return strings.Join(parts, `||'|'||`), rows.Err()
@@ -363,7 +328,7 @@ func (mr *mirroring) print(table string) (string, error) {
 // scan reads (id, print) of the rows after an ID, at most n.
 func (mr *mirroring) scan(table, print string, after int64, n int, each func(id int64, sum uint64)) (last int64, got int, err error) {
 	start := time.Now()
-	rows, err := mr.db.QueryContext(mr.ctx, `SELECT rowid,`+print+` FROM live.`+quoteSQLIdent(table)+` WHERE rowid>? ORDER BY rowid LIMIT ?`, after, n)
+	rows, err := mr.db.QueryContext(mr.ctx, `SELECT rowid,`+print+` FROM live."`+table+`" WHERE rowid>? ORDER BY rowid LIMIT ?`, after, n)
 	if err != nil {
 		return after, 0, err
 	}
@@ -591,11 +556,10 @@ func (mr *mirroring) tables() (again []string, err error) {
 				if !slices.Contains(names, name) {
 					continue
 				}
-				qname := quoteSQLIdent(name)
-				if e := mr.exec(`DELETE FROM main.` + qname); e != nil {
+				if e := mr.exec(`DELETE FROM main."` + name + `"`); e != nil {
 					return e
 				}
-				if e := mr.exec(`INSERT INTO main.` + qname + ` SELECT * FROM live.` + qname); e != nil {
+				if e := mr.exec(`INSERT INTO main."` + name + `" SELECT * FROM live."` + name + `"`); e != nil {
 					return e
 				}
 			}
@@ -639,12 +603,11 @@ func (mr *mirroring) tables() (again []string, err error) {
 			mr.m.Tables[name] = h.Sum64()
 			continue
 		}
-		qname := quoteSQLIdent(name)
 		if err = mr.plain(func() error {
-			if e := mr.exec(`DELETE FROM main.` + qname); e != nil {
+			if e := mr.exec(`DELETE FROM main."` + name + `"`); e != nil {
 				return e
 			}
-			return mr.exec(`INSERT INTO main.` + qname + ` SELECT * FROM live.` + qname)
+			return mr.exec(`INSERT INTO main."` + name + `" SELECT * FROM live."` + name + `"`)
 		}); err != nil {
 			return nil, err
 		}

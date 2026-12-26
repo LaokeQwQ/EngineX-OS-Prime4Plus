@@ -210,24 +210,12 @@ func hasMountUnder(mounts map[string]bool, p string) bool {
 	return false
 }
 
-func sameOverlayFS(rootPath, p string) bool {
-	var rfs, pfs unix.Statfs_t
-	if unix.Statfs(rootPath, &rfs) != nil || unix.Statfs(p, &pfs) != nil {
-		return false
-	}
-	return rfs.Type == unix.OVERLAYFS_SUPER_MAGIC && pfs.Type == unix.OVERLAYFS_SUPER_MAGIC && rfs.Fsid == pfs.Fsid
-}
-
-func sameDeviceTreeRemove(rootPath string, rootDev uint64, mounts map[string]bool, p string, fileOnly bool) {
+func sameDeviceTreeRemove(rootDev uint64, mounts map[string]bool, p string, fileOnly bool) {
 	info, err := os.Lstat(p)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return
-	}
-	if uint64(st.Dev) != rootDev && !sameOverlayFS(rootPath, p) {
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || uint64(st.Dev) != rootDev {
 		return
 	}
 	if hasMountUnder(mounts, p) {
@@ -244,7 +232,7 @@ func sameDeviceTreeRemove(rootPath string, rootDev uint64, mounts map[string]boo
 		return
 	}
 	for _, ent := range entries {
-		sameDeviceTreeRemove(rootPath, rootDev, mounts, filepath.Join(p, ent.Name()), false)
+		sameDeviceTreeRemove(rootDev, mounts, filepath.Join(p, ent.Name()), false)
 	}
 	if !hasMountUnder(mounts, p) {
 		_ = os.Remove(p)
@@ -279,7 +267,7 @@ func reapRebuildable(customDir string) {
 			if isWorkDirInUse(customDir, m) {
 				continue
 			}
-			sameDeviceTreeRemove(customDir, rootDev, mounts, m, false)
+			sameDeviceTreeRemove(rootDev, mounts, m, false)
 		}
 	}
 
@@ -299,7 +287,7 @@ func reapRebuildable(customDir string) {
 	for _, pat := range patterns {
 		matches, _ := filepath.Glob(filepath.Join(customDir, pat))
 		for _, m := range matches {
-			sameDeviceTreeRemove(customDir, rootDev, mounts, m, false)
+			sameDeviceTreeRemove(rootDev, mounts, m, false)
 		}
 	}
 
@@ -329,7 +317,7 @@ func reapRebuildable(customDir string) {
 			}
 			sort.Slice(items, func(i, j int) bool { return items[i].modUnix < items[j].modUnix })
 			for _, it := range items {
-				sameDeviceTreeRemove(customDir, rootDev, mounts, it.path, true)
+				sameDeviceTreeRemove(rootDev, mounts, it.path, true)
 			}
 		}
 	}

@@ -114,8 +114,7 @@ func extractConsoleTable(page string) (string, error) {
 // unnamed backend is reported as unused with on-deck basic quality; an
 // unavailable (busy or unreachable) named renderer uses neutral unavailable
 // wording instead of "offline"; a standalone deck states on-deck basic
-// quality and recommends LAN htdemucs; AZ04 units (capabilities.remoteStems
-// === false) omit the suffix; and the Relay card refreshes live while open
+// quality and recommends LAN htdemucs; and the Relay card refreshes live while open
 // without clobbering unsaved inputs.
 func TestConsoleStemsStatusMatchesIssue238(t *testing.T) {
 	for _, bad := range []string{"no translation table here", "const T = {\nmissing terminator"} {

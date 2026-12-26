@@ -1190,3 +1190,59 @@ func TestRekordboxPublishFailsWhenPerfWriteFails(t *testing.T) {
 		}
 	}
 }
+
+func TestIssue395RetainsChargesForReplacedHardlinkedPerf(t *testing.T) {
+	oldDir, oldBudget, oldMinFree := rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree
+	rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = t.TempDir(), 700, 0
+	t.Cleanup(func() {
+		rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = oldDir, oldBudget, oldMinFree
+	})
+	payload := bytes.Repeat([]byte("a"), 250)
+	path := rbxAnalysisPath(11) + ".perf"
+	if !rbxWriteCache(path, payload) {
+		t.Fatal("first perf publish")
+	}
+	alias := filepath.Join(rbxAnalysisDir, strings.Repeat("1", 40)+".perf")
+	if err := os.Link(path, alias); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(100, 0)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if !rbxWriteCache(path, bytes.Repeat([]byte("b"), len(payload))) {
+		t.Fatal("replacement perf publish")
+	}
+	out := filepath.Join(rbxAnalysisDir, "22.cover")
+	if !rbxWriteCache(out, payload) {
+		t.Fatal("cover publish under pressure")
+	}
+	if _, err := os.Stat(alias); !os.IsNotExist(err) {
+		t.Fatalf("old detached .perf alias was not reclaimed: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("new .perf was wrongly evicted: %v", err)
+	}
+	if got := testRbxDirBytes(t, rbxAnalysisDir); got > rbxAnalysisCacheBudget {
+		t.Fatalf("cache bytes=%d > budget=%d", got, rbxAnalysisCacheBudget)
+	}
+}
+
+func TestIssue395UnknownFreeSpaceRejectsWriteWithoutEviction(t *testing.T) {
+	oldDir, oldBudget, oldMinFree, oldFree := rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree, rbxAnalysisFreeBytes
+	rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree = t.TempDir(), 20, 10
+	rbxAnalysisFreeBytes = func(string) (int64, bool) { return 0, false }
+	t.Cleanup(func() {
+		rbxAnalysisDir, rbxAnalysisCacheBudget, rbxAnalysisCacheMinFree, rbxAnalysisFreeBytes = oldDir, oldBudget, oldMinFree, oldFree
+	})
+	kept := filepath.Join(rbxAnalysisDir, "11.cover")
+	if err := os.WriteFile(kept, bytes.Repeat([]byte("a"), 20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rbxWriteCache(filepath.Join(rbxAnalysisDir, "22.cover"), []byte("a")) {
+		t.Fatal("write succeeded without a trustworthy free-space metric")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("unknown free space evicted valid cache: %v", err)
+	}
+}

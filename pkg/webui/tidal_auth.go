@@ -5,6 +5,7 @@ package webui
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -974,6 +976,64 @@ func (g *tidalGateway) captureAuth(r *http.Request, clean string) (url.Values, e
 	return form, nil
 }
 
+// normalizeTidalPairing adapts only the direct device-authorization response.
+// Keep the issuer's exact codes (including their length) and unknown fields.
+// A complete scan URL is optional under RFC 8628: manual pairing uses the
+// verification address and user code. Never invent the issuer's QR URL.
+func normalizeTidalPairing(resp *http.Response) error {
+	const limit = 64 << 10
+	defer resp.Body.Close()
+	wire := &io.LimitedReader{R: resp.Body, N: limit + 1}
+	var reader io.Reader = wire
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "", "identity":
+	case "gzip":
+		z, err := gzip.NewReader(wire)
+		if err != nil {
+			return err
+		}
+		defer z.Close()
+		reader = z
+	default:
+		return errors.New("unsupported TIDAL pairing encoding")
+	}
+	b, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil || len(b) > limit || wire.N == 0 {
+		return errors.New("invalid TIDAL pairing response")
+	}
+	var v map[string]json.RawMessage
+	if err := json.Unmarshal(b, &v); err != nil || v == nil {
+		return errors.New("invalid TIDAL pairing JSON")
+	}
+	for _, k := range [][2]string{
+		{"deviceCode", "device_code"}, {"userCode", "user_code"}, {"verificationUri", "verification_uri"},
+		{"verificationUriComplete", "verification_uri_complete"}, {"expiresIn", "expires_in"},
+	} {
+		if len(v[k[0]]) == 0 && len(v[k[1]]) != 0 {
+			v[k[0]] = v[k[1]]
+		}
+	}
+	for _, k := range []string{"deviceCode", "userCode", "verificationUri"} {
+		var val string
+		if json.Unmarshal(v[k], &val) != nil || strings.TrimSpace(val) == "" {
+			return errors.New("incomplete TIDAL pairing response")
+		}
+	}
+	b, err = json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	resp.ContentLength = int64(len(b))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(b)))
+	resp.Header.Set("Content-Type", "application/json")
+	resp.Header.Set("Cache-Control", "no-store")
+	for _, k := range []string{"Content-Encoding", "ETag", "Content-MD5", "Digest", "Content-Digest", "Repr-Digest"} {
+		resp.Header.Del(k)
+	}
+	return nil
+}
+
 // Device pairing has no bearer token yet. Every other real-TIDAL request must
 // carry real credentials or recover them from the independent owner store.
 func (g *tidalGateway) prepareRealAuth(w http.ResponseWriter, r *http.Request, clean string, form url.Values) bool {
@@ -1296,24 +1356,6 @@ func (g *tidalGateway) refreshRealAuth(ctx context.Context, failedAccessToken st
 	return tidalAuth{}, fmt.Errorf("could not refresh TIDAL login: %w", errTidalTransient)
 }
 
-type streamingAccountsCache struct {
-	ready   bool
-	path    string
-	sig     fileStatSig
-	account map[string]json.RawMessage
-}
-
-func cloneRawMessageMap(src map[string]json.RawMessage) map[string]json.RawMessage {
-	if src == nil {
-		return nil
-	}
-	out := make(map[string]json.RawMessage, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
-}
-
 // Engine 5.3.0 writes a provider-name map whose values are encoded JSON strings.
 // Also accept an object value from older account writers. Never modify this file:
 // Engine owns it and may store an opaque Profile/SSO session there.
@@ -1321,20 +1363,8 @@ func (g *tidalGateway) streamingTidalAccount() map[string]json.RawMessage {
 	p := g.s.cfg.StreamingAccountsPath
 	st, err := os.Lstat(p)
 	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
-		g.streamingAccMu.Lock()
-		g.streamingAccCache = streamingAccountsCache{}
-		g.streamingAccMu.Unlock()
 		return nil
 	}
-	sig := statSigOf(st)
-	g.streamingAccMu.Lock()
-	if g.streamingAccCache.ready && g.streamingAccCache.path == p && g.streamingAccCache.sig == sig {
-		cached := cloneRawMessageMap(g.streamingAccCache.account)
-		g.streamingAccMu.Unlock()
-		return cached
-	}
-	g.streamingAccMu.Unlock()
-
 	f, err := os.Open(p)
 	if err != nil {
 		return nil
@@ -1352,23 +1382,18 @@ func (g *tidalGateway) streamingTidalAccount() map[string]json.RawMessage {
 	if err != nil || latest.Size() > 1<<20 {
 		return nil
 	}
-	var account map[string]json.RawMessage
 	var accounts map[string]json.RawMessage
-	if json.Unmarshal(b, &accounts) == nil {
-		raw := accounts["TIDAL"]
-		var encoded string
-		if json.Unmarshal(raw, &encoded) == nil {
-			raw = json.RawMessage(encoded)
-		}
-		var parsed map[string]json.RawMessage
-		if json.Unmarshal(raw, &parsed) == nil {
-			account = parsed
-		}
+	if json.Unmarshal(b, &accounts) != nil {
+		return nil
 	}
-	if os.SameFile(opened, latest) && statSigOf(latest) == sig {
-		g.streamingAccMu.Lock()
-		g.streamingAccCache = streamingAccountsCache{ready: true, path: p, sig: sig, account: cloneRawMessageMap(account)}
-		g.streamingAccMu.Unlock()
+	raw := accounts["TIDAL"]
+	var encoded string
+	if json.Unmarshal(raw, &encoded) == nil {
+		raw = json.RawMessage(encoded)
+	}
+	var account map[string]json.RawMessage
+	if json.Unmarshal(raw, &account) != nil {
+		return nil
 	}
 	return account
 }

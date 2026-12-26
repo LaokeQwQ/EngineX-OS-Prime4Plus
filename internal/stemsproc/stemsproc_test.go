@@ -318,17 +318,17 @@ func TestReadStemsTarget(t *testing.T) {
 			return ""
 		}
 	}
-	if got := readStemsTarget(envFor(missing)); got != stemsTargetAuto {
-		t.Fatalf("missing file = %q, want auto", got)
+	if got := readStemsTarget(envFor(missing)); got != stemsTargetOfficial {
+		t.Fatalf("missing file = %q, want official", got)
 	}
 	conf := filepath.Join(dir, "settings.conf")
 	if err := os.WriteFile(conf, []byte("lang=en\nwaveform=denon\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := readStemsTarget(envFor(conf)); got != stemsTargetAuto {
-		t.Fatalf("missing key = %q, want auto", got)
+	if got := readStemsTarget(envFor(conf)); got != stemsTargetOfficial {
+		t.Fatalf("missing key = %q, want official", got)
 	}
-	for _, want := range []string{"auto", "lan", "server", "local"} {
+	for _, want := range []string{"official", "auto", "lan", "server", "local"} {
 		if err := os.WriteFile(conf, []byte("lang=en\nstems_target="+want+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -341,7 +341,7 @@ func TestReadStemsTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := readStemsTarget(envFor(conf))
-		want := stemsTargetAuto
+		want := stemsTargetOfficial
 		if invalid == "lan " {
 			want = stemsTargetLAN
 		}
@@ -400,6 +400,7 @@ func TestRunTargetSelection(t *testing.T) {
 		wantLocal      bool
 	}
 	cases := []testCase{
+		{name: "official uses server then lan", target: "official", serverMode: "htdemucs", lanMode: "htdemucs", wantServerHits: true, wantServerSess: 1, wantLANFound: false, wantLANSess: 0, wantLocal: false},
 		{name: "auto prefers server over lan", target: "auto", serverMode: "htdemucs", lanMode: "htdemucs", wantServerHits: true, wantServerSess: 1, wantLANFound: false, wantLANSess: 0, wantLocal: false},
 		{name: "auto falls back from unreachable server to lan", target: "auto", serverMode: "dead", lanMode: "htdemucs", wantServerHits: false, wantServerSess: 0, wantLANFound: true, wantLANSess: 1, wantLocal: false},
 		{name: "auto falls back to local when both unavailable", target: "auto", serverMode: "dead", lanMode: "none", wantServerHits: false, wantServerSess: 0, wantLANFound: true, wantLANSess: 0, wantLocal: true},

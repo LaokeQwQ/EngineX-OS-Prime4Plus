@@ -65,9 +65,8 @@ func TestDebloatScriptCompleteOfflineAndIdempotent(t *testing.T) {
 	if strings.Contains(engine, "speed 100\n") || strings.Count(engine, "speed 1000") != 2 {
 		t.Fatal(engine)
 	}
-	// #298: stock IRQ placement in setup-prerequisites.sh must be preserved untouched.
 	prereq := read(t, root, "usr/Engine/Scripts/setup-prerequisites.sh")
-	for _, line := range []string{"ffa30000 1", "ffb20000 3", "eth0 1", "ehci_hcd 1", "ff540000 1"} {
+	for _, line := range []string{"ffa30000 1", "ffb20000 0", "eth0 2", "ehci_hcd 2", "ff540000 2"} {
 		if !strings.Contains(prereq, line) {
 			t.Fatal(prereq)
 		}
@@ -149,7 +148,7 @@ func TestOverlayUnitsAndRuntimePolicy(t *testing.T) {
 	guardian := read(t, root, "etc/systemd/system/engine-guardian.service")
 	// The retired database watch is now the boot watchdog. It must get a fair
 	// CPU slice even while ordinary background work saturates the service core.
-	for _, text := range []string{"CPUAffinity=2", "CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
+	for _, text := range []string{"CPUAffinity=3", "CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
 		if !strings.Contains(guardian, text) {
 			t.Fatal(text)
 		}

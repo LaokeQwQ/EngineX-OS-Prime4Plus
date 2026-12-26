@@ -11,6 +11,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/docs/mods/src/modkit"
 	sampler "github.com/Cd1s/EngineX-OS/docs/mods/src/sampler-pad-studio"
 	sequencer "github.com/Cd1s/EngineX-OS/docs/mods/src/sampler-sequencer"
+	usb4ch "github.com/Cd1s/EngineX-OS/docs/mods/src/usb-4ch-mixer"
 )
 
 var features = map[string]func(modkit.Env) (modkit.Feature, error){
@@ -21,6 +22,7 @@ var features = map[string]func(modkit.Env) (modkit.Feature, error){
 	"minimal-club-mode":      clubmode.New,
 	"midi-controller-mapper": midimapper.New,
 	"cpu-ram-monitor":        cpuram.New,
+	"usb-4ch-mixer":          usb4ch.New,
 }
 
 var ports = map[string]int{

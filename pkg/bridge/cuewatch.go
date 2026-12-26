@@ -19,7 +19,6 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
-	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
 
 const CueQuiet = 5 * time.Second
@@ -172,15 +171,39 @@ type CueWatcher struct {
 }
 
 type cueStick struct {
-	identity  string
-	viewUUID  string
-	session   CueSession
-	events    atomic.Uint64 // changes of m.db seen: a pass that saw one during its read is dropped
-	state     string        // quietState at the last poll
-	due       time.Time     // when the next pass starts; zero: none is due
-	running   chan struct{} // closed when the pass in progress ends
-	cancel    context.CancelFunc
-	clearOnce sync.Once
+	identity      string
+	viewUUID      string
+	session       CueSession
+	events        atomic.Uint64 // changes of m.db seen: a pass that saw one during its read is dropped
+	state         string        // quietState at the last poll
+	due           time.Time     // when the next pass starts; zero: none is due
+	running       chan struct{} // closed when the pass in progress ends
+	cancel        context.CancelFunc
+	clearOnce     sync.Once
+	cleanupCancel context.CancelFunc
+	cleanupDone   <-chan struct{}
+}
+
+// cancelWorkers is called under w.mu before the stick is detached.
+func (st *cueStick) cancelWorkers() {
+	if st.cancel != nil {
+		st.cancel()
+	}
+	if st.cleanupCancel != nil {
+		st.cleanupCancel()
+	}
+}
+
+// joinWorkers must run outside w.mu: run takes that mutex to close done.
+// The attach cleaner uses the same keys as the writer.
+func (st *cueStick) joinWorkers(done <-chan struct{}) {
+	if done != nil {
+		<-done
+	}
+	if st.cleanupDone != nil {
+		<-st.cleanupDone
+	}
+	st.clearKeys()
 }
 
 func (st *cueStick) clearKeys() {
@@ -312,7 +335,7 @@ func needsInitialSettle(mount string) bool {
 		return false
 	}
 	for _, tr := range snap.Tracks {
-		if !tr.Native && tr.Synced == nil && tr.EngineID > snap.Header.SettleCursor {
+		if !tr.Native && (tr.WriteBackPending != 0 || tr.Synced == nil && tr.EngineID > snap.Header.SettleCursor) {
 			return true
 		}
 	}
@@ -446,12 +469,44 @@ func (w *CueWatcher) rescan() {
 				state:    quietState(mount),
 				due:      due,
 			}
-			keys := w.sticks[mount].session.keys
-			go func(mount string, keys *rekordbox.KeyCache) {
-				if n := CleanWriteBackLeftoversWithKeys(mount, keys); n > 0 {
+			st := w.sticks[mount]
+			rootID := dirStatIdent(mount)
+			cctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			st.cleanupCancel, st.cleanupDone = cancel, done
+			go func() {
+				defer close(done)
+				cleanAttachedStick(cctx, mount, rootID, st)
+			}()
+		}
+	}
+}
+
+// cleanAttachedStick retries only while the original mount/view remains attached.
+// Neither waiting for the writer nor cleaning keeps the watcher's mutex held.
+func cleanAttachedStick(ctx context.Context, mount, rootID string, st *cueStick) {
+	for ctx.Err() == nil {
+		held, release, err := rbstate.HoldVolume(ctx, mount, 0)
+		if err == nil {
+			defer release()
+			// Never call the watcher's mount-enumeration callback from a worker.
+			// The same path can name a different volume by the time its lock is free.
+			if rootID != "" && dirStatIdent(mount) == rootID && viewUUID(mount) == st.viewUUID && ctx.Err() == nil {
+				if n := CleanWriteBackLeftoversCtxKeys(held, mount, st.session.keys); n > 0 {
 					log.Printf("rb-bridge: removed %d temporary files a cut write-back left on %s", n, mount)
 				}
-			}(mount, keys)
+			}
+			return
+		}
+		if !errors.Is(err, rbstate.ErrLocked) {
+			return
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
 	}
 }
@@ -469,9 +524,7 @@ func (w *CueWatcher) forget(keep map[string]string) {
 	for mount, st := range w.sticks {
 		wantID, ok := keep[mount]
 		if !ok || st.identity != wantID {
-			if st.cancel != nil {
-				st.cancel()
-			}
+			st.cancelWorkers()
 			delete(w.sticks, mount)
 			gone = append(gone, forgotten{mount: mount, stick: st, done: st.running})
 		}
@@ -482,10 +535,7 @@ func (w *CueWatcher) forget(keep map[string]string) {
 	}
 	w.mu.Unlock()
 	for _, item := range gone {
-		if item.done != nil {
-			<-item.done
-		}
-		item.stick.clearKeys()
+		item.stick.joinWorkers(item.done)
 		_ = os.Remove(cueInSyncPath(item.mount))
 	}
 	if emptyAfterForget {
@@ -536,6 +586,9 @@ func (w *CueWatcher) run(ctx context.Context, mount string, st *cueStick, done c
 			return nil
 		}})
 		moreSettle = err == nil && res.PendingSettle > 0
+		if ctx.Err() == nil && res.PendingTargets > 0 && !errors.Is(err, errUnownedClusters) {
+			retry = true
+		}
 		publishInSync(mount, &st.session)
 		switch {
 		case err == nil, ctx.Err() != nil, errors.Is(err, errUnownedClusters):
@@ -569,16 +622,11 @@ func (w *CueWatcher) exclusive(ctx context.Context, mount string, opts WriteBack
 		w.mu.Lock()
 		st := w.sticks[mount]
 		if st != nil && ((knownMount && st.identity != curID) || curView != st.viewUUID) {
-			if st.cancel != nil {
-				st.cancel()
-			}
+			st.cancelWorkers()
 			delete(w.sticks, mount)
 			done := st.running
 			w.mu.Unlock()
-			if done != nil {
-				<-done
-			}
-			st.clearKeys()
+			st.joinWorkers(done)
 			w.Notify()
 			continue
 		}

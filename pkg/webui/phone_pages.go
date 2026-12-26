@@ -5,6 +5,7 @@ package webui
 // code carries the deck's language or the switch at the top picks another.
 
 import (
+	"encoding/json"
 	"html"
 	"net/http"
 	"net/url"
@@ -144,32 +145,13 @@ func tr(lang int, key string) string {
 	return v[lang]
 }
 
-func canonicalPhonePath(p string) string {
-	switch p {
-	case "/m/deezer", "/m/soundcloud", "/m/beatport", "/m/spotify", "/m/applemusic", "/m/webdav", "/m/nas", "/m/applemusic/helper-qr":
-		return p
-	default:
-		if strings.HasPrefix(p, "/m/") {
-			rest := strings.TrimPrefix(p, "/m/")
-			if name := serviceName(rest); name != "" {
-				return "/m/" + rest
-			}
-		}
-		return "/"
-	}
-}
-
 // phonePage writes a page with the language switch. r supplies the address the
 // switch keeps, including the QR code's token.
 func phonePage(w http.ResponseWriter, r *http.Request, body string) {
 	lang := phoneLang(r)
-	basePath := canonicalPhonePath(r.URL.Path)
 	var sw strings.Builder
 	for i, l := range phoneLangs {
-		q := url.Values{}
-		if t := r.URL.Query().Get("t"); t != "" {
-			q.Set("t", t)
-		}
+		q := r.URL.Query()
 		q.Set("lang", l.id)
 		if i > 0 {
 			sw.WriteString(" | ")
@@ -177,13 +159,11 @@ func phonePage(w http.ResponseWriter, r *http.Request, body string) {
 		if i == lang {
 			sw.WriteString("<b>" + l.label + "</b>")
 		} else {
-			sw.WriteString(`<a href="` + html.EscapeString(basePath+"?"+q.Encode()) + `">` + l.label + `</a>`)
+			sw.WriteString(`<a href="` + html.EscapeString(r.URL.Path+"?"+q.Encode()) + `">` + l.label + `</a>`)
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Write([]byte(`<!doctype html><html lang="` + phoneLangs[lang].id + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EngineX OS · PRIME 4+</title><style>` +
+	w.Write([]byte(`<!doctype html><html lang="` + phoneLangs[lang].id + `"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EngineX OS</title><style>` +
 		`body{background:#111;color:#eee;font:17px/1.5 system-ui,sans-serif;padding:16px 20px 40px;max-width:560px;margin:auto}` +
 		`nav{text-align:right;font-size:14px;color:#888}nav a{color:#9cf}` +
 		`input,textarea,select,button,a.b{display:block;width:100%;box-sizing:border-box;font:inherit;padding:14px;margin:10px 0;border-radius:10px;border:1px solid #444;background:#1c1c1c;color:#eee;text-align:center;text-decoration:none}` +
@@ -328,10 +308,11 @@ func appleMusicPhonePage(lang int, action, devToken string, helper ...string) st
 	}
 	signIn := ""
 	if devToken != "" {
-		signIn = `<button type="button" id="amk" data-token="` + html.EscapeString(devToken) + `">` + tr(lang, "amSignIn") + `</button>` +
+		js, _ := json.Marshal(devToken) // escapes <, > and &, so it cannot end the script
+		signIn = `<button type="button" id="amk">` + tr(lang, "amSignIn") + `</button>` +
 			`<div id="amb" hidden><p>` + tr(lang, "amFallback") + `</p><input readonly value="` + html.EscapeString(amBookmarklet) + `" onfocus="this.select()"></div>` +
 			`<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script><script>` +
-			`document.getElementById("amk").onclick=async function(){try{const m=await MusicKit.configure({developerToken:this.dataset.token,app:{name:"EngineX OS · PRIME 4+",build:"5.4.0"}});` +
+			`document.getElementById("amk").onclick=async()=>{try{const m=await MusicKit.configure({developerToken:` + string(js) + `,app:{name:"EngineX OS",build:"5.3.0.2"}});` +
 			`document.getElementById("amt").value=await m.authorize();document.getElementById("amf").submit()}catch(e){document.getElementById("amb").hidden=false}}</script>`
 	}
 	return phoneHeading(lang, "applemusic") + strings.Join(helper, "") + `<p>` + tr(lang, "amIntro") + `</p>` +

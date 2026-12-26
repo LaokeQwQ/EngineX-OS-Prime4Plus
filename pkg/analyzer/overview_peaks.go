@@ -390,15 +390,18 @@ type peakFilterBank struct {
 }
 
 func newPeakFilterBank(sr, ch, bps int, total int64) (*peakFilterBank, error) {
-	if sr < 8000 || sr > 384000 || ch < 1 || ch > 8 || bps < 8 || bps > 64 {
-		return nil, fmt.Errorf("analyzer: overview peaks: invalid format sr=%d ch=%d bps=%d", sr, ch, bps)
+	if sr < 8000 || sr > 384000 || ch < 1 || ch > 8 {
+		return nil, fmt.Errorf("analyzer: overview peaks: invalid format sr=%d ch=%d", sr, ch)
 	}
 	highCut := overviewHighCutHz
 	if maxHz := 0.45 * float64(sr); highCut > maxHz {
 		highCut = maxHz
 	}
 	bp1, bp2 := makeButterworthBP2(overviewLowCutHz, highCut, float64(sr))
-	scale := float32(1.0 / float64(uint64(1)<<uint(bps-1)))
+	var scale float32
+	if bps > 0 {
+		scale = float32(1.0 / float64(uint64(1)<<uint(bps-1)))
+	}
 	b := &peakFilterBank{
 		sr:    sr,
 		ch:    ch,
@@ -886,9 +889,6 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if ticker == nil {
-			ticker = ctxTicker{ctx: ctx}
-		}
 	}
 	helperTicker := ticker
 	if helperTicker == nil && ctx != nil {
@@ -904,9 +904,8 @@ func ComputeOverviewPeaks(ctx context.Context, path string, ticker Ticker) (*Ove
 	if err != nil {
 		return nil, err
 	}
-	head, _ := br.Peek(12)
-	switch {
-	case len(head) >= 4 && string(head[0:4]) == "fLaC":
+	switch kind {
+	case sniffFLAC:
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}
@@ -1253,9 +1252,6 @@ func computeFLACPeaksSlow(f *os.File, ticker Ticker) (ov *OverviewPeaks, err err
 		return nil, err
 	}
 	info := st.Info
-	if info.BitsPerSample < 8 || info.BitsPerSample > 32 {
-		return nil, errors.New("analyzer: flac: invalid sample format")
-	}
 	bank, err := newPeakFilterBank(int(info.SampleRate), int(info.NChannels), int(info.BitsPerSample), int64(info.NSamples))
 	if err != nil {
 		return nil, err
@@ -1527,9 +1523,6 @@ func computeOggPeaks(r io.Reader, ticker Ticker) (ov *OverviewPeaks, err error) 
 			}
 		}
 		n, rerr := dec.Read(buf)
-		if n%ch != 0 {
-			return nil, errors.New("analyzer: ogg: truncated frame")
-		}
 		for i := 0; i+ch <= n; i += ch {
 			xL := buf[i]
 			var xR float32

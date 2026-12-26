@@ -270,6 +270,7 @@ var (
 	uiWaveforms       = []string{"denon", "rgb", "3band", "blue"}
 	// Built-in services migrate on by default; personal cloud storage requires an explicit opt-in.
 	uiServices       = []string{"tidal", "netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	allUIServices    = append(slices.Clone(uiServices), providers.GoogleDrive, providers.OneDrive)
 	uiQualities      = []string{qualityFLAC, quality320k}
 	uiSpotifySources = []string{"auto", "deezer", "netease", "beatport", "applemusic", "soundcloud"}
 	uiNeteaseModes   = []string{neteaseOfficial, neteaseDeemix}
@@ -277,7 +278,7 @@ var (
 	// #507: Stems quality for LAN/Server htdemucs renders. Standard (htdemucs) is the default and is never written.
 	uiStemsQualities = []string{stemsQualityStandard, stemsQualityHigh}
 	// TIDAL logs in through Engine's own flow against TIDAL's servers.
-	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic"}
+	loginServices = []string{"netease", "spotify", "deezer", "soundcloud", "beatport", "applemusic", providers.GoogleDrive, providers.OneDrive}
 
 	uiStreamSortRoles  = []string{"default", "bpm", "key", "rating", "song", "artist", "length", "dateImported", "genre", "comment", "year"}
 	uiStreamSortOrders = []string{"asc", "desc"}
@@ -535,33 +536,6 @@ func parsePadModeSlots(val string) ([]string, bool) {
 	return parseChoiceList(val, len(uiPadModeSlotDefaults), uiPadModeSlotChoices)
 }
 
-func normalizeColorFxSlotStyle(raw string) (string, bool) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "off" || s == "none" {
-		s = "stock"
-	}
-	if !slices.Contains(uiColorFxSlotStyles, s) {
-		return "", false
-	}
-	return s, true
-}
-
-func parseColorFxSlots(val string) ([]string, bool) {
-	parts := strings.Split(val, ",")
-	if len(parts) != len(uiColorFxSlotStyleDefaults) {
-		return nil, false
-	}
-	out := make([]string, len(parts))
-	for i, p := range parts {
-		style, ok := normalizeColorFxSlotStyle(p)
-		if !ok {
-			return nil, false
-		}
-		out[i] = style
-	}
-	return out, true
-}
-
 const (
 	qualityFLAC = "flac"
 	quality320k = "320k"
@@ -707,10 +681,25 @@ type uiSettings struct {
 	UpfaderEcho        bool     `json:"upfaderEcho"`
 	// CrossfaderReverse remembers the software mixer switch across Engine restarts.
 	CrossfaderReverse bool `json:"crossfaderReverse"`
-	// ConsoleLineView (console linking, stage 1): on PRIME 4+ / PRIME 4 / SC LIVE 4 / PRIME 4 G2 a linked
+	// PairedView (#201): a standalone player in the 4-deck layout shows Engine's own
+	// 2-deck view instead, this unit's active layer and the other player's active
+	// deck (its layer followed). Needs FourDeckWaveform: setting it turns that on,
+	// turning that off clears it.
+	PairedView bool `json:"pairedView"`
+	// ConsoleLineView (console linking, stage 1): on PRIME 4, PRIME 4+, SC LIVE 4 and PRIME 4 G2 a linked
 	// player or CDJ is shown on a mixer channel while that channel's input is Line / AUX. Display only:
-	// nothing is loaded, no deck is taken. Off by default, honoured on console boards only, never copied between units.
+	// nothing is loaded, no deck is taken, FourDeckWaveform and the 4-deck role stay ignored on a console.
+	// Off by default, honoured on those four boards only, never copied between units.
 	ConsoleLineView bool `json:"consoleLineView"`
+	// ConsoleDecks (console linking, stage 2, the row Show Console): on SC5000, SC5000M, SC6000 and SC6000M in
+	// the 4-deck layout the decks of a linked console appear in the lanes this player has free, display only.
+	// Off by default, needs FourDeckWaveform, honoured on those four boards only, never copied between units.
+	ConsoleDecks bool `json:"consoleDecks"`
+	// ShareDecks (the row Share Decks, #329): on SC5000, SC5000M, SC6000 and SC6000M in the Stock layout the
+	// decks of this player are shown by a linked console's Line In view; the player keeps its stock screen and
+	// controls (no 4-deck layout). It samples and sends only while such a console asks. Off by default, honoured
+	// on those four boards only, never copied between units; without effect in the 4-deck layout, which shares anyway.
+	ShareDecks bool `json:"shareDecks"`
 	// DebugTelemetry logs every shadow deck update and decision (shadow_debug.go).
 	// Development only: off by default, and nothing in the image turns it on.
 	DebugTelemetry bool `json:"debugTelemetry"`
@@ -1016,7 +1005,7 @@ func (s *Server) loadUI() uiSettings {
 				v.GitHubRepo = val
 			}
 		case "scope":
-			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || slices.Contains(uiScopes, val) {
+			if _, _, server := serverScopeOf(val); val == "" || server || isPeerServerScope(val) || isCloud(val) || slices.Contains(uiScopes, val) {
 				v.Scope = val
 			}
 		case "quality":
@@ -1152,8 +1141,24 @@ func (s *Server) loadUI() uiSettings {
 			}
 		case "known":
 			known = strings.Split(val, ",")
+		case "four_deck_role":
+			if slices.Contains(uiFourDeckRoles, val) {
+				v.FourDeckRole = val
+			}
+		case "paired_view":
+			// Retired (#201): handled once on startup/load by migrateLinkedViewLocked.
 		case "console_line_view":
 			v.ConsoleLineView = val == "1"
+		case "console_decks":
+			v.ConsoleDecks = val == "1"
+		case "share_decks":
+			v.ShareDecks = val == "1"
+		case "four_deck_waveform":
+			if val == "1" || strings.EqualFold(val, "true") {
+				v.FourDeckWaveform = true
+			} else if val == "0" || strings.EqualFold(val, "false") {
+				v.FourDeckWaveform = false
+			}
 		case "shadow_mode":
 			if slices.Contains(uiShadowModes, val) {
 				v.ShadowMode, shadowModeSet = val, true
@@ -1243,6 +1248,10 @@ func (s *Server) loadUI() uiSettings {
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiSyncGuardPcts, n) {
 				v.SyncGuardPct = n
 			}
+		case "stagelinq_timeout":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiStagelinqTimeouts, n) {
+				v.StagelinqTimeout = n
+			}
 		case "swap_loop_order":
 			v.SwapLoopOrder = val == "1" || strings.EqualFold(val, "true")
 		case "led_brightness":
@@ -1289,11 +1298,13 @@ func (s *Server) loadUI() uiSettings {
 			v.loadAutoMix(key, val)
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
-		case "key_shift_pads":
-			v.KeyShiftPads = val != "0" && !strings.EqualFold(val, "false")
-		case "key_shift_cue":
-			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 8 {
-				v.KeyShiftCue = n
+		case "pitch_bend_beat_jump":
+			v.PitchBendBeatJump = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_mode":
+			v.FineTempoMode = val == "1" || strings.EqualFold(val, "true")
+		case "fine_tempo_range":
+			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFineTempoRanges, n) {
+				v.FineTempoRange = n
 			}
 		case "restore_bpm_on_unsync":
 			v.RestoreBpmOnUnsync = val == "1" || strings.EqualFold(val, "true")
@@ -1343,13 +1354,9 @@ func (s *Server) loadUI() uiSettings {
 			if slices.Contains(uiColorFxSlots, val) {
 				v.ColorFxSlot = val
 			}
-		case "cfx_slots":
-			if slots, ok := parseColorFxSlots(val); ok {
-				v.ColorFxSlots = slots
-			}
-		case "github_mirror":
-			if slices.Contains(uiGitHubMirrors, val) {
-				v.GitHubMirror = val
+		case "pioneer_fx_filter", "pioneer_fx_noise", "pioneer_fx_echo", "pioneer_fx_wash", "pioneer_fx_reverb":
+			if p := v.pioneerFxOverride(strings.TrimPrefix(key, "pioneer_fx_")); p != nil && slices.Contains(uiPioneerFxOverrides, val) {
+				*p = val
 			}
 		case "fx_time_mode":
 			v.FxTimeMode = "beats"
@@ -1359,12 +1366,7 @@ func (s *Server) loadUI() uiSettings {
 		case "fx_time_ms":
 			v.FxTimeMs = 500
 			if n, err := uiFxTimeInteger(val); err == nil {
-				if n < 10 {
-					n = 10
-				} else if n > 4000 {
-					n = 4000
-				}
-				v.FxTimeMs = int(n)
+				v.FxTimeMs = int(max(10, min(4000, n)))
 			}
 		case "fx_select_timeout_ms":
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxSelectTimeouts, n) {
@@ -1410,6 +1412,11 @@ func (s *Server) loadUI() uiSettings {
 			}
 		}
 	}
+	// A legacy scope-only file is an explicit selection. Never resurrect a source
+	// that the owner has explicitly disabled with a sources= line.
+	if !saved && isCloud(v.Scope) {
+		v.Sources = append(v.Sources, v.Scope)
+	}
 	if saved { // services added since the file was written start enabled; ones turned off stay off
 		for _, name := range uiServices {
 			if !slices.Contains(known, name) && !slices.Contains(v.Sources, name) {
@@ -1417,6 +1424,9 @@ func (s *Server) loadUI() uiSettings {
 			}
 		}
 		v.Sources, _ = parseUISources(strings.Join(v.Sources, ",")) // fixed order
+	}
+	if !v.FourDeckWaveform {
+		v.PairedView = false // #201: the paired view is a view of the 4-deck layout; a stray key alone is not it
 	}
 	if v.ConsoleLineView && !consoleLineBoards[imagePrefix(deviceCompatible())] {
 		v.ConsoleLineView = false // a stored or copied value means nothing on any other board
@@ -1484,7 +1494,7 @@ func analyzerName(beatGridX bool) string {
 
 func parseUISources(val string) ([]string, error) {
 	list := []string{}
-	for _, name := range uiServices { // fixed order and no duplicates
+	for _, name := range allUIServices { // fixed order and no duplicates
 		if slices.Contains(strings.Split(val, ","), name) {
 			list = append(list, name)
 		}
@@ -1495,7 +1505,7 @@ func parseUISources(val string) ([]string, error) {
 		if _, _, server := serverScopeOf(name); server || isPeerServerScope(name) || name == rekordboxScope || name == nasScope || name == webdavScope {
 			continue
 		}
-		if name != "" && !slices.Contains(uiServices, name) {
+		if name != "" && !slices.Contains(allUIServices, name) {
 			return nil, errors.New("unknown source: " + name)
 		}
 	}
@@ -1507,9 +1517,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
+			s.cloudExtras.Store(cloudExtraMask(v))
 			s.prolinkShareOn.Store(v.ProlinkShare)
-			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
-			s.stageLinqRelayOn.Store(v.StageLinqRelay)
 			s.applyShadowFlags(v)
 			s.syncSpotifyMDNS(v)
 			s.wakeProlinkExport()
@@ -1525,13 +1534,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 					break
 				}
 			}
-			if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
-				s.notifyThemeWatchers()
-			}
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
-			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)
-			s.stageLinqRelayOn.Store(prev.StageLinqRelay)
 		}
 		endMut(err == nil)
 	}()
@@ -1560,7 +1564,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	stemsTarget := v.StemsTarget
 	if !slices.Contains(uiStemsTargets, stemsTarget) {
-		stemsTarget = "auto"
+		stemsTarget = "official"
 	}
 	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
 	if v.KeyboardLayout != "" && v.KeyboardLayout != "en_US" {
@@ -1584,11 +1588,23 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.NASSwitch != "" { // absent: on while a NAS server is set up
 		text += "nas=" + v.NASSwitch + "\n"
 	}
+	if v.FourDeckWaveform {
+		text += "four_deck_waveform=1\n"
+	}
 	if v.ShadowMode != "auto" {
 		text += "shadow_mode=" + v.ShadowMode + "\n"
 	}
 	if v.ConsoleLineView {
 		text += "console_line_view=1\n"
+	}
+	if v.ConsoleDecks && v.FourDeckWaveform {
+		text += "console_decks=1\n"
+	}
+	if v.ShareDecks {
+		text += "share_decks=1\n"
+	}
+	if v.FourDeckRole != "auto" {
+		text += "four_deck_role=" + v.FourDeckRole + "\n"
 	}
 	if !v.ProlinkWaveform {
 		text += "prolink_waveform=0\n"
@@ -1729,6 +1745,9 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.SyncGuardPct != 0 {
 		text += "sync_guard_pct=" + strconv.Itoa(v.SyncGuardPct) + "\n"
 	}
+	if v.StagelinqTimeout != 5 && slices.Contains(uiStagelinqTimeouts, v.StagelinqTimeout) {
+		text += "stagelinq_timeout=" + strconv.Itoa(v.StagelinqTimeout) + "\n"
+	}
 	if v.SwapLoopOrder {
 		text += "swap_loop_order=1\n"
 	}
@@ -1777,11 +1796,14 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.BeatJumpPads {
 		text += "beat_jump_pads=1\n"
 	}
-	if !v.KeyShiftPads {
-		text += "key_shift_pads=0\n"
+	if v.PitchBendBeatJump {
+		text += "pitch_bend_beat_jump=1\n"
 	}
-	if v.KeyShiftCue != 1 {
-		text += "key_shift_cue=" + strconv.Itoa(v.KeyShiftCue) + "\n"
+	if v.FineTempoMode {
+		text += "fine_tempo_mode=1\n"
+	}
+	if slices.Contains(uiFineTempoRanges, v.FineTempoRange) && v.FineTempoRange != 4 {
+		text += "fine_tempo_range=" + strconv.Itoa(v.FineTempoRange) + "\n"
 	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
@@ -1835,11 +1857,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.ColorFxSlot != "" && v.ColorFxSlot != "all" && slices.Contains(uiColorFxSlots, v.ColorFxSlot) {
 		text += "color_fx_slot=" + v.ColorFxSlot + "\n"
 	}
-	if (!s.fxSelectorAvailable() || s.colorFXAvailable()) && len(v.ColorFxSlots) == len(uiColorFxSlotStyleDefaults) && !slices.Equal(v.ColorFxSlots, uiColorFxSlotStyleDefaults) {
-		text += "cfx_slots=" + strings.Join(v.ColorFxSlots, ",") + "\n"
-	}
-	if slices.Contains(uiGitHubMirrors, v.GitHubMirror) && v.GitHubMirror != "auto" {
-		text += "github_mirror=" + v.GitHubMirror + "\n"
+	if !s.fxSelectorAvailable() || s.colorFXAvailable() {
+		for _, t := range uiPioneerFxTypes {
+			if val := *v.pioneerFxOverride(t); val != "off" && slices.Contains(uiPioneerFxOverrides, val) {
+				text += "pioneer_fx_" + t + "=" + val + "\n"
+			}
+		}
 	}
 	if v.FxTimeMode == "ms" {
 		text += "fx_time_mode=ms\n"
@@ -1886,6 +1909,42 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	s.syncDVSProcess(v)
 	return writeUIScaleEnv(v.UIScale)
+}
+
+// Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, engine_ui_hook.c color_fx_route.h): pioneer_fx_<type>= is
+// what one Sweep FX button's filter knob plays then, off (the default, never written) or a style; pioneer_fx= stays saved
+// but is not played. With any other color_fx_slot= the per-button styles are kept but not played. A value that is not a
+// style (the "global" of earlier test builds, a typo) reads as off, as in the hook. The JSON fields are omitempty so a
+// settings copy from a deck without them names no invalid empty value.
+// The buttons, in the Color FX Button order:
+var uiPioneerFxTypes = []string{"filter", "noise", "echo", "wash", "reverb"}
+
+// colorFXOnBoard: this deck has Color FX on its channel knobs, so Per Sweep FX can be chosen. Not on the players
+// (no channel knob) nor on a PX board whose hook runs the FX selector without Color FX.
+func (s *Server) colorFXOnBoard() bool {
+	return !playerBoards[s.board] && (!s.fxSelectorAvailable() || s.colorFXAvailable())
+}
+
+// pioneerFxOverride is the field of one Sweep FX button's style, or nil for a name that is not one.
+func (v *uiSettings) pioneerFxOverride(t string) *string {
+	switch t {
+	case "filter":
+		return &v.PioneerFxFilter
+	case "echo":
+		return &v.PioneerFxEcho
+	case "wash":
+		return &v.PioneerFxWash
+	case "noise":
+		return &v.PioneerFxNoise
+	case "reverb":
+		return &v.PioneerFxReverb
+	}
+	return nil
+}
+
+// uiPioneerFxQueryKey is the /api/ui parameter and JSON name of a Sweep FX button's style: pioneerFxFilter, ...
+func uiPioneerFxQueryKey(t string) string {
+	return "pioneerFx" + strings.ToUpper(t[:1]) + t[1:]
 }
 
 // Caller holds uiMu. Preserve unrelated/unknown settings during migration.
@@ -2120,6 +2179,12 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 				log.Printf("FX selector settings migration: %v", err)
 			}
 			v.PioneerFx = "off"
+			if v.ColorFxSlot == "per_sweep" {
+				v.ColorFxSlot = "all"
+			}
+			for _, t := range uiPioneerFxTypes {
+				*v.pioneerFxOverride(t) = "off"
+			}
 		}
 		v.TimeZone = s.loadSavedTimeZoneLocked()
 		v.ComputerModeStart = s.computerModeStart()
@@ -2270,10 +2335,6 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 	if public := s.publicConsoleURL(); public != "" {
 		consoleLink = public
 	}
-	featuresOff := runningFeaturesOff()
-	if featuresOff == nil {
-		featuresOff = []string{}
-	}
 	// The deck's own pack applies the answer to a setting it posts like a poll's: an answer
 	// without what the poll has (the hook's state among it) took that away until the next
 	// poll that applies, 3 to 30 s later, and a paused shadow copy played for that long.
@@ -2282,6 +2343,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		v.DebugTelemetry = dbg
 		if s.shadow != nil {
 			s.shadow.dbg.set(dbg)
+		}
+		featuresOff := runningFeaturesOff()
+		if featuresOff == nil {
+			featuresOff = []string{}
 		}
 		pausedFollow := runningFeatureOn("shadow-paused-follow")
 		if s.shadow != nil {
@@ -2323,10 +2388,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setUIRevHeaders(w, v.Rev, v.Epoch)
-	respond(w, struct {
-		uiSettings
-		FeaturesOff []string `json:"featuresOff"`
-	}{v, featuresOff})
+	respond(w, v)
 }
 
 func parseBoolParam(val string) (bool, bool) {
@@ -2433,9 +2495,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errInvalidRelayURL)
 		return
 	}
+	// Validate the scope once, before login lookup and before taking uiMu.
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !slices.Contains(uiScopes, want) {
+		if _, _, server := serverScopeOf(want); !server && !isPeerServerScope(want) && !isCloud(want) && !slices.Contains(uiScopes, want) {
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
@@ -2555,6 +2618,19 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.VerboseLog = b
 	}
+	if q.Has("fourDeckWaveform") {
+		b, ok := parseBoolParam(q.Get("fourDeckWaveform"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.FourDeckWaveform = b
+		if !b {
+			v.PairedView = false // the paired view is a view of the 4-deck layout
+			v.ConsoleDecks = false
+		}
+	}
 	if q.Has("consoleLineView") {
 		b, ok := parseBoolParam(q.Get("consoleLineView"))
 		if !ok {
@@ -2563,6 +2639,37 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.ConsoleLineView = b && consoleLineBoards[imagePrefix(deviceCompatible())]
+	}
+	if q.Has("consoleDecks") {
+		b, ok := parseBoolParam(q.Get("consoleDecks"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ConsoleDecks = b && v.FourDeckWaveform && playerBoards[imagePrefix(deviceCompatible())]
+	}
+	if q.Has("shareDecks") {
+		b, ok := parseBoolParam(q.Get("shareDecks"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ShareDecks = b && playerBoards[imagePrefix(deviceCompatible())]
+	}
+	if q.Has("pairedView") {
+		b, ok := parseBoolParam(q.Get("pairedView"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		pairedParamSet, pairedParamVal = true, b
+		v.PairedView = false // retired: persisted via active view waveCount in views.json
+		if b {
+			v.FourDeckWaveform = true
+		}
 	}
 	if q.Has("prolinkWaveform") {
 		b, ok := parseBoolParam(q.Get("prolinkWaveform"))
@@ -2828,37 +2935,32 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.BeatJumpPads = b
 	}
-	if q.Has("keyShiftPads") || q.Has("key_shift_pads") {
-		raw := q.Get("keyShiftPads")
-		if !q.Has("keyShiftPads") {
-			raw = q.Get("key_shift_pads")
-		}
-		b, ok := parseBoolParam(raw)
+	if q.Has("pitchBendBeatJump") {
+		b, ok := parseBoolParam(q.Get("pitchBendBeatJump"))
 		if !ok {
 			s.uiMu.Unlock()
 			s.failUI(w, 400, errors.New("invalid setting"))
 			return
 		}
-		v.KeyShiftPads = b
+		v.PitchBendBeatJump = b
 	}
-	if q.Has("keyShiftCue") || q.Has("key_shift_cue") {
-		raw := strings.TrimSpace(q.Get("keyShiftCue"))
-		if !q.Has("keyShiftCue") {
-			raw = strings.TrimSpace(q.Get("key_shift_cue"))
+	if q.Has("fineTempoMode") {
+		b, ok := parseBoolParam(q.Get("fineTempoMode"))
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
 		}
-		var cue int
-		if strings.EqualFold(raw, "off") {
-			cue = 0
-		} else {
-			n, err := strconv.Atoi(raw)
-			if err != nil || n < 0 || n > 8 {
-				s.uiMu.Unlock()
-				s.failUI(w, 400, errors.New("invalid setting"))
-				return
-			}
-			cue = n
+		v.FineTempoMode = b
+	}
+	if q.Has("fineTempoRange") {
+		n, err := strconv.Atoi(q.Get("fineTempoRange"))
+		if err != nil || !slices.Contains(uiFineTempoRanges, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
 		}
-		v.KeyShiftCue = cue
+		v.FineTempoRange = n
 	}
 	if q.Has("restoreBpmOnUnsync") {
 		b, ok := parseBoolParam(q.Get("restoreBpmOnUnsync"))
@@ -3033,6 +3135,15 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		v.SyncGuardPct = n
 	}
+	if q.Has("stagelinqTimeout") {
+		n, err := strconv.Atoi(q.Get("stagelinqTimeout"))
+		if err != nil || !slices.Contains(uiStagelinqTimeouts, n) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.StagelinqTimeout = n
+	}
 	if q.Has("ledBrightness") {
 		n, err := strconv.Atoi(q.Get("ledBrightness"))
 		if err != nil || n < 20 || n > 100 {
@@ -3076,141 +3187,10 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if q.Has("colorFxSlot") {
 		v.ColorFxSlot = q.Get("colorFxSlot")
 	}
-	if len(v.ColorFxSlots) != len(uiColorFxSlotStyleDefaults) {
-		v.ColorFxSlots = slices.Clone(uiColorFxSlotStyleDefaults)
-	} else {
-		v.ColorFxSlots = slices.Clone(v.ColorFxSlots)
-	}
-	cfxSlotChanged := false
-	if q.Has("colorFxSlots") {
-		slots, ok := parseColorFxSlots(q.Get("colorFxSlots"))
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
+	for _, t := range uiPioneerFxTypes {
+		if key := uiPioneerFxQueryKey(t); q.Has(key) {
+			*v.pioneerFxOverride(t) = q.Get(key)
 		}
-		v.ColorFxSlots = slots
-		cfxSlotChanged = true
-	}
-	for i, keys := range [4][2]string{
-		{"colorFxSlotFilter", "cfxSlot1"},
-		{"colorFxSlotEcho", "cfxSlot2"},
-		{"colorFxSlotWash", "cfxSlot3"},
-		{"colorFxSlotNoise", "cfxSlot4"},
-	} {
-		for _, key := range keys {
-			if q.Has(key) {
-				style, ok := normalizeColorFxSlotStyle(q.Get(key))
-				if !ok {
-					s.uiMu.Unlock()
-					s.failUI(w, 400, errors.New("invalid setting"))
-					return
-				}
-				v.ColorFxSlots[i] = style
-				cfxSlotChanged = true
-			}
-		}
-	}
-	if cfxSlotChanged && !q.Has("pioneerFx") {
-		v.PioneerFx = "off"
-	}
-	if q.Has("githubMirror") {
-		v.GitHubMirror = q.Get("githubMirror")
-	}
-	if q.Has("fanMode") {
-		v.FanMode = q.Get("fanMode")
-	}
-	if q.Has("perfProfile") {
-		v.PerfProfile = q.Get("perfProfile")
-	}
-	if q.Has("autoGc") || q.Has("auto_gc") {
-		raw := q.Get("autoGc")
-		if !q.Has("autoGc") {
-			raw = q.Get("auto_gc")
-		}
-		b, ok := parseBoolParam(raw)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.AutoGC = b
-	}
-	if q.Has("autoSched") || q.Has("auto_sched") {
-		raw := q.Get("autoSched")
-		if !q.Has("autoSched") {
-			raw = q.Get("auto_sched")
-		}
-		b, ok := parseBoolParam(raw)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.AutoSched = b
-	}
-	if q.Has("imeMode") || q.Has("ime_mode") {
-		val := q.Get("imeMode")
-		if !q.Has("imeMode") {
-			val = q.Get("ime_mode")
-		}
-		if !slices.Contains(uiImeModes, val) {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.ImeMode = val
-	}
-	if q.Has("imeFuzzy") || q.Has("ime_fuzzy") {
-		raw := q.Get("imeFuzzy")
-		if !q.Has("imeFuzzy") {
-			raw = q.Get("ime_fuzzy")
-		}
-		b, ok := parseBoolParam(raw)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.ImeFuzzy = b
-	}
-	if q.Has("uiTheme") || q.Has("ui_theme") {
-		val := q.Get("uiTheme")
-		if !q.Has("uiTheme") {
-			val = q.Get("ui_theme")
-		}
-		norm, ok := normalizeUiTheme(val)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.UiTheme = norm
-	}
-	if q.Has("bootAnim") || q.Has("boot_anim") {
-		val := q.Get("bootAnim")
-		if !q.Has("bootAnim") {
-			val = q.Get("boot_anim")
-		}
-		if !slices.Contains(uiBootAnims, val) {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.BootAnim = val
-	}
-	if q.Has("stageLinqRelay") || q.Has("stagelinq_relay") {
-		raw := q.Get("stageLinqRelay")
-		if !q.Has("stageLinqRelay") {
-			raw = q.Get("stagelinq_relay")
-		}
-		b, ok := parseBoolParam(raw)
-		if !ok {
-			s.uiMu.Unlock()
-			s.failUI(w, 400, errors.New("invalid setting"))
-			return
-		}
-		v.StageLinqRelay = b
 	}
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")
@@ -3359,6 +3339,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("quality") {
 		v.Quality = q.Get("quality")
+	}
+	if q.Has("fourDeckRole") {
+		v.FourDeckRole = q.Get("fourDeckRole")
 	}
 	if q.Has("spotifySource") {
 		v.SpotifySource = q.Get("spotifySource")
@@ -3624,7 +3607,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	slices.Sort(sourceKeys)
 	for _, k := range sourceKeys {
 		id := strings.TrimPrefix(k, "source_")
-		if !slices.Contains(uiServices, id) {
+		if !slices.Contains(allUIServices, id) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusBadRequest, errors.New("unknown source: "+id))
 			return
@@ -3645,7 +3628,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			delete(have, id)
 		}
 		next := make([]string, 0, len(have))
-		for _, svc := range uiServices {
+		for _, svc := range allUIServices {
 			if have[svc] {
 				next = append(next, svc)
 			}
@@ -3654,7 +3637,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if q.Has("scope") {
 		want := q.Get("scope")
-		if slices.Contains(uiServices, want) && !slices.Contains(v.Sources, want) {
+		if slices.Contains(allUIServices, want) && !slices.Contains(v.Sources, want) {
 			s.uiMu.Unlock()
 			s.failUI(w, http.StatusConflict, errors.New("source is disabled"))
 			return
@@ -3694,11 +3677,24 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if slices.Contains(uiServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
+	if slices.Contains(allUIServices, v.Scope) && !slices.Contains(v.Sources, v.Scope) {
 		v.Scope = ""
 	}
 	v.Analyzer = analyzerName(v.AIBeatgrid)
 	err := s.saveUI(v, q.Has("prolinkShare"))
+	if err == nil && s.isPlayerOrUnmockedBoard() {
+		if pairedParamSet {
+			if pairedParamVal {
+				_ = s.setActiveViewWaveformsLocked(true)
+				s.markLinkedViewMigratedLocked()
+			} else if v.FourDeckWaveform {
+				_ = s.setActiveViewWaveformsLocked(false)
+				s.markLinkedViewMigratedLocked()
+			}
+		} else if q.Has("fourDeckWaveform") && v.FourDeckWaveform {
+			s.markLinkedViewMigratedLocked()
+		}
+	}
 	if err != nil && q.Has("verboseLog") {
 		_ = writeVerboseLog(previousVerbose)
 	}
@@ -3729,13 +3725,6 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.failUI(w, 500, err)
 		return
-	}
-	if q.Has("fanMode") && v.FanMode != prevFanMode {
-		s.notifyFanMode()
-	}
-	if (q.Has("perfProfile") && v.PerfProfile != prevPerfProfile) || ((q.Has("autoSched") || q.Has("auto_sched")) && v.AutoSched != prevAutoSched) {
-		s.notifyAutoSched()
-		s.triggerPerfTuneAsync()
 	}
 	if q.Has("webdav") || q.Has("nas") {
 		s.notifySharePeers()
@@ -3871,11 +3860,43 @@ func (s *Server) sdHighSpeedPending(want bool) bool {
 	return true
 }
 
-// anyDeckPlaying reports whether playback is active OR playback state is unknown
-// (fail-closed) so live SD rebinds never fire during unmonitored standalone sets.
 func (s *Server) anyDeckPlaying() bool {
-	_, confirmedIdle := s.playbackTelemetry()
-	return !confirmedIdle
+	now := time.Now()
+	if s.shadow != nil {
+		s.shadow.mu.Lock()
+		switch {
+		case len(s.shadow.own) > 0 && now.Sub(s.shadow.ownAt) < 2*time.Second:
+			for _, d := range s.shadow.own {
+				if d.Playing {
+					s.shadow.mu.Unlock()
+					return true
+				}
+			}
+		case len(s.shadow.clockDecks) > 0 && now.Sub(s.shadow.clockAt) < 2*time.Second:
+			for _, d := range s.shadow.clockDecks {
+				if d.Playing {
+					s.shadow.mu.Unlock()
+					return true
+				}
+			}
+		}
+		for _, p := range s.shadow.peerDecks {
+			if !p.Stale && now.Sub(p.at) < 2*time.Second && p.Playing {
+				s.shadow.mu.Unlock()
+				return true
+			}
+		}
+		s.shadow.mu.Unlock()
+	}
+	for _, dev := range s.mergedDevices() {
+		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
+			continue
+		}
+		if dev.Playing || dev.PlayState1 == cdjCuePlay {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) applySDHighSpeed(enabled bool) (bool, error) {

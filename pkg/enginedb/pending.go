@@ -23,17 +23,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 )
 
 const PendingFile = "enginex-pending.json"
-
-var errNoHotCueData = errors.New("no hot cue data")
 
 // PendingCue is one Hot Cue edit: label and colour always, the position only
 // when given (milliseconds).
@@ -81,20 +77,6 @@ func readPending(path string) (Pending, error) {
 	return p, json.Unmarshal(b, &p)
 }
 
-var pendingChmod = os.Chmod
-
-// ignoreChmodErr ignores chmod errors returned by FAT32/exFAT/FUSE mounts without quiet.
-func ignoreChmodErr(err error) error {
-	if err == nil ||
-		errors.Is(err, syscall.EPERM) ||
-		errors.Is(err, syscall.EOPNOTSUPP) ||
-		errors.Is(err, syscall.ENOTSUP) ||
-		errors.Is(err, syscall.ENOSYS) {
-		return nil
-	}
-	return err
-}
-
 func writePending(path string, p Pending) error {
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
@@ -121,7 +103,7 @@ func writePending(path string, p Pending) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := ignoreChmodErr(pendingChmod(tmpPath, 0o644)); err != nil {
+	if err := os.Chmod(tmpPath, 0o644); err != nil {
 		return err
 	}
 	if err := os.Rename(tmpPath, path); err != nil {

@@ -67,20 +67,15 @@ func validateNASURL(raw string) error {
 	return nil
 }
 
-func (s *Server) nasHTTPTransport() *http.Transport {
-	s.nasTransportMu.Lock()
-	defer s.nasTransportMu.Unlock()
-	if s.nasTransport != nil {
-		return s.nasTransport
+func (s *Server) nasHTTPClient() *http.Client {
+	if nasAllowLoopback.Load() {
+		return s.cfg.HTTP
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	if s.cfg.HTTP != nil {
 		if t, ok := s.cfg.HTTP.Transport.(*http.Transport); ok && t != nil {
 			base = t.Clone()
 		}
-	}
-	if base.ResponseHeaderTimeout == 0 {
-		base.ResponseHeaderTimeout = 30 * time.Second
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -100,43 +95,15 @@ func (s *Server) nasHTTPTransport() *http.Transport {
 				return nil, errors.New("nas: target address is not allowed")
 			}
 		}
-		var lastErr error
-		for _, ipa := range ips {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ipa.IP.String(), port))
-			if err == nil {
-				return conn, nil
-			}
-			lastErr = err
-		}
-		if lastErr == nil {
-			lastErr = errors.New("nas: dial failed")
-		}
-		return nil, lastErr
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 	}
-	s.nasTransport = base
-	return base
-}
-
-func (s *Server) closeNASTransport() {
-	s.nasTransportMu.Lock()
-	tr := s.nasTransport
-	s.nasTransport = nil
-	s.nasTransportMu.Unlock()
-	if tr != nil {
-		tr.CloseIdleConnections()
-	}
-}
-
-func (s *Server) nasHTTPClient() *http.Client {
-	if nasAllowLoopback.Load() {
-		return s.cfg.HTTP
+	timeout := 30 * time.Second
+	if s.cfg.HTTP != nil && s.cfg.HTTP.Timeout > 0 {
+		timeout = s.cfg.HTTP.Timeout
 	}
 	return &http.Client{
-		Timeout:   0,
-		Transport: s.nasHTTPTransport(),
+		Timeout:   timeout,
+		Transport: base,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("nas: too many redirects")
@@ -377,8 +344,6 @@ func (s *Server) handleNASTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	testCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
 	p := providers.NewSelfHostedProvider(cfg, s.nasHTTPClient())
 	defer p.StopWalk()
 	lists, err := p.Playlists(r.Context())

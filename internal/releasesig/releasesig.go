@@ -12,7 +12,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
+	"os"
 	"strings"
 )
 
@@ -29,8 +29,6 @@ const (
 	MaxSumsSize = 1 << 20
 	// MaxSigSize bounds SHA256SUMS.txt.sig downloads (base64 of 64 bytes is ~89 bytes).
 	MaxSigSize = 4096
-
-	maxPrivateKeyBytes = 64 << 10
 )
 
 var (
@@ -125,12 +123,7 @@ func LoadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, errors.New("release key path is empty")
 	}
-	f, err := openNoFollow(path)
-	if err != nil {
-		return nil, fmt.Errorf("cannot open release key file: %w", err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
+	info, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot stat release key file: %w", err)
 	}
@@ -140,12 +133,9 @@ func LoadPrivateKeyFile(path string) (ed25519.PrivateKey, error) {
 	if info.Mode().Perm()&0o077 != 0 {
 		return nil, errors.New("release key file permissions too open (require owner-only, e.g. 0600)")
 	}
-	pemBytes, err := io.ReadAll(io.LimitReader(f, maxPrivateKeyBytes+1))
+	pemBytes, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read release key file: %w", err)
-	}
-	if len(pemBytes) > maxPrivateKeyBytes {
-		return nil, errors.New("release key file exceeds 64 KiB limit")
 	}
 	return ParsePrivateKeyPEM(pemBytes)
 }
@@ -244,21 +234,8 @@ func LookupSHA256(sumsData []byte, assetName string) (string, error) {
 }
 
 // VerifyAsset verifies sigData over sumsData against keys and returns the expected lowercase SHA-256 hex digest for assetName.
-// Callers verifying a specific release tag should prefer VerifyReleaseAsset or also call VerifyTag.
 func VerifyAsset(sumsData, sigData []byte, assetName string, keys []ed25519.PublicKey) (string, error) {
 	if err := VerifySignature(sumsData, sigData, keys); err != nil {
-		return "", err
-	}
-	return LookupSHA256(sumsData, assetName)
-}
-
-// VerifyReleaseAsset verifies sigData over sumsData, enforces that sumsData is bound to releaseTag
-// via VerifyTag, and returns the expected lowercase SHA-256 hex digest for assetName.
-func VerifyReleaseAsset(sumsData, sigData []byte, releaseTag, assetName string, keys []ed25519.PublicKey) (string, error) {
-	if err := VerifySignature(sumsData, sigData, keys); err != nil {
-		return "", err
-	}
-	if err := VerifyTag(sumsData, releaseTag); err != nil {
 		return "", err
 	}
 	return LookupSHA256(sumsData, assetName)

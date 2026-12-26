@@ -181,6 +181,12 @@ func realignKept(beats, cues, loops []byte, perf Performance, locked bool) ([]by
 	at := func(grid []byte, i int) float64 { return math.Float64frombits(little.Uint64(grid[8+24*i:])) }
 	shift := at(rowDef, 0) - at(newDef, 0)
 	for i := 0; i < (len(rowDef)-8)/24; i++ {
+		// A uniform sample displacement is not enough to prove an offset-only
+		// change if the beat numbering or segment lengths were edited.
+		meta := 8 + 24*i + 8
+		if !bytes.Equal(rowDef[meta:meta+16], newDef[meta:meta+16]) {
+			return beats, cues, loops, false
+		}
 		if d := at(rowDef, i) - at(newDef, i) - shift; !(math.Abs(d) < 0.01) {
 			return beats, cues, loops, false
 		}

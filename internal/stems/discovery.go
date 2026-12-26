@@ -20,8 +20,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/Cd1s/EngineX-OS/internal/redirect"
 )
 
 const (
@@ -474,48 +472,36 @@ func discoverLANServers(ctx context.Context, timeout time.Duration, accept func(
 
 	seen := map[string]bool{}
 	var lastErr error
-	handlePkt := func(pkt rxPkt) bool {
-		var b Beacon
-		var mdnsIP net.IP
-		if json.Unmarshal(pkt.data, &b) != nil {
-			b, mdnsIP, _ = parseMDNSWithIP(pkt.data)
-		}
-		peerIP := pkt.from.IP
-		if validMDNSRecordIP(mdnsIP, pkt.from.IP, localNets) {
-			peerIP = mdnsIP
-		}
-		if b.Service != beaconService || b.Port < 1 || b.Port > 65535 || !lanIP(peerIP) {
-			return false
-		}
-		endpoint := "http://" + net.JoinHostPort(peerIP.String(), strconv.Itoa(b.Port))
-		if seen[endpoint] {
-			return false
-		}
-		seen[endpoint] = true
-		return accept(endpoint, b)
-	}
 	for {
 		select {
 		case pkt := <-pktCh:
-			if handlePkt(pkt) {
+			var b Beacon
+			var mdnsIP net.IP
+			if json.Unmarshal(pkt.data, &b) != nil {
+				b, mdnsIP, _ = parseMDNSWithIP(pkt.data)
+			}
+			peerIP := pkt.from.IP
+			if validMDNSRecordIP(mdnsIP, pkt.from.IP, localNets) {
+				peerIP = mdnsIP
+			}
+			if b.Service != beaconService || b.Port < 1 || b.Port > 65535 || !lanIP(peerIP) {
+				continue
+			}
+			endpoint := "http://" + net.JoinHostPort(peerIP.String(), strconv.Itoa(b.Port))
+			if seen[endpoint] {
+				continue
+			}
+			seen[endpoint] = true
+			if accept(endpoint, b) {
 				return nil
 			}
 		case <-doneCh:
-			for {
-				select {
-				case pkt := <-pktCh:
-					if handlePkt(pkt) {
-						return nil
-					}
-				default:
-					select {
-					case lastErr = <-errCh:
-					default:
-						lastErr = net.ErrClosed
-					}
-					return lastErr
-				}
+			select {
+			case lastErr = <-errCh:
+			default:
+				lastErr = net.ErrClosed
 			}
+			return lastErr
 		}
 	}
 }
@@ -574,20 +560,8 @@ func FindLANRenderer(ctx context.Context, statePath string, timeout time.Duratio
 	}
 	st.Online, st.Checked = ok, time.Now().UTC()
 	if ok || st.Endpoint != "" {
-		if b, err := json.Marshal(st); err == nil {
-			if tmp, err := os.CreateTemp(filepath.Dir(statePath), ".stems-lan-*.tmp"); err == nil {
-				tmpName := tmp.Name()
-				_, werr := tmp.Write(b)
-				cerr := tmp.Chmod(0o600)
-				clerr := tmp.Close()
-				if werr == nil && cerr == nil && clerr == nil {
-					if os.Rename(tmpName, statePath) != nil {
-						_ = os.Remove(tmpName)
-					}
-				} else {
-					_ = os.Remove(tmpName)
-				}
-			}
+		if b, err := json.Marshal(st); err == nil && os.WriteFile(statePath+".tmp", b, 0o600) == nil {
+			os.Rename(statePath+".tmp", statePath)
 		}
 	}
 	return st, ok
@@ -621,10 +595,7 @@ func lanHealth(ctx context.Context, endpoint string, timeout time.Duration) (LAN
 		return LANState{}, false
 	}
 	// One-shot probe: no keep-alive, so no idle socket outlives it (#42).
-	resp, err := (&http.Client{
-		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
-		CheckRedirect: redirect.SameOrigin,
-	}).Do(req)
+	resp, err := (&http.Client{Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}).Do(req)
 	if err != nil {
 		return LANState{}, false
 	}

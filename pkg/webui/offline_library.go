@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
@@ -203,29 +204,12 @@ type offlinePrepareResp struct {
 	HasAnalysis bool   `json:"hasAnalysis"`
 }
 
-type offlineStoreCache struct {
-	ready bool
-	path  string
-	sig   fileStatSig
-	store offlineStore
-}
-
-type offlineGWFileCache struct {
-	ready bool
-	path  string
-	sig   fileStatSig
-	refs  []savedRef
-}
-
 type offlineLibrary struct {
-	mu         sync.Mutex
-	prepMu     sync.Mutex
-	active     map[string]bool // "<service>:<playlistId>" currently downloading
-	sem        chan struct{}
-	wg         sync.WaitGroup
-	storeCache offlineStoreCache
-	gwCacheMu  sync.Mutex
-	gwCache    offlineGWFileCache
+	mu     sync.Mutex
+	prepMu sync.Mutex
+	active map[string]bool // "<service>:<playlistId>" currently downloading
+	sem    chan struct{}
+	wg     sync.WaitGroup
 }
 
 func newOfflineLibrary() *offlineLibrary {
@@ -351,12 +335,7 @@ func resolveOfflineFilePath(streamDir, candidate string) (string, os.FileInfo, e
 	if strings.HasPrefix(filepath.Base(realPath), ".") {
 		return "", nil, errors.New("offline: hidden files cannot be accessed")
 	}
-	root, err := os.OpenRoot(rootReal)
-	if err != nil {
-		return "", nil, err
-	}
-	defer root.Close()
-	st, err := root.Stat(relReal)
+	st, err := os.Stat(realPath)
 	if err != nil {
 		return "", nil, err
 	}
@@ -366,40 +345,13 @@ func resolveOfflineFilePath(streamDir, candidate string) (string, os.FileInfo, e
 	return realPath, st, nil
 }
 
-func cloneOfflineStore(src offlineStore) offlineStore {
-	out := offlineStore{
-		Version:   src.Version,
-		Tracks:    make(map[string]offlineTrackRec, len(src.Tracks)),
-		Playlists: make(map[string]offlinePlaylistRec, len(src.Playlists)),
-	}
-	for k, v := range src.Tracks {
-		out.Tracks[k] = v
-	}
-	for k, v := range src.Playlists {
-		cp := v
-		cp.TrackIDs = slices.Clone(v.TrackIDs)
-		out.Playlists[k] = cp
-	}
-	return out
-}
-
 func (s *Server) loadOfflineStoreLocked() offlineStore {
-	p := s.offlineIndexPath()
-	stInfo, statErr := os.Stat(p)
-	if statErr == nil && stInfo.Mode().IsRegular() {
-		sig := statSigOf(stInfo)
-		if s.offline.storeCache.ready && s.offline.storeCache.path == p && s.offline.storeCache.sig == sig {
-			return cloneOfflineStore(s.offline.storeCache.store)
-		}
-	} else {
-		s.offline.storeCache = offlineStoreCache{}
-	}
 	st := offlineStore{
 		Version:   offlineLibraryVersion,
 		Tracks:    map[string]offlineTrackRec{},
 		Playlists: map[string]offlinePlaylistRec{},
 	}
-	b, err := os.ReadFile(p)
+	b, err := os.ReadFile(s.offlineIndexPath())
 	if err != nil {
 		return st
 	}
@@ -419,14 +371,6 @@ func (s *Server) loadOfflineStoreLocked() offlineStore {
 	if st.Playlists == nil {
 		st.Playlists = map[string]offlinePlaylistRec{}
 	}
-	if statErr == nil && stInfo.Mode().IsRegular() {
-		s.offline.storeCache = offlineStoreCache{
-			ready: true,
-			path:  p,
-			sig:   statSigOf(stInfo),
-			store: cloneOfflineStore(st),
-		}
-	}
 	return st
 }
 
@@ -445,42 +389,7 @@ func (s *Server) saveOfflineStoreLocked(st offlineStore) error {
 		return err
 	}
 	b = append(b, '\n')
-	if err := writeAtomic(s.offlineStateDir(), offlineLibraryFile, b); err != nil {
-		s.offline.storeCache = offlineStoreCache{}
-		return err
-	}
-	p := s.offlineIndexPath()
-	if stInfo, statErr := os.Stat(p); statErr == nil && stInfo.Mode().IsRegular() {
-		s.offline.storeCache = offlineStoreCache{
-			ready: true,
-			path:  p,
-			sig:   statSigOf(stInfo),
-			store: cloneOfflineStore(st),
-		}
-	} else {
-		s.offline.storeCache = offlineStoreCache{}
-	}
-	return nil
-}
-
-// offlineTrackRecorded reports whether t is already recorded in the in-memory
-// offline-library index so audio Range seeks avoid flash/JSON I/O.
-func (s *Server) offlineTrackRecorded(t providers.Track, audioPath string) bool {
-	if s == nil || s.offline == nil || !isOfflineService(t.Provider) || !isSafeOfflineID(t.ID) {
-		return true
-	}
-	key := offlineTrackKey(t.Provider, t.ID)
-	wantTitle := strings.TrimSpace(t.Title)
-	s.offline.mu.Lock()
-	defer s.offline.mu.Unlock()
-	if !s.offline.storeCache.ready {
-		return false
-	}
-	rec, ok := s.offline.storeCache.store.Tracks[key]
-	if !ok || rec.Title == "" || (wantTitle != "" && rec.Title != wantTitle) {
-		return false
-	}
-	return rec.Path == audioPath || filepath.Base(rec.Path) == filepath.Base(audioPath)
+	return writeAtomic(s.offlineStateDir(), offlineLibraryFile, b)
 }
 
 func formatLabelForPath(path string) string {
@@ -1015,29 +924,13 @@ func (s *Server) loadOfflineGatewayMeta() map[string]offlineGWEntry {
 	}
 
 	if gwPath := filepath.Join(s.offlineStateDir(), "gateway-tracks.json"); gwPath != "" {
-		var refs []savedRef
-		if stInfo, statErr := os.Stat(gwPath); statErr == nil && stInfo.Mode().IsRegular() {
-			sig := statSigOf(stInfo)
-			s.offline.gwCacheMu.Lock()
-			hit := s.offline.gwCache.ready && s.offline.gwCache.path == gwPath && s.offline.gwCache.sig == sig
-			if hit {
-				refs = s.offline.gwCache.refs
-			}
-			s.offline.gwCacheMu.Unlock()
-			if !hit {
-				if b, err := os.ReadFile(gwPath); err == nil {
-					var saved savedTracks
-					if json.Unmarshal(b, &saved) == nil {
-						refs = saved.Tracks
-						s.offline.gwCacheMu.Lock()
-						s.offline.gwCache = offlineGWFileCache{ready: true, path: gwPath, sig: sig, refs: refs}
-						s.offline.gwCacheMu.Unlock()
-					}
+		if b, err := os.ReadFile(gwPath); err == nil {
+			var saved savedTracks
+			if json.Unmarshal(b, &saved) == nil {
+				for _, r := range saved.Tracks {
+					add(r.ID, r.Track)
 				}
 			}
-		}
-		for _, r := range refs {
-			add(r.ID, r.Track)
 		}
 	}
 
@@ -1785,8 +1678,7 @@ func (s *Server) handleOfflineRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlineRemoveReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 16<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)
@@ -1975,8 +1867,7 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlinePrepareReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 16<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)
@@ -2142,8 +2033,16 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. Create deterministic 0-extra-space hardlink in <streamDir>/Offline/<safeDir>/<fileName><ext>
-	// and embed real metadata tags under prepMu so concurrent prepares never race on in-place tag rewrites.
+	// 2. Embed real metadata tags in place so Engine reads proper TITLE/ARTIST/ALBUM.
+	if title != "" {
+		if _, err := deemixclient.TagInPlace(realPath, title, artist, album); err != nil {
+			log.Printf("offline: tag in place failed for %s: %v", base, err)
+		} else if st2, err := os.Stat(realPath); err == nil {
+			realSt = st2
+		}
+	}
+
+	// 3. Create deterministic 0-extra-space hardlink in <streamDir>/Offline/<safeDir>/<fileName><ext>.
 	rootReal, err := filepath.EvalSymlinks(streamDir)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
@@ -2161,10 +2060,7 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 		fileName = stemsFileName("", title, ext+".analysis")
 	}
 	if fileName == "" {
-		fileName = trimDotSpace(strings.TrimSuffix(base, ext))
-		if limit := max(maxFATNameBytes-len(ext)-len(".analysis"), 0); len(fileName) > limit {
-			fileName = trimDotSpace(truncateUTF8Bytes(fileName, limit))
-		}
+		fileName = strings.TrimLeft(strings.TrimSuffix(base, ext), ".")
 	}
 	if fileName == "" || fileName == "." || fileName == ".." {
 		fileName = safeDir
@@ -2178,14 +2074,6 @@ func (s *Server) handleOfflinePrepare(w http.ResponseWriter, r *http.Request) {
 	hasAnalysis := false
 	s.offline.prepMu.Lock()
 	defer s.offline.prepMu.Unlock()
-
-	if title != "" {
-		if _, err := deemixclient.TagInPlace(realPath, title, artist, album); err != nil {
-			log.Printf("offline: tag in place failed for %s: %v", base, err)
-		} else if st2, err := os.Stat(realPath); err == nil {
-			realSt = st2
-		}
-	}
 
 	relSrc, relErr := filepath.Rel(rootReal, realPath)
 	var dirRoot *os.Root
@@ -2331,8 +2219,7 @@ func (s *Server) handleOfflineDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req offlineDownloadReq
-	if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req); err != nil {
-		fail(w, http.StatusBadRequest, errors.New("invalid JSON request"))
+	if !inputBounded(w, r, &req, 512<<10) {
 		return
 	}
 	req.Service = strings.TrimSpace(req.Service)
@@ -2402,12 +2289,9 @@ func (s *Server) handleOfflineDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	saveErr := s.saveOfflineStoreLocked(store)
 	alreadyActive := s.offline.active[plKey]
-	started := false
 	if saveErr == nil && !alreadyActive && s.jobs != nil {
-		if s.addWG(&s.offline.wg) {
-			s.offline.active[plKey] = true
-			started = true
-		}
+		s.offline.active[plKey] = true
+		s.offline.wg.Add(1)
 	}
 	s.offline.mu.Unlock()
 	if saveErr != nil {
@@ -2420,10 +2304,6 @@ func (s *Server) handleOfflineDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if alreadyActive {
 		respond(w, offlineDownloadResp{OK: true, PlaylistID: req.PlaylistID, Queued: len(tracks), Active: true})
-		return
-	}
-	if !started {
-		fail(w, http.StatusServiceUnavailable, errors.New("server shutting down"))
 		return
 	}
 

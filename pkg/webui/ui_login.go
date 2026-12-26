@@ -375,6 +375,9 @@ func (s *Server) ownerSession(provider string) (*Session, error) {
 	s.prune()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.cloudOwnerClosing[provider] {
+		return nil, errors.New("cloud: logout in progress")
+	}
 	if provider == "spotify" && s.spotifyOwnerClosing {
 		return nil, errors.New("spotify: logout in progress")
 	}
@@ -447,6 +450,14 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 			flow.UserCode = device.UserCode
 			flow.expires = device.Expires
 		}
+	}
+	if p, ok := session.p.(*providers.Cloud); ok {
+		d, e := s.beginCloud(r.Context(), session, p)
+		if e != nil {
+			s.failUI(w, 502, e)
+			return
+		}
+		flow.Target, flow.UserCode, flow.expires = d.URL, d.UserCode, d.Expires
 	}
 	if flow.Target != "" {
 		// The QR opens Spotify's official confirmation directly.
@@ -522,6 +533,18 @@ func (s *Server) loginStatus(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case session == nil || expired:
 		status = "expired"
+	case isCloud(flow.Provider) && status == "waiting":
+		if cp, ok := session.p.(*providers.Cloud); ok {
+			done, e := cp.PollDeviceAuth(r.Context())
+			if errors.Is(e, providers.ErrCloudGrant) {
+				status = "expired"
+			} else if e != nil {
+				loginError = e.Error()
+				status = "error"
+			} else if done {
+				status = "done"
+			}
+		}
 	case device != nil && status != "done" && status != "linked":
 		done, err := session.p.(*providers.Spotify).PollDeviceAuthorization(r.Context(), device)
 		if err != nil {

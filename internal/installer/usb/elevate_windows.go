@@ -3,8 +3,6 @@
 package usb
 
 import (
-	"context"
-	"errors"
 	"os"
 	"strings"
 	"syscall"
@@ -15,10 +13,7 @@ import (
 
 // ShellExecuteEx runs only the device-setup helper elevated. The caller keeps
 // its console and resumes normal installation after that helper exits.
-func elevateDriverSetup(ctx context.Context, instance, arrival string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func elevateDriverSetup(instance, arrival string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -55,21 +50,9 @@ func elevateDriverSetup(ctx context.Context, instance, arrival string) error {
 	if err := winProc(proc, uintptr(unsafe.Pointer(&request))); err != nil {
 		return err
 	}
-	if request.Process == 0 {
-		return errors.New("ShellExecuteEx succeeded without a process handle")
-	}
 	defer windows.CloseHandle(request.Process)
-	for {
-		event, err := windows.WaitForSingleObject(request.Process, 100)
-		if err != nil {
-			return err
-		}
-		if event == windows.WAIT_OBJECT_0 {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	if _, err := windows.WaitForSingleObject(request.Process, windows.INFINITE); err != nil {
+		return err
 	}
 	var code uint32
 	if err := windows.GetExitCodeProcess(request.Process, &code); err != nil {

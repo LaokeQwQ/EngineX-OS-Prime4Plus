@@ -18,7 +18,7 @@ import (
 const (
 	remotePendingTTL = 10 * time.Second // a request nobody picked up
 	remoteLoadingTTL = 8 * time.Second  // Go backstop for a lost confirmation, from QML's last mention
-	remoteStateTTL   = 2 * time.Second  // how long reported deck state counts as fresh
+	remoteStateTTL   = 3 * time.Second  // how long reported deck state counts as fresh: QML reports every 1 s at rest, so two late ticks fit
 	remoteKeep       = 20
 )
 
@@ -30,6 +30,10 @@ type remoteDeck struct {
 	Playing bool   `json:"playing"`
 	Title   string `json:"title,omitempty"`
 	Artist  string `json:"artist,omitempty"`
+	// Path: the track as Engine names it (TrackNetworkPath or file URI), "" when empty.
+	Path string `json:"path,omitempty"`
+	// Hint: the request whose track this deck holds, as QML reports it ("" for none).
+	Hint string `json:"hint,omitempty"`
 }
 
 type remoteLoadRequest struct {
@@ -39,10 +43,11 @@ type remoteLoadRequest struct {
 	Drive string `json:"drive"`
 	File  string `json:"-"` // absolute, resolved; sent to QML only
 	// DriveRel is the resolved file relative to its drive; sent to QML only.
-	DriveRel string    `json:"-"`
-	Status   string    `json:"status"`
-	Reason   string    `json:"reason,omitempty"`
-	At       time.Time `json:"-"` // last status change
+	DriveRel string     `json:"-"`
+	Status   string     `json:"status"`
+	Reason   string     `json:"reason,omitempty"`
+	At       time.Time  `json:"-"` // last status change
+	Hint     remoteHint `json:"-"`
 }
 
 type remoteLoadUpdate struct{ ID, Status, Reason string }
@@ -56,6 +61,8 @@ type remoteLoader struct {
 	// lock is Engine's "Lock Playing Deck" preference as QML last read it, nil when unknown.
 	lock *bool
 	reqs []remoteLoadRequest
+	// deckHints: hints sent by deck number, at most one per deck.
+	deckHints map[int]*deckHint
 }
 
 func newRemoteLoader(now func() time.Time) *remoteLoader {
@@ -68,12 +75,9 @@ func (l *remoteLoader) setBoard(board string) {
 	l.mu.Unlock()
 }
 
-// remoteSide maps a deck number to the physical side on 4-deck consoles
-// (SC LIVE 4 JP21 and PRIME 4+ JC11S).
+// remoteSide maps a deck number to the side of the SC LIVE 4 (JP21).
 func remoteSide(board string, deck int) string {
-	switch board {
-	case "JP21", "SCLIVE4", "JC11S", "PRIME4PLUS":
-	default:
+	if board != "JP21" && board != "SCLIVE4" {
 		return ""
 	}
 	switch deck {
@@ -89,6 +93,9 @@ func remoteSide(board string, deck int) string {
 // read path sweeps too. Caller holds l.mu.
 func (l *remoteLoader) sweep(enabled bool) {
 	now := l.now()
+	if !enabled {
+		l.deckHints = nil // switched off: hints are dropped, not shown again later
+	}
 	for i := range l.reqs {
 		r := &l.reqs[i]
 		switch {
@@ -148,6 +155,11 @@ func (l *remoteLoader) precheck(deck int, enabled bool) (int, error) {
 // submit queues a load. rel is the path as the client sent it, driveRel the
 // resolved file relative to its drive: QML matches Engine's track name on it.
 func (l *remoteLoader) submit(deck int, rel, drive, driveRel, file string, enabled bool) (*remoteLoadRequest, int, error) {
+	return l.submitHint(deck, rel, drive, driveRel, file, hintPatch{}, enabled)
+}
+
+// submitHint is submit with the hint fields of the POST body.
+func (l *remoteLoader) submitHint(deck int, rel, drive, driveRel, file string, hint hintPatch, enabled bool) (*remoteLoadRequest, int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if code, err := l.check(deck, enabled); err != nil {
@@ -156,6 +168,7 @@ func (l *remoteLoader) submit(deck int, rel, drive, driveRel, file string, enabl
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	req := remoteLoadRequest{ID: hex.EncodeToString(b), Deck: deck, Path: rel, Drive: drive, DriveRel: driveRel, File: file, Status: "pending", At: l.now()}
+	req.Hint.apply(hint)
 	l.reqs = append(l.reqs, req)
 	if len(l.reqs) > remoteKeep {
 		l.reqs = append([]remoteLoadRequest(nil), l.reqs[len(l.reqs)-remoteKeep:]...)
@@ -193,6 +206,7 @@ func (l *remoteLoader) reportLock(decks []remoteDeck, lock *bool, active string,
 		}
 		l.stateAt = now
 		l.lock = lock
+		l.pruneDeckHints()
 	}
 	for _, u := range updates {
 		if u.Status != "loaded" && u.Status != "rejected" && u.Status != "failed" {
@@ -385,6 +399,7 @@ func (s *Server) remoteLoadSubmit(w http.ResponseWriter, r *http.Request) {
 		Deck  int    `json:"deck"`
 		Path  string `json:"path"`
 		Drive string `json:"drive"`
+		hintPatch
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&body); err != nil {
 		fail(w, http.StatusBadRequest, errors.New("invalid JSON"))
@@ -408,7 +423,7 @@ func (s *Server) remoteLoadSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// driveRel is the file relative to its drive, as Engine will name it at the
 	// end of the track's path (file:// or net://<id>/<volume>/<path>).
-	req, status, err := s.remote.submit(body.Deck, body.Path, drive, driveRel, file, enabled)
+	req, status, err := s.remote.submitHint(body.Deck, body.Path, drive, driveRel, file, body.hintPatch, enabled)
 	if err != nil {
 		fail(w, status, err)
 		return
@@ -431,15 +446,18 @@ func (s *Server) remoteLoadPoll(w http.ResponseWriter, r *http.Request) {
 		Updates         []remoteLoadUpdate `json:"updates"`
 		// Active is the request QML still waits for, "" for none.
 		Active string `json:"active"`
+		// Hints: the revision QML holds per hint id.
+		Hints map[string]int `json:"hints"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&body); err != nil && err != io.EOF {
 		fail(w, http.StatusBadRequest, errors.New("invalid JSON"))
 		return
 	}
 	next := s.remote.reportLock(body.Decks, body.LockPlayingDeck, body.Active, body.Updates, s.remoteLoadEnabled())
+	hints := s.remote.pollHints(body.Hints)
 	if next == nil {
-		respond(w, map[string]any{"request": nil})
+		respond(w, map[string]any{"request": nil, "hints": hints})
 		return
 	}
-	respond(w, map[string]any{"request": map[string]any{"id": next.ID, "deck": next.Deck, "file": next.File, "path": next.DriveRel}})
+	respond(w, map[string]any{"request": map[string]any{"id": next.ID, "deck": next.Deck, "file": next.File, "path": next.DriveRel, "hint": hintJSON(next.Hint)}, "hints": hints})
 }

@@ -33,8 +33,9 @@ type MountOptions struct {
 	Settings   string    // the deck's settings file (layout, language), "" for the defaults
 	// StartBackground starts the mount's job. It is called before any step that can be long, so a
 	// window the hook kills has still left the job running.
-	StartBackground func() error
-	Progress        func(done, total int) // for the deck's "loading" banner
+	StartVerification func() error // A separate silent service; never transfers ownership of the foreground reporter.
+	StartBackground   func() error
+	Progress          func(done, total int) // for the deck's "loading" banner
 }
 
 // MountResult is what a window did; the command line prints it.
@@ -395,6 +396,18 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		startBG()
 	}
 	_, nextErr := os.Stat(filepath.Join(dir, rbstate.SnapshotName+".next"))
+	if nextErr == nil && o.StartVerification != nil {
+		// After an interrupted SQL commit, settle() promotes or drops the journal.
+		// The rollback can change the DB revision: a fresh silent worker, not a
+		// stale READY file, must authorize a retry.
+		defer func() {
+			if err == nil && !res.Background && res.Pending.None() {
+				if e := o.StartVerification(); e != nil {
+					log.Printf("rb-bridge: post-recovery verification not started: %v", e)
+				}
+			}
+		}()
+	}
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
 		!o.Full && o.SmartMatch == 0
 	bareStars := false
@@ -587,6 +600,7 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 		}
 		return res, err
 	}
+	normalizeFastPaths(view)
 	view.Stamp, view.Sources = stamp, files
 	if o.SmartMatch != 0 {
 		if err = addSmartMatchCtx(ctx, st, view, o.SmartMatch); err != nil {

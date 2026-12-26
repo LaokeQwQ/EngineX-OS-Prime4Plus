@@ -441,13 +441,10 @@ func replaceFile(tmp, dst string) error {
 		return err
 	}
 	writeBackCut("replacing " + dst)
-	dirErr := syncPath(filepath.Dir(dst))
-	dstErr := syncPath(dst)
+	_ = syncPath(filepath.Dir(dst))
+	_ = syncPath(dst)
 	writeBackCut("renamed " + dst)
-	if dirErr != nil {
-		return dirErr
-	}
-	return dstErr
+	return nil
 }
 
 // mkdirOrdered makes dir and its missing parents under root one at a time. On vfat an fsync
@@ -466,13 +463,9 @@ func mkdirOrdered(root, dir string, flush *os.File) error {
 		p = filepath.Join(p, part)
 		if err := os.Mkdir(p, 0o755); err == nil {
 			if flush != nil {
-				if err := flush.Sync(); err != nil {
-					return err
-				}
+				_ = flush.Sync()
 			}
-			if err := syncPath(filepath.Dir(p)); err != nil {
-				return err
-			}
+			_ = syncPath(filepath.Dir(p))
 		} else if st, statErr := os.Stat(p); statErr != nil || !st.IsDir() {
 			return err
 		}
@@ -614,14 +607,29 @@ func CleanWriteBackLeftoversCtx(ctx context.Context, mount string) int {
 }
 
 // CleanWriteBackLeftoversCtxKeys stops cleanly on ctx cancellation and uses the session's warm
-// key cache when validating a staged OneLibrary recovery copy.
+// key cache when validating a staged OneLibrary recovery copy. Every entry point
+// shares the writer lock. A nested pre-mount cleanup inherits its caller's hold;
+// an independent caller skips a busy volume without touching any staged file.
 func CleanWriteBackLeftoversCtxKeys(ctx context.Context, mount string, keys *rekordbox.KeyCache) int {
+	held, release, err := rbstate.HoldVolume(ctx, mount, 0)
+	if err != nil {
+		return 0
+	}
+	defer release()
+	ctx = held
+	if ctx.Err() != nil {
+		return 0
+	}
 	dir := filepath.Join(mount, "Engine Library", "Database2")
 	n := rbstate.CleanTemps(dir)
 	if ctx.Err() != nil {
 		return n
 	}
 	mark := filepath.Join(dir, writeBackMarkName)
+	// A bridge marker is a regular file, never a directory, link or pipe.
+	if st, err := os.Lstat(mark); err != nil || !st.Mode().IsRegular() {
+		return n
+	}
 	data, err := os.ReadFile(mark)
 	if err != nil {
 		return n

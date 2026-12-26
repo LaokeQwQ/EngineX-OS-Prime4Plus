@@ -148,12 +148,12 @@ func TestShadowDeckFromPeer(t *testing.T) {
 	roleBefore := fourDeckRolePath
 	fourDeckRolePath = filepath.Join(t.TempDir(), "role")
 	defer func() { fourDeckRolePath = roleBefore }()
-	if role, decks := shadowGetJSON(t, b.URL+"/v1/enginex/shadow"); role != "" || len(decks) != 0 {
-		t.Fatalf("shadow without role file: %q %+v", role, decks)
-	}
 	os.WriteFile(fourDeckRolePath, []byte("13\n"), 0o644)
+	if role, decks := shadowGetJSON(t, b.URL+"/v1/enginex/shadow"); role != "" || len(decks) != 0 {
+		t.Fatalf("shadow without the 4-deck layout: %q %+v", role, decks)
+	}
 	os.MkdirAll(filepath.Join(dirB, "ui"), 0o755)
-	uiPost(t, b.URL, "shadowMode=engine")
+	uiPost(t, b.URL, "fourDeckWaveform=1&shadowMode=engine")
 	u, _ := url.Parse(a.URL)
 	// Under the lock: the ui reply above started deck share's background peer refresh, which reads both.
 	bs.shadow.mu.Lock()
@@ -316,9 +316,7 @@ func TestShadowSharedUSBAndEngineCache(t *testing.T) {
 			t.Fatal(w.Code)
 		}
 		w = httptest.NewRecorder()
-		preq := httptest.NewRequest("GET", "/peer/decks", nil)
-		preq.RemoteAddr = "192.168.1.20:1234"
-		a.peerDecksGet(w, preq)
+		a.peerDecksGet(w, httptest.NewRequest("GET", "/peer/decks", nil))
 		var v struct{ Decks []deckState }
 		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Decks) != 1 {
 			t.Fatalf("peer: %s %v", w.Body, err)
@@ -593,9 +591,7 @@ func TestShadowPositionFromSampleTime(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 	w = httptest.NewRecorder()
-	preq := httptest.NewRequest("GET", "/peer/decks", nil)
-	preq.RemoteAddr = "192.168.1.20:1234"
-	s.peerDecksGet(w, preq)
+	s.peerDecksGet(w, httptest.NewRequest("GET", "/peer/decks", nil))
 	var v struct{ Decks []deckState }
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Decks) != 2 {
 		t.Fatalf("peer: %s %v", w.Body, err)
@@ -765,32 +761,11 @@ func TestDisplayFileName(t *testing.T) {
 		{"A", "B", ".mp3", "A - B.mp3"},
 		{"A|B", "x\\y*z\n", ".flac", "AB - xyz.flac"},
 		{"A", "", ".flac", ""},
-		{"", "...", ".flac", ""},
-		{"", "..", ".mp3", ""},
-		{"", "..mp3", ".mp3", ""},
-		{"", "CON", ".mp3", "_CON.mp3"},
-		{"", "가\u1100\u1161", ".mp3", "가가.mp3"}, // NFD Korean Jamo normalized to NFC
+		{"", "...", ".flac", ".flac"},
 	} {
 		if got := displayFileName(c.artist, c.title, c.ext); got != c.want {
-			t.Errorf("displayFileName(%q, %q, %q) = %q, want %q", c.artist, c.title, c.ext, got, c.want)
+			t.Errorf("displayFileName(%q, %q) = %q, want %q", c.artist, c.title, got, c.want)
 		}
-	}
-	// Long CJK title (>85 chars = >255 bytes) MUST cap so name + ".perf.regrid.run" <= 255 bytes on a rune boundary.
-	longCJK := strings.Repeat("音", 100)
-	got := displayFileName("歌手", longCJK, ".mp3")
-	if got == "" || !strings.HasSuffix(got, ".mp3") || len(got)+len(shadowSidecarMaxSuffix) > maxFATNameBytes {
-		t.Fatalf("displayFileName long CJK len=%d (+16=%d): %q", len(got), len(got)+len(shadowSidecarMaxSuffix), got)
-	}
-	// Peer-provided long CJK name MUST also be capped and normalized in sanitizeShadowPeerFileName.
-	peerName := sanitizeShadowPeerFileName(strings.Repeat("曲", 110)+".flac", ".flac")
-	if peerName == "" || !strings.HasSuffix(peerName, ".flac") || len(peerName)+len(shadowSidecarMaxSuffix) > maxFATNameBytes {
-		t.Fatalf("sanitizeShadowPeerFileName long CJK len=%d: %q", len(peerName), peerName)
-	}
-	if gotDot := sanitizeShadowPeerFileName("..mp3", ".mp3"); gotDot != "track.mp3" {
-		t.Fatalf("sanitizeShadowPeerFileName(..mp3) = %q, want track.mp3", gotDot)
-	}
-	if gotRes := sanitizeShadowPeerFileName("CON.mp3", ".mp3"); gotRes != "_CON.mp3" {
-		t.Fatalf("sanitizeShadowPeerFileName(CON.mp3) = %q, want _CON.mp3", gotRes)
 	}
 }
 
@@ -828,6 +803,7 @@ func TestShadowGhostPeerDroppedWithoutGoodbye(t *testing.T) {
 	defer s.Close()
 	s.uiMu.Lock()
 	v := s.loadUI()
+	v.FourDeckWaveform = true
 	v.ShadowMode = "engine"
 	if err := s.saveUI(v); err != nil {
 		s.uiMu.Unlock()

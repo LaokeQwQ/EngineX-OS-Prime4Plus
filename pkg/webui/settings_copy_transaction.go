@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -105,6 +104,7 @@ func (s *Server) copySnapshot(profile []byte, includeNative bool) (copyUndo, err
 		Settings:           settings,
 		Scale:              scale,
 		Profile:            copyFileSnapshot{Present: true, Mode: 0o600, Bytes: profile},
+		Role:               cur.FourDeckRole,
 	}, nil
 }
 
@@ -266,6 +266,9 @@ func (s *Server) prepareCopyUndo(in copyControl, failedImport bool) error {
 		return errors.New("local role or account settings changed after the copy; undo is unavailable")
 	}
 
+	if current.FourDeckRole != snap.Role {
+		return errors.New("the local Player role changed after the copy; undo would replace it")
+	}
 	expected, err := copyNativeExport(snap.Profile.Bytes)
 	if err != nil {
 		return err
@@ -388,10 +391,6 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		var rollbackErr error
 		if snap.Profile.Present {
 			rollbackErr = s.restoreCopySnapshot(snap)
-			if rollbackErr == nil {
-				s.notifyFanMode()
-				s.triggerPerfTuneAsync()
-			}
 		}
 		op.Phase, op.Error = "failed", "could not apply settings"
 		if rollbackErr != nil {
@@ -404,8 +403,6 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, fmt.Errorf("%s: %w", op.Error, err))
 		return
 	}
-	s.notifyFanMode()
-	s.triggerPerfTuneAsync()
 	respond(w, map[string]bool{"active": true})
 }
 
@@ -458,8 +455,6 @@ func (s *Server) finishCopy(in copyControl) error {
 		if err != nil {
 			return err
 		}
-		s.notifyFanMode()
-		s.triggerPerfTuneAsync()
 	}
 	if op.Operation == "usb" {
 		if err := s.applyCopyMidi(op.Midi); err != nil {
@@ -550,12 +545,9 @@ func (s *Server) settingsCopyStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settingsCopyControl(w http.ResponseWriter, r *http.Request) {
-	if origin := r.Header.Get("Origin"); origin != "" && origin != "null" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Host != r.Host {
-			fail(w, 403, errors.New("same-origin request required"))
-			return
-		}
+	if !localControlOriginOK(r) {
+		fail(w, http.StatusForbidden, errors.New("same-origin request required"))
+		return
 	}
 	var in copyControl
 	if err := decodeCopyRequest(w, r, &in); err != nil {

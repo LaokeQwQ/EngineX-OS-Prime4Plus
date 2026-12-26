@@ -136,10 +136,7 @@ func (s *Server) startRekordboxOnDemand() {
 	s.rbOnDemandSock = sock
 	s.rbOnDemandMu.Unlock()
 
-	if !s.addWG(&s.rbOnDemandWG) {
-		_ = ln.Close()
-		return
-	}
+	s.rbOnDemandWG.Add(1)
 	go func() {
 		defer s.rbOnDemandWG.Done()
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {

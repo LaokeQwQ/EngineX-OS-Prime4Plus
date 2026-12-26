@@ -20,6 +20,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
@@ -1133,17 +1134,6 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 	}
 	defer audioFile.Close()
 
-	hasFastCues := len(tr.FastCues) > 0 || len(tr.FastLoops) > 0
-	canSynthCues := func() bool {
-		if !hasFastCues && len(expTrack.Cues) == 0 {
-			return false
-		}
-		if req.EngineBPM >= 20 && req.EngineBPM < 499.5 {
-			return true
-		}
-		return hasExpTrack && expTrack.BPM >= 20 && expTrack.BPM < 499.5
-	}
-
 	// Determine ANLZ sibling paths; fall back to rooted export DB only when snapshot lacks AnalysisPath.
 	choices := anlzChoices(tr, "")
 	named := func() bool { return len(choices[0])+len(choices[1])+len(choices[2]) > 0 }
@@ -1277,21 +1267,11 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		audio = compat.AudioInfo{}
 	}
 
-	dur := 0.0
-	if req.EngineLen > 0 {
-		dur = float64(req.EngineLen)
-	} else if tr.Duration > 0 && !math.IsNaN(tr.Duration) && !math.IsInf(tr.Duration, 0) {
-		dur = tr.Duration
-	}
-	bpm := req.EngineBPM
-	if bpm < 0 || math.IsNaN(bpm) || math.IsInf(bpm, 0) {
-		bpm = 0
-	}
 	rt := rekordbox.Track{
 		ID:       uint32(tr.EngineID),
 		Path:     "/" + audioRel,
-		Duration: dur,
-		BPM:      bpm,
+		Duration: float64(req.EngineLen),
+		BPM:      req.EngineBPM,
 	}
 	// Engine may report an unknown length on first load. A finite export
 	// duration beats a truncated estimate from the last ANLZ marker.
@@ -1371,19 +1351,12 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		if audio.Duration > 0 {
 			rt.Duration = audio.Duration
 		}
-		rt.StartOffsetSamples = audio.RekordboxOffset()
+		rt.StartOffsetSamples = offsetengine.RekordboxOffset(audio)
 	}
 
 	// Preserve OneLibrary-only cues recorded in snapshot FastCues/FastLoops without touching export DB.
-	// Gate on len(expTrack.Cues) == 0 rather than !hasExpTrack so dual-export sticks (where ensureExport
-	// matched export.pdb, which stores no cues) never drop OneLibrary cues. Decode using tr.SampleRate
-	// (the rate FastBaseForTrack encoded them with, 44100 if unset), NOT audio-overwritten rt.SampleRate.
-	if len(expTrack.Cues) == 0 && (len(tr.FastCues) > 0 || len(tr.FastLoops) > 0) {
-		fastSR := tr.SampleRate
-		if fastSR <= 0 {
-			fastSR = 44100
-		}
-		mergeFastCues(merged, tr, fastSR, uint64(fastSR)*86400, tr.Duration)
+	if !hasExpTrack && (len(tr.FastCues) > 0 || len(tr.FastLoops) > 0) {
+		mergeFastCues(merged, tr, rt.SampleRate, rt.SampleCount, rt.Duration)
 	}
 
 	// CF049: clamp misparsed 500 BPM tracks and grids identically to enginedb.BuildTrack.
@@ -1428,7 +1401,7 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		QuickCues:   perf.QuickCues,
 		Loops:       perf.Loops,
 		ActiveLoops: perf.ActiveLoops,
-		Complete:    perf.Complete || canUseSynthesized,
+		Complete:    perf.Complete,
 	})
 	if len(rbxa1) > onDemandMaxRBXA1Bytes {
 		return nil, fmt.Errorf("%w: rbxa1 exceeds %d bytes", ErrOnDemandLimit, onDemandMaxRBXA1Bytes)
@@ -1472,28 +1445,19 @@ func giveUp(missing []error, why string) error {
 // mergeFastCues recovers OneLibrary-only cues from the snapshot's FastCues/FastLoops blobs when
 // exportLibrary.db held cues not present in ANLZ files (zero stick I/O).
 func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount uint64, duration float64) {
-	if sr < 8000 || sr > 384000 {
-		sr = 44100
+	// FastCues/FastLoops were encoded at mount time by enginedb.FastBaseForTrack using
+	// tr.SampleRate (falling back to 44100 when unset). Decode at that exact rate and use
+	// ParseDeckCuesAndLoops's maximum valid sample ceiling so header rate mismatches or
+	// slight length differences never drift cue timestamps or drop near-end cues.
+	fastSR := 44100
+	if tr != nil && tr.SampleRate >= 8000 && tr.SampleRate <= 384000 {
+		fastSR = tr.SampleRate
 	}
-	maxSamples := uint64(sr) * 86400
-	if sampleCount == 0 {
-		if duration > 0 && !math.IsNaN(duration) && !math.IsInf(duration, 0) {
-			if est := math.Round(duration * float64(sr)); est > 0 && est < float64(maxSamples) {
-				sampleCount = max(uint64(est), uint64(sr)*3600)
-			} else {
-				sampleCount = maxSamples
-			}
-		} else {
-			sampleCount = maxSamples
-		}
-	}
-	if sampleCount > maxSamples {
-		sampleCount = maxSamples
-	}
+	fastSampleCount := uint64(fastSR) * 86400
 	// Build a minimal valid trackData header for ParseDeckCuesAndLoops.
 	raw := make([]byte, 68)
-	binary.BigEndian.PutUint64(raw[0:], math.Float64bits(float64(sr)))
-	binary.BigEndian.PutUint64(raw[8:], sampleCount)
+	binary.BigEndian.PutUint64(raw[0:], math.Float64bits(float64(fastSR)))
+	binary.BigEndian.PutUint64(raw[8:], fastSampleCount)
 	td, err := enginedb.QCompress(raw)
 	if err != nil {
 		return
@@ -1516,22 +1480,6 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 			}
 			hasMem = true
 		}
-	}
-	fastColor := func(c [4]byte) [4]byte {
-		if c == ([4]byte{}) {
-			return c
-		}
-		return [4]byte{255, c[1], c[2], c[3]}
-	}
-	sampleToMS := func(samples float64) (uint32, bool) {
-		if math.IsNaN(samples) || math.IsInf(samples, 0) || samples < 0 {
-			return 0, false
-		}
-		ms := math.Round(samples * 1000 / float64(sr))
-		if math.IsNaN(ms) || math.IsInf(ms, 0) || ms < 0 || ms > float64(math.MaxUint32) {
-			return 0, false
-		}
-		return uint32(ms), true
 	}
 	var extra []rekordbox.Cue
 	for slot := 0; slot < 8; slot++ {
@@ -1556,7 +1504,7 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 				HotCue:   uint32(slot + 1),
 				TimeMS:   hotMS,
 				Name:     hc.Name,
-				Color:    fastColor(hc.Color),
+				Color:    hc.Color,
 				Extended: true,
 			}
 			if pairedLoop {
@@ -1573,10 +1521,10 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 				extra = append(extra, rekordbox.Cue{
 					HotCue:   0,
 					Loop:     true,
-					TimeMS:   lpStartMS,
-					EndMS:    lpEndMS,
+					TimeMS:   startMS,
+					EndMS:    endMS,
 					Name:     lp.Name,
-					Color:    fastColor(lp.Color),
+					Color:    lp.Color,
 					Active:   lp.Active,
 					Extended: true,
 				})
@@ -1584,7 +1532,8 @@ func mergeFastCues(a *rekordbox.Analysis, tr *rbstate.Track, sr int, sampleCount
 		}
 	}
 	if !hasMem && deck.MainCue >= 0 {
-		if mainMS, ok := sampleToMS(deck.MainCue); ok && !hasMemLoopStart[mainMS] {
+		mainMS := uint32(math.Round(deck.MainCue * 1000 / float64(fastSR)))
+		if !hasMemLoopStart[mainMS] {
 			extra = append(extra, rekordbox.Cue{
 				HotCue:   0,
 				TimeMS:   mainMS,

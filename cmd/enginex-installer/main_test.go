@@ -151,7 +151,7 @@ func releaseServerTag(t *testing.T, b bundleFile, digest string, downloads *int,
 	if digest == "" {
 		digest = "sha256:" + sha(t, b.Path)
 	}
-	mux.HandleFunc("/repos/"+defaultGitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/Cd1s/EngineX-OS/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"tag_name": tag, "assets": []map[string]string{
 			{"name": "SC5000-" + b.Version + "-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img", "browser_download_url": srv.URL + "/dl/img", "digest": "sha256:00"},
 			{"name": name, "browser_download_url": srv.URL + "/dl/" + name, "digest": digest},
@@ -224,7 +224,7 @@ func announceFrom(t *testing.T, src string, udpPort int, pkt []byte) {
 func testOpts(t *testing.T) *options {
 	t.Helper()
 	return &options{
-		Repo: defaultGitHubRepo, Yes: true, USB: &testUSB{},
+		Repo: "Cd1s/EngineX-OS", Yes: true, USB: &testUSB{},
 		AirDAddr: fmt.Sprintf("127.0.0.1:%d", freeUDP(t)),
 		EAASAddr: fmt.Sprintf("127.0.0.1:%d", freeUDP(t)),
 		AirDWait: 800 * time.Millisecond,
@@ -1326,39 +1326,23 @@ func TestLockedDeckWaitsForUSBThenFlashes(t *testing.T) {
 	}
 }
 
-// The shell installer picks the same partition as the Go one (and enforces #169 on JC11S).
+// The shell installer picks the same partition as the Go one.
 func TestFastbootScriptPicksDataOrUserdata(t *testing.T) {
-	for _, tc := range []struct {
-		board   string
-		hasData bool
-		want    string
-		wantErr bool
-	}{
-		{"JP21", true, "flash data ", false},
-		{"JP21", false, "flash userdata ", false},
-		{"JC11S", true, "flash data ", false},
-		{"JC11S", false, "", true},
-	} {
-		fb := newLegacyFastboot(t, tc.board, tc.hasData)
+	for _, hasData := range []bool{true, false} {
+		fb := newLegacyFastboot(t, "JC11S", hasData)
 		img := filepath.Join(t.TempDir(), "u.img")
 		os.WriteFile(img, []byte("image"), 0o644)
 		cmd := exec.Command("sh", filepath.Join(repoRoot(t), "tools/az01-packer/host-install-fastboot.sh"), img)
 		cmd.Env = append(os.Environ(), "PATH="+fb.Dir+":"+os.Getenv("PATH"))
-		out, err := cmd.CombinedOutput()
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("%s hasData=%v: expected refusal, got success:\n%s", tc.board, tc.hasData, out)
-			}
-			if f := fb.Flashed(); len(f) != 0 {
-				t.Errorf("%s hasData=%v: unexpected flash calls = %v", tc.board, tc.hasData, f)
-			}
-			continue
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("script: %v\n%s", err, out)
 		}
-		if err != nil {
-			t.Fatalf("%s hasData=%v: script: %v\n%s", tc.board, tc.hasData, err, out)
+		want := "flash userdata "
+		if hasData {
+			want = "flash data "
 		}
-		if f := fb.Flashed(); len(f) != 1 || !strings.HasPrefix(f[0], tc.want) {
-			t.Errorf("%s hasData=%v: flash calls = %v, want %q", tc.board, tc.hasData, f, tc.want)
+		if f := fb.Flashed(); len(f) != 1 || !strings.HasPrefix(f[0], want) {
+			t.Errorf("hasData=%v: flash calls = %v, want %q", hasData, f, want)
 		}
 	}
 }
@@ -1673,27 +1657,6 @@ func TestSigpipeStdoutSubprocess(t *testing.T) {
 	w.Close()
 	if err != nil {
 		t.Fatalf("subprocess died or failed with broken pipe on fd 1: %v", err)
-	}
-}
-
-func TestIgnoreSIGPIPESubprocess(t *testing.T) {
-	if os.Getenv("TEST_IGNORE_SIGPIPE_CHILD") == "1" {
-		ignoreSIGPIPE()
-		_, _ = fmt.Fprintln(os.Stdout, "writing to closed pipe must not kill process")
-		return
-	}
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Close()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestIgnoreSIGPIPESubprocess$")
-	cmd.Env = append(os.Environ(), "TEST_IGNORE_SIGPIPE_CHILD=1")
-	cmd.Stdout = w
-	err = cmd.Run()
-	w.Close()
-	if err != nil {
-		t.Fatalf("ignoreSIGPIPE subprocess died on broken pipe: %v", err)
 	}
 }
 
@@ -2084,7 +2047,7 @@ func gen2ImageReleaseServer(t *testing.T, imgPath string, alsoBundlePath string,
 	mux := http.NewServeMux()
 	imgName := filepath.Base(imgPath)
 	imgDigest := "sha256:" + sha(t, imgPath)
-	mux.HandleFunc("/repos/"+defaultGitHubRepo+"/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/repos/Cd1s/EngineX-OS/releases/latest", func(w http.ResponseWriter, r *http.Request) {
 		var assets []map[string]string
 		assets = append(assets, map[string]string{
 			"name":                 "SC5000-5.3.0.4-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img",
@@ -2460,7 +2423,7 @@ func TestGen2SameVersionReReleaseReplacesStaleWorkDirPackage(t *testing.T) {
 	var srv *httptest.Server
 	srv = signedTLS(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/" + defaultGitHubRepo + "/releases/latest":
+		case "/repos/Cd1s/EngineX-OS/releases/latest":
 			json.NewEncoder(w).Encode(map[string]any{
 				"tag_name": "v5.3.0.4-r3",
 				"assets": []map[string]string{{

@@ -187,27 +187,21 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 	res.Prefix = prefix
 	res.SHA256 = want
 
-	if st, err := os.Lstat(dst); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		return res, fmt.Errorf("refusing symlink: %s", dst)
-	}
-	if f, st, err := openRegularNoFollow(dst); err == nil {
-		var got string
-		if st.Size() > 0 && st.Size() <= maxImageBytes {
-			got, err = streamSHA256(f)
-		} else {
-			err = errors.New("invalid size")
+	part := dst + ".part"
+	for _, p := range []string{dst, part} {
+		if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return res, fmt.Errorf("refusing symlink: %s", p)
 		}
-		_ = f.Close()
-		if err == nil && got == want {
+	}
+	if st, err := os.Lstat(dst); err == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Size() <= maxImageBytes {
+		if got, herr := fileSHA256(dst); herr == nil && got == want {
 			res.Bytes = st.Size()
 			res.Reused = true
 			return res, nil
 		}
 	}
 	_ = os.Remove(dst)
-	if st, err := os.Lstat(dst + ".part"); err == nil && st.Mode()&os.ModeSymlink == 0 {
-		_ = os.Remove(dst + ".part")
-	}
+	_ = os.Remove(part)
 
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -224,22 +218,17 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 		if entries, err := os.ReadDir(env.MediaRoot); err == nil {
 			for _, e := range entries {
 				cand := filepath.Join(env.MediaRoot, e.Name(), imgName)
-				f, st, err := openRegularNoFollow(cand)
-				if err != nil {
-					continue
-				}
-				if st.Size() <= 0 || st.Size() > maxImageBytes {
-					_ = f.Close()
+				st, err := os.Lstat(cand)
+				if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxImageBytes {
 					continue
 				}
 				avail, aerr := availFn(dir)
-				if aerr != nil || avail < uint64(st.Size())+minReserveBytes {
-					_ = f.Close()
-					continue
+				if aerr == nil && avail < uint64(st.Size())+minReserveBytes {
+					return res, fmt.Errorf("need %d MiB free on %s to upgrade official Engine OS to 5.4.0 (have %d MiB)",
+						(uint64(st.Size())+minReserveBytes)>>20, dir, avail>>20)
 				}
-				n, cerr := writeStreamVerified(f, dst, want, maxImageBytes)
-				_ = f.Close()
-				if cerr == nil {
+				n, okCopy, cerr := copyVerified(cand, part, dst, want, maxImageBytes)
+				if cerr == nil && okCopy {
 					res.Bytes = n
 					res.FromMedia = true
 					return res, nil
@@ -256,8 +245,7 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 	if !strings.HasSuffix(baseURL, "/") {
 		baseURL += "/"
 	}
-	startsHTTPS := strings.HasPrefix(strings.ToLower(baseURL), "https://")
-	if env.BaseURL == "" && !startsHTTPS {
+	if baseURL == StockReleaseURL && !strings.HasPrefix(baseURL, "https://") {
 		return res, errors.New("official download URL must use https")
 	}
 	url := baseURL + imgName
@@ -270,23 +258,6 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: 20 * time.Minute}
 	}
-	if startsHTTPS {
-		c := *hc
-		origCheck := c.CheckRedirect
-		c.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-			if !strings.EqualFold(r.URL.Scheme, "https") {
-				return errors.New("refusing HTTPS to non-HTTPS redirect")
-			}
-			if origCheck != nil {
-				return origCheck(r, via)
-			}
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			return nil
-		}
-		hc = &c
-	}
 	resp, err := hc.Do(req)
 	if err != nil {
 		return res, fmt.Errorf("download official %s 5.4.0 failed (connect to Wi-Fi or place %s on USB): %w", prefix, imgName, err)
@@ -298,7 +269,7 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 	if resp.ContentLength > maxImageBytes {
 		return res, fmt.Errorf("official %s 5.4.0 image exceeds %d MiB limit", prefix, maxImageBytes>>20)
 	}
-	need := uint64(maxImageBytes)
+	need := uint64(defaultNeedSize)
 	if resp.ContentLength > 0 {
 		need = uint64(resp.ContentLength)
 	}
@@ -311,7 +282,7 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 			(need+minReserveBytes)>>20, dir, avail>>20)
 	}
 
-	n, err := writeStreamVerified(resp.Body, dst, want, maxImageBytes)
+	n, err := writeStreamVerified(resp.Body, part, dst, want, maxImageBytes)
 	if err != nil {
 		return res, err
 	}
@@ -319,41 +290,24 @@ func Stage(ctx context.Context, env Env, dst string) (StageResult, error) {
 	return res, nil
 }
 
-func openRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+func copyVerified(src, part, dst, want string, limit int64) (int64, bool, error) {
+	f, err := os.Open(src)
 	if err != nil {
-		return nil, nil, err
+		return 0, false, err
 	}
-	f := os.NewFile(uintptr(fd), path)
-	st, err := f.Stat()
+	defer f.Close()
+	n, err := writeStreamVerified(f, part, dst, want, limit)
 	if err != nil {
-		_ = f.Close()
-		return nil, nil, err
+		return 0, false, err
 	}
-	if !st.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, nil, fmt.Errorf("not a regular file: %s", path)
-	}
-	return f, st, nil
+	return n, true, nil
 }
 
-func fsyncDir(dir string) error {
-	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	err = unix.Fsync(fd)
-	_ = unix.Close(fd)
-	return err
-}
-
-func writeStreamVerified(r io.Reader, dst, want string, limit int64) (int64, error) {
-	dir := filepath.Dir(dst)
-	out, err := os.CreateTemp(dir, ".baseupgrade-*.part")
+func writeStreamVerified(r io.Reader, part, dst, want string, limit int64) (int64, error) {
+	out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return 0, err
 	}
-	part := out.Name()
 	cleanup := func() {
 		_ = out.Close()
 		_ = os.Remove(part)
@@ -373,10 +327,6 @@ func writeStreamVerified(r io.Reader, dst, want string, limit int64) (int64, err
 		cleanup()
 		return 0, fmt.Errorf("official 5.4.0 SHA-256 mismatch (got %s, want %s)", got[:12], want[:12])
 	}
-	if err := out.Chmod(0o644); err != nil {
-		cleanup()
-		return 0, err
-	}
 	if err := out.Sync(); err != nil {
 		cleanup()
 		return 0, err
@@ -385,15 +335,10 @@ func writeStreamVerified(r io.Reader, dst, want string, limit int64) (int64, err
 		_ = os.Remove(part)
 		return 0, err
 	}
-	if st, err := os.Lstat(dst); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		_ = os.Remove(part)
-		return 0, fmt.Errorf("refusing symlink: %s", dst)
-	}
 	if err := os.Rename(part, dst); err != nil {
 		_ = os.Remove(part)
 		return 0, err
 	}
-	_ = fsyncDir(dir)
 	return n, nil
 }
 
@@ -437,15 +382,14 @@ func ReadELFBuildID(path string) (string, error) {
 }
 
 func parseGNUBuildIDNote(data []byte, order binary.ByteOrder) string {
-	total := uint64(len(data))
-	for off := uint64(0); off+12 <= total; {
-		namesz := uint64(order.Uint32(data[off : off+4]))
-		descsz := uint64(order.Uint32(data[off+4 : off+8]))
+	for off := 0; off+12 <= len(data); {
+		namesz := int(order.Uint32(data[off : off+4]))
+		descsz := int(order.Uint32(data[off+4 : off+8]))
 		ntype := order.Uint32(data[off+8 : off+12])
 		off += 12
 		nameAligned := (namesz + 3) &^ 3
 		descAligned := (descsz + 3) &^ 3
-		if nameAligned < namesz || descAligned < descsz || nameAligned > total-off || descAligned > total-off-nameAligned {
+		if namesz < 0 || descsz < 0 || off+nameAligned+descAligned > len(data) {
 			break
 		}
 		name := data[off : off+namesz]
@@ -458,9 +402,14 @@ func parseGNUBuildIDNote(data []byte, order binary.ByteOrder) string {
 	return ""
 }
 
-func streamSHA256(r io.Reader) (string, error) {
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, r); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

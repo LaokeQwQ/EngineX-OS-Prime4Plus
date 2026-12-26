@@ -2,7 +2,6 @@ package broadcast
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -39,10 +38,6 @@ func fakeAACEnc(mode string, args []string) int {
 		if mode == "missing" {
 			fmt.Fprintln(os.Stderr, "enginex-aacenc: no stock AAC encoder: libavcodec.so.58: cannot open shared object file: No such file or directory")
 			return 3
-		}
-		if mode == "hang-check" {
-			time.Sleep(30 * time.Second)
-			return 0
 		}
 		return 0
 	}
@@ -92,8 +87,8 @@ type encoderStarts struct{ dir string }
 func newEncoderStarts(t *testing.T) *encoderStarts { return &encoderStarts{dir: t.TempDir()} }
 
 func (e *encoderStarts) command(mode string) encoderCommand {
-	return func(ctx context.Context, args ...string) (*exec.Cmd, error) {
-		cmd := exec.CommandContext(ctx, os.Args[0], args...)
+	return func(args ...string) (*exec.Cmd, error) {
+		cmd := exec.Command(os.Args[0], args...)
 		cmd.Env = append(os.Environ(), "ENGINEX_FAKE_AACENC="+mode, "ENGINEX_FAKE_AACENC_DIR="+e.dir)
 		return cmd, nil
 	}

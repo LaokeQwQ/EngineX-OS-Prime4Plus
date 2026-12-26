@@ -44,9 +44,7 @@ type pipeline struct {
 	input       [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
 	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
 	inHead      int
-	inBase      int64  // frame index of p.input[c][0]
 	kept        int    // answered frames whose input is kept all the same: from the first queued placeholder on (dropPlaceholders)
-	zeroFrom    int64  // first frame index queued via queueZero (-1 when unused)
 	returned    int64  // frames the renderer returned
 	cur, in     []byte // the renderer reply, Engine block being received
 	want        int    // its payload size
@@ -98,7 +96,7 @@ var maxInFlight = 60.0
 const maxInFlightBytes = 24 << 20
 
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true, zeroFrom: -1, endedCh: make(chan struct{}), resumeGen: 1}
+	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{}), resumeGen: 1}
 	p.room, p.more = sync.NewCond(&p.mu), sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
@@ -260,9 +258,6 @@ func (p *pipeline) queueZero(n int) {
 	if n <= 0 {
 		return
 	}
-	if p.zeroFrom < 0 {
-		p.zeroFrom = p.returned
-	}
 	p.compact()
 	p.compactInput()
 	p.follow(n, true)
@@ -332,24 +327,9 @@ func (p *pipeline) inFlight() int {
 }
 
 // compactInput drops the answered frames from the front of the kept input, as compact does for the planes.
-// Under aac2 (once queueZero has started), input frames are retained until covering AAC packets have
-// actually been written to the hook socket so mid-stream fallback can re-separate any uncovered tail.
 func (p *pipeline) compactInput() {
 	drop := p.inHead - p.kept*4
 	if drop <= 0 || len(p.input) == 0 {
-		return
-	}
-	if p.zeroFrom >= 0 && p.aac != nil {
-		covered := max(p.zeroFrom, p.aac.sentEnd())
-		if covered < p.returned {
-			if covered <= p.inBase {
-				drop = 0
-			} else {
-				drop = min(drop, int((covered-p.inBase)*4))
-			}
-		}
-	}
-	if drop <= 0 {
 		return
 	}
 	switch n := len(p.input[0]); {
@@ -357,13 +337,11 @@ func (p *pipeline) compactInput() {
 		for c := range p.input {
 			p.input[c] = p.input[c][:0]
 		}
-		p.inBase += int64(drop / 4)
 		p.inHead = 0
 	case drop >= n/2:
 		for c := range p.input {
 			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][drop:])]
 		}
-		p.inBase += int64(drop / 4)
 		p.inHead -= drop
 	}
 }
@@ -386,8 +364,6 @@ func (p *pipeline) needsEngineFrameForAAC() bool {
 }
 
 // waitRoom holds the uploader's reader, and so Engine, while maxInFlight seconds are with the renderer.
-// Once the check-window hold releases, queued frames must still be delivered to Engine so the hook
-// receives its first encoder frame and can emit its "V"/"F" verdict without circular-wait deadlock.
 func (p *pipeline) waitRoom() {
 	p.mu.Lock()
 	for !p.closed && p.local == nil && !p.ended && p.eng.SampleRate > 0 && p.inFlightFull() && !p.needsEngineFrameForAAC() {
@@ -555,8 +531,7 @@ func (p *pipeline) failed() bool {
 // goLocal hands the rest of the session to the deck's own separator (#197 round 4): the renderer failed or stalled
 // mid-way. The frames it still owes, and everything Engine sends from now on, are separated on the deck; the stems
 // Engine has so far stay the renderer's. It returns the first frame the deck separates, or false when it cannot
-// (nothing to continue, Engine already has everything, uncovered aac2 zero frames already reached Engine, or a
-// stream the deck's separator does not take).
+// (nothing to continue, Engine already has everything, or a stream the deck's separator does not take).
 func (p *pipeline) goLocal() (int64, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -564,32 +539,6 @@ func (p *pipeline) goLocal() (int64, bool) {
 	if p.local != nil || p.ended || p.err != nil || p.maxBlock == 0 || ch < 1 || ch > 2 || !(rate >= 8000 && rate <= 192000) ||
 		p.nplanes != 0 && p.nplanes != 4*ch {
 		return 0, false
-	}
-	if p.zeroFrom >= 0 {
-		covered := p.zeroFrom
-		if p.aac != nil {
-			covered = max(covered, p.aac.sentEnd())
-		}
-		if p.eng.FramesOut > covered {
-			// Uncovered zero placeholder frames were already written to Engine; falling back would
-			// leave a silent audio hole in the saved .stems file.
-			return 0, false
-		}
-		if covered < p.returned {
-			rewindTo := max(p.eng.FramesOut, covered)
-			if rewindTo < p.inBase || len(p.input) != ch {
-				return 0, false
-			}
-			dropFrames := int(p.returned - rewindTo)
-			if dropFrames > p.queued() {
-				return 0, false
-			}
-			for i := range p.planes {
-				p.planes[i] = p.planes[i][:len(p.planes[i])-dropFrames*4]
-			}
-			p.returned = rewindTo
-			p.inHead = int((rewindTo - p.inBase) * 4)
-		}
 	}
 	if p.nplanes == 0 { // the renderer stopped before it said how wide its replies are: the deck says it now
 		if p.greeted {
@@ -936,7 +885,7 @@ func (p *pipeline) fromEngineGen(b []byte) ([]byte, uint64, error) {
 			if p.eng.Channels <= 0 {
 				return 0, fmt.Errorf("stems pipeline: missing input channels")
 			}
-			n, err := count(f, "numSamples", p.maxBlock)
+			n, err := count(f, "numSamples", int64(p.maxBlock))
 			if err != nil {
 				return 0, err
 			}
@@ -944,7 +893,7 @@ func (p *pipeline) fromEngineGen(b []byte) ([]byte, uint64, error) {
 			if p.input == nil {
 				p.input = make([][]byte, p.eng.Channels)
 			}
-			p.in, p.inGot, p.inWant = p.in[:0], 0, n*p.eng.Channels*4
+			p.in, p.inGot, p.inWant = p.in[:0], 0, int(n)*p.eng.Channels*4
 			if p.inWant == 0 {
 				if p.local == nil {
 					p.blocks++
@@ -998,9 +947,6 @@ func (p *pipeline) Write(b []byte) (int, error) {
 		v, ok := f["returnFrames"]
 		if !ok {
 			if c, has := f["numReturnChannels"]; has {
-				if p.nplanes != 0 {
-					return 0, fmt.Errorf("stems pipeline: duplicate numReturnChannels %q", c)
-				}
 				n, err := strconv.Atoi(c)
 				if err != nil || n <= 0 || n > 64 || n%4 != 0 || p.eng.Channels <= 0 || n != 4*p.eng.Channels {
 					return 0, fmt.Errorf("stems pipeline: bad numReturnChannels %q", c)
@@ -1026,10 +972,11 @@ func (p *pipeline) Write(b []byte) (int, error) {
 			}
 			return 0, nil
 		}
-		n, err := count(f, "returnFrames", 1<<20)
+		n64, err := count(f, "returnFrames", 1<<20)
 		if err != nil || p.nplanes == 0 || !(p.started || p.done) {
 			return 0, fmt.Errorf("stems pipeline: unexpected returnFrames %q", v)
 		}
+		n := int(n64)
 		if p.ended && n > 0 {
 			return 0, fmt.Errorf("stems pipeline: %d frames returned after every frame was back", n)
 		}

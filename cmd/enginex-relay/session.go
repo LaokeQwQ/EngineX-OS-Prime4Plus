@@ -1,12 +1,9 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"log"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
@@ -252,18 +249,8 @@ func (st *sessionStore) update(token string, fn func(*session)) bool {
 }
 
 func (st *sessionStore) janitor() {
-	st.janitorCtx(context.Background())
-}
-
-func (st *sessionStore) janitorCtx(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
 	for i := 0; ; i++ {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+		time.Sleep(2 * time.Second)
 		st.mu.Lock()
 		if i%30 != 0 {
 			st.flushLocked()
@@ -291,45 +278,18 @@ func (st *sessionStore) janitorCtx(ctx context.Context) {
 }
 
 func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".relay-*.tmp")
-	if err != nil {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, mode); err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return os.Rename(tmp, path)
 }
 
 var (
-	errSessionGone = errors.New("会话已过期，请在碟机上重新生成二维码")
+	errSessionGone = newErr("err.sessionGone")
 	// errSessionDone: another request (double tap, browser prefetch) already
 	// finished this login. Callers show success and change nothing (#12).
-	errSessionDone = errors.New("这次登录已经完成")
+	errSessionDone = newErr("err.sessionDone")
 )
 
 // complete commits a login result only while its QR is live, for its provider,
@@ -384,7 +344,7 @@ func (st *sessionStore) replace(token, provider string, syncConfig func(trusted 
 func (st *sessionStore) completeDeezer(token, userID, arl string, syncConfig func(bool) error) error {
 	err := st.complete(token, "deezer", syncConfig, func(s *session) { s.Deezer = &deezerInfo{UserID: userID, ARL: arl} })
 	if err == errSessionGone || err == errSessionDone {
-		return errors.New("Deezer 会话已过期或已完成，请重新扫码")
+		return newErr("err.dzSessionGone")
 	}
 	return err
 }

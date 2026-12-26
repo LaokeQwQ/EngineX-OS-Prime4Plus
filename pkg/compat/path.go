@@ -57,14 +57,6 @@ func NewResolver(root string) (*Resolver, error) {
 
 func canonical(s string) string { return norm.NFC.String(cases.Fold().String(norm.NFC.String(s))) }
 
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func hasWindowsDrivePrefix(s string) bool {
-	return len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' && (len(s) == 2 || s[2] == '/')
-}
-
 // CleanRelative accepts Pioneer volume-absolute paths, but rejects traversal.
 func CleanRelative(s string) (string, error) {
 	s = strings.ReplaceAll(s, "\\", "/")
@@ -77,14 +69,22 @@ func CleanRelative(s string) (string, error) {
 		}
 	}
 	s = strings.TrimLeft(s, "/")
-	if hasWindowsDrivePrefix(s) {
-		return "", fmt.Errorf("invalid volume path %q", s)
-	}
 	s = path.Clean(s)
-	if s == "." || hasWindowsDrivePrefix(s) {
+	if s == "." || hasDriveLetter(s) {
 		return "", fmt.Errorf("invalid volume path %q", s)
 	}
 	return s, nil
+}
+
+// hasDriveLetter reports a Windows drive prefix ("C:/Music", "c:Music"). A colon later in a
+// name is an ordinary character: macOS shows a "/" in a title as ":" on disk, so an export
+// made there holds "Music/Title:Part.mp3", and refusing it aborted the whole import (#417).
+func hasDriveLetter(s string) bool {
+	if len(s) < 2 || s[1] != ':' {
+		return false
+	}
+	c := s[0] | 0x20
+	return c >= 'a' && c <= 'z'
 }
 
 // Resolve builds a per-directory case/NFC index lazily. It reads directory

@@ -112,12 +112,19 @@ func main() {
 	tunnelCtx, tunnelCancel := context.WithCancel(context.Background())
 	defer tunnelCancel()
 	if autoTunnel {
-		go runQuickTunnelSupervised(tunnelCtx, *listen, *stateDir, func(url string) {
-			s.setPublicURL(url)
-			log.Printf("enginex-relay quick tunnel active: %s", url)
-		}, func(err error) {
-			log.Printf("enginex-relay quick tunnel error: %v", err)
-		})
+		go func() {
+			u, err := startQuickTunnel(tunnelCtx, *listen, *stateDir, func(url string) {
+				s.setPublicURL(url)
+				log.Printf("enginex-relay quick tunnel active: %s", url)
+			})
+			if err != nil && tunnelCtx.Err() == nil {
+				log.Printf("enginex-relay quick tunnel error: %v", err)
+				return
+			}
+			if u != "" {
+				s.setPublicURL(u)
+			}
+		}()
 	}
 
 	srv := &http.Server{
@@ -125,9 +132,8 @@ func main() {
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    16384,
 	}
-	go s.sessions.janitorCtx(tunnelCtx)
+	go s.sessions.janitor()
 	go func() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)

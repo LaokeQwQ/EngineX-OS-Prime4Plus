@@ -204,20 +204,26 @@ func PeekMP3StartOffset(br *bufio.Reader) int {
 	if len(hdr) < 4 {
 		return 0
 	}
+	if _, ok := decodeMPEGHeader(binary.BigEndian.Uint32(hdr)); !ok {
+		return peekJunkTagSkip(br)
+	}
 	f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(hdr))
 	if !ok || f.layer != 3 {
 		return 0
 	}
+	crcProtected := binary.BigEndian.Uint32(hdr)&0x10000 == 0
 	frame, _ := br.Peek(f.frameSize)
 	if len(frame) < f.frameSize {
 		return 0
 	}
-	p := 4 + f.sideInfo
-	if p+8 > len(frame) {
-		return 0
-	}
-	tag := string(frame[p : p+4])
-	if tag != "Xing" && tag != "Info" {
+	p, _, ok := findXingInfo(frame, f, crcProtected)
+	if !ok {
+		// FFmpeg's mp3_parse_vbri_tag: a version-1 VBRI header with a frame or byte count makes the demuxer seek past
+		// the whole frame, so Engine never decodes it (stock lavf58 measured, offset-engine H2). Without this the
+		// analyzer's grid sits one frame late on Fraunhofer VBR files.
+		if _, ok := findVBRI(frame, f, crcProtected); ok {
+			return f.spf
+		}
 		return 0
 	}
 	flags := binary.BigEndian.Uint32(frame[p+4 : p+8])
@@ -276,7 +282,7 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 	if size < 4 {
 		return MP3Info{}, errors.New("mp3: file too short")
 	}
-	off, err := SkipID3Seeker(r, size)
+	off, err := SkipID3SeekerNoPadding(r, size)
 	if err != nil {
 		return MP3Info{}, err
 	}
@@ -299,14 +305,14 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 		return MP3Info{}, err
 	}
 	if f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(firstHdr[:])); ok && f.layer == 3 && off+int64(f.frameSize) <= size {
+		info.CRCProtected = binary.BigEndian.Uint32(firstHdr[:])&0x10000 == 0
 		frame := make([]byte, f.frameSize)
 		copy(frame, firstHdr[:])
 		if _, err := io.ReadFull(r, frame[4:]); err != nil {
 			return MP3Info{}, err
 		}
-		p := 4 + f.sideInfo
-		if p+8 <= len(frame) && (string(frame[p:p+4]) == "Xing" || string(frame[p:p+4]) == "Info") {
-			tag := string(frame[p : p+4])
+		p, tag, foundTag := findXingInfo(frame, f, info.CRCProtected)
+		if foundTag {
 			isCBR := tag == "Info"
 			flags := binary.BigEndian.Uint32(frame[p+4 : p+8])
 			p += 8
@@ -361,6 +367,9 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 					info.LAMEApplied = true
 					lameSkip = info.EncoderDelay + lameDecoderPad
 				}
+				if p+36 <= len(frame) {
+					info.TagCRC = lameTagCRC(frame, p)
+				}
 			}
 			if frames != 0 || headerFilesize != 0 {
 				info.HasXing = true
@@ -375,10 +384,10 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 					vbrKbps = computeVBRKbps(audioBytes, frames, f.spf, f.sampleRate)
 				}
 			}
-		} else if len(frame) >= 36+26 && string(frame[36:40]) == "VBRI" {
-			version := binary.BigEndian.Uint16(frame[40:42])
-			vbriBytes := uint64(binary.BigEndian.Uint32(frame[46:50]))
-			vbriFrames := uint64(binary.BigEndian.Uint32(frame[50:54]))
+		} else if vbriPos, ok := findVBRI(frame, f, info.CRCProtected); ok {
+			version := binary.BigEndian.Uint16(frame[vbriPos+4 : vbriPos+6])
+			vbriBytes := uint64(binary.BigEndian.Uint32(frame[vbriPos+10 : vbriPos+14]))
+			vbriFrames := uint64(binary.BigEndian.Uint32(frame[vbriPos+14 : vbriPos+18]))
 			minFrame := uint64(minMPEGFrameSize(f.lsf, f.layer, f.sampleRate))
 			actualAudioSize := uint64(0)
 			if size > off {
@@ -392,6 +401,7 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 				vbriBytes >= vbriFrames*minFrame &&
 				uint64(vbriFrames)*uint64(f.spf)/uint64(f.sampleRate) <= 1e7 {
 				info.Tag = "VBRI"
+				info.VBRIDelay = int(binary.BigEndian.Uint16(frame[vbriPos+6 : vbriPos+8]))
 				vbrFrame = f
 				frames = uint32(vbriFrames)
 				vbrKbps = computeVBRKbps(vbriBytes, frames, f.spf, f.sampleRate)
@@ -436,6 +446,14 @@ func ReadMP3(r io.ReadSeeker, size int64) (MP3Info, error) {
 			}
 			h2 := binary.BigEndian.Uint32(win[next : next+4])
 			if _, ok2 := decodeMPEGHeader(h2); ok2 && (h1&mp3Mask) == (h2&mp3Mask) {
+				if i > 0 && info.Tag == "" {
+					info.JunkBytes = i
+					if t := frameTagWithCRC(win[i:next], f1, info.CRCProtected); t != "" {
+						info.JunkTag = t // the resync lands on the tag frame: FFmpeg decodes it as (silent) audio
+					} else if t := skippedTag(win[:i]); t != "" {
+						info.JunkTag, info.JunkTagSkipped = t, true // the resync skipped a tag frame whose header differs
+					}
+				}
 				return finalizeMP3Info(info, f1, vbrKbps, xingSkip, lameSkip, frames, size), nil
 			}
 		} else if i == 0 && off+int64(next) == size {
@@ -530,6 +548,10 @@ func finalizeMP3Info(info MP3Info, audio mpegHeader, vbrKbps, xingSkip, lameSkip
 			info.Duration = float64(info.Samples) / float64(audio.sampleRate)
 		}
 	}
+	info.TagFrameSamples = 0
+	if info.HasXing || info.Tag == "VBRI" {
+		info.TagFrameSamples = audio.spf // the tag frame has the stream's MPEG version, so its frame length
+	}
 	info.StartOffsetSamples = xingSkip + lameSkip
 	if info.LAMEApplied && !strings.HasPrefix(info.Encoder, "LAME") {
 		info.RekordboxOffsetSamples = lameSkip
@@ -544,4 +566,136 @@ func finalizeMP3Info(info MP3Info, audio mpegHeader, vbrKbps, xingSkip, lameSkip
 		}
 	}
 	return info
+}
+
+// lameTagCRC checks the 16-bit tag CRC at ext+34 of a Xing/Info frame. LAME covers every byte before the CRC field;
+// FFmpeg's mp3enc covers a fixed 190 bytes (with the field still zero), which differs for mono and MPEG-2 frames.
+func lameTagCRC(frame []byte, ext int) string {
+	stored := binary.BigEndian.Uint16(frame[ext+34 : ext+36])
+	if crc16ARC(frame[:ext+34], 0) == stored {
+		return "valid"
+	}
+	if len(frame) >= 190 {
+		var buf [190]byte
+		copy(buf[:], frame[:190])
+		if ext+36 <= 190 {
+			buf[ext+34], buf[ext+35] = 0, 0
+		}
+		if crc16ARC(buf[:], 0) == stored {
+			return "valid190"
+		}
+	}
+	return "invalid"
+}
+
+// crc16ARC is CRC-16/ARC (polynomial 0xA001 reflected), the LAME tag CRC.
+func crc16ARC(b []byte, crc uint16) uint16 {
+	for _, c := range b {
+		crc ^= uint16(c)
+		for i := 0; i < 8; i++ {
+			if crc&1 != 0 {
+				crc = crc>>1 ^ 0xA001
+			} else {
+				crc >>= 1
+			}
+		}
+	}
+	return crc
+}
+
+// skippedTag returns the tag of a Layer III tag frame that starts inside the skipped bytes b, or "".
+func skippedTag(b []byte) string {
+	for j := 0; j+4 <= len(b); j++ {
+		f, ok := decodeMPEGHeader(binary.BigEndian.Uint32(b[j:]))
+		if !ok || f.layer != 3 {
+			continue
+		}
+		end := min(len(b), j+f.frameSize)
+		if t := frameTag(b[j:end], f); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// frameTag returns "Xing", "Info" or "VBRI" when the Layer III frame (starting at frame[0]) carries that tag.
+func frameTag(frame []byte, f mpegHeader) string {
+	return frameTagWithCRC(frame, f, false)
+}
+
+func frameTagWithCRC(frame []byte, f mpegHeader, crcProtected bool) string {
+	if f.layer != 3 {
+		return ""
+	}
+	if _, tag, ok := findXingInfo(frame, f, crcProtected); ok {
+		return tag
+	}
+	if _, ok := findVBRI(frame, f, crcProtected); ok {
+		return "VBRI"
+	}
+	return ""
+}
+
+func findXingInfo(frame []byte, f mpegHeader, crcProtected bool) (int, string, bool) {
+	positions := []int{4 + f.sideInfo}
+	if crcProtected {
+		positions = append(positions, 4+2+f.sideInfo)
+	}
+	for _, p := range positions {
+		if p+8 <= len(frame) {
+			tag := string(frame[p : p+4])
+			if tag == "Xing" || tag == "Info" {
+				return p, tag, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func findVBRI(frame []byte, f mpegHeader, crcProtected bool) (int, bool) {
+	positions := []int{36}
+	if crcProtected {
+		positions = append(positions, 38)
+	}
+	for _, p := range positions {
+		if p+26 <= len(frame) && string(frame[p:p+4]) == "VBRI" && binary.BigEndian.Uint16(frame[p+4:p+6]) == 1 &&
+			(binary.BigEndian.Uint32(frame[p+10:p+14]) != 0 || binary.BigEndian.Uint32(frame[p+14:p+18]) != 0) {
+			return p, true
+		}
+	}
+	return 0, false
+}
+
+// peekJunkTagSkip handles junk before the first frame within the reader's buffer: FFmpeg's resync accepts the first
+// frame whose header matches the next one (MP3_MASK) and skips a tag frame whose header differs, so Engine never
+// decodes it, while go-mp3 does. It returns that tag frame's samples, or 0 (no junk tag frame, or the resync lands
+// on the tag frame and Engine decodes it as silent audio too).
+func peekJunkTagSkip(br *bufio.Reader) int {
+	win, _ := br.Peek(br.Size())
+	for i := 0; i+4 <= len(win); i++ {
+		h1 := binary.BigEndian.Uint32(win[i:])
+		f1, ok := decodeMPEGHeader(h1)
+		if !ok {
+			continue
+		}
+		next := i + f1.frameSize
+		if next+4 > len(win) {
+			return 0
+		}
+		h2 := binary.BigEndian.Uint32(win[next:])
+		if _, ok2 := decodeMPEGHeader(h2); !ok2 || h1&mp3Mask != h2&mp3Mask {
+			continue
+		}
+		if frameTag(win[i:next], f1) != "" {
+			return 0
+		}
+		for j := 0; j+4 <= i; j++ {
+			fj, ok := decodeMPEGHeader(binary.BigEndian.Uint32(win[j:]))
+			if ok && fj.layer == 3 && frameTag(win[j:min(i, j+fj.frameSize)], fj) != "" {
+				return fj.spf
+			}
+		}
+		return 0
+	}
+	return 0
 }

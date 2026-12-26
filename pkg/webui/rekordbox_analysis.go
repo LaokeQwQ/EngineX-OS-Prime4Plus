@@ -28,6 +28,7 @@ import (
 	"github.com/Cd1s/EngineX-OS/internal/smbclient"
 	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
+	"github.com/Cd1s/EngineX-OS/pkg/offsetengine"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/rekordbox"
 )
@@ -38,6 +39,10 @@ var rbxAnalysisDir = "/run/enginex-rbx-analysis-v3"
 var (
 	rbxCacheMu              sync.Mutex
 	rbxCacheSeq             uint64
+	rbxCacheUsageDir        string
+	rbxCacheUsageBytes      int64
+	rbxCacheScannedAt       time.Time
+	rbxMaintenanceQueued    bool  // protected by rbxCacheMu
 	rbxCacheOrder                 = map[string]uint64{}
 	rbxAnalysisCacheBudget  int64 = 32 << 20 // aggregate cap across /run/enginex-rbx-analysis-v3
 	rbxAnalysisCacheMinFree int64 = 16 << 20 // free-space floor on /run tmpfs
@@ -121,17 +126,21 @@ func rbxTouchAnalysis(id int64) {
 	if id <= 0 {
 		return
 	}
-	rbxCacheMu.Lock()
-	defer rbxCacheMu.Unlock()
-	rbxNoteCacheTouchLocked(id)
+	// The evictor sorts by file mtime first. Playback can update it without
+	// waiting behind another track's cache scan or publication.
 	now := time.Now()
 	_ = os.Chtimes(rbxAnalysisPath(id), now, now)
 }
 
-func rbxScanCacheLocked(dir string) ([]*rbxCacheGroup, int64) {
+var rbxScanCache = rbxScanCacheLocked
+
+func rbxScanCacheLocked(dir string) ([]*rbxCacheGroup, int64, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, 0, nil
+	}
 	if err != nil {
-		return nil, 0
+		return nil, 0, err
 	}
 	type replayEntry struct {
 		name string
@@ -173,7 +182,13 @@ func rbxScanCacheLocked(dir string) ([]*rbxCacheGroup, int64) {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		full := filepath.Join(dir, name)
@@ -208,66 +223,88 @@ func rbxScanCacheLocked(dir string) ([]*rbxCacheGroup, int64) {
 	}
 
 	namesDir := filepath.Join(dir, "names")
-	if sizeDirs, err := os.ReadDir(namesDir); err == nil {
-		for _, sd := range sizeDirs {
-			if !sd.IsDir() {
+	sizeDirs, err := os.ReadDir(namesDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, 0, err
+	}
+	for _, sd := range sizeDirs {
+		if !sd.IsDir() {
+			continue
+		}
+		sdPath := filepath.Join(namesDir, sd.Name())
+		files, err := os.ReadDir(sdPath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(files) == 0 {
+			_ = os.Remove(sdPath)
+			continue
+		}
+		for _, f := range files {
+			if !f.Type().IsRegular() || strings.HasSuffix(f.Name(), ".tmp") {
 				continue
 			}
-			sdPath := filepath.Join(namesDir, sd.Name())
-			files, err := os.ReadDir(sdPath)
+			info, err := f.Info()
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
+				return nil, 0, err
+			}
+			if !info.Mode().IsRegular() {
 				continue
 			}
-			if len(files) == 0 {
-				_ = os.Remove(sdPath)
+			full := filepath.Join(sdPath, f.Name())
+			b, err := os.ReadFile(full)
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			for _, f := range files {
-				if !f.Type().IsRegular() || strings.HasSuffix(f.Name(), ".tmp") {
-					continue
-				}
-				info, err := f.Info()
-				if err != nil || !info.Mode().IsRegular() {
-					continue
-				}
-				full := filepath.Join(sdPath, f.Name())
-				if b, err := os.ReadFile(full); err == nil {
-					if parsedID, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); perr == nil && parsedID > 0 {
-						if g := idGroups[parsedID]; g != nil {
-							addFile(g, full, info, true)
-							continue
-						}
-					}
-				}
-				g := &rbxCacheGroup{
-					key:   "name:" + sd.Name() + "/" + f.Name(),
-					paths: []string{full},
-					size:  info.Size(),
-					mtime: info.ModTime(),
-				}
-				groups = append(groups, g)
-				totalBytes += info.Size()
+			if err != nil {
+				return nil, 0, err
 			}
+			if parsedID, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); perr == nil && parsedID > 0 {
+				if g := idGroups[parsedID]; g != nil {
+					addFile(g, full, info, true)
+					continue
+				}
+			}
+			g := &rbxCacheGroup{
+				key:   "name:" + sd.Name() + "/" + f.Name(),
+				paths: []string{full},
+				size:  info.Size(),
+				mtime: info.ModTime(),
+			}
+			groups = append(groups, g)
+			totalBytes += info.Size()
 		}
 	}
-	return groups, totalBytes
+	return groups, totalBytes, nil
 }
 
-func rbxEvictGroupLocked(g *rbxCacheGroup) {
+func rbxEvictGroupLocked(g *rbxCacheGroup) bool {
+	removed := true
 	for _, p := range g.paths {
 		if strings.HasSuffix(p, ".bin") {
-			_ = os.Remove(p)
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				removed = false
+			}
 		}
 	}
 	for _, p := range g.paths {
 		if !strings.HasSuffix(p, ".bin") {
-			_ = os.Remove(p)
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				removed = false
+			}
 			if parent := filepath.Dir(p); filepath.Base(filepath.Dir(parent)) == "names" {
 				_ = os.Remove(parent)
 			}
 		}
 	}
 	delete(rbxCacheOrder, g.key)
+	return removed
 }
 
 // rbxLoadedProvider lists the gateway tracks loaded on a deck; the cache never evicts them
@@ -292,23 +329,75 @@ func (g *tidalGateway) rbxLoadedIDs() map[int64]bool {
 	return loaded
 }
 
+// Called under rbxCacheMu. Unknown free space never licenses a write or eviction.
+func rbxCacheFree(need int64) (fits, known bool) {
+	if rbxAnalysisCacheMinFree <= 0 || rbxAnalysisFreeBytes == nil {
+		return true, true
+	}
+	free, ok := rbxAnalysisFreeBytes(rbxAnalysisDir)
+	return ok && free >= rbxAnalysisCacheMinFree && need <= free-rbxAnalysisCacheMinFree, ok
+}
+
+// Replacements and failed writes are charged conservatively: the hook can keep
+// a hard link to the previous .perf inode. Only a scan can safely refund it.
+func rbxReserveAccountedLocked(need int64) bool {
+	if need <= 0 || rbxCacheUsageDir != rbxAnalysisDir ||
+		rbxAnalysisCacheBudget > 0 && need > rbxAnalysisCacheBudget-rbxCacheUsageBytes {
+		return false
+	}
+	if fits, _ := rbxCacheFree(need); !fits {
+		return false
+	}
+	rbxCacheUsageBytes += need
+	return true
+}
+
+// A succession of cache-hit loads may never run another publisher. When an
+// edit needs space, reconcile once off the request path so a later load can
+// actually retry. No per-track queue, timer, or network session is retained.
+// Caller holds rbxCacheMu. The worker does not consume the pending fingerprint.
+func rbxQueueMaintenanceLocked(keepID, need int64) {
+	if rbxMaintenanceQueued || (rbxAnalysisCacheBudget > 0 && need > rbxAnalysisCacheBudget) {
+		return
+	}
+	rbxMaintenanceQueued = true
+	dir := rbxAnalysisDir
+	rbxAnalysisJobs.Add(1)
+	go func() {
+		defer rbxAnalysisJobs.Done()
+		rbxCacheMu.Lock()
+		defer rbxCacheMu.Unlock()
+		rbxMaintenanceQueued = false
+		if rbxAnalysisDir == dir && rbxTrimAnalysisCacheLocked(keepID, need) {
+			rbxCacheUsageBytes -= need // this worker never publishes the bytes
+		}
+	}()
+}
+
 func rbxTrimAnalysisCacheLocked(keepID int64, needBytes int64) bool {
 	budget := rbxAnalysisCacheBudget
-	minFree := rbxAnalysisCacheMinFree
-	freeFn := rbxAnalysisFreeBytes
-
-	groups, totalBytes := rbxScanCacheLocked(rbxAnalysisDir)
-	overBudget := func() bool {
-		return budget > 0 && totalBytes+needBytes > budget
+	if needBytes < 0 || (budget > 0 && needBytes > budget) {
+		return false
 	}
-	shortFree := func() bool {
-		if minFree <= 0 || freeFn == nil {
-			return false
-		}
-		free, ok := freeFn(rbxAnalysisDir)
-		return ok && free-needBytes < minFree
+	now := time.Now()
+	const reconcileInterval = 30 * time.Second
+	if now.Sub(rbxCacheScannedAt) < reconcileInterval && rbxReserveAccountedLocked(needBytes) {
+		return true
 	}
-	if !overBudget() && !shortFree() {
+	groups, totalBytes, err := rbxScanCache(rbxAnalysisDir)
+	if err != nil {
+		rbxCacheUsageDir = ""
+		return false
+	}
+	free, known := rbxCacheFree(needBytes)
+	if !known {
+		return false
+	}
+	fitsBudget := func() bool { return budget <= 0 || needBytes <= budget-totalBytes }
+	rbxCacheUsageDir, rbxCacheScannedAt = rbxAnalysisDir, now
+	defer func() { rbxCacheUsageBytes = totalBytes }()
+	if free && fitsBudget() {
+		totalBytes += needBytes
 		return true
 	}
 
@@ -341,14 +430,25 @@ func rbxTrimAnalysisCacheLocked(keepID int64, needBytes int64) bool {
 			strings.Compare(a.key, b.key),
 		)
 	})
+	// Reclaim a small batch under sustained budget pressure to avoid a scan per insertion.
+	var headroom int64
+	if needBytes > 0 && !fitsBudget() && needBytes <= budget {
+		headroom = min(budget/16, budget-needBytes)
+	}
 	for _, g := range evictable {
-		if !overBudget() && !shortFree() {
+		if !known || (fitsBudget() && free && (headroom == 0 || needBytes <= budget-headroom-totalBytes)) {
 			break
 		}
-		rbxEvictGroupLocked(g)
-		totalBytes -= g.size
+		if rbxEvictGroupLocked(g) {
+			totalBytes -= g.size
+		}
+		free, known = rbxCacheFree(needBytes)
 	}
-	return !overBudget() && !shortFree()
+	if !known || !free || !fitsBudget() {
+		return false
+	}
+	totalBytes += needBytes
+	return true
 }
 
 // DropStaleRekordboxAnalysis empties the cache another build of stream-sync left: /run
@@ -370,6 +470,8 @@ func DropStaleRekordboxAnalysis(build string) {
 		}
 	}
 	clear(rbxCacheOrder)
+	rbxCacheUsageDir = ""
+	rbxCacheScannedAt = time.Time{}
 	if build != "" && os.MkdirAll(rbxAnalysisDir, 0o755) == nil {
 		rbxWriteFileAtomic(stamp, []byte(build))
 	}
@@ -662,7 +764,6 @@ func rbxStoreAnalysisAs(id int64, t rekordbox.Track, a *rekordbox.Analysis, sour
 		_ = rbxWriteFileAtomic(out+".source", sourceBytes)
 	}
 	rbxNoteCacheTouchLocked(id)
-	rbxTrimAnalysisCacheLocked(id, 0)
 	rbxCacheMu.Unlock()
 
 	hot := 0
@@ -695,7 +796,6 @@ func rbxPublishAnalysis(out string, p enginedb.Performance, bpm float64, replay 
 		if !rbxWritePublishedLocked(out, id, binBytes, perfBytes) {
 			return false
 		}
-		rbxTrimAnalysisCacheLocked(id, 0)
 		return true
 	}
 	if os.MkdirAll(filepath.Dir(out), 0o755) != nil {
@@ -766,7 +866,6 @@ func rbxWriteCache(out string, b []byte) bool {
 	if id > 0 {
 		rbxNoteCacheTouchLocked(id)
 	}
-	rbxTrimAnalysisCacheLocked(id, 0)
 	return true
 }
 
@@ -792,7 +891,7 @@ func rbxCachedPerformance(b []byte) (p enginedb.Performance) {
 
 // Refresh only the editable sections. The original audio header supplies the
 // sample timeline again, so an AAC offset is never applied to an encoded grid.
-func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, id int64, tid uint32, rbPath string) {
+func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, id int64, tid uint32, rbPath string, manifest bool) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -872,6 +971,19 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 		rbxCacheMu.Lock()
 	}
 	defer rbxCacheMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	admit := func(need int64) bool {
+		if manifest {
+			if rbxReserveAccountedLocked(need) {
+				return true
+			}
+			rbxQueueMaintenanceLocked(id, need)
+			return false
+		}
+		return rbxTrimAnalysisCacheLocked(id, need)
+	}
 	if changed {
 		if gridChanged {
 			cached.Beats = p.Beats
@@ -907,7 +1019,6 @@ func (g *tidalGateway) rbxRefresh(ctx context.Context, link rbxLink, ip string, 
 	}
 	if rbxWriteFileAtomic(out+".source", rbxSourceStamp(next, fitted)) {
 		rbxNoteCacheTouchLocked(id)
-		rbxTrimAnalysisCacheLocked(id, 0)
 	}
 }
 
@@ -1050,18 +1161,14 @@ func (g *tidalGateway) rbxRefreshLoad(ctx context.Context, id int64) {
 	rbxMarkLoading()
 	ctx, cancel := context.WithTimeout(ctx, rbxPrefetchBudget)
 	defer cancel()
-	for !rbxSession.TryLock() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(10 * time.Millisecond):
-		}
+	if !rbxSession.TryLock() {
+		return
 	}
 	defer rbxSession.Unlock()
 	link, err := g.s.rbxDial(ctx, ip)
 	if err == nil {
 		defer link.Close()
-		g.rbxRefresh(ctx, link, ip, id, tid, "")
+		g.rbxRefresh(ctx, link, ip, id, tid, "", true)
 	}
 }
 
@@ -1080,7 +1187,7 @@ func (g *tidalGateway) rbxPrefetchOne(ctx context.Context, ip string, id int64, 
 		return false
 	}
 	if rbxAnalysisReady(id) {
-		g.rbxRefresh(ctx, link, ip, id, tid, "")
+		g.rbxRefresh(ctx, link, ip, id, tid, "", false)
 	} else {
 		g.rbxPrefetchTrack(ctx, link, ip, id, tid)
 	}
@@ -1179,7 +1286,7 @@ func rbxHeader(file string, t *rekordbox.Track) {
 }
 
 func rbxApplyHeader(t *rekordbox.Track, info compat.AudioInfo) {
-	t.SampleRate, t.StartOffsetSamples = info.SampleRate, info.RekordboxOffset()
+	t.SampleRate, t.StartOffsetSamples = info.SampleRate, offsetengine.RekordboxOffset(info)
 	if info.Duration > 0 {
 		t.Duration = info.Duration
 	}

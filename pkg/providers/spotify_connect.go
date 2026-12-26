@@ -181,7 +181,12 @@ func (p *Spotify) DownloadAudio(ctx context.Context, trackID, dstDir string) (st
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("spotify: audio request failed (%d)", resp.StatusCode)
 	}
-	if resp.ContentLength > maxSpotifyAudioBytes {
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<20+1))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > 256<<20 {
 		return "", errors.New("spotify: audio response too large")
 	}
 
@@ -195,36 +200,24 @@ func (p *Spotify) DownloadAudio(ctx context.Context, trackID, dstDir string) (st
 		audioKey = p.AudioKey
 	}
 
-	return streamSpotifyAudio(ctx, resp.Body, resp.ContentLength, audioKey, trackID, dstDir)
-}
-
-const maxSpotifyAudioBytes = 256 << 20
-
-// streamSpotifyAudio decrypts src (when key is non-empty) through AES-CTR into
-// a temporary file in dstDir using a 64 KiB buffer, stripping Spotify's leading
-// metadata page or 0xa7 header from the first chunk, then syncs, chmods 0644,
-// and atomically renames to spotify-<trackID>.ogg.
-func streamSpotifyAudio(ctx context.Context, src io.Reader, expectedLen int64, key []byte, trackID, dstDir string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	r := io.LimitReader(src, maxSpotifyAudioBytes+1)
-	if len(key) > 0 {
-		block, err := aes.NewCipher(key)
+	if len(audioKey) > 0 {
+		block, err := aes.NewCipher(audioKey)
 		if err != nil {
 			return "", err
 		}
-		r = cipher.StreamReader{S: cipher.NewCTR(block, spotifyIV), R: r}
+		stream := cipher.NewCTR(block, spotifyIV)
+		stream.XORKeyStream(body, body)
 	}
-	// 64 KiB holds the largest possible Ogg metadata page (27+255+255*255+4 = 65311 B)
-	// as well as the legacy 0xa7-byte header without buffering the full track in RAM.
-	buf := make([]byte, 64<<10)
-	n, readErr := io.ReadFull(r, buf)
-	if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-		return "", readErr
+
+	return writeSpotifyAudio(ctx, body, trackID, dstDir)
+}
+
+func writeSpotifyAudio(ctx context.Context, body []byte, trackID, dstDir string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	head := stripSpotifyOggHeader(buf[:n])
-	if len(head) < 4 || string(head[:4]) != "OggS" {
+	body = stripSpotifyOggHeader(body)
+	if len(body) < 4 || string(body[:4]) != "OggS" {
 		return "", errors.New("spotify: decrypted audio is not Ogg Vorbis")
 	}
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
@@ -243,38 +236,15 @@ func streamSpotifyAudio(ctx context.Context, src io.Reader, expectedLen int64, k
 		}
 	}()
 
-	if _, err := tmp.Write(head); err != nil {
-		_ = tmp.Close()
-		return "", err
-	}
-	total := int64(n)
-	if readErr == nil {
-		copied, copyErr := io.CopyBuffer(tmp, r, buf)
-		if copyErr != nil {
-			_ = tmp.Close()
-			return "", copyErr
-		}
-		total += copied
-	}
-	if total > maxSpotifyAudioBytes {
-		_ = tmp.Close()
-		return "", errors.New("spotify: audio response too large")
-	}
-	if expectedLen >= 0 && total != expectedLen {
-		_ = tmp.Close()
-		return "", errors.New("spotify: audio transfer interrupted")
-	}
-	if err := tmp.Sync(); err != nil {
+	if _, err := tmp.Write(body); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
+
 	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	if err := chmodFileMode(tmpName, 0o644); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmpName, finalPath); err != nil {
@@ -282,10 +252,6 @@ func streamSpotifyAudio(ctx context.Context, src io.Reader, expectedLen int64, k
 	}
 	tmpName = ""
 	return finalPath, nil
-}
-
-func writeSpotifyAudio(ctx context.Context, body []byte, trackID, dstDir string) (string, error) {
-	return streamSpotifyAudio(ctx, bytes.NewReader(body), -1, nil, trackID, dstDir)
 }
 
 // Validate the inner record before handing it to upstream's permissive parser.

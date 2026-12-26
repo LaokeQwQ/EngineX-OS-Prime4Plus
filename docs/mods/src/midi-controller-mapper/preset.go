@@ -20,7 +20,7 @@ type object = map[string]any
 var presetIDRE = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 var usbIDRE = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{4}$`)
 var validActions = map[string]bool{
-	"toggle_play": true, "hold_cue": true, "seek_forward": true, "seek_backward": true,
+	"select_deck": true, "toggle_play": true, "hold_cue": true, "seek_forward": true, "seek_backward": true,
 	"track_next": true, "track_prev": true, "loop_in": true, "loop_out": true,
 	"reloop_exit": true, "cycle_tempo_range": true, "toggle_keylock": true,
 	"toggle_vinyl_mode": true, "toggle_sync": true, "loop_halve": true,
@@ -187,6 +187,23 @@ func validatePreset(value any, declaration ...[]string) (object, error) {
 	if !ok || strings.TrimSpace(name) == "" {
 		return nil, modkit.Bad("preset 'name' must be a non-empty string")
 	}
+	if v, ok := data["ledFeedback"]; ok {
+		led := obj(v)
+		if led == nil {
+			return nil, modkit.Bad("ledFeedback must be an object")
+		}
+		if x, ok := led["supported"]; ok {
+			if b, ok := x.(bool); !ok || b {
+				return nil, modkit.Bad("hardware LED output is not supported")
+			}
+		}
+		if x, ok := led["mappings"]; ok {
+			if a, ok := x.([]any); !ok || len(a) > 0 {
+				return nil, modkit.Bad("hardware LED mappings are not supported")
+			}
+		}
+	}
+
 	if v := data["match"]; v != nil {
 		m := obj(v)
 		if m == nil {
@@ -261,6 +278,36 @@ func validatePreset(value any, declaration ...[]string) (object, error) {
 	if _, err := strictInt(get(ts, "cc", 29), "tempoSlider.cc", 0, 127); err != nil {
 		return nil, err
 	}
+	encoding := str(get(ts, "encoding", "cc7"))
+	if encoding != "cc7" && encoding != "cc14" && encoding != "pitchbend14" {
+		return nil, modkit.Bad("unknown tempoSlider encoding")
+	}
+	for _, k := range []string{"invert", "softTakeover"} {
+		if v, ok := ts[k]; ok {
+			if _, ok := v.(bool); !ok {
+				return nil, modkit.Bad("tempoSlider.%s must be boolean", k)
+			}
+		}
+	}
+	cc := integer(ts, "cc", 29)
+	if encoding == "cc14" && cc > 31 {
+		return nil, modkit.Bad("cc14 MSB must be 0..31")
+	}
+	for _, k := range []string{"msbCc", "lsbCc"} {
+		if v := ts[k]; v != nil {
+			n, err := strictInt(v, "tempoSlider."+k, 0, 127)
+			if err != nil {
+				return nil, err
+			}
+			if encoding == "pitchbend14" || k == "msbCc" && n != cc || k == "lsbCc" && (encoding != "cc14" || n != cc+32) {
+				return nil, modkit.Bad("tempoSlider.%s conflicts with encoding/cc", k)
+			}
+		}
+	}
+	if encoding == "pitchbend14" && ts["cc"] != nil {
+		return nil, modkit.Bad("pitchbend14 does not take a CC")
+	}
+
 	for _, field := range []struct {
 		key    string
 		lo, hi float64
@@ -271,9 +318,23 @@ func validatePreset(value any, declaration ...[]string) (object, error) {
 			}
 		}
 	}
+	if encoding == "cc14" {
+		for _, key := range []string{"scratchCc", "pitchBendCc"} {
+			if v := jog[key]; v != nil {
+				n := int(number(v))
+				if n == cc || n == cc+32 {
+					return nil, modkit.Bad("cc14 pair overlaps jog.%s", key)
+				}
+			}
+		}
+	}
+
 	controls := obj(data["controls"])
 	if len(controls) == 0 {
 		return nil, modkit.Bad("preset 'controls' must be a non-empty object")
+	}
+	if len(controls) > 256 {
+		return nil, modkit.Bad("at most 256 controls per preset")
 	}
 	var controlOrder []string
 	if len(declaration) != 0 {
@@ -291,9 +352,47 @@ func validatePreset(value any, declaration ...[]string) (object, error) {
 		if _, err := strictInt(get(spec, "number", -1), fmt.Sprintf("control '%s' number", name), 0, 127); err != nil {
 			return nil, err
 		}
+		if encoding == "cc14" && typ == "cc" {
+			n := integer(spec, "number", -1)
+			if n == cc || n == cc+32 {
+				return nil, modkit.Bad("cc14 pair overlaps control '%s'", name)
+			}
+		}
+
 		if !validActions[str(spec["action"])] {
 			return nil, modkit.Bad("control '%s' has unknown action '%s'", name, textValue(spec["action"]))
 		}
+		for k := range spec {
+			switch k {
+			case "type", "number", "label", "action", "encoding", "deck":
+			default:
+				return nil, modkit.Bad("control '%s' has unsupported field '%s'", name, k)
+			}
+		}
+		if label, ok := spec["label"]; ok {
+			if _, ok := label.(string); !ok {
+				return nil, modkit.Bad("control label must be a string")
+			}
+		}
+
+		action := str(spec["action"])
+		if (typ == "cc") != (action == "browse_scroll") {
+			return nil, modkit.Bad("control '%s' type does not support action", name)
+		}
+		if action == "select_deck" {
+			if _, err := strictInt(spec["deck"], "deck", 1, 4); err != nil {
+				return nil, err
+			}
+		} else if _, ok := spec["deck"]; ok {
+			return nil, modkit.Bad("deck is only valid on select_deck")
+		}
+		if v, ok := spec["encoding"]; ok {
+			enc := str(v)
+			if typ != "cc" || !validJogEncodings[enc] || enc == "cdj_continuous_velocity" {
+				return nil, modkit.Bad("invalid control encoding")
+			}
+		}
+
 	}
 	return data, nil
 }
@@ -312,7 +411,10 @@ func (f *mapper) loadPresets() {
 			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(folder, entry.Name()))
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			data, err := readPresetFile(filepath.Join(folder, entry.Name()))
 			var raw any
 			var controlOrder []string
 			var p object
@@ -353,4 +455,18 @@ func (f *mapper) currentPreset() object {
 func (f *mapper) userPresetsDir() string { return filepath.Join(f.env.State, "presets") }
 func (f *mapper) saveConfig() error {
 	return modkit.SaveJSON(filepath.Join(f.env.State, "config.json"), object{"enabled": f.enabled, "targetDeck": f.targetDeck, "presetId": f.presetID, "selectedDevice": f.selectedDevice})
+}
+
+func readPresetFile(path string) ([]byte, error) {
+	const maxBytes = 128 * 1024
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if len(b) > maxBytes {
+		return nil, fmt.Errorf("preset exceeds %d bytes", maxBytes)
+	}
+	return b, err
 }

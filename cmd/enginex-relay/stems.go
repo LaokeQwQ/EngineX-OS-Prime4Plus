@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -334,7 +333,6 @@ func (p *stemsProxy) engine(w http.ResponseWriter, r *http.Request) {
 
 	h := w.Header()
 	h.Set("Content-Type", "application/octet-stream")
-	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Stems-Protocol", stemsProtocol)
 	h.Set("Cache-Control", "no-store")
 	// Tell any buffering edge proxy (nginx) to pass bytes straight through.

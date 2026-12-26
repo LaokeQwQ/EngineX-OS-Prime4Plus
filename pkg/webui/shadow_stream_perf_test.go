@@ -141,7 +141,6 @@ func TestShadowStreamedRowLibrariesSkipStaleAndNonLibraryDirs(t *testing.T) {
 		{"", wantEXPF},
 	} {
 		req := httptest.NewRequest("GET", "/peer/decks/1/perf?key=am-k1"+tc.query, nil)
-		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "1")
 		w := httptest.NewRecorder()
 		s.peerPerfGet(w, req)
@@ -152,7 +151,6 @@ func TestShadowStreamedRowLibrariesSkipStaleAndNonLibraryDirs(t *testing.T) {
 
 	// /peer/decks/{n}/display also resolves streamed tracks stored in SD m.db.
 	dreq := httptest.NewRequest("GET", "/peer/decks/1/display?key=am-k1&detail=0", nil)
-	dreq.RemoteAddr = "192.168.1.20:1234"
 	dreq.SetPathValue("n", "1")
 	dw := httptest.NewRecorder()
 	s.peerDisplayGet(dw, dreq)
@@ -316,7 +314,6 @@ func TestShadowBuiltInStreamingDownloadFromSelectedDriveMDB(t *testing.T) {
 
 	for _, d := range own {
 		req := httptest.NewRequest("GET", "/peer/decks/"+strconv.Itoa(d.Deck)+"/perf?key="+d.Key+"&format=native", nil)
-		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", strconv.Itoa(d.Deck))
 		pw := httptest.NewRecorder()
 		s.peerPerfGet(pw, req)
@@ -580,7 +577,6 @@ func TestShadowStreamDisplayEmptyMetadataFallback(t *testing.T) {
 		s.shadow.own = []deckState{d}
 		s.shadow.mu.Unlock()
 		req := httptest.NewRequest("GET", "/peer/decks/1/display?key="+d.Key+"&detail=0", nil)
-		req.RemoteAddr = "192.168.1.20:1234"
 		req.SetPathValue("n", "1")
 		w := httptest.NewRecorder()
 		s.peerDisplayGet(w, req)

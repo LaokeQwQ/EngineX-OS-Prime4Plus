@@ -221,89 +221,56 @@ func applyDropboxUpdates(db *sql.DB, updates []dropboxResolvedUpdate) (fixed, no
 }
 
 func applyDropboxUpdatesTx(tx *sql.Tx, updates []dropboxResolvedUpdate) (fixed, normalized int, err error) {
-	hasAvail := trackHasIsAvailableCol(tx)
 	for _, upd := range updates {
 		var res sql.Result
 		if !upd.renamePath {
-			// Clearing streamingSource, uri, and streamingFlags (and restoring isAvailable=1)
-			// does not touch any column watched by trigger_after_update_only_Track_timestamp,
+			// Clearing streamingSource, uri, and streamingFlags does not touch
+			// any column watched by trigger_after_update_only_Track_timestamp,
 			// so lastEditTime, originDatabaseUuid, originTrackId, cues, loops,
 			// beat grids, and playlists remain intact.
-			if hasAvail {
-				res, err = tx.Exec(
-					`UPDATE Track SET streamingSource=NULL, uri=NULL, streamingFlags=0, isAvailable=1 WHERE id=? AND path=?`,
-					upd.id, upd.oldPath,
-				)
-			} else {
-				res, err = tx.Exec(
-					`UPDATE Track SET streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
-					upd.id, upd.oldPath,
-				)
-			}
+			res, err = tx.Exec(
+				`UPDATE Track SET streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
+				upd.id, upd.oldPath,
+			)
 		} else {
 			oldFilename := filepath.Base(upd.oldPath)
 			newFilename := filepath.Base(upd.newPath)
 			if oldFilename == newFilename {
-				if hasAvail {
-					res, err = tx.Exec(
-						`UPDATE Track SET path=?, streamingSource=NULL, uri=NULL, streamingFlags=0, isAvailable=1 WHERE id=? AND path=?`,
-						upd.newPath, upd.id, upd.oldPath,
-					)
-				} else {
-					res, err = tx.Exec(
-						`UPDATE Track SET path=?, streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
-						upd.newPath, upd.id, upd.oldPath,
-					)
-				}
+				res, err = tx.Exec(
+					`UPDATE Track SET path=?, streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
+					upd.newPath, upd.id, upd.oldPath,
+				)
 			} else {
 				var lastEditType string
 				var lastEditTime any
-				err = tx.QueryRow(
+				if err = tx.QueryRow(
 					`SELECT typeof(lastEditTime), CASE typeof(lastEditTime) WHEN 'text' THEN CAST(lastEditTime AS BLOB) ELSE lastEditTime END FROM Track WHERE id=? AND path=?`,
 					upd.id, upd.oldPath,
-				).Scan(&lastEditType, &lastEditTime)
-				if errors.Is(err, sql.ErrNoRows) {
-					err = nil
-					continue
-				}
-				if err == nil {
+				).Scan(&lastEditType, &lastEditTime); err == nil {
 					if b, ok := lastEditTime.([]byte); ok && lastEditType == "text" {
 						lastEditTime = string(b)
 					} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 						lastEditTime = []byte{}
 					}
-					if hasAvail {
-						res, err = tx.Exec(
-							`UPDATE Track SET path=?, filename=?, streamingSource=NULL, uri=NULL, streamingFlags=0, isAvailable=1 WHERE id=? AND path=?`,
-							upd.newPath, newFilename, upd.id, upd.oldPath,
-						)
-					} else {
-						res, err = tx.Exec(
-							`UPDATE Track SET path=?, filename=?, streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
-							upd.newPath, newFilename, upd.id, upd.oldPath,
-						)
-					}
-					if err == nil {
-						if n, aerr := res.RowsAffected(); aerr == nil && n > 0 {
-							_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.id)
-						}
+					if res, err = tx.Exec(
+						`UPDATE Track SET path=?, filename=?, streamingSource=NULL, uri=NULL, streamingFlags=0 WHERE id=? AND path=?`,
+						upd.newPath, newFilename, upd.id, upd.oldPath,
+					); err == nil {
+						_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.id)
 					}
 				}
 			}
 		}
 		if err != nil {
 			if upd.renamePath && strings.Contains(err.Error(), "UNIQUE constraint failed") {
-				err = nil
 				continue
 			}
 			return 0, 0, err
 		}
-		if res != nil {
-			if n, aerr := res.RowsAffected(); aerr == nil && n > 0 {
-				fixed++
-				if upd.renamePath {
-					normalized++
-				}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			fixed++
+			if upd.renamePath {
+				normalized++
 			}
 		}
 	}
@@ -426,8 +393,6 @@ func readDropboxCursor(mount, dbUUID string) (int64, bool) {
 	return id, true
 }
 
-var dropboxChmodFile = func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) }
-
 func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 	if lastID <= 0 {
 		return
@@ -458,12 +423,7 @@ func writeCursorFile(p, content string) {
 		_ = os.Remove(tmpName)
 		return
 	}
-	if err := ignoreChmodErr(dropboxChmodFile(tmp, 0o644)); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Sync(); err != nil {
+	if err := tmp.Chmod(0o644); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return

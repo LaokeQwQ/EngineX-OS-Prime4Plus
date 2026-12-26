@@ -918,3 +918,72 @@ func TestOnDemandConcurrencyLastWaiterCancelSharedMetaFIFOAndLimits(t *testing.T
 		t.Fatalf("load path unexpectedly touched/decrypted exportLibrary.db: elapsed=%s kd=%d->%d", time.Since(tEnc), kdBefore, rekordbox.KeyDerivations())
 	}
 }
+
+func TestIssue419MergeFastCuesSampleRateCeilingAndARGBColor(t *testing.T) {
+	// 1. Export track had SampleRate=0 (so FastBaseForTrack encoded cues at 44100 Hz),
+	// while probed audio header has 48000 Hz. mergeFastCues must decode at 44100 Hz
+	// and preserve exact ARGB cue/loop colors without RGBA rotation.
+	hotColor := [4]byte{0xff, 0x30, 0x5a, 0xaa}
+	loopColor := [4]byte{0xff, 0x11, 0x22, 0x33}
+	base44 := enginedb.FastBaseForTrack(rekordbox.Track{
+		SampleRate: 0,
+		Duration:   60,
+		Cues: []rekordbox.Cue{
+			{HotCue: 1, TimeMS: 10000, Name: "Drop", Color: hotColor},
+			{HotCue: 0, Loop: true, TimeMS: 20000, EndMS: 24000, Active: true, Name: "Loop", Color: loopColor},
+		},
+	})
+	an := &rekordbox.Analysis{}
+	mergeFastCues(an, &rbstate.Track{
+		SampleRate: 0,
+		FastCues:   base44.Cues,
+		FastLoops:  base44.Loops,
+		FastActive: base44.Active,
+		FastKnown:  true,
+	}, 48000, 48000*60, 60)
+
+	if len(an.Cues) != 2 {
+		t.Fatalf("expected 2 recovered cues, got %+v", an.Cues)
+	}
+	var gotHot, gotLoop *rekordbox.Cue
+	for i := range an.Cues {
+		if an.Cues[i].HotCue == 1 {
+			gotHot = &an.Cues[i]
+		} else if an.Cues[i].Loop {
+			gotLoop = &an.Cues[i]
+		}
+	}
+	if gotHot == nil || gotHot.TimeMS != 10000 {
+		t.Fatalf("HotCue 1 = %+v, want TimeMS=10000", gotHot)
+	}
+	if gotHot.Color != hotColor {
+		t.Fatalf("HotCue 1 Color = %v, want ARGB %v", gotHot.Color, hotColor)
+	}
+	if gotLoop == nil || gotLoop.TimeMS != 20000 || gotLoop.EndMS != 24000 || !gotLoop.Active {
+		t.Fatalf("Saved Loop = %+v, want 20000..24000 Active=true", gotLoop)
+	}
+	if gotLoop.Color != loopColor {
+		t.Fatalf("Saved Loop Color = %v, want ARGB %v", gotLoop.Color, loopColor)
+	}
+
+	// 2. FastCues encoded at 48000 Hz near track end (hc.Samples = 2,856,000) must not be
+	// dropped when decoded audio SampleCount is smaller (e.g. 44100 * 59 = 2,601,900).
+	base48 := enginedb.FastBaseForTrack(rekordbox.Track{
+		SampleRate: 48000,
+		Duration:   60,
+		Cues: []rekordbox.Cue{
+			{HotCue: 2, TimeMS: 59500, Name: "Outro", Color: hotColor},
+		},
+	})
+	an2 := &rekordbox.Analysis{}
+	mergeFastCues(an2, &rbstate.Track{
+		SampleRate: 48000,
+		FastCues:   base48.Cues,
+		FastLoops:  base48.Loops,
+		FastActive: base48.Active,
+		FastKnown:  true,
+	}, 44100, 44100*59, 59)
+	if len(an2.Cues) != 1 || an2.Cues[0].HotCue != 2 || an2.Cues[0].TimeMS != 59500 {
+		t.Fatalf("expected late HotCue 2 at 59500 ms to survive sample ceiling, got %+v", an2.Cues)
+	}
+}

@@ -61,17 +61,9 @@ func (f dbField) appendTo(b []byte) []byte {
 	b = append(b, f.tag)
 	switch f.tag {
 	case 0x0f:
-		v := f.n
-		if v > math.MaxUint8 {
-			v = math.MaxUint8
-		}
-		return append(b, byte(v))
+		return append(b, byte(f.n))
 	case 0x10:
-		v := f.n
-		if v > math.MaxUint16 {
-			v = math.MaxUint16
-		}
-		return binary.BigEndian.AppendUint16(b, uint16(v))
+		return binary.BigEndian.AppendUint16(b, uint16(f.n))
 	case 0x11:
 		return binary.BigEndian.AppendUint32(b, f.n)
 	default:
@@ -88,10 +80,6 @@ func readDBField(r io.Reader) (dbField, error) { return readDBFieldMax(r, 65536)
 // readDBFieldMax reads a field whose blob may hold up to maxBlob bytes: rekordbox sends
 // analysis data of hundreds of KiB, where a deck's client has no reason to send more than 64 KiB.
 func readDBFieldMax(r io.Reader, maxBlob uint32) (dbField, error) {
-	return readDBFieldBounded(r, maxBlob, 65536)
-}
-
-func readDBFieldBounded(r io.Reader, maxBlob, maxStr uint32) (dbField, error) {
 	var head [5]byte
 	if _, err := io.ReadFull(r, head[:1]); err != nil {
 		return dbField{}, err
@@ -115,7 +103,7 @@ func readDBFieldBounded(r io.Reader, maxBlob, maxStr uint32) (dbField, error) {
 	}
 	if f.tag == 0x14 || f.tag == 0x26 {
 		// Bound untrusted lengths before multiplying or allocating.
-		if (f.tag == 0x26 && f.n > maxStr) || (f.tag == 0x14 && f.n > maxBlob) {
+		if f.n > 65536 && (f.tag == 0x26 || f.n > maxBlob) {
 			return f, errors.New("prolink: dbserver field too large")
 		}
 		n = int(f.n)
@@ -169,8 +157,7 @@ func readDBMessage(r io.Reader) (dbMessage, error) { return readDBMessageMax(r, 
 func readDBMessageMax(r io.Reader, maxBlob uint32) (dbMessage, error) {
 	var h [5]dbField
 	for i := range h {
-		// Header tag list (h[4]) is at most 32 bytes; cap before allocating.
-		f, err := readDBFieldBounded(r, 32, 0)
+		f, err := readDBFieldMax(r, maxBlob)
 		if err != nil {
 			return dbMessage{}, err
 		}
@@ -181,24 +168,17 @@ func readDBMessageMax(r io.Reader, maxBlob uint32) (dbMessage, error) {
 		return dbMessage{}, errors.New("prolink: invalid dbserver header")
 	}
 	m := dbMessage{tx: h[1].n, kind: uint16(h[2].n)}
-	remBlob := maxBlob
-	remStr := uint32(65536)
 	for i := uint32(0); i < h[3].n; i++ {
 		if h[4].data[i] == 3 && i > 0 && m.args[i-1].tag == 0x11 && m.args[i-1].n == 0 {
 			m.args = append(m.args, dbField{tag: 0x14}) // an empty blob is left off the wire
 			continue
 		}
-		f, err := readDBFieldBounded(r, remBlob, remStr)
+		f, err := readDBFieldMax(r, maxBlob)
 		if err != nil {
 			return m, err
 		}
 		if f.argumentTag() == 0 || f.argumentTag() != h[4].data[i] {
 			return m, errors.New("prolink: mismatched dbserver argument tag")
-		}
-		if f.tag == 0x14 {
-			remBlob -= f.n
-		} else if f.tag == 0x26 {
-			remStr -= f.n
 		}
 		m.args = append(m.args, f)
 	}

@@ -126,12 +126,12 @@ func (d *deezerClient) resolveUser(ctx context.Context, in string) (string, erro
 	if strings.HasPrefix(in, "http://") || strings.HasPrefix(in, "https://") {
 		u, err := url.Parse(in)
 		if err != nil || !isDeezerHost(u.Host) {
-			return "", errors.New("只支持 deezer.com 链接或数字用户 ID")
+			return "", newErr("err.dzDomain")
 		}
 		if !matchesAny(in) {
 			chain, err := d.followRedirects(ctx, in)
 			if err != nil && len(chain) == 0 {
-				return "", fmt.Errorf("无法打开链接：%v", err)
+				return "", newErr("err.dzOpen", err)
 			}
 			seen = append(seen, chain...)
 		}
@@ -154,7 +154,7 @@ func (d *deezerClient) resolveUser(ctx context.Context, in string) (string, erro
 					} `json:"creator"`
 				}
 				if err := d.getJSON(ctx, deezerAPI+"/playlist/"+m[1], &p); err != nil {
-					return "", fmt.Errorf("读取歌单失败：%v", err)
+					return "", newErr("err.dzReadPl", err)
 				}
 				if p.Creator.ID > 0 {
 					return strconv.FormatInt(p.Creator.ID, 10), nil
@@ -162,7 +162,7 @@ func (d *deezerClient) resolveUser(ctx context.Context, in string) (string, erro
 			}
 		}
 	}
-	return "", errors.New("没有在链接里找到 Deezer 用户 ID")
+	return "", newErr("err.dzNoUID")
 }
 
 func matchesAny(s string) bool {

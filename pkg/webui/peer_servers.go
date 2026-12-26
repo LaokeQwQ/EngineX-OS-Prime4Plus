@@ -12,7 +12,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -450,10 +449,7 @@ func (s *Server) startDeckShareBeacon() {
 	s.shareBeaconConn = conn
 	s.shareMu.Unlock()
 
-	if !s.addWG(&s.lanProbeWG) {
-		s.closeDeckShareBeacon()
-		return
-	}
+	s.lanProbeWG.Add(1)
 	go func() {
 		defer s.lanProbeWG.Done()
 		buf := make([]byte, 2048)
@@ -469,13 +465,6 @@ func (s *Server) startDeckShareBeacon() {
 		}
 	}()
 	go s.broadcastDeckShareHere()
-}
-
-func (s *Server) hasRBLinkPeerCandidates() bool {
-	s.rbLinkMu.Lock()
-	ok := s.rbLinkPeerCandidates != nil
-	s.rbLinkMu.Unlock()
-	return ok
 }
 
 func (s *Server) closeDeckShareBeacon() {
@@ -505,7 +494,7 @@ func (s *Server) handleDeckShareUDP(conn *net.UDPConn, data []byte, addr *net.UD
 		if s.isKnownSharePeer(ip) {
 			s.noteSharePeer(ip, now)
 			s.peerServers.dirty.Store(true)
-		} else if isDeckStateDir(s.cfg.StateDir) || s.hasRBLinkPeerCandidates() {
+		} else if isDeckStateDir(s.cfg.StateDir) || s.rbLinkPeerCandidates != nil {
 			s.probeEngineLinkPeersAsync()
 		}
 	}
@@ -562,7 +551,7 @@ func (s *Server) probeDeckSharePeers() {
 	if conn != nil {
 		go shadowBroadcast(conn, []byte(deckShareWhoMagic), deckShareBeaconPort)
 	}
-	if isDeckStateDir(s.cfg.StateDir) || s.hasRBLinkPeerCandidates() {
+	if isDeckStateDir(s.cfg.StateDir) || s.rbLinkPeerCandidates != nil {
 		s.probeEngineLinkPeersAsync()
 	}
 }
@@ -581,12 +570,7 @@ func (s *Server) probeEngineLinkPeersAsync() {
 	s.shareNeighborProbing = true
 	s.shareMu.Unlock()
 
-	if !s.addWG(&s.lanProbeWG) {
-		s.shareMu.Lock()
-		s.shareNeighborProbing = false
-		s.shareMu.Unlock()
-		return
-	}
+	s.lanProbeWG.Add(1)
 	go func() {
 		defer s.lanProbeWG.Done()
 		defer func() {
@@ -631,14 +615,7 @@ func (s *Server) sharePeerURL(ip, p string) string {
 	if port == 0 {
 		port = 8080
 	}
-	base := &url.URL{
-		Scheme: "http",
-		Host:   net.JoinHostPort(ip, strconv.Itoa(port)),
-	}
-	if rel, err := url.Parse(p); err == nil {
-		return base.ResolveReference(rel).String()
-	}
-	return base.String() + p
+	return "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + p
 }
 
 func (s *Server) sharePeers() []string {
@@ -661,25 +638,6 @@ func (s *Server) sharePeers() []string {
 	}
 	sort.Strings(peers)
 	return peers
-}
-
-func (s *Server) lookupSharePeer(peer string) (string, bool) {
-	peer = strings.TrimSpace(peer)
-	peers := s.sharePeers()
-	if peer == "" {
-		if len(peers) != 1 {
-			return "", false
-		}
-		peer = peers[0]
-	}
-	for _, known := range peers {
-		if known == peer {
-			if addr, err := netip.ParseAddr(known); err == nil && addr.IsValid() && s.isLocalSubnetIP(addr.String()) {
-				return addr.String(), true
-			}
-		}
-	}
-	return "", false
 }
 
 func (s *Server) isKnownSharePeer(ip string) bool {
@@ -1074,12 +1032,7 @@ func (s *Server) triggerPeerServersRefresh() {
 	s.peerServers.refreshing = true
 	s.peerServers.mu.Unlock()
 
-	if !s.addWG(&s.lanProbeWG) {
-		s.peerServers.mu.Lock()
-		s.peerServers.refreshing = false
-		s.peerServers.mu.Unlock()
-		return
-	}
+	s.lanProbeWG.Add(1)
 	go func() {
 		defer s.lanProbeWG.Done()
 		defer func() {

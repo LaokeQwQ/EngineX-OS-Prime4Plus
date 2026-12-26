@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/Cd1s/EngineX-OS/internal/audioheader"
 	"github.com/hajimehoshi/go-mp3"
@@ -140,15 +142,14 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 		return nil, err
 	}
 	defer f.Close()
-	br := bufio.NewReaderSize(tickReader{f, ticker}, 1<<16)
-	if err := audioheader.SkipID3(br); err != nil {
+	br, kind, err := openSniffedAudio(f, path, ticker)
+	if err != nil {
 		return nil, err
 	}
-	head, _ := br.Peek(12)
-	switch {
-	case len(head) >= 12 && string(head[0:4]) == "RIFF" && string(head[8:12]) == "WAVE":
+	switch kind {
+	case sniffWAV:
 		return DecodeWAV(br)
-	case len(head) >= 4 && string(head[0:4]) == "fLaC":
+	case sniffFLAC:
 		return DecodeFLAC(br)
 	case sniffOgg:
 		if !oggIsVorbis(br) {
@@ -156,7 +157,7 @@ func decodeFile(path string, ticker Ticker) (audio *Audio, err error) {
 			return nil, fmt.Errorf("%w: Ogg audio that is not Vorbis (Opus)", ErrUnsupportedAudio)
 		}
 		return decodeOggVorbis(br, ticker, MaxDecodedSamples)
-	case len(head) >= 2 && head[0] == 0xFF && head[1]&0xE0 == 0xE0:
+	case sniffMP3Sync:
 		return DecodeMP3(br)
 	}
 	// Same text as before; wrapped so callers can tell "no decoder here" from a read failure (#11).
@@ -245,27 +246,6 @@ func DecodeWAV(r io.Reader) (audio *Audio, err error) {
 	}
 }
 
-// maxInitialFLACPrealloc caps upfront FLAC sample slice allocation so a crafted
-// 42-byte header claiming 32M samples cannot immediately allocate 128 MiB.
-const maxInitialFLACPrealloc = 262144
-
-func growSamples(s []float32, add, maxSamples int) []float32 {
-	needed := len(s) + add
-	if needed <= cap(s) {
-		return s
-	}
-	newCap := cap(s) * 2
-	if newCap < needed {
-		newCap = needed
-	}
-	if newCap > maxSamples {
-		newCap = maxSamples
-	}
-	grown := make([]float32, len(s), newCap)
-	copy(grown, s)
-	return grown
-}
-
 func decodeWAVData(r io.Reader, format, channels, sampleRate, bits int) (*Audio, error) {
 	if channels <= 0 || channels > 8 || sampleRate < 8000 || sampleRate > 384000 {
 		return nil, errors.New("analyzer: wav: invalid fmt")
@@ -300,11 +280,10 @@ func decodeWAVData(r io.Reader, format, channels, sampleRate, bits int) (*Audio,
 		if n%frame != 0 {
 			return nil, errors.New("analyzer: truncated WAV frame")
 		}
-		frames := n / frame
-		if frames > MaxDecodedSamples-len(a.Samples) {
+		if len(a.Samples)+n/frame > MaxDecodedSamples {
 			return nil, errors.New("analyzer: PCM memory limit exceeded")
 		}
-		a.Samples = growSamples(a.Samples, frames, MaxDecodedSamples)
+		n -= n % frame
 		for off := 0; off < n; off += frame {
 			sum := 0.0
 			for c := 0; c < channels; c++ {
@@ -359,7 +338,7 @@ func DecodeFLAC(r io.Reader) (audio *Audio, err error) {
 		Format:        "flac",
 	}
 	if info.NSamples > 0 {
-		a.Samples = make([]float32, 0, min(int(info.NSamples), maxInitialFLACPrealloc))
+		a.Samples = make([]float32, 0, info.NSamples)
 	}
 	scale := 1 / (float64(int64(1)<<(info.BitsPerSample-1)) * float64(info.NChannels))
 	for {
@@ -384,10 +363,9 @@ func DecodeFLAC(r io.Reader) (audio *Audio, err error) {
 			return nil, fmt.Errorf("analyzer: flac: %w", err)
 		}
 		n := fr.Subframes[0].NSamples
-		if n > MaxDecodedSamples-len(a.Samples) {
+		if len(a.Samples)+n > MaxDecodedSamples {
 			return nil, errors.New("analyzer: PCM memory limit exceeded")
 		}
-		a.Samples = growSamples(a.Samples, n, MaxDecodedSamples)
 		for i := 0; i < n; i++ {
 			var sum int64
 			for _, sf := range fr.Subframes {
@@ -411,7 +389,7 @@ func DecodeMP3(r io.Reader) (audio *Audio, err error) {
 	}()
 	// go-mp3 不跳过 ID3v2 标签，这里手动跳过。
 	br := bufio.NewReaderSize(r, 8192)
-	if err := audioheader.SkipID3(br); err != nil {
+	if err := audioheader.SkipID3NoPadding(br); err != nil {
 		return nil, err
 	}
 	startTrim := audioheader.PeekMP3StartOffset(br)
@@ -429,18 +407,14 @@ func DecodeMP3(r io.Reader) (audio *Audio, err error) {
 	for {
 		n, err := io.ReadFull(dec, buf)
 		n -= n % 4
-		off := 0
-		if trimmed < startTrim {
-			skip := min(n/4, startTrim-trimmed)
-			trimmed += skip
-			off = skip * 4
-		}
-		add := (n - off) / 4
-		if add > MaxDecodedSamples-len(a.Samples) {
-			return nil, errors.New("analyzer: PCM memory limit exceeded")
-		}
-		a.Samples = growSamples(a.Samples, add, MaxDecodedSamples)
-		for ; off < n; off += 4 {
+		for off := 0; off < n; off += 4 {
+			if trimmed < startTrim {
+				trimmed++
+				continue
+			}
+			if len(a.Samples)+1 > MaxDecodedSamples {
+				return nil, errors.New("analyzer: PCM memory limit exceeded")
+			}
 			l := int16(binary.LittleEndian.Uint16(buf[off:]))
 			rr := int16(binary.LittleEndian.Uint16(buf[off+2:]))
 			a.Samples = append(a.Samples, float32((float64(l)+float64(rr))/65536))

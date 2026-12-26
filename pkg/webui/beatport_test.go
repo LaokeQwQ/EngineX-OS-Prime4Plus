@@ -126,7 +126,7 @@ func TestBeatportPhoneLoginBrowseAndPlay(t *testing.T) {
 			peak = p.UUID
 		}
 	}
-	if strings.Join(titles, "|") != "Peak|【榜单】Top" {
+	if strings.Join(titles, "|") != "Peak" {
 		t.Fatalf("titles %q", titles)
 	}
 	var items struct {

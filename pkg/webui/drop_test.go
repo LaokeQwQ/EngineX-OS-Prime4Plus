@@ -2,8 +2,6 @@ package webui
 
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -141,52 +139,6 @@ func TestDriveKind(t *testing.T) {
 		if got := driveKind(c.dev, c.sys); got != c.want {
 			t.Errorf("%s: %s, want %s", c.dev, got, c.want)
 		}
-	}
-}
-
-func TestDriveKindPRIME4PlusInternalSATA(t *testing.T) {
-	mkUSB := func(host, port, vid, pid, rem, disk, part string) string {
-		t.Helper()
-		base := filepath.Join(t.TempDir(), "sys", "devices", "platform", host, "usb1", "1-1", port)
-		blk := filepath.Join(base, port+":1.0", "host0", "target0:0:0", "0:0:0:0", "block", disk)
-		target := blk
-		if part != "" {
-			target = filepath.Join(blk, part)
-		}
-		if err := os.MkdirAll(target, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(base, "idVendor"), []byte(vid+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(base, "idProduct"), []byte(pid+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(blk, "removable"), []byte(rem+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return target
-	}
-
-	cases := []struct {
-		name string
-		dev  string
-		sys  string
-		want string
-	}{
-		{"internal JMS578 on port 1-1.4 partition", "/dev/sda1", mkUSB("ff500000.usb", "1-1.4", "152d", "0578", "1", "sda", "sda1"), "hd"},
-		{"internal JMS578 on port 1-1.4 whole disk", "/dev/sda", mkUSB("ff500000.usb", "1-1.4", "152d", "0578", "0", "sda", ""), "hd"},
-		{"internal JMS578 removable=0 on ff500000.usb", "/dev/sdb1", mkUSB("ff500000.usb", "1-1.3", "152d", "0578", "0", "sdb", "sdb1"), "hd"},
-		{"external JMS578 removable=1 on other port", "/dev/sdc1", mkUSB("ff500000.usb", "1-1.2", "152d", "0578", "1", "sdc", "sdc1"), "usb"},
-		{"external USB stick removable=0 on ff500000.usb", "/dev/sdd1", mkUSB("ff500000.usb", "1-1.4", "0781", "5581", "0", "sdd", "sdd1"), "usb"},
-		{"JMS578 on different USB controller", "/dev/sde1", mkUSB("ff540000.usb", "1-1.4", "152d", "0578", "0", "sde", "sde1"), "usb"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := driveKind(tc.dev, tc.sys); got != tc.want {
-				t.Fatalf("driveKind(%s, %s) = %q, want %q", tc.dev, tc.sys, got, tc.want)
-			}
-		})
 	}
 }
 

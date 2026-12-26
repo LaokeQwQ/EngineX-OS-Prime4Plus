@@ -13,17 +13,13 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 )
 
 const defaultMaxCache = 5000
@@ -41,8 +37,6 @@ type SelfHostedProvider struct {
 	cfg              NASConfig
 	client           *http.Client
 	mu               sync.RWMutex
-	dlBase           *http.Client
-	dlClient         *http.Client
 	webdavCache      map[string]Track           // href/ID -> Track
 	webdavKeys       []string                   // FIFO eviction queue
 	webdavDurCache   map[string]webdavCachedDur // href/ID -> header-probed duration
@@ -86,101 +80,11 @@ func (p *SelfHostedProvider) Config() NASConfig {
 	return p.cfg
 }
 
-var defaultSelfHostedClient = func() *http.Client {
-	t := http.DefaultTransport.(*http.Transport).Clone()
-	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, errors.New("selfhosted: host resolution failed")
-		}
-		for _, ipa := range ips {
-			if disallowedSelfHostedIP(ipa.IP) {
-				return nil, errors.New("selfhosted: blocked target address")
-			}
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-	}
-	return LockRedirects(&http.Client{Timeout: 30 * time.Second, Transport: t})
-}()
-
 func (p *SelfHostedProvider) httpClient() *http.Client {
 	if p != nil && p.client != nil {
 		return p.client
 	}
-	return defaultSelfHostedClient
-}
-
-// downloadHTTPClient derives a streaming download client with Timeout:0 and
-// ResponseHeaderTimeout:30s so large lossless NAS files rely on the caller's
-// context instead of aborting mid-body at 30 seconds.
-func (p *SelfHostedProvider) downloadHTTPClient() *http.Client {
-	base := p.httpClient()
-	if p == nil {
-		return deriveDownloadClient(base)
-	}
-	p.mu.RLock()
-	if p.dlClient != nil && p.dlBase == base {
-		dc := p.dlClient
-		p.mu.RUnlock()
-		return dc
-	}
-	p.mu.RUnlock()
-	dc := deriveDownloadClient(base)
-	p.mu.Lock()
-	if p.dlClient == nil || p.dlBase != base {
-		p.dlBase = base
-		p.dlClient = dc
-	} else {
-		dc = p.dlClient
-	}
-	p.mu.Unlock()
-	return dc
-}
-
-func deriveDownloadClient(base *http.Client) *http.Client {
-	dc := *base
-	dc.Timeout = 0
-	transport := base.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	if t, ok := transport.(*http.Transport); ok {
-		clone := t.Clone()
-		clone.ResponseHeaderTimeout = 30 * time.Second
-		dc.Transport = clone
-	}
-	return &dc
-}
-
-// fifoPop removes and returns the oldest key, zeroing the vacated slot and
-// compacting once more than half the backing array is unused.
-func fifoPop(keys *[]string) string {
-	s := *keys
-	k := s[0]
-	s[0] = ""
-	s = s[1:]
-	if len(s) == 0 {
-		s = s[:0]
-	} else if cap(s) > 64 && len(s)*2 < cap(s) {
-		compact := make([]string, len(s))
-		copy(compact, s)
-		s = compact
-	}
-	*keys = s
-	return k
-}
-
-func chmodFileMode(path string, mode os.FileMode) error {
-	err := os.Chmod(path, mode)
-	if err == nil || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOSYS) {
-		return nil
-	}
-	return err
+	return LockRedirects(nil)
 }
 
 func (p *SelfHostedProvider) Playlists(ctx context.Context) ([]Playlist, error) {
@@ -452,32 +356,6 @@ type subsonicSong struct {
 	Path        string  `json:"path"`
 }
 
-func disallowedSelfHostedIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if addr.IsUnspecified() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() {
-		return true
-	}
-	return addr == netip.MustParseAddr("fd00:ec2::254")
-}
-
-func disallowedSelfHostedHost(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" || h == "metadata.google.internal" || h == "metadata.goog" {
-		return true
-	}
-	if ip := net.ParseIP(h); ip != nil {
-		return disallowedSelfHostedIP(ip)
-	}
-	return false
-}
-
 func validateBaseURL(proto, raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -493,26 +371,7 @@ func validateBaseURL(proto, raw string) (*url.URL, error) {
 	if u.Host == "" {
 		return nil, fmt.Errorf("%s: missing URL host", proto)
 	}
-	if disallowedSelfHostedHost(u.Hostname()) {
-		return nil, fmt.Errorf("%s: target host is not allowed", proto)
-	}
 	return u, nil
-}
-
-func buildURLFromBase(baseU *url.URL, subPath string, query url.Values) string {
-	u := *baseU
-	u.User = nil
-	u.Fragment = ""
-	if strings.HasPrefix(subPath, "/") {
-		u.Path = strings.TrimRight(baseU.Path, "/") + subPath
-	} else {
-		u.Path = strings.TrimRight(baseU.Path, "/") + "/" + subPath
-	}
-	u.RawPath = ""
-	if query != nil {
-		u.RawQuery = query.Encode()
-	}
-	return u.String()
 }
 
 // sanitizeRawURLs scrubs embedded http(s)/smb URLs (stripping userinfo, queries, fragments)
@@ -630,8 +489,7 @@ func redactNestedErr(err error) error {
 }
 
 func (p *SelfHostedProvider) subsonicGet(ctx context.Context, action string, extra url.Values, out *subsonicResponse) error {
-	baseU, err := validateBaseURL("subsonic", p.cfg.URL)
-	if err != nil {
+	if _, err := validateBaseURL("subsonic", p.cfg.URL); err != nil {
 		return err
 	}
 	params := p.subsonicAuthParams()
@@ -640,7 +498,7 @@ func (p *SelfHostedProvider) subsonicGet(ctx context.Context, action string, ext
 			params.Add(k, v)
 		}
 	}
-	u := buildURLFromBase(baseU, "/rest/"+action+".view", params)
+	u := strings.TrimRight(p.cfg.URL, "/") + "/rest/" + action + ".view?" + params.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return redactURLError(err)
@@ -796,7 +654,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 	// First try /rest/download.view?id=<id>
 	params := p.subsonicAuthParams()
 	params.Set("id", trackID)
-	downloadURL := buildURLFromBase(baseU, "/rest/download.view", params)
+	downloadURL := strings.TrimRight(p.cfg.URL, "/") + "/rest/download.view?" + params.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
@@ -815,7 +673,7 @@ func (p *SelfHostedProvider) subsonicDownloadTrack(ctx context.Context, trackID,
 		streamParams := p.subsonicAuthParams()
 		streamParams.Set("id", trackID)
 		streamParams.Set("format", "raw")
-		streamURL := buildURLFromBase(baseU, "/rest/stream.view", streamParams)
+		streamURL := strings.TrimRight(p.cfg.URL, "/") + "/rest/stream.view?" + streamParams.Encode()
 		req, err = http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
 		if err != nil {
 			return "", redactURLError(err)
@@ -925,14 +783,7 @@ func (p *SelfHostedProvider) webdavPropfindResponse(ctx context.Context, targetU
     <D:getcontentlength/>
   </D:prop>
 </D:propfind>`
-	cleanTarget := (&url.URL{
-		Scheme:   targetU.Scheme,
-		Host:     targetU.Host,
-		Path:     targetU.Path,
-		RawPath:  targetU.RawPath,
-		RawQuery: targetU.RawQuery,
-	}).String()
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", cleanTarget, bytes.NewBufferString(propfindXML))
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", targetURL, bytes.NewBufferString(propfindXML))
 	if err != nil {
 		return nil, redactURLError(err)
 	}
@@ -1145,7 +996,8 @@ func (p *SelfHostedProvider) cacheWebDAVTrack(t Track) {
 	}
 	if _, exists := p.webdavCache[t.ID]; !exists {
 		for len(p.webdavCache) >= max && len(p.webdavKeys) > 0 {
-			evictKey := fifoPop(&p.webdavKeys)
+			evictKey := p.webdavKeys[0]
+			p.webdavKeys = p.webdavKeys[1:]
 			delete(p.webdavCache, evictKey)
 		}
 		p.webdavKeys = append(p.webdavKeys, t.ID)
@@ -1198,7 +1050,8 @@ func pathWithinWebDAVRoot(baseU, targetU *url.URL) bool {
 	return targetClean == baseClean || strings.HasPrefix(targetClean, baseClean+"/")
 }
 
-func webdavHTTPClientFor(base *http.Client, baseU *url.URL) *http.Client {
+func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
+	base := p.httpClient()
 	lc := *base
 	next := lc.CheckRedirect
 	lc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -1220,14 +1073,6 @@ func webdavHTTPClientFor(base *http.Client, baseU *url.URL) *http.Client {
 		return nil
 	}
 	return &lc
-}
-
-func (p *SelfHostedProvider) webdavHTTPClient(baseU *url.URL) *http.Client {
-	return webdavHTTPClientFor(p.httpClient(), baseU)
-}
-
-func (p *SelfHostedProvider) webdavDownloadHTTPClient(baseU *url.URL) *http.Client {
-	return webdavHTTPClientFor(p.downloadHTTPClient(), baseU)
 }
 
 func resolveWebDAVURL(baseRaw, ref string) (*url.URL, error) {
@@ -1363,21 +1208,14 @@ func (p *SelfHostedProvider) webdavSignedDownload(ctx context.Context, redirect 
 		_, _ = io.Copy(io.Discard, io.LimitReader(redirect.Body, 4<<10))
 		redirect.Body.Close()
 	}
-	if err != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil || disallowedSelfHostedHost(loc.Hostname()) {
+	if err != nil || (loc.Scheme != "http" && loc.Scheme != "https") || loc.Host == "" || loc.User != nil {
 		return nil, errors.New("webdav: download redirect has no usable address")
 	}
-	cleanSigned := (&url.URL{
-		Scheme:   loc.Scheme,
-		Host:     loc.Host,
-		Path:     loc.Path,
-		RawPath:  loc.RawPath,
-		RawQuery: loc.RawQuery,
-	}).String()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cleanSigned, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, loc.String(), nil)
 	if err != nil {
 		return nil, redactURLError(err)
 	}
-	c := *p.downloadHTTPClient()
+	c := *p.httpClient()
 	c.Jar = nil
 	resp, err := mediaDo(&c, req)
 	if err != nil {
@@ -1505,7 +1343,8 @@ func (p *SelfHostedProvider) setPlexPart(ratingKeyOrPart, partKey string) {
 	}
 	if _, exists := p.plexPartMap[ratingKeyOrPart]; !exists {
 		for len(p.plexPartMap) >= max && len(p.plexPartKeys) > 0 {
-			evictKey := fifoPop(&p.plexPartKeys)
+			evictKey := p.plexPartKeys[0]
+			p.plexPartKeys = p.plexPartKeys[1:]
 			delete(p.plexPartMap, evictKey)
 		}
 		p.plexPartKeys = append(p.plexPartKeys, ratingKeyOrPart)
@@ -1520,19 +1359,17 @@ func (p *SelfHostedProvider) getPlexPart(key string) string {
 }
 
 func (p *SelfHostedProvider) plexGet(ctx context.Context, pathAndQuery string, out *plexContainer) error {
-	baseU, err := validateBaseURL("plex", p.cfg.URL)
-	if err != nil {
+	if _, err := validateBaseURL("plex", p.cfg.URL); err != nil {
 		return err
 	}
-	subPath, rawQuery, _ := strings.Cut(pathAndQuery, "?")
-	q, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return fmt.Errorf("plex: invalid query: %w", err)
+	sep := "?"
+	if strings.Contains(pathAndQuery, "?") {
+		sep = "&"
 	}
+	u := strings.TrimRight(p.cfg.URL, "/") + pathAndQuery
 	if tok := p.plexToken(); tok != "" {
-		q.Set("X-Plex-Token", tok)
+		u += sep + "X-Plex-Token=" + url.QueryEscape(tok)
 	}
-	u := buildURLFromBase(baseU, subPath, q)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -1605,7 +1442,7 @@ func (p *SelfHostedProvider) plexMetadataToTrack(m plexMetadata) Track {
 	if m.Thumb != "" {
 		if strings.HasPrefix(m.Thumb, "http://") || strings.HasPrefix(m.Thumb, "https://") {
 			coverURL = m.Thumb
-		} else if strings.HasPrefix(m.Thumb, "/") && !strings.HasPrefix(m.Thumb, "//") {
+		} else {
 			coverURL = strings.TrimRight(p.cfg.URL, "/") + m.Thumb
 			if tok := p.plexToken(); tok != "" {
 				if strings.Contains(coverURL, "?") {
@@ -1642,22 +1479,11 @@ func (p *SelfHostedProvider) plexPlaylistTracks(ctx context.Context, playlistID 
 	return out, nil
 }
 
-func isPlexAuthErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "HTTP 401") || strings.Contains(msg, "HTTP 403")
-}
-
 func (p *SelfHostedProvider) plexSearch(ctx context.Context, query string) ([]Track, error) {
 	// First try /hubs/search?query=<q>&limit=50
 	path := "/hubs/search?query=" + url.QueryEscape(query) + "&limit=50"
 	var c plexContainer
 	err := p.plexGet(ctx, path, &c)
-	if isPlexAuthErr(err) {
-		return nil, err
-	}
 	var out []Track
 	if err == nil {
 		for _, hub := range c.MediaContainer.Hub {
@@ -1675,15 +1501,10 @@ func (p *SelfHostedProvider) plexSearch(ctx context.Context, query string) ([]Tr
 	if len(out) == 0 {
 		path2 := "/library/all?type=10&title=" + url.QueryEscape(query)
 		var c2 plexContainer
-		err2 := p.plexGet(ctx, path2, &c2)
-		if err2 == nil {
+		if err2 := p.plexGet(ctx, path2, &c2); err2 == nil {
 			for _, m := range c2.MediaContainer.Metadata {
 				out = append(out, p.plexMetadataToTrack(m))
 			}
-		} else if err != nil {
-			return nil, err
-		} else if isPlexAuthErr(err2) {
-			return nil, err2
 		}
 	}
 	return out, nil
@@ -1717,19 +1538,18 @@ func (p *SelfHostedProvider) plexDownloadTrack(ctx context.Context, trackID, des
 		}
 	}
 
-	if !strings.HasPrefix(partKey, "/") || strings.HasPrefix(partKey, "//") {
+	if !strings.HasPrefix(partKey, "/") {
 		return "", fmt.Errorf("plex: could not resolve part key for track %q", trackID)
 	}
 
-	subPath, rawQuery, _ := strings.Cut(partKey, "?")
-	q, err := url.ParseQuery(rawQuery)
-	if err != nil {
-		return "", fmt.Errorf("plex: invalid part query: %w", err)
-	}
+	downloadURL := strings.TrimRight(baseU.String(), "/") + partKey
 	if tok := p.plexToken(); tok != "" {
-		q.Set("X-Plex-Token", tok)
+		if strings.Contains(downloadURL, "?") {
+			downloadURL += "&X-Plex-Token=" + url.QueryEscape(tok)
+		} else {
+			downloadURL += "?X-Plex-Token=" + url.QueryEscape(tok)
+		}
 	}
-	downloadURL := buildURLFromBase(baseU, subPath, q)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
@@ -1786,169 +1606,13 @@ func parseExtFromHeader(cd string) string {
 	if cd == "" {
 		return ""
 	}
-	// Prefer explicit RFC 5987 filename*= (e.g. filename*=UTF-8''%E6%99%B4%E5%A4%A9.flac),
-	// which carries percent-encoded CJK/Latin names and may appear alongside a non-compliant
-	// raw-UTF-8 filename="..." that makes mime.ParseMediaType return an error.
-	if ext := parseRFC5987FilenameExt(cd); ext != "" {
-		return ext
-	}
-	if _, params, err := mime.ParseMediaType(cd); err == nil {
-		if ext := safeExtFromHeaderFilename(params["filename"]); ext != "" {
-			return ext
-		}
-	}
-	return parseFallbackFilenameExt(cd)
-}
-
-func parseRFC5987FilenameExt(cd string) string {
-	for _, part := range splitHeaderParams(cd) {
-		k, v, ok := strings.Cut(part, "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(k), "filename*") {
-			continue
-		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-			v = v[1 : len(v)-1]
-		}
-		decoded := decodeRFC5987Value(v)
-		if ext := safeExtFromHeaderFilename(decoded); ext != "" {
-			return ext
+	_, params, err := mime.ParseMediaType(cd)
+	if err == nil {
+		if fn := params["filename"]; fn != "" {
+			return filepath.Ext(fn)
 		}
 	}
 	return ""
-}
-
-func parseFallbackFilenameExt(cd string) string {
-	for _, part := range splitHeaderParams(cd) {
-		k, v, ok := strings.Cut(part, "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(k), "filename") {
-			continue
-		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
-			v = v[1 : len(v)-1]
-			v = strings.ReplaceAll(v, `\"`, `"`)
-			v = strings.ReplaceAll(v, `\\`, `\`)
-		}
-		if ext := safeExtFromHeaderFilename(v); ext != "" {
-			return ext
-		}
-	}
-	return ""
-}
-
-// splitHeaderParams splits a Content-Disposition header on semicolons outside double quotes.
-func splitHeaderParams(cd string) []string {
-	var parts []string
-	start := 0
-	inQuote := false
-	escaped := false
-	for i := 0; i < len(cd); i++ {
-		c := cd[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if inQuote && c == '\\' {
-			escaped = true
-			continue
-		}
-		if c == '"' {
-			inQuote = !inQuote
-			continue
-		}
-		if c == ';' && !inQuote {
-			parts = append(parts, cd[start:i])
-			start = i + 1
-		}
-	}
-	parts = append(parts, cd[start:])
-	return parts
-}
-
-func decodeRFC5987Value(v string) string {
-	charset, rest, ok := strings.Cut(v, "'")
-	if !ok {
-		if u, err := url.PathUnescape(v); err == nil {
-			return u
-		}
-		return v
-	}
-	_, encoded, ok := strings.Cut(rest, "'")
-	if !ok {
-		encoded = rest
-	}
-	raw, err := percentDecodeBytes(encoded)
-	if err != nil {
-		if u, uerr := url.PathUnescape(encoded); uerr == nil {
-			return u
-		}
-		return encoded
-	}
-	cs := strings.ToLower(strings.TrimSpace(charset))
-	if cs == "iso-8859-1" || cs == "latin1" || cs == "latin-1" {
-		var b strings.Builder
-		b.Grow(len(raw) * 2)
-		for _, c := range raw {
-			b.WriteRune(rune(c))
-		}
-		return b.String()
-	}
-	return string(raw)
-}
-
-func percentDecodeBytes(s string) ([]byte, error) {
-	out := make([]byte, 0, len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			hi, ok1 := unhexByte(s[i+1])
-			lo, ok2 := unhexByte(s[i+2])
-			if ok1 && ok2 {
-				out = append(out, (hi<<4)|lo)
-				i += 2
-				continue
-			}
-			return nil, fmt.Errorf("invalid percent escape")
-		}
-		out = append(out, s[i])
-	}
-	return out, nil
-}
-
-func unhexByte(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	default:
-		return 0, false
-	}
-}
-
-func safeExtFromHeaderFilename(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	name = strings.ReplaceAll(name, `\`, "/")
-	if idx := strings.LastIndexByte(name, '/'); idx >= 0 {
-		name = name[idx+1:]
-	}
-	name = strings.TrimRight(name, " \t\r\n")
-	ext := path.Ext(name)
-	if len(ext) < 2 || len(ext) > 12 || ext[0] != '.' {
-		return ""
-	}
-	for i := 1; i < len(ext); i++ {
-		c := ext[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
-			return ""
-		}
-	}
-	return ext
 }
 
 func extFromContentType(ct string) string {
@@ -2005,7 +1669,7 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 		return "", err
 	}
 	targetPath := filepath.Join(destDir, filename)
-	tmp, err := os.CreateTemp(destDir, ".part-*")
+	tmp, err := os.CreateTemp(destDir, ".tmp-download-*")
 	if err != nil {
 		return "", err
 	}
@@ -2029,10 +1693,6 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 		_ = tmp.Close()
 		return "", err
 	}
-	if n == 0 {
-		_ = tmp.Close()
-		return "", errors.New("download produced empty file")
-	}
 	if maxBytes > 0 && n > maxBytes {
 		_ = tmp.Close()
 		return "", ErrDownloadTooLarge
@@ -2042,9 +1702,6 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return "", err
-	}
-	if err := chmodFileMode(tmpName, 0o644); err != nil {
 		return "", err
 	}
 

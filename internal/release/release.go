@@ -9,24 +9,57 @@ import (
 
 var numberRE = regexp.MustCompile(`\d+`)
 
-// Newer compares the numbers in two versions or tags in order, so v5.0.4-custom.10 is newer
-// than v5.0.4-custom.9 and v5.3.0.4-r2 newer than 5.3.0.4. A side without numbers ("dev", no
-// version.txt) is unknown: never newer, never older.
+const dottedVersion = `[0-9]+(?:\.[0-9]+)*`
+
+var plainRE = regexp.MustCompile(`^v?` + dottedVersion + `$`)
+var previewRE = regexp.MustCompile(`^v?(` + dottedVersion + `)-(alpha|beta|rc)(?:[.-]?([0-9]+))?(?:-dirty)?$`)
+
+// PreviewOf reports whether tag is a prerelease of the plain version marker.
+// Installed images can carry a final-looking version.txt and a separate beta tag.
+func PreviewOf(tag, version string) bool {
+	m := previewRE.FindStringSubmatch(strings.TrimSpace(tag))
+	version = strings.TrimSuffix(strings.TrimSpace(version), "-dirty")
+	return m != nil && plainRE.MatchString(version) && compareNumbers(numberRE.FindAllString(m[1], -1), numberRE.FindAllString(version, -1)) == 0
+}
+
+// Newer compares numeric release components, without machine-width overflow.
+// For equal bases, alpha < beta < rc < final. Re-release and legacy custom
+// suffixes retain their previous numeric ordering. Unknown is incomparable.
 func Newer(latest, current string) bool {
+	lp, cp := previewRE.FindStringSubmatch(strings.TrimSpace(latest)), previewRE.FindStringSubmatch(strings.TrimSpace(current))
+	if lp != nil {
+		latest = lp[1]
+	}
+	if cp != nil {
+		current = cp[1]
+	}
 	l, c := numberRE.FindAllString(latest, -1), numberRE.FindAllString(current, -1)
 	if len(l) == 0 || len(c) == 0 {
 		return false
 	}
+	if d := compareNumbers(l, c); d != 0 {
+		return d > 0
+	}
+	if lp == nil || cp == nil {
+		return lp == nil && cp != nil
+	}
+	if lp[2] != cp[2] {
+		return lp[2] > cp[2] // alpha, beta, rc (in this order)
+	}
+	return compareNumbers([]string{lp[3]}, []string{cp[3]}) > 0
+}
+
+func compareNumbers(l, c []string) int {
 	for i := 0; i < len(l) && i < len(c); i++ {
 		a, b := strings.TrimLeft(l[i], "0"), strings.TrimLeft(c[i], "0")
 		if len(a) != len(b) {
-			return len(a) > len(b)
+			return len(a) - len(b)
 		}
 		if a != b {
-			return a > b
+			return strings.Compare(a, b)
 		}
 	}
-	return len(l) > len(c)
+	return len(l) - len(c)
 }
 
 // Of is what a release is compared by: its tag when that belongs to its version (a re-release,

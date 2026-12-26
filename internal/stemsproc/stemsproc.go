@@ -60,10 +60,10 @@ func stemsStateDir(getenv func(string) string) string {
 
 func normalizeStemsTarget(val string) string {
 	switch strings.TrimSpace(val) {
-	case stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
+	case stemsTargetOfficial, stemsTargetAuto, stemsTargetLAN, stemsTargetServer, stemsTargetLocal:
 		return strings.TrimSpace(val)
 	default:
-		return stemsTargetAuto
+		return stemsTargetOfficial
 	}
 }
 
@@ -149,7 +149,7 @@ func Main(args []string) int {
 	hv, pv := parseChildVersions(args)
 	target := readStemsTarget(os.Getenv)
 	var client stems.Client
-	if target == stemsTargetAuto || target == stemsTargetServer {
+	if target == stemsTargetOfficial || target == stemsTargetAuto || target == stemsTargetServer {
 		var err error
 		client, err = stems.ResolveClient(os.Getenv)
 		if err != nil {
@@ -162,9 +162,6 @@ func Main(args []string) int {
 	ctx = stems.WithVersions(ctx, hv, pv)
 	ctx = withWantedQuality(ctx, readStemsQuality(os.Getenv))
 	local := func(in io.Reader, out io.Writer) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		// Only the deck's own separator is CPU-heavy: split it off on the deck, never at the audio's expense.
 		// The relay and LAN paths run unguarded on purpose, as in v5.3.0.5-r1. They only forward Engine's
 		// bytes (decode and resampling stay in Engine), and Engine's audio threads are real-time (SCHED_RR
@@ -174,7 +171,7 @@ func Main(args []string) int {
 		if err := applyStemsResourceGuard(resourceguard.DefaultConfig()); err != nil {
 			fmt.Fprintln(os.Stderr, "local stems: resource guard:", err)
 		}
-		return stems.LocalRenderContext(ctx, in, out)
+		return stems.LocalRender(in, out)
 	}
 	record := func(r stems.RenderReceipt) {
 		if err := stems.AppendRenderReceipt(stemsStateDir(os.Getenv), r); err != nil {
@@ -247,8 +244,8 @@ func run(ctx context.Context, client stems.Client, findLAN func(context.Context)
 }
 
 // runTarget runs stems separation using the selected target policy:
-// auto (Server -> LAN -> On Deck), lan (LAN -> On Deck), server (Server -> On Deck),
-// or local (On Deck directly without probing Server or LAN).
+// official and auto (Server -> LAN -> On Deck), lan (LAN -> On Deck),
+// server (Server -> On Deck), or local (On Deck directly without probing Server or LAN).
 func runTarget(ctx context.Context, target string, client stems.Client, findLAN func(context.Context) (stems.LANState, bool), local func(io.Reader, io.Writer) error, in io.Reader, out io.Writer) error {
 	return runTargetWithReceipt(ctx, target, client, findLAN, local, in, out, nil)
 }
@@ -289,9 +286,6 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 	src := newStdinMux(in)
 	next := func(err error, v *view) bool {
 		v.abandon()
-		if ctx.Err() != nil {
-			return false
-		}
 		if errors.Is(err, stems.ErrUnreachable) {
 			return true
 		}
@@ -404,9 +398,6 @@ func runTargetWithReceipt(ctx context.Context, target string, client stems.Clien
 	}
 	if waits != nil {
 		waits.back()
-	}
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	if err := local(src.view(), out); err != nil {
 		return fmt.Errorf("local stems: %w", err)

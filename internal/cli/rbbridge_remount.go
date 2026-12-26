@@ -244,7 +244,7 @@ var startRemount = func(mount string) error {
 		return err
 	}
 	args := []string{"--unit=" + remountUnit(mount), "--collect", "--no-block", "--quiet",
-		"--slice=enginex-background.slice", "--property=CPUAffinity=2", "--nice=19",
+		"--slice=enginex-background.slice", "--property=CPUAffinity=3", "--nice=19",
 		"--property=CPUSchedulingPolicy=idle", "--property=IOSchedulingClass=idle", "--property=TimeoutStopSec=5",
 		"--setenv=GOMAXPROCS=1", "--setenv=GOMEMLIMIT=128MiB", exe}
 	if filepath.Base(exe) != "rb-bridge" {
@@ -578,7 +578,7 @@ func mountDevice(mount string) (string, uint64, error) {
 			maj, min, ok := strings.Cut(fields[2], ":")
 			a, e1 := strconv.ParseUint(maj, 10, 32)
 			b, e2 := strconv.ParseUint(min, 10, 32)
-			if ok && e1 == nil && e2 == nil && a <= 1<<32-1 && b <= 1<<32-1 && (dev == "" || point == mount) {
+			if ok && e1 == nil && e2 == nil && (dev == "" || point == mount) {
 				dev, devno = fields[i+2], unix.Mkdev(uint32(a), uint32(b))
 			}
 		}
@@ -623,39 +623,6 @@ func rwHFS(mount string) bool {
 		}
 	}
 	return rw
-}
-
-// isEngineProc reports whether the /proc/<pid> directory belongs to Engine.
-// Engine 5.3.0+/5.4.0 renames its main thread to EMain so /proc/<pid>/comm reads "EMain",
-// while cmdline argv[0] remains /usr/Engine/Engine (or follows a qemu-* wrapper under binfmt).
-func isEngineProc(dir string) bool {
-	if cmd, err := os.ReadFile(filepath.Join(dir, "cmdline")); err == nil && len(cmd) > 0 {
-		args := strings.Split(string(cmd), "\x00")
-		arg0 := args[0]
-		if strings.HasPrefix(filepath.Base(arg0), "qemu-") {
-			arg0 = ""
-			for i := 1; i < len(args); i++ {
-				if args[i] == "" {
-					continue
-				}
-				if strings.HasPrefix(args[i], "-") {
-					if i+1 < len(args) && filepath.Base(args[i+1]) != "Engine" && !strings.HasPrefix(args[i+1], "-") {
-						i++
-					}
-					continue
-				}
-				arg0 = args[i]
-				break
-			}
-		}
-		return filepath.Base(arg0) == "Engine"
-	}
-	comm, err := os.ReadFile(filepath.Join(dir, "comm"))
-	if err != nil {
-		return false
-	}
-	name := strings.TrimSpace(string(comm))
-	return name == "Engine" || name == "EMain"
 }
 
 // engines are the pids of Engine.

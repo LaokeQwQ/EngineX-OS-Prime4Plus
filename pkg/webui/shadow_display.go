@@ -328,6 +328,7 @@ func (s *Server) shadowComposeDisplay(role string, now time.Time, lines ...[]int
 			continue
 		}
 		d, _ := s.peerDisplayDeck(p, deck, now)
+		d.emptyPeer = p.emptyConsoleLane()
 		d.Player, d.Model = 0, "" // only a console's Line In lane uses them
 		out = append(out, d)
 	}
@@ -377,7 +378,7 @@ func (s *Server) cdjDisplayDeck(dev prolink.Device, deck int, lineIn bool, why s
 			host = sourceHostForDevice(prolink.ExportStatus{}, devices, dev)
 		}
 		version := ""
-		if s.ProlinkShareEnabled() && s.prolinkExport != nil {
+		if s.loadUI().ProlinkShare && s.prolinkExport != nil {
 			version = s.prolinkExport.DisplayMediaCache().MediaIdentity(dev, host)
 		}
 		d.Key = fmt.Sprintf("cdj:%s:%d:%d:%d:%s", host, dev.SourcePlayer, dev.SourceSlot, dev.TrackID, version)
@@ -403,7 +404,7 @@ func (s *Server) cdjDisplayDeck(dev prolink.Device, deck int, lineIn bool, why s
 }
 
 func (s *Server) ensureCDJDisplay(dev prolink.Device, host net.IP, key, version string, now time.Time) *shadowDisplayEntry {
-	if version == "" || !s.ProlinkShareEnabled() || s.prolinkExport == nil {
+	if version == "" || !s.loadUI().ProlinkShare || s.prolinkExport == nil {
 		return nil
 	}
 	media := s.prolinkExport.DisplayMediaCache()
@@ -495,12 +496,9 @@ func (s *Server) ensureCDJDisplay(dev prolink.Device, host net.IP, key, version 
 	if err != nil {
 		return nil
 	}
-	if !s.ProlinkShareEnabled() {
-		return nil
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries[key] != slot || version != media.MediaIdentity(dev, host) || !s.prolinkShareOn.Load() {
+	if c.entries[key] != slot || version != media.MediaIdentity(dev, host) || !s.loadUI().ProlinkShare {
 		return nil
 	}
 	e := &shadowDisplayEntry{asset: asset, overview: overview, wave: w, at: now}
@@ -1061,10 +1059,6 @@ func renderShadowWaveStyle(w enginedb.DisplayWave, width, height int, style shad
 }
 
 func (s *Server) peerDisplayGet(w http.ResponseWriter, r *http.Request) {
-	if !isLANPeerRequest(r) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
 	d, _ := s.ownDeck(r)
 	if d.Path == "" && !d.NoFile {
 		http.Error(w, "not loaded", http.StatusConflict)
@@ -1523,18 +1517,23 @@ func (s *Server) currentShadowDisplay(r *http.Request) (*shadowDisplayEntry, dec
 		return nil, deckState{}
 	}
 	s.shadow.mu.Lock()
+	hasConsole := len(s.shadow.consoleDecks) > 0
 	peers := make(map[int]peerDeck, len(s.shadow.peerDecks))
 	for n, p := range s.shadow.peerDecks {
 		peers[n] = p
 	}
 	s.shadow.mu.Unlock()
-	p, ok := placeDisplayPeers(peers, role, time.Now())[deck]
-	if !ok { // a CDJ: only a deck on the display path has assets
+	now := time.Now()
+	p, ok := placeDisplayPeers(peers, role, now)[deck]
+	// A present empty peer is not necessarily the owner. Engine/auto also omit
+	// stale players sooner than display mode; consult the actual composed lane.
+	if !ok || hasConsole && s.shadow.askConsole.Load() && (p.emptyConsoleLane() ||
+		v.ShadowMode != "cdj" && (p.Stale || now.Sub(p.at) >= 2*time.Second)) {
 		// Compose and HTTP use the same placement, including peer priority and
 		// exact current track keys. An old CDJ URL cannot read a different song.
-		for _, d := range s.shadowCompose(role, time.Now(), lines) {
+		for _, d := range s.shadowComposeMode(v.ShadowMode, role, now, lines) {
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly && d.Console > 0 { // a console's deck on this player
-				return s.consoleDeckEntry(d.Console, time.Now()), d
+				return s.consoleDeckEntry(d.Console, key, now), d
 			}
 			if d.Deck == deck && d.Key == key && d.DisplayOnly && !d.MetadataOnly {
 				c := &s.shadow.display
@@ -1667,8 +1666,7 @@ func (s *Server) shadowWaveformGet(w http.ResponseWriter, r *http.Request) {
 			style, err = parseShadowWaveStyle(r.URL.Query())
 		}
 		if err != nil {
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			http.Error(w, "invalid style", http.StatusBadRequest)
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		index, width, height := -1, 2048, 128
