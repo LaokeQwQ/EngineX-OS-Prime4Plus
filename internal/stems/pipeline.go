@@ -44,7 +44,9 @@ type pipeline struct {
 	input       [][]byte // Engine's float32 frames per channel the renderer has not answered yet (melody is rebuilt
 	// from them; if the renderer stops, the deck separates them itself); the first inHead bytes of each are answered
 	inHead      int
+	inBase      int64  // frame index of p.input[c][0]
 	kept        int    // answered frames whose input is kept all the same: from the first queued placeholder on (dropPlaceholders)
+	zeroFrom    int64  // first frame index queued via queueZero (-1 when unused)
 	returned    int64  // frames the renderer returned
 	cur, in     []byte // the renderer reply, Engine block being received
 	want        int    // its payload size
@@ -96,7 +98,7 @@ var maxInFlight = 60.0
 const maxInFlightBytes = 24 << 20
 
 func newPipeline(out io.Writer) *pipeline {
-	p := &pipeline{out: out, eng: &Session{}, packed: true, endedCh: make(chan struct{}), resumeGen: 1}
+	p := &pipeline{out: out, eng: &Session{}, packed: true, zeroFrom: -1, endedCh: make(chan struct{}), resumeGen: 1}
 	p.room, p.more = sync.NewCond(&p.mu), sync.NewCond(&p.mu)
 	p.down.keep, p.up.keep = true, true
 	p.down.data = func(b []byte) {
@@ -337,7 +339,6 @@ func (p *pipeline) compactInput() {
 	if drop <= 0 || len(p.input) == 0 {
 		return
 	}
-	drop := p.inHead
 	if p.zeroFrom >= 0 && p.aac != nil {
 		covered := max(p.zeroFrom, p.aac.sentEnd())
 		if covered < p.returned {
@@ -356,11 +357,13 @@ func (p *pipeline) compactInput() {
 		for c := range p.input {
 			p.input[c] = p.input[c][:0]
 		}
+		p.inBase += int64(drop / 4)
 		p.inHead = 0
 	case drop >= n/2:
 		for c := range p.input {
 			p.input[c] = p.input[c][:copy(p.input[c], p.input[c][drop:])]
 		}
+		p.inBase += int64(drop / 4)
 		p.inHead -= drop
 	}
 }

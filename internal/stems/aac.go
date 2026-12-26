@@ -51,6 +51,7 @@ type aacLink struct {
 	conn        *net.UnixConn
 	qMu         sync.Mutex
 	q           chan []byte
+	qClosed     bool          // protected by qMu; prevents enqueue from racing a close
 	sent        chan struct{} // closed when the sender has returned: the queue is written (or skipped after giveUp)
 	queued      atomic.Int64
 	lastEnd     atomic.Int64 // end of the last packet forwarded, in frames (the first packet starts at -1024)
@@ -60,7 +61,6 @@ type aacLink struct {
 	verdict     atomic.Value // the hook's answer: "V" (Engine writes the renderer's packets) or "F<reason>"
 	verdictCh   chan struct{}
 	verdictOnce sync.Once
-	last        sync.Once     // closes q
 	left        chan struct{} // closed when the hook gives the packets up after its "V" (#576)
 	leftWhy     atomic.Value
 	leftOnce    sync.Once
@@ -86,7 +86,9 @@ func dialHook() *aacLink {
 }
 
 func newLink(c *net.UnixConn) *aacLink {
-	l := &aacLink{conn: c, q: make(chan []byte, 4096), sent: make(chan struct{}), verdictCh: make(chan struct{}), left: make(chan struct{}), lastEnd: -1024}
+	l := &aacLink{conn: c, q: make(chan []byte, 4096), sent: make(chan struct{}), verdictCh: make(chan struct{}), left: make(chan struct{})}
+	l.lastEnd.Store(-1024)
+	l.lastSentEnd.Store(-1024)
 	go l.send()
 	go l.read()
 	return l
@@ -209,7 +211,7 @@ func (l *aacLink) giveUp() {
 // finish says that no more packets come: the hook gets those that are here and then the end, and lets Engine encode from there on. The
 // frames they belong to may already be with Engine, as placeholders: thrown away with the connection, they were silence at the seam.
 func (l *aacLink) finish() {
-	l.last.Do(func() { close(l.q) })
+	l.closeQ()
 	go func() {
 		<-l.sent
 		l.giveUp()
@@ -396,15 +398,14 @@ func (l *aacLink) close() {
 	if l == nil {
 		return
 	}
-	l.last.Do(func() { close(l.q) })
+	l.closeQ()
 	t := time.NewTimer(aacDrainWait)
 	defer t.Stop()
 	select {
 	case <-l.sent:
 	case <-t.C:
+		l.giveUp()
 	}
-	l.closeQ()
-	<-l.sendDone
 }
 
 // result is the journal's word for who encodes: the hook's verdict when it gave one.

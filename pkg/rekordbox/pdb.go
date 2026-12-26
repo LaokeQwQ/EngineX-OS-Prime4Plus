@@ -53,7 +53,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 		return nil, err
 	}
 	trackCapacity := min(max(int(size/400), 16), 4096)
-	l := &Library{Artwork: map[uint32]string{}, Keys: map[uint32]string{}}
+	l := &Library{Artwork: map[uint32]string{}, Keys: map[uint32]string{}, Colors: map[uint32]string{}}
 
 	type trackRow struct {
 		recordHash                         string
@@ -64,7 +64,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 		bpmRaw                             uint32
 		year                               uint16
 		bitDepth, duration                 uint16
-		rating                             byte
+		colorID, rating                    byte
 		analysisPath, comment, title, path string
 		dateAdded                          string
 	}
@@ -155,6 +155,7 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 				year:         le.Uint16(b[80:]),
 				bitDepth:     le.Uint16(b[82:]),
 				duration:     le.Uint16(b[84:]),
+				colorID:      b[88],
 				rating:       b[89],
 				analysisPath: analysisPath,
 				comment:      comment,
@@ -185,6 +186,15 @@ func parsePDBWithFilter(r io.ReaderAt, size int64, wantIDs map[uint32]bool) (*Li
 			case 13:
 				l.Artwork[id] = name
 			}
+		case 6:
+			if len(b) < 9 {
+				return nil
+			}
+			name, err := readDeviceSQLString(b, 8)
+			if err != nil {
+				return nil
+			}
+			l.Colors[uint32(le.Uint16(b[5:]))] = name
 		case 2:
 			if len(b) < 10 {
 				return fmt.Errorf("pdb: short artist row")
@@ -538,6 +548,7 @@ func FindPDBTrack(r io.ReaderAt, size int64, match func(id uint32, trackPath str
 					Year:         int(le.Uint16(b[80:])),
 					BitDepth:     int(le.Uint16(b[82:])),
 					Duration:     float64(le.Uint16(b[84:])),
+					ColorID:      b[88],
 					Rating:       int(b[89]),
 				}
 				normalizeParsedAudioMetadata(&tr)
