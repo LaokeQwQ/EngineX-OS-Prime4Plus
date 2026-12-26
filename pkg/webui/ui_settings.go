@@ -299,6 +299,8 @@ var (
 	uiFxTimeModes         = []string{"beats", "ms"}
 	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
 	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
+	uiFanModes            = []string{"auto", "cool", "quiet", "max"}
+	uiPerfProfiles        = []string{"balanced", "performance", "cool"}
 	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
 	uiJogNudgeCurves      = []string{"stock", "cdj"}
 	uiStemsEqPasts        = []string{"louder", "only"}     // #541
@@ -626,6 +628,12 @@ type uiSettings struct {
 	// Off by default, also for a settings file from before the key.
 	AnalyzePlaylist bool   `json:"analyzePlaylist"`
 	PerformanceMode string `json:"performanceMode"`
+	// FanMode, PerfProfile and AutoSched are PRIME 4+ runtime controls. They
+	// remain persisted in settings.conf even when the host has no thermal sysfs.
+	FanMode     string `json:"fanMode"`
+	PerfProfile string `json:"perfProfile"`
+	AutoGC      bool   `json:"autoGc"`
+	AutoSched   bool   `json:"autoSched"`
 	// PhonoA / PhonoB configure native Line output level / inverse-RIAA PHONO per layer on Gen-1
 	// standalone players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -955,6 +963,7 @@ func (s *Server) loadUI() uiSettings {
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
+		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
@@ -1376,6 +1385,18 @@ func (s *Server) loadUI() uiSettings {
 			if n, err := strconv.Atoi(val); err == nil && slices.Contains(uiFxKnobSteps, n) {
 				v.FxKnobStep = n
 			}
+		case "fan_mode":
+			if slices.Contains(uiFanModes, val) {
+				v.FanMode = val
+			}
+		case "perf_profile":
+			if slices.Contains(uiPerfProfiles, val) {
+				v.PerfProfile = val
+			}
+		case "auto_gc":
+			v.AutoGC = val != "0" && !strings.EqualFold(val, "false")
+		case "auto_sched":
+			v.AutoSched = val != "0" && !strings.EqualFold(val, "false")
 		case "reverb_off_tail":
 			mode := strings.ToLower(strings.TrimSpace(val))
 			if slices.Contains(uiReverbOffTails, mode) {
@@ -1875,6 +1896,18 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.FxKnobStep != 3 && slices.Contains(uiFxKnobSteps, v.FxKnobStep) {
 		text += "fx_knob_step=" + strconv.Itoa(v.FxKnobStep) + "\n"
+	}
+	if slices.Contains(uiFanModes, v.FanMode) && v.FanMode != "auto" {
+		text += "fan_mode=" + v.FanMode + "\n"
+	}
+	if slices.Contains(uiPerfProfiles, v.PerfProfile) && v.PerfProfile != "balanced" {
+		text += "perf_profile=" + v.PerfProfile + "\n"
+	}
+	if !v.AutoGC {
+		text += "auto_gc=0\n"
+	}
+	if !v.AutoSched {
+		text += "auto_sched=0\n"
 	}
 	if v.ReverbOffTail != "" && v.ReverbOffTail != "off" && slices.Contains(uiReverbOffTails, v.ReverbOffTail) {
 		text += "reverb_off_tail=" + v.ReverbOffTail + "\n"

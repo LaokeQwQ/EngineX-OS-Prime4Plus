@@ -243,9 +243,21 @@ type Server struct {
 	uiMutActive      atomic.Int64
 	uiMutGen         atomic.Uint64
 
-	prolinkExport   *prolink.Exporter
-	prolinkWake     chan struct{}
-	prolinkRetryWG  sync.WaitGroup
+	prolinkExport  *prolink.Exporter
+	prolinkWake    chan struct{}
+	prolinkRetryWG sync.WaitGroup
+	// PRIME 4+ thermal, memory and scheduler controls. These are optional on
+	// host/test instances and stay inert unless the corresponding runtime paths
+	// are available.
+	fan             *fanController
+	reclaim         *memReclaimer
+	sched           *autoScheduler
+	closeMu         sync.Mutex
+	isClosed        bool
+	perfTuneMu      sync.Mutex
+	perfTuneRunning bool
+	perfTunePending bool
+	perfTuneWG      sync.WaitGroup
 	cdjStreams      *cdjStreams // the streaming songs for the CDJs on the link
 	closed          chan struct{}
 	closeOnce       sync.Once
@@ -480,6 +492,38 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.Handle("GET /api/audio-preview/", http.StripPrefix("/api/audio-preview/", http.FileServerFS(audioPreviewFS())))
 	s.mux.HandleFunc("GET /api/audio-xruns", s.audioXruns)
 	s.mux.HandleFunc("GET /v1/enginex/audio-xruns", s.audioXruns)
+	// Keep thermal/reclaim endpoints cheap on hosts without deck hardware;
+	// the controllers report unavailable rather than touching /sys or /proc.
+	s.sched = newAutoScheduler(s)
+	s.fan = newFanController(thermalSysRoot, func() string {
+		if s.inSafeMode() {
+			return "auto"
+		}
+		s.uiMu.Lock()
+		defer s.uiMu.Unlock()
+		return s.loadUI().FanMode
+	})
+	s.fan.getSchedTier = func() string {
+		s.uiMu.Lock()
+		v := s.loadUI()
+		s.uiMu.Unlock()
+		tier, _, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, s.inSafeMode())
+		return tier
+	}
+	s.reclaim = newMemReclaimer(s)
+	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
+		s.fan.start()
+	}
+	if isDeckStateDir(cfg.StateDir) {
+		s.reclaim.Start()
+		s.sched.start()
+	}
+	s.mux.HandleFunc("GET /api/thermal", s.handleThermalGet)
+	s.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
+	s.mux.HandleFunc("GET /api/system/health", s.handleThermalGet)
+	s.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
+	s.mux.HandleFunc("POST /api/system/reclaim", s.handleSystemReclaim)
+	s.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
 	s.mux.HandleFunc("GET /api/history", s.handleHistory)
@@ -992,12 +1036,25 @@ func (s *Server) tryExport() bool {
 
 // Close releases optional network exports, including active dbserver clients.
 func (s *Server) Close() {
+	s.closeMu.Lock()
+	s.isClosed = true
+	s.closeMu.Unlock()
 	s.closeOnce.Do(func() {
 		// Admission closes first: anything that can see s.closed must also find the shadow gate shut.
 		s.shadow.beginCopyWorkersClose()
 		close(s.closed)
 		s.shadow.stopCopyWorkers()
 	})
+	s.perfTuneWG.Wait()
+	if s.sched != nil {
+		s.sched.Close()
+	}
+	if s.reclaim != nil {
+		s.reclaim.Close()
+	}
+	if s.fan != nil {
+		s.fan.Close()
+	}
 	s.historyMu.Lock()
 	if !s.historyClosed {
 		s.historyClosed = true
