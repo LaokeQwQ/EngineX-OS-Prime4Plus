@@ -313,12 +313,162 @@ static void test_refusals(void) {
     }
 }
 
+/* Parts that go out together ring as one (#582). The same deck twice: once with one echo of their sum, once with an echo for each part; it has to sound
+ * the same, for an echo of a sum is the sum of the echoes. */
+static float tone(unsigned k, int64_t t, unsigned ch) {
+    static const double hz[4] = {1403.0, 97.0, 5011.0, 523.7};
+    return t < 0 ? 0.0f : (ch ? 0.05f : 0.1f) * (float)sin(2 * M_PI * fmod(hz[k] * (double)t / RATE, 1.0));
+}
+static unsigned from_song(void *from, int64_t at, uint32_t n, float *const to[8]) {
+    assert(!from);
+    for (unsigned c = 0; c < 8; c++) for (uint32_t i = 0; to[c] && i < n; i++) to[c][i] = tone(c / 2, at + i, c & 1);
+    return 15;
+}
+static struct one_deck { struct sc_sfx_tape tape; struct sc_sfx_part part[4], sum; float *ring; } decks[2]; /* 0: as one, 1: each its own */
+static void decks_start(void) {
+    for (int d = 0; d < 2; d++) {
+        float *ring = decks[d].ring ? decks[d].ring : malloc(sc_sfx_bytes());
+        memset(&decks[d], 0, sizeof decks[d]);
+        memset(ring, 0x40, sc_sfx_bytes());
+        decks[d].ring = ring;
+        for (unsigned c = 0; c < 8; c++) decks[d].tape.side[c] = ring + c * SC_SFX_RING;
+        sc_sfx_forget(&decks[d].tape);
+    }
+}
+static void decks_hear(int64_t at, uint32_t n) { for (int d = 0; d < 2; d++) sc_sfx_hear(&decks[d].tape, decks[d].part, at, n, from_song, NULL); }
+static void decks_unhear(uint32_t n) { for (int d = 0; d < 2; d++) sc_sfx_unhear(&decks[d].tape, decks[d].part, n); }
+static void decks_out(unsigned parts, uint32_t beat) {
+    for (int d = 0; d < 2; d++) for (unsigned k = 0; k < 4; k++) if (parts >> k & 1u) sc_sfx_start(&decks[d].part[k], beat, k == 2 ? 0.5f : 1.0f, decks[d].tape.total);
+    sc_sfx_together(&decks[0].sum, decks[0].part, parts);
+}
+static void decks_back(unsigned parts) { for (int d = 0; d < 2; d++) for (unsigned k = 0; k < 4; k++) if (parts >> k & 1u) sc_sfx_cut(&decks[d].part[k]); }
+static float worst, loudest, edge[2][2], steepest[2]; /* of the difference, of the echo, and its steps */
+static void decks_play(int64_t at, uint32_t n, uint32_t size) {
+    static float l[2][8192], r[2][8192];
+    for (uint32_t i = 0, m; i < n; i += m) {
+        m = n - i < size ? n - i : size;
+        decks_hear(at + i, m);
+        for (int d = 0; d < 2; d++) {
+            struct one_deck *o = &decks[d];
+            memset(l[d], 0, sizeof l[d]);
+            memset(r[d], 0, sizeof r[d]);
+            for (unsigned k = 0; k < 4; k++) sc_sfx_add(&o->part[k], &o->tape, k, o->tape.total - m, l[d], r[d], m);
+            sc_sfx_add_sum(&o->sum, o->part, &o->tape, o->tape.total - m, l[d], r[d], m);
+            for (uint32_t j = 0; j < m; j++) {
+                steepest[d] = fmaxf(steepest[d], fmaxf(fabsf(l[d][j] - edge[d][0]), fabsf(r[d][j] - edge[d][1])));
+                edge[d][0] = l[d][j];
+                edge[d][1] = r[d][j];
+            }
+        }
+        for (uint32_t j = 0; j < m; j++) {
+            worst = fmaxf(worst, fmaxf(fabsf(l[0][j] - l[1][j]), fabsf(r[0][j] - r[1][j])));
+            loudest = fmaxf(loudest, fabsf(l[0][j]));
+        }
+    }
+}
+static void look(void) { worst = loudest = steepest[0] = steepest[1] = 0; }
+static unsigned ringing(int d) { unsigned m = 0; for (unsigned k = 0; k < 4; k++) m |= (unsigned)(decks[d].part[k].beat != 0) << k; return m; }
+static void test_together(void) {
+    const uint32_t beat = 22704, sizes[] = {BLOCK, 64, 225, 1024, 7001};
+    for (unsigned parts = 1; parts < 16; parts++) for (unsigned b = 0; b < (parts == 14 ? 5 : 1); b++) {
+        decks_start();
+        decks_hear(400000, 80000);
+        decks_out(parts, beat);
+        const int one = parts & (parts - 1) ? 1 : 0;
+        for (unsigned k = 0; k < 4; k++) if (parts >> k & 1u) assert(decks[0].part[k].joined == one && !decks[1].part[k].joined);
+        assert((decks[0].sum.beat != 0) == one);
+        look();
+        decks_play(480000, beat, sizes[b]);
+        assert(worst < 2e-6f && loudest > 0.03f); /* the drums alone, at half their level: 0.04 */
+        look();
+        decks_play(480000 + beat, 11 * beat, sizes[b]);
+        assert(worst < 2e-6f && ringing(0) == ringing(1));
+        look();
+        decks_play(480000 + 12 * beat, 8192, sizes[b]); /* over by itself, and every tape runs again */
+        assert(!worst && !loudest && !ringing(0) && !decks[0].sum.beat);
+    }
+    /* A part that plays again leaves the sum, the rest rings on; then the others. */
+    for (unsigned first = 2; first < 16; first += 2) {
+        decks_start();
+        decks_hear(400000, 80000);
+        decks_out(14, beat);
+        decks_play(480000, 40 * BLOCK, BLOCK);
+        look();
+        decks_play(480000 + 40 * BLOCK, 20 * BLOCK, BLOCK);
+        const float before = steepest[1];
+        decks_back(first);
+        look();
+        decks_play(480000 + 60 * BLOCK, SC_SFX_FADE + 100, SC_SFX_FADE + 100); /* its fade lies before the filter in one and behind it in the other */
+        assert(worst < (first == 14 ? 0.05f : 0.001f) && steepest[0] < before + 0.3f / SC_SFX_FADE); /* all of them at once fade with the sum, too */
+        assert(ringing(0) == (14u & ~first) && ringing(1) == ringing(0) && (decks[0].sum.beat != 0) == (first != 14));
+        look();
+        decks_play(480000 + 60 * BLOCK + SC_SFX_FADE + 100, 3 * beat, BLOCK);
+        assert(worst < 2e-6f && (loudest > 0.001f) == (first != 14));
+        decks_back(14);
+        decks_play(480000 + 60 * BLOCK + SC_SFX_FADE + 100 + 3 * beat, 2 * SC_SFX_FADE, BLOCK);
+        look();
+        decks_play(480000 + 60 * BLOCK + SC_SFX_FADE * 3 + 100 + 3 * beat, BLOCK, BLOCK);
+        assert(!loudest && !ringing(0));
+    }
+    /* The deck jumps, reads again what it had read ahead, and the press lies in that part. */
+    for (uint32_t ahead = 0; ahead <= 6000; ahead += 3000) {
+        decks_start();
+        decks_hear(400000, 80000);
+        decks_out(14, beat);
+        decks_play(480000, 4500, 500);
+        decks_unhear(ahead);
+        look();
+        decks_play(300000, 6 * beat, BLOCK);
+        assert(worst < 2e-6f && loudest > 0.05f);
+    }
+    /* One of them came back a moment ago: it has less on its tape than the others, and is silent there while they are not. */
+    decks_start();
+    decks_hear(400000, 80000);
+    decks_out(4, beat);
+    decks_play(480000, 5 * BLOCK, BLOCK);
+    decks_back(4);
+    decks_play(480000 + 5 * BLOCK, BLOCK, BLOCK);
+    decks_hear(480000 + 6 * BLOCK, beat / 2);
+    decks_out(14, beat);
+    look();
+    for (uint32_t i = 0; i < 3 * beat; i += beat / 2) { /* the edges of its hole aside: alone it fades there, in the sum its tape does */
+        const int64_t at = 480000 + 6 * BLOCK + beat / 2 + i;
+        const float w = worst;
+        decks_play(at, 1000, 100);
+        assert(worst < 0.06f);
+        worst = w;
+        decks_play(at + 1000, beat / 2 - 1000, 100);
+    }
+    assert(worst < 2e-6f && loudest > 0.05f && steepest[0] < 0.2f);
+    /* While a sum rings, parts that go out next ring on their own. The deck's stop drops all of them at once. */
+    decks_start();
+    decks_hear(400000, 80000);
+    decks_out(6, beat);
+    decks_play(480000, 9 * BLOCK, BLOCK);
+    decks_out(9, beat);
+    assert(decks[0].part[1].joined && decks[0].part[2].joined && !decks[0].part[0].joined && !decks[0].part[3].joined);
+    look();
+    decks_play(480000 + 9 * BLOCK, 13 * beat, BLOCK);
+    assert(worst < 2e-6f && !ringing(0));
+    decks_out(14, beat);
+    decks_play(700000, BLOCK, BLOCK);
+    for (int d = 0; d < 2; d++) for (unsigned k = 0; k < 4; k++) sc_sfx_drop(&decks[d].part[k]);
+    look();
+    decks_play(700000 + BLOCK, BLOCK, BLOCK);
+    assert(!loudest && !decks[0].sum.beat);
+    /* no tempo: plain mutes */
+    decks_out(14, 0);
+    assert(!ringing(0) && !decks[0].sum.beat);
+    puts("parts that go out together: one echo, the same sound as one for each");
+}
+
 int main(void) {
     test_beat();
     test_tail();
     test_edges();
     test_jumps();
     test_refusals();
+    test_together();
     puts("stem fx: PASS");
     return 0;
 }

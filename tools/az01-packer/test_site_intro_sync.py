@@ -53,6 +53,26 @@ class SiteIntroSyncTest(unittest.TestCase):
         cls.intro = readme_intro.load()
         cls.sections = set(re.findall(r'(?m)^      id: "([a-z]+)",$', CONTENT))
 
+    def test_support_leads_to_the_same_places_everywhere(self):
+        """GitHub's Sponsor button, the website and the READMEs: one Ko-fi page, and every card has its picture. Nothing of Ko-fi is loaded into our page."""
+        ways = {w["id"]: w for w in self.intro["support"]["give"]["ways"]}
+        self.assertEqual(list(ways), ["kofi", "wechat", "binance"])
+        page = ways["kofi"]["href"]
+        self.assertEqual(page.rsplit("/", 1)[0], "https://ko-fi.com")
+        funding = (REPO_ROOT / ".github/FUNDING.yml").read_text(encoding="utf-8")
+        self.assertIn("\nko_fi: " + page.rsplit("/", 1)[1] + "\n", funding)
+        self.assertIn("https://enginexdj.com/#h-support", funding)
+        for way in ways.values():
+            self.assertTrue((REPO_ROOT / "docs/assets/support" / way["code"]).is_file(), way["code"])
+            for lang in LANG_DIRS:
+                self.assertTrue((REPO_ROOT / "docs/assets/support" / lang / (way["id"] + ".png")).is_file(), (lang, way["id"]))
+        for name in readme_intro.READMES:
+            text = (REPO_ROOT / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count(f'href="{page}"'), 2, name)  # the button on top and the card below
+        site = "".join((REPO_ROOT / "docs" / f).read_text(encoding="utf-8") for f in ("index.html", "site/home.js", "site/app.js"))
+        self.assertNotIn("<iframe", site)
+        self.assertNotRegex(site, r"<script[^>]+src=\"https?://")
+
     def test_readmes_llms_and_noscript_are_written_from_the_same_text(self):
         for name, want in readme_intro.build().items():
             have = (REPO_ROOT / name).read_text(encoding="utf-8")

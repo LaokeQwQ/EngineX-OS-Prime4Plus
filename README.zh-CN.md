@@ -8,6 +8,8 @@
 
 [功能](#features) · [机型](#models) · [新内容](#whats-new) · **[下载与安装](#install)** · [官网与使用指南](https://enginexdj.com/?lang=s) · [Mod 社区](https://enginexdj.com/?lang=s#mods)
 
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-zh.png" height="42" alt="支持 EngineX (Ko-fi)"></a>
+
 </div>
 
 **EngineX OS 5.4.0.5** 是一套免费的开源系统，支持 Denon DJ、Numark 与 Rane 的 16 款独立设备。它在官方 Engine OS 5.4.0 的基础上增加功能，不改动你的音乐和曲库。
@@ -317,11 +319,11 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 
 <a id="whats-new"></a>
 
-## 5.4.0.5 r8 与 r9 的新内容
+## 5.4.0.5 r8 至 r10 的新内容
 
-- **CDJ-3000 与碟机联机**：CDJ 能打开碟机里的磁盘，看到碟机的碟轨和拍子；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。
+- **CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。
 - **自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。
-- **Mod 升级后照常可用**：更换界面的 Mod 不用再等作者为每个新版本重做。
+- **rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。
 - **SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。
 
 ### 5.4.0.5、r2 至 r7 的新内容
@@ -337,7 +339,23 @@ TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport 与 Apple Mus
 <!-- intro:end readme -->
 
 <details>
-<summary><b>5.4.0.5 r9、r8、r7、r6、r5、r4、r3、r2 与 5.4.0.5 的全部更新内容</b></summary>
+<summary><b>5.4.0.5 r10、r9、r8、r7、r6、r5、r4、r3、r2 与 5.4.0.5 的全部更新内容</b></summary>
+
+### 5.4.0.5 r10
+
+已经是 5.4.0.5 的碟机也在 `设置 → 关于 / 更新 → 更新` 升级。版本号和文件名仍显示 5.4.0.5，音乐、曲库与设置都会保留。r10 的改动只在测试台上用真实的 Engine 软件测试过，还没有在真机上运行过。
+
+<!-- NEW-IN-5.4.0.5-r10: written by one list for the guide and the READMEs -->
+- **旁边放一台 CDJ-3000**：打开 `Pro DJ Link` 后，CDJ-3000 打开你设备里的 rekordbox U 盘时，显示的分类和顺序与插在 CDJ 自己的接口上一样；新增调性（含相配的调）、流派、BPM、星级、颜色、厂牌、年份和历史记录，搜索可输入多个词。Engine 磁盘的星级、年份和日期也会显示在 CDJ 上。你的屏幕上，CDJ 正在播放的歌曲长度正确了；CDJ 的大曲库只读取一次，以前可能反复读取而一直等不到歌名和波形。已在测试台上用 CDJ-3000 自己的软件（3.22）试过。CDJ 上还没有文件夹、添加日期和 MATCHING。按下 MASTER 键，主导权可以在 CDJ 与你的设备之间双向交接，CDJ 的 BEAT SYNC 会跟随你的碟轨；你的设备上的 SYNC 还不能跟随 CDJ。
+- **DVS：按住唱片再放手，第一拍完整无缺**：按住超过两秒后放手，歌曲的开头以前会被赶着播完。现在从第一刻起就跟随唱片；打开 SLIP 时，按住多久歌曲都在底下继续。连续快速载入的歌曲也都立即出声；唱针在开头的纹路上滑动时，`曲目起点` 不再让歌曲提前开始。
+- **Stems：Shift + 箭头，一次按下，一个回声**：打开 `分轨效果打击垫` 后，在分轨打击垫模式下按 `Shift` + 左箭头只留下人声，整个伴奏以一个按拍的回声淡出；`Shift` + 右箭头相反。再按一次全部恢复。适用于打击垫旁有箭头按键的 32 位机型；PRIME 4 G2 和 SYSTEM ONE 的官方软件自带此功能。感谢 apiccione76 的建议。
+- **On Air 模式更早亮起**：打开官方的 `On Air 模式` 后，推子推到两成左右，转盘就变成这一碟的颜色；官方软件要推到四成左右。适用于 PRIME 4、PRIME 4+ 与 PRIME 4 G2，以及 SC5000、SC6000 系列。播放机跟随所连接的 X1800 或 X1850；推子推到哪里变色，取决于混音台的 CONTOUR 旋钮。
+- **新歌的封面不再丢失**：第一次从文件夹视图载入的歌曲，封面有时没有存进曲库，再次载入时屏幕和转盘上就都没有封面了。这是官方软件的错误，现已修复；以前丢失的封面会自动补回。网易云歌曲的封面也会显示在转盘上。
+- **rekordbox U 盘里的星级能看到了**：rekordbox U 盘中歌曲的星级现在会显示在列表和歌曲详情里。rekordbox 最高计到 5，Engine 计到 100，我们以前原样照抄了数字，所以一颗星都不显示。已经在用的 U 盘下次插入时自动补上，你在设备上打的星级保持不变。感谢 Kadokss 的提醒。
+- **X1800 与 X1850：打开 `显示联机碟机` 时也能分配通道，效果跟随正确的歌曲**：混音台会先向播放机提几个问题，看来要全部得到回答后才给出通道；有两个问题我们以前没有回答。混音台的效果还可能按另一台播放机的歌曲速度运行，现在它得到的始终是这台播放机自己两个层的速度与节拍。用模拟的混音台测试过，还没有在真实的混音台上试过。
+- **处理器负担更小，声音不变**：官方软件有几处计算绕了远路，例如为每一个采样计算歌曲位置。现在这些计算步骤更少。在接两张唱片的 PRIME 4 上，预计可腾出每个音频块可用时间的约 2%。听到的声音没有变化。适用于除 PRIME 4 G2 和 SYSTEM ONE 以外的所有机型。
+- **更快回到歌曲原速**：`平滑回到原速` 增加了每小节 10 和 15 BPM；`自动混音` 之后回到原 BPM 可以选择 4、8 或 16 小节。感谢 piatekdamian08-lang 的建议。
+- **电脑为 U 盘或 SD 卡制作 Stems 时，可以只选几个歌单**：选好磁盘后，Stems 助手会问要做全部歌曲，还是只做某些歌单。输入编号（如 `1,3-5`），或输入名称的一部分来查找；歌单会带上它下面的歌单。其余歌曲以后随时可以再做。感谢 apiccione76 的想法。
 
 ### 5.4.0.5 r9
 
@@ -401,7 +419,7 @@ r5 之后的新功能与修复。已经是 5.4.0.5 的碟机也在 `设置 → �
 - **为插在电脑上的 U 盘或 SD 卡制作 Stems**：插好磁盘，再启动本版本安装器里的 `stems` 工具，它会询问是否在这里为该磁盘制作 Stems。不需要碟机，也不需要网络；随时按 Ctrl+C 停止，下次从中断处继续；两台电脑可以分工。**请先升级碟机**：这些 Stems 只能在装有 r6 或更新版本的碟机上播放，旧版 EngineX、官方系统和 Engine DJ 都不能播放。
 - **所有电脑同时制作 Stems**：网页控制台 **碟机 → 分轨 → Stems 管理的列表 → 所有电脑同时**。网络里每台运行本版本 `stems` 工具的电脑，都从 Stems 管理的列表里领一首自己的歌曲；碟机只负责传送歌曲文件和保存成品。Stems 管理会显示每台电脑正在做什么、整个列表还需要多久。某台电脑掉线时由另一台接手，后来的电脑也能加入；演奏时只占用磁盘的一小部分时间。默认仍是 `一次一首`。这些 Stems 同样只能在装有 r6 或更新版本的碟机上播放。
 - **自定义打击垫模式**：在网页控制台把一个 `打击垫模式槽位` 设为 `自定义`，再点图中的打击垫，为它选择功能：热点 Cue、循环、Roll 或跳拍（长度可选）、某个分轨开关、`只留人声`、`去掉人声`、分轨效果，或不使用。有三套现成的组合可以开始。灯光与 SHIFT 和该功能原来的模式相同；每侧四个打击垫的机型有第二页；左右两侧可以不同。不选择它时，其他打击垫模式保持不变。
-- **开机可以直接进入电脑模式**：网页控制台 **碟机 → 屏幕与语言 → 开机进入电脑模式**：`仅下次开机`、`始终`，或 `按 VIEW`（开机过程中多按几次 VIEW；一直按住不算）。默认关闭。在电脑模式里点 **Standalone** 就和以前一样回到 DJ 软件。适用于所有带电脑模式的机型，即除 PRIME 4 G2 与 SYSTEM ONE 之外的全部机型。
+- **开机可以直接进入电脑模式**：网页控制台 **碟机 → 屏幕与语言 → 开机进入电脑模式**：`仅下次开机`、`始终`，或 `按 VIEW 键`（从开机起大约每秒按一下机器上的 VIEW 键，直到 EngineX 画面出现片刻；DJ 软件启动前的 3 秒内按到一下就够，一直按住不算）。默认关闭。在电脑模式里点 **Standalone** 就和以前一样回到 DJ 软件。适用于所有带电脑模式的机型，即除 PRIME 4 G2 与 SYSTEM ONE 之外的全部机型。
 - **USB 网卡和自带网口一样好用**：以前碟机只在 Wi-Fi 上为 Pro DJ Link 通报自己，因为网卡是后来插上的，网线另一端等待碟机的电脑就永远找不到它。现在网线优先。网线直连电脑或 CDJ 时，不会再让 Wi-Fi 失去互联网；和 Wi-Fi 接在同一个路由器上时，联机碟机的歌曲走网线。SC LIVE 2 也有了 **StageLinQ 超时**。
 - **没有互联网时，开机后第一次点按就能打开 CDJ、rekordbox、NAS 与 WebDAV**：r5 的修复要等碟机开机后联过一次网才起作用，在那之前点按毫无反应。现在从第一次点按起就能打开并播放。
 - **`麦克风效果量` 可以精确设置**：数值两侧有 − 和 +，点一下变化 1，按住则连续变化，滑杆也几乎长了一倍。`耳机增益` 和我们的输出 EQ 也一样，碟机屏幕和网页控制台都有。
@@ -693,29 +711,23 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 [报告问题](https://github.com/Cd1s/EngineX-OS/issues) · [按机型交流](https://github.com/Cd1s/EngineX-OS/discussions) · [在指南中查看](https://enginexdj.com/?lang=s#faq)
 <!-- intro:end support -->
 
+<!-- intro:begin give -->
 <a id="sponsor"></a>
 
-## 赞赏与支持
+<div align="center">
 
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-wechat.jpg" height="260" alt="微信赞赏码"><br>
-<b>微信赞赏码</b><br>
-<sub>微信扫码赞赏</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-binance-pay.jpg" height="260" alt="Binance Pay 收款码"><br>
-<b>币安支付 (Binance Pay)</b><br>
-<sub>币安 ID：<code>565380652</code>（0 手续费）</sub>
-</td>
-<td width="33%" align="center" valign="top">
-<img src="./docs/assets/sponsor-evm-usdt.jpg" height="260" alt="USDT EVM 收款码"><br>
-<b>USDT / USDC（EVM 链）</b><br>
-<sub><code>0x35e0c53dd887b37cd5db0064291f7c5a7442bc91</code></sub>
-</td>
-</tr>
-</table>
+## 支持 EngineX
+
+EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。
+
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/zh-CN/kofi.png" width="250" alt="Ko-fi: 立即支持"></a>
+<a href="https://enginexdj.com/?lang=s#h-support"><img src="./docs/assets/support/zh-CN/wechat.png" width="250" alt="微信赞赏: 用微信扫一扫"></a>
+<a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/zh-CN/binance.png" width="250" alt="币安支付: ID 565380652"></a>
+
+<sub>币安支付: ID 565380652 · Ko-fi 支持银行卡和 PayPal。没有任何功能需要付费：每个人用的都是同一个 EngineX。</sub>
+
+</div>
+<!-- intro:end give -->
 
 <!-- intro:begin licence -->
 <div align="center">

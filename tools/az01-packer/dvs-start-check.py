@@ -3,15 +3,17 @@
     START=grid  SBX_REC_S=620 SBX_LIMIT=1200 SBX_REC=/tmp/feel.rec SBX_ASK=tools/az01-packer/dvs-start-check.py tools/az01-packer/dvs-sandbox.sh <dir> serato_2a
     START=hands SBX_REC_S=200 ... the same
     START=place SBX_REC_S=200 ... the same
+    START=slides SBX_REC_S=120 ... the same: only a needle that slides over the beginning of the track and back, eight times
 
 grid: every choice from 0 to 30 s with the needle put down in seven places, after 0.3 to 5 s in the hand, on a deck that stands or plays by itself. hands: the needle slides
 along the first grooves, hops, a hand stops the record, turns it back or pushes it while the track waits; PLAY, a hot cue and another song meanwhile; and the first beat is
 scrubbed, back over the beginning, as ever. place: a needle whose first second nobody can read, before second N and further in, and PLAY meanwhile; DVS off and on again with
-the track at its beginning; a deck that played by itself; and a record that a hand holds at the first beat and lets go: the track runs on at once (after two seconds the deck was the DJ's again, and some 0.05 s are lost). SBX_KEYLOCK=1 and SBX_SLIP=1: the same with Key Lock and with SLIP.
+the track at its beginning; a deck that played by itself; and a record that a hand holds at the first beat and lets go: the track runs on at once (dvs-hold-check.py measures how whole that first beat is, also after two seconds, when the deck was the DJ's again). SBX_KEYLOCK=1 and SBX_SLIP=1: the same with Key Lock and with SLIP.
 The song has a tick at its very first moment and then every quarter of a second, and the pitch of each is part of a code: a second of the output says where the song is.
 """
 import importlib.util
 import os
+import threading
 import time
 import wave
 
@@ -91,6 +93,15 @@ def hands(e, act, deck):
     e.do(1.5, act.other); at, place = e.down(2, steady(1, 10.5)); e.case("another song meanwhile: it waits as well", 10, at, place, load=1.5); e.up(1.0)
 
 
+def slides(e, act, deck):
+    """The needle slides over the place where the track begins, and back before it: the track has begun by then, and waits again."""
+    e.down(40, steady(1, 2)); e.up(1.0)
+    for n in range(8):
+        for p in (8.8, 10.6, 6.1):
+            at, place = e.down(p, steady(1, 0.7))
+        at, place = e.down(7.3, steady(1, 4.4)); e.case("%d. it slides over the beginning and back, and stays at 7.3 s" % (n + 1), 10, at, place); e.up(1.0 if n % 2 else 3.0)
+
+
 def places(e, act, deck):
     e.down(40, steady(1, 2))
     for start, seconds, begins in ((3, 1.0, 10), (8, 0.3, 10), (30, 1.0, 10)):
@@ -158,7 +169,7 @@ def run(ask):
     d, p, part = ask.deck, "/Engine/Deck%d" % ask.deck, os.environ.get("START") or "grid"
     mode = next(line.strip().split("=")[1] for line in open(ask.conf) if line.startswith("dvs_deck%d=" % d))
     hand = Hand(ask, mode)
-    e = Evening(); {"grid": grid, "hands": hands, "place": places}[part](e, hand, d)
+    e = Evening(); {"grid": grid, "hands": hands, "place": places, "slides": slides}[part](e, hand, d)
     lock = os.environ.get("SBX_KEYLOCK") == "1"
     for name in ("start-b.wav", "start-a.wav") if part == "hands" else ("start-a.wav",):
         song(ask.root + "/data/music/" + name, 90)
@@ -173,7 +184,16 @@ def run(ask):
     ask.record("serato_2a", e.moves + [(UP, 1.0)])
     if e.unread:
         unreadable(ask, e.unread)
-    ask.js("watch(%d)" % d); ask.start()
+    ask.js("""fz = {starts: [], waits: []}; [%d].forEach(n => { const t = tr("/Engine/Deck" + n + "/ExternalScratchWheelTouch"); t.stateChanged.connect(() => { const st = pack()["scDvsAt"][n], q = pack()["scDvsSnap"][n]
+        if (!st || !q) return; const pos = ms(n, "TrackPosition")
+        if (t.state) fz.starts.push([Date.now(), st.recMs, Date.now() - st.placeAt, q.locked ? q.positionMs : -1])
+        else { const was = [st.needleApart, st.needleIs.map(x => Math.round(x)).join("/"), st.trip ? 1 : 0, q.needleMs, q.needleSkipMs || 0]; Qt.callLater(() => fz.waits.push([Date.now(), st.wait, pos].concat(was))) } }) }); 1""" % d)
+    told, over = [], threading.Event()
+
+    def listen():
+        while not over.is_set():
+            told.append((time.time(), ask.heard())); time.sleep(0.004)
+    ask.js("watch(%d)" % d); ask.start(); threading.Thread(target=listen, daemon=True).start()
     for at, what in sorted(e.does, key=lambda x: x[0]):
         ask.at(at, 200); what()
         if ask.heard() > at + (10.0 if part == "grid" and what is not hand.play else 1.0):
@@ -183,12 +203,21 @@ def run(ask):
         if os.path.exists(ask.root + "/tmp/feel.rec") and os.path.getsize(ask.root + "/tmp/feel.rec"):
             break
         time.sleep(0.1)
-    time.sleep(1.0); rows = ask.js("watchEnd()"); ask.stop(1.0)
+    time.sleep(1.0); over.set(); rows = ask.js("watchEnd()"); notes = ask.js("fz"); ask.stop(1.0)
 
     rec = np.fromfile(ask.root + "/tmp/feel.rec", "<i4").reshape(-1, 2)[:, 0] / 2.0 ** 31
     rate = ask.input_rate(); clock = record_clock(ask.root + "/tmp/feel.rec.idx", rate); back = lambda t: t - (float(clock(t)) - t)  # s of the output for s of the record
     heard, full = [(float(clock(t)), c) for t, c in slip.ticks(rec, rate, 1.0)], np.percentile(np.abs(rec), 99.9)
     ask.say("heard %.1f s, %d ticks, the host moved the clock by %.0f ms, Key Lock %s, SLIP %s" % (len(rec) / rate, len(heard), clock.moved * 1000, "on" if lock else "off", "on" if os.environ.get("SBX_SLIP") == "1" else "off"))
+    # What the page believed when it let the track go on: where the record was, against where it was in truth, and how old its last reading was.
+    wall = np.array(told) if len(told) else np.zeros((0, 2)); beliefs = [(float(np.interp(b[0] / 1000, wall[:, 0], wall[:, 1])), b[1], b[2], b[3]) for b in notes["starts"]] if len(wall) else []
+    for c in e.cases:
+        for t, rec_ms, age, src in beliefs:
+            if c["at"] < t < c["at"] + len(c["place"]) / RATE and rec_ms >= 0:
+                truth = 1000 * float(np.interp((t - c["at"]) * RATE, np.arange(len(c["place"])), c["place"]))
+                ask.say("     %s: at %.2f s the page takes the deck and has the record at %.0f ms, it is at %.0f (%+.0f); its last reading is %.0f ms old, and the service's own word was %.0f" % (c["name"], t - c["at"], rec_ms, truth, rec_ms - truth, age, src))
+    for b in notes["waits"] if part == "slides" and len(wall) else []:
+        ask.say("     at %.2f s the track is let go of and waits for %.0f ms; the song was at %.0f, the needle at %.0f, a skip of %.0f; before that the song belonged %.0f behind (%s)%s" % (float(np.interp(b[0] / 1000, wall[:, 0], wall[:, 1])), b[1], b[2], b[6], b[7], -(b[3] or 0), b[4], ", on its way there" if b[5] else ""))
     sound = lambda a, b: rec[max(0, int(back(a) * rate)):max(0, int(back(b) * rate))]
     worst = 0.0
     for c in e.cases:

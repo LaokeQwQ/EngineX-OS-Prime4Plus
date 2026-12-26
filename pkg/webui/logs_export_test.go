@@ -487,3 +487,11 @@ func TestUpdateFailureIsLogged_451(t *testing.T) {
 		}
 	}
 }
+
+// #583: the players' one line about an X1800 / X1850 stays in the log a unit can save, however much is written after it.
+func TestMixerLineIsKeptAsAnEvent(t *testing.T) {
+	const line = `[W] EngineX connect mixer=known channels=0 assigned=?/?/?/? asked=6+ page=open player=1 role=13 conflict=yes [EMain ] [qml ]`
+	if !logEngineEventMaybe(line) || !logEngineEvent.MatchString(line) {
+		t.Fatal("the line about the mixer is not kept")
+	}
+}

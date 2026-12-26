@@ -174,9 +174,11 @@ static void publish_status(const char *status_path,
         unsigned peak = pair_peaks && pair >= 1 && pair <= 4 ? pair_peaks[pair - 1] : 0u;
         /* Set once the hook has moved this deck on the audio thread; until then the UI sends jog ticks. */
         int drive = tel && (tel->drive & (1u << d)) != 0u;
+        /* And it has taken it back itself, from a record that rested under the needle: whoever waits for the place of the needle need not. */
+        int took = active && tel && (tel->drive & (16u << d)) != 0u;
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
-                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s%s\"profile\":\"%s\","
+                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s%s%s\"profile\":\"%s\","
                 "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.5f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f,\"needleSkipMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
@@ -190,6 +192,7 @@ static void publish_status(const char *status_path,
                 (active && st->carrier_hz && st->curve) ? "\"noPreamp\":true," : "",
                 (active && st->turned) ? "\"turned\":true," : "",
                 (active && tel && (tel->rests & (1u << d))) ? "\"rests\":true," : "",
+                took ? "\"took\":true," : "",
                 prof,
                 pair, peak,
                 drive ? "true" : "false",

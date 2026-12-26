@@ -569,7 +569,7 @@ static void rt_solo_block(void) {
  * reads its Stems in short stretches (a tiny loop). The stand-in for Engine's Stems reader hands over eight channels, as the real one does. */
 static _Alignas(8) unsigned char rt_sfx_sas[4][0x400], rt_sfx_deck[4][0x2000];
 static float rt_sfx_out[2][MAX_FRAMES];
-static unsigned rt_sfx_blocks, rt_sfx_reads, rt_sfx_rang;
+static unsigned rt_sfx_blocks, rt_sfx_reads, rt_sfx_rang, rt_sfx_as_one;
 static int rt_sfx_read(void *self, float *const *ch, uint32_t channels, int64_t at, uint32_t n) {
     (void)self;
     rt_sfx_reads++;
@@ -618,7 +618,7 @@ static void rt_sfx_press(void) { /* the pad thread's part, outside the callback 
     if (rt_sfx_blocks % 48 == 0)
         for (unsigned d = 0; d < 4; d++) {
             __atomic_store_n(&sfx_decks[d].want_tick, sfx_ticks, __ATOMIC_RELAXED);
-            __atomic_store_n(&sfx_decks[d].want, rt_sfx_blocks % 96 ? 15u : 0xffu, __ATOMIC_RELEASE); /* by the pads, by the EQ knobs */
+            __atomic_store_n(&sfx_decks[d].want, ((const unsigned[]){0xffu, 15u, 0xf0fu})[rt_sfx_blocks / 48 % 3], __ATOMIC_RELEASE); /* by the EQ knobs, by the pads, by an arrow: one echo of all */
         }
     if (rt_sfx_blocks % 48 == 40) for (unsigned d = 0; d < 4; d++) __atomic_fetch_add(&sfx_decks[d].cuts, 1, __ATOMIC_ACQ_REL);
 }
@@ -640,6 +640,7 @@ static void rt_sfx_block(int frames) { /* decks 2 and 3 with key lock (deck 2 in
         single += 1.0884;
     }
     for (unsigned d = 0; d < 4; d++) for (unsigned k = 0; k < 4; k++) rt_sfx_rang += sfx_decks[d].part[k].beat != 0;
+    for (unsigned d = 0; d < 4; d++) rt_sfx_as_one += sfx_decks[d].sum.beat != 0;
 }
 #endif
 
@@ -848,6 +849,27 @@ static void rt_mods_reader(void) { /* what the reader's thread does in between *
     }
 }
 
+#if !defined(__aarch64__)
+/* lean_mix.h: the main bus of a mixer with 23 senders, three of them with sound; stock is what it falls back to */
+static struct sc_send_room rt_room[23][2];
+static struct sc_send rt_send[23], *rt_send_list[23];
+static float rt_send_data[23][2][MAX_FRAMES], *rt_send_channel[23][2];
+static struct sc_sends rt_sends = {.list = rt_send_list, .list_end = rt_send_list + 23, .list_cap = rt_send_list + 23, .count = 23};
+static unsigned rt_sends_stock;
+static void rt_sends_official(struct sc_sends *s, unsigned ic, const float *const *in, unsigned oc, float *const *o, int frames) {
+    (void)s; (void)ic; (void)in; (void)oc; (void)o; (void)frames;
+    rt_sends_stock++;
+}
+static void rt_sends_init(void) {
+    for (int k = 0; k < 23; k++) {
+        for (int c = 0; c < 2; c++) rt_room[k][c].data = rt_send_channel[k][c] = rt_send_data[k][c];
+        rt_send[k] = (struct sc_send){.room = rt_room[k], .room_end = rt_room[k] + 2, .channel = rt_send_channel[k], .frames = MAX_FRAMES};
+        rt_send_list[k] = &rt_send[k];
+    }
+    sends_original = rt_sends_official;
+}
+#endif
+
 static void audio_block(int channels, int frames) {
     rt_mods_reader();
     rt_copy_bytes = 0;
@@ -863,6 +885,12 @@ static void audio_block(int channels, int frames) {
     assert(hook_master_output(NULL, NULL, 0, NULL, channels, out, frames) == (uint32_t)(four_deck_pad_on && channels == 4 ? 8 : channels));
     mi.armed = armed;
     hook_autogate_process(owner, pair, pair, (uint32_t)frames);
+#if !defined(__aarch64__)
+    for (int k = 2; k < 20; k += 7) for (int c = 0; c < 2; c++) for (int i = 0; i < frames; i++) rt_send_data[k][c][i] = 0.1f * wave[(unsigned)(i + k) & (WAVE - 1)];
+    const size_t copied = rt_copy_bytes;
+    hook_sends(&rt_sends, 2, (const float *const *)pair, 2, pair, frames);
+    assert(rt_copy_bytes == copied); /* the sum builds up in the first sender's own buffer */
+#endif
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
     hook_wash(owner, pair, pair, (uint32_t)frames);
     hook_flanger(owner, pair, pair, (uint32_t)frames);
@@ -1125,6 +1153,7 @@ int main(int argc, char **argv) {
     ls_hook_decks[0].published_slot = 1;
     rt_solo_init();
 #if !defined(__aarch64__)
+    rt_sends_init();
     rt_sfx_init();
 #endif
 
@@ -1203,12 +1232,13 @@ int main(int argc, char **argv) {
     assert(rt_mic_wet); /* and so did the Mic FX */
     assert(rt_mods_played > blocks && rt_sound.mod[0].starved > 10 && rt_sound.lim.rate == 48000); /* and the Mods */
 #if !defined(__aarch64__)
-    assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks); /* and the Stems FX */
+    assert(rt_sfx_reads && rt_sfx_rang > rt_sfx_blocks && rt_sfx_as_one > rt_sfx_blocks / 4); /* and the Stems FX */
     stem_fx_settings(0);
 #endif
     assert(event_calls == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS * 17));
     assert(rt_solo_events == (unsigned)(PASSES * SIZES * LAYOUTS * BLOCKS));
 #if !defined(__aarch64__)
+    assert(rt_sends_stock == PASSES * SIZES && sends_lean == PASSES * SIZES * LAYOUTS * BLOCKS - rt_sends_stock); /* the mixer's sends: only the first block of each length goes the official way */
     assert(sc_pfx_routes[0].dsp.mode == SC_PFX_FLANGER && sc_pfx_routes[0].dsp.wet > 0.99f); /* and so did the Jet Flanger */
     {
         pthread_attr_t attr;

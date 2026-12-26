@@ -36,8 +36,12 @@ s12-recorder-buffer arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOUR
 s12-recorder-buffer-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s12_recorder_buffer.c $LIBS -o $O && $O
 s9-autoloop-sync arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s9_autoloop_sync.c $LIBS -o $O && $O $ENGINE_AZ04
 s9-autoloop-sync-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s9_autoloop_sync.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+lean-mix-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_lean_mix.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+dvs-same-armhf arm32 T=$(sed -n 's/.*tune="\(-march=[^"]*\)".*/\1/p' tools/dvs/build.sh) && [ -n "$T" ] && $A32 -std=c11 -O2 -DNDEBUG -Wall -Wextra $DVS_INC tools/dvs/test_dvs_same.c $DVS_SRC -lm -o $O && $A32 -std=c11 -O2 -DNDEBUG $T -Wall -Wextra $DVS_INC tools/dvs/test_dvs_same.c $DVS_SRC -lm -o $O.tuned && $O > $W/plain && $O.tuned > $W/tuned && cat $W/tuned && cmp $W/plain $W/tuned
 sync-phase arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_sync_phase.c $LIBS -o $O && $O $ENGINE_AZ04
 sync-phase-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_sync_phase.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+on-air arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_on_air.c $LIBS -o $O && $O $ENGINE_AZ04
+on-air-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_on_air.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 s8-flac-guard arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s8_flac_guard.c $LIBS -o $O && $O
 s8-flac-guard-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_s8_flac_guard.c $LIBS -o $O && $O
 recording-usb-guard arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror -U_FORTIFY_SOURCE tools/ui-mod/test_recording_usb_guard.c $LIBS -o $O && $O
@@ -217,6 +221,7 @@ rekordbox-clock any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-functio
 rekordbox-unwind-armhf arm32 sh tools/ui-mod/test_rekordbox_unwind.sh
 shadow-analysis any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_shadow_analysis.c -lsqlite3 -lpthread -o $O && $O
 shadow-master-armhf arm32 $A32 -O2 tools/ui-mod/test_shadow_master.c $LIBS -o $O && $O $ENGINE_GEN1
+layer-colours-armhf arm32 $A32 -O2 tools/ui-mod/test_layer_colours.c $LIBS -o $O && $O $ENGINE_GEN1
 shadow-position-follow-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_position_follow.c $LIBS && $O
 shadow-line-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_line.c $LIBS && $O
 
@@ -254,6 +259,11 @@ dvs-missing any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-m
 dvs-missing-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_missing.c -o $O && $O
 dvs-motion any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
 dvs-motion-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_motion.c $DVS_SRC -lm -o $O && $O
+dvs-rest any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_rest.c $DVS_SRC -lm -o $O && $O
+dvs-rest-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_rest.c $DVS_SRC -lm -o $O && $O
+# a platter and its deck are joined and parted by several threads: every order of the steps; and what the hook calls and replaces there, in the official programs themselves
+platter-join any python3 tools/ui-mod/test_platter_join.py
+dvs-scratch-site any ln -s $ENGINE_GEN1 $W/engine-5.4.0-gen1 && ln -s $ENGINE_SCLIVE4 $W/engine-5.4.0-sclive4 && ln -s $ENGINE_AZ04 $W/engine-5.4.0-az04 && ENGINEX_ENGINES=$W python3 tools/ui-mod/test_dvs_scratch_site.py
 dvs-run any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-run-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-read any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_read.c -lm -o $O && $O

@@ -29,6 +29,41 @@ func TestListeningSockets(t *testing.T) {
 	}
 }
 
+func TestProlinkDiagReportsLegacySecurityMode(t *testing.T) {
+	for _, c := range []struct {
+		peer, level string
+		words       []string
+	}{
+		{"", "PASS", []string{"unencrypted", "legacy-unencrypted"}},
+		{"CDJ-3000 3.64", "WARN", []string{"CDJ-3000 3.64", "\"Unencrypted connection\"", "confirm it there", "legacy-unencrypted", "unverified"}},
+	} {
+		d := prolinkDiag{}
+		d.Settings.ProlinkShare = true
+		d.Export = prolink.ExportStatus{Enabled: true, SecurityMode: prolink.ProlinkSecurityLegacy, SecurePeer: c.peer, Number: 4}
+		var found bool
+		for _, got := range d.checks() {
+			if got.Item != "Pro DJ Link security" {
+				continue
+			}
+			found = true
+			if got.Level != c.level {
+				t.Fatalf("with peer %q: %+v", c.peer, got)
+			}
+			for _, w := range c.words {
+				if !strings.Contains(got.Detail, w) {
+					t.Fatalf("with peer %q: %q is not in %q", c.peer, w, got.Detail)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing Pro DJ Link security diagnostic")
+		}
+		if report := d.markdown(); !strings.Contains(report, "security=legacy-unencrypted") {
+			t.Fatalf("markdown omitted security mode:\n%s", report)
+		}
+	}
+}
+
 func TestNFSPortProbe(t *testing.T) {
 	nfs := &prolink.NFSServer{Root: t.TempDir()}
 	if err := nfs.Listen("127.0.0.1:0"); err != nil {

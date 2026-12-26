@@ -60,10 +60,13 @@ P1=1 P2=2 HALVES=0 DECKS="3 4" SECOND=dvs_deck2
 if [ "$BOARD" = JP21 ]; then
     P1=0 P2=1 HALVES=1 DECKS="1 2" SECOND=dvs_mics
     [ "$DECK" != 2 ] || { PAIR=1; [ -z "${SBX_ASK:-}" ] || P1=1 P2=0; }
+    PANEL_TOO="${SBX_PANEL:-0}"
 elif [ "$BOARD" = RMZ2 ]; then # and the two motor platters on places 5 and 6; with SBX_ASK its front panel is there as well (SBX_PANEL=0: not)
     P2=0 DECKS="1 2" SECOND=dvs_mics
     [ "$DECK" != 2 ] || { PAIR=0; [ -z "${SBX_ASK:-}" ] || P1=0 P2=1; }
     [ -z "${SBX_ASK:-}" ] || PANEL_TOO="${SBX_PANEL:-1}"
+elif [ "$BOARD" = JP24 ]; then # only when it is asked for, as on JP21: dvs-rest-check.py turns the platters
+    PANEL_TOO="${SBX_PANEL:-0}"
 fi
 FEEL="${SBX_FEEL:-0}"
 ASK="${SBX_ASK:-}"
@@ -732,6 +735,7 @@ cp "$R/tmp/dvs-leakage.txt" "$W/dvs-leakage.txt" 2>/dev/null || true
 cp "$R/tmp/feel.rec" "$R/tmp/feel.rec.idx" "$W/" 2>/dev/null || true
 cp "$R/run/enginex-dvs.json" "$W/enginex-dvs.json" 2>/dev/null || true
 cp "$R/tmp/heap-guard.txt" "$W/" 2>/dev/null || true
+cp "$R/tmp/platter-callers.txt" "$W/" 2>/dev/null || true # platter-callers.c: with the end of the platters, which is Engine's own
 cp "$R/tmp/hw.rec" "$R/tmp/ctlseq-trace.log" "$W/" 2>/dev/null || true
 cp "$R/tmp/dvs-status-snapshot.json" "$W/dvs-status-snapshot.json" 2>/dev/null || true
 echo "$engine_rc" > "$W/engine.rc"

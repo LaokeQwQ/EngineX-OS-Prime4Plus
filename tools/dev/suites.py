@@ -1220,7 +1220,8 @@ def choose(units, options):
         kinds = options.only.split(",")
         chosen = []
         for u in units:
-            if any(u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"]) for k in kinds):
+            # "=c:rt-callback" is that unit alone: a part of a name would bring c:rt-callback-armhf along.
+            if any(u["id"] == k[1:] if k.startswith("=") else u["id"] == k or u["id"].split(":")[0] == k or (":" in k and k in u["id"]) for k in kinds):
                 chosen.append(u)
                 continue
             # Short Go packages run several to a unit: of those, only the packages asked for.

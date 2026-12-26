@@ -6,7 +6,8 @@ the three READMEs, docs/llms.txt, docs/llms-full.txt and the part of docs/index.
     python3 tools/site/readme_intro.py --check    exit 1 and name the files that are out of step
 
 Only the text between "<!-- intro:begin NAME -->" and "<!-- intro:end NAME -->" is written; the rest of a README
-(the older versions, the download list, the donation codes) is written by hand. The two llms files are written whole.
+(the older versions, the download list) is written by hand. The two llms files are written whole. The pictures of the
+three cards (docs/assets/support/<language>/) are the website's own cards; make them anew when their words change.
 """
 
 import html
@@ -82,7 +83,8 @@ class Intro:
         o = ['<div align="center">', f'<img src="./{d["banner"]}" alt="EngineX OS {self.v}" width="100%">', "",
              " · ".join(f"**{n}**" if k == self.lang else f"[{n}](./{f})" for f, n, k in langs), "",
              f"### {self.plain(d['tagline'])}", "",
-             f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})",
+             f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})", "",
+             f'<a href="{d["support"]["give"]["ways"][0]["href"]}"><img src="./docs/assets/support/button-{"en" if self.lang == "e" else "zh"}.png" height="42" alt="{html.escape(t(d["support"]["give"]["title"]) + " (Ko-fi)")}"></a>',
              "", "</div>", "", t(d["lead"]), ""]
         # A README shows no clip twice: the picture on top is left out when a feature below has the same one.
         if d["hero"]["video"] in d["recordings"] and d["hero"]["video"] not in [f.get("video") for f in d["features"]]:
@@ -138,6 +140,13 @@ class Intro:
         i, s, t = self.d["install"], self.d["support"], self.t
         return "\n".join([f"### {t(i['back_title'])}", "", t(i["back"]), "", f"## {t(s['title'])}", "", t(s["text"]), "",
                           f"[{t(s['issues'])}](https://github.com/Cd1s/EngineX-OS/issues) · [{t(s['talk'])}](https://github.com/Cd1s/EngineX-OS/discussions) · [{t(self.d['guide_link'])}]({self.url('#faq')})"])
+
+    def give(self):
+        g, t, d = self.d["support"]["give"], self.t, SHOT_DIR[self.lang]
+        card = lambda w: (f'<a href="{w.get("href") or self.url("#h-support")}"><img src="./docs/assets/support/{d}/{w["id"]}.png" width="250" '
+                          f'alt="{html.escape(self.plain(w["t"]) + ": " + self.plain(w["d"]))}"></a>')
+        return "\n".join(['<a id="sponsor"></a>', "", '<div align="center">', "", f"## {t(g['title'])}", "", t(g["text"]), "", "\n".join(card(w) for w in g["ways"]), "",
+                          f"<sub>{t(g['ways'][2]['t'])}: {t(g['ways'][2]['d'])} · {t(g['fine'])}</sub>", "", "</div>"])
 
     def licence(self):
         return f'<div align="center">\n<sub>{self.t(self.d["support"]["licence"])}</sub>\n</div>'
@@ -195,7 +204,7 @@ def build(root=ROOT):
     read = lambda p: (root / p).read_text(encoding="utf-8")
     for name, lang in READMES.items():
         i, text = Intro(data, ver, lang), read(name)
-        for block in ("readme", "install", "support", "licence"):
+        for block in ("readme", "install", "support", "give", "licence"):
             text = put(text, block, getattr(i, block)())
         out[name] = text
     en = Intro(data, ver, "e")

@@ -270,26 +270,26 @@ func writableLibrary(mount string) bool {
 	return syscall.Statfs(filepath.Join(mount, "Engine Library"), &st) == nil && st.Flags&rdonly == 0
 }
 
-// libraryUUID reads Information.uuid of dir/m.db; "" when there is no library or a cut left a
-// journal beside it.
-func libraryUUID(dir string) string {
+// libraryLook reads Information.uuid of dir/m.db ("" when there is no library or a cut left a journal beside it), and whether
+// songs of an earlier import wait for their stars (stars.go).
+func libraryLook(dir string) (id string, bareStars bool) {
 	p := filepath.Join(dir, "m.db")
 	if st, err := os.Stat(p); err != nil || st.Size() == 0 {
-		return ""
+		return "", false
 	}
 	if st, err := os.Stat(p + "-journal"); err == nil && st.Size() > 0 {
-		return ""
+		return "", false
 	}
 	db, err := openRO(p, 2000)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer db.Close()
-	var id string
 	if db.QueryRow(`SELECT uuid FROM Information`).Scan(&id) != nil {
-		return ""
+		return "", false
 	}
-	return strings.TrimSpace(id)
+	_ = db.QueryRow(`SELECT EXISTS(SELECT 1 ` + enginedb.BareStars + `)`).Scan(&bareStars)
+	return strings.TrimSpace(id), bareStars
 }
 
 // ConvertAtMount is one window: it makes the stick's Engine library what its rekordbox libraries
@@ -396,7 +396,13 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	}
 	_, nextErr := os.Stat(filepath.Join(dir, rbstate.SnapshotName+".next"))
 	unchanged := headErr == nil && head.Stamp == stamp && head.Rules == rbstate.Rules && errors.Is(nextErr, os.ErrNotExist) &&
-		!o.Full && o.SmartMatch == 0 && libraryUUID(dir) == head.LibraryUUID
+		!o.Full && o.SmartMatch == 0
+	bareStars := false
+	if unchanged {
+		var id string
+		id, bareStars = libraryLook(dir)
+		unchanged = id == head.LibraryUUID
+	}
 	if unchanged && (head.CuesOwed || len(cuesOwedOn(dir, head.LibraryUUID)) > 0) {
 		unchanged = false
 		if head.Pending.None() && !swapped && st.fits(work{load: head.Tracks, commits: 1, tracks: head.Tracks}) {
@@ -409,6 +415,16 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 			head, headErr = rbstate.ReadHeader(dir)
 			unchanged = headErr == nil
 		}
+	} else if unchanged && bareStars && !swapped && st.fits(work{load: head.Tracks, commits: 2, tracks: head.Tracks}) {
+		// Without the time for it the stick is shown as it is, and the next insert does it.
+		if err = settleOwedAtMount(ctx, mount, dir, o, st, &res); err != nil {
+			if errors.Is(err, errWindowDeadline) || deadlineReached() {
+				return stopAtDeadline()
+			}
+			return res, err
+		}
+		head, headErr = rbstate.ReadHeader(dir)
+		unchanged = headErr == nil
 	}
 	st.done("stat", "%d export files, snapshot %v, unchanged %v", len(files), headErr == nil, unchanged)
 	onDemandPendingRepairOnly := o.OnDemand && !head.Pending.None() && head.Pending.Rows == 0 && !head.Pending.Lists && !head.Pending.Verify
@@ -454,7 +470,13 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 				return res, nil
 			}
 			chores(ctx, mount, st, !o.Publish)
-			return MountResult{Bypassed: true, Background: res.Background}, nil
+			if !res.Background && !swapped && (!o.Publish || res.Applied > 0) && o.StartVerification != nil {
+				if e := o.StartVerification(); e != nil {
+					log.Printf("rb-bridge: silent ANLZ verification not started: %v", e)
+				}
+			}
+			res.Bypassed = res.Applied == 0 && res.Updated == 0
+			return res, nil
 		}
 	}
 	if unchanged && swapped && !o.Full {

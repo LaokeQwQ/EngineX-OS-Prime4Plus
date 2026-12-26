@@ -202,7 +202,9 @@ func (w *window) run() (err error) {
 	}
 	// Before staged data and before the rules: both take a row by what it holds.
 	if err == nil && !w.built && !w.next && w.lib != nil {
-		err = w.settleOwedCues()
+		if err = w.settleOwedCues(); err == nil && !w.left {
+			err = w.showStars()
+		}
 	}
 	// Staged data is applied in place by the window the job asked for, and by a run without a
 	// kill: an insert gives the DJ the stick. In OnDemand mode, tracks are read directly at load.

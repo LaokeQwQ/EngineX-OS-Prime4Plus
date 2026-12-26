@@ -173,6 +173,11 @@ class Glide(Screen):
         self.glide(a, 0.2, 5, f"deck {a} slower, 5 per bar")
         self.switch(glideRate=0.5)
         self.glide(b, 0.53, 0.5, f"deck {b}, half a BPM per bar")
+        self.switch(glideRate=10)  # #578: songs that are far from their own tempo
+        self.glide(a, 0.95, 10, f"deck {a} faster, 10 per bar")
+        self.switch(glideRate=15)
+        self.glide(a, 0.05, 15, f"deck {a} slower, 15 per bar")
+        self.switch(glideRate=0.5)  # what follows needs time to be stopped
         if self.args.pictures:
             self.speed(a, 0.75)
             self.hold_value(a)

@@ -27,7 +27,8 @@
  *
  * A record that a hand holds and a needle in the air sound the same: like nothing. How the tone went tells them apart. Under a hand, or when the motor is off, it
  * gets slower first and quieter for that; a needle that is lifted from a turning record takes it away in full flight. So where the tone had lost its speed by the time it
- * faded, the record rests with the needle still in its groove: whoever wants to know where it is when it starts again knows it already.
+ * faded, the record rests with the needle still in its groove: whoever wants to know where it is when it starts again knows it already. Its next movement is its
+ * start (dvs_motion_watch).
  *
  * The capture tap pushes one value per captured sample into a queue and Engine's scratch code takes one per sample it
  * renders. A deck that comes back to its record a moment after the record started plays what it missed five times as fast:
@@ -73,12 +74,16 @@
 #define DVS_MOTION_RESTS 0.25f       /* slower than this when it faded, */
 #define DVS_MOTION_BRAKES 0.7f       /* or than this part of its speed a moment ago: it was stopped. The fastest hand leaves 0.6 of it, a needle that is lifted 0.83 and more */
 #define DVS_MOTION_FADES 0.0625f     /* a quarter as loud as just now */
+#ifndef DVS_MOTION_GOES
+#define DVS_MOTION_GOES 0.12f        /* and as fast as this it starts. Hum, a platter that creeps, a table that is bumped stay below: test_dvs_rest.c has the numbers */
+#endif
+#define DVS_MOTION_VOICE 0.06f       /* and as loud, as a part of the record's own level: at that speed the tone is twice as loud, hum and rumble are not */
 #define DVS_DEGREES_PER_SECOND 200.0f /* 33 1/3 rpm */
 
 struct dvs_motion_coef {
     unsigned rate, box;
     int carrier;
-    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out, rests, usual;
+    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out, rests, usual, goes;
     unsigned blind, slows, evens, hop, look;
 };
 
@@ -104,6 +109,7 @@ struct dvs_motion {
     int sure, rests;                 /* since it was last silent it did so for a while; and when it was silent last, it had been stopped with the needle in its groove */
     int fades, stops;                /* it is fading; and it had lost its speed when that began */
     float usual, went_by;            /* its power and its speed lately; that one goes on where a needle hops */
+    float loud;                      /* and this was the record's power before */
     /* Is this a turning record, at any speed, or something else with a level? A record turns one way for a while; music
      * goes to and fro, and a mono signal only jumps by half a turn. */
     float bit, net, all;             /* movement in 32 samples; in 256, with its sign and without */
@@ -143,6 +149,7 @@ static inline void dvs_motion_coef_set(struct dvs_motion_coef *k, unsigned rate,
     k->turned = DVS_MOTION_TURNED * (float)hz * dt;
     k->rests = DVS_MOTION_RESTS * (float)hz * dt;
     k->usual = (float)k->look * dt / DVS_MOTION_SLOWS;
+    k->goes = DVS_MOTION_GOES * (float)hz * dt;
     k->evens = rate / 1000u * DVS_MOTION_EVEN_MS;
     k->hop = rate / 1000u * DVS_MOTION_HOP_MS;
     k->out = 1.0f - dt / DVS_MOTION_OUT;
@@ -222,7 +229,10 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
     }
     const int heard = m->power > still, fast = m->held > DVS_MOTION_FAST ? 1 : m->held < -DVS_MOTION_FAST ? -1 : 0;
     if (!heard && !m->blind && !fast) {
-        if (m->sure) m->rests = m->fades ? m->stops : dvs_motion_stops(k, m); /* a click or a thump says nothing about it */
+        if (m->sure) {               /* a click or a thump says nothing about it */
+            m->rests = m->fades ? m->stops : dvs_motion_stops(k, m);
+            m->loud = m->ref;
+        }
         dvs_motion_stand(m);
         return 0.0f;
     }
@@ -318,6 +328,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         }
         m->left += (uint32_t)edge;
         m->rests = !edge;            /* a hand caught it while the needle hopped */
+        m->loud = m->ref;
         dvs_motion_stand(m);
         return 0.0f;
     }
@@ -355,6 +366,13 @@ struct dvs_motion_queue {
     uint32_t still, begin;           /* writer: samples without a movement; where the record last started from rest, or 0 */
     uint32_t first;                  /* writer: how many of the first samples of a start are still to come, */
     float early;                     /* and the movement in them */
+    double all;                      /* writer's: how far it ever moved, turns of its tone */
+    int starts;                      /* writer: it has moved since, but not yet as a record that starts */
+    uint32_t seen, looked;           /* writer: where the last look was, and the last one at that, and how far it had gone by then */
+    float gone;
+    uint32_t go;                     /* writer: `begin` of the last real start from rest. Atomic, as the next */
+    uint32_t rests;                  /* writer: the record stands, with the needle in its groove */
+    uint32_t ran;                    /* writer's: samples for which it ran since then, as fast and as loud as a start */
     int fresh, late;                 /* reader: the deck was off the record; it is catching up */
     float hold;                      /* reader: the last speed, for a block the capture has not delivered yet */
     double part;                     /* reader: how much of `hold` is still to be played, 0..1 */
@@ -369,15 +387,44 @@ static inline void dvs_motion_push(struct dvs_motion_queue *q, uint32_t *w, floa
             __atomic_store_n(&q->begin, *w ? *w : 1u, __ATOMIC_RELAXED);
             q->first = 128u;
             q->early = 0.0f;
+            q->starts = 1;
+            q->looked = *w;
+            q->gone = 0.0f;
         }
         q->still = 0u;
     }
     /* A whole carrier turn within 3 ms is no start but a needle put down on a turning record: the follower seeks there. */
+    if (q->first || q->starts) q->early += v;
+    q->all += (double)v;
     if (q->first) {
-        q->early += v;
-        if (--q->first == 0u && (q->early > 1.0f || q->early < -1.0f)) __atomic_store_n(&q->begin, 0u, __ATOMIC_RELAXED);
+        if (--q->first == 0u && (q->early > 1.0f || q->early < -1.0f)) {
+            __atomic_store_n(&q->begin, 0u, __ATOMIC_RELAXED);
+            q->starts = 0;
+        }
     }
     q->v[(*w)++ & (DVS_MOTION_QUEUE - 1u)] = v;
+}
+
+/* Writer, after each block: does the record rest, and has it started? A deck that was let go of under a held record is taken back the moment it has (hook_scratch_fill);
+ * what it moved until then is in the queue. Hum and rumble make the tone's angle jump, but they do not get anywhere: it has gone a whole carrier turn, a millisecond of
+ * the song at the most, and in this block it is as fast and as loud as a start. */
+static inline void dvs_motion_watch(struct dvs_motion_queue *q, const struct dvs_motion *m, const struct dvs_motion_coef *k, uint32_t w) {
+    if (q->still == DVS_MOTION_REST) q->starts = 0;
+    if (w != q->seen && (m->speed >= k->goes || m->speed <= -k->goes) && m->power > DVS_MOTION_VOICE * DVS_MOTION_VOICE * m->loud) q->ran += w - q->seen;
+    q->seen = w;
+    if (q->starts && !q->first) {
+        const float way = q->early < 0.0f ? -1.0f : 1.0f, least = k->goes * (float)(w - q->looked);
+        if (way * q->early >= 1.0f && way * (q->early - q->gone) >= least && way * m->speed >= k->goes &&
+            m->power > DVS_MOTION_VOICE * DVS_MOTION_VOICE * m->loud) {
+            q->starts = 0;
+            __atomic_store_n(&q->go, __atomic_load_n(&q->begin, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+        }
+        q->looked = w;
+        q->gone = q->early;
+    }
+    const uint32_t rests = m->rests && q->still == DVS_MOTION_REST;
+    if (rests) q->ran = 0u;
+    if (__atomic_load_n(&q->rests, __ATOMIC_RELAXED) != rests) __atomic_store_n(&q->rests, rests, __ATOMIC_RELEASE);
 }
 
 /* The deck is not on the record. */
@@ -392,6 +439,11 @@ static inline void dvs_motion_skip(struct dvs_motion_queue *q) {
 /* Writes n speeds in platter degrees per deck sample and returns their sum. scale: degrees per carrier turn, with sign.
  * The capture may run at another rate than the deck (48 kHz against 44.1 kHz): each deck sample takes its exact share of
  * the captured movement. */
+/* The same, for a deck that was let go of within this very start and has it again: from where it stood in it, not with the present. */
+static inline void dvs_motion_resume(struct dvs_motion_queue *q) {
+    dvs_motion_skip(q);
+    q->fresh = 2;
+}
 static inline double dvs_motion_take(struct dvs_motion_queue *q, double *out, uint32_t n, float scale,
                                      unsigned deck_rate, unsigned capture_rate) {
     double step = deck_rate && capture_rate && deck_rate != capture_rate ? (double)capture_rate / (double)deck_rate : 1.0;
@@ -399,7 +451,7 @@ static inline double dvs_motion_take(struct dvs_motion_queue *q, double *out, ui
     if (q->fresh || have > DVS_MOTION_LATE) { /* Engine asks only while the deck is held: it was off the record */
         /* The record started from rest just now: from its first movement on. Else with the present. */
         uint32_t begin = __atomic_load_n(&q->begin, __ATOMIC_RELAXED), since = r + have - begin;
-        q->late = begin && since <= DVS_MOTION_LATE && (int32_t)(begin - r) >= 0;
+        q->late = begin && since <= DVS_MOTION_LATE && ((int32_t)(begin - r) >= 0 || q->fresh == 2);
         uint32_t now = q->late ? since : (uint32_t)((double)n * step) + 1u;
         if (now > have) now = have;
         r += have - now;

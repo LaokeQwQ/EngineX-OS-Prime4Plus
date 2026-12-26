@@ -21,10 +21,13 @@
 #   SFX_DRIVER=<py>      another driver than stem-fx-driver.py (gig-driver.py: a set on four decks; sync-land-driver.py: two decks in Sync); SFX_SONGS=<folder>  its songs, put on the drive
 #   SFX_STICK=<dir>      the drive is a copy of this directory instead of the work directory's own; SFX_BEFORE='<command>' is run in the unit's root before
 #                        Engine starts (rb-bridge taking over a rekordbox stick: /mnt/ex/rb-bridge --mount-path /media/STICK)
+#   SFX_STICK_FS=<vfat|exfat|ext4>  the drive has this file system, on an image of 1 GB, instead of being a directory in memory
 #   SFX_NETNS=<name>     run in this network namespace (ip netns) instead of an own, empty one: two units on one cable; SFX_UNIT=<digit> tells their
 #                        identities apart, SFX_PPM=<n> makes this unit's sound card run faster by so many millionths
+#   SFX_KEEP=<dir>       Engine's own data (its id on the network, its settings, its library) lies there and lasts over a second start, as on a unit
 #   SFX_TAG=<text>       added to the name of a board's output directory, so that two runs can share one work directory
 #   SFX_STOCK=1          the official software: only the probe in the pack, and every hook feature but what the sandbox itself needs is off
+#   SFX_DISPLAYS=1       the displays in the jog wheels are there too, and what they are sent is kept (wheel-cover-driver.py, <board>/wheel-display.bin)
 #   SFX_ARGS='<options>' more start options for Engine: '-simulateMixer 4' makes it an X1850 on the network (connect-mixer-sandbox.py)
 #   SFX_SECONDS (default 600) caps one board; SFX_LOG sets QT_LOGGING_RULES
 #   SFX_TRACK_SECONDS (default 120) how long the test track is; a work directory keeps the one it was made with
@@ -178,6 +181,7 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/data/music" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+[ -z "${SFX_KEEP:-}" ] || { mkdir -p "$SFX_KEEP/data" "$SFX_KEEP/home" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/data" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/home" "$R/tmp/home"; }
 cp "$B"/*.so "$B/enginex-suite" "$B/stem-fx-parts" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it
     printf '#!/bin/sh\nexec /mnt/ex/stem-fx-parts stems-processor "$@"\n' > "$R$d/stems-processor"; chmod 755 "$R$d/stems-processor"
@@ -192,6 +196,10 @@ if [ "$b" != JP14 ] && { [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; }; 
 fi
 mixer=() # the PRIME 4s' mixer hardware, on a MIDI port of its own
 case $b in JC11|JC11S) mixer=(CTLSEQ_MIXER_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$b" Mixer)" CTLSEQ_CLIENT_NAME="PRIME 4 Control Surface" CTLSEQ_PORT_NAME="PRIME 4 Control Surface MIDI 1") ;; esac
+if [ "${SFX_DISPLAYS:-0}" = 1 ]; then
+    n=0; while IFS= read -r line; do n=$((n + 1)); mixer+=("CTLSEQ_DISPLAY$n=$line"); done < <(python3 -I "$HERE/panel_identity.py" "$R" "$b" Display)
+    [ $n -gt 0 ] || { echo "FAIL $b has no display in a jog wheel" >> "$O/results.txt"; exit 1; }
+fi
 [ -z "${SFX_TRACE:-}" ] || mixer+=(CTLSEQ_TRACE=/tmp/ctlseq-trace.log)
 if [ -n "${SFX_SLOW:-}" ]; then cp "$B/slow.so" "$R/mnt/ex/slow.so"; preload=$preload:/mnt/ex/slow.so; fi
 if [ -n "${SFX_PRELOAD:-}" ]; then cp "$SFX_PRELOAD" "$R/mnt/ex/extra.so"; preload=$preload:/mnt/ex/extra.so; fi
@@ -200,9 +208,13 @@ if [ "$kind" != gen1 ]; then
     mkdir -p "$R/secure-media/stems-child-process.sqsh"; : > "$R/content/stems-child-process.sqsh.signed"
     cp "$R/usr/local/bin/stems-processor" "$R/secure-media/stems-child-process.sqsh/"
 fi
+if [ -n "${SFX_STICK_FS:-}" ]; then # the image has no name once it is mounted: it goes with the sandbox
+    truncate -s 1G "$O/stick.img"; "mkfs.$SFX_STICK_FS" "$O/stick.img" > "$O/mkfs.log" 2>&1
+    mount -o loop "$O/stick.img" "$R/media/STICK"; rm -f "$O/stick.img"
+fi
 mkdir -p "$R/media/STICK/music"
 ln -s /media/STICK "$R/data/STICK" # Engine finds no drive name here, and calls the track's place "(Unknown)": that is /data for stream-sync
-if [ -n "${SFX_STICK:-}" ]; then cp -a "$SFX_STICK/." "$R/media/STICK/"; mkdir -p "$R/media/STICK/music"
+if [ -n "${SFX_STICK:-}" ]; then cp -r --preserve=timestamps "$SFX_STICK/." "$R/media/STICK/"; mkdir -p "$R/media/STICK/music"
 elif [ -d "$W/stick" ]; then cp -a "$W/stick/." "$R/media/STICK/" # the drive of an earlier run: analysed, with its Stems
 else for n in $(seq 8); do cp "$W/parts.wav" "$R/media/STICK/music/parts-$n.wav"; done; fi
 cp "$W/other.wav" "$R/media/STICK/music/other.wav"
@@ -249,6 +261,7 @@ if [ "${SFX_HOLD:-0}" = 1 ] || [ "${SFX_HOLD:-0}" = after ] || { [ "${SFX_HOLD:-
     while [ ! -e "$O/stop" ] && kill -0 "$engine" 2>/dev/null; do cp -u "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true; sleep 1; done
 fi
 cp "$R"/tmp/shots/*.png "$O/shots/" 2>/dev/null || true
+cp "$R/tmp/wheel-display.bin" "$O/" 2>/dev/null || true
 kill -TERM "$engine" 2>/dev/null || true; sleep 1; kill -KILL "$engine" 2>/dev/null || true
 if [ -f "$O/stick.ok" ] && [ ! -d "$W/stick" ] && [ -z "${SFX_STICK:-}" ]; then
     rm -rf "$W/stick.part"; cp -a "$R/media/STICK" "$W/stick.part"; mv -T "$W/stick.part" "$W/stick" 2>/dev/null || true

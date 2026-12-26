@@ -129,6 +129,8 @@
       }
       case "installers":
         return `<div class="insts blk">${D.installers.map((i) => `<a href="${i.url}"><b>${esc(i.name)}</b><small>${esc(i.file)}</small></a>`).join("")}</div>`;
+      case "support": // Ko-fi, WeChat and Binance in one line
+        return window.EXHome.supportLine(lang);
       case "faq":
         return b.items.map((i) => `<details class="qa blk"><summary>${T(i.q)}</summary><div class="a">${T(i.a)}</div></details>`).join("");
     }
@@ -137,6 +139,7 @@
 
   function home() {
     const u = UI[lang];
+    $("#give").innerHTML = window.EXHome.supportTab(lang);
     $("#tabs").innerHTML = `<a href="#" data-tab="home">${u.tHome}</a><a href="#install" data-tab="docs">${u.tDocs}</a><a href="#downloads" data-tab="dl">${u.tDl}</a><a href="#mods" data-tab="mods">${u.tMods}</a>`;
     window.EXHome.render(lang);
   }
@@ -263,11 +266,12 @@
     $("#lang").value = lang;
     $("#ver").textContent = "v" + D.version;
     const tabLinks = `<a href="#" data-tab="home">${u.tHome}</a><a href="#install" data-tab="docs">${u.tDocs}</a><a href="#downloads" data-tab="dl">${u.tDl}</a><a href="#mods" data-tab="mods">${u.tMods}</a>`;
+    const give = window.EXHome.supportTab(lang);
     $("#nav").innerHTML = `<div class="nav-tabs">${tabLinks}</div>` +
       D.sections.map((s) =>
         `<div class="grp" data-s="${s.id}"><a href="#${s.id}">${T(s.nav || s.title)}</a><div class="sub">${heads(s).map((b) => `<a href="#${hid(s, b)}" data-h="${hid(s, b)}">${T(b.nav || b.x)}</a>`).join("")}</div></div>`
       ).join("");
-    $("#mob-bar").innerHTML = `<div class="mob-tabs">${tabLinks}</div><div class="mob-doc-nav"><button type="button" class="mob-menu-btn" id="mob-open-nav"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>${u.mMenu}</span></button><select id="mob-sec" aria-label="${u.mJump}">${D.sections.map((s) => `<optgroup label="${esc(plain(s.nav || s.title))}"><option value="${s.id}">${esc(plain(s.nav || s.title))}</option>${heads(s).map((b) => `<option value="${hid(s, b)}">  · ${esc(plain(b.nav || b.x))}</option>`).join("")}</optgroup>`).join("")}</select></div>`;
+    $("#mob-bar").innerHTML = `<div class="mob-tabs">${tabLinks}${give}</div><div class="mob-doc-nav"><button type="button" class="mob-menu-btn" id="mob-open-nav"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg><span>${u.mMenu}</span></button><select id="mob-sec" aria-label="${u.mJump}">${D.sections.map((s) => `<optgroup label="${esc(plain(s.nav || s.title))}"><option value="${s.id}">${esc(plain(s.nav || s.title))}</option>${heads(s).map((b) => `<option value="${hid(s, b)}">  · ${esc(plain(b.nav || b.x))}</option>`).join("")}</optgroup>`).join("")}</select></div>`;
     renderMain();
   }
 

@@ -151,6 +151,16 @@ SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 SHADOW_TWIN_CARD=card0 engi
 
 ---
 
+### The stars of a rekordbox stick (`check_rb_stars.py`)
+
+A stick with songs of 0 to 5 stars, as an earlier version left it, goes in again, gets other stars from a finger, and is exported anew. It reads the rows and the stars that Engine draws. `--old` takes the `enginex-suite` out of an earlier release; `--pictures` with `SHADOW_TWIN_CARD=card0`.
+
+```bash
+SHADOW_TWIN_WORK=/var/tmp/<fresh> SHADOW_TWIN_BOARD=JP13 enginex-run sandbox -- python3 tools/shadow-twin/check_rb_stars.py
+```
+
+---
+
 ## 5b. The playing song stays on its deck (`check_locked_deck.py`)
 
 Presses the buttons of the page Offline Library on a playing deck, with "Lock Playing Deck" on and off (#536). It can also keep one unit of any board up and put questions to its running screen; see the head of the file.

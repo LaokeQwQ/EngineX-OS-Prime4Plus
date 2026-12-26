@@ -734,6 +734,15 @@ func (b *Batch) putCoverHash(ctx context.Context, sum []byte) (int64, error) {
 	return art, nil
 }
 
+// EngineRating is a rating as Engine keeps it: 20 for each star, 0 to 100 (its RatingControl.qml). rekordbox writes the number of the
+// stars, 0 to 5, and Engine shows no star for that. A larger number is none of stars and stays as it is.
+func EngineRating(stars int) int {
+	if stars > 0 && stars <= 5 {
+		return stars * 20
+	}
+	return stars
+}
+
 // trackArgsWithArt are a row's values in libTrackColumns order, with albumArtId (int64 or nil).
 func (b *Batch) trackArgsWithArt(r *TrackRow, artID any) []any {
 	t := &r.Track
@@ -742,7 +751,7 @@ func (b *Batch) trackArgsWithArt(r *TrackRow, artID any) []any {
 		bpm = 0
 	}
 	return []any{int(t.Duration + 0.5), int(bpm + 0.5), t.Year, "../" + r.Rel, path.Base(r.Rel), t.Bitrate, bpm, artID, t.FileSize,
-		t.Title, t.Artist, t.Album, t.Genre, t.Comment, t.Label, t.Composer, t.Remixer, EngineKey(t.Key), t.Rating,
+		t.Title, t.Artist, t.Album, t.Genre, t.Comment, t.Label, t.Composer, t.Remixer, EngineKey(t.Key), EngineRating(t.Rating),
 		strings.TrimPrefix(strings.ToLower(path.Ext(r.Rel)), "."), int64(t.ID), b.now, b.now}
 }
 
@@ -754,7 +763,7 @@ func (b *Batch) trackArgs(r *TrackRow) []any {
 		bpm = 0
 	}
 	return []any{int(t.Duration + 0.5), int(bpm + 0.5), t.Year, "../" + r.Rel, path.Base(r.Rel), t.Bitrate, bpm, t.FileSize,
-		t.Title, t.Artist, t.Album, t.Genre, t.Comment, t.Label, t.Composer, t.Remixer, EngineKey(t.Key), t.Rating,
+		t.Title, t.Artist, t.Album, t.Genre, t.Comment, t.Label, t.Composer, t.Remixer, EngineKey(t.Key), EngineRating(t.Rating),
 		strings.TrimPrefix(strings.ToLower(path.Ext(r.Rel)), "."), int64(t.ID), b.now, b.now}
 }
 
@@ -951,8 +960,9 @@ func trackUpdateDiff(cur trackStateRow, r TrackRow, oldRating int) (cols []strin
 	if cur.rating.Valid {
 		curRating = cur.rating.Int64
 	}
-	if oldRating < 0 || curRating == int64(oldRating) {
-		setInt("rating", cur.rating, int64(t.Rating))
+	// Still the export's: as it is written now, or as it was until 5.4.0.5 r9. Any other is the DJ's.
+	if oldRating < 0 || curRating == int64(EngineRating(oldRating)) || curRating == int64(oldRating) {
+		setInt("rating", cur.rating, int64(EngineRating(t.Rating)))
 	}
 	setInt("pdbImportKey", cur.pdbImportKey, int64(t.ID))
 	return cols, args
@@ -1055,6 +1065,48 @@ func (b *Batch) UpdateTrack(ctx context.Context, id int64, r TrackRow, oldRating
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// BareStars finds a rekordbox song whose row still holds rekordbox's number of stars, which Engine shows as none (EngineRating). Engine has an
+// index of the ratings: without such songs it is one look into it.
+const BareStars = `FROM Track WHERE rating BETWEEN 1 AND 5 AND IFNULL(pdbImportKey,0)<>0`
+
+// TracksWithBareStars is the rows of BareStars.
+func (l *Library) TracksWithBareStars(ctx context.Context) (ids []int64, err error) {
+	rows, err := l.db.QueryContext(ctx, `SELECT id `+BareStars+` ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ShowStars makes rekordbox's number of stars in a row Engine's. It is no edit of the DJ's: the row keeps the time of the last one, which Engine's
+// trigger moves with the rating.
+func (b *Batch) ShowStars(ctx context.Context, id int64) error {
+	st, err := b.stmt(ctx, `SELECT rating,CAST(lastEditTime AS INTEGER) FROM Track WHERE id=? AND rating BETWEEN 1 AND 5`)
+	if err != nil {
+		return err
+	}
+	var stars int
+	var edited sql.NullInt64
+	if err = st.QueryRowContext(ctx, id).Scan(&stars, &edited); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err = b.exec(ctx, `UPDATE Track SET rating=? WHERE id=?`, EngineRating(stars), id); err != nil {
+		return err
+	}
+	_, err = b.exec(ctx, `UPDATE Track SET lastEditTime=? WHERE id=?`, edited, id)
+	return err
 }
 
 // MoveTracks gives rows new paths in one go; paths may be swapped among them (#4).

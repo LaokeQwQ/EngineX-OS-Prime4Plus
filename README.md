@@ -8,6 +8,8 @@
 
 [Features](#features) · [Models](#models) · [What's new](#whats-new) · **[Download & install](#install)** · [Website and guide](https://enginexdj.com/?lang=e) · [Mod Hub](https://enginexdj.com/?lang=e#mods)
 
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/button-en.png" height="42" alt="Support EngineX (Ko-fi)"></a>
+
 </div>
 
 **EngineX OS 5.4.0.5** is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
@@ -317,11 +319,11 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 
 <a id="whats-new"></a>
 
-## New in 5.4.0.5 r8 and r9
+## New in 5.4.0.5 r8 to r10
 
-- **A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card.
+- **A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card.
 - **Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours.
-- **Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author.
+- **Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover.
 - **Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs.
 
 ### New in 5.4.0.5 and r2 to r7
@@ -337,7 +339,23 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 <!-- intro:end readme -->
 
 <details>
-<summary><b>All changes in 5.4.0.5 r9, r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+<summary><b>All changes in 5.4.0.5 r10, r9, r8, r7, r6, r5, r4, r3, r2 and 5.4.0.5</b></summary>
+
+### 5.4.0.5 r10
+
+Decks that already show 5.4.0.5 update in `Settings → About / Update → Update`, too. The version and the file names still read 5.4.0.5; your music, library and settings are kept. The changes of r10 were tested with the real Engine software on our test bench, not on a real unit yet.
+
+<!-- NEW-IN-5.4.0.5-r10: written by one list for the guide and the READMEs -->
+- **A CDJ-3000 beside your unit**: with `Pro DJ Link` on, a CDJ-3000 shows the rekordbox stick in your unit with the same categories, in the same order, as in its own port. New are KEY with the matching keys, GENRE, BPM, RATING, COLOR, LABEL, YEAR and HISTORY, and SEARCH takes several words. An Engine drive shows its stars, years and dates there. Your screen has the right length for the song on the CDJ's deck, and a large library on the CDJ is read only once; before, it could be read again and again while title and waveform never came. Tried on the test bench with the CDJ-3000's own software (3.22). Still missing on the CDJ: FOLDER, DATE ADDED and MATCHING. MASTER goes over both ways when you press the button, and BEAT SYNC on the CDJ follows your deck; SYNC on your unit doesn't follow a CDJ yet.
+- **DVS: hold the record, let it go, and the first beat is whole**: after a hold of more than two seconds the start of the song used to be hurried. Now it goes with the record from the very first moment, and with SLIP on the song goes on underneath, however long you hold it. Songs loaded in quick succession are all heard at once, too, and `Track start` no longer begins too early when the needle slides over the first grooves.
+- **Stems: Shift + arrow, one press, one echo**: with `Stems FX Pads` on, `Shift` + left arrow in the Stems pad mode leaves only the vocals, and the whole instrumental rings out in one echo on the beat; `Shift` + right arrow does the opposite. Press again to bring everything back. On the 32-bit models with arrow buttons beside the pads; PRIME 4 G2 and SYSTEM ONE have it from the official software. Thanks to apiccione76 for the idea.
+- **On Air Mode comes on earlier**: with the official `On Air Mode` on, the platter takes the deck's colour at about 2 out of 10 on the channel fader; the official software waits until about 4. On PRIME 4, PRIME 4+, PRIME 4 G2 and the SC5000 and SC6000 series. The players follow the X1800 or X1850 you have connected; where its fader changes the colour depends on its CONTOUR knob.
+- **A new song keeps its cover**: a song loaded for the first time from the Folder view sometimes lost its cover in the library, and from the second LOAD on neither the screen nor the jog wheel had it. That was a fault of the official software. Songs that have lost theirs already get it back by themselves. Covers of NetEase songs show on the jog wheel now, too.
+- **The stars of your rekordbox stick are there**: the star ratings show in the list and on the track's page now. rekordbox counts to 5 and Engine to 100, and we had copied the number as it was, so no star was ever shown. Sticks you already use get theirs the next time you plug them in, and ratings you give on the unit stay. Thanks to Kadokss for the hint.
+- **X1800 and X1850: channels and tempo with `Show Linked Player` on, too**: the mixer asks a player some questions first, and it seems to hand out its channels only when all of them are answered; two of them we had left unanswered. Its effects could also run at the tempo of the other player's song; now it always gets tempo and beat of this player's own two layers. Tested with a simulated mixer, not on a real one yet.
+- **Less work for the processor, the same sound**: the official software calculates a few things in a roundabout way, for example the place in the song for every single sample. These take fewer steps now. On a PRIME 4 with two records we expect this to free about 2 per cent of the time there is for each block of sound. What you hear doesn't change. For all models except PRIME 4 G2 and SYSTEM ONE.
+- **Back to the song's own tempo faster**: `Glide to Original Tempo` also runs at 10 and 15 BPM per bar, and after an `Auto Mix` you choose whether the song takes 4, 8 or 16 bars to come back to its own BPM. Thanks to piatekdamian08-lang for the ideas.
+- **The computer makes the Stems of a stick or card for only some playlists**: after you choose the drive, the Stems helper asks whether you want all songs or only some playlists. Type their numbers (`1,3-5`), or a part of a name to find them; a playlist takes those below it along. The rest can follow at any other time. Thanks to apiccione76 for the idea.
 
 ### 5.4.0.5 r9
 
@@ -401,7 +419,7 @@ New functions and repairs after r5. Decks that already show 5.4.0.5 update in `S
 - **Stems for a stick or card that is plugged into your computer**: with the drive in the computer, start the `stems` helper of this version's installer package, and it asks whether to make the Stems of that drive here. It needs neither the unit nor the network. Stop it with Ctrl+C whenever you like, the next start goes on from there; two computers can share the work. **Update your units first**: these Stems play on units with r6 or newer, not with an older EngineX, the official system or Engine DJ.
 - **All your computers make Stems at the same time**: Web Console, **Deck → Stems → A list of the Stems Manager → All computers at once**. Every computer in your network that runs this version's `stems` helper takes a song of its own from the list of the Stems Manager; the unit only hands over the song files and saves the finished Stems. The Stems Manager shows what each computer is making and how long the whole list still takes. If one drops out, another takes over its song, and one that comes later joins in; while you play, the list takes only a small part of the drive's time. `One song at a time` stays the default. These Stems, too, play only on units with r6 or newer.
 - **A pad mode of your own**: set one `Pad mode slot` in the Web Console to `Custom`, then tap a pad in the picture and choose its job: a hot cue, a loop, a roll or a beat jump of the length you like, a Stems part on and off, `Vocal only`, `No vocal`, a Stems FX, or nothing. Three ready-made sets to begin with. Lights and SHIFT are those of the job's own mode, units with four pads a deck have a second page, and left and right can be different. Until you choose it, all other pad modes stay as they are.
-- **The unit can start straight in Computer Mode**: Web Console, **Deck → Screen and language → Start in Computer Mode**: `Next start only`, `Always`, or `With VIEW` (press VIEW a few times while the unit starts; holding it down does not count). Off by default. **Standalone** in Computer Mode brings the DJ software as before. For every model that has Computer Mode, which is all but PRIME 4 G2 and SYSTEM ONE.
+- **The unit can start straight in Computer Mode**: Web Console, **Deck → Screen and language → Start in Computer Mode**: `Next start only`, `Always`, or `With the VIEW button` (press VIEW on the unit about once a second while it starts, until the EngineX picture has been there for a moment; one press in the three seconds before the DJ software starts is enough, holding it down does not count). Off by default. **Standalone** in Computer Mode brings the DJ software as before. For every model that has Computer Mode, which is all but PRIME 4 G2 and SYSTEM ONE.
 - **A network adapter in a USB socket counts like a built-in one**: the unit announced itself for Pro DJ Link on Wi-Fi only, because the adapter was plugged in later, and a computer on the cable that waited for a player never found it. Now the cable goes first. A cable straight to a computer or a CDJ no longer takes the internet away from Wi-Fi, and on one router linked players send their songs by the cable. The SC LIVE 2 has the **StageLinQ Timeout**, too.
 - **Without internet, a CDJ, rekordbox, a NAS and WebDAV open at the first tap after the start**: the repair in r5 only worked once the unit had been online since it was switched on; before that, a tap did nothing. Now they open and play from the first tap on.
 - **`Mic FX Amount` can be set exactly**: there is a − and a + on either side of the number. A tap is one step, holding it goes on counting, and the slider is almost twice as long. `Headphone Gain` and our Output EQ have them too, on the unit and in the Web Console.
@@ -699,6 +717,24 @@ If something does not work, open an issue on GitHub with your model and version 
 
 - **自动安全模式回退**：内置 `engine-ui-guard` 开机守护，若连续三次启动异常、超时或 `/data` 空间耗尽（ENOSPC），下一次开机将自动以**纯净原厂 Engine OS**启动，同时恢复原厂风扇温控与 NTP 配置，确保演出不断音。
 - **恢复原厂固件**：可随时在 Web 控制台/安装器选择卸载，或直接刷入官方 Denon DJ `PRIME4PLUS-5.4.0-Update.img` 完整还原原厂系统。
+
+<!-- intro:begin give -->
+<a id="sponsor"></a>
+
+<div align="center">
+
+## Support EngineX
+
+EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps.
+
+<a href="https://ko-fi.com/enginex"><img src="./docs/assets/support/en/kofi.png" width="250" alt="Ko-fi: Support now"></a>
+<a href="https://enginexdj.com/?lang=e#h-support"><img src="./docs/assets/support/en/wechat.png" width="250" alt="WeChat Pay: Scan with WeChat"></a>
+<a href="https://app.binance.com/uni-qr/6gRTcGX9"><img src="./docs/assets/support/en/binance.png" width="250" alt="Binance Pay: ID 565380652"></a>
+
+<sub>Binance Pay: ID 565380652 · Ko-fi takes cards and PayPal. Nothing is locked behind it: everyone gets the same EngineX.</sub>
+
+</div>
+<!-- intro:end give -->
 
 <!-- intro:begin licence -->
 <div align="center">

@@ -39,6 +39,7 @@ class EngineConnectAskTest(unittest.TestCase):
         finally:
             bp.ROOT = old
         pick = lambda r: (re.search(r, text, re.S | re.M) or [None, ""])[1]
+        body = body.replace("@OWNER@", pick(r"^(    function scOwner\(p\) \{.*?^    \}$)")).replace("@PAGE@", repr(" ".join(pick(r'readonly property string scLine: (.*?)\n    property Timer').split("\n"))))
         code = (MODEL.replace("@FUNCTION@", pick(r"^(    function scAskMixer\(\) \{.*?^    \}$)") or "function scAskMixer() {}")
                 .replace("@UNANSWERED@", pick(r"property bool scUnanswered: (.*?)$") or "true").replace("@INTERVAL@", pick(r"interval: (Math.min\(30000.*?)$") or "1000"))
         r = subprocess.run(["node", "-e", code + body], capture_output=True, text=True, timeout=30)
@@ -60,6 +61,25 @@ for (const t of [1, 900, 2500, 40000, 600000]) {
         self.run_js(r"""
 Planck.engineConnect.numberOfMixerChannels = 4; assert.equal(unanswered(), false);
 Planck.engineConnect.numberOfMixerChannels = 0; scMixer = ""; assert.equal(unanswered(), false);""")
+
+    def test_the_log_line_tells_whose_a_channel_is_and_no_ids(self):
+        """One short line in the log each unit can save: how far a player has come with the mixer."""
+        self.run_js(r"""
+const scMe = "{me}", scChannel = null, node2 = v => v === null ? { translator: null } : { translator: { string: v } }; // null: not there yet
+const told = v => v === null ? v : JSON.stringify({ string: v, type: 8 }); // as Engine 5.4.0 hands on another unit's value
+@OWNER@
+assert.deepEqual([null, node2(null), node2("")].concat([",1", "", "{me},1", "{me},2", "{you},1", "{you},2"].map(v => node2(told(v)))).map(scOwner),
+    ["?", "?", "?", "-", "-", "mine:A", "mine:B", "other:A", "other:B"]);
+const page = @PAGE@;
+const line = (o) => { const f = new Function("scMixer", "Planck", "pScChannel1", "pScChannel2", "pScChannel3", "pScChannel4", "scOwner", "scAsked", "startConnectTo", "pScNumber", "root", "return " + page);
+    return f(o.mixer, { engineConnect: { numberOfMixerChannels: o.channels } }, ...o.assigned.map(told).map(node2), scOwner, o.asked, o.page, node2(o.number), o.root) };
+assert.equal(line({ mixer: "{m}", channels: 4, assigned: ["{me},2", "{me},1", "{you},1", ",1"], asked: 0, page: "", number: "1", root: { scFourDeckRole: "13" } }),
+    "mixer=known channels=4 assigned=mine:B/mine:A/other:A/- asked=0 page=closed player=1 role=13");
+assert.equal(line({ mixer: "{m}", channels: 0, assigned: [null, null, null, null], asked: 9, page: "{m}", number: "2", root: { scFourDeckRole: "", scRoleConflict: 0 } }),
+    "mixer=known channels=0 assigned=?/?/?/? asked=6+ page=open player=2 role=stock");
+assert.equal(line({ mixer: "", channels: 0, assigned: [null, null, null, null], asked: 0, page: "", number: "1", root: { scFourDeckRole: "13", scRoleConflict: 2 } }),
+    "mixer=none channels=0 assigned=?/?/?/? asked=0 page=closed player=1 role=13 conflict=yes");
+assert.ok(!/\{/.test(line({ mixer: "{m}", channels: 4, assigned: ["{me},2", "{me},1", "{you},1", "{you},2"], asked: 0, page: "{m}", number: "1", root: {} })));""")
 
 
 if __name__ == "__main__":

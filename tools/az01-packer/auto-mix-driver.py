@@ -9,6 +9,7 @@ Cases (AM_CASES, default "list"):
   tempo   the same with the official Sync Mode on Tempo and on Bar, for three songs each: the beats fall together, and the setting stays
   touch   every touch in the middle of a transition: both decks back at their full level, nothing stopped
   rows    the three buttons in the Control Center and the rows of Playback, by real touch and as pictures in four languages (without SFX_NO_DRAW)
+  back    the way back to the song's own tempo over 4, 8 and 16 bars of the song that is heard
   shut    a unit with a mixer: the faders of the free decks are down, or one goes down after the song was loaded: Continue plays that same song
   open    a unit that mixes in Engine: what the page says about a deck (it can be heard) against what comes out, for faders, crossfader, sides, reverse
   emptied deck 2 was emptied while it played: Engine would start the next song there by itself. It is not heard before the transition
@@ -475,6 +476,43 @@ def case_tempo(names, ends):
         check(tr(pref, field="index") == index, "Sync Mode %s: the setting is what it was" % kinds_[index], tr(pref, field="index"))
         quiet_decks()
     tr(pref, was, "index")
+
+
+def case_back(names, ends):
+    check(mode(2), "Auto Mix is chosen")
+    for bars, pair in ((4, names[1:3]), (8, names[1:3]), (16, names[1:3]), (4, [names[8], names[9]])):
+        for q in ("autoMixSync=1", "autoMixBars=2", "autoMixReturn=1&autoMixReturnBars=%d" % bars):
+            ui(q)
+        time.sleep(1)
+        what = "%s to %s, %d bars" % (pair[0], pair[1], bars)
+        w = Watch()
+        w.start()
+        begin(pair[0])
+        state, end, went = {}, time.time() + 170, None
+        while time.time() < end and not went:
+            v = w.last()
+            if v:
+                state["mixed"] = state.get("mixed") or v["phase"] in ("mix", "close")
+                if not state["mixed"]:  # only the first song goes on to its end: the next transition would take the tempo over
+                    hurry(v, state)
+                went = next((k for k in range(1, len(w.looks)) if w.looks[k - 1]["glide"] and not w.looks[k]["glide"]), None)
+            time.sleep(0.1)
+        time.sleep(1)
+        w.stop = True
+        if not check(went, "%s: the tempo came back" % what, "" if went else (w.last() or {}).get("why")):
+            quiet_decks()
+            continue
+        looks = w.looks[:went + 1]
+        i = next(k for k, d in enumerate(looks[-1]["decks"]) if d["song"] == pair[1] and d["plays"])
+        way = [(v["now"], v["decks"][i]) for v in looks if v["decks"][i]["song"] == pair[1]]
+        first = max(k for k, (_, d) in enumerate(way) if abs(d["speed"] - way[-1][1]["speed"]) > 0 and d["sync"] != "Off") if any(d["sync"] != "Off" for _, d in way) else 0
+        moves = [k for k in range(first + 1, len(way)) if way[k][1]["speed"] != way[k - 1][1]["speed"]]
+        beats = sum((way[k][0] - way[k - 1][0]) * (way[k][1]["bpm"] + way[k - 1][1]["bpm"]) / 2 / 60000 for k in range(moves[0], moves[-1] + 1))  # BeatNumber counts within a bar
+        step = max(abs(way[k][1]["bpm"] / way[k - 1][1]["bpm"] - 1) * 100 for k in moves)
+        say("INFO", what, "%.2f BPM to %.2f, own %.2f, %.1f beats, %.1f s, largest step between two looks %.3f %%" % (way[moves[0] - 1][1]["bpm"], way[-1][1]["bpm"], way[-1][1]["own"], beats, (way[moves[-1]][0] - way[moves[0]][0]) / 1000, step))
+        check(abs(beats - 4 * bars) <= max(1.5, bars * 0.1), "%s: that many bars" % what, "%.1f beats" % beats)
+        check(way[-1][1]["speed"] == 0.5 and abs(way[-1][1]["bpm"] - way[-1][1]["own"]) < 0.02, "%s: exactly its own tempo" % what, "%.3f of %.3f" % (way[-1][1]["bpm"], way[-1][1]["own"]))
+        quiet_decks()
 
 
 TOUCH = [

@@ -941,7 +941,7 @@ class Dj:
                 if self.r.random() < 0.5:
                     U[s].js(f"W.P('/Engine/Deck{at(n)}/Play').state=false")
                 else:
-                    U[s].js("W.P('/Client/Preferences/Profile/Application/LockPlayingDeck').translator.string='Off';return 'x'")  # `index` is something else: the lock stayed on
+                    U[s].js("Planck.getProperty('/Client/Preferences/Profile/Application/LockPlayingDeck').translator.string='Off';return 'x'")  # W.P's has no translator: the line threw, the lock stayed on, and Engine refused the song
             U[s].js(f"W.P('/Client/Librarian/{b['who']}/CurrentIndex').unnormalized={row};return 'x'")
             time.sleep(0.15)
             code = f"W.press('/Client/Librarian/LoadToDeck{at(n)}',100);return String(Date.now())"
@@ -1415,7 +1415,44 @@ def only_rush(dj: Dj, w: Watch) -> None:
     say("ONLY", name="rush", rounds=5, stuck=stuck)
 
 
-ONLY = {"stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed}
+def only_lock(dj: Dj, w: Watch) -> None:
+    """Lock Playing Deck on and off: does LOAD from the list replace a song that plays, and how soon after the setting was changed?"""
+    P = "Planck.getProperty('/Client/Preferences/Profile/Application/LockPlayingDeck')"  # W.P's has no translator: setting its string throws, and the lock stays on
+    read = f"var p={P},t=p.translator;return JSON.stringify({{state:p.state,un:p.unnormalized,norm:p.normalized,str:p.string,tstr:t?t.string:null,idx:t?t.index:null}})"
+    a, songs, k = U["A"], [t for t in STICK_A if t.file.split("-")[0] in ("ana", "bea", "dan", "fay", "mia", "eve", "gus", "cal")][:4], 0
+    say("ONLY", name="lock", at_the_start=a.j(read), songs=[t.file for t in songs])
+
+    def list_load(t: Track, before: str = "", wait: float = 0.0) -> dict:
+        b, _ = dj.browse("A", "STICKA")
+        song = t.title.partition(" - ")[2]
+        row = next(i for i, v in enumerate(b["rows"]) if t.file in v or song in v)
+        if before:
+            a.js(before + ";return 'x'")
+        said = a.j(read)
+        time.sleep(wait)
+        a.js(f"W.P('/Client/Librarian/{b['who']}/CurrentIndex').unnormalized={row};return 'x'")
+        time.sleep(0.15)
+        t0 = time.time()
+        a.js(f"W.press('/Client/Librarian/LoadToDeck{at(1)}',100);return 'x'")
+        while time.time() < t0 + 7 and not (a.holds(1, t) and a.get(1, "L") and not a.get(1, "G")):
+            time.sleep(0.05)
+        took = a.holds(1, t) and a.get(1, "L")
+        r = {"took": bool(took), "s": round(time.time() - t0, 2), "setting": said, "deck_plays": dj.playing(1), "holds": a.get(1, "fn"), "row": row}
+        a.js("W.P('/GUI/ShowBrowseView').state=false;return 'x'")
+        return r
+
+    w.acted[1] = time.time() + 600
+    a.js(f"W.P('/Engine/Deck{at(1)}/Play').state=false")
+    say("LOCK", step="deck at rest", **list_load(songs[0]))
+    for lock, wait in (("Off", 0.0), ("Off", 2.0), ("On", 2.0), ("Off", 0.0), ("Off", 5.0), ("On", 0.0), ("Off", 1.0)):
+        a.js(f"W.P('/Engine/Deck{at(1)}/Play').state=true;return 'x'")
+        time.sleep(1.5)
+        k += 1
+        say("LOCK", step=f"lock {lock}, {wait} s later", plays=dj.playing(1), **list_load(songs[k % len(songs)], P + f".translator.string='{lock}'", wait))
+    say("ONLY", name="lock", done=True)
+
+
+ONLY = {"lock": only_lock, "stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed}
 
 
 # ------------------------------------------------------------------------------------------------------------------ main

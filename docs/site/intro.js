@@ -560,12 +560,12 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r8 与 r9 的新内容", "t": "{v} r8 與 r9 的新內容", "e": "New in {v} r8 and r9" },
+    "title": { "s": "{v} r8 至 r10 的新内容", "t": "{v} r8 至 r10 的新內容", "e": "New in {v} r8 to r10" },
     "items": [
       {
-        "s": "**CDJ-3000 与碟机联机**：CDJ 能打开碟机里的磁盘，看到碟机的碟轨和拍子；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
-        "t": "**CDJ-3000 與播放機連線**：CDJ 能開啟播放機裡的磁碟，看到播放機的碟軌和拍子；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
-        "e": "**A CDJ-3000 beside your unit**: it opens the drive in your unit, sees your decks and their beats, and finds your streaming songs on an SD card."
+        "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
+        "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
+        "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
       },
       {
         "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
@@ -573,9 +573,9 @@ window.ENGINEX_INTRO = {
         "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
       },
       {
-        "s": "**Mod 升级后照常可用**：更换界面的 Mod 不用再等作者为每个新版本重做。",
-        "t": "**Mod 升級後照常可用**：更換介面的 Mod 不用再等作者為每個新版本重做。",
-        "e": "**Mods survive an update**: a Mod that changes the screens keeps working in the next version, without waiting for its author."
+        "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
+        "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
+        "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
       },
       {
         "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
@@ -685,6 +685,43 @@ window.ENGINEX_INTRO = {
     "issues": { "s": "报告问题", "t": "回報問題", "e": "Report a problem" },
     "talk": { "s": "按机型交流", "t": "按機型交流", "e": "Talk about your model" },
     "sponsor": { "s": "支持开发", "t": "支持開發", "e": "Support EngineX" },
+    "give": {
+      "nav": { "s": "支持", "t": "支持", "e": "Support" },
+      "title": { "s": "支持 EngineX", "t": "支持 EngineX", "e": "Support EngineX" },
+      "text": {
+        "s": "EngineX 免费、开源。如果你用得开心，欢迎支持它的开发，多少都是心意。",
+        "t": "EngineX 免費、開源。如果你用得開心，歡迎支持它的開發，多少都是心意。",
+        "e": "EngineX is free and open source. If you enjoy using it, you can support its development. Any amount helps."
+      },
+      "button": { "s": "在 Ko-fi 上支持", "t": "在 Ko-fi 上支持", "e": "Support on Ko-fi" },
+      "fine": {
+        "s": "Ko-fi 支持银行卡和 PayPal。没有任何功能需要付费：每个人用的都是同一个 EngineX。",
+        "t": "Ko-fi 支援信用卡和 PayPal。沒有任何功能需要付費：每個人用的都是同一個 EngineX。",
+        "e": "Ko-fi takes cards and PayPal. Nothing is locked behind it: everyone gets the same EngineX."
+      },
+      "line": {
+        "s": "EngineX OS 免费、开源。如果你用得开心，欢迎支持它的开发。",
+        "t": "EngineX OS 免費、開源。如果你用得開心，歡迎支持它的開發。",
+        "e": "EngineX OS is free and open source. If you enjoy using it, consider supporting its development."
+      },
+      "ways": [
+        {
+          "id": "kofi", "href": "https://ko-fi.com/enginex", "code": "kofi.svg",
+          "t": { "s": "Ko-fi", "t": "Ko-fi", "e": "Ko-fi" },
+          "d": { "s": "立即支持", "t": "立即支持", "e": "Support now" }
+        },
+        {
+          "id": "wechat", "code": "wechat.png",
+          "t": { "s": "微信赞赏", "t": "微信讚賞", "e": "WeChat Pay" },
+          "d": { "s": "用微信扫一扫", "t": "用微信掃一掃", "e": "Scan with WeChat" }
+        },
+        {
+          "id": "binance", "href": "https://app.binance.com/uni-qr/6gRTcGX9", "code": "binance.svg",
+          "t": { "s": "币安支付", "t": "幣安支付", "e": "Binance Pay" },
+          "d": { "s": "ID 565380652", "t": "ID 565380652", "e": "ID 565380652" }
+        }
+      ]
+    },
     "licence": {
       "s": "GPL-3.0-or-later。EngineX OS 是独立的开源项目，与 inMusic Brands、Denon DJ、Numark 或 Rane 没有关联。本仓库不包含任何官方固件。",
       "t": "GPL-3.0-or-later。EngineX OS 是獨立的開源專案，與 inMusic Brands、Denon DJ、Numark 或 Rane 沒有關聯。本儲存庫不包含任何官方韌體。",

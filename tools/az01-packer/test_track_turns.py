@@ -24,10 +24,10 @@ def rows():
     text, out = HOOK.read_text(encoding="utf-8"), {}
     n = r"(0x[0-9a-f]+)"
     for m in re.finditer(rf"\.tt_bpm_slot = {n} \+ {n}, \.tt_bpm_fn = {n}, \.tt_task_slot = {n} \+ {n}, \.tt_task_fn = {n},\s*"
-                         rf"\.tt_save = \{{([^}}]*)\}}, \.tt_invoker = {n}", text):
+                         rf"\.tt_save = \{{([^}}]*)\}}, \.tt_invoker = {n}, \.tt_cover_slot = {n} \+ {n}, \.tt_cover_fn = {n}", text):
         build = re.findall(r'\{(?:\.name = )?"(5\.\d\.\d[\w.-]*)"', text[:m.start()])[-1]
         g = m.groups()
-        out[build] = [int(x, 16) for x in g[:6]] + [[int(x, 16) for x in g[6].split(",")], int(g[7], 16)]
+        out[build] = [int(x, 16) for x in g[:6]] + [[int(x, 16) for x in g[6].split(",")], int(g[7], 16), [int(x, 16) for x in g[8:]]]
     return out
 
 
@@ -123,11 +123,13 @@ class TrackTurnsSites(unittest.TestCase):
             self.skipTest("no lab Engine binaries on this host")
         self.assertEqual(missing, [], "the lab has some of the Engines but not these")
         for name, path in found.items():
-            bpm, bpm_slot, bpm_fn, task, task_slot, task_fn, save, invoker = rows()[name]
+            bpm, bpm_slot, bpm_fn, task, task_slot, task_fn, save, invoker, (cover, cover_slot, cover_fn) = rows()[name]
             with self.subTest(engine=name):
                 e = Engine(path)
                 self.assertEqual((e.type_of(bpm), e.type_of(task)), ("17UpdateTrackBPMJob", "4Task"))
                 self.assertEqual((e.pointer(bpm + bpm_slot), e.pointer(task + task_slot)), (bpm_fn, task_fn))
+                self.assertEqual((e.type_of(cover), e.pointer(cover + cover_slot)), ("24ReimportTrackMetadataJob", cover_fn))
+                self.assertNotEqual(e.pointer(bpm + cover_slot), cover_fn)  # its own way of running, which no other job has
                 # The jobs' base class has the same entry for Task (run); the BPM job does its work in one further on.
                 self.assertNotEqual(e.pointer(bpm + task_slot), task_fn)
                 self.assertEqual(len(save), len(MADE[name]))

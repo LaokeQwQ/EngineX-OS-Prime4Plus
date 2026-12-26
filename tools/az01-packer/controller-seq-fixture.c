@@ -18,7 +18,11 @@
  * works as that hardware does, by its own program: it is told how to work by SysEx 63 (0 = by itself, 1 = as a computer's sound card, 2 = Engine mixes),
  * answers 0 and 1, sends its lights again when that changes, and says how a CUE button stands (SysEx 4D, and note 13 when one is pressed, except for a
  * computer's channels). What it does then with the sound is dvs-sandbox-fixture.c's part, which asks enginex_sbx_mixer_way().
- * HTTP (GET, one request per connection): /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way[?set=] (how the mixer works now)  /cue[?set=] (its CUE states, bit 0 = CH1)
+ * CTLSEQ_DISPLAY1, CTLSEQ_DISPLAY2: "<client name>|<port name>|<identity reply>" (panel_identity.py <root> <board> Display): the displays in the jog
+ * wheels, each a card of its own. They answer as the real ones do: who they are, that their pictures are decoded, and one confirmation for each piece of a
+ * cover (SysEx 0F). Every message they get is kept whole in CTLSEQ_DISPLAY_LOG (default /tmp/wheel-display.bin): one byte which display, eight bytes
+ * CLOCK_MONOTONIC in us, four bytes length (host order), the message. wheel_display.py reads it.
+ * HTTP (GET, one request per connection): /display?refuse=<n>&lose=<n> (the n-th piece from now is refused, or never confirmed) /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way[?set=] (how the mixer works now)  /cue[?set=] (its CUE states, bit 0 = CH1)
  * /mark?l=<label>  /count (number of output events so far).
  *   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o controller-seq-fixture.so \
  *       controller-seq-fixture.c -ldl -lpthread */
@@ -96,6 +100,12 @@ static int dbg = -1;
 static FILE *trace;
 static uint64_t t0, out_count;
 static const int ctl_client = 24;
+#define DISPLAYS 2
+#define DISPLAY_CLIENT 25 // and 26
+#define DISPLAY_MAX (1u << 18)
+static struct { unsigned char *msg; unsigned n; } display_in[DISPLAYS]; // a message that is still coming, in pieces
+static FILE *display_log;
+static int display_refuse, display_lose;
 
 static const char *env(const char *k, const char *d) { const char *v = getenv(k); return v && *v ? v : d; }
 static int ctl_card(void) { return atoi(env("CTLSEQ_CARD", "1")); }
@@ -128,6 +138,18 @@ static void trace_line(const char *dir, const unsigned char *b, unsigned n, cons
     fputc('\n', trace);
 }
 
+// Part 0 client name, 1 port name, 2 identity of display d; NULL without that display.
+static const char *display_part(int d, int part, char *out, size_t cap) {
+    char key[32];
+    snprintf(key, sizeof key, "CTLSEQ_DISPLAY%d", d + 1);
+    const char *v = d >= 0 && d < DISPLAYS ? getenv(key) : NULL;
+    if (!v || !*v) return NULL;
+    while (part-- > 0) { v = strchr(v, '|'); if (!v) return NULL; v++; }
+    snprintf(out, cap, "%.*s", (int)strcspn(v, "|"), v);
+    return out;
+}
+static int is_display(int c) { char b[8]; return c >= DISPLAY_CLIENT && c < DISPLAY_CLIENT + DISPLAYS && display_part(c - DISPLAY_CLIENT, 0, b, sizeof b) != NULL; }
+
 static struct handle *H(void *h) {
     struct handle *p = h;
     return p >= handles && p < handles + MAX_HANDLES && p->used ? p : NULL;
@@ -136,6 +158,8 @@ static const char *client_name(int c) {
     if (c == 0) return "System";
     if (c == 14) return "Midi Through";
     if (c == ctl_client) return env("CTLSEQ_CLIENT_NAME", "SC LIVE 4");
+    static char display_name[DISPLAYS][64];
+    if (is_display(c)) return display_part(c - DISPLAY_CLIENT, 0, display_name[c - DISPLAY_CLIENT], sizeof display_name[0]);
     for (int i = 0; i < MAX_HANDLES; i++) if (handles[i].used && handles[i].client == c) return handles[i].name;
     return NULL;
 }
@@ -161,6 +185,12 @@ static int client_ports(int c, port_info *out, int max) {
         p.type = TYPE_MIDI_GENERIC | TYPE_HARDWARE | TYPE_PORT;
         if (n < max) out[n++] = p;
         if (getenv("CTLSEQ_MIXER_IDENTITY") && n < max) { p.port = 1; snprintf(p.name, sizeof p.name, "Mixer MIDI 2"); out[n++] = p; }
+    } else if (is_display(c)) {
+        p.port = 0;
+        if (!display_part(c - DISPLAY_CLIENT, 1, p.name, sizeof p.name)) return n;
+        p.caps = CAP_READ | CAP_WRITE | CAP_SUBS_READ | CAP_SUBS_WRITE | CAP_DUPLEX;
+        p.type = TYPE_MIDI_GENERIC | TYPE_HARDWARE | TYPE_PORT;
+        if (n < max) out[n++] = p;
     } else {
         for (int i = 0; i < MAX_PORTS && n < max; i++)
             if (uports[i].used && uports[i].addr.client == c) {
@@ -177,7 +207,7 @@ static int fill_client(int c, client_info *ci) {
     memset(ci, 0, sizeof *ci);
     ci->client = c;
     ci->type = c < 128 ? 2 : 1; // KERNEL_CLIENT 2, USER_CLIENT 1
-    ci->card = c == ctl_client ? ctl_card() : -1;
+    ci->card = c == ctl_client ? ctl_card() : is_display(c) ? ctl_card() + 1 + c - DISPLAY_CLIENT : -1;
     ci->pid = c < 128 ? -1 : getpid();
     snprintf(ci->name, sizeof ci->name, "%s", name);
     port_info tmp[MAX_PORTS];
@@ -187,6 +217,7 @@ static int fill_client(int c, client_info *ci) {
 static int client_list(int *out, int max) {
     int n = 0;
     out[n++] = 0; out[n++] = 14; out[n++] = ctl_client;
+    for (int d = 0; d < DISPLAYS; d++) if (is_display(DISPLAY_CLIENT + d)) out[n++] = DISPLAY_CLIENT + d;
     for (int i = 0; i < MAX_HANDLES && n < max; i++) if (handles[i].used) out[n++] = handles[i].client;
     for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (out[j] < out[i]) { int t = out[i]; out[i] = out[j]; out[j] = t; }
     return n;
@@ -257,7 +288,7 @@ int snd_seq_get_any_client_info(void *seq, int c, client_info *ci) {
 int snd_seq_query_next_client(void *seq, client_info *ci) {
     (void)seq;
     pthread_mutex_lock(&mu);
-    int list[MAX_HANDLES + 3], n = client_list(list, MAX_HANDLES + 3), rc = -ENOENT, from = ci->client;
+    int list[MAX_HANDLES + 3 + DISPLAYS], n = client_list(list, MAX_HANDLES + 3 + DISPLAYS), rc = -ENOENT, from = ci->client;
     for (int i = 0; i < n; i++) if (list[i] > from) { rc = fill_client(list[i], ci); break; }
     pthread_mutex_unlock(&mu);
     dlog("query_next_client after %d -> %d %s card=%d", from, rc, rc ? "" : ci->name, rc ? 0 : ci->card);
@@ -464,8 +495,8 @@ int snd_seq_event_input(void *seq, seq_event **ev) {
 int snd_seq_free_event(seq_event *ev) { (void)ev; return 0; }
 int snd_seq_drain_output(void *seq) { (void)seq; return 0; }
 
-// Caller holds mu: queue an event from the panel port (0) or the mixer's (1) to every Engine port that reads it.
-static int inject_from(uint8_t port, const unsigned char *b, unsigned n) {
+// Caller holds mu: queue an event from a port of ours to every Engine port that reads it.
+static int inject_at(int client, uint8_t port, const char *dir, const unsigned char *b, unsigned n) {
     seq_event e;
     memset(&e, 0, sizeof e);
     unsigned st = b[0] & 0xf0;
@@ -481,10 +512,10 @@ static int inject_from(uint8_t port, const unsigned char *b, unsigned n) {
         e.type = EV_CONTROLLER;
         e.data.control.channel = b[0] & 0x0f; e.data.control.param = b[1]; e.data.control.value = b[2];
     } else return -EINVAL;
-    e.source.client = (uint8_t)ctl_client; e.source.port = port;
+    e.source.client = (uint8_t)client; e.source.port = port;
     int delivered = 0;
     for (int i = 0; i < MAX_SUBS; i++) {
-        if (!subs[i].used || subs[i].from.client != ctl_client || subs[i].from.port != port) continue;
+        if (!subs[i].used || subs[i].from.client != client || subs[i].from.port != port) continue;
         for (int k = 0; k < MAX_HANDLES; k++) {
             struct handle *h = &handles[k];
             if (!h->used || h->client != subs[i].to.client || h->tail - h->head >= QLEN) continue;
@@ -496,9 +527,11 @@ static int inject_from(uint8_t port, const unsigned char *b, unsigned n) {
             delivered++;
         }
     }
-    trace_line(port ? "MIXIN" : "IN", b, n, delivered ? NULL : "(no reader)");
+    trace_line(dir, b, n, delivered ? NULL : "(no reader)");
     return delivered;
 }
+// From the panel port (0) or the mixer's (1).
+static int inject_from(uint8_t port, const unsigned char *b, unsigned n) { return inject_at(ctl_client, port, port ? "MIXIN" : "IN", b, n); }
 static int inject(const unsigned char *b, unsigned n) { return inject_from(0, b, n); }
 
 static unsigned from_hex(const char *hex, unsigned char *out, unsigned max) {
@@ -562,13 +595,66 @@ static void mixer_message(const unsigned char *b, unsigned n) {
 
 // ---- output: what reaches the panel (after the UI hook, which forwards here)
 // The kernel stamps the sender's client into an event; Engine leaves source.client 0 and sets only the port.
-static int reaches(const struct handle *h, const seq_event *e, int port) {
-    if (e->dest.client == ctl_client) return e->dest.port == port;
+static int reaches_at(const struct handle *h, const seq_event *e, int client, int port) {
+    if (e->dest.client == client) return e->dest.port == port;
     if (e->dest.client != ADDR_SUBSCRIBERS && e->dest.client != ADDR_BROADCAST) return 0;
     for (int i = 0; i < MAX_SUBS; i++)
         if (subs[i].used && subs[i].from.client == h->client && subs[i].from.port == e->source.port &&
-            subs[i].to.client == ctl_client && subs[i].to.port == port) return 1;
+            subs[i].to.client == client && subs[i].to.port == port) return 1;
     return 0;
+}
+static int reaches(const struct handle *h, const seq_event *e, int port) { return reaches_at(h, e, ctl_client, port); }
+
+// ---- the displays in the jog wheels. Caller holds mu.
+// A display confirms a piece once it has decoded it, never before Engine has counted the pieces it sent: Engine misses such an early one and
+// waits three seconds.
+struct confirm { int client; unsigned char msg[11]; };
+static void *confirm_later(void *p) {
+    struct confirm c = *(struct confirm *)p;
+    free(p);
+    usleep(20000);
+    pthread_mutex_lock(&mu);
+    inject_at(c.client, 0, "DISPIN", c.msg, sizeof c.msg);
+    pthread_mutex_unlock(&mu);
+    return NULL;
+}
+static void display_whole(int d, const unsigned char *b, unsigned n) {
+    const int client = DISPLAY_CLIENT + d;
+    if (n == 6 && b[1] == 0x7e && b[3] == 0x06 && b[4] == 0x01) {
+        char hex[192];
+        unsigned char r[64];
+        unsigned k = display_part(d, 2, hex, sizeof hex) ? from_hex(hex, r, sizeof r) : 0;
+        if (k >= 6) inject_at(client, 0, "DISPIN", r, k);
+        return;
+    }
+    if (n < 10 || b[1] || b[2] != 0x02 || b[3] != 0x0b || b[6] == 0x7f /* the SC6000's "still here", 25 times a second */) return;
+    if (!display_log) display_log = fopen(env("CTLSEQ_DISPLAY_LOG", "/tmp/wheel-display.bin"), "a");
+    if (display_log) {
+        const uint8_t which = (uint8_t)d;
+        const uint64_t t = now_us();
+        const uint32_t len = n;
+        fwrite(&which, 1, 1, display_log); fwrite(&t, sizeof t, 1, display_log); fwrite(&len, sizeof len, 1, display_log); fwrite(b, 1, n, display_log);
+        fflush(display_log);
+    }
+    if (b[6] == 0x10) inject_at(client, 0, "DISPIN", (const unsigned char[]){0xf0, 0x00, 0x02, 0x0b, b[4], b[5], 0x10, 0x00, 0x00, 0xf7}, 10);
+    if (n <= 32) return;
+    const int refuse = display_refuse > 0 && --display_refuse == 0, lose = display_lose > 0 && --display_lose == 0; // a piece of a cover
+    struct confirm *c = lose ? NULL : malloc(sizeof *c);
+    pthread_t thread;
+    if (!c) return;
+    *c = (struct confirm){client, {0xf0, 0x00, 0x02, 0x0b, b[4], b[5], 0x0f, 0x00, 0x01, (unsigned char)refuse, 0xf7}};
+    if (pthread_create(&thread, NULL, confirm_later, c)) free(c);
+    else pthread_detach(thread);
+}
+static void display_message(int d, const unsigned char *b, unsigned n) { // a long SysEx comes in several events
+    if (!display_in[d].msg && !(display_in[d].msg = malloc(DISPLAY_MAX))) return;
+    if (n && b[0] == 0xf0) display_in[d].n = 0;
+    if (!n || display_in[d].n + n > DISPLAY_MAX) { display_in[d].n = 0; return; }
+    memcpy(display_in[d].msg + display_in[d].n, b, n);
+    display_in[d].n += n;
+    if (b[n - 1] != 0xf7) return;
+    if (display_in[d].msg[0] == 0xf0) display_whole(d, display_in[d].msg, display_in[d].n);
+    display_in[d].n = 0;
 }
 int snd_seq_event_output_direct(void *seq, seq_event *e) {
     struct handle *h = H(seq);
@@ -585,6 +671,12 @@ int snd_seq_event_output_direct(void *seq, seq_event *e) {
     }
     pthread_mutex_lock(&mu);
     out_count++;
+    for (int d = 0; d < DISPLAYS; d++)
+        if (is_display(DISPLAY_CLIENT + d) && reaches_at(h, e, DISPLAY_CLIENT + d, 0)) { // the platter's place comes 80 times a second: not in the trace
+            if (e->type == EV_SYSEX && n) display_message(d, bytes, n);
+            pthread_mutex_unlock(&mu);
+            return (int)sizeof *e;
+        }
     int panel = reaches(h, e, 0), mixer = getenv("CTLSEQ_MIXER_IDENTITY") && reaches(h, e, 1);
     char extra[48];
     snprintf(extra, sizeof extra, "%s%d:%d>%d:%d", panel ? "" : mixer ? "(mixer) " : "(not panel) ", h->client, e->source.port, e->dest.client, e->dest.port);
@@ -651,6 +743,8 @@ static void *server(void *unused) {
             } else if (!strncmp(path, "/way", 4)) {
                 pthread_mutex_lock(&mu); mixer_way = qint(path, "set", mixer_way) & 3; pthread_mutex_unlock(&mu);
                 snprintf(body, sizeof body, "%d", enginex_sbx_mixer_way());
+            } else if (!strncmp(path, "/display", 8)) {
+                pthread_mutex_lock(&mu); display_refuse = qint(path, "refuse", 0); display_lose = qint(path, "lose", 0); pthread_mutex_unlock(&mu);
             } else if (!strncmp(path, "/count", 6)) {
                 pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%llu", (unsigned long long)out_count); pthread_mutex_unlock(&mu);
             }

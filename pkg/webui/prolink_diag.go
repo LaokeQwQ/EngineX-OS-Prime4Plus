@@ -271,6 +271,20 @@ func (d prolinkDiag) checks() []diagCheck {
 		} else {
 			add("FAIL", "Export running", "switched on but not running: insert a USB/SD with a Rekordbox export or an Engine library, or another program holds UDP 111 / TCP 12523")
 		}
+		if d.Export.Enabled {
+			switch d.Export.SecurityMode {
+			case prolink.ProlinkSecurityLegacy:
+				if peer := d.Export.SecurePeer; peer != "" {
+					add("WARN", "Pro DJ Link security", peer+" has AlphaTheta's encrypted Pro DJ Link and asks about an \"Unencrypted connection\" on its own screen: confirm it there when model and number are this unit's. EngineX speaks only the unencrypted link (legacy-unencrypted); how far a player with that firmware goes along after that is unverified")
+				} else {
+					add("PASS", "Pro DJ Link security", "unencrypted (legacy-unencrypted), as with every player before CDJ-3000 firmware 3.64 and CDJ-3000X 1.83")
+				}
+			case prolink.ProlinkSecuritySecure:
+				add("FAIL", "Pro DJ Link security", "secure mode is not supported by this build")
+			default:
+				add("FAIL", "Pro DJ Link security", "unknown mode; refusing encrypted or unspecified traffic")
+			}
+		}
 	}
 
 	up := 0
@@ -340,8 +354,8 @@ func (d prolinkDiag) markdown() string {
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	p("### EngineX OS Pro DJ Link diagnostic\n\n")
 	p("| | |\n|---|---|\n| Version | %s |\n| Model / board | %s / %s |\n| Time (UTC) | %s |\n", d.Version, d.Model, d.Board, d.Time.Format(time.RFC3339))
-	p("| prolinkShare | %s |\n| consoleLineView | %s |\n", yes(d.Settings.ProlinkShare), yes(d.Settings.ConsoleLineView))
-	p("| Export | running=%s player=%d NFS=%s |\n| Shadow decks | %d |\n\n", yes(d.Export.Enabled), d.Export.Number, d.ExportNFS, d.ShadowDecks)
+	p("| prolinkShare | %s |\n| consoleLineView | %s |\n| fourDeckWaveform | %s |\n| fourDeckRoleActive | %s |\n", yes(d.Settings.ProlinkShare), yes(d.Settings.ConsoleLineView), yes(d.Settings.FourDeckWaveform), d.Settings.FourDeckRoleActive)
+	p("| Export | running=%s player=%d security=%s NFS=%s |\n| Shadow decks | %d |\n\n", yes(d.Export.Enabled), d.Export.Number, d.Export.SecurityMode, d.ExportNFS, d.ShadowDecks)
 	p("#### Checks\n\n| Result | Item | Detail |\n|---|---|---|\n")
 	for _, c := range d.Checks {
 		p("| %s | %s | %s |\n", c.Level, c.Item, c.Detail)

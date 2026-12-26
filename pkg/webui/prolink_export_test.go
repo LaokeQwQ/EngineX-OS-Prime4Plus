@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -231,6 +233,138 @@ func TestLinkMasterAskedAgainFromAnotherDeck(t *testing.T) {
 	asked(1, false) // nothing changed
 	asked(2, true)  // MASTER on our other deck
 	asked(2, false)
+}
+
+// In the 4-deck layout Engine makes a deck of ours master as soon as it plays: the copy of the CDJ's deck stands still in Engine, so ours is the
+// only one that plays. The CDJ stays MASTER, as beside another CDJ, until MASTER is pressed here (seen with a CDJ-3000's software, #579).
+func TestADeckThatStartsLeavesMasterWithTheCDJ(t *testing.T) {
+	root := t.TempDir()
+	lan := ownNet(t)
+	testfixture.Export(t, root)
+	cfg := Config{UIDir: t.TempDir(), StateDir: t.TempDir(), ProlinkExport: prolink.ExportConfig{Root: root, IP: lan.ip(3), MAC: net.HardwareAddr{2, 0, 0, 0, 0, 3}, DBAddr: lan.at(3, 0), PortmapAddr: lan.at(3, 0), DiscoveryAddr: lan.at(3, 0), StatusAddr: lan.at(3, 0), AnnounceAddr: lan.at(3, 9), ProbeDuration: 20 * time.Millisecond}}
+	s := New(cfg, nil)
+	defer s.Close()
+	beat, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(4), Port: 50001})
+	if err != nil {
+		t.Skip("beat port:", err)
+	}
+	defer beat.Close()
+	status, err := net.ListenUDP("udp4", &net.UDPAddr{IP: lan.ip(4), Port: 50002})
+	if err != nil {
+		t.Skip("status port:", err)
+	}
+	defer status.Close()
+	if err := s.prolinkExport.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(2 * time.Second); s.prolinkExport.Status().Number == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("no player number")
+		}
+	}
+	st := s.prolinkExport.Status()
+	discovery, _ := net.ResolveUDPAddr("udp4", st.DiscoveryAddress)
+	statusAddr, _ := net.ResolveUDPAddr("udp4", st.StatusAddress)
+	var flags atomic.Int32
+	flags.Store(0xe4) // plays, MASTER
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() { close(stop); wg.Wait() }()
+	wg.Add(1)
+	go func() { // the CDJ says that it is there, and its status five times a second and more
+		defer wg.Done()
+		alive, says := make([]byte, 0x36), make([]byte, 0x200)
+		for _, b := range [][]byte{alive, says} {
+			copy(b, "Qspt1WmJOL")
+		}
+		alive[10], alive[0x24] = 6, 2
+		copy(alive[12:], "CDJ-3000")
+		copy(alive[0x26:], []byte{2, 0, 0, 0, 0, 4})
+		says[10], says[0x21], says[0x7b], says[0x9f], says[0x92] = 0x0a, 2, 3, 0xff, 0x32
+		copy(says[11:], "CDJ-3000")
+		copy(says[0x7c:], "3.22")
+		for {
+			says[0x89] = byte(flags.Load())
+			_, _ = beat.WriteToUDP(alive, discovery)
+			_, _ = status.WriteToUDP(says, statusAddr)
+			select {
+			case <-stop:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	for until := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if d := s.mergedDevices(); len(d) == 1 && d[0].Master {
+			break
+		} else if time.Now().After(until) {
+			t.Fatalf("the CDJ is not MASTER here: %+v", d)
+		}
+	}
+	type deck struct {
+		plays, master bool
+		presses       int
+	}
+	post := func(decks ...deck) {
+		t.Helper()
+		for b := make([]byte, 2048); ; { // what was said before belongs to the step before
+			_ = beat.SetReadDeadline(time.Now().Add(time.Millisecond))
+			if _, _, err := beat.ReadFromUDP(b); err != nil {
+				break
+			}
+		}
+		var rows []string
+		for i, d := range decks {
+			rows = append(rows, fmt.Sprintf(`{"deck":%d,"playing":%v,"bpm":120,"master":%v,"masterPress":%d}`, i+1, d.plays, d.master, d.presses))
+		}
+		w := httptest.NewRecorder()
+		s.decksPost(w, httptest.NewRequest("POST", "/v1/enginex/decks", strings.NewReader("["+strings.Join(rows, ",")+"]")))
+		if w.Code != 200 {
+			t.Fatalf("decks: %d", w.Code)
+		}
+	}
+	// see is what the CDJ hears of us for a while: a request for MASTER, and whether our status has it at the end.
+	see := func(what string, asked, ours bool) {
+		t.Helper()
+		got, last := false, false
+		_ = beat.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+		for b := make([]byte, 2048); ; {
+			n, _, err := beat.ReadFromUDP(b)
+			if err != nil {
+				break
+			}
+			got = got || n == 0x28 && b[10] == 0x26
+		}
+		for until := time.Now().Add(1500 * time.Millisecond); time.Now().Before(until); {
+			_ = status.SetReadDeadline(until)
+			b := make([]byte, 2048)
+			if n, _, err := status.ReadFromUDP(b); err == nil && n >= 0xa0 && b[10] == 0x0a {
+				last = b[0x89]&0x20 != 0
+			}
+		}
+		if got != asked || last != ours {
+			t.Fatalf("%s: MASTER asked for %v, want %v; ours at the end %v, want %v", what, got, asked, last, ours)
+		}
+	}
+	post(deck{}, deck{})
+	post(deck{plays: true}, deck{})
+	post(deck{plays: true, master: true}, deck{})
+	see("deck 1 starts and Engine makes it master", false, false)
+	post(deck{}, deck{plays: true, master: true})
+	see("deck 1 stops, deck 2 plays on and is master in Engine", false, false)
+	post(deck{}, deck{plays: true, master: true, presses: 1})
+	see("MASTER pressed on it", true, true)
+	post(deck{plays: true, presses: 1}, deck{plays: true, master: true, presses: 1}) // the press, a moment before Engine follows it
+	post(deck{plays: true, master: true, presses: 1}, deck{plays: true, presses: 1})
+	see("MASTER pressed on the other deck", true, true)
+	post(deck{}, deck{})
+	post(deck{plays: true, master: true, presses: 1}, deck{presses: 1})
+	see("everything stopped, and deck 1 starts again", false, false)
+	post(deck{plays: true}) // two decks on the screen for a while, then four again: a deck comes back with the count it had
+	post(deck{plays: true}, deck{plays: true, master: true, presses: 3})
+	see("a deck is back on the screen and master in Engine", false, false)
+	flags.Store(0xc4) // the CDJ plays on and gives MASTER up
+	see("nobody else is MASTER any more", false, true)
 }
 
 // #217 review: we gave the link's master to a CDJ, the CDJ went away, and the

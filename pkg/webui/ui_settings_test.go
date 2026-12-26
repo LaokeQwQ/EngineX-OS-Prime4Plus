@@ -1802,9 +1802,11 @@ func TestGlideToOriginalSettings(t *testing.T) {
 			t.Fatalf("%s must be refused, got %d", bad, code)
 		}
 	}
-	code, five := uiPost(t, srv.URL, "glideRate=5")
-	if code != 200 || five.GlideRate != 5 || !strings.Contains(conf(), "glide_rate=5\n") {
-		t.Fatalf("rate 5 failed: code=%d rate=%v conf=%q", code, five.GlideRate, conf())
+	for _, rate := range []string{"15", "10", "5"} { // two songs that are far apart (#578)
+		code, fast := uiPost(t, srv.URL, "glideRate="+rate)
+		if got := fmt.Sprint(fast.GlideRate); code != 200 || got != rate || !strings.Contains(conf(), "glide_rate="+rate+"\n") {
+			t.Fatalf("rate %s failed: code=%d rate=%v conf=%q", rate, code, fast.GlideRate, conf())
+		}
 	}
 	code, off := uiPost(t, srv.URL, "glideToOriginal=0&glideRate=1")
 	if code != 200 || off.GlideToOriginal || off.GlideRate != 1 {

@@ -12,7 +12,10 @@
  * made it drop what comes next, and the deck had a hole of one block twice a second.
  *
  * How the echo sounds depends only on its age, the heard frames since the part went out. Engine reads ahead of what is heard, and reads
- * some of it again after a jump; sc_sfx_unhear counts that back, and the echo goes back with it and stays on the beat. */
+ * some of it again after a jump; sc_sfx_unhear counts that back, and the echo goes back with it and stays on the beat.
+ *
+ * Parts that go out together, by one press (#582), ring as one: sc_sfx_together makes one echo of their sum, with one filter and one fade at the
+ * seams. A part of it that plays again fades out of the sum, and the rest rings on. */
 #ifndef SC_STEM_FX_H
 #define SC_STEM_FX_H
 
@@ -42,6 +45,7 @@ struct sc_sfx_part {
     uint32_t splice; /* frames left of a crossfade from `edge` */
     float edge[2], out[2], lp[2];
     float gain; /* the level the part had */
+    int joined; /* it rings in the sum of several parts (sc_sfx_add_sum), not alone */
 };
 
 /* ---- what the deck played of its parts ---- */
@@ -162,6 +166,7 @@ static inline void sc_sfx_start(struct sc_sfx_part *p, uint32_t beat, float gain
     p->begin = begin;
     p->next = 0;
     p->gain = gain > 0.0f && gain <= 4.0f ? gain : 1.0f;
+    p->joined = 0;
     p->edge[0] = p->edge[1] = p->out[0] = p->out[1] = p->lp[0] = p->lp[1] = 0.0f;
 }
 
@@ -181,19 +186,27 @@ static inline float sc_sfx_ok(float v)
     return (u.bits & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000) || v > 8.0f || v < -8.0f ? 0.0f : v;
 }
 
-/* Adds the echo of part k to l and r, for the n heard frames from `now` on. */
-static inline void sc_sfx_add(struct sc_sfx_part *p, const struct sc_sfx_tape *t, unsigned k, int64_t now, float *l, float *r, uint32_t n)
+/* What an echo repeats: a part's tape. */
+struct sc_sfx_voice {
+    const float *l, *r;
+    float gain;
+    uint32_t quiet; /* the first frames of the beat, when nobody heard them */
+    int cutting;    /* it leaves a sum: `cut` frames are left of its fade */
+    uint32_t cut;
+};
+static inline struct sc_sfx_voice sc_sfx_voice_of(const struct sc_sfx_part *p, const struct sc_sfx_tape *t, unsigned k)
+{
+    const int64_t missing = t->since[k] - (p->begin - (int64_t)p->beat);
+    return (struct sc_sfx_voice){.l = t->side[2 * k], .r = t->side[2 * k + 1], .gain = p->gain, .quiet = missing > 0 ? (uint32_t)missing : 0};
+}
+
+/* The echo p of the sum of `voices` tapes, added to l and r for the n heard frames from `now` on. */
+static inline void sc_sfx_ring(struct sc_sfx_part *p, struct sc_sfx_voice *v, unsigned voices, int64_t now, float *l, float *r, uint32_t n)
 {
     static const float dark[SC_SFX_PASSES] = {1.0f, 0.72f, 0.58f, 0.49f, 0.42f, 0.37f, 0.33f, 0.30f, 0.27f, 0.25f, 0.23f, 0.21f}; /* one-pole low-pass */
-    const float step = 1.0f / SC_SFX_FADE, *ring_l = t->side[2 * k], *ring_r = t->side[2 * k + 1];
-    if (!p->beat) return;
-    if (t->since[k] >= p->begin) { /* none of it is on the tape */
-        p->beat = 0;
-        return;
-    }
+    const float step = 1.0f / SC_SFX_FADE;
     const uint32_t beat = p->beat, tape = (uint32_t)(p->begin - beat);
-    const int64_t age = now - p->begin, last = (int64_t)beat * SC_SFX_PASSES, missing = t->since[k] - (p->begin - (int64_t)beat);
-    const uint32_t quiet = missing > 0 ? (uint32_t)missing : 0; /* the first frames of the beat, when nobody heard them */
+    const int64_t age = now - p->begin, last = (int64_t)beat * SC_SFX_PASSES;
     if (age != p->next && p->there) { /* the deck jumped */
         p->splice = SC_SFX_FADE;
         p->edge[0] = p->out[0];
@@ -207,46 +220,56 @@ static inline void sc_sfx_add(struct sc_sfx_part *p, const struct sc_sfx_tape *t
             return;
         }
         uint32_t span = n - i, at = 0, pass = 0;
-        int there = from >= 0;
-        if (there) {
+        unsigned heard = 0; /* the voices that have something at this place of the beat, one bit each */
+        if (from >= 0) {
             pass = (uint32_t)(from / beat);
             at = (uint32_t)(from % beat);
             if (span > beat - at) span = beat - at;
-            if (at < quiet) {
-                there = 0;
-                if (span > quiet - at) span = quiet - at;
+            for (unsigned s = 0; s < voices; s++) {
+                if (at >= v[s].quiet) heard |= 1u << s;
+                else if (span > v[s].quiet - at) span = v[s].quiet - at;
             }
         } else if (span > -from) span = (uint32_t)-from;
+        const int there = heard != 0;
         if (there != p->there) {
             p->there = there;
             p->splice = SC_SFX_FADE;
             p->edge[0] = p->out[0];
             p->edge[1] = p->out[1];
         }
-        float level = SC_SFX_FIRST * p->gain;
+        float level = SC_SFX_FIRST;
         for (uint32_t j = 0; j < pass; j++) level *= SC_SFX_FEEDBACK;
         const float before = level * (1.0f / SC_SFX_FEEDBACK), c = dark[pass];
         for (uint32_t j = 0; j < span; j++) {
             float x = 0.0f, y = 0.0f;
-            if (there) {
-                const uint32_t q = at + j, m = (tape + q) & (SC_SFX_RING - 1);
-                x = level * sc_sfx_ok(ring_l[m]);
-                y = level * sc_sfx_ok(ring_r[m]);
-                if (pass && q < SC_SFX_FADE) { /* a repeat grows out of the one before */
-                    const uint32_t on = (m + beat) & (SC_SFX_RING - 1);
-                    const float w = (float)(q + 1) * step;
-                    x = x * w + before * (1.0f - w) * sc_sfx_ok(ring_l[on]);
-                    y = y * w + before * (1.0f - w) * sc_sfx_ok(ring_r[on]);
+            const uint32_t q = at + j, m = (tape + q) & (SC_SFX_RING - 1), on = (m + beat) & (SC_SFX_RING - 1);
+            const int seam = pass && q < SC_SFX_FADE; /* a repeat grows out of the one before */
+            const float w = seam ? (float)(q + 1) * step : 1.0f, was = before * (1.0f - w), is = level * w;
+            for (unsigned s = 0; s < voices; s++) {
+                float g = v[s].gain;
+                if (v[s].cutting) {
+                    if (v[s].cut) v[s].cut--;
+                    g *= (float)v[s].cut * step;
                 }
+                if (heard >> s & 1u) {
+                    x += is * g * sc_sfx_ok(v[s].l[m]);
+                    y += is * g * sc_sfx_ok(v[s].r[m]);
+                }
+                if (seam && there) {
+                    x += was * g * sc_sfx_ok(v[s].l[on]);
+                    y += was * g * sc_sfx_ok(v[s].r[on]);
+                }
+            }
+            if (there) {
                 p->lp[0] += c * (x - p->lp[0]);
                 p->lp[1] += c * (y - p->lp[1]);
                 x = p->lp[0];
                 y = p->lp[1];
             }
             if (p->splice) {
-                const float w = (float)--p->splice * step;
-                x += (p->edge[0] - x) * w;
-                y += (p->edge[1] - y) * w;
+                const float fade = (float)--p->splice * step;
+                x += (p->edge[0] - x) * fade;
+                y += (p->edge[1] - y) * fade;
             }
             p->out[0] = x;
             p->out[1] = y;
@@ -268,6 +291,70 @@ static inline void sc_sfx_add(struct sc_sfx_part *p, const struct sc_sfx_tape *t
             p->beat = 0;
             return;
         }
+    }
+}
+
+/* Adds the echo of part k to l and r, for the n heard frames from `now` on. */
+static inline void sc_sfx_add(struct sc_sfx_part *p, const struct sc_sfx_tape *t, unsigned k, int64_t now, float *l, float *r, uint32_t n)
+{
+    if (!p->beat || p->joined) return;
+    if (t->since[k] >= p->begin) { /* none of it is on the tape */
+        p->beat = 0;
+        return;
+    }
+    struct sc_sfx_voice v = sc_sfx_voice_of(p, t, k);
+    sc_sfx_ring(p, &v, 1, now, l, r, n);
+}
+
+/* ---- parts that went out together ---- */
+
+/* The parts (one bit each) that were started at this very frame ring as one from now on. They keep their own as they are where that makes no sense:
+ * one part alone, or another sum still rings. */
+static inline void sc_sfx_together(struct sc_sfx_part *sum, struct sc_sfx_part p[SC_SFX_PARTS], unsigned parts)
+{
+    const struct sc_sfx_part *one = NULL;
+    unsigned n = 0;
+    for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
+        if (p[k].beat && p[k].joined) return;
+        if (!p[k].beat) parts &= ~(1u << k);
+        if (parts >> k & 1u) {
+            one = &p[k];
+            n++;
+        }
+    }
+    if (n < 2) return;
+    sc_sfx_start(sum, one->beat, 1.0f, one->begin);
+    for (unsigned k = 0; k < SC_SFX_PARTS; k++) if (parts >> k & 1u) p[k].joined = 1;
+}
+
+/* Adds what rings of them, as sc_sfx_add does for one part. */
+static inline void sc_sfx_add_sum(struct sc_sfx_part *sum, struct sc_sfx_part p[SC_SFX_PARTS], const struct sc_sfx_tape *t, int64_t now, float *l, float *r, uint32_t n)
+{
+    struct sc_sfx_voice v[SC_SFX_PARTS];
+    struct sc_sfx_part *of[SC_SFX_PARTS];
+    unsigned voices = 0, leaving = 0;
+    for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
+        if (!p[k].beat || !p[k].joined) continue;
+        if (t->since[k] >= p[k].begin) {
+            p[k].beat = 0;
+            continue;
+        }
+        v[voices] = sc_sfx_voice_of(&p[k], t, k);
+        v[voices].cutting = p[k].cutting;
+        v[voices].cut = p[k].cut;
+        leaving += p[k].cutting != 0;
+        of[voices++] = &p[k];
+    }
+    if (!voices) {
+        sum->beat = 0;
+        return;
+    }
+    sum->begin = of[0]->begin; /* sc_sfx_unhear may have moved it, for all of them alike */
+    if (leaving == voices) sc_sfx_cut(sum);
+    sc_sfx_ring(sum, v, voices, now, l, r, n);
+    for (unsigned s = 0; s < voices; s++) {
+        of[s]->cut = v[s].cut;
+        if (!sum->beat || (of[s]->cutting && !of[s]->cut)) of[s]->beat = 0;
     }
 }
 

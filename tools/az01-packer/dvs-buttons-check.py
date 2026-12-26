@@ -86,10 +86,13 @@ class Deck:
             s = self.ask.state(self.d); rows.append((s["pos"] / 1000, s["at"] / 1000, (s["dvs"] or {}).get("rec")))
             time.sleep(0.12)
         b = rows[-1]; t = np.array([r[1] for r in rows])
+        v = float(np.polyfit(t - t[0], [r[0] for r in rows], 1)[0])
+        if not s["loop"] and abs(v) > 0.05 and abs(v - SPEED) > 0.075:  # what it saw: is it the song, or a page that answered late?
+            self.ask.say("     a look that says %.2f: %s" % (v, ", ".join("%.2f s: song %.2f, record %s" % (r[1] - t[0], r[0], "-" if r[2] is None else "%.2f" % (r[2] / 1000)) for r in rows)))
         slip = self.ask.js('!!(opt("%s/Track/SlipModeActive") || {}).state' % self.p)
         place = (b[0] - b[2] / 1000, b[0]) if b[2] and b[2] > 0 else None
         return [bool(s["play"]), bool(self.ask.js('!!opt("%s/Play").state' % self.p)), s["loop"], str(s["sync"]), slip,
-                None if s["loop"] else float(np.polyfit(t - t[0], [r[0] for r in rows], 1)[0]), place]
+                None if s["loop"] else v, place]
 
 
 def near(a, b, by):
@@ -185,7 +188,14 @@ def song_buttons(ask, k, o):
         k.press("InstantDouble/Sync"); time.sleep(1.5)
         got = [k.has("two", 20)]; o.set("Play", False)
         return got
-    tap = lambda name: lambda: (k.put(name), k.has(name)) and [k.has(name, 1)]
+    def tap(name):
+        def do():
+            was = ask.state(k.d)["pos"] if name in k.name() else 0
+            k.put(name); k.has(name)
+            if was > 1000:  # the same song: its name is there before Engine has loaded it anew, and the look at its speed came in the middle of that
+                ask.until("look(%d).pos < %d" % (k.d, was - 500), 20)
+            return [k.has(name, 1)]
+        return do
     def layer():
         """The other layer on this side of the unit, and back again."""
         go = """(function (a, b) { const q = opt("/GUI/Decks/Deck/ActiveDeck")

@@ -411,6 +411,13 @@ const s = u.speeds; assert.ok(s.length > 300)
 for (let i = 1; i < s.length; i++) assert.ok(Math.abs(s[i][2] - s[i - 1][2]) * 16 < 0.05, "a step of " + Math.abs(s[i][2] - s[i - 1][2]) * 16 + " %")
 assert.ok(s[s.length - 1][0] - s[0][0] > 31000 && s[s.length - 1][0] - s[0][0] < 33000, "16 bars at 120")
 // a hand on the pitch fader takes the tempo
+for (const bars of [4, 8, 16]) for (const own of [126, 113]) { // the DJ's choice, for two songs that are far apart: so many bars of the song that is heard
+  const y = make({list: [song(1, 120, 80000), song(2, own, 200000), song(3, 118, 90000)]}); y.root.scAutoMixReturnBars = bars; y.begin(1, 0)
+  y.until(x => x.root.scAm.glide && x.root.scAm.glide.from >= 0); y.speeds = []
+  const at = y.starts[0][1]; let beats = 0, was = y.now, tempo = y.bpm(at)
+  y.until(x => { beats += (x.now - was) * (tempo + x.bpm(at)) / 2 / 60000; was = x.now; tempo = x.bpm(at); return !x.root.scAm.glide })
+  assert.ok(Math.abs(beats / 4 - bars) < bars * 0.01 + 0.06, bars + " bars back to " + own + " were " + beats / 4); assert.equal(y.deck[at].speed, 0.5)
+}
 const v = make({list}); v.begin(1, 0); v.until(x => x.root.scAm.glide); v.run(6000)
 const e = v.starts[0][1]; v.deck[e].speed = v.deck[e].hand = 0.7; v.run(3000)
 assert.equal(v.deck[e].speed, 0.7); assert.equal(v.root.scAm.glide, null)
@@ -543,7 +550,7 @@ root.scAmKeepSpeed = 2; scRestoreBpmOnUnsync = false; scUnsyncRestoreBpm(2); ass
             row = page[page.index('text: "%s"' % text):]
             self.assertEqual(re.search(r"visible: (.*)", row).group(1), shown, text)
         words = {ln.split("\t")[0]: ln.rstrip("\n").split("\t") for ln in (HERE.parent / "ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
-        for text in ["Continue", "Auto Mix", "Off", "2 Bars", "4 Bars", "8 Bars", "Auto Mix in Time", "Auto Mix Length", "Back to Own BPM"] + \
+        for text in ["Continue", "Auto Mix", "Off", "2 Bars", "4 Bars", "8 Bars", "16 Bars", "Auto Mix in Time", "Auto Mix Length", "Back to Own BPM"] + \
                 re.findall(r'"((?:Automix DJ|The next song)[^"]+)"', page):
             self.assertEqual(len([w for w in words.get(text, []) if w]), 4, text)
 

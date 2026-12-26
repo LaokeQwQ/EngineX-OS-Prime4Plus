@@ -143,8 +143,14 @@ static void pad0(void *s, int fx) { (void)fx; pad(s, 0); }
 static void pad1(void *s, int fx) { (void)fx; pad(s, 1); }
 static void pad2(void *s, int fx) { (void)fx; pad(s, 2); }
 static void pad3(void *s, int fx) { (void)fx; pad(s, 3); }
-static void acapella(void *s, int fx) { (void)s; licensed[0] += 1 + fx; }
-static void instrumental(void *s, int fx) { (void)s; licensed[1] += 1 + fx; }
+/* Acapella and Instrumental: their own parts alone, or all four when it is that already. */
+static void arrow_does(void *self, uint32_t mine) {
+    const unsigned d = (unsigned)(((unsigned char *)self - pads[0]) / sizeof pads[0]);
+    const uint32_t want = parts_on[d] == mine ? 0x01010101u : mine;
+    for (unsigned k = 0; k < 4; k++) if ((parts_on[d] ^ want) >> (8 * k) & 1u) pad(self, k);
+}
+static void acapella(void *s, int fx) { licensed[0] += 1 + fx; if (!fx) arrow_does(s, 0x00000001u); }
+static void instrumental(void *s, int fx) { licensed[1] += 1 + fx; if (!fx) arrow_does(s, 0x01010100u); }
 static uint32_t pad_state(void *s) { return parts_on[((unsigned char *)s - pads[0]) / sizeof pads[0]]; }
 
 static void *slots_of_pads[6] = {(void *)hook_sfx_vocal, (void *)hook_sfx_bass, (void *)hook_sfx_drums, (void *)hook_sfx_melody, (void *)hook_sfx_arm, (void *)hook_sfx_end};
@@ -935,6 +941,139 @@ static void test_live(void) {
     puts("Live Stems: the same echo, from shared memory, with key lock and without");
 }
 
+/* ---- Shift + an arrow (#582) ---- */
+static unsigned the_arrow = ARM; /* its slot without the effect: Acapella, or END: Instrumental */
+static int shifted = 1;
+static void arrow(unsigned d) { if (shifted) press(d, ARM, 1); press(d, the_arrow, 0); }
+static void s_arrow(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 14 * BEAT, READ); }
+static void s_three_pads(unsigned d, struct song *s) { play(d, s, P, READ); for (unsigned k = BASS; k <= MELODY; k++) fx_pad(d, k); play(d, s, 14 * BEAT, READ); }
+static int second_shift;
+static void s_arrow_twice(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 40 * READ, READ); if (second_shift) press(d, ARM, 1); press(d, the_arrow, 0); play(d, s, 2 * BEAT, READ); }
+static void s_arrow_and_pad(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 40 * READ, READ); press(d, DRUMS, 0); play(d, s, 14 * BEAT, READ); }
+static void s_arrow_other_arrow(unsigned d, struct song *s) { play(d, s, P, READ); the_arrow = ARM; arrow(d); play(d, s, 40 * READ, READ); the_arrow = END; arrow(d); play(d, s, 14 * BEAT, READ); the_arrow = ARM; }
+static void s_pad_then_arrow(unsigned d, struct song *s) { play(d, s, P - 20 * READ, READ); press(d, DRUMS, 0); play(d, s, 20 * READ, READ); arrow(d); play(d, s, 2 * BEAT, READ); }
+static void s_arrow_stop(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 40 * READ, READ); sfx_ticks += 90; play(d, s, 2 * BEAT, READ); }
+static void s_arrow_mode(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 40 * READ, READ); press(d, END, 1); play(d, s, BEAT, READ); }
+static void s_arrow_load(unsigned d, struct song *s) { play(d, s, P, READ); arrow(d); play(d, s, 40 * READ, READ); load(d, 1); play(d, s, 2 * BEAT, READ); }
+static void s_arrow_live(unsigned d, struct song *s) { live_deck(d); play(d, s, P, READ); arrow(d); play(d, s, 3 * BEAT, READ); }
+/* Drums and melody are silent by the rule for a knob past 12 o'clock (#541), and Engine has their switches on. */
+static void s_arrow_solo(unsigned d, struct song *s) { play(d, s, P - 20 * READ, READ); PUT(sas[d], build->ls_sas_gain_off[DRUMS], float, 0.0f); PUT(sas[d], build->ls_sas_gain_off[MELODY], float, 0.0f); play(d, s, 20 * READ, READ); arrow(d); play(d, s, 2 * BEAT, READ); }
+static void test_arrow(void) {
+    static float three[2 * LONG];
+    const uint32_t Q = P + 40 * READ, F = SC_SFX_FADE + (single ? 2 * SFX_SINGLE : 0);
+    const char *how = single ? " without key lock" : "";
+    float rest, g;
+    the_arrow = ARM; shifted = 1;
+    /* one press is three pads, and one echo rings instead of three */
+    sfx_decks[1].single = 0; /* both sessions begin with a new piece, as in test_knobs */
+    both(s_three_pads);
+    const uint32_t n = heard.n;
+    memcpy(three, heard.x, 2 * n * sizeof(float));
+    sfx_decks[1].single = 0;
+    both(s_arrow);
+    float far = 0;
+    for (uint32_t i = 0; i < 2 * n; i++) far = fmaxf(far, fabsf(heard.x[i] - three[i]));
+    CHECK(heard.n == n && far < 3e-6f, "Shift + left%s is not the three FX pads: %.6f beside them", how, far);
+    CHECK(same(0, P) && most(P + 1000, P + BEAT) > 0.1f && same(P + (uint32_t)(12 * BEAT / (single ? single : 1)) + 200, heard.n), "Shift + left%s: before the press, or after 12 beats", how);
+    for (unsigned k = 0; k < 4 && !single; k++) { /* what is repeated: each of the three, and never the vocal */
+        only((int)k);
+        both(s_arrow);
+        if (k == VOCAL) { CHECK(same(0, heard.n), "Shift + left: the vocal has an echo"); continue; }
+        g = match(k, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+        CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "Shift + left, part %u: %.4f, %.4f left over", k, g, rest);
+    }
+    only(-1);
+    /* it really is one: all three are in the sum, and none of them has an echo of its own */
+    engine_starts();
+    sfx_ticks += 1000;
+    go(1, AT);
+    struct song s = song();
+    play(1, &s, P, READ);
+    arrow(1);
+    play(1, &s, 3 * READ, READ);
+    const struct sfx_deck *d = &sfx_decks[1];
+    CHECK(d->sum.beat == BEAT && d->part[BASS].joined && d->part[DRUMS].joined && d->part[MELODY].joined && !d->part[VOCAL].beat && !d->want, "Shift + left%s: not one echo (want %x)", how, d->want);
+    free(s.x); free(s.pos); free(s.at);
+    /* right: the vocal */
+    the_arrow = END;
+    only(VOCAL);
+    both(s_arrow);
+    if (!single) {
+        g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+        CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "Shift + right: %.4f, %.4f left over", g, rest);
+    }
+    CHECK(most(P + 1000, P + BEAT) > 0.05f, "Shift + right%s: no echo", how);
+    only(-1); loud[VOCAL] = 0;
+    both(s_arrow);
+    CHECK(same(0, heard.n), "Shift + right%s: the other three changed", how);
+    only(-1);
+    /* pressed once more, with Shift or without: all is back, and nothing rings */
+    for (the_arrow = ARM; the_arrow <= END; the_arrow++) for (second_shift = 0; second_shift < 2; second_shift++) {
+        both(s_arrow_twice);
+        CHECK(most(P, Q) > 0.05f && same(Q + F, heard.n), "arrow %u pressed again%s%s: something rings on", the_arrow, second_shift ? " with Shift" : "", how);
+    }
+    the_arrow = ARM;
+    /* a pad brings one of them back: its echo is over, the others' is not */
+    only(DRUMS);
+    both(s_arrow_and_pad);
+    CHECK(most(P, Q) > 0.05f && same(Q + F, heard.n), "the drums play again%s, and their echo goes on", how);
+    only(MELODY);
+    both(s_arrow_and_pad);
+    CHECK(most(Q + BEAT, Q + 2 * BEAT) > 0.005f, "the drums play again%s, and the melody's echo is over", how);
+    /* the other arrow: the three are back, and the vocal rings */
+    both(s_arrow_other_arrow);
+    CHECK(most(P, Q) > 0.05f && same(Q + F, heard.n), "left, then right%s: the melody plays again, and its echo goes on", how);
+    only(VOCAL);
+    both(s_arrow_other_arrow);
+    CHECK(same(0, Q) && most(Q + 1000, Q + BEAT) > 0.05f, "left, then right%s: no echo of the vocal", how);
+    /* what was out before the press has no echo */
+    only(DRUMS);
+    both(s_pad_then_arrow);
+    CHECK(same(0, heard.n), "the drums were out already%s, and echo at the arrow", how);
+    both(s_arrow_solo);
+    CHECK(same(0, heard.n), "the drums were silent by a knob past 12%s, and echo at the arrow", how);
+    only(BASS);
+    both(s_arrow_solo);
+    CHECK(most(P, P + BEAT) > 0.05f, "a knob past 12%s: no echo of what was heard", how);
+    only(-1);
+    /* what ends an echo ends this one */
+    both(s_arrow_mode);
+    CHECK(most(Q - READ, Q) > 0.05f && same(Q + F, heard.n), "leaving the pad mode%s does not end it", how);
+    both(s_arrow_load);
+    CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track%s starts with the old one's", how);
+    if (!single) {
+        both(s_arrow_stop);
+        CHECK(most(P, Q) > 0.05f && same(Q, heard.n), "a stopped deck starts again with it");
+        live_make(4);
+        both(s_arrow_live);
+        CHECK(same(0, P) && most(P + 1000, P + BEAT) > 0.1f, "Live Stems: no echo");
+    }
+    /* without Shift, and with the setting off, the arrows are Engine's */
+    shifted = 0;
+    for (the_arrow = ARM; the_arrow <= END; the_arrow++) { both(s_arrow); CHECK(same(0, heard.n), "a plain arrow%s changed the sound", how); }
+    shifted = 1;
+    the_arrow = ARM;
+    stem_fx_settings(0);
+    both(s_arrow);
+    CHECK(same(0, heard.n), "off%s: an arrow has an echo", how);
+    stem_fx_settings(1);
+    /* the Stems are there in time on slow storage, as for a pad (#513): asked for once a part is out, and not when all are back. With Shift, without,
+     * and while Stems FX Pads are off */
+    for (int way = 0; way < 3; way++) {
+        if (way == 2) stem_fx_settings(0);
+        engine_starts();
+        stems_wanted = 0;
+        if (!way) press(1, ARM, 1);
+        press(1, ARM, 0);
+        CHECK(stems_wanted == 2, "an arrow (%d) does not ask for the Stems", way);
+        stems_wanted = 0;
+        press(1, ARM, 0);
+        CHECK(!stems_wanted && parts_on[1] == 0x01010101u, "all parts are back (%d), and the Stems are asked for", way);
+    }
+    stem_fx_settings(1);
+    printf("Shift + an arrow%s: one echo of all that goes out, the same as three FX pads\n", how);
+}
+
 static void test_four_decks_and_blocks(void) {
     /* four decks at once, each its own part; and the echo does not depend on how the frames are cut */
     engine_starts();
@@ -1323,6 +1462,10 @@ int main(int argc, char **argv) {
     test_never();
     test_reader();
     test_live();
+    test_arrow();
+    single = 1.0;
+    test_arrow();
+    single = 0;
     test_four_decks_and_blocks();
     test_ahead();
     test_knob_ahead();

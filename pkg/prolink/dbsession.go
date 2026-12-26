@@ -300,7 +300,7 @@ func heading(id, kind uint32, word string) dbItem {
 }
 
 // songs are rows of a list, in the order asked for, with what they are sorted by beside the title. listed: they are the songs of a
-// playlist, an artist or an album, not of the whole library.
+// playlist or were played one after the other, and have a number there.
 func (m *dbMedium) songs(ids []uint32, by uint32, listed, wide bool) []dbItem {
 	type row struct {
 		dbItem
@@ -310,10 +310,13 @@ func (m *dbMedium) songs(ids []uint32, by uint32, listed, wide bool) []dbItem {
 	for i, id := range ids {
 		if t, ok := m.tracks[id]; ok {
 			item := m.item(t, uint32(i+1))
-			if !listed && wide {
-				item.flags, item.position = 0, 0
-			}
 			item.column(t, by)
+			if wide {
+				item.kind |= audioKind(t.Path) << 16 // the kind of file, as a CDJ-3000 says it itself
+				if !listed {
+					item.position = 0
+				}
+			}
 			rows = append(rows, row{item, t})
 		}
 	}
@@ -328,8 +331,20 @@ func (m *dbMedium) songs(ids []uint32, by uint32, listed, wide bool) []dbItem {
 			return 0
 		})
 	}
-	text := func(of func(rekordbox.Track) string) {
-		order(func(a, b rekordbox.Track) bool { return strings.ToUpper(of(a)) < strings.ToUpper(of(b)) })
+	text := func(of func(rekordbox.Track) string) { // songs without it come last, as on the players
+		place := map[string]string{}
+		for _, r := range rows {
+			if name := of(r.t); place[name] == "" {
+				place[name] = namePlace(name)
+			}
+		}
+		order(func(a, b rekordbox.Track) bool {
+			x, y := place[of(a)], place[of(b)]
+			return x != "" && (y == "" || x < y)
+		})
+	}
+	number := func(of func(rekordbox.Track) uint32) {
+		order(func(a, b rekordbox.Track) bool { x, y := of(a), of(b); return x != 0 && (y == 0 || x < y) })
 	}
 	switch by {
 	case sortTitle:
@@ -339,11 +354,11 @@ func (m *dbMedium) songs(ids []uint32, by uint32, listed, wide bool) []dbItem {
 	case sortAlbum:
 		text(func(t rekordbox.Track) string { return t.Album })
 	case sortBPM:
-		order(func(a, b rekordbox.Track) bool { return a.BPM < b.BPM })
+		number(tempo100)
 	case sortRating:
 		order(func(a, b rekordbox.Track) bool { return a.Rating > b.Rating })
 	case sortKey:
-		order(func(a, b rekordbox.Track) bool { return keyIndex(a.Key) < keyIndex(b.Key) })
+		number(func(t rekordbox.Track) uint32 { return keyIndex(t.Key) })
 	}
 	out := make([]dbItem, len(rows))
 	for i := range rows {
@@ -395,7 +410,7 @@ func (m *dbMedium) names(ids []uint32, kind uint32, of func(rekordbox.Track) str
 		}
 		out = append(out, item)
 	}
-	slices.SortStableFunc(out, func(a, b dbItem) int { return strings.Compare(strings.ToUpper(a.label), strings.ToUpper(b.label)) })
+	byLabel(out)
 	return out
 }
 
@@ -425,21 +440,11 @@ func (s *DBServer) list(m dbMessage, wide bool) ([]dbItem, error) {
 	}
 	switch m.kind {
 	case 0x1000: // the categories; the player says with one bit each which it can open
-		all := []struct {
-			dbItem
-			bit uint
-		}{{heading(5, 0x84, "PLAYLIST"), 16}, {heading(4, 0x83, "TRACK"), 3}, {heading(2, 0x81, "ARTIST"), 1}, {heading(3, 0x82, "ALBUM"), 2}, {heading(0x12, 0x91, "SEARCH"), 19}}
 		can := uint32(0xffffffff)
 		if len(m.args) > 2 {
 			can = m.num(2)
 		}
-		items := []dbItem{}
-		for _, c := range all {
-			if can&(1<<c.bit) != 0 {
-				items = append(items, c.dbItem)
-			}
-		}
-		return items, nil
+		return med.categories(can), nil
 	case 0x1400: // the orders of a list of songs
 		return []dbItem{heading(sortDefault, 0xa1, "DEFAULT"), heading(sortTitle, 0xa2, "ALPHABET"), heading(sortArtist, 0x81, "ARTIST"), heading(sortAlbum, 0x82, "ALBUM"),
 			heading(sortBPM, 0x85, "BPM"), heading(sortRating, 0x86, "RATING"), heading(sortKey, 0x8b, "KEY")}, nil
@@ -457,29 +462,21 @@ func (s *DBServer) list(m dbMessage, wide bool) ([]dbItem, error) {
 	case 0x1102: // an artist's albums
 		songs := med.pick(func(t rekordbox.Track) bool { return nameID(t.Artist) == m.num(2) })
 		albums := med.names(songs, 2, trackAlbum)
-		if len(albums) != 1 || slices.ContainsFunc(songs, func(id uint32) bool { return med.tracks[id].Album == "" }) {
-			albums = append([]dbItem{heading(dbAll, 0xa0, "ALL")}, albums...)
-		}
-		return albums, nil
+		return withAll(albums, med.lack(songs, trackAlbum)), nil
 	case 0x1103: // an album's songs
-		return med.songs(med.pick(func(t rekordbox.Track) bool { return t.Album != "" && nameID(t.Album) == m.num(2) }), by, true, wide), nil
+		return med.songs(med.pick(func(t rekordbox.Track) bool { return t.Album != "" && nameID(t.Album) == m.num(2) }), by, false, wide), nil
 	case 0x1202: // an artist's songs, of one album or of all
 		return med.songs(med.pick(func(t rekordbox.Track) bool {
 			return (m.num(2) == dbAll || nameID(t.Artist) == m.num(2)) && (m.num(3) == dbAll || nameID(t.Album) == m.num(3))
-		}), by, true, wide), nil
+		}), by, false, wide), nil
 	case 0x1300, 0x1500: // search, letter by letter
 		text := ""
 		for _, f := range m.args[1:] {
 			if f.tag == 0x26 {
-				text = strings.ToUpper(strings.TrimSpace(f.text()))
+				text = f.text()
 			}
 		}
-		if text == "" {
-			return []dbItem{}, nil
-		}
-		return med.songs(med.pick(func(t rekordbox.Track) bool {
-			return strings.Contains(strings.ToUpper(t.Title), text) || strings.Contains(strings.ToUpper(t.Artist), text) || strings.Contains(strings.ToUpper(t.Album), text)
-		}), by, false, wide), nil
+		return med.find(text, by, wide), nil
 	case 0x1105:
 		return s.playlist(med, m.num(2), by, m.num(3) != 0, wide)
 	case 0x2002, 0x2102, 0x2602:
@@ -505,6 +502,9 @@ func (s *DBServer) list(m dbMessage, wide bool) ([]dbItem, error) {
 			return med.deliveryInfo(t), nil
 		}
 		return med.info(t, wide), nil
+	}
+	if items, ok := med.byCategory(m, wide); ok {
+		return items, nil
 	}
 	return nil, fmt.Errorf("prolink: unavailable dbserver query 0x%04x", m.kind)
 }
@@ -595,11 +595,11 @@ func (m *dbMedium) info(t rekordbox.Track, wide bool) []dbItem {
 	title = m.item(t, 0)
 	title.flags = 0
 	title.column(t, sortDefault)
-	artist.id, album.id, genre.parent = nameID(t.Artist), nameID(t.Album), 0
+	artist.id, album.id, genre.id, genre.parent = nameID(t.Artist), nameID(t.Album), nameID(t.Genre), 0
 	if t.ColorID > 0 && t.ColorID <= 8 {
-		color.id, color.kind = uint32(t.ColorID), 0x13+uint32(t.ColorID)
+		color.id, color.kind, color.label = uint32(t.ColorID), 0x13+uint32(t.ColorID), m.lib.Colors[uint32(t.ColorID)]
 	}
-	return []dbItem{title, artist, album, length, tempo, key, rating, color, genre, {parent: 1, id: t.ID, kind: 0x2e}, comment,
+	return []dbItem{title, artist, album, length, tempo, key, rating, color, genre, {parent: 1, id: t.ID, kind: 0x2e, label: t.DateAdded}, comment,
 		{kind: 0x10, id: uint32(max(0, t.Bitrate))}, {kind: 0x11, id: uint32(max(0, t.Year))}, {kind: 0xe, label: t.Label}, {kind: 0x28, label: t.Composer}, {kind: 0x29, label: t.Remixer}}
 }
 

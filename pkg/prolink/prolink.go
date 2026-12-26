@@ -53,6 +53,7 @@ type Device struct {
 	Sync                     bool            `json:"sync,omitempty"`
 	BPMSync                  bool            `json:"bpm_sync,omitempty"`
 	MasterHandoff            byte            `json:"master_handoff,omitempty"`
+	StatusAt                 time.Time       `json:"status_at,omitzero"` // when it last said the five above itself: only its status packets do
 	PlayState1               byte            `json:"play_state_1,omitempty"`
 	BeatPhase                float64         `json:"beat_phase,omitempty"`
 	Title                    string          `json:"title,omitempty"`
@@ -205,14 +206,15 @@ func ParsePacket(b []byte, port int, remote net.IP) (Device, error) {
 		// A mixer's status layout (dysentery): flag 0x20 at 0x27 is tempo master, so
 		// a deck taking master asks the computer for it instead of claiming it beside it.
 		d.Master = len(b) > 0x27 && b[0x27]&0x20 != 0
+		d.StatusAt = d.LastSeen
 	case port == 50001 && b[10] == 0x0b:
 		if len(b) < 0x3c {
 			return d, fmt.Errorf("prolink: truncated absolute position packet")
 		}
 		d.Number = b[0x21]
-		trackLen := binary.BigEndian.Uint32(b[0x24:0x28])
-		if trackLen > 0 && trackLen != 0xffffffff {
-			d.DurationMS = uint32(min(uint64(trackLen)*1000, math.MaxInt32)) // clamp: uint32 multiply would wrap
+		// The seconds of the song are the lower half alone: a CDJ-3000 that plays has marks of its own in the upper one (0x000b00f0: 240 s).
+		if seconds := binary.BigEndian.Uint16(b[0x26:]); seconds > 0 && seconds != 0xffff {
+			d.DurationMS = uint32(seconds) * 1000
 		}
 		playhead := binary.BigEndian.Uint32(b[0x28:0x2c])
 		if playhead != 0xffffffff {
@@ -256,6 +258,7 @@ func ParsePacket(b []byte, port int, remote net.IP) (Device, error) {
 		d.TrackID = binary.BigEndian.Uint32(b[0x2c:])
 		d.PlayState1 = b[0x7b]
 		d.Playing = b[0x89]&0x40 != 0 || len(b) < 0xd4 && (b[0x7b] == 3 || b[0x7b] == 4 || b[0x7b] == 9)
+		d.StatusAt = d.LastSeen
 		d.Master = b[0x89]&0x20 != 0
 		d.Sync = b[0x89]&0x10 != 0
 		d.OnAir = b[0x89]&0x08 != 0
@@ -733,6 +736,7 @@ func (d *Discovery) Observe(device Device) Device {
 			device.PrecisePosition, device.lastPrecise = old.PrecisePosition, old.lastPrecise
 		}
 		if device.PacketType == 6 || device.PacketType == 0x28 || device.PacketType == 0x0b {
+			device.StatusAt, device.PlayState1, device.BPMSync, device.MasterHandoff = old.StatusAt, old.PlayState1, old.BPMSync, old.MasterHandoff
 			if device.TrackID == 0 {
 				device.TrackID = old.TrackID
 			}

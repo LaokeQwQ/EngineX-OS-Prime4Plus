@@ -61,14 +61,14 @@ class LauncherDrive(unittest.TestCase):
         return self.said.read_text().splitlines() if self.said.exists() else None
 
     def test_every_word_reaches_the_program_in_any_order(self):
-        rc, out = self.run_it('--better', '--drive', '/Volumes/MY STICK', '--part', '1/2', '--quality', 'high', '--high-quality')
-        self.assertEqual((rc, self.got()), (0, ['--drive', '/Volumes/MY STICK', '--better', '--quality', 'high', '--part', '1/2']), out)
+        rc, out = self.run_it('--better', '--drive', '/Volumes/MY STICK', '--playlists', '12 15', '--part', '1/2', '--quality', 'high', '--high-quality')
+        self.assertEqual((rc, self.got()), (0, ['--drive', '/Volumes/MY STICK', '--better', '--quality', 'high', '--part', '1/2', '--playlists', '12 15']), out)
         rc, out = self.run_it('--drive', '/a', '--join', '/b c', '--list')
         self.assertEqual((rc, self.got()), (0, ['--drive', '/a', '--join', '/b c', '--list']), out)
         self.assertNotIn('LAN Stems worker', out)
 
     def test_words_that_do_not_fit(self):
-        for args, words in ((['--better'], 'need --drive'), (['--part', '1/2'], 'need --drive'), (['--drive'], 'missing value for --drive'),
+        for args, words in ((['--better'], 'need --drive'), (['--part', '1/2'], 'need --drive'), (['--playlists', '3'], 'need --drive'), (['--drive'], 'missing value for --drive'),
                             (['hpss', '--drive', '/a'], 'made with demucs, not with hpss')):
             rc, out = self.run_it(*args)
             self.assertEqual((rc, self.got()), (2, None), args)
@@ -82,6 +82,19 @@ class LauncherDrive(unittest.TestCase):
             self.assertEqual((rc, self.got()), (0, ['--drive', '/Volumes/MY STICK', '--better']), out)
             self.assertNotIn('Choose Stems mode', out)
         self.assertEqual((self.home / 'asked').read_text(), '--offer\n--offer\n')
+        for words in (['--better', '--playlists', '3,12'], ['--playlists', '7'], []):  # discussion 554
+            self.said.unlink(missing_ok=True)
+            self.answers('--drive', '/Volumes/MY STICK', *words)
+            rc, out = self.run_it(keys='')
+            self.assertEqual((rc, self.got()), (0, ['--drive', '/Volumes/MY STICK', *words]), out)
+
+    def test_ctrl_c_at_the_question(self):
+        self.program(self.bin / 'enginex-stemsd', 'touch "%s/service"' % self.home)
+        self.env['ENGINEX_STEMSD'] = str(self.bin / 'enginex-stemsd')
+        for code, end in ((130, 130), (1, 0)):  # 1: the question itself did not work, the units are helped as always
+            self.program(self.home / 'first' / 'python3', 'exit %d' % code)
+            rc, out = self.run_it(keys='')
+            self.assertEqual((rc, self.got(), (self.home / 'service').exists()), (end, None, code == 1), out)
 
     def test_as_always_without_a_drive_or_without_anybody(self):
         self.program(self.bin / 'enginex-stemsd', 'printf "%%s\\n" "$@" > "%s/service"' % self.home)

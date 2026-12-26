@@ -64,8 +64,14 @@ type Library struct {
 	Playlists      []Playlist
 	Artwork        map[uint32]string
 	Keys           map[uint32]string
-	Columns        [][]byte // unknown browse-column definitions retained verbatim
-	DjayOneLibrary bool     // exportLibrary.db contains Algoriddim djay vendor tables (djay_content / djay_migrations)
+	Colors         map[uint32]string `json:",omitempty"`
+	Columns        [][]byte          // unknown browse-column definitions retained verbatim
+	DjayOneLibrary bool              // exportLibrary.db contains Algoriddim djay vendor tables (djay_content / djay_migrations)
+
+	// What an export.pdb says to a player beside its songs; empty where it does not, or where it is another kind of library.
+	Categories []uint16   `json:"-"` // the categories that a player shows for this medium, in their order, by the numbers of the player's menu
+	Histories  []Playlist `json:"-"` // what was played from it, the first list first
+	Exported   string     `json:"-"` // the day of the export, YYYY-MM-DD
 }
 
 func RecordHash(t Track) string {

@@ -65,8 +65,11 @@ jobs:
         # and what was measured with the very compiler of the release (px-off-golden, color-fx-rate) or is too slow here (stem-solo-asan).
         run: |
           sudo git config --system --add safe.directory '*'
-          ONLY=$(python3 tools/dev/suites.py --list | awk '/arm64|arm32/ && !/engine|sqlite32|qrc/ {print $2}' |
-            grep -vE "^c:(edisksd-hook-mounts|stems-encode|px-off-golden|color-fx-rate|stem-solo-asan$LEAVE)\$" | awk 'NR % 3 == ${{ matrix.part }} - 1' | paste -sd, -)
+          # Each unit by its whole name ("="), and what this machine leaves out is taken off after the units are dealt out: the parts may land on
+          # machines of both kinds, and every unit has to belong to one part.
+          ONLY=$(python3 tools/dev/suites.py --list | awk '/arm64|arm32/ && !/engine|sqlite32|qrc/ {print "=" $2}' |
+            grep -vE "^=c:(edisksd-hook-mounts|stems-encode|px-off-golden|color-fx-rate|stem-solo-asan)\$" | awk 'NR % 3 == ${{ matrix.part }} - 1' |
+            grep -vE "^=c:(none$LEAVE)\$" | paste -sd, -)
           rc=0
           sudo env "PATH=$PATH" "HOME=$HOME" ${ASAN_OPTIONS:+"ASAN_OPTIONS=$ASAN_OPTIONS"} python3 tools/dev/suites.py --local --only "$ONLY" --details "$RUNNER_TEMP/failures.txt" || rc=$?
           [ $rc = 0 ] || tail -200 "$RUNNER_TEMP/failures.txt"

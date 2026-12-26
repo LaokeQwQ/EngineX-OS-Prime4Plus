@@ -1203,7 +1203,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
             "scGlideToOriginal": "glideToOriginal",
-            "scAutoMixSync": "autoMixSync", "scAutoMixReturn": "autoMixReturn",  # #578
+            "scAutoMixSync": "autoMixSync",  # #578
             "scShowConsole": "consoleDecks",
             "scShareDecks": "shareDecks", "scDriveProtect": "driveProtect",
             "scApfsShadow": "apfsShadow",  # #444 AZ04 opt-in read-only APFS
@@ -20078,7 +20078,7 @@ assert.equal(scGlideTick(1, 100), true);
         rate = rate[rate.index("EntryBase.ListEntry {"):]
         rate = rate[:rate.index("\n\t\t},") if "\n\t\t}," in rate else len(rate)]
         self.assertIn("visible: root.scGlideToOriginal", rate)
-        self.assertIn("readonly property var ids: [0.5, 1, 2, 5]", rate)
+        self.assertIn("readonly property var ids: [0.5, 1, 2, 5, 10, 15]", rate)
         self.assertIn('root.scCall("glideRate=" + ids[index])', rate)
         main = bp.SERVICES_MAIN + bp.SMART_SYNC_MAIN
         self.assertIn("property bool scGlideToOriginal: false", main)
@@ -20517,7 +20517,7 @@ assert.equal(pCustom.state().view, 'STEMS');
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
-STEMS_FX = ("scStemsFxMask", "scStemsFxTap", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent")  # GlobalAssignmentConfig.qml, #511
+STEMS_FX = ("scStemsFxMask", "scStemsFxTap", "scStemsFxPadPart", "scStemsFxIsOut", "scStemsFxPlays", "scStemsFxWent", "scStemsFxArrow")  # GlobalAssignmentConfig.qml, #511, #582
 
 
 @unittest.skipUnless(shutil.which("node"), "Node runs the generated handlers")
@@ -21536,6 +21536,84 @@ console.log('ok');
                                   "changed": self.binding(main, "onScStemsFxOnChanged"), "watch": self.binding(watch, "onScPlaysChanged"),
                                   "gone": self.binding(watch, "onScThereChanged")})))
         self.assertIn("ok", out)
+
+    ARROWS = r"""
+const A = @ARROW@, S = '/Engine/Deck1/Stems/';
+const loops = [];
+const arrow = (direction, src = A.own) => { // one Parameter button: Engine's ValueNoteAssignment gives setValue the note, and 0 when it comes up
+    const model = { direction, action: direction === 'Left' ? 'Halve' : 'Double', loopModeTarget: { direction } }, look = [{}, { model,
+        parameterAssignment: { loopModeAction: { setValue(...v) { loops.push([direction, v[1]]) } }, shiftLoopAction: {} },
+        pSlicerAction: Planck.getProperty('slicer ' + direction), pLoopAction: Planck.getProperty('loop ' + direction),
+        pLoopShift: Planck.getProperty('shift loop ' + direction), pCycleLightingPadMode: Planck.getProperty('lighting ' + direction),
+        get pStemOverride() { return Planck.getProperty(deckConfig.activeDeckPath + 'Stems/' + (direction === 'Left' ? 'Acapella' : 'Instrumental')) } }, ctx];
+    const set = fn(look, src);
+    return { down: () => set(0, 1.0, true), up: () => set(0, 0.0, true), off: () => set(0, 1.0, false) };
+};
+globalConfig.scParameterPress = () => {}; globalConfig.scParameterRelease = () => true; globalConfig.scHotCueParameterStemsEnabled = () => false;
+const tap = (direction, src) => { writes = []; loops.length = 0; const a = arrow(direction, src); a.down(); a.up(); return [writes.slice(), loops.slice()] };
+const NAMES = ['Vocal', 'Melody', 'Bass', 'Drums'], part = (k, deck = 1) => translator('/Engine/Deck' + deck + '/Stems/' + NAMES[k - 1] + 'BackgroundActive');
+const engine = deck => { // Engine's Acapella and Instrumental: their own parts alone, or all four back when it is that already
+    for (const [name, mine] of [['Acapella', k => k === 1], ['Instrumental', k => k !== 1]])
+        Object.defineProperty(translator('/Engine/Deck' + deck + '/Stems/' + name), 'state', { get: () => false, set(v) {
+            writes.push('/Engine/Deck' + deck + '/Stems/' + name + ' state=' + v);
+            const all = [1, 2, 3, 4], already = all.every(k => part(k, deck)._s === mine(k));
+            all.forEach(k => { part(k, deck)._s = already || mine(k) }) } });
+    for (let k = 1; k <= 4; k++) part(k, deck)._s = true;
+};
+engine(1); engine(3);
+const out = (deck = 1) => [1, 2, 3, 4].map(k => globalConfig.scStemsFxIsOut('/Engine/Deck' + deck + '/', k) ? 1 : 0);
+const plays = (deck = 1) => [1, 2, 3, 4].map(k => part(k, deck)._s ? 1 : 0);
+"""
+
+    def run_arrows(self, body):
+        name = "ControlSurfaceModules/ControlSurfaceModules/Parameter.qml"
+        own, stock = ((root / name).read_text(encoding="utf-8") for root in (Path(self._tmp) / "packs/en", self.QRC))
+        return self.run_pads(self.ARROWS.replace("@ARROW@", json.dumps({"own": self.function(own, "setValue"), "stock": self.function(stock, "setValue")})) + body)
+
+    def test_shift_and_an_arrow_leave_an_echo_582(self):
+        """PRIME 4 G2 and SYSTEM ONE have it on their own two buttons: Shift + Acapella, Shift + Instrumental. Here they are the Parameter buttons."""
+        self.assertIn("ok", self.run_arrows(r"""
+globalConfig.scStemsFx = true; stems(true); device.shift = true;
+const echo = all => [[S + 'AcapellaEcho state=true', S + all + ' state=true']];
+const only = w => [w[0].filter(x => !/EngineXStemsFxOut/.test(x))];
+assert.deepEqual(only(tap('Left')), echo('Acapella'), 'the hook is told first, and the press is Engine\'s own'); assert.deepEqual(loops, [['Left', 0]], 'the release goes where it always went');
+assert.deepEqual([plays(), out()], [[1, 0, 0, 0], [0, 1, 1, 1]], 'the vocal alone; the other three went out with their echo');
+assert.deepEqual(only(tap('Left')), echo('Acapella')); assert.deepEqual([plays(), part(2)._s], [[1, 1, 1, 1], true], 'pressed once more: back');
+for (let k = 1; k <= 4; k++) translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; // scStemsFxBack in main.qml: they play again
+assert.deepEqual(only(tap('Right')), echo('Instrumental')); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [1, 0, 0, 0]]);
+device.shift = false; assert.deepEqual(only(tap('Right')), [[S + 'Instrumental state=true']], 'back without Shift'); assert.deepEqual(plays(), [1, 1, 1, 1]);
+// A part that is out already keeps what its pad shows.
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 8 / 16; part(4)._s = false; device.shift = true; tap('Left');
+assert.deepEqual([plays(), out()], [[1, 0, 0, 0], [0, 1, 1, 1]]); translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; part(4)._s = false; [1, 2, 3].forEach(k => { part(k)._s = true });
+tap('Left'); assert.deepEqual(out(), [0, 1, 1, 0], 'and one that a plain pad took out is not lit as an FX pad\'s');
+// Shift let go before the arrow comes up.
+translator('/GUI/Scripted/EngineXStemsFxOut1').value = 0; engine(1);
+// Two arrows quickly after each other: the screen, which clears the light of a part that plays again, may never see that it was out.
+tap('Left'); assert.deepEqual(out(), [0, 1, 1, 1]); tap('Right'); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [1, 0, 0, 0]], 'the other arrow at once');
+tap('Right'); assert.deepEqual([plays(), out()], [[1, 1, 1, 1], [0, 0, 0, 0]]); tap('Left'); device.shift = false; tap('Left'); assert.deepEqual([plays(), out()], [[1, 1, 1, 1], [0, 0, 0, 0]], 'and a plain one');
+device.shift = true; tap('Left'); device.shift = false; tap('Right'); assert.deepEqual([plays(), out()], [[0, 1, 1, 1], [0, 0, 0, 0]], 'a plain arrow takes the vocal out without an echo'); engine(1); device.shift = true;
+writes = []; const a = arrow('Left'); a.down(); device.shift = false; a.up(); assert.deepEqual(only([writes]), echo('Acapella')); assert.deepEqual(plays(), [1, 0, 0, 0]);
+device.shift = true; deckConfig.activeDeckPath = '/Engine/Deck3/';
+assert.deepEqual(only(tap('Right')), [['/Engine/Deck3/Stems/AcapellaEcho state=true', '/Engine/Deck3/Stems/Instrumental state=true']], 'the deck of the active layer'); assert.deepEqual(out(3), [1, 0, 0, 0]);
+console.log('ok');
+"""))
+
+    def test_an_arrow_is_engines_wherever_it_leaves_no_echo_582(self):
+        self.assertIn("ok", self.run_arrows(r"""
+const MODES = ['padsModeIsStems', 'padsModeIsAutoLoop', 'padsModeIsLoop', 'padsModeIsSlicer', 'padsModeIsLighting', ''];
+let compared = 0;
+for (const mode of MODES) for (const shift of [false, true]) for (const on of [false, true]) for (const direction of ['Left', 'Right']) {
+    if (mode === 'padsModeIsStems' && shift && on) continue;
+    MODES.forEach(m => { if (m) deckConfig[m] = m === mode }); deckConfig.padsMode = mode === 'padsModeIsStems' ? 'STEMS' : mode ? 'LOOPS' : 'CUES';
+    device.shift = shift; globalConfig.scStemsFx = on; compared++;
+    assert.deepEqual(tap(direction), tap(direction, A.stock), [mode, shift, on, direction].join());
+    assert.ok(!tap(direction)[0].some(w => /Echo/.test(w)));
+}
+assert.equal(compared, 46);
+MODES.forEach(m => { if (m) deckConfig[m] = false }); stems(true); device.shift = true; globalConfig.scStemsFx = true;
+writes = []; arrow('Left').off(); assert.deepEqual(writes, [], 'a deck that is not played from this panel');
+console.log('ok');
+"""))
 
     def test_the_press_is_told_to_the_screen_before_it_happens(self):
         self.assertIn("ok", self.run_pads(r"""
@@ -29732,13 +29810,14 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
         "Pad LED Brightness": [20, 40, 60, 80, 100],
         "StageLinQ Timeout": [5, 10, 15, 20, 30],
         "Auto Mix Length": ["2 Bars", "4 Bars", "8 Bars"],
+        "Back to Own BPM": ["Off", "4 Bars", "8 Bars", "16 Bars"],
         "Hint Duration": [5, 10, 15, 30, 60, "Until dismissed"],
         "Hint Text Size": ["Small", "Medium", "Large", "Extra Large"],
         "PX Delay Time (ms)": [10, 18, 33, 60, 110, 200, 364, 500, 663, 1207, 2197, 4000],
         "FX Select Popup": ["Manual", 1.5, 3, 5, 8],
         "FX Knob Sensitivity": ["Slowest", "Slow", "Normal", "Fast", "Fastest"],
         "Fine Tempo Range": [1, 2, 4, 6, 8],
-        "Glide Rate (BPM per bar)": [0.5, 1, 2, 5],
+        "Glide Rate (BPM per bar)": [0.5, 1, 2, 5, 10, 15],
         "Track Gain on Load": ["Off", -6, -3, 0],
         "Sync Guard Tolerance": ["Off", 10, 15, 20],
         "Jog Max Bend": [100, 150, 200],
@@ -29934,7 +30013,7 @@ class DvsJogHandBackTest(unittest.TestCase):
     behaviours (follow, stop dead, needle drop) stay. Runs the pack's own follower functions in Node."""
 
     NAMES = ("scDvsStartOf", "scDvsDeckProps", "scDvsTellHold", "scDvsReleaseDeck", "scDvsHeard", "scDvsGo", "scDvsArrive", "scDvsHandBack", "scDvsDriveDeck", "scDvsWait", "scDvsWaits",
-             "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaced", "scDvsPlaceless", "scDvsForget", "scDvsOffFor", "scDvsReleaseAll", "scDvsSlipOn")
+             "scDvsSongGone", "scDvsRecordIs", "scDvsWaitLeft", "scDvsPlaced", "scDvsPlaceless", "scDvsForget", "scDvsOffFor", "scDvsReleaseAll", "scDvsSlipOn")
 
     def functions(self):
         main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
@@ -30216,6 +30295,58 @@ tell(start); go(96); assert.equal(touch1.state, false, 'the needle came down: no
 tell({locked: true, pitch: 1.0}); const t = taken(); assert.ok(t >= 32 && t < 160, 'until two places fit together, and no longer: ' + t + ' ms');
 """)
 
+    def test_one_late_reading_is_not_yet_the_place_of_a_needle_that_came_down(self):
+        """#506: a needle comes down on a groove whose first moment nobody can read. The first place that is read then comes late, and the decoder needs a moment more until it says
+        that a needle was put down. One reading alone was taken for the place because it was late (more than 0.3 s after the tone), and 0.4 s of the song were heard before the track
+        went back to wait for its start (real PRIME 4 Engine, dvs-start-check.py). It takes two that belong together, as ever."""
+        self.run_node(self.LOADS + r"""
+for (const late of [320, 700, 1500]) {
+    tell(on({needleSeq: 1})); go(3000); assert.equal(touch1.state, true);
+    tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, needleSeq: 1})); go(2700); assert.equal(touch1.state, false); pos1.unnormalized = 0; go(900);
+    const from = clock, heard = () => touch1.writes.filter(w => w[0] >= from && w[1]).length;
+    place = 7000; tell({heard: true, signal: true, stopped: false, locked: false, positionMs: -1, pitch: 1.0}); go(late); assert.equal(heard(), 0, 'nobody knows where it is');
+    tell({locked: true}); go(48); assert.equal(heard(), 0, 'one reading, ' + late + ' ms after the tone');
+    tell({needleSeq: 2, needleMs: 7000 + late}); go(200); assert.equal(heard(), 0, 'a needle was put down: the track waits'); assert.equal(scDvsAt[1].wait > 9000, true);
+    go(2600); assert.equal(touch1.state, true, 'and starts where it begins'); go(1500);
+}
+// A song that is loaded a moment after an ordinary needle drop: as soon as two readings fit, not 0.3 s after the tone.
+tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, needleSeq: 2})); go(3000); place = 30000; tell({heard: true, signal: true, stopped: false, locked: false, positionMs: -1, pitch: 1.0}); go(96);
+tell({locked: true, needleSeq: 3, needleMs: 30000}); go(96); load(48); assert.ok(taken() <= 32, 'the place is known by then');
+""")
+
+    def test_a_needle_that_slides_over_the_beginning_while_the_track_waits_keeps_the_mark(self):
+        """#506: the track waits for its start at 10 s, and the needle slides on from 9.5 to 10.6 s. When the place is read a moment before the decoder says that the needle skipped, the
+        page lets the track begin, and the skip then moved the song on from where it was, not to where the record is: 0.4 s beside it, and "Track start" was 9.6 s from then on (real
+        PRIME 4 Engine, dvs-start-check.py START=slides: 2 of 8 with 5.4.0.5-r9)."""
+        self.run_node(self.LOADS + r"""
+props['/Engine/Deck1/Track/TrackLength'].unnormalized = 600 * 44100; const apart = () => Math.round(scDvsAt[1].needleApart);
+for (const first of [0, 16, 48, 96]) {
+    tell(Object.assign({}, silent, {heard: false, signal: false, locked: false})); go(3000); const n = (state.needleSeq || 1) + 1; pos1.unnormalized = 0;
+    place = 8800; tell(on({needleSeq: n, needleMs: 8800})); go(700); assert.equal(scDvsAt[1].wait, 10000, 'it waits'); assert.equal(touch1.state, false);
+    place = 10600; if (first) { tell({}); go(first) }                       // its place first, by so much
+    seek1.value = -1; tell({needleSeq: n + 1, needleMs: 10600, needleSkipMs: 1100}); go(32);
+    assert.ok(Math.abs(apart() + 10000) < 5, 'the song belongs 10 s behind its record: ' + apart()); assert.ok(Math.abs(seek1.value * 600000 - (place - 10000)) < 80, 'and goes there: ' + seek1.value * 600000);
+    pos1.unnormalized = seek1.value * 600 * 44100; go(600); place = 6100; tell({needleSeq: n + 2, needleMs: 6100, needleSkipMs: -5200}); go(32);
+    assert.equal(scDvsAt[1].wait > 9900, true, 'back before the beginning: it waits for 10 s again, not for ' + scDvsAt[1].wait);
+}
+""")
+
+    def test_a_song_that_follows_another_between_two_looks_gets_a_touch_of_its_own(self):
+        """#506: the page looks at a deck every 16 ms. When one song followed another faster than that it never saw the empty deck, the platter stayed touched from the song before,
+        and Engine took 0.12 s until the new one was heard, instead of 0.02 (real PRIME 4 Engine: 4 of 24 loads in a row, 5.4.0.5-r7 as well)."""
+        self.run_node(r"""
+const hears = []; let there = true; props['/Engine/Deck1/Track/SongLoaded'] = {get state() { return there }, set state(v) { if (v !== there) { there = v; hears.forEach(f => f()) } }, stateChanged: {connect(f) { hears.push(f) }}};
+""" + self.LOADS + r"""
+tell(on({})); go(5000); assert.equal(touch1.state, true); assert.equal(hears.length, 1, 'one listener, however often the page looks');
+for (let i = 0; i < 3; i++) {
+    const from = clock; loaded1.state = false; pos1.unnormalized = 0; loaded1.state = true; go(16);
+    assert.deepEqual(touch1.writes.filter(w => w[0] >= from).map(w => w[1]), [false, true], 'let go of, and touched for the new song'); go(1000);
+}
+// The song goes and nothing follows; and a deck that is the DJ's is not touched for it.
+loaded1.state = false; assert.equal(touch1.state, false, 'at once'); go(500); assert.equal(touch1.state, false);
+loaded1.state = true; tell(Object.assign({}, silent, {heard: false, signal: false, locked: false})); go(3000); assert.equal(touch1.state, false); const n = touch1.writes.length; loaded1.state = false; loaded1.state = true; go(500); assert.equal(touch1.writes.length, n);
+""")
+
     def test_the_first_song_of_an_evening_starts_with_the_first_place_that_is_read(self):
         """#506: DVS goes on, a song is loaded, the needle comes down for the first time. Two places have to fit together only where an old one could be read once more."""
         self.run_node(self.LOADS + r"""
@@ -30223,6 +30354,31 @@ pos1.unnormalized = 0; tell(Object.assign({}, silent, {carrierHz: 0, needleSeq: 
 tell(on({needleSeq: 0})); assert.ok(taken() <= 32, 'in the middle of the record: at once');
 tell(Object.assign({}, silent, {heard: false, signal: false, locked: false, carrierHz: 0, needleSeq: 0})); scDvsOffFor(1); pos1.unnormalized = 0; go(1000); place = 4000; tell(on({needleSeq: 0}));
 const t = taken(7000); assert.ok(Math.abs(t - 6000) < 120, 'before the place where the track begins it waits: ' + t + ' ms');
+""")
+
+    def test_a_deck_that_the_hook_has_taken_back_is_the_pages_at_once(self):
+        """#506, discussion 565: a hand holds the record at the first beat for as long as it likes. After two seconds the deck is the DJ's; when the record starts the hook takes
+        it back in the same block and says `took`. The page comes after it, without waiting for the place of the needle, also when another song was loaded meanwhile; and it keeps
+        the last word: a needle that was put down before the place where the track begins still makes the track wait, and the deck is let go of for that."""
+        self.run_node(r"""
+const pos1 = props['/Engine/Deck1/Track/TrackPosition'], loaded1 = props['/Engine/Deck1/Track/SongLoaded'], hold1 = props['/GUI/Scripted/EngineXRecordHolds1'];
+const on = s => Object.assign({signal: true, locked: true, stopped: false, pitch: 1.0, drive: true, heard: true, carrierHz: 1000, leadMs: 10000, needleSeq: 1, needleMs: 12000, positionMs: 12000}, s);
+const rests = {drive: true, carrierHz: 1000, leadMs: 10000, needleSeq: 1, needleMs: 12000, positionMs: -1}; // a hand is on it
+const start = s => status(1, on(Object.assign({locked: false, positionMs: -1, pitch: 0.4}, s))); // its place is not known yet
+function hold(song) {
+    status(1, on({})); run(1000); assert.equal(touch1.state, true);
+    status(1, rests); run(2500); assert.equal(touch1.state, false, 'the platter is the DJ\'s'); assert.equal(hold1.state, false);
+    if (song) { loaded1.state = false; run(300); pos1.unnormalized = 0; loaded1.state = true; run(500); }
+}
+hold(true); start({took: true}); run(16); assert.equal(touch1.state, true, 'another song: at once, its place on the record does not matter'); assert.equal(hold1.state, true, 'and the platter is told');
+hold(true); start({}); run(48); assert.equal(touch1.state, false, 'without the hook: until the place is known, as ever'); status(1, on({positionMs: 12100})); run(64); status(1, on({positionMs: 12164})); run(32); assert.equal(touch1.state, true);
+hold(false); start({took: true}); run(16); assert.equal(touch1.state, true, 'the same song');
+// Between the songs the needle was put down on the standing record, 3 s in: "Track start" is 10 s, so the track waits. Only a touch can be let go of: the hook's hand is taken off that way.
+hold(true); const from = clock; status(1, on({took: true, needleSeq: 2, needleMs: 3000, positionMs: 3050, pitch: 0.5})); run(16);
+assert.deepEqual(touch1.writes.filter(w => w[0] >= from).map(w => w[1]), [true, false], 'touched, and let go'); assert.equal(scDvsAt[1].wait > 6000, true, 'it waits');
+run(3000); assert.equal(touch1.state, false, 'and goes on waiting');
+// A twitch: the hook had the deck for a moment, the record was not heard. The DJ's platter stays the DJ's.
+hold(false); const then = clock; status(1, Object.assign({}, rests, {took: true})); run(200); assert.deepEqual(touch1.writes.filter(w => w[0] >= then), []); assert.equal(hold1.state, false);
 """)
 
     def test_the_place_of_the_needle_is_asked_for_at_once(self):

@@ -24,7 +24,12 @@ type nfsRead struct {
 // readFile owns one socket and a fixed ring of READs. Replies match by xid;
 // only the head is written, so a Range reader never sees a hole in the cache.
 func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint32, w io.Writer, window int) error {
-	if size == 0 {
+	return c.readRest(ctx, port, fh, 0, size, w, window)
+}
+
+// readRest reads what comes after the first `from` bytes.
+func (c *NFSClient) readRest(ctx context.Context, port int, fh []byte, from, size uint32, w io.Writer, window int) error {
+	if from >= size {
 		return nil
 	}
 	conn, err := c.dial(port)
@@ -70,7 +75,7 @@ func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint
 		pending[q.xid] = q
 		return send(q)
 	}
-	next := uint32(0)
+	next := from
 	fill := func(q *nfsRead) error {
 		q.offset, q.size, q.data = next, min(nfsChunk, size-next), q.data[:0]
 		next += q.size
@@ -84,7 +89,7 @@ func (c *NFSClient) readFile(ctx context.Context, port int, fh []byte, size uint
 		}
 	}
 	buf := make([]byte, 64<<10)
-	head, done := 0, uint32(0)
+	head, done := 0, from
 	for done < size {
 		if err := ctx.Err(); err != nil {
 			return err

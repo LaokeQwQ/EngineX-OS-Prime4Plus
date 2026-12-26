@@ -18,6 +18,7 @@
 	property bool scAutoMixSync: true
 	property int scAutoMixBars: 4
 	property bool scAutoMixReturn: true
+	property int scAutoMixReturnBars: 16
 	property bool scAutoMixMod: false // the Mod is on (stream-sync)
 	readonly property bool scAutoMixOn: scAutoMix && !scAutoMixMod && !!scAmContinue && scAmContinue.state && !scOff("stems") // the gain sits in the Stems reader
 	readonly property var scAmContinue: { const p = Planck.getProperty("/Client/Preferences/Profile/Application/AutoPlay"); return p ? p.translator : null }
@@ -54,7 +55,6 @@
 	readonly property int scAmShortestMs: 2000
 	readonly property int scAmPlayedMs: 20000 // a song that has played so long since its load has been played
 	readonly property int scAmHandsOffMs: 8000 // a deck is free when nobody has touched it for so long
-	readonly property int scAmGlideBars: 16
 	readonly property int scAmSureLooks: 4    // a jump is seen by so many looks one after the other
 	readonly property int scAmRowMs: 5000     // the browser's row has rested for so long
 	readonly property int scAmRowLeftMs: 15000 // or there is no more time to wait for it
@@ -498,7 +498,7 @@
 		if (scAmPitch[d] && speed) scAmPitch[d].now = speed.value
 		if (scAm.unsync) { scAmKeepSpeed = d; scAm.unsync = false; scPress("/Engine/Deck" + d + "/UnSync") }
 		scAmOver("")
-		if (inTime && scAutoMixReturn) scAm.glide = {deck: d, song: b.song, at: now + 1000, ms: scAmGlideBars * 4 * 60000 / Math.max(60, b.bpm), from: -1, wrote: -1}
+		if (inTime && scAutoMixReturn) scAm.glide = {deck: d, song: b.song, at: now + 1000, ms: scAutoMixReturnBars * 4 * 60000 / Math.max(60, (b.bpm + (b.own || b.bpm)) / 2), from: -1, wrote: -1} // the tempo moves evenly: its middle counts the bars
 	}
 	function scAmLetGo(why) {
 		scAmFull([scAm.out, scAm.into])
@@ -509,7 +509,7 @@
 		scAm.glide = null; scAm.unsync = false
 		scAmOver(why)
 	}
-	// Back to the song's own tempo over 16 bars, in steps nobody hears. Ends where a hand takes the tempo.
+	// Back to the song's own tempo over 4, 8 or 16 bars, in steps nobody hears. Ends where a hand takes the tempo.
 	function scAmGlide(looks, now) {
 		const g = scAm.glide, b = looks[g.deck], speed = root.scTr("/Engine/Deck" + g.deck + "/Speed")
 		if (!b || !speed || b.song !== g.song || !b.plays) { scAm.glide = null; return }

@@ -134,8 +134,8 @@ func snapshotOwesCues(snap *rbstate.Snapshot) bool {
 	return false
 }
 
-// settleOwedAtMount is the insert of a stick whose exports are unchanged and which owes rows their cues: it looks at those
-// rows alone. The full window, which reads the exports again, takes some seconds on a deck for 6,000 tracks.
+// settleOwedAtMount is the insert of a stick whose exports are unchanged and which owes rows their cues or their stars: it looks
+// at those rows alone. The full window, which reads the exports again, takes some seconds on a deck for 6,000 tracks.
 func settleOwedAtMount(ctx context.Context, mount, dir string, o MountOptions, st *steps, res *MountResult) error {
 	w := &window{ctx: ctx, mount: mount, dir: dir, st: st, o: o, res: res, owedOnly: true}
 	defer w.close()
@@ -147,6 +147,9 @@ func settleOwedAtMount(ctx context.Context, mount, dir string, o MountOptions, s
 		h.BrowseAt, h.BrowseStamp = h.Applied, h.Stamp // the list the browse hook reads stays right
 	}
 	if err = w.settleOwedCues(); err == nil {
+		err = w.showStars()
+	}
+	if err == nil {
 		err = w.saveIfChanged()
 	}
 	st.done("owed cues", "%d rows looked at again", res.Applied)

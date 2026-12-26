@@ -32,6 +32,19 @@ class PanelIdentityTest(unittest.TestCase):
                 ("NH08", "1.0.0.49", "rbin", "F0 7E 00 06 02 00 01 3F 3F 00 00 01 00 00 31 00 F7")):
             self.assertEqual(panel_identity.identity(KNOWN, board, {"version": version, "type": kind}), want, board)
 
+    def test_the_displays_in_the_jog_wheels(self):
+        known = "".join(DEVICE % ("7E ?? 06 02 00 02 0B %s" % reply, board + " Display") for reply, board in (
+            ("08 ?? ?? ?? ?? ?? ?? 10", "JC11"), ("08 ?? ?? ?? ?? ?? ?? 30", "JC11"), ("06", "JP07")))
+        for number, pid in (("10", "9008"), ("30", "b008")):  # as the PRIME 4's entries have it
+            known = known.replace('?? %s"/>\n\t\t\t<property name="AssignmentFileName" value="JC11 Display"/>' % number,
+                                  '?? %s"/>\n\t\t\t<property name="AssignmentFileName" value="JC11 Display"/>\n\t\t\t<property name="UpdateOrder" value="3" />\n\t\t\t<property name="Pid" value="%s" />' % (number, pid))
+        self.assertEqual(panel_identity.displays(known, "JC11", {"version": "00.27", "type": "dfu"}), [
+            ("PRIME 4 Left Wheel Display", "PRIME 4 Left Wheel Display MIDI 1", "F0 7E 00 06 02 00 02 0B 08 00 00 00 00 02 07 10 F7", "9008"),
+            ("PRIME 4 Right Wheel Display", "PRIME 4 Right Wheel Display MIDI 1", "F0 7E 00 06 02 00 02 0B 08 00 00 00 00 02 07 30 F7", "b008")])
+        self.assertEqual(panel_identity.displays(known, "JP07", {"version": "00.21", "type": "dfu"}), [
+            ("JP07 Wheel Display", "JP07 Wheel Display MIDI 1", "F0 7E 00 06 02 00 02 0B 06 00 00 00 00 02 01 01 F7", "")])
+        self.assertEqual(panel_identity.displays(known, "NH08", {"version": "1.0.0.49", "type": "rbin"}), [])
+
     def test_no_guess_for_what_it_does_not_know(self):
         with self.assertRaises(ValueError):
             panel_identity.identity(KNOWN, "JC16", {"version": "00.79", "type": "dfu"})

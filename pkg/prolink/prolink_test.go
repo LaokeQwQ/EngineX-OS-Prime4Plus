@@ -3,6 +3,7 @@ package prolink_test
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"math"
 	"net"
 	"sync"
@@ -712,5 +713,25 @@ func TestDiscoveryDoesNotWalkMediaSubdirsOrPoisonTrack1AndCoalesces(t *testing.T
 	wg.Wait()
 	if n := calls.Load(); n != 1 {
 		t.Fatalf("concurrent Observe triggered %d resolves, want 1", n)
+	}
+}
+
+// Position packets of a CDJ-3000 (software 3.22) with a song of 240 seconds: standing at its start, playing, in a loop. What it puts beside the
+// seconds is no part of them; read as one number, a song on its deck was 200 hours long on our screen (#579).
+func TestLengthOfASongOnACDJ3000(t *testing.T) {
+	const head = "5173707431576d4a4f4c" + "0b" + "43444a2d33303030000000000000000000000000" + "020001" + "0018"
+	for _, tail := range []string{
+		"000000f0" + "0000000c" + "000000000000000000000000" + "00000500", "000a00f0" + "0000002f" + "000000000000000000000000" + "00000500",
+		"000b00f0" + "0000040c" + "000000000000000000000000" + "00000500", "000100f0" + "0000070a" + "000000000000000000000000" + "00000500",
+		"000c00f0" + "00015fd4" + "000000000000000000000000" + "00000500",
+	} {
+		pkt, err := hex.DecodeString(head + tail)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := prolink.ParsePacket(pkt, 50001, net.IPv4(127, 0, 0, 1))
+		if err != nil || d.Number != 1 || d.DurationMS != 240000 || d.EffectiveBPM != 128 || d.PlayPositionMS != binary.BigEndian.Uint32(pkt[0x28:]) {
+			t.Errorf("%s: %v, player %d, %d ms, %.1f BPM, at %d", tail[:8], err, d.Number, d.DurationMS, d.EffectiveBPM, d.PlayPositionMS)
+		}
 	}
 }

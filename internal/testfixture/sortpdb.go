@@ -11,11 +11,14 @@ type SortTrack struct {
 
 // SortPDB is an export.pdb with the tracks, their lookup tables and one playlist, "Matrix", that holds them all in the
 // order given. Track n (from 1) has id n, the path /Contents/<title>.wav and no analysis.
-func SortPDB(tracks []SortTrack) []byte {
-	type table struct {
-		typ  uint32
-		rows [][]byte
-	}
+func SortPDB(tracks []SortTrack) []byte { return sortPDB(tracks) }
+
+type table struct {
+	typ  uint32
+	rows [][]byte
+}
+
+func sortPDB(tracks []SortTrack, more ...table) []byte {
 	var rows, entries [][]byte
 	names := map[uint32][]string{} // lookup table type -> names, ids from 1
 	id := func(typ uint32, name string) uint32 {
@@ -73,6 +76,7 @@ func SortPDB(tracks []SortTrack) []byte {
 		{7, [][]byte{playlist(1, 0, 1, "Matrix", false)}},
 		{8, entries},
 	}
+	tables = append(tables, more...)
 	out := make([]byte, PageSize)
 	le.PutUint32(out[4:], PageSize)
 	le.PutUint32(out[8:], uint32(len(tables)))
@@ -111,4 +115,38 @@ func SortPDB(tracks []SortTrack) []byte {
 	}
 	le.PutUint32(out[12:], uint32(len(out)/PageSize))
 	return out
+}
+
+// PlayerTables are the tables of an export.pdb that a player's screen goes by.
+type PlayerTables struct {
+	Categories [][4]uint16 // column, number in the menu, flags (0x100: not shown), place
+	Histories  []History
+	Day        string
+}
+
+// History is what was played from a medium in one evening.
+type History struct {
+	ID     uint32
+	Name   string
+	Tracks []uint32
+}
+
+// PDBOfAPlayer is an export.pdb with two songs, 1 and 2, and what a player shows for the medium.
+func PDBOfAPlayer(p PlayerTables) []byte {
+	var categories, histories, played [][]byte
+	for _, c := range p.Categories {
+		var b []byte
+		for _, n := range c {
+			b = le.AppendUint16(b, n)
+		}
+		categories = append(categories, b)
+	}
+	for _, h := range p.Histories {
+		histories = append(histories, append(le.AppendUint32(nil, h.ID), str(h.Name)...))
+		for i, id := range h.Tracks {
+			played = append(played, le.AppendUint32(le.AppendUint32(le.AppendUint32(nil, id), h.ID), uint32(i+1)))
+		}
+	}
+	day := append(le.AppendUint32(le.AppendUint32(le.AppendUint32(nil, 0x280), 2), 0), str(p.Day)...)
+	return sortPDB([]SortTrack{{Title: "One"}, {Title: "Two"}}, table{11, histories}, table{12, played}, table{17, categories}, table{19, [][]byte{day}})
 }

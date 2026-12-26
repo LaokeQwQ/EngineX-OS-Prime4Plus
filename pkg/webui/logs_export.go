@@ -83,7 +83,7 @@ var (
 		`|^engine-ui-guard: ` +
 		`|^\[[CEF]\] ` +
 		`|^\[W\] .*(?:EventError|[Ll]ogout|logged out|Failed|failed|[Ee]rror|[Tt]imeout|crash|abort|denied|refused)` +
-		`|EngineX (?:load|stems|offline|status|carrier|boot)` +
+		`|EngineX (?:load|stems|offline|status|carrier|boot|connect)` +
 		`|OfflineAnalyzer \(\d+\): Analyzed` +
 		`|logged in provider|onLoginSucceeded|autoConnectProvider` +
 		`|Segmentation fault|Aborted|terminate called|core dumped|SIG(?:SEGV|ABRT|BUS|ILL|KILL)` +

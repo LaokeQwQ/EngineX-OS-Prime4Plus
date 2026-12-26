@@ -25,6 +25,7 @@
 #   TIDAL_STOCK=1         stock's own screens: the pack holds nothing but the probe; TIDAL_SETTINGS=<lines> goes into settings.conf
 #   TIDAL_MEDIA_DELAY=<s> the stand-in's media host answers this late
 #   TIDAL_SONG=<s>        length of the test songs (they stay in <work-dir>, so another length needs another directory)
+#   TIDAL_COVERS=1        the stand-in Deezer's songs have covers, from the server of wheel-cover-world.sh
 #   TIDAL_WORLD=<file>    sourced before stream-sync starts: sets WORLD (where the services are), sync_args, and may seed $R. In hold mode
 #                         <board>/restart-sync starts stream-sync again, and <board>/restart-deck both it and Engine
 # On a 64-bit board the deck's signed Stems processor (on its /content partition) is not in any image: the suite's own stands in for it.

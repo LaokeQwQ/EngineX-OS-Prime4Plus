@@ -1827,11 +1827,21 @@ SERVICES_MAIN = """
 				mv: root.scTr(p + "/ExternalScratchWheelMove"),
 				engaged: false, everEngaged: false, heardAt: 0, prevEnable: false, frameAt: 0, rem: 0, seekAt: 0, lastNeedleSeq: 0, trip: null, needleApart: NaN, needleIs: [], late: [0, 0],
 				wait: 0, waitThere: false, waitPaused: false, waitFrom: 0, recMs: -1, recOf: null, recAt: 0,
-				anew: true, placeAt: 0, soundsAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
+				anew: true, placeAt: 0, soundsAt: 0, fitsFrom: 0, sure: false, wentAt: 0, hadPlace: false, unplacedAt: 0, placeless: false, asks: false, placeOf: null, placeOfAt: 0, slipOff: false, goAt: 0, leftAt: NaN,
 				ticksPerMs: root.scDvsTicksPerMs, targetMs: -1, prevPosMs: -1, calTicks: 0, calStartPos: -1
 			}
+			// One song can follow another faster than the timer looks. The empty deck was never seen then and the platter not touched anew, and Engine took 0.12 s until the
+			// new song was heard, instead of 0.02 (#506).
+			const t = scDvsAt[d].loaded
+			if (t && t.stateChanged) t.stateChanged.connect(function() { if (!t.state) scDvsSongGone(d) })
 		}
 		return scDvsAt[d]
+	}
+	function scDvsSongGone(d) {
+		const st = scDvsAt[d]
+		scDvsReleaseDeck(d)
+		st.unplacedAt = 0
+		st.leftAt = NaN
 	}
 	// #506: the deck's own platter. Its touch and the record hold the deck by the same property, so a hand that brushed the platter let go of the
 	// record: the track stood still for a moment. JogWheel.qml passes no touch on while this says that a record holds the deck.
@@ -2037,7 +2047,6 @@ SERVICES_MAIN = """
 		t.was = posMs
 		t.seen = now
 	}
-	// The timecode is gone: the deck stays where the record left it, paused, and the jog has it again.
 	// "Track start" (#506): the needle is in front of the place on the record where the track begins (st.wait, ms). Until the record gets there the track stands at
 	// its beginning, let go and paused, so nothing is heard; then the record has it from its very first moment. A needle that slides along the first grooves
 	// only waits longer or shorter. PLAY, or a cue that takes the track somewhere else, is the DJ who wants it now.
@@ -2094,6 +2103,7 @@ SERVICES_MAIN = """
 		}
 		scDvsSlipOn(d, st)
 		st.wait = 0
+		st.wentAt = now
 		st.targetMs = posMs
 		st.calTicks = 0
 		st.calStartPos = -1
@@ -2110,6 +2120,9 @@ SERVICES_MAIN = """
 		if (st.recOf !== ds) {
 			st.recOf = ds
 			if (ds.locked && ds.positionMs >= 0) {
+				// Two readings since the tone began that belong together: then it is known where this needle is, for as long as the tone goes on (scDvsPlaced).
+				if (!st.soundsAt || st.placeAt < st.soundsAt || Math.abs(ds.positionMs - st.recMs) > 150) st.fitsFrom = now
+				else if (now - st.fitsFrom >= 40) st.sure = true
 				st.recMs = ds.positionMs
 				st.placeAt = now
 				st.placeless = false
@@ -2123,9 +2136,9 @@ SERVICES_MAIN = """
 	// moment of the first beat may be lost then. One reading alone is no knowledge: when a needle comes down its old place can be read once more. Two that belong
 	// together are, or a needle drop that the decoder is sure of.
 	readonly property int scDvsPlaceMs: 3000
-	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and its place was read well
-	// after the needle came down (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
-	function scDvsPlaced(st, ds) { return !!ds.rests || st.placeAt >= st.soundsAt && (!st.hadPlace || st.placeAt - st.soundsAt > 300) }
+	// Where nothing of that can have happened there is nothing to wait for, whatever song is loaded meanwhile: the record is heard without a break and two places that belong
+	// together were read (or it is the first place of all: then there is no old one); or it had run down to a stop under a hand, and starts again (`rests`).
+	function scDvsPlaced(st, ds) { return !!ds.rests || st.sure || !st.hadPlace && st.placeAt >= st.soundsAt }
 	function scDvsPlaceless(st, ds, now, posMs, plays, fresh) {
 		if (st.placeless || st.wait || plays || !(posMs < 1000) || Math.abs(posMs - st.leftAt) < 20 || ds.locked && fresh) return false
 		if (!fresh && scDvsPlaced(st, ds)) return false
@@ -2146,7 +2159,7 @@ SERVICES_MAIN = """
 	// DVS is off for this deck, or its service is gone: when it comes back its record is the first one of an evening, and it may be another one.
 	function scDvsForget(st) {
 		st.wait = st.unplacedAt = st.placeAt = st.soundsAt = 0
-		st.asks = false
+		st.asks = st.sure = false
 		st.leftAt = NaN
 		st.placeless = false
 		st.placeOf = st.recOf = null
@@ -2157,6 +2170,9 @@ SERVICES_MAIN = """
 		scDvsReleaseDeck(d)
 		if (scDvsAt[d]) scDvsForget(scDvsAt[d])
 	}
+	// The timecode is gone, or a hand holds the record: the deck stays where the record left it, paused, and the jog, PLAY, CUE and the pads have it again. When a
+	// record that ran down to a stop starts, the hook takes the paused deck back itself, in the same moment (dvs_held_look, #506), and says so: `took`. This
+	// page comes after it, and has the last word as ever: a needle that was put down somewhere else in the meantime, or DVS that goes off.
 	function scDvsHandBack(d) {
 		const st = scDvsAt[d]
 		if (!st || !st.engaged) return
@@ -2174,19 +2190,14 @@ SERVICES_MAIN = """
 		const gone = root.scDvsLostAt > 0 && now - root.scDvsLostAt > 3000, heard = !gone && scDvsHeard(ds)
 		if (gone) scDvsForget(st)
 		// The record goes on while there is no song on the deck, and so does what is known of it: the next song starts at once.
-		if (!heard) st.soundsAt = 0
+		if (!heard) { st.soundsAt = 0; st.sure = false }
 		else if (!st.soundsAt) {
 			st.soundsAt = now
 			st.hadPlace = st.recMs >= 0
 		}
 		if (ds && ds.active && (heard || st.engaged)) scDvsRecordIs(st, ds, now)
 		st.asks = heard && ds.leadMs > 0 && !scDvsPlaced(st, ds) && now - st.soundsAt < root.scDvsPlaceMs // the service does not count it as news
-		if (!st.loaded || !st.loaded.state || !st.mv) {
-			scDvsReleaseDeck(d)
-			st.unplacedAt = 0
-			st.leftAt = NaN
-			return
-		}
+		if (!st.loaded || !st.loaded.state || !st.mv) { scDvsSongGone(d); return }
 		if (heard) st.heardAt = now
 		if (!st.engaged && !heard) {
 			st.placeOf = null
@@ -2203,14 +2214,15 @@ SERVICES_MAIN = """
 		const held = st.engaged
 		const lead = ds.leadMs > 0 ? root.scDvsStartOf(d) * 1000 : 0
 		const fresh = ds.needleSeq > 0 && ds.needleSeq !== st.lastNeedleSeq && st.everEngaged // a needle was put down: further below
-		if (!st.engaged && srVal > 0 && lead > 0) {
+		const took = !!ds.took && !st.engaged // it moves already: there is nothing to wait for, also not with another song
+		if (!st.engaged && srVal > 0 && lead > 0 && !took) {
 			const ps = root.scTr("/Engine/Deck" + d + "/PlayState"), plays = !!(ps && ps.state)
 			if (scDvsPlaceless(st, ds, now, posMs, plays, fresh)) return
 			if (plays && st.unplacedAt) st.goAt = now // pressed while the record was already heard; a deck that has been playing all along stops for the needle
 		}
 		st.unplacedAt = 0
 		st.placeOf = null
-		if (!st.engaged && !fresh) {
+		if (!st.engaged && !fresh && !took) {
 			// The record stood while the track was waiting, or another one was loaded meanwhile: it goes on waiting. And the first record of an evening, or after DVS
 			// was off or its service gone, is no needle that comes down elsewhere: a track at its beginning (or at a cue in its first second, where Engine may load it) waits for it just the same.
 			const from = st.wait || (st.anew && ds.locked ? lead : 0)
@@ -2220,7 +2232,7 @@ SERVICES_MAIN = """
 		if (!st.engaged) {
 			st.prevEnable = st.en ? !!st.en.state : false
 			if (st.en && !st.en.state) st.en.state = true
-			if (st.tc && !st.tc.state && !st.wait && !(fresh && ds.locked && ds.needleMs < lead - 50)) st.tc.state = true
+			if (st.tc && !st.tc.state && (took || !st.wait && !(fresh && ds.locked && ds.needleMs < lead - 50))) st.tc.state = true // took: only a touch can be let go of
 			st.engaged = true
 			root.scDvsTellHold(d, true)
 			st.frameAt = now
@@ -2260,7 +2272,8 @@ SERVICES_MAIN = """
 				// As long as the track is where the last drop took it, or on its way there, it belongs as far from the record as was meant then: what a
 				// jump came down beside that must not add up from groove to groove.
 				if (vinyl && held && skip && Math.abs(skip) < 20000 && st.pos) {
-					const ours = !!st.trip || !!st.wait || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
+					// Or it has just begun: the place that a needle slid to can be read a moment before the word that it slid.
+					const ours = !!st.trip || !!st.wait || now - st.wentAt < 300 || st.needleIs.some(is => Math.abs(rec + is - posMs) < 250 || Math.abs(rec - skip + is - posMs) < 250)
 					goal = ours ? rec + st.needleApart : posMs + skip
 				}
 				scDvsSlipOn(d, st)
@@ -8909,6 +8922,7 @@ SERVICES_MAIN = """
 			else if (key === "autoMixSync") scAutoMixSync = on
 			else if (key === "autoMixBars") scAutoMixBars = [2, 4, 8].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 4
 			else if (key === "autoMixReturn") scAutoMixReturn = on
+			else if (key === "autoMixReturnBars") scAutoMixReturnBars = [4, 8, 16].indexOf(parseInt(val)) >= 0 ? parseInt(val) : 16
 			else if (key === "trackGain") scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "phonoA" || key === "phono_a") scPhonoA = scIsPlayerBoard ? (val || "line") : "line"
 			else if (key === "phonoB" || key === "phono_b") scPhonoB = scIsPlayerBoard ? (val || "line") : "line"
@@ -9505,6 +9519,7 @@ SERVICES_MAIN = """
 		scAutoMixSync = v.autoMixSync !== false
 		scAutoMixBars = [2, 4, 8].indexOf(Number(v.autoMixBars)) >= 0 ? Number(v.autoMixBars) : 4
 		scAutoMixReturn = v.autoMixReturn !== false
+		scAutoMixReturnBars = [4, 8, 16].indexOf(Number(v.autoMixReturnBars)) >= 0 ? Number(v.autoMixReturnBars) : 16
 		if (v.autoMix && !scAutoMix && scAutoMixKnown && scAmContinue) scAmContinue.state = true // chosen in the Web Console: it stands on Continue
 		scAutoMix = !!v.autoMix
 		scAutoMixKnown = true
@@ -9842,7 +9857,7 @@ SERVICES_MAIN = """
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
-		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true
+		root.scAutoMix = false; root.scAutoMixSync = true; root.scAutoMixBars = 4; root.scAutoMixReturn = true; root.scAutoMixReturnBars = 16
 		root.scRollHideTriplets = false
 		root.scBeatFxHidden = []
 		root.scPadModeSlots = ["Default", "Default", "Default", "Default"]
@@ -9928,6 +9943,7 @@ SERVICES_MAIN = """
 			else if (key === "auto_mix_sync") root.scAutoMixSync = val !== "0"
 			else if (key === "auto_mix_bars") root.scAutoMixBars = ["2", "4", "8"].indexOf(val) >= 0 ? parseInt(val) : 4
 			else if (key === "auto_mix_return") root.scAutoMixReturn = val !== "0"
+			else if (key === "auto_mix_return_bars") root.scAutoMixReturnBars = ["4", "8", "16"].indexOf(val) >= 0 ? parseInt(val) : 16
 			else if (key === "track_gain") root.scTrackGain = ["off", "0", "-3", "-6"].indexOf(val) >= 0 ? val : "off"
 			else if (key === "deck_bar_action") root.scDeckBarAction = ["slip", "beatjump", "off"].indexOf(val) >= 0 ? val : "slip"
 			else if (key === "roll_hide_triplets") root.scRollHideTriplets = val === "1" || val.toLowerCase() === "true"
@@ -14476,8 +14492,8 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			text: "Glide Rate (BPM per bar)"
 			visible: root.scGlideToOriginal
 			readonly property bool scStopAtEnds: true
-			readonly property var ids: [0.5, 1, 2, 5]
-			values: ["0.5", "1", "2", "5"]
+			readonly property var ids: [0.5, 1, 2, 5, 10, 15]
+			values: ["0.5", "1", "2", "5", "10", "15"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scGlideRate))]
 			onSelected: function(index) { root.scCall("glideRate=" + ids[index]) }
 		},
@@ -15773,7 +15789,7 @@ SMART_SYNC_MAIN = """
 	// unit does not own, not with no track; and not under a control record. One 50 ms Timer, running only while a glide is active.
 	property bool scGlideToOriginal: false
 	property real scGlideRate: 1
-	readonly property var scGlideRates: [0.5, 1, 2, 5]
+	readonly property var scGlideRates: [0.5, 1, 2, 5, 10, 15]
 	readonly property real scGlideFaderMove: 0.001 // about 16 of the fader's 16384 codes: more than jitter
 	property var scGlideOn: ({}) // deck -> {soft, wrote, file, t0, last, off}; reassigned on start/stop so bindings follow
 	// Turned Off mid-glide: forget it, so turning it On again never resumes with a jump.
@@ -16327,7 +16343,16 @@ AUTO_MIX_ENTRIES = """
 			readonly property bool scStopAtEnds: true
 			onSelected: function(index) { root.scCall("autoMixBars=" + ids[index]) }
 		},
-""" + switch_entry("Back to Own BPM", "scAutoMixReturn", "autoMixReturn", "\t\t\tvisible: root.scContinueMode === 2 && root.scAutoMixSync\n")
+		EntryBase.ListEntry {
+			text: "Back to Own BPM"
+			visible: root.scContinueMode === 2 && root.scAutoMixSync
+			readonly property var ids: [0, 4, 8, 16]
+			values: ["Off", "4 Bars", "8 Bars", "16 Bars"]
+			currentValue: values[root.scAutoMixReturn ? Math.max(1, ids.indexOf(root.scAutoMixReturnBars)) : 0]
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scCall(index ? "autoMixReturn=1&autoMixReturnBars=" + ids[index] : "autoMixReturn=0") }
+		},
+"""
 
 SYNC_TILE = """
 		Rectangle {
@@ -23400,6 +23425,18 @@ def edits(dev: bool):
         '        const was = Math.round(t.value * 16), bit = 1 << (part - 1), next = played && !scStemsFxPlays(deckPath, part) ? was | bit : was & ~bit\n'
         '        if (next !== was) t.value = next / 16\n'
         '    }\n'
+        '    // #582: a Parameter button in the Stems pad mode is Engine\'s Acapella or Instrumental. With Shift the parts it takes out leave one echo (hook_sfx_arm\n'
+        '    // and sfx_arrow), as on the 64-bit models. The lights of all four FX pads are set here: a part can go out and come back before the screen has\n'
+        '    // seen it (scStemsFxBack in main.qml). False: Stems FX Pads are off.\n'
+        '    function scStemsFxArrow(deckPath, all) {\n'
+        '        const arm = scStemsFx ? scPadTranslator(deckPath + "Stems/AcapellaEcho") : null, echo = scGlobalConfig.shift\n'
+        '        if (!arm || !all) return false\n'
+        '        const played = [1, 2, 3, 4].map(part => scStemsFxPlays(deckPath, part))\n'
+        '        if (echo) arm.state = true\n'
+        '        all.state = true\n'
+        '        played.forEach((was, i) => { if (was || scStemsFxPlays(deckPath, i + 1)) scStemsFxWent(deckPath, i + 1, was && echo) })\n'
+        '        return true\n'
+        '    }\n'
         '    property var pRestoreBpm: Planck.getProperty("/GUI/Scripted/EngineXRestoreBpm")\n'
         '    readonly property bool scRestoreBpmOnUnsync: !!(pRestoreBpm && pRestoreBpm.translator && pRestoreBpm.translator.state)\n'
         '    property int scBpmDecimals: 2\n'
@@ -23934,6 +23971,12 @@ def edits(dev: bool):
          '                            return\n'
          '                        }\n',
          ''),
+        # #582: with Shift, and Stems FX Pads on, what it takes out leaves an echo.
+        ('                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            pStemOverride.translator.state = true\n',
+         '                        } else if (deckConfig.padsModeIsStems) {\n'
+         '                            if (!globalConfig.scStemsFxArrow || !globalConfig.scStemsFxArrow(deckConfig.activeDeckPath, pStemOverride.translator))\n'
+         '                                pStemOverride.translator.state = true\n'),
     ]
     pad_brt = '    scBrightness: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPadBrightness ? globalConfig.scPadBrightness : 1\n'
     # #197: Allow Stems override pads, Stems Level LED/toggle, and parameter latch when external live stems are active.
@@ -27010,7 +27053,33 @@ def edits(dev: bool):
             '        repeat: true\n'
             '        onTriggered: { scAsked = scAsked + 1; scAskMixer() }\n'
             '        onRunningChanged: if (!running) scAsked = 0\n'
-            '    }\n',
+            '    }\n'
+            # One short line at every change for the log each unit can save (#583): how far this player has come with the mixer. No ids and no
+            # addresses: a channel is mine, another player's, nobody's (-) or not told (?).
+            '    readonly property QObjProperty pScMe: Planck.getProperty("/Network/NetworkId")\n'
+            '    readonly property string scMe: pScMe && pScMe.translator ? pScMe.translator.string : ""\n'
+            '    readonly property QObjProperty pScNumber: Planck.getProperty("/Client/Preferences/Player")\n'
+            '    readonly property QObjProperty pScChannel1: scChannel(1)\n'
+            '    readonly property QObjProperty pScChannel2: scChannel(2)\n'
+            '    readonly property QObjProperty pScChannel3: scChannel(3)\n'
+            '    readonly property QObjProperty pScChannel4: scChannel(4)\n'
+            '    function scChannel(n) { return scMixer !== "" ? Planck.getProperty("/RemoteState/%1/RemoteProperties/Mixer/ChannelAssignment%2".arg(scMixer).arg(n)) : null }\n'
+            '    function scOwner(p) {\n'
+            '        if (!p || !p.translator) return "?"\n'
+            '        let told = String(p.translator.string)\n'
+            '        if (told === "") return "?"\n'
+            '        try { told = String(JSON.parse(told).string) } catch (e) {} // another unit\'s value comes as {"string": ..., "type": 8}\n'
+            '        const who = told.split(",")\n'
+            '        return !who[0] ? "-" : (who[0] === scMe ? "mine:" : "other:") + (who[1] === "2" ? "B" : "A")\n'
+            '    }\n'
+            '    readonly property string scLine: "mixer=" + (scMixer !== "" ? "known" : "none") + " channels=" + Planck.engineConnect.numberOfMixerChannels\n'
+            '        + " assigned=" + [pScChannel1, pScChannel2, pScChannel3, pScChannel4].map(scOwner).join("/")\n'
+            '        + " asked=" + (scAsked < 6 ? scAsked : "6+") + " page=" + (startConnectTo.length > 0 ? "open" : "closed")\n'
+            '        + " player=" + (pScNumber && pScNumber.translator ? pScNumber.translator.string : "?")\n'
+            '        + " role=" + (typeof root !== "undefined" && root && root.scFourDeckRole ? root.scFourDeckRole : "stock")\n'
+            '        + (typeof root !== "undefined" && root && root.scRoleConflict ? " conflict=yes" : "")\n'
+            '    property Timer scTell: Timer { interval: 1000; onTriggered: console.warn("EngineX connect " + scLine) }\n'
+            '    onScLineChanged: scTell.restart()\n',
         ),
     ]
     # A mixer can leave its channel count at 0 (an SC6000 with an X1800), and stock then draws no

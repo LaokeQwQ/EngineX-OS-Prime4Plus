@@ -3,6 +3,8 @@ package webui
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -279,5 +281,91 @@ func TestMergeDeviceKeepsZeroPitchAndCue(t *testing.T) {
 	}
 	if d = mergeDevice(d, prolink.Device{PacketType: 0x0b, PrecisePosition: true}); d.PlayPositionMS != 0 || d.Pitch != 0 {
 		t.Fatalf("cue to 0 ms ignored: %+v", d)
+	}
+}
+
+// Two of us hear a CDJ-3000: the export gets its status packets, the bridge only what goes to everybody (keepalives, beats, positions). The
+// CDJ is MASTER for as long as its status says so, however many positions come between two of them, and whoever wrote last (#579).
+func TestACDJ3000StaysMasterBetweenItsPositions(t *testing.T) {
+	live := filepath.Join(t.TempDir(), "prolink.json")
+	t.Setenv("ENGINEX_PROLINK_STATE", live)
+	s := New(Config{StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	now := time.Now()
+	packet := func(kind byte, port, size int, flags byte) prolink.Device {
+		t.Helper()
+		b := make([]byte, size)
+		copy(b, "Qspt1WmJOL")
+		b[10] = kind
+		copy(b[11:], "CDJ-3000")
+		switch kind {
+		case 0x06:
+			b[0x24] = 1
+		case 0x0a:
+			b[0x21], b[0x28], b[0x29], b[0x2f], b[0x7b], b[0x89], b[0x92] = 1, 4, 3, 1, 3, flags, 0x32
+		case 0x0b:
+			b[0x21], b[0x27], b[0x2a], b[0x3a] = 1, 240, 7, 5
+		case 0x28:
+			b[0x21], b[0x5a], b[0x5c] = 1, 0x32, 1
+		}
+		d, err := prolink.ParsePacket(b, port, net.IPv4(169, 254, 9, 2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(20 * time.Millisecond)
+		if d.LastSeen = now; !d.StatusAt.IsZero() {
+			d.StatusAt = now
+		}
+		return d
+	}
+	bridge := prolink.NewDiscovery()
+	hears := func(d prolink.Device) { // to everybody: both get it, and the bridge writes its picture of the player
+		d = bridge.Observe(d)
+		s.ObserveProlinkDevice(d)
+		raw, err := json.Marshal(prolink.Snapshot{Devices: []prolink.Device{d}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(live, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(when string, playing, master, sync bool) {
+		t.Helper()
+		d := s.mergedDevices()
+		if len(d) != 1 || d[0].Playing != playing || d[0].Master != master || d[0].Sync != sync {
+			t.Fatalf("%s: %+v", when, d)
+		}
+	}
+	const playing, master, synced = 0x40, 0x20, 0x10
+	for round := range 3 {
+		s.ObserveProlinkDevice(packet(0x0a, 50002, 0x200, playing|master))
+		is("its status", true, true, false)
+		for range 6 {
+			position := packet(0x0b, 50001, 0x3c, 0)
+			s.ObserveProlinkDevice(position) // what the export hears
+			is("a position", true, true, false)
+			hears(position)
+			is("the same one from the bridge", true, true, false)
+		}
+		hears(packet(0x28, 50001, 0x60, 0))
+		is("a beat", true, true, false)
+		hears(packet(0x06, 50000, 0x36, 0))
+		is("a keepalive", true, true, false)
+		s.ObserveProlinkDevice(packet(0x0b, 50001, 0x3c, 0))
+		is(fmt.Sprint("round ", round), true, true, false)
+	}
+	s.ObserveProlinkDevice(packet(0x0a, 50002, 0x200, playing|synced))
+	hears(packet(0x0b, 50001, 0x3c, 0))
+	is("it gave MASTER away and follows", true, false, true)
+	s.ObserveProlinkDevice(packet(0x0a, 50002, 0x200, 0))
+	hears(packet(0x0b, 50001, 0x3c, 0))
+	is("it stopped", false, false, false)
+
+	s.ObserveProlinkDevice(packet(0x0a, 50002, 0x200, playing|master))
+	now = now.Add(2 * prolinkStatusKept) // its status does not come any more, its keepalives do
+	hears(packet(0x06, 50000, 0x36, 0))
+	if d := s.mergedDevices(); len(d) != 1 || d[0].Master {
+		t.Fatalf("MASTER by a status of long ago: %+v", d)
 	}
 }

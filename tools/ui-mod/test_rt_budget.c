@@ -344,10 +344,10 @@ int main(void)
             }
         }
     }
-    {
+    for (int as_one = 0; as_one < 2; ++as_one) {
         /* #511 Stems FX: four decks put their parts on tape, then every part of each goes out at once and rings into the later repeats (whose seam
-         * falls into the timed blocks). The stand-in for Engine's Stems is a plain copy. */
-        static struct sc_sfx_part parts[4][SC_SFX_PARTS];
+         * falls into the timed blocks). The stand-in for Engine's Stems is a plain copy. as_one: by an arrow (#582), one echo of all four. */
+        static struct sc_sfx_part parts[4][SC_SFX_PARTS], sum[4];
         static struct sc_sfx_tape tape[4];
         static float rings[4][2 * SC_SFX_PARTS][SC_SFX_RING];
         const unsigned frames = 512;
@@ -368,8 +368,13 @@ int main(void)
                 uint64_t start = now_ns();
                 for (unsigned d = 0; d < 4; ++d) {
                     sc_sfx_hear(&tape[d], parts[d], 1000000 * (int64_t)d + block * frames, frames, stems_stand_in, NULL);
+                    if (block == 8) {
+                        for (unsigned k = 0; k < SC_SFX_PARTS; ++k)
+                            sc_sfx_start(&parts[d][k], sc_sfx_beat(120.0 + d * 4 + (as_one ? 0 : k), 48000.0), 1.0f, tape[d].total - frames);
+                        if (as_one) sc_sfx_together(&sum[d], parts[d], 15u);
+                    }
+                    sc_sfx_add_sum(&sum[d], parts[d], &tape[d], tape[d].total - frames, samples[d][0], samples[d][1], frames);
                     for (unsigned k = 0; k < SC_SFX_PARTS; ++k) {
-                        if (block == 8) sc_sfx_start(&parts[d][k], sc_sfx_beat(120.0 + d * 4 + k, 48000.0), 1.0f, tape[d].total - frames);
                         sc_sfx_add(&parts[d][k], &tape[d], k, tape[d].total - frames, samples[d][0], samples[d][1], frames);
                     }
                 }
@@ -378,13 +383,14 @@ int main(void)
                 for (unsigned i = 0; i < frames; ++i) assert(sc_dsp_finite_f32(samples[3][1][i]));
                 observed = samples[3][0][frames - 1];
             }
-            assert(parts[0][3].beat && parts[0][3].next > 2 * (int64_t)parts[0][3].beat); /* still ringing, past the first repeat */
+            const struct sc_sfx_part *rings_on = as_one ? &sum[0] : &parts[0][3];
+            assert(parts[0][3].joined == as_one && rings_on->beat && rings_on->next > 2 * (int64_t)rings_on->beat); /* still ringing, past the first repeat */
         }
         for (unsigned block = 0; block < BLOCKS; ++block) {
             if (best[block] > maximum) maximum = best[block];
             misses += best[block] > budget;
         }
-        report("stem-fx-4-decks", frames, 0, budget, maximum, misses);
+        report(as_one ? "stem-fx-as-one" : "stem-fx-4-decks", frames, 0, budget, maximum, misses);
         failures += misses;
     }
     failures += song_blocks();

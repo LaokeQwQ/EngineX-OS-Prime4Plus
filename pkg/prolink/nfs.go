@@ -450,6 +450,24 @@ func (c *NFSClient) Fetch(ctx context.Context, export, path string, max uint32) 
 	return b.Bytes(), file, err
 }
 
+// FetchOn reads the rest of a file whose first bytes are here already, and returns all of it; with an error, what there is of it now.
+func (c *NFSClient) FetchOn(ctx context.Context, export, path string, have []byte, max uint32) ([]byte, error) {
+	fh, file, err := c.Lookup(ctx, export, path)
+	if err != nil {
+		return have, err
+	}
+	if file.Size > max || uint32(len(have)) > file.Size {
+		return nil, fmt.Errorf("prolink: %s is %d bytes now, the limit is %d", path, file.Size, max)
+	}
+	port, err := c.port(ctx, rpcNFS, 2)
+	if err != nil {
+		return have, err
+	}
+	b := bytes.NewBuffer(have)
+	err = c.readRest(ctx, port, fh, uint32(len(have)), file.Size, b, nfsReadWindow)
+	return b.Bytes(), err
+}
+
 // FetchPrefix reads up to limit bytes and reports the size of the whole file.
 func (c *NFSClient) FetchPrefix(ctx context.Context, export, path string, limit uint32) ([]byte, NFSFile, error) {
 	fh, file, err := c.Lookup(ctx, export, path)

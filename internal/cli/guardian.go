@@ -237,7 +237,9 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			r.Healthy = err == nil
 			// The internal library comes this way at every start of Engine, and no other: an edit
 			// queued for it waited for ever (#505).
-			newGuardianEdits(hold, m, &hl, commandStart, *deadline).beforeEngine(err, errOut)
+			edits := newGuardianEdits(hold, m, &hl, commandStart, *deadline)
+			edits.beforeEngine(err, errOut)
+			edits.lostCovers(err, errOut)
 			if err == nil && *fixGrids {
 				runMP3Fix(guardianRemaining(commandStart, *deadline), false)
 			}

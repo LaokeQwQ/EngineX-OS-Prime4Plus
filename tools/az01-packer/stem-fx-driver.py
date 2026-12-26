@@ -246,8 +246,8 @@ def setting(on):
 panel = {"JP21": (4, 14, 28), "JC11": (4, 14, 28), "JC11S": (4, 14, 28), "NH08": (2, 14, 28), "NH10": (2, 14, 28), "JP07": (0, 31, 26), "JP11": (2, 14, None)}.get(a.board)
 
 
-def note(n, vel):
-    urllib.request.urlopen("http://127.0.0.1:8098/note?ch=%d&note=%d&vel=%d" % (panel[0], n, vel), timeout=5).read()
+def note(n, vel, deck=1):
+    urllib.request.urlopen("http://127.0.0.1:8098/note?ch=%d&note=%d&vel=%d" % (panel[0] + deck - 1, n, vel), timeout=5).read()
 
 
 def press(n, shift=False, how=None):
@@ -1249,6 +1249,205 @@ def echoes(how, parts):
         until(lambda: js("parts()"), all, 5, 0.05)
 
 
+ARROWS = {"left": ("Acapella", PARTS[1:]), "right": ("Instrumental", PARTS[:1])}  # the Parameter buttons in the Stems pad mode, and what they take out
+arrow_notes = {"JP21": (23, 24), "JC11": (23, 24), "JC11S": (23, 24), "JP07": (52, 53)}  # (left, right) on deck 1's MIDI channel. PRIME GO, GO+ and the Mixstreams have none
+
+
+def in_hand():
+    """The deck of a player's active layer, as its controller file reads it."""
+    return int(js("tr('/GUI/Decks/Deck/ActiveDeck').string"))
+
+
+def arrow(which, shift, deck=1):
+    """A Parameter button; on a 64-bit board, which has two buttons of its own for this, what its controller file writes for them."""
+    at, all_ = frames(), "tr('/Engine/Deck%d/Stems/%s')" % (deck, ARROWS[which][0])
+    if panel and a.board in arrow_notes and not (shift and panel[2] is None):
+        n = arrow_notes[a.board][which == "right"]
+        if a.board == "JP07" and in_hand() != deck:  # a player: its second deck is its other layer, on the same channel. A load moves the layer, too
+            note(11, 127)
+            note(11, 0)
+            until(in_hand, lambda v: v == deck, 5, 0.05)
+            time.sleep(0.1)
+            at = frames()
+        for button, vel in ([(panel[2], 127)] if shift else []) + [(n, 127), (n, 0)] + ([(panel[2], 0)] if shift else []):
+            note(button, vel, 1 if a.board == "JP07" else deck)
+    elif a.board in ("JP24", "RMZ2"):
+        js("(tr('/Engine/Deck%d/Stems/%s%s').state = true, 1)" % (deck, ARROWS[which][0], "Echo" if shift else ""))
+    else:
+        js("(function () { device.shift = %s; const all = %s; if (typeof globalConfig.scStemsFxArrow !== 'function' || !globalConfig.scStemsFxArrow('/Engine/Deck%d/', all))"
+           " all.state = true; device.shift = false; return 1 })()" % ("true" if shift else "false", all_, deck))
+    return at
+
+
+def share(x, was, part):
+    """How loud a part is against another piece of the recording: the drums by the height of their hits, for how many fall into a window is chance."""
+    def height(y):
+        return float(level(y, HZ[part]).max())
+    return height(x) / height(was) if part == "drums" else loud(x, HZ[part]) / loud(was, HZ[part])
+
+
+@case
+def case_arrow():
+    """Shift + an arrow (#582): Acapella or Instrumental in one press, and what goes out rings in one echo; a plain arrow leaves none."""
+    own = a.board in ("JP24", "RMZ2")  # Engine's effect: how it sounds is only written down
+    fx_on() if not own else None
+    for which, (all_, gone) in ARROWS.items():
+        for shift in (False, True):
+            name = "%s%s" % ("Shift + " if shift else "", which)
+            ready()
+            time.sleep(2)
+            at = arrow(which, shift)
+            out = until(lambda: js("parts()"), lambda v: v == [p not in gone for p in PARTS], 5, 0.05)
+            check(out == [p not in gone for p in PARTS], name + " is " + all_, out)
+            say("INFO", name + ": lights of pads 1-8", js("[1,2,3,4,5,6,7,8].map(n => lights[n])"))
+            wait(14.5)
+            start = at - 3 * BEAT
+            x = pcm(start, frames() - start)
+            keep("arrow-%s-%s" % ("shift" if shift else "plain", which), start, len(x))
+            x = x[:, 0]
+            for part in PARTS:
+                hz, late = HZ[part], share(x[int(4.5 * BEAT):int(6.5 * BEAT)], x[:2 * BEAT], part)
+                if part not in gone:
+                    check(abs(late - 1) < (0.05 if part in ("melody", "bass") else 0.15), "%s: %s plays on" % (name, part), "%.3f of its level" % late)
+                elif not shift:
+                    check(late < 0.003, "%s: %s is gone, without an echo" % (name, part), "%.4f of its level" % late)
+                else:
+                    o, misfit, got, beside = heard_echo(x, hz, BEAT)
+                    off, far = (0.2, 0.15) if part == "drums" else (0.10, 0.08)
+                    ok = misfit < far and all(abs(g / c - 1) < off for g, c in zip(got, curve(hz))) and (part not in ("vocal", "drums") or abs(beside) <= 10)
+                    text = "%s of the part, misfit %.3f, %d ms beside the beat" % (" ".join("%.3f" % g for g in got), misfit, beside)
+                    say("INFO", "%s: the echo of %s" % (name, part), text) if own else check(ok, "%s: the echo of %s, as a pad's" % (name, part), text)
+                    tail = share(x[int((o + 12.4) * BEAT):int((o + 13.4) * BEAT)], x[:2 * BEAT], part)
+                    say("INFO", "%s: %s after 12 beats" % (name, part), "%.4f" % tail) if own else check(tail < 0.003, "%s: %s is silent after 12 beats" % (name, part), "%.4f" % tail)
+    # pressed again while it rings, without Shift and with it; the pad of one part; the other arrow, two beats later and at once; a part that was out before
+    left, right = [True, False, False, False], [False, True, True, True]
+    for name, first, beats, second, want in (
+            ("Shift + left, then the same arrow", None, 2, lambda: arrow("left", False), [True] * 4), ("Shift + left, then Shift + the same arrow", None, 2, lambda: arrow("left", True), [True] * 4),
+            ("Shift + left, then the Drums pad", None, 2, lambda: press(4), [True, False, False, True]), ("Shift + left, then Shift + right", None, 2, lambda: arrow("right", True), right),
+            ("Shift + left and at once Shift + right", None, 0, lambda: arrow("right", True), right), ("the Drums pad, then Shift + left", 4, 2, None, left)):
+        ready()
+        time.sleep(2)
+        if first:
+            press(first)
+            wait(3)
+        start = at = arrow("left", True)
+        if beats and second:
+            wait(beats)
+        at = second() if second else at
+        v = until(lambda: js("parts()"), lambda v: v == want, 5, 0.05)
+        wait(5)
+        lit = js("[1,2,3,4,5,6,7,8].map(n => lights[n])")
+        if own:
+            say("INFO", name + ": Engine's own FX pads, and its lights of the two buttons", js("['Vocal', 'Melody', 'Bass', 'Drums'].map(p => tr('/Engine/Deck1/Stems/' + p + 'FxBackgroundActive').state)"
+                " .concat(['Acapella', 'Instrumental'].map(p => tr('/Engine/Deck1/Stems/' + p + 'State').state))"))
+        elif js("Config.device.hardwarePadsCount") <= 4:
+            say("INFO", "%s: lights of pads 1-8" % name, lit)
+        else:  # bright: the parts that this press, or the one before, took out with an echo
+            check([c == "#f4d338" for c in lit[4:]] == [not on and first != n + 1 for n, on in enumerate(want)], name + ": the FX pads of the parts that went out are bright", lit[4:])
+        x = pcm(start - 5 * BEAT, frames() - start + 5 * BEAT)[:, 0]
+        at += 5 * BEAT - start
+        now = [share(x[at + BEAT:at + 3 * BEAT], x[:int(1.8 * BEAT)], p) for p in PARTS]
+        text = "in the 2nd and 3rd beat after it: " + " ".join("%s %.3f" % z for z in zip(PARTS, now))
+        ok = v == want and all(abs(n - 1) < 0.15 if on else n < 0.8 for n, on in zip(now, want)) and (not first or now[first - 1] < 0.003)
+        ok = ok and (name != "Shift + left and at once Shift + right" or now[0] > 0.2)  # the vocal rings
+        say("INFO", name, "%s | %s" % (v, text)) if own else check(ok, name, text)
+    all_on()
+    if own:
+        return
+    check(setting(0), "the setting off")
+    ready()
+    time.sleep(1)
+    start = arrow("left", True) - 2 * BEAT
+    wait(5)
+    x = pcm(start, frames() - start)[:, 0]
+    check(js("parts()") == [True, False, False, False] and loud(x[-2 * BEAT:], 523) < 0.003 * loud(x[:BEAT], 523), "off: Shift + an arrow is the plain arrow", js("parts()"))
+    all_on()
+
+
+@case
+def case_arrowdecks():
+    """Shift + an arrow on deck 2, with deck 1 standing: its echo is heard and deck 1 keeps its parts; then both decks' arrows in turn and together."""
+    fx_on()
+    ready()
+    js("(tr('/Client/Librarian/LoadToDeck2').state = true, 1)")
+    v = until(lambda: js("deck(2)"), lambda v: v["loaded"] and v["stemmed"], 10, 0.3)
+    js("(tr('/Engine/Deck2/Pads/View').string = 'STEMS', tr('/Engine/Deck2/Play').state = true, 1)")
+    if not check(v["stemmed"], "deck 2 has the track with its Stems", v):
+        return
+    if not check(until(lambda: js("deck(2)"), lambda v: v["playing"], 5, 0.2)["playing"], "deck 2 plays"):
+        return
+    time.sleep(1.5)
+    all_ = [x for x in engine_parts() if engine_part_state(x)["stems"] == 1 and engine_part_state(x)["readers"] == [True, True]]
+    arrow("left", False)
+    time.sleep(0.8)
+    one = next((x for x in all_ if engine_part_state(x)["on"] != [True] * 4), None)
+    if not check(len(all_) == 2 and one is not None, "both decks' parts are found", len(all_)):
+        return
+    sas = {1: one, 2: next(x for x in all_ if x != one)}
+    arrow("left", False)
+    play(False)
+    time.sleep(2)
+    # a player's second layer leaves by an output of its own: the pair that plays now
+    pair = max(range(a.channels // 2), key=lambda k: float(np.abs(pcm(frames() - BEAT, BEAT, k)).max()) * (1.01 if k == main_pair else 1.0))
+    at = arrow("right", True, 2)
+    wait(9)
+    x = pcm(at - 3 * BEAT, frames() - at + 3 * BEAT, pair)[:, 0]
+    o, misfit, got, beside = heard_echo(x, HZ["vocal"], BEAT)
+    check(misfit < 0.08 and all(abs(g / c - 1) < 0.1 for g, c in zip(got, curve(HZ["vocal"]))) and abs(beside) <= 10 and engine_on(engine_part_state(sas[1])) == [True] * 4,
+          "Shift + right on deck 2: its vocal rings, and deck 1 keeps its parts", "%s of the part, %d ms beside the beat" % (" ".join("%.3f" % g for g in got), beside))
+    arrow("right", True, 2)
+    play()
+    want, wrong, n, r, end = {1: [True] * 4, 2: [True] * 4}, [], 0, random.Random(int(os.environ.get("SFX_SEED", "1"))), time.time() + int(os.environ.get("SFX_MONKEY", "40"))
+    while time.time() < end:
+        for deck in r.choice(((1,), (2,), (1, 2), (2, 1))):
+            for which in r.choice((("left",), ("right",), ("left", "right"), ("right", "left"), ("left", "left"))):  # two arrows quickly after each other
+                mine = [p not in ARROWS[which][1] for p in PARTS]
+                arrow(which, r.random() < 0.7, deck)
+                want[deck] = [True] * 4 if want[deck] == mine else mine
+                n += 1
+        time.sleep(r.choice((0.7, 0.9, 2.0)))
+        for deck in (1, 2):
+            bad, on, v = agree(sas[deck], deck)
+            if bad or on != want[deck]:
+                wrong.append((deck, bad, on, want[deck], v))
+                want[deck] = list(on)
+    for x in wrong[:6]:
+        say("INFO", "wrong", x)
+    check(not wrong, "arrows of both decks", "%d wrong of %d presses" % (len(wrong), n))
+
+
+@case
+def case_arrowslow():
+    """An arrow on slow storage, as case_slow has it for the pads: SFX_SLOW ms for every read of the Stems (#513). Plain, with Stems FX Pads off, for
+    while they are on the Stems are read along with the deck; and with Shift, when they are on."""
+    ready()
+    press(1)
+    time.sleep(0.5)
+    mine = [x for x in engine_parts() if engine_part_state(x)["on"] != [True] * 4 and engine_part_state(x)["stems"] == 1]
+    if not check(len(mine) == 1, "the deck's own parts are found in Engine", len(mine)):
+        return
+    slow, seconds = int(os.environ.get("SFX_SLOW", "250")), int(os.environ.get("SFX_MONKEY", "50"))
+    for shift in (False, True):
+        setting(shift)
+        r, took, end = random.Random(int(os.environ.get("SFX_SEED", "1"))), [], time.time() + seconds
+        open(a.root + "/tmp/slow.txt", "w").write(str(slow))
+        while time.time() < end:
+            all_on()
+            if r.random() < 0.5:
+                seek(r.uniform(0.05, 0.8))
+            time.sleep(r.uniform(0.6, 1.3))
+            t = time.time()
+            arrow(r.choice(("left", "right")), shift)
+            v = until(lambda: engine_part_state(mine[0]), lambda v: v["now"] == 1, 4.0, 0.005)
+            took.append(int(1000 * (time.time() - t)) if v["now"] == 1 else 9999)
+        open(a.root + "/tmp/slow.txt", "w").write("0")
+        took.sort()
+        late = [x for x in took if x > 1200]
+        check(took and not late, "%d ms a read, %san arrow: the parts go out after every one of %d presses" % (slow, "Shift + " if shift else "", len(took)),
+              "%d late or never (9999), all in ms: %s" % (len(late), took))
+        time.sleep(1)
+
+
 def quarters(x):
     """The vocal over time, against itself in the first beat: [(beat, share)], for every quarter beat it sings in."""
     env, per = level(x, 1400.0, 0.02), BEAT / (rate // 200)
@@ -2097,7 +2296,7 @@ def case_solobase():
 
 
 # off, settings, echo, pads, free, ends, load, tempo, loop, live. The others wait or play for minutes and run when they are named.
-order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase", "outload", "eqstay")]
+order = [c for c in CASES if c not in ("ready", "probe", "cost", "mutes", "rendered", "knobs", "knobfx", "knobload", "monkey", "slow", "fresh", "two", "solo", "soloslow", "solobase", "outload", "eqstay", "arrow", "arrowdecks", "arrowslow")]
 for name in a.cases:
     if name not in CASES:
         sys.exit("unknown case " + name)
@@ -2110,7 +2309,7 @@ try:
     if analysed_deck() if a.cases == ["live"] else stemmed_deck():
         play()
         time.sleep(1)
-        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two", "outload"):  # nothing is measured in the sound: only what Engine says
+        if len(a.cases) == 1 and a.cases[0] in ("pads", "mutes", "rendered", "knobs", "monkey", "slow", "fresh", "two", "outload", "arrowslow"):  # nothing is measured in the sound: only what Engine says
             CASES[a.cases[0]]()
             raise SystemExit
         time.sleep(2)

@@ -46,6 +46,7 @@ int snd_ctl_open(void **ctl, const char *name, int mode) {
     (void)mode;
     if (denied(name)) return -19;
     *ctl = (void *)0x171;
+    if (name && !strncmp(name, "hw:", 3) && atoi(name + 3) > 1) *ctl = (void *)(uintptr_t)(0x171 + atoi(name + 3));
     return 0;
 }
 
@@ -54,9 +55,10 @@ int snd_ctl_close(void *ctl) {
     return 0;
 }
 
+static __thread int asked_card; /* the card this thread asked about last: Engine reads its answer at once */
 int snd_ctl_card_info(void *ctl, void *info) {
-    (void)ctl;
     (void)info;
+    asked_card = (int)((uintptr_t)ctl - 0x171);
     return 0;
 }
 
@@ -66,6 +68,15 @@ const char *snd_ctl_card_info_get_name(const void *info) {
 }
 
 const char *snd_ctl_card_info_get_components(const void *info) {
+    /* The displays in the jog wheels (CTLSEQ_DISPLAY1 and 2 of controller-seq-fixture.c) are cards 2 and 3; Engine knows them by their USB number. */
+    static __thread char usb[16];
+    char key[32];
+    snprintf(key, sizeof key, "CTLSEQ_DISPLAY%d", asked_card - 1);
+    const char *display = asked_card > 1 ? getenv(key) : NULL, *number = display ? strrchr(display, '|') : NULL;
+    if (number) {
+        snprintf(usb, sizeof usb, "USB1cc5:%.4s", number + 1);
+        return usb;
+    }
     (void)info;
     const char *c = getenv("SBX_COMPONENTS");
     return c && *c ? c : "USB15e4:0001";

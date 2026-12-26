@@ -337,10 +337,10 @@ func TestACDJ3000NeverWaits(t *testing.T) {
 		want func(a, b []dbField) bool
 	}{
 		{1, func(a, b []dbField) bool { return a[3].text() <= b[3].text() }},
-		{4, func(a, b []dbField) bool { return a[15].n <= b[15].n && a[0].n == a[15].n && a[6].n == 0x0d04 }},
-		{5, func(a, b []dbField) bool { return a[0].n >= b[0].n && a[6].n == 0x0a04 }},
-		{0xc, func(a, b []dbField) bool { return a[11].n <= b[11].n && a[6].n == 0x0f04 }},
-		{3, func(a, b []dbField) bool { return a[5].text() <= b[5].text() && a[6].n == 0x0204 }},
+		{4, func(a, b []dbField) bool { return a[15].n <= b[15].n && a[0].n == a[15].n && a[6].n == 0x10d04 }}, // 1: an MP3 file
+		{5, func(a, b []dbField) bool { return a[0].n >= b[0].n && a[6].n == 0x10a04 }},
+		{0xc, func(a, b []dbField) bool { return a[11].n <= b[11].n && a[6].n == 0x10f04 }},
+		{3, func(a, b []dbField) bool { return a[5].text() <= b[5].text() && a[6].n == 0x10204 }},
 	} {
 		rows := list(0x1105, sorted.by, 40, 0)
 		for i := 1; i < len(rows); i++ {
@@ -364,7 +364,7 @@ func TestACDJ3000NeverWaits(t *testing.T) {
 		return rowsOf(m)
 	}
 	for _, kind := range []uint16{0x1300, 0x1500} {
-		if n := len(search(kind, "song 0")); n != 9 {
+		if n := len(search(kind, "song 0")); n != 10 { // every word anywhere, as the player itself searches: Song 10 too
 			t.Fatalf("search found %d", n)
 		}
 		if len(search(kind, "nothing like that")) != 0 || len(search(kind, "")) != 0 {
@@ -383,8 +383,18 @@ func TestACDJ3000NeverWaits(t *testing.T) {
 	if m := ask(0x2002, main, 0xdeadbeef); m.kind != 0x4000 || m.args[1].n != 0xffffffff {
 		t.Fatalf("no such song: %+v", m)
 	}
+	// The lists of the categories answer whatever a player leaves away or adds.
+	for _, kind := range []uint16{0x1001, 0x1006, 0x1007, 0x1008, 0x100a, 0x100d, 0x1010, 0x1011, 0x1012, 0x1013, 0x1014, 0x1101, 0x1106, 0x1107, 0x1108, 0x110a, 0x110d, 0x1110, 0x1111,
+		0x1112, 0x1114, 0x1201, 0x1206, 0x1208, 0x120a, 0x1214, 0x1301, 0x130a} {
+		for _, args := range [][]uint32{{main}, {main, 0}, {main, 0, 0xffffffff}, {main, 1, 2, 3, 4, 5, 6, 7, 8}} {
+			tx++
+			if m := ask(kind, args...); m.kind != 0x4000 || m.args[0].n != uint32(kind) {
+				t.Fatalf("%04x with %d fields: %+v", kind, len(args), m)
+			}
+		}
+	}
 	// Nobody knows these, in any number of fields: a list is empty, anything else is "not available".
-	for _, kind := range []uint16{0x1001, 0x1006, 0x1012, 0x10ff, 0x1fff, 0x2042, 0x2202, 0x3107, 0x30ff, 0x5000, 0xffff} {
+	for _, kind := range []uint16{0x100c, 0x1017, 0x1213, 0x10ff, 0x1fff, 0x2042, 0x2202, 0x3107, 0x30ff, 0x5000, 0xffff} {
 		for _, args := range [][]uint32{{main}, {main, 1}, {main, 1, 2, 3, 4, 5, 6, 7, 8}, {}} {
 			tx++
 			m := ask(kind, args...)
@@ -423,7 +433,7 @@ func TestACDJ3000NeverWaits(t *testing.T) {
 		_, _ = c.Write(dbMessage{tx, told, []dbField{dbNumber(main), dbNumber(0x475f)}}.bytes())
 	}
 	tx++
-	if m := ask(0x1000, main, 0, 0x05cfffff); m.kind != 0x4000 || m.args[1].n != 5 {
+	if m := ask(0x1000, main, 0, 0x05cfffff); m.kind != 0x4000 || m.args[1].n < 5 {
 		t.Fatalf("after what was only told: %+v", m)
 	}
 	// Two lists of different places on the screen, asked for before the first one's rows.
@@ -537,8 +547,8 @@ func TestACDJ3000PlaysFromAnEngineDrive(t *testing.T) {
 	if m := ask(0, 1, 0x14); m.kind != 0 || m.args[0].n != 4 {
 		t.Fatalf("who we are: %+v", m)
 	}
-	if top := rows(0x1000, 0x01010301, 0, 0x05cfffff); len(top) != 5 {
-		t.Fatalf("%d categories", len(top))
+	if top := words(rows(0x1000, 0x01010301, 0, 0x05cfffff)); top != "PLAYLIST TRACK ARTIST ALBUM BPM SEARCH" {
+		t.Fatalf("categories: %s", top)
 	}
 	lists := rows(0x1105, 0x01010301, 0, 0, 1)
 	if len(lists) != 1 || lists[0].args[3].text() != "Tonight" {

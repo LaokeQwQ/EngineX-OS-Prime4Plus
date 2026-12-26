@@ -8,7 +8,7 @@
 #   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 hpss     # fast spectral split, numpy + scipy only
 #   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive E:\   # #576: the Stems of the songs on a drive that is
 #                                                          # plugged into this PC, without a deck (-Better, -Quality high|standard,
-#                                                          # -Part 1/2, -Join F:\, -List: see drive_stems.py)
+#                                                          # -Part 1/2, -Playlists 12,15, -Join F:\, -List: see drive_stems.py)
 # Started by hand with such a drive plugged in and no argument, it asks which of the two it shall do.
 #   powershell -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -WithTunnel   # also for a unit that is somewhere else, over
 #                                                          # the internet: it shows an address (https://*.trycloudflare.com) and a password
@@ -30,6 +30,7 @@ param(
     [switch]$Better,
     [ValidateSet('', 'high', 'standard')][string]$Quality = '',
     [string]$Part = '',
+    [string]$Playlists = '', # 12,15 without quotes arrives as "12 15"
     [string]$Join = '',
     [switch]$List
 )
@@ -45,15 +46,18 @@ if (-not $Drive -and ($PSBoundParameters.Count -eq 0 -or ($PSBoundParameters.Cou
     # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always?
     $offer = Join-Path $here 'drive_stems.py'
     $asked = if (Get-Command py.exe -ErrorAction SilentlyContinue) { @(& py.exe -3 $offer --offer) } else { @(& python.exe $offer --offer) }
+    if ($LASTEXITCODE -eq 130) { exit 130 } # Ctrl+C: that is the end of all of it
     if ($asked.Count -ge 2 -and $asked[0] -eq '--drive') {
         $Drive = $asked[1]
         if ($asked -contains '--better') { $Better = [switch]$true }
+        $at = [array]::IndexOf($asked, '--playlists')
+        if ($at -ge 2) { $Playlists = $asked[$at + 1] }
         $Switch = [switch]$false
         $Backend = 'demucs'
     }
 }
 if ($Drive -and $Backend -notin 'auto', 'demucs', 'htdemucs') { throw "Stems for a drive are made with demucs, not with $Backend" }
-if (-not $Drive -and ($Better -or $Quality -or $Part -or $Join -or $List)) { throw '-Better, -Quality, -Part, -Join and -List need -Drive' }
+if (-not $Drive -and ($Better -or $Quality -or $Part -or $Playlists -or $Join -or $List)) { throw '-Better, -Quality, -Part, -Playlists, -Join and -List need -Drive' }
 if ($Drive) { $Backend = 'demucs' }
 if ($Switch) {
     $modeFile = Join-Path $home_ 'mode.conf'
@@ -251,6 +255,7 @@ if ($Drive) { # #576: this PC alone, for the drive; the decks are not asked, and
     if ($Better) { $driveArgs += '--better' }
     if ($Quality) { $driveArgs += @('--quality', $Quality) }
     if ($Part) { $driveArgs += @('--part', $Part) }
+    if ($Playlists) { $driveArgs += @('--playlists', $Playlists) }
     if ($Join) { $driveArgs += @('--join', $Join) }
     if ($List) { $driveArgs += '--list' }
     & $py @driveArgs

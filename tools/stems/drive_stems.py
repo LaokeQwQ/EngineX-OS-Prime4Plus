@@ -3,6 +3,7 @@
 
   drive_stems.py --drive /Volumes/STICK               makes the Stems of every song that has none
   drive_stems.py --drive E:\\ --better                 also new High ones for songs that have other Stems
+  drive_stems.py --drive /Volumes/STICK --playlists 12,15   only the songs of these playlists (--list says their numbers)
   drive_stems.py --drive /Volumes/STICK --part 1/2    half of the songs; another computer takes --part 2/2
   drive_stems.py --drive /Volumes/STICK --join /Volumes/COPY    copies the Stems that another drive with the same library has and this one lacks
   drive_stems.py --drive /Volumes/STICK --list        only says what there is to do
@@ -30,6 +31,7 @@ import io
 import json
 import os
 import queue
+import re
 import select
 import signal
 import sqlite3
@@ -108,8 +110,13 @@ def drive_name(drive):
 
 
 class Song:
-    def __init__(self, title, path, name, seconds):
-        self.title, self.path, self.name, self.seconds = title, path, name, seconds
+    def __init__(self, title, path, name, seconds, row=0):
+        self.title, self.path, self.name, self.seconds, self.rows = title, path, name, seconds, {row}
+
+
+class Playlist:
+    def __init__(self, id_, path, rows):
+        self.id, self.path, self.rows = id_, path, rows  # its number in the library, its name with those above it, the rows of its songs and of those below it
 
 
 def find_file(path):
@@ -176,11 +183,67 @@ def songs_of(lib):
         name = '%d %s.stems' % ((origin, origin_uuid) if origin > 0 and origin_uuid else (id_, uuid))
         if any(c in name for c in '/\\') or any(ord(c) < 32 for c in name):
             continue
-        s = Song(' - '.join(x for x in (artist.strip(), title.strip()) if x) or os.path.basename(path), path, name, float(seconds or 0))
+        s = Song(' - '.join(x for x in (artist.strip(), title.strip()) if x) or os.path.basename(path), path, name, float(seconds or 0), id_)
         had = songs.setdefault(name.lower(), s)
+        had.rows.add(id_)
         if had is not s and had.path != s.path:
             had.path = None  # two songs under one name: nobody can say whose Stems these would be
     return list(songs.values()), uuid
+
+
+def playlists_of(lib):
+    """The library's playlists that have songs, in the unit's order, a list before those below it. A list names a song by its number here or, when Engine DJ
+    exported it, by the one it has there (pkg/analyzer/playlist.go)."""
+    try:
+        with contextlib.closing(open_library(lib)) as db:
+            uuid = number_of(db)
+            lists = db.execute("SELECT id, IFNULL(title, ''), IFNULL(parentListId, 0), IFNULL(nextListId, 0) FROM Playlist WHERE id > 0 ORDER BY id").fetchall()
+            tracks = db.execute("SELECT id, LOWER(TRIM(IFNULL(originDatabaseUuid, ''))), IFNULL(originTrackId, 0) FROM Track").fetchall()
+            songs = db.execute("SELECT listId, LOWER(TRIM(IFNULL(databaseUuid, ''))), IFNULL(trackId, 0) FROM PlaylistEntity").fetchall()
+    except sqlite3.Error:
+        return []
+    here, came = {t[0] for t in tracks}, {}
+    for id_, *origin in tracks:
+        came[tuple(origin)] = None if tuple(origin) in came else id_  # two songs from one: nobody can say which is meant
+    own, below, names, out = {}, {}, {}, []
+    for id_, of, track in songs:
+        row = (track if track in here else None) if of in ('', uuid) else came.get((of, track))
+        if row:
+            own.setdefault(id_, set()).add(row)
+    for id_, title, parent, following in lists:
+        names[id_] = title.strip() or 'Playlist %d' % id_
+        below.setdefault(parent, {})[id_] = following
+
+    def walk(parent, path, depth=0):
+        chain = below.pop(parent, {}) if depth < 50 else {}  # each list names the next one of its folder; popped: a library whose lists lie in each other has an end, too
+        behind, order = set(chain.values()), {}
+        at = next((i for i in chain if i not in behind), None)
+        while at in chain and at not in order:
+            order[at], at = True, chain[at]
+        rows = set()
+        for i in [*order, *(i for i in chain if i not in order)]:
+            one = Playlist(i, path + names[i], own.get(i, set()))
+            out.append(one)
+            one.rows = one.rows | walk(i, one.path + ' / ', depth + 1)
+            rows |= one.rows
+        return rows
+    walk(0, '')
+    return [x for x in out if x.rows]
+
+
+def counter(songs):
+    """How many of these songs do some rows of the library name? (A library may have hundreds of playlists and 20,000 songs.)"""
+    at = {r: i for i, s in enumerate(songs) for r in s.rows}
+    return lambda rows: len({at[r] for r in rows if r in at})
+
+
+def rows_in(lib, numbers):
+    """The playlists with these numbers, and the rows of their songs."""
+    there = {x.id: x for x in playlists_of(lib)}
+    for n in numbers:
+        if n not in there:
+            raise Stop('There is no playlist with the number %d and songs in it on this drive. --list says the numbers.' % n)
+    return [there[n] for n in numbers], set().union(*(there[n].rows for n in numbers))
 
 
 def on_drive(lib, path):
@@ -263,10 +326,10 @@ def is_high(lib, name, there, made):
         return False
 
 
-def wanted(songs, lib, better=False, part=(1, 1)):
-    """What there is to do: songs without Stems first, then (better) those whose Stems are not High ones of a computer."""
+def wanted(songs, lib, better=False, part=(1, 1), rows=None):
+    """What there is to do: songs without Stems first, then (better) those whose Stems are not High ones of a computer. rows: only these of the library."""
     there, made = stems_there(lib)
-    mine = [s for s in songs if int(hashlib.sha256(s.name.lower().encode()).hexdigest(), 16) % part[1] == part[0] - 1]
+    mine = [s for s in songs if (rows is None or s.rows & rows) and int(hashlib.sha256(s.name.lower().encode()).hexdigest(), 16) % part[1] == part[0] - 1]
     none = [s for s in mine if s.name.lower() not in there]
     other = [s for s in mine if s.name.lower() in there and not is_high(lib, s.name.lower(), there, made)]
     return none, other if better else [], len(other)
@@ -552,23 +615,24 @@ def say(*words):
     print(*words, flush=True)
 
 
-def run(drive, high, better=False, part=(1, 1), maker=None):
+def run(drive, high, better=False, part=(1, 1), maker=None, playlists=()):
     """Makes what is wanted. Returns (made, {reason: [title]})."""
     lib = library_of(drive)
     if not lib:
         raise Stop(no_library(drive))
     with alone(lib):
-        return make_all(lib, high, better, part, maker)
+        return make_all(lib, high, better, part, maker, playlists)
 
 
 HOW_TO_HIGH = 'Start the helper once with --high-quality (-HighQuality on Windows).'
 
 
-def make_all(lib, high, better, part, maker):
+def make_all(lib, high, better, part, maker, playlists=()):
     songs, uuid = songs_of(lib)
+    some, rows = rows_in(lib, playlists) if playlists else ([], None)
     if better and not high:
         raise Stop('Better Stems need the High quality on this computer. ' + HOW_TO_HIGH)
-    none, other, _ = wanted(songs, lib, better, part)
+    none, other, _ = wanted(songs, lib, better, part, rows)
     todo = none + other
     ours = our_folder(lib)
     if not todo:
@@ -583,7 +647,9 @@ def make_all(lib, high, better, part, maker):
         os.remove(os.path.join(ours, 'made.part'))
     except OSError as e:
         raise Stop('This computer cannot write to the drive (%s). A Mac cannot write to NTFS; a card may be locked.' % (e.strerror or e))
-    say('%s of %d without Stems%s.' % (count(len(none)), len(songs), ', %d with others that become High ones' % len(other) if other else '') +
+    if some:
+        say('Only the songs of %s: %s.' % (count(len(some), 'playlist'), '; '.join(x.path for x in some)))
+    say('%s of %d without Stems%s.' % (count(len(none)), counter(songs)(rows) if some else len(songs), ', %d with others that become High ones' % len(other) if other else '') +
         (' This is part %d of %d.' % part if part[1] > 1 else ''))
     say('Quality: %s. Stop with Ctrl+C whenever you like: what is finished stays, and the next start goes on from there.' % ('High' if high else 'Standard'))
     maker = maker or Maker(high)
@@ -868,12 +934,83 @@ def answer(seconds):
                 raise KeyboardInterrupt
             line, end = line[:-1] if c == '\b' else line + c, time.monotonic() + seconds
         return None
-    return sys.stdin.readline() if select.select([sys.stdin], [], [], seconds)[0] else None
+    line, end = b'', time.monotonic() + seconds
+    while select.select([sys.stdin], [], [], max(0.0, end - time.monotonic()))[0]:
+        c = os.read(sys.stdin.fileno(), 1)  # not readline: it would keep the next answer for itself when somebody types ahead
+        if c in (b'', b'\n'):
+            return line.decode(errors='replace')
+        line += c
+    return None
 
 
 def high_file():
     """Remembers that High is installed here: to ask the model itself takes many seconds, too long for a question."""
     return os.path.join(os.environ.get('ENGINEX_STEMS_HOME') or os.path.join(os.path.expanduser('~'), '.enginex-stems'), 'high.ok')
+
+
+def numbers(text, most):
+    """[1, 3, 4, 5] of "1, 3-5", or None where it is anything else."""
+    out = {}
+    for x in re.split(r'[\s,;]+', re.sub(r'\s*-\s*', '-', text.strip())):
+        m = re.fullmatch(r'(\d{1,6})(?:-(\d{1,6}))?', x)
+        if not m or not 1 <= int(m[1]) <= int(m[2] or m[1]) <= most:
+            return None
+        out.update(dict.fromkeys(range(int(m[1]), int(m[2] or m[1]) + 1)))
+    return list(out)
+
+
+def which(lib, todo, wait):
+    """All songs of the drive, or only some playlists? Returns the playlists' numbers in the library; none: all songs."""
+    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
+    have = counter(todo)
+    lists = [(x, have(x.rows)) for x in playlists_of(lib)]
+    lists = [x for x in lists if x[1]]
+    if not lists:
+        return []
+    a = choose('\nWhich songs?\n  [1] All of them: %s\n  [2] Only some playlists' % count(len(todo)), 2, wait)
+    if a != 2:
+        err('' if a else '\nNo answer: all songs.')
+        return []
+    same = lambda x: unicodedata.normalize('NFC', x).casefold()
+    shown, told = range(len(lists)), set()
+    while True:
+        err('')
+        for i in shown:
+            err('  [%d] %s: %s' % (i + 1, lists[i][0].path, count(lists[i][1])))
+        err('Type the numbers, for example 1,3-5. A part of a name shows only the playlists with that name. Enter alone takes all songs.\nPlaylists: ', end='')
+        a = answer(24 * 3600.0)
+        if a is None or not a.strip():
+            return []
+        got = numbers(a, len(lists))
+        called = [i for i, (x, _) in enumerate(lists) if same(a.strip()) in (same(x.path), same(x.path.rpartition(' / ')[2])) and i + 1 not in (got or ())]
+        if got and called and a.strip() not in told:  # a list called "3", and the third one of these
+            told.add(a.strip())
+            err('A playlist is called "%s", and that is a number here, too. Type the number in front of the one you mean.' % a.strip())
+            shown = sorted({i - 1 for i in got} | set(called))
+            continue
+        if got:
+            rows = set().union(*(lists[i - 1][0].rows for i in got))
+            err('%s: %s.' % ('; '.join(lists[i - 1][0].path for i in got), count(have(rows))))
+            return [lists[i - 1][0].id for i in got]
+        shown = [i for i, (x, _) in enumerate(lists) if same(a.strip()) in same(x.path)]
+        if not shown:
+            err('No playlist is called that.')
+            shown = range(len(lists))
+
+
+def choose(question, most, wait):
+    """One of the numbers 1 to most; Enter alone is 1; None when nobody answers."""
+    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
+    err(question)
+    while True:
+        err('Choose [1]: ', end='')
+        a = answer(wait)
+        if a is None:
+            return None
+        a = a.strip() or '1'
+        if a.isdecimal() and 1 <= int(a) <= most:
+            return int(a)
+        err('Type a number from 1 to %d.' % most)
 
 
 def offer(wait=60.0):
@@ -882,29 +1019,24 @@ def offer(wait=60.0):
     for d in drives():
         try:
             lib = library_of(d)
-            none, _, other = wanted(songs_of(lib)[0], lib)
+            none, others, other = wanted(songs_of(lib)[0], lib, better=high)
         except (Stop, OSError):
             continue
         if none:
-            ways.append(('Make Stems for the drive "%s" here, without a unit: %s without Stems' % (drive_name(d), count(len(none))), ['--drive', d]))
+            ways.append(('Make Stems for the drive "%s" here, without a unit: %s without Stems' % (drive_name(d), count(len(none))), ['--drive', d], lib, none))
         if other and high:
             ways.append(('Make better Stems (High) for the drive "%s": %s%s with other Stems' % (drive_name(d), '%d without and ' % len(none) if none else '',
-                                                                                             count(other)), ['--drive', d, '--better']))
+                                                                                             count(other)), ['--drive', d, '--better'], lib, none + others))
     if not ways:
         return
-    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
-    err('\nA drive with an Engine library is plugged into this computer.')
-    for i, (words, _) in enumerate(ways, 1):
-        err('  [%d] %s' % (i, words))
-    err('  [%d] Help the units in the network, as always' % (len(ways) + 1))
-    err('Choose [1]: ', end='')
-    a = answer(wait)
+    a = choose('\nA drive with an Engine library is plugged into this computer.\n' + ''.join('  [%d] %s\n' % (i, way[0]) for i, way in enumerate(ways, 1)) +
+               '  [%d] Help the units in the network, as always' % (len(ways) + 1), len(ways) + 1, wait)
     if a is None:
-        err('\nNo answer: helping the units in the network.')
-        return
-    a = a.strip() or '1'
-    if a.isdigit() and 1 <= int(a) <= len(ways):
-        print('\n'.join(ways[int(a) - 1][1]))
+        print('\nNo answer: helping the units in the network.', file=sys.stderr, flush=True)
+    elif a <= len(ways):
+        _, words, lib, todo = ways[a - 1]
+        some = which(lib, todo, wait)
+        print('\n'.join(words + (['--playlists', ','.join(map(str, some))] if some else [])))
 
 
 def main(argv=None):
@@ -913,6 +1045,7 @@ def main(argv=None):
     p.add_argument('--better', action='store_true', help='also make High Stems for songs that have other ones')
     p.add_argument('--quality', choices=('high', 'standard'), help='default: High when it is installed on this computer')
     p.add_argument('--part', default='1/1', metavar='N/OF', help='only this share of the songs, e.g. 1/2')
+    p.add_argument('--playlists', metavar='NUMBERS', help='only the songs of these playlists and of those below them, e.g. 12,15 (--list says the numbers)')
     p.add_argument('--join', metavar='DRIVE', help='copy the Stems that this other drive with the same library has')
     p.add_argument('--list', action='store_true', help='say what there is to do, and make nothing')
     p.add_argument('--offer', action='store_true', help=argparse.SUPPRESS)
@@ -923,7 +1056,11 @@ def main(argv=None):
         if hasattr(f, 'reconfigure'):
             f.reconfigure(errors='replace')  # a title that this console has no letters for
     if a.offer:
-        offer()
+        try:
+            offer()
+        except KeyboardInterrupt:  # the launcher ends with us: nobody who stopped it wants a helper for the network instead
+            print('\nStopped.', file=sys.stderr)
+            return 130
         return 0
     if a.songs or a.songs_check:
         sys.path.insert(0, HERE)
@@ -941,6 +1078,10 @@ def main(argv=None):
             raise ValueError
     except ValueError:
         p.error('--part: a share like 1/2')
+    playlists = [x for x in re.split(r'[\s,;]+', a.playlists or '') if x]
+    if a.playlists is not None and not (playlists and all(x.isdecimal() for x in playlists)):
+        p.error('--playlists: numbers like 12,15; --list says them')
+    playlists = list(dict.fromkeys(map(int, playlists)))
     if not a.drive:
         there = drives()
         if len(there) != 1:
@@ -957,8 +1098,14 @@ def main(argv=None):
             if not lib:
                 raise Stop(no_library(a.drive))
             songs, _ = songs_of(lib)
-            none, _, other = wanted(songs, lib, part=part)
-            say('%s: %s, %d without Stems, %d with Stems that a unit or Engine DJ made, or in Standard quality.' % (drive_name(a.drive), count(len(songs)), len(none), other))
+            none, _, other = wanted(songs, lib, part=part, rows=rows_in(lib, playlists)[1] if playlists else None)
+            lists, have, lack = [] if playlists else playlists_of(lib), counter(songs), counter(none)
+            say('%s: %s%s, %d without Stems, %d with Stems that a unit or Engine DJ made, or in Standard quality.' % (
+                drive_name(a.drive), count(have(rows_in(lib, playlists)[1]) if playlists else len(songs)), ' in these playlists' if playlists else '', len(none), other))
+            if lists:
+                say('Playlists, with the numbers for --playlists:')
+            for x in lists:
+                say('%7d  %s: %s, %d without Stems' % (x.id, x.path, count(have(x.rows)), lack(x.rows)))
             return 0
         signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         sys.path.insert(0, HERE)
@@ -973,7 +1120,7 @@ def main(argv=None):
             with contextlib.suppress(OSError):
                 open(high_file(), 'w').close()
         held = awake()  # noqa: F841  (kept until the end)
-        made, left_out = run(a.drive, high, a.better, part)
+        made, left_out = run(a.drive, high, a.better, part, playlists=playlists)
     except Stop as e:
         say(e)
         return 1
@@ -981,7 +1128,7 @@ def main(argv=None):
         say('Stopped.')
         return 1
     say()
-    say('Ready: %s made.' % count(made) if made or left_out else 'Nothing to do: every song on this drive has Stems.')
+    say('Ready: %s made.' % count(made) if made or left_out else 'Nothing to do: every song %s has Stems.' % ('in these playlists' if playlists else 'on this drive'))
     if left_out:
         say('Left out: %s' % count(sum(map(len, left_out.values()))))
         for why, titles in sorted(left_out.items(), key=lambda x: -len(x[1])):

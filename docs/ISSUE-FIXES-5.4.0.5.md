@@ -232,6 +232,28 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r9: #506, a needle put down near its old place** | `tools/dvs/dvs_decoder.c` | 1328 | `8776b3489` | ten needle drops two seconds beside the old place |
 | **r9: #333, quick changes of record at the microphone inputs** | `tools/dvs/dvs_decoder.c` | 1329 | `649498bae` | a Traktor MK2 and a Serato record in quick turn on Deck 2 |
 | **r9: #583, the sampler on two linked players** | `tools/ui-mod/build_packs.py` (`scSamplerOutput`) | 1330 | `a96912479` | `Show Linked Player` on: a sample from each player with Layer A and with Layer B |
+| **r10: #584, the cover of a new song is lost after the first load** | `tools/ui-mod/track_turns.h` | 1331 | `ec087a8c8`, `418dfc9a4` | twenty new songs with 3000 x 3000 covers, loaded twice |
+| **r10: #584, covers that are a PNG** | `pkg/webui/tidal_gateway.go` | 1332 | `b191ea6cc`, `418dfc9a4` | ten NetEase songs, cover on the jog wheel |
+| **r10: #584, covers that were lost before come back** | `pkg/dbhealer/lost_covers.go`, `pkg/webui/lost_covers.go` | 1333 | `b211c03ba`, `50e1f3b56` | the stick with lost covers, plugged in twice |
+| **r10: #583, a player answers all of an X1800's / X1850's questions with `Show Linked Player` on** | `tools/ui-mod/engine_ui_hook.c` (`layer_colours`) | 1334 | `14f797524` | two players and an X1850, tried by its owner with `test-583-2` and `test-583-3` |
+| **r10: #583, the unit's log says how far the player and the mixer have come** | `tools/ui-mod/build_packs.py`, `pkg/webui/logs_export.go` | 1335 | `6bc4b52a5` | - |
+| **r10: #583, the mixer hears tempo, play, loop and beat of the player's own two layers** | `tools/ui-mod/engine_ui_hook.c` (`mixer_question`, `mixer_beat`) | 1336 | `99ca32f32`, `c955ae37e`, `afd4d70b0` | an effect of the mixer that follows the tempo, on each of the four channels |
+| **r10: #578, Glide at 10 and 15 BPM per bar, 4 / 8 / 16 bars for the way back after an Auto Mix** | `tools/ui-mod/build_packs.py`, `tools/ui-mod/auto_mix.qml`, `pkg/webui/auto_mix.go`, `pkg/webui/ui_settings.go` | 1337 | `7dd6ebeac`, `8371ee56c`, `8e736f1d6` | two songs 20 BPM apart, 4 bars |
+| **r10: #582, Shift + an arrow in the Stems pads with one echo** | `tools/ui-mod/stem_fx.h`, `engine_ui_hook.c`, `build_packs.py` | 1338 | `ae796eb04` | Shift + left and Shift + right with Stems FX Pads on |
+| **r10: #513, #582, a plain arrow in time on a slow drive** | `tools/ui-mod/engine_ui_hook.c` | 1339 | `5b2ebb2a0` | left arrow on a slow stick |
+| **r10: #585, On Air Mode: the platter has the deck's colour from a fifth of the fader's way on** | `tools/ui-mod/engine_ui_hook.c` (`install_on_air`), `tools/ui-mod/hook_features.h`, `pkg/webui/hook_features.go`, `pkg/webui/index.html` | 1340 | `f98710082` | the light on a G2; a player with a real mixer |
+| **r10: discussion 554, Stems of a drive for only some playlists** | `tools/stems/drive_stems.py`, `run-home-worker.sh`, `run-home-worker.ps1` | 1341 | `7195b00e0`, `8e736f1d6` | two playlists of a card, then the rest |
+| **r10: #579, the library of a CDJ that plays is read once** | `pkg/prolink/media.go`, `nfs_read.go` | 1342 | `c14292864`, `bb39eae22` | a CDJ with some thousand songs plays beside the unit |
+| **r10: #579, the length of a song on a CDJ-3000's deck** | `pkg/prolink/prolink.go` | 1343 | `4c595e1b4` | the whole waveform of the CDJ's deck fits |
+| **r10: #579, a CDJ browses the unit by the categories of the stick** | `pkg/prolink/dbcategories.go`, `dbsession.go`, `pkg/rekordbox/pdb.go` | 1344 | `337aa64c5`, `e2de2882b` | the same categories as in the CDJ's own port |
+| **r10: #579, stars, year, bit rate and day of an Engine library on a CDJ** | `pkg/prolink/engine_bridge.go` | 1345 | `8859533e8`, `2dd8eafb1` | three stars given on the unit, seen on the CDJ |
+| **r10: #506, less work for the same sound on the 32-bit models** | `tools/ui-mod/lean_mix.h`, `tools/ui-mod/engine_ui_hook.c` | 1346 | `842f8863e`, `6cb2b3699`, `635bfdbff`, `a11743dfd` | an hour with two records on a PRIME 4 |
+| **r10: #506, the record service built for the decks' processor** | `tools/dvs/build.sh` | 1347 | `4f6ac6df5` | - |
+| **r10: discussion 567, the stars of a rekordbox stick** | `pkg/enginedb/library.go`, `pkg/bridge/stars.go`, `pkg/bridge/mount.go`, `pkg/dbhealer/stars.go` | 1348 | `32bf57bcb`, `9ad9fb595`, `9be81b5f3` | the owner of the two SC6000 with their own stick |
+| **r10: #506, a held record's first beat is whole, SLIP goes on underneath (discussion 565)** | `tools/ui-mod/engine_ui_hook.c`, `tools/ui-mod/dvs_motion.h`, `tools/ui-mod/dvs_rt.h`, `tools/dvs/dvsd.c`, `tools/ui-mod/build_packs.py` | 1349 | `20ffab16a` | hold the record 5 to 60 s at the first beat, with and without SLIP; the deck's own controls meanwhile |
+| **r10: #506, songs in quick succession are heard at once** | `tools/ui-mod/build_packs.py` (`scDvsSongGone`) | 1350 | `1a0540545` | ten LOADs in a row while the record runs |
+| **r10: #506, Track start keeps its mark when the needle slides, and does not go by one late reading** | `tools/ui-mod/build_packs.py` (`scDvsRecordIs`, `scDvsPlaced`, `scDvsWaits`) | 1351, 1352 | `4e1873d6d` | needle to and fro over the first grooves; ten drops before the beginning |
+| **r10: #579, MASTER both ways beside a CDJ-3000** | `pkg/prolink/export.go`, `export_song.go`, `prolink.go`, `pkg/webui/prolink.go`, `shadow.go` | 1353, 1354, 1355, 1356 | `c8d6b365f`, `01d39a80e`, `f31be5081`, `d8ae0f609`, `21001e3db` | a real CDJ-3000 beside the unit: MASTER both ways, BEAT SYNC on the CDJ. SYNC on our deck does not follow a CDJ yet |
 
 ## 1b. Deferred to the next update
 
@@ -2039,3 +2061,69 @@ No real unit has run r9 as a whole before its release. Regression checklist walk
 ### 14.6 Issues
 
 Closed with the release, each with an answer to its reporter: `#583` (preview, sampler and channels with an X1850) and `#577` (confirmed by the owner of a real SC LIVE 2: a USB hub with a network socket links it with rekordbox; repaired in r6). Answered and open: `#506` (the drop-outs with two records). Answered in the discussions: 554 and 555 (two turntables: take r9), 565 (records). Open, for the version after it: `#578` and `#582` (the maintainer said yes), `#584` (covers after a second LOAD), `#585` (On Air, a wish). Open: `#571`, `#579`, `#333` (wait for a word from a real unit).
+
+## 15. Re-release `v5.4.0.5-r10`
+
+- **Published**: 2026-12-26 10:28 UTC, <https://github.com/Cd1s/EngineX-OS/releases/tag/v5.4.0.5-r10>, titled "EngineX OS 5.4.0.5 r10", Latest; tag `v5.4.0.5-r10` = commit `306799f2d6202a84294104e3c5358f3777554be7`. 23 assets; every digest equals the build output; the list downloaded from the Release verifies with the release key and is refused under another tag; `releases/latest` answers `v5.4.0.5-r10`. `v5.4.0.5` (tag unchanged) gets the same 23 files with `--clobber` and a note at the top of its notes, and is not Latest; `v5.4.0.5-r2` to `v5.4.0.5-r9` keep their own files.
+- **Why**: an original CDJ-3000 beside a unit (the maintainer's wish of 2026-12-26: the lists a CDJ gets from our unit, and our unit that read a playing CDJ without an end); wishes of users the maintainer said yes to (`#582` one echo for all parts an arrow takes out, `#585` the platter's colour in On Air Mode, `#578` 10 and 15 BPM per bar and a shorter way back after Auto Mix, discussion 554 chosen playlists when a computer makes the Stems of a drive); and faults: two SC6000M whose X1850 gave no channels with `Show Linked Player` on and heard the tempo of the wrong layer (`#583`), covers of new songs that the official software loses (`#584`), the stars of a rekordbox stick that were never shown (discussion 567).
+- **Release tag**: `v5.4.0.5-r10` (release-workflow section 0 "-rN": version, file names, `version.txt` and About stay `5.4.0.5`; a deck on `v5.4.0.5` or `-r2` to `-r9` sees `v5.4.0.5-r10` as newer, is not offered it again once installed, and still sees the next version).
+- **Build commits**: images and installer packages from `306799f2d6202a84294104e3c5358f3777554be7`, a fresh worktree, `RELEASE_TAG=v5.4.0.5-r10` right before `build-release.sh 5.4.0.5 ... none ...`, then `build-installer.sh`, signed last with `sign-release.sh`.
+- **Rollback point**: `v5.4.0.5-r9`, tag commit `5980fcee5` and its images as published on 2026-12-26.
+- **Parts of it were out before**: `test-583-2` and `test-583-3`, pre-releases with the SC6000 group's image (r9 and the repairs of `#583`), for the owner of the X1850.
+
+### 15.1 Scope
+
+Rows marked "r10:" in section 1 and checklist rows 1331 to 1356.
+
+### 15.2 Verification
+
+- **Every change in this version was read by a second reader of another model family** who had not written it. What they found was repaired before the build or answered with a measurement.
+- GitHub's machines ran every test on the build commit, x86 in six parts ([x86](https://github.com/Cd1s/EngineX-OS/actions/runs/51927468248)) and ARM in three ([ARM](https://github.com/Cd1s/EngineX-OS/actions/runs/51927468194)): all green. Our ARM machines ran everything that needs the official Engine programs and their files, and all Python tests, on the state before the last small CDJ repairs: all passed, two of them only when they ran alone (time limits on a busy machine). The tests of the sound thread ran once more alone: no block of sound came too late.
+
+### 15.3 Upgrade gates (`v5.4.0.5-r9` images -> `v5.4.0.5-r10`)
+
+Old images: `v5.4.0.5-r9`; `GATE_RELEASE_TAG=v5.4.0.5-r10`, `GATE_DEEMIXD_LAZY=1`. New images: the published set.
+
+| Gate | Exit | PASS | FAIL | WARN | Patches / DSP | Refusals | Time |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| SC5000 JP07 | 0 | 226 | 0 | 0 | 24 / 21 | 5 / 5 | 350 s |
+| SC6000 JP13 | 0 | 210 | 0 | 0 | 24 / 21 | 5 / 5 | 343 s |
+| PRIME 4 JC11 | 0 | 226 | 0 | 0 | 34 / 21 | 5 / 5 | 407 s |
+| SC LIVE 4 JP21 | 0 | 222 | 0 | 0 | 36 / 21 | 5 / 5 | 418 s |
+| PRIME 4+ JC11S | 0 | 222 | 0 | 0 | 36 / 21 | 5 / 5 | 415 s |
+| PRIME 4 G2 JP24 | 0 | 219 | 0 | 0 | 28 / 21 | 5 / 5 | 432 s |
+| SYSTEM ONE RMZ2 | 0 | 219 | 0 | 0 | 28 / 21 | 5 / 5 | 374 s |
+
+### 15.4 Artifacts SHA-256 (`v5.4.0.5-r10`, 20 artifacts + `RELEASE-TAG.txt`)
+
+| File | SHA-256 |
+| --- | --- |
+| `MIXSTREAMPRO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-NH08-Update.img` | `ebfab3aac786c68fc55c90a38fc13159c969e30927e825d9b70e5d4bc8444822` |
+| `MIXSTREAMPROGO-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Go-NH10-Update.img` | `7fb40c1d0425bebbcb182b4ca1cc9ca7edcf6767e317daae1fc60c064b245565` |
+| `MIXSTREAMPROPLUS-5.4.0.5-EngineX-OS-Numark-Mixstream-Pro-Plus-NH08S-Update.img` | `d2bb12a294c2c57c2c03a6380605eb11452367c120db4ad41081e514c3479155` |
+| `PRIME2-5.4.0.5-EngineX-OS-Denon-PRIME-2-JC16-Update.img` | `ebfab3aac786c68fc55c90a38fc13159c969e30927e825d9b70e5d4bc8444822` |
+| `PRIME4-5.4.0.5-EngineX-OS-Denon-PRIME-4-JC11-Update.img` | `ebfab3aac786c68fc55c90a38fc13159c969e30927e825d9b70e5d4bc8444822` |
+| `PRIME4G2-5.4.0.5-EngineX-OS-Denon-PRIME-4-G2-JP24-Update.img` | `281e58da33613081afa448f9509f2c79cec6a5f5babec64d263af924273b21a2` |
+| `PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img` | `116eec7e158954ead0051345631fe8aefff6e09b7c38d6ff5ce2add7f980ecc8` |
+| `PRIMEGO-5.4.0.5-EngineX-OS-Denon-PRIME-GO-JP11-Update.img` | `7a5b9e7698bba1daf7ad4f5579f3ea1eaa3760f30b1ee0bd90118ada79e05e85` |
+| `PRIMEGOPLUS-5.4.0.5-EngineX-OS-Denon-PRIME-GO-Plus-JP11S-Update.img` | `b0843c6a99aeb904f07cd77afb4483256966ba5304b9c90a2e6b9eef8d7c79cf` |
+| `SC5000-5.4.0.5-EngineX-OS-Denon-SC5000-Prime-JP07-Update.img` | `7a5b9e7698bba1daf7ad4f5579f3ea1eaa3760f30b1ee0bd90118ada79e05e85` |
+| `SC5000M-5.4.0.5-EngineX-OS-Denon-SC5000M-Prime-JP08-Update.img` | `7a5b9e7698bba1daf7ad4f5579f3ea1eaa3760f30b1ee0bd90118ada79e05e85` |
+| `SC6000-5.4.0.5-EngineX-OS-Denon-SC6000-Prime-JP13-Update.img` | `c924f75f99e1cfa6708793b1bd53a654aceee29d6f1f276fb3c2ccfebe1bfd27` |
+| `SC6000M-5.4.0.5-EngineX-OS-Denon-SC6000M-Prime-JP14-Update.img` | `c924f75f99e1cfa6708793b1bd53a654aceee29d6f1f276fb3c2ccfebe1bfd27` |
+| `SCLIVE2-5.4.0.5-EngineX-OS-Denon-SC-LIVE-2-JP20-Update.img` | `9547772854473c56a0055084b1139a0b5f8ee524d333a0228c2e3e262bd0c9c4` |
+| `SCLIVE4-5.4.0.5-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img` | `d26ceac01af737e34b984611490721b9f16ce363424de94e7819baaebec719ac` |
+| `SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img` | `1452a11a239635a7224576d03eb4105dcf6008c1b41ff56025128b80b25815b9` |
+| `EngineX-Installer-5.4.0.5-linux-amd64.tar.gz` | `edf321af9ab48061d6422e56d4efd72dbe8f19c05d4bfaf4b25dddb1b3f78113` |
+| `EngineX-Installer-5.4.0.5-macos-amd64.zip` | `9d7f4d04e216f9398dd162e25c9f1240070733ea2ff9ac1d61e1aec57cd8adfe` |
+| `EngineX-Installer-5.4.0.5-macos-arm64.zip` | `e15124c0ee1660c0ade89683ad219f048a4d8e11cdfcc6edec1dfcfc5ce5bf0a` |
+| `EngineX-Installer-5.4.0.5-windows-amd64.zip` | `0f3c854fee18df41767aab36f731edb1cabaebb0c0d55afc164742a655c1c430` |
+| `RELEASE-TAG.txt` | `cc5641160aeae1607c6884056b8ed8550229b89c6145432eb3b69bc97da15891` |
+
+### 15.5 Real-deck impact and regression checklist walk
+
+No real unit has run r10 as a whole before its release. Regression checklist walk: every row with an automated test is covered by the suites and the seven gates above; the deck's own steps are owed. First on the list: an original CDJ-3000 beside a unit (`#579`), two players with an X1850 (`#583`), a rekordbox stick with stars.
+
+### 15.6 Issues
+
+Closed with the release, each with an answer to its reporter: `#578` (10 and 15 BPM per bar, 4, 8 or 16 bars back), `#582` (one echo for all parts an arrow takes out) and `#585` (the platter's colour in On Air Mode). Answered and open until their owners have tried it: `#583` (the channels of an X1850 with `Show Linked Player` on), `#584` (covers after a second LOAD), `#579` (a CDJ-3000 beside a unit; SYNC on our deck does not follow it yet). Answered in the discussions: 554 (chosen playlists, two turntables on an SC LIVE 4), 565 (records and SLIP on a real PRIME 4), 567 (stars). Open: `#506` (short drop-outs; a record on Deck 4 that stayed unknown for nine minutes on 2026-12-26 with r9, cause not known), `#333`, `#571` (wait for a word from a real unit).

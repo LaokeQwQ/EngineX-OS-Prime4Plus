@@ -457,7 +457,9 @@ type shadowState struct {
 	own            []deckState
 	ownMaster      bool
 	ownMasterDeck  int
-	ownMasterPress int
+	ownPresses     [5]int               // MASTER presses on each deck, as the newest post has them
+	ownPressed     int                  // the deck that MASTER was pressed on and that is not Engine's master yet
+	ownPressedAt   time.Time            // when
 	unit           linkUnit             // what the other players hear of this unit in the Stock layout (link_unit.go)
 	ownAt          time.Time            // the newest post or alive ping
 	ownExport      prolink.ExportDeck   // what the newest post told the Pro DJ Link export
@@ -901,10 +903,15 @@ func (s *Server) respondDeckOK(w http.ResponseWriter) {
 // decksPost takes this deck's own decks from its QML (loopback only: /v1/).
 func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	var decks []deckState
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&decks); err != nil {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err == nil {
+		err = json.Unmarshal(body, &decks)
+	}
+	if err != nil {
 		fail(w, 400, err)
 		return
 	}
+	counted := bytes.Contains(body, []byte(`"masterPress"`)) // this screen says how often MASTER was pressed on each deck
 	link := normalizeLinkUUID(r.Header.Get("X-EngineX-Link"))
 	if link == "" {
 		for _, d := range decks {
@@ -1135,14 +1142,16 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	// master. Taking master asks a CDJ that still holds it to hand it over.
 	ex := prolink.ExportDeck{At: time.Now()}
 	var players []prolink.ExportDeck
-	masterDeck, masterPress, masterPlaying := 0, 0, false
+	masterDeck, masterPlaying := 0, false
+	var presses [5]int
 	for i, d := range own {
+		presses[d.Deck] = d.MasterPress
 		master := d.Master != nil && *d.Master
 		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At), // the place comes from the waveform on the screen, which Engine draws as the sound is heard
 			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS, KnownFrom: d.knownFrom}
 		players = append(players, one)
 		if master {
-			masterDeck, masterPress, masterPlaying = d.Deck, d.MasterPress, d.Playing
+			masterDeck, masterPlaying = d.Deck, d.Playing
 		}
 		own[i].MasterPress = 0
 		if master || (d.Playing && !ex.Playing && !ex.Master) {
@@ -1204,7 +1213,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	hadOwn := !s.shadow.ownAt.IsZero()
+	first := s.shadow.ownAt.IsZero()
 	s.shadow.own, s.shadow.ownAt, s.shadow.ownExport, s.shadow.ownDecks = own, time.Now(), ex, players
 	s.shadow.dbg.event("post", map[string]any{"decks": slimDecks(own)})
 	// Master on another of our decks is a claim too (#217): a console's Line In
@@ -1216,9 +1225,18 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	// A paused deck that became Engine's master without MASTER pressed (Engine started,
 	// a track loaded) does not take the link's master: a CDJ would not either.
 	// The first post after we started only sets where the presses stand.
-	pressed := masterPress > s.shadow.ownMasterPress && hadOwn
+	for deck, n := range presses {
+		if n > s.shadow.ownPresses[deck] && !first && prevByDeck[deck].Deck == deck { // a deck that was not in the last post brings its old count back
+			s.shadow.ownPressed, s.shadow.ownPressedAt = deck, time.Now()
+		}
+	}
+	s.shadow.ownPresses = presses
+	pressed := false
+	if ex.Master && s.shadow.ownPressed == masterDeck { // Engine makes a deck master a moment after the press
+		pressed, s.shadow.ownPressed = time.Since(s.shadow.ownPressedAt) < linkPressedFor, 0
+	}
 	claimed := ex.Master && (!s.shadow.ownMaster || masterDeck != s.shadow.ownMasterDeck || pressed) && (masterPlaying || pressed)
-	s.shadow.ownMaster, s.shadow.ownMasterDeck, s.shadow.ownMasterPress = ex.Master, masterDeck, masterPress
+	s.shadow.ownMaster, s.shadow.ownMasterDeck = ex.Master, masterDeck
 	s.shadow.mu.Unlock()
 	for _, tk := range droppedTrackKeys {
 		s.evictOnDemandCacheForTrackKey(tk)
@@ -1247,17 +1265,30 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.prolinkExport != nil {
-		s.prolinkExport.SetDeck(ex, players...)
+		var holders []net.IP
 		if claimed {
 			asked := map[string]bool{} // an all-in-one is one address for several players
 			for _, dev := range s.mergedDevices() {
 				if ip := net.ParseIP(dev.Address); dev.Master && ip != nil && !asked[dev.Address] && !strings.HasPrefix(dev.Name, "EngineX") && time.Since(dev.LastSeen) < 5*time.Second {
 					asked[dev.Address] = true
-					s.prolinkExport.RequestMaster(ip)
+					holders = append(holders, ip)
 				}
 			}
-			if len(asked) == 0 {
-				s.prolinkExport.ClaimMaster() // nobody holds it: nothing to ask, take it
+		}
+		// In Engine a deck of ours is master as soon as it plays alone: the copies of a CDJ's decks stand still there. That takes nothing
+		// from a CDJ that is MASTER, as with two CDJs; the button does.
+		leave := len(holders) > 0 && counted && !pressed && !first
+		if leave {
+			s.prolinkExport.LeaveMaster()
+		}
+		s.prolinkExport.SetDeck(ex, players...)
+		switch {
+		case leave || !claimed:
+		case len(holders) == 0:
+			s.prolinkExport.ClaimMaster() // nobody holds it: nothing to ask, take it
+		default:
+			for _, ip := range holders {
+				_ = s.prolinkExport.RequestMaster(ip)
 			}
 		}
 	}

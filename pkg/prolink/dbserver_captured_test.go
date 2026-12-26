@@ -114,7 +114,7 @@ func TestDBServerAnswersACapturedLoad(t *testing.T) {
 	}
 	// The next message must be where a player looks for it.
 	_, _ = c.Write(dbRequest(77, 0x1000, 0x01010301, 0, 0xffffff))
-	if m := dbResponse(t, c); m.kind != 0x4000 || m.tx != 77 || m.args[1].n != 5 {
+	if m := dbResponse(t, c); m.kind != 0x4000 || m.tx != 77 || m.args[1].n < 5 {
 		t.Fatalf("after the load: %+v", m)
 	}
 }

@@ -116,7 +116,7 @@ func syncEngineExport(root string, withStreams bool) error {
 	currentStamp := "analysis-v6|" + sourceStamp + "|" + streamStamp(streams)
 	if hasMDB {
 		// Rebuild generated PDBs that matched playlist members by trackId alone.
-		currentStamp += "|playlist-source-v1"
+		currentStamp += "|playlist-source-v1|facts-v1"
 	}
 	progressPath := filepath.Join(root, "PIONEER", "rekordbox", ".enginex-progress")
 	progress := engineExportProgress{IDs: make(map[uint32]uint32)}
@@ -295,6 +295,14 @@ func syncEngineExport(root string, withStreams bool) error {
 		if engineColumn(db, "Track", "album") {
 			albumColumn = "COALESCE(album, '')"
 		}
+		facts := "" // the stars, the year, the bit rate and the day it came: numbers that a library can lack
+		for _, name := range []string{"rating", "year", "bitrate", "dateAdded"} {
+			if engineColumn(db, "Track", name) {
+				facts += ", CAST(COALESCE(" + name + ", 0) AS INTEGER)"
+			} else {
+				facts += ", 0"
+			}
+		}
 		if engineColumn(db, "PerformanceData", "beatData") {
 			beatHeaderColumn = "substr((SELECT beatData FROM PerformanceData WHERE trackId=Track.id),1,2097153)"
 		}
@@ -302,7 +310,7 @@ func syncEngineExport(root string, withStreams bool) error {
 		if trackCols["streamingSource"] {
 			whereClause += ` AND COALESCE(streamingSource, '') = ''`
 		}
-		trackRows, err := db.Query(`SELECT id, COALESCE(title, ''), COALESCE(artist, ''), COALESCE(bpm, 0), COALESCE(bpmAnalyzed, 0), COALESCE(length, 0), COALESCE(path, ''), COALESCE(filename, ''), ` + keyColumn + `, ` + artColumn + `, ` + bytesColumn + `, ` + beatHeaderColumn + `, ` + genreColumn + `, ` + commentColumn + `, ` + labelColumn + `, ` + albumColumn + ` FROM Track` + whereClause + ` ORDER BY id`)
+		trackRows, err := db.Query(`SELECT id, COALESCE(title, ''), COALESCE(artist, ''), COALESCE(bpm, 0), COALESCE(bpmAnalyzed, 0), COALESCE(length, 0), COALESCE(path, ''), COALESCE(filename, ''), ` + keyColumn + `, ` + artColumn + `, ` + bytesColumn + `, ` + beatHeaderColumn + `, ` + genreColumn + `, ` + commentColumn + `, ` + labelColumn + `, ` + albumColumn + facts + ` FROM Track` + whereClause + ` ORDER BY id`)
 		if err != nil {
 			return fmt.Errorf("query engine tracks: %w", err)
 		}
@@ -326,8 +334,10 @@ func syncEngineExport(root string, withStreams bool) error {
 				comment     string
 				label       string
 				album       string
+
+				rating, year, bitrate, added int64
 			)
-			if err := trackRows.Scan(&id, &title, &artist, &bpmInt, &bpmAnalyzed, &length, &rawPath, &filename, &key, &artID, &fileSize, &beatHeader, &genre, &comment, &label, &album); err != nil {
+			if err := trackRows.Scan(&id, &title, &artist, &bpmInt, &bpmAnalyzed, &length, &rawPath, &filename, &key, &artID, &fileSize, &beatHeader, &genre, &comment, &label, &album, &rating, &year, &bitrate, &added); err != nil {
 				return fmt.Errorf("scan engine track: %w", err)
 			}
 			if id == 0 || strings.TrimSpace(rawPath) == "" {
@@ -411,8 +421,10 @@ func syncEngineExport(root string, withStreams bool) error {
 				Duration:     float64(length),
 				SampleRate:   0,
 				BitDepth:     24,
-				Bitrate:      320,
-				Year:         2026,
+				Bitrate:      engineFact(bitrate, 20000),
+				Year:         engineFact(year, 9999),
+				Rating:       engineStars(rating),
+				DateAdded:    engineDay(added),
 				FileSize:     fileSize,
 				Key:          engineExportKey(key),
 			}
@@ -2041,8 +2053,44 @@ func buildPlaylistEntryRow(order, trackID, playlistID uint32) []byte {
 	return b
 }
 
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// engineStars are the stars of a song in Engine's library, 0 to 5. Engine counts 20 for each; an import of a rekordbox stick by an older
+// version wrote rekordbox's own number.
+func engineStars(rating int64) int {
+	if rating >= 1 && rating <= 5 {
+		return int(rating)
+	}
+	return int(min(5, max(0, (rating+10)/20)))
+}
+
+// engineFact is a number of a song as it is, 0 when it cannot be one.
+func engineFact(n, most int64) int {
+	if n < 0 || n > most {
+		return 0
+	}
+	return int(n)
+}
+
+// engineDay is the day of a time in Engine's library, as rekordbox writes it.
+func engineDay(seconds int64) string {
+	if seconds <= 0 || seconds > math.MaxInt32 {
+		return ""
+	}
+	return time.Unix(seconds, 0).UTC().Format(time.DateOnly)
+}
+
 func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, genreID, labelID, keyID uint32) ([]byte, error) {
 	b := make([]byte, 136)
+	binary.LittleEndian.PutUint16(b[0:], 0x24)
+	binary.LittleEndian.PutUint32(b[4:], 0x000c0700)
 	sampleRate := t.SampleRate
 	if sampleRate < 0 {
 		sampleRate = 0
@@ -2055,10 +2103,7 @@ func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, 
 	if bitrate <= 0 {
 		bitrate = 320
 	}
-	year := t.Year
-	if year <= 0 {
-		year = 2026
-	}
+	year := max(0, t.Year)
 	bitDepth := t.BitDepth
 	if bitDepth <= 0 {
 		bitDepth = 24
@@ -2089,6 +2134,8 @@ func buildTrackRow(t rekordbox.Track, artistID, composerID, remixerID, albumID, 
 	for i := 0; i < 21; i++ {
 		s := ""
 		switch i {
+		case 10:
+			s = t.DateAdded
 		case 14:
 			s = t.AnalysisPath
 		case 16:

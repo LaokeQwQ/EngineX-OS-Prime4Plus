@@ -25,7 +25,7 @@ func TestAutoMixSettings_578(t *testing.T) {
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
 	conf := func() string { b, _ := os.ReadFile(filepath.Join(dir, "settings.conf")); return string(b) }
-	if v := ui.loadUI(); v.AutoMix || !v.AutoMixSync || v.AutoMixBars != "4" || !v.AutoMixReturn {
+	if v := ui.loadUI(); v.AutoMix || !v.AutoMixSync || v.AutoMixBars != "4" || !v.AutoMixReturn || v.AutoMixReturnBars != "16" {
 		t.Fatalf("defaults: %+v", v)
 	}
 	if code, _ := uiPost(t, srv.URL, "autoGain=1"); code != 200 || strings.Contains(conf(), "auto_mix") {
@@ -40,19 +40,31 @@ func TestAutoMixSettings_578(t *testing.T) {
 	if v := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil).loadUI(); !v.AutoMix || v.AutoMixSync || v.AutoMixBars != "8" || v.AutoMixReturn {
 		t.Fatalf("lost over a restart: %+v", v)
 	}
+	for _, bars := range []string{"4", "8"} { // over fewer bars; an older version knows only the line above and goes on with its 16
+		code, v := uiPost(t, srv.URL, "autoMixReturn=1&autoMixReturnBars="+bars)
+		if code != 200 || !v.AutoMixReturn || v.AutoMixReturnBars != bars || !strings.Contains(conf(), "\nauto_mix_return_bars="+bars+"\n") || strings.Contains(conf(), "auto_mix_return=") {
+			t.Fatalf("back over %s bars: %d %+v %q", bars, code, v, conf())
+		}
+	}
+	if code, v := uiPost(t, srv.URL, "autoMixReturn=0"); code != 200 || v.AutoMixReturn || v.AutoMixReturnBars != "8" {
+		t.Fatalf("off: %d %+v", code, v)
+	}
+	if v := New(Config{AccessToken: "c", UIDir: dir, StateDir: t.TempDir()}, nil).loadUI(); v.AutoMixReturn || v.AutoMixReturnBars != "8" {
+		t.Fatalf("lost over a restart: %+v", v)
+	}
 	before := conf()
-	for _, bad := range []string{"autoMix=", "autoMix=true", "autoMixBars=3", "autoMixBars=", "autoMixSync=2", "autoMixReturn=x", "autoMixBars=2&autoMix=x"} {
+	for _, bad := range []string{"autoMix=", "autoMix=true", "autoMixBars=3", "autoMixBars=", "autoMixSync=2", "autoMixReturn=x", "autoMixBars=2&autoMix=x", "autoMixReturnBars=2", "autoMixReturnBars=", "autoMixReturn=1&autoMixReturnBars=x"} {
 		if code, _ := uiPost(t, srv.URL, bad); code != 400 || conf() != before {
 			t.Errorf("%s: %d, file changed %v", bad, code, conf() != before)
 		}
 	}
-	if code, _ := uiPost(t, srv.URL, "autoMix=0&autoMixSync=1&autoMixBars=4&autoMixReturn=1"); code != 200 || strings.Contains(conf(), "auto_mix") {
+	if code, _ := uiPost(t, srv.URL, "autoMix=0&autoMixSync=1&autoMixBars=4&autoMixReturn=1&autoMixReturnBars=16"); code != 200 || strings.Contains(conf(), "auto_mix") {
 		t.Fatalf("taken back: %q", conf())
 	}
 	var v uiSettings
-	v.AutoMixBars, v.AutoMixSync = "4", true
-	for _, line := range [][2]string{{"auto_mix", "yes"}, {"auto_mix_bars", "16"}, {"auto_mix_sync", ""}} {
-		if v.loadAutoMix(line[0], line[1]); v.AutoMix || !v.AutoMixSync || v.AutoMixBars != "4" {
+	v.AutoMixBars, v.AutoMixSync, v.AutoMixReturnBars = "4", true, "16"
+	for _, line := range [][2]string{{"auto_mix", "yes"}, {"auto_mix_bars", "16"}, {"auto_mix_sync", ""}, {"auto_mix_return_bars", "2"}} {
+		if v.loadAutoMix(line[0], line[1]); v.AutoMix || !v.AutoMixSync || v.AutoMixBars != "4" || v.AutoMixReturnBars != "16" {
 			t.Errorf("%v changed something", line)
 		}
 	}
@@ -67,16 +79,16 @@ func TestAutoMixCopy_578(t *testing.T) {
 		}
 	}
 	on := v
-	on.AutoMix, on.AutoMixBars, on.AutoMixReturn = true, "2", false
+	on.AutoMix, on.AutoMixBars, on.AutoMixReturn, on.AutoMixReturnBars = true, "2", false, "4"
 	sent := copyUIForOthers(on)
-	if string(sent["autoMix"]) != "true" || string(sent["autoMixBars"]) != `"2"` || string(sent["autoMixReturn"]) != "false" || sent["autoMixSync"] != nil {
+	if string(sent["autoMix"]) != "true" || string(sent["autoMixBars"]) != `"2"` || string(sent["autoMixReturn"]) != "false" || string(sent["autoMixReturnBars"]) != `"4"` || sent["autoMixSync"] != nil {
 		t.Fatalf("sent: %v", sent)
 	}
 	got, _, err := copyUIMerge(v, sent, "SC6000")
-	if err != nil || !got.AutoMix || got.AutoMixBars != "2" || got.AutoMixReturn || !got.AutoMixSync {
+	if err != nil || !got.AutoMix || got.AutoMixBars != "2" || got.AutoMixReturn || got.AutoMixReturnBars != "4" || !got.AutoMixSync {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if got, _, err = copyUIMerge(got, copyUIForOthers(v), "SC6000"); err != nil || got.AutoMix || got.AutoMixBars != "4" || !got.AutoMixReturn {
+	if got, _, err = copyUIMerge(got, copyUIForOthers(v), "SC6000"); err != nil || got.AutoMix || got.AutoMixBars != "4" || !got.AutoMixReturn || got.AutoMixReturnBars != "16" {
 		t.Fatalf("a copy without it: %v %+v", err, got)
 	}
 	if _, _, err := copyUIMerge(v, map[string]json.RawMessage{"autoMixBars": json.RawMessage(`"16"`)}, "SC6000"); err == nil {
@@ -290,7 +302,7 @@ func TestConsoleAutoMix_578(t *testing.T) {
 			t.Errorf("%s: %d times in the page", want, strings.Count(string(page), want))
 		}
 	}
-	for _, key := range []string{"autoMix", "autoMixHint", "autoMixSync", "autoMixBars", "autoMixReturn", "autoMixMod"} {
+	for _, key := range []string{"autoMix", "autoMixHint", "autoMixSync", "autoMixBars", "autoMixReturn", "autoMixBack4", "autoMixBack8", "autoMixBack16", "autoMixMod"} {
 		if !regexp.MustCompile(`(?m)^` + key + `:\['(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+','(?:[^'\\]|\\.)+'\],$`).Match(page) {
 			t.Errorf("%s is not there in four languages", key)
 		}
@@ -312,11 +324,12 @@ const sub={dataset:{}},box={},t=k=>k,$=()=>box,document={querySelectorAll:s=>s==
 ` + string(block) + `
 process.stdout.write(rows.filter(r=>!r.hidden).map(r=>r.dataset.automix).join(' ')+' | '+JSON.stringify(set)+(sub.textContent==='autoMixMod'&&box.disabled?' the Mod is on':''))`
 	for _, c := range []struct{ v, off, want string }{
-		{`{"autoMix":false,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"}`},
-		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"8","autoMixReturn":false}`, `[]`, `main sync bars back | {"autoMix":"1","autoMixSync":"1","autoMixBars":"8","autoMixReturn":"0"}`},
-		{`{"autoMix":true,"autoMixSync":false,"autoMixBars":"2","autoMixReturn":true}`, `[]`, `main sync bars | {"autoMix":"1","autoMixSync":"0","autoMixBars":"2","autoMixReturn":"1"}`},
-		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true,"autoMixMod":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"} the Mod is on`},
-		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `["stems"]`, ` | {"autoMix":"1","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"1"}`},
+		{`{"autoMix":false,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"16"}`},
+		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true,"autoMixReturnBars":"8"}`, `[]`, `main sync bars back | {"autoMix":"1","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"8"}`},
+		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"8","autoMixReturn":false,"autoMixReturnBars":"8"}`, `[]`, `main sync bars back | {"autoMix":"1","autoMixSync":"1","autoMixBars":"8","autoMixReturn":"0"}`},
+		{`{"autoMix":true,"autoMixSync":false,"autoMixBars":"2","autoMixReturn":true}`, `[]`, `main sync bars | {"autoMix":"1","autoMixSync":"0","autoMixBars":"2","autoMixReturn":"16"}`},
+		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true,"autoMixMod":true}`, `[]`, `main | {"autoMix":"0","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"16"} the Mod is on`},
+		{`{"autoMix":true,"autoMixSync":true,"autoMixBars":"4","autoMixReturn":true}`, `["stems"]`, ` | {"autoMix":"1","autoMixSync":"1","autoMixBars":"4","autoMixReturn":"16"}`},
 	} {
 		if out, err := exec.Command(node, "-e", script, c.v, c.off).CombinedOutput(); err != nil || string(out) != c.want {
 			t.Errorf("%s %s:\n got %s (%v)\nwant %s", c.v, c.off, out, err, c.want)

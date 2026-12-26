@@ -100,6 +100,15 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(asked, skipped, name)   # the last part leaves out exactly what the others run
             self.assertEqual(len(asked), len(set(asked)), name)
 
+    def test_a_unit_can_be_asked_for_alone(self):
+        """The ARM check leaves c:rt-callback-armhf out on a machine that only emulates 32-bit programs, and c:rt-callback brought it back: it ran
+        into its limit of 15 minutes there, and the job into its 40."""
+        units = [dict(id="c:rt-callback"), dict(id="c:rt-callback-armhf"), dict(id="go:pkg/x")]
+        self.assertEqual([u["id"] for u in suites.choose(units, mock.Mock(only="=c:rt-callback"))], ["c:rt-callback"])
+        self.assertEqual([u["id"] for u in suites.choose(units, mock.Mock(only="c:rt-callback"))], ["c:rt-callback", "c:rt-callback-armhf"])
+        workflow = (REPO / ".github/workflows/tests-arm.yml").read_text(encoding="utf-8")
+        self.assertIn('{print "=" $2}', workflow)
+
     def test_a_short_go_package_can_be_asked_for_by_name(self):
         chosen = suites.choose(self.units, mock.Mock(only="go:internal/redirect,sh:tests/test_rkb_switch"))
         self.assertEqual([(u["id"].split("#")[0], u.get("only")) for u in chosen],

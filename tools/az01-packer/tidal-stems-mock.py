@@ -40,6 +40,8 @@ AAC = {77640622}  # sent as AAC in an MP4 without a title, as TIDAL sends its sm
 WRONG = ("Wrong Song", None, ["Wrong Artist"], "NONE")
 PLAYLIST = "5c5a0f61-0000-4000-8000-000000000513"
 DEEZER = {7001: ("Deezer Song", "Deezer Artist"), 7002: ("Charted Track", "Deezer Artist")}  # the deck holds the file of 7002
+if os.environ.get("TIDAL_COVERS"):  # wheel-cover-world.sh: more songs whose files the deck holds, and covers
+    DEEZER.update({7003: ("This Deck Song", "Bob"), 7004: ("Another Deck Song", "Bob")})
 NOW = "2026-12-22T00:00:00.000+0000"
 
 port, flac_path, log_path = int(sys.argv[1]), sys.argv[2], sys.argv[3]
@@ -233,7 +235,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def song(number):
             title, artist = DEEZER[number]
             return {"id": number, "title": title, "duration": duration, "isrc": "GBSBX%07d" % number, "type": "track", "readable": True,
-                    "artist": {"id": 1, "name": artist}, "album": {"id": 1, "title": "Mock Charts"}, "contributors": [{"id": 1, "name": artist}]}
+                    "artist": {"id": 1, "name": artist}, "album": dict({"id": 1, "title": "Mock Charts"}, **({"cover_big": "https://p1.music.126.net/%d.jpg?param=500y500" % number} if os.environ.get("TIDAL_COVERS") else {})), "contributors": [{"id": 1, "name": artist}]}
         lists = {"id": 513, "title": "Mock Chart", "nb_tracks": len(DEEZER), "type": "playlist"}
         songs = {"data": [song(n) for n in DEEZER], "total": len(DEEZER)}
         if path.endswith("/playlists"):

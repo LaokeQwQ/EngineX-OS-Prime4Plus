@@ -250,6 +250,11 @@ static void test_deck_finds_its_record(const char *dir) {
     capture_block(2, 1000.0, 0.0, 1); worker_turn(1000);
     dvs_fill_ipc_hdr(&h, 44100u, 1, both, peaks, peaks, &inputs, fake_ms);
     assert(!h.rests);
+    /* Deck 1 goes to the record that turns on CH3: nobody knows where the needle is there. */
+    for (int i = 0; i < 100 && dvs_rt_deck_pair(&dvs_ring, 0) != 1u; i++) { capture_block(1, 1000.0, 1.0, 1); worker_turn(1000); }
+    for (int i = 0; i < 20; i++) { capture_block(1, 1000.0, 1.0, 1); worker_turn(1000); }
+    dvs_fill_ipc_hdr(&h, 44100u, 1, both, peaks, peaks, &inputs, fake_ms);
+    assert(dvs_rt_deck_pair(&dvs_ring, 0) == 1u && (h.heard & 1u) && !(h.rests & 1u));
     /* DVS off and on again on the same input: another needle, another record, nobody knows. Off alone, and with another deck that goes on. */
     for (int alone = 0; alone < 2; alone++) {
         dvs_requested_modes[0] = alone ? 0 : 2; dvs_requested_modes[3] = 2;
@@ -469,10 +474,11 @@ static double deck_at;
 static double *const SL_BPM = (double *)(void *)&part.is[DVS_SL_BPM], *const SL_NUDGE = (double *)(void *)&part.is[DVS_SL_NUDGE];
 static double sl_ratio;
 static void sl_step(void) { part.step = SL(DVS_SL_PLAYS) || part.played ? *SL_BPM / 100.0 * sl_ratio * *SL_NUDGE : 0.0; }
+#define carrier_of_deck4() (dvs_ring.carrier[3] != 0)
 static void sl_update(void) {
     const int now = part.roll ? SL(DVS_SL_PLAYS) || (SL(DVS_SL_ON) && part.played) : !SL(DVS_SL_ON) ? 0 : SL(DVS_SL_PLAYS) ? SL(DVS_SL_SCRATCH) : part.played;
     if (part.action && !now) { if (__builtin_fabs(part.at - deck_at) > 1e-12) part.jumps++; deck_at = part.at; }
-    part.action = now;
+    part.action = SL(DVS_SL_ACTION) = (unsigned char)(now != 0);
 }
 static void sl_speed(void *sl, const void *e) { assert(sl == part.is); sl_ratio = ((const double *)e)[DVS_EV_RATIO]; sl_step(); }
 static void sl_plays(void *sl, const void *e) {
@@ -502,8 +508,9 @@ static void slip_block(double speed) {
 }
 static void run_slip(double speed, double seconds) { for (int i = 0; i < seconds * 44100 / 256; i++) slip_block(speed); }
 
+static const void *slip_table[24];
 static void test_slip(void) {
-    static const void *table[24];
+    const void **const table = slip_table;
     for (int i = 0; i < 24; i++) table[i] = (const void *)(uintptr_t)sl_other;
     table[SLIP_SPEED] = (const void *)(uintptr_t)sl_speed; table[SLIP_PLAYS] = (const void *)(uintptr_t)sl_plays;
     table[SLIP_SCRATCH] = (const void *)(uintptr_t)sl_scratch; table[SLIP_SWITCH] = (const void *)(uintptr_t)sl_switch;
@@ -555,6 +562,384 @@ static void test_slip(void) {
     AT(player, DVS_IN_SLIP, const void *) = NULL; run_slip(1.03, 0.1); assert(!dvs_slipping);
     dvs_slip_class = 0;
     *(double *)(void *)(TS + DVS_TS_TEMPO) = fader;
+}
+
+/* A record that a hand holds for longer than two seconds, and lets go (#506). Engine's own "a hand is on the platter" and "it lets go", as its code reads in all three
+ * programs: nothing when it is told what it knows; a deck that is nudged or beside its tempo (3 to 5) hears nothing of it; the scratch begins, or ends where the platter stands.
+ * And the deck has a platter only while somebody touches it: Engine parts them when the scratch is over, or 300 ms after the last touch, and asks for no speeds then. */
+static unsigned touches, lets, joins;
+static int other_platter;                               /* SYSTEM ONE's own platter has the deck */
+static int on_the_decks_thread;                         /* there the hook may join them, and nowhere else (test_platter_join.py) */
+#define JOINED (*(void **)(void *)(owner + DVS_OW_PLATTER))
+static uint32_t engine_join(void *self) {
+    assert(self == control && on_the_decks_thread);
+    if (other_platter) return 0u;
+    if (!JOINED) { JOINED = control; joins++; *(float *)(void *)(control + DVS_SC_IDLE) = 0.0f; }
+    return 1u;
+}
+static int player_hears_scratch;                        /* what the parts of the player were told last */
+static void engine_mode(int mode) {
+    int *const now = (int *)(void *)(control + DVS_SC_MODE);
+    if (*now == mode) return;
+    *now = mode;
+    player_hears_scratch = mode == DVS_SCRATCH_HELD;
+    if (dvs_slip_class) sl_scratch(part.is, &(unsigned char){(unsigned char)player_hears_scratch});
+    if (mode == DVS_SCRATCH_HELD) TS[DVS_TS_HELD] = 1;
+    if (!mode) JOINED = NULL;
+}
+static void engine_touch(void *self, uint32_t on) {
+    const int mode = *(int *)(void *)(control + DVS_SC_MODE);
+    assert(self == control && on < 2u);
+    if (control[DVS_SC_TOUCHED] == on || (mode >= 3 && mode <= 5)) return;
+    control[DVS_SC_TOUCHED] = (unsigned char)on;
+    *(float *)(void *)(control + DVS_SC_IDLE) = 0.0f;
+    if (on) touches++; else lets++;
+    engine_mode(on ? DVS_SCRATCH_HELD : 0);
+}
+/* What somebody else tells Engine in this block: its fill function hears of it before the hook does. 1 and 0: the page's or the DJ's hand; 2: both, a tap. */
+static int page_says = -1;
+static void engine_fill(void *self, uint32_t frames) {
+    if (page_says >= 0) { engine_touch(self, page_says != 0); if (page_says == 2) engine_touch(self, 0); }
+    page_says = -1;
+    double *v = (double *)(void *)((unsigned char *)self + DVS_SC_SPEED);
+    for (uint32_t i = 0; i < frames; i++) v[i] = 0.25; /* what the jog's own ticks would make of it */
+}
+static double hold_at;                                  /* how far the record moved the deck, s */
+/* Engine's block: a touch has joined them on its own thread; the deck looks for its platter, and that one works; an idle platter is parted from its deck at the end. */
+static int engine_worked;
+static void engine_deck_block(void *self, void *block, uint32_t frames, double time) {
+    float *const idle = (float *)(void *)(control + DVS_SC_IDLE);
+    assert(self == owner + DVS_OW_BLOCK && block == player && frames == 256u && time == 0.5);
+    if (other_platter) { assert(!JOINED); return; }
+    if (!JOINED) { assert(page_says < 0); return; }
+    hook_scratch_fill(control, 256);
+    engine_worked = 1;
+    *idle += 256 / 44.1f;
+    if (*idle > 300.0f) {
+        if (*(int *)(void *)(control + DVS_SC_MODE) == DVS_SCRATCH_HELD && !control[DVS_SC_TOUCHED]) engine_mode(0);
+        if (*(int *)(void *)(control + DVS_SC_MODE) == 0) JOINED = NULL;
+    }
+}
+static int engine_block(void) {
+    engine_worked = 0; on_the_decks_thread = 1;
+    if (page_says >= 0) (void)engine_join(control);
+    hook_deck_block(owner + DVS_OW_BLOCK, player, 256u, 0.5);
+    on_the_decks_thread = 0;
+    return engine_worked;
+}
+/* One block. Returns whether the record moved the deck in it. */
+static int hold_block(double speed) {
+    capture_block(2, 1000.0, speed, 0); dvs_held_wake(256u, 44100u); worker_turn(1000);
+    if (!engine_block()) return 0;
+    const double *v = (const double *)(const void *)(control + DVS_SC_SPEED);
+    const int ours = *(int *)(void *)(control + DVS_SC_MODE) == DVS_SCRATCH_HELD && v[0] != 0.25;
+    if (ours) for (int i = 0; i < 256; i++) hold_at += v[i] / 200.0;
+    return ours;
+}
+static int hold_run(double speed, double seconds) { int ours = 0; for (int i = 0; i < seconds * 44100 / 256; i++) ours += hold_block(speed); return ours; }
+#define HELD (*(int *)(void *)(control + DVS_SC_MODE) == DVS_SCRATCH_HELD)
+/* The page's part: the record has the deck, a hand stops it (or the needle is lifted), and after two seconds the page lets go. */
+static void hold_begin(double before) {
+    memset(dvs_helds, 0, sizeof dvs_helds); dvs_taken = dvs_waits = dvs_sleeps = dvs_asks = 0; page_says = 0;
+    hold_run(1.0, 0.1);
+    page_says = 1; hold_run(1.0, before);
+    assert(HELD && control[DVS_SC_TOUCHED] == 1);
+}
+static void hold_let_go(int lift) {
+    for (int i = 0; !lift && i < 7; i++) hold_block(1.0 - (i + 1) / 8.0); /* 40 ms */
+    hold_run(0.0, 2.15);
+    assert(HELD);
+    page_says = 0; hold_block(0.0);
+    assert(!HELD && !control[DVS_SC_TOUCHED]);
+    hold_run(0.0, 1.0);
+    assert(!HELD);
+}
+/* The hand lets go: up to speed in `up` s. Returns ms until the deck moves, and in *off by how much of its way it is wrong 20 ms after the record is up to speed, ms. */
+static double hold_start(double up, double *off) {
+    double t = 0.0, way = 0.0, moves = -1.0;
+    hold_at = 0.0;
+    while (t < up + 0.02) {
+        const double v = t < up ? (t + 128 / 44100.0) / up : 1.0;
+        if (hold_block(v) && moves < 0.0) moves = t * 1000.0;
+        way += v * 256 / 44100.0;
+        t += 256 / 44100.0;
+    }
+    *off = (way - hold_at) * 1000.0;
+    return moves;
+}
+
+static void test_a_held_record(void) {
+    double off, ms;
+    const dvs_scratch_fill_fn was = dvs_scratch_fill_orig;
+    __atomic_store_n(&dvs_scratch_fill_orig, engine_fill, __ATOMIC_RELEASE);
+    dvs_touch = engine_touch; dvs_join = engine_join; dvs_deck_block_orig = engine_deck_block; JOINED = NULL;
+    dvs_slip_class = 0; player[DVS_IN_PLAYS] = 0; TS[DVS_TS_LOCK] = 0;
+    memset(control, 0, sizeof control);
+    *(unsigned char **)(void *)(control + DVS_SC_OWNER) = owner; *(float *)(void *)(control + DVS_SC_RATE) = 44100.0f;
+
+    /* The first beat whole: the deck is free while the record rests, and has all of its movement a moment after the hand lets go. */
+    for (int n = 0; n < 4; n++) {
+        const double up = (double[]){0.03, 0.08, 0.15, 0.3}[n];
+        hold_begin(1.0); hold_let_go(0);
+        touches = 0;
+        ms = hold_start(up, &off);
+        assert(ms >= 0.0 && ms < 12.0 + 130.0 * up && __builtin_fabs(off) < 0.6);
+        assert(touches == 1 && dvs_taken == 8u && !control[DVS_SC_TOUCHED]); /* Engine was told once; the word for a hand is not ours */
+        page_says = 1; hold_block(1.0);                 /* the page comes after */
+        assert(HELD && control[DVS_SC_TOUCHED] && !dvs_taken && dvs_helds[3].was);
+        assert(hold_run(1.0, 1.0) >= 172);              /* and nothing changes for the record */
+    }
+    /* Held again for less than two seconds: the page never let go. */
+    hold_run(0.0, 1.0); touches = 0; ms = hold_start(0.15, &off); assert(!touches && __builtin_fabs(off) < 0.6);
+    /* And for longer, but the page has not let go yet (it is late, or a small movement of the hand has just told it to wait): the same, for a record that rests. */
+    for (int n = 0; n < 3; n++) {
+        for (int i = 0; i < 7; i++) hold_block(1.0 - (i + 1) / 8.0);
+        const double up = (double[]){0.03, 0.15, 0.3}[n];
+        hold_run(0.0, 2.3 + 0.7 * n); assert(HELD && !dvs_taken); touches = 0; ms = hold_start(up, &off);
+        assert(!touches && ms >= 0.0 && ms < 12.0 + 130.0 * up && __builtin_fabs(off) < 0.6); hold_run(1.0, 0.5);
+    }
+
+    /* A minute under the hand; and the page never comes (it is stuck, or gone): after two seconds the deck is let go of, and nothing takes it again before the record has it once more. */
+    hold_begin(1.0); hold_let_go(0); hold_run(0.0, 57.0);
+    ms = hold_start(0.15, &off); assert(ms >= 0.0 && ms < 32.0 && __builtin_fabs(off) < 0.6);
+    lets = 0; hold_run(1.0, 1.5); assert(HELD); hold_run(1.0, 1.0); assert(!HELD && lets == 1 && !dvs_taken);
+    hold_run(0.0, 3.0); hold_start(0.15, &off); assert(!HELD);
+
+    /* A needle that is lifted from the turning record, and put down again on a turning one: the page's affair, as ever. */
+    hold_begin(1.0); hold_let_go(1); touches = 0;
+    assert(!hold_run(1.0, 1.0) && !touches && !HELD);
+    /* The same put down on a record that stands, and started: the page has to look where it is first. */
+    hold_begin(1.0); hold_let_go(1); touches = 0; hold_start(0.15, &off); assert(!touches && !HELD);
+    /* The record rested; the needle is put down on a turning platter: that is no start. */
+    hold_begin(1.0); hold_let_go(0); touches = 0; assert(!hold_run(1.0, 1.0) && !touches);
+
+    /* "Track start": the page let go of the deck while the record turned. A hand stops the record in that time, for long, and lets it go: the track still waits. */
+    hold_begin(1.0); page_says = 0; hold_run(1.0, 0.5); assert(!HELD);
+    touches = 0; hold_run(0.0, 4.0); hold_start(0.15, &off); hold_run(1.0, 0.5); assert(!touches && !HELD);
+    /* A resting record that then ran without the deck (the needle came down somewhere else, and the page has it wait): no right any more. */
+    hold_begin(1.0); hold_let_go(0); hold_run(1.0, 0.5); hold_run(0.0, 3.0); touches = 0; hold_start(0.15, &off); assert(!touches && !HELD);
+
+    /* The DJ's hands come first. PLAY: the deck plays, and a record that starts then is the page's affair. */
+    hold_begin(1.0); hold_let_go(0); player[DVS_IN_PLAYS] = 1; hold_run(0.0, 0.5); touches = 0;
+    hold_start(0.15, &off); assert(!touches && !HELD); player[DVS_IN_PLAYS] = 0;
+    /* PLAY and off again, a cue: it waits for its record as before, wherever the song is now. */
+    hold_begin(1.0); hold_let_go(0); player[DVS_IN_PLAYS] = 1; hold_run(0.0, 0.5); player[DVS_IN_PLAYS] = 0; hold_run(0.0, 0.5);
+    ms = hold_start(0.15, &off); assert(ms >= 0.0 && ms < 32.0 && __builtin_fabs(off) < 0.6);
+    /* PLAY while the hook has the deck, before the page is there: at once. */
+    hold_begin(1.0); hold_let_go(0); hold_start(0.03, &off); assert(HELD && dvs_taken); lets = 0;
+    player[DVS_IN_PLAYS] = 1; hold_block(1.0); assert(!HELD && lets == 1 && !dvs_taken && !control[DVS_SC_TOUCHED]); player[DVS_IN_PLAYS] = 0;
+    /* A hand on the platter when the record starts: it has the deck, and what the platter does is Engine's own. */
+    hold_begin(1.0); hold_let_go(0); page_says = 1; hold_block(0.0); touches = lets = 0;
+    assert(!hold_start(0.03, &off) || carrier_of_deck4()); assert(!lets && !dvs_taken && HELD && control[DVS_SC_TOUCHED]);
+    /* It comes in the very block in which the record is seen to start: it wins. */
+    for (int early = 0; early < 9; early++) {
+        hold_begin(1.0); hold_let_go(0); touches = 0;
+        for (int i = 0; i < 9; i++) { if (i == early) page_says = 1; hold_block((i + 0.5) / 26.0); if (i == early) assert(!dvs_taken && control[DVS_SC_TOUCHED]); }
+        assert(touches <= 2u && HELD && control[DVS_SC_TOUCHED] && !dvs_taken);
+        page_says = 0; hold_block(0.4); assert(control[DVS_SC_TOUCHED] == 0);
+    }
+    /* It comes off before that, in that block or a moment later: the deck goes with the record, whole. (From some 30 ms on the record is heard by the page as well, which
+     * then has the deck, hand or not, as ever.) */
+    for (int late = 0; late < 5; late++) {
+        double way = 0.0, v;
+        hold_begin(1.0); hold_let_go(0); page_says = 1; hold_block(0.0); hold_at = 0.0; touches = 0;
+        for (int i = 0; i < 34; i++) {
+            if (i == late) page_says = 0;
+            v = i < 26 ? (i + 0.5) / 26.0 : 1.0;
+            const double before = hold_at; const int ours = hold_block(v);
+            if (i < late && ours) hold_at = before;     /* under the hand: not looked at here */
+            way += v * 256 / 44100.0;
+        }
+        assert(HELD && dvs_taken && __builtin_fabs(way - hold_at) < 0.0006 && touches == 1);
+    }
+    /* SYSTEM ONE: its other platter has the deck when the record starts, and is asked for its speeds. It is not the one that the record had, so it is left alone. */
+    static unsigned char motor[sizeof control] __attribute__((aligned(16)));
+    hold_begin(1.0); hold_let_go(0); memcpy(motor, control, sizeof motor); other_platter = 1; touches = 0;
+    dvs_scratch_fill_orig = stock_fill;
+    for (int i = 0; i < 34; i++) { capture_block(2, 1000.0, i < 26 ? (i + 0.5) / 26.0 : 1.0, 0); dvs_held_wake(256u, 44100u); worker_turn(1000); hook_scratch_fill(motor, 256); assert(!engine_block()); }
+    assert(!touches && !dvs_taken && !HELD && *(int *)(void *)(motor + DVS_SC_MODE) == 0 && dvs_helds[3].control == control);
+    dvs_scratch_fill_orig = engine_fill; other_platter = 0;
+    /* Engine parts them by itself while the hook has the deck (another song), and no touch follows: a quarter of a second later the page is not told of it any more. */
+    hold_begin(1.0); hold_let_go(0); hold_start(0.03, &off); assert(HELD && dvs_taken); *(int *)(void *)(control + DVS_SC_MODE) = 0; JOINED = NULL;
+    hold_run(1.0, 0.2); assert(dvs_taken); hold_run(1.0, 0.1); assert(!dvs_taken && !HELD);
+    /* A tap within one block: as if it had not been. */
+    hold_begin(1.0); hold_let_go(0); page_says = 2; hold_block(0.0); ms = hold_start(0.15, &off); assert(ms >= 0.0 && __builtin_fabs(off) < 0.6);
+
+    /* A twitch of the record: the deck goes with it, and is the DJ's again a quarter of a second later; it goes on waiting. */
+    hold_begin(1.0); hold_let_go(0); lets = 0;
+    hold_run(0.3, 0.03); assert(HELD && dvs_taken); for (int i = 1; i <= 3; i++) hold_block(0.3 * (1.0 - i / 4.0));
+    hold_run(0.0, 0.22); assert(HELD); hold_run(0.0, 0.15); assert(!HELD && lets == 1 && !dvs_taken);
+    ms = hold_start(0.15, &off); assert(ms >= 0.0 && ms < 32.0 && __builtin_fabs(off) < 0.6);
+    /* The same, but the tone ends in full flight: the needle was lifted, and may come down anywhere. The deck is the page's affair then. */
+    hold_begin(1.0); hold_let_go(0); lets = 0;
+    hold_run(0.3, 0.1); hold_run(0.0, 0.5); assert(!HELD && lets == 1 && !dvs_taken);
+    touches = 0; hold_start(0.15, &off); assert(!touches && !HELD);
+    /* The page lets go of the deck around the very moment in which the record starts: two seconds are over just then. The deck goes on with it, whole and unhurried. */
+    for (int at = -3; at < 12; at++) {
+        hold_begin(1.0);
+        for (int i = 0; i < 7; i++) hold_block(1.0 - (i + 1) / 8.0);
+        hold_run(0.0, 2.2); assert(HELD);
+        double way = 0.0, most = 0.0; hold_at = 0.0; ms = -1.0;
+        for (int i = -4; i < 40; i++) {
+            if (i == at) page_says = 0;
+            const double v = i < 0 ? 0.0 : i < 26 ? (i + 0.5) / 26.0 : 1.0, before = hold_at;
+            hold_block(v); way += v * 256 / 44100.0;
+            const double fast = (hold_at - before) - v * 256 / 44100.0;
+            if (fast > most) most = fast;
+            if (ms < 0.0 && hold_at > 0.0001) ms = i * 256 / 44.1;
+        }
+        if (!(HELD && __builtin_fabs(way - hold_at) < 0.0015 && most < 0.003 && ms < 24.0)) fprintf(stderr, "let go in block %d: held %d, %.2f ms off, hurried by %.2f ms, moves after %.1f ms\n", at, HELD, (way - hold_at) * 1000.0, most * 1000.0, ms);
+        assert(HELD && __builtin_fabs(way - hold_at) < 0.0015 && most < 0.003 && ms < 24.0);
+        page_says = 1; hold_block(1.0); hold_run(1.0, 0.3);
+    }
+    /* A hand that trembles while it holds the record: a little forwards, slower than a start, and back again, faster. The deck did not hear of the first and went along with the second,
+     * and the song came to lie further behind its record every time. What it did not go along with is made good when it goes along again. */
+    for (int way_first = -1; way_first <= 1; way_first += 2) {
+        hold_begin(1.0); hold_let_go(0); hold_at = 0.0; double lay = 0.0;
+        for (int n = 0; n < 8; n++) {
+            for (int i = 0; i < 24; i++) { const double v = way_first * 0.09 * __builtin_sin(3.14159265 * (i + 0.5) / 24); hold_block(v); lay += v * 256 / 44100.0; }
+            hold_run(0.0, 0.5); assert(!HELD);
+            for (int i = 0; i < 8; i++) { const double v = way_first * -0.27 * __builtin_sin(3.14159265 * (i + 0.5) / 8); hold_block(v); lay += v * 256 / 44100.0; }
+            hold_run(0.0, 0.7); assert(!HELD);
+        }
+        assert(__builtin_fabs(lay) < 0.0005 && __builtin_fabs(hold_at - lay) < 0.002);
+        ms = hold_start(0.15, &off); assert(ms >= 0.0 && ms < 32.0 && __builtin_fabs(off) < 2.0);
+    }
+    /* The platter is gone when the deck's thread is asked to join it (Engine has destroyed it), and a few blocks later there is one again: the capture asks in every block until the deck is
+     * taken, so nothing is lost by the one that found nobody. */
+    hold_begin(1.0); hold_let_go(0); touches = 0; dvs_helds[3].control = NULL;
+    for (int i = 0; i < 34; i++) {
+        if (i == 6) { assert(!touches && !HELD && !JOINED); dvs_helds[3].control = control; }
+        hold_block(i < 26 ? (i + 0.5) / 26.0 : 1.0);
+        if (i == 6) assert(touches == 1u && HELD && dvs_taken == 8u);
+    }
+    assert(touches == 1u && HELD);
+    /* A platter that creeps: never. */
+    for (int n = 1; n <= 5; n++) { hold_begin(1.0); hold_let_go(0); touches = 0; for (int i = 0; i < 60; i++) hold_block(0.02 * n * (i < 20 ? i / 20.0 : 1.0)); hold_run(0.0, 0.5); assert(!touches && !HELD); }
+
+    /* No song, another state of the platter (it is nudged), DVS off, the record is not known any more. */
+    hold_begin(1.0); hold_let_go(0); *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = NULL; touches = 0; hold_start(0.15, &off); assert(!touches);
+    *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = player;
+    hold_begin(1.0); hold_let_go(0); *(int *)(void *)(control + DVS_SC_MODE) = 2; touches = 0; hold_start(0.03, &off); assert(!touches); *(int *)(void *)(control + DVS_SC_MODE) = 0;
+    hold_begin(1.0); hold_let_go(0); hold_start(0.03, &off); assert(HELD && dvs_taken); lets = 0;
+    __atomic_store_n(&dvs_ring.active_mask, 0u, __ATOMIC_RELEASE); (void)engine_block(); assert(!HELD && lets == 1 && !dvs_taken); __atomic_store_n(&dvs_ring.active_mask, 8u, __ATOMIC_RELEASE);
+    hold_begin(1.0); hold_let_go(0); dvs_helds[3].go = dvs_ring.queue[3].go; touches = 0;
+    for (int i = 0; i < 12; i++) { capture_block(2, 1000.0, i / 12.0, 0); worker_turn(0); dvs_held_wake(256u, 44100u); (void)engine_block(); } assert(!touches && !HELD);
+
+    /* SYSTEM ONE: its other platter has the deck, so it keeps it; and while the record rests that one can always have it. */
+    hold_begin(1.0); hold_let_go(0); assert(!JOINED); joins = 0; hold_run(0.0, 5.0); assert(!JOINED && !joins);
+    other_platter = 1; touches = 0; hold_start(0.15, &off); assert(!touches && !HELD); other_platter = 0;
+
+    dvs_touch = NULL; dvs_join = NULL;
+    memset(dvs_helds, 0, sizeof dvs_helds); dvs_taken = 0; page_says = -1;
+    __atomic_store_n(&dvs_scratch_fill_orig, was, __ATOMIC_RELEASE);
+}
+
+/* SLIP under a hand that holds the record for as long as it likes (discussion 565): the song goes on underneath, and is there when the record runs again. */
+static void slip_hold(double speed, double seconds) {
+    for (int i = 0; i < seconds * 44100 / 256; i++) {
+        const int ours = hold_block(speed); const double *v = (const double *)(const void *)(control + DVS_SC_SPEED);
+        for (int k = 0; k < 256; k++) {
+            if (ours) deck_at += v[k] / 200.0;
+            part.at = part.action ? part.at + part.step / 44100.0 : deck_at;
+        }
+    }
+}
+static double slip_song;                                /* where it would be */
+static void test_slip_part_again(void) {
+    AT(part.is, 0, const void *) = slip_table; dvs_slip_class = (uintptr_t)slip_table; AT(player, DVS_IN_SLIP, const void *) = part.is;
+    *(double *)(void *)(TS + DVS_TS_TEMPO) = 1.0; *(double *)(void *)(TS + DVS_TS_TRIM) = 1.0; *SL_BPM = 100.0; *SL_NUDGE = 1.0; part.roll = 0;
+}
+static void test_slip_under_a_held_record(void) {
+    const dvs_scratch_fill_fn was = dvs_scratch_fill_orig;
+    __atomic_store_n(&dvs_scratch_fill_orig, engine_fill, __ATOMIC_RELEASE);
+    dvs_touch = engine_touch; dvs_join = engine_join; dvs_deck_block_orig = engine_deck_block; JOINED = NULL;
+    for (int n = 0; n < 8; n++) {
+        memset(dvs_slips, 0, sizeof dvs_slips); memset(dvs_helds, 0, sizeof dvs_helds); dvs_slipping = dvs_waits = dvs_sleeps = 0; player[DVS_IN_PLAYS] = 0;
+        engine_touch(control, 0); JOINED = NULL; SL(DVS_SL_ON) = 1; part.jumps = 0; part.action = part.played = 0; SL(DVS_SL_PLAYS) = 0; sl_ratio = 1.0; sl_step(); sl_update();
+        page_says = 1; slip_hold(1.03, 3.0);
+        assert(!part.action && SL(DVS_SL_PLAYS) && !part.jumps);
+        slip_song = deck_at;
+        slip_hold(0.4, 0.02); slip_hold(0.0, 2.2); assert(part.action && !part.jumps && !SL(DVS_SL_PLAYS)); /* Engine's word for it: a pause */
+        page_says = 0; slip_hold(0.0, 5.0);
+        assert(!HELD && part.action && !part.jumps && !JOINED);    /* the deck is the DJ's, and the song goes on */
+        slip_song += (0.02 + 7.2) * 1.03;
+        if (n < 4) {                                    /* the record goes on: the song is where it would have been */
+            slip_hold(0.5, 0.05); assert(HELD && dvs_taken && part.action); page_says = 1; slip_hold(1.03, 1.0);
+            slip_song += 1.05 * 1.03;
+            assert(!part.action && part.jumps == 1 && __builtin_fabs(deck_at - slip_song) < 0.06 && SL(DVS_SL_ON) == 1);
+        } else if (n == 4) {                            /* PLAY instead: the same place, by Engine's own hand, and at its own speed from there */
+            player[DVS_IN_PLAYS] = 1; sl_plays(part.is, &(unsigned char){1}); assert(!part.action && part.jumps == 1 && __builtin_fabs(deck_at - slip_song) < 0.06);
+            slip_hold(0.0, 0.3); assert(!dvs_slipping && sl_ratio == 1.0 && SL(DVS_SL_PLAYS) && SL(DVS_SL_ON) == 1 && part.jumps == 1); player[DVS_IN_PLAYS] = 0;
+        } else if (n == 5) {                            /* SLIP off: the deck stays where it is */
+            const double at = deck_at; sl_switch(part.is, (unsigned char[32]){0}); slip_hold(0.0, 0.3); assert(!dvs_slipping && deck_at == at && !SL(DVS_SL_ON) && !SL(DVS_SL_PLAYS));
+            slip_hold(0.5, 0.05); page_says = 1; slip_hold(1.03, 1.0); assert(__builtin_fabs(deck_at - at - 0.05 * 0.5 - 1.03) < 0.02);
+        } else if (n == 6) {                            /* another song: Engine begins anew, and so does this */
+            part.action = part.played = SL(DVS_SL_ACTION) = 0; part.at = deck_at = 0.0; sl_step(); slip_hold(0.0, 0.3); assert(!dvs_slipping && !dvs_slips[3].hand);
+            slip_hold(0.5, 0.05); page_says = 1; slip_hold(1.03, 1.0); assert(!part.jumps && __builtin_fabs(deck_at - 0.05 * 0.5 - 1.03) < 0.02);
+        } else {                                        /* DVS goes off meanwhile */
+            assert(dvs_sleeps == 8u); __atomic_store_n(&dvs_ring.active_mask, 0u, __ATOMIC_RELEASE);
+            for (int i = 0; i < 50; i++) { dvs_held_wake(256u, 44100u); (void)engine_block(); }
+            assert(!dvs_slipping && !dvs_sleeps && !part.jumps && !HELD && !JOINED); __atomic_store_n(&dvs_ring.active_mask, 8u, __ATOMIC_RELEASE);
+        }
+    }
+    /* A needle that is lifted from the turning record: after two seconds SLIP is over, and only then does the page let go of the deck. The song stays where the record left it.
+     * (Kept until the page came, it jumped by as long as the needle had been up: dvs-slip-check.py.) */
+    for (int late = 0; late < 3; late++) {
+        memset(dvs_slips, 0, sizeof dvs_slips); memset(dvs_helds, 0, sizeof dvs_helds); dvs_slipping = dvs_waits = dvs_sleeps = dvs_taken = 0; player[DVS_IN_PLAYS] = 0;
+        engine_touch(control, 0); JOINED = NULL; SL(DVS_SL_ON) = 1; part.jumps = 0; part.action = part.played = 0; SL(DVS_SL_PLAYS) = 0; sl_ratio = 1.0; sl_step(); sl_update();
+        page_says = 1; slip_hold(1.03, 3.0);
+        const double at = deck_at;
+        slip_hold(0.0, 2.1 + 0.4 * late); assert(HELD && !dvs_slipping && !part.jumps);
+        page_says = 0; slip_hold(0.0, 1.0);
+        assert(!HELD && !dvs_sleeps && !dvs_waits && !part.action && !part.jumps && __builtin_fabs(deck_at - at) < 0.03 && SL(DVS_SL_ON) == 1);
+    }
+    dvs_touch = NULL; dvs_join = NULL;
+    memset(dvs_helds, 0, sizeof dvs_helds); dvs_taken = 0; page_says = -1;
+    __atomic_store_n(&dvs_scratch_fill_orig, was, __ATOMIC_RELEASE);
+}
+
+/* Engine destroys a platter, and its memory is gone for good: whoever touches it afterwards ends here. */
+static unsigned char *doomed;
+static size_t doomed_size;
+static uint32_t in_the_hand, given_back, ended_at;
+static unsigned doomed_joins;
+static uint32_t doomed_join(void *self) {
+    assert(self == doomed);
+    __atomic_store_n(&in_the_hand, 1u, __ATOMIC_SEQ_CST);
+    if (doomed_joins++) usleep(30000);                  /* the second time slowly */
+    *(volatile uint32_t *)self += 1u;
+    __atomic_store_n(&given_back, doomed_joins, __ATOMIC_SEQ_CST);
+    return 1u;
+}
+static void *doomed_end(void *self) {
+    ended_at = __atomic_load_n(&given_back, __ATOMIC_SEQ_CST);
+    assert(!mprotect(self, doomed_size, PROT_NONE));
+    return self;
+}
+static void quiet_block(void *self, void *block, uint32_t frames, double time) { (void)self; (void)block; (void)frames; (void)time; }
+static void *deck_takes_it(void *unused) { __atomic_fetch_or(&dvs_asks, 8u, __ATOMIC_SEQ_CST); hook_deck_block(owner + DVS_OW_BLOCK, player, 256u, 0.5); return unused; }
+static void test_a_platter_that_is_destroyed(void) {
+    doomed_size = (size_t)sysconf(_SC_PAGESIZE) * 8u;
+    doomed = mmap(NULL, doomed_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); assert(doomed != MAP_FAILED);
+    memset(dvs_helds, 0, sizeof dvs_helds); dvs_join = doomed_join; dvs_end_orig[0] = dvs_end_orig[1] = doomed_end; dvs_deck_block_orig = quiet_block; dvs_sleeps = dvs_taken = 0; JOINED = NULL;
+    assert(dvs_player(owner) == player); player[DVS_IN_PLAYS] = 0;
+    dvs_helds[3].control = doomed; dvs_helds[1].control = control; dvs_waits = 8u;     /* its record has started, and the deck joins it */
+    (void)deck_takes_it(NULL); assert(doomed_joins == 1u && !dvs_asks);
+    /* The end comes while the deck's thread has it in its hand: it waits for that, and only then the memory goes. */
+    pthread_t deck; __atomic_store_n(&in_the_hand, 0u, __ATOMIC_SEQ_CST);
+    assert(!pthread_create(&deck, NULL, deck_takes_it, NULL));
+    while (!__atomic_load_n(&in_the_hand, __ATOMIC_SEQ_CST)) sched_yield();
+    assert(hook_platter_free(doomed) == doomed); assert(ended_at == 2u);
+    pthread_join(deck, NULL);
+    /* And afterwards nobody goes there any more, however often it is asked for. Another deck's platter is left alone. */
+    for (int i = 0; i < 20; i++) (void)deck_takes_it(NULL);
+    assert(doomed_joins == 2u && !dvs_helds[3].control && dvs_helds[1].control == control);
+    /* What was asked for and is not wanted any more, because the page has the deck again or the DJ plays: nothing. */
+    dvs_helds[3].control = control; player[DVS_IN_PLAYS] = 1; (void)deck_takes_it(NULL); assert(doomed_joins == 2u && !dvs_asks); player[DVS_IN_PLAYS] = 0;
+    dvs_helds[3].control = control; dvs_waits = 0u; (void)deck_takes_it(NULL); assert(doomed_joins == 2u && !dvs_asks);
+    assert(hook_platter_end(doomed) == doomed);         /* one that nobody kept */
+    munmap(doomed, doomed_size); memset(dvs_helds, 0, sizeof dvs_helds); dvs_join = NULL; dvs_deck_block_orig = NULL;
 }
 
 static void test_key_lock(const char *dir) {
@@ -634,6 +1019,10 @@ static void test_key_lock(const char *dir) {
     assert(!told[0] && !dvs_keys);
     *(unsigned char **)(void *)(deck_plays + DVS_DE_PLAYER) = player;
     test_slip();
+    test_a_held_record();
+    test_slip_part_again();
+    test_slip_under_a_held_record();
+    dvs_slip_class = 0;
     dvs_ts_start = dvs_ts_stop = dvs_ts_nudge = NULL;
     memset(control, 0, sizeof control);
     __atomic_store_n(&dvs_scratch_fill_orig, (dvs_scratch_fill_fn)0, __ATOMIC_RELEASE);
@@ -1029,6 +1418,7 @@ int main(void) {
     test_deck_finds_its_record(dir);
     test_scratch_buffer(dir);
     test_key_lock(dir);
+    test_a_platter_that_is_destroyed();
     test_mmap_single_tap(dir);
     for (int k = 0; k < 2; k++) {
         test_system_one(k);

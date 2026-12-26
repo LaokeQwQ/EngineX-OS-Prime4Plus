@@ -112,6 +112,21 @@ runs `--watch`, so the flag stays accepted.
   `NULL`, preserving `albumArtSourceHash`. In `--data-only` mount mode, DB blob
   resizing streams rows one at a time and stops cleanly when the mount deadline
   expires, deferring remaining covers to the next mount.
+- Songs whose cover the official software lost at their first load (#584) get it
+  back from their own file, in two steps. stream-sync looks for them in the
+  background (`pkg/webui/lost_covers.go`): only while no deck plays or loads and
+  nobody browses, not on a drive that is read-only, full or being ejected. Each
+  song that points to the empty cover is opened once; its picture, 256x256, waits
+  in `Engine Library/.enginex-covers/`, the list in
+  `Database2/.enginex-lost-covers`. The library itself is only read, because
+  Engine has it open. The next mount writes them: it moves the pictures into
+  `Artwork/` and gives each song the number of its cover, for one second at most,
+  without opening a song. For the internal library this happens when Engine
+  starts (`--normalize-reserve`). A song that has a cover by then keeps it; nothing else
+  in a row changes. Before a picture is moved its SHA-1 is compared with its name,
+  and the size and time of the song's file with what they were when the picture was
+  made: when either differs, the song is looked at again. A picture that cannot be
+  moved stays in the list for three mounts.
 - History supports listId/historylistId references and recognized session date
   columns, with descending ID as a fallback/tiebreaker. An explicit full heal
   retains the newest 50 visible sessions by default (sessions deleted on the

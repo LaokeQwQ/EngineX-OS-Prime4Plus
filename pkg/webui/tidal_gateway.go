@@ -261,6 +261,7 @@ type tidalGateway struct {
 	warming       atomic.Bool // a prewarmArt run is going
 	coverRetryMu  sync.Mutex
 	coverRetrying map[int64]struct{}
+	coverRefused  map[[sha1.Size]byte]struct{} // pictures that gave no cover for the jog wheel: not decoded again
 
 	// Last-use sequence numbers for evicting the least recently used refs.
 	seq       int64
@@ -1977,6 +1978,45 @@ func touchCoverLoading() {
 	}
 }
 
+// wheelCoverURL asks NetEase for a JPEG. One cover in four comes as a PNG under a JPEG's name otherwise, some of them larger
+// than maxArtBytes, and the jog wheel had none (#584). Seen at its cover server on 2026-12-26.
+func wheelCoverURL(address string) string {
+	if u, err := url.Parse(address); err != nil || !strings.HasSuffix(u.Hostname(), ".music.126.net") {
+		return address
+	}
+	return strings.Replace(address, "?param=500y500", "?imageView&thumbnail=500y500&type=jpg", 1)
+}
+
+// wheelJPEG makes a JPEG of a picture that is none, whatever its name says (#584); nil when that cannot be. A picture that is
+// broken or too large is decoded once: the stages of a load and its retries ask up to six times.
+func (g *tidalGateway) wheelJPEG(ctx context.Context, data []byte) []byte {
+	if len(data) == 0 {
+		return nil
+	}
+	sum := sha1.Sum(data)
+	g.coverRetryMu.Lock()
+	_, refused := g.coverRefused[sum]
+	g.coverRetryMu.Unlock()
+	if refused {
+		return nil
+	}
+	out := decodeLinkCover(ctx, data)
+	if len(out) > 0 && len(out) <= maxStagedArtBytes {
+		return out
+	}
+	if ctx.Err() == nil { // out of time says nothing about the picture
+		g.coverRetryMu.Lock()
+		if g.coverRefused == nil || len(g.coverRefused) >= maxRefusedCovers {
+			g.coverRefused = map[[sha1.Size]byte]struct{}{}
+		}
+		g.coverRefused[sum] = struct{}{}
+		g.coverRetryMu.Unlock()
+	}
+	return nil
+}
+
+const maxRefusedCovers = 512
+
 func (g *tidalGateway) coverStaged(id int64) bool {
 	if id <= 0 {
 		return false
@@ -2006,7 +2046,13 @@ func (g *tidalGateway) stageAlbumArt(ctx context.Context, id int64, t providers.
 	if address == "" {
 		address = thumbURL(t)
 	}
-	data := g.artBytes(ctx, address)
+	data := g.artBytes(ctx, wheelCoverURL(address))
+	if data == nil && wheelCoverURL(address) != address {
+		data = g.artBytes(ctx, address)
+	}
+	if !bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
+		data = g.wheelJPEG(ctx, data)
+	}
 	if len(data) < 3 || len(data) > maxStagedArtBytes || data[0] != 0xff || data[1] != 0xd8 { // Engine's Artwork files are JPEG
 		return false
 	}

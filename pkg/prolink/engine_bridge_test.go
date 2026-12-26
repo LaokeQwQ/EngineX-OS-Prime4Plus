@@ -933,3 +933,35 @@ func TestEngineBridgeKeepsTheAlbum(t *testing.T) {
 		t.Fatalf("the album is %q", got.Album)
 	}
 }
+
+// The stars, the year, the bit rate and the day of a song in an Engine library reach a CDJ as they are. Engine counts 20 for a star; 1 to 5
+// stands in rows that an older version took from a rekordbox stick.
+func TestEngineBridgeKeepsTheStars(t *testing.T) {
+	bridgeNoStreams(t)
+	_, root, db := testlibrary.Create(t)
+	ratings := []int{0, 20, 40, 60, 80, 100, 1, 3, 5, 55, 200, -1}
+	for i, r := range ratings {
+		bridgeExec(t, db, `INSERT INTO Track(id,path,filename,title,length,rating,year,bitrate,dateAdded) VALUES(?,?,?,?,4,?,1998,256,1792411200)`, i+1, fmt.Sprintf("../Music/%d.wav", i), fmt.Sprintf("%d.wav", i), fmt.Sprint(r), r)
+	}
+	bridgeExec(t, db, `INSERT INTO Track(id,path,filename,title,length) VALUES(90,'../Music/z.wav','z.wav','none',4)`)
+	if err := prolink.SyncEngineToPioneerExport(root); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"0": 0, "20": 1, "40": 2, "60": 3, "80": 4, "100": 5, "1": 1, "3": 3, "5": 5, "55": 3, "200": 5, "-1": 0, "none": 0}
+	for _, song := range bridgeReadLibrary(t, root).Tracks {
+		if stars, known := want[song.Title]; !known || song.Rating != stars {
+			t.Errorf("rating %s: %d stars, want %d", song.Title, song.Rating, stars)
+		}
+		year, rate, day := 1998, 256, "2026-10-19"
+		if song.Title == "none" {
+			year, rate, day = 0, 320, ""
+		}
+		if song.Year != year || song.Bitrate != rate || song.DateAdded != day {
+			t.Errorf("%s: year %d, %d kbit/s, came on %q", song.Title, song.Year, song.Bitrate, song.DateAdded)
+		}
+		delete(want, song.Title)
+	}
+	if len(want) != 0 {
+		t.Fatalf("songs missing: %v", want)
+	}
+}

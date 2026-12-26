@@ -36,6 +36,11 @@ type ExportConfig struct {
 	MAC                                                          net.HardwareAddr
 	DBAddr, PortmapAddr, DiscoveryAddr, StatusAddr, AnnounceAddr string
 	ProbeDuration                                                time.Duration
+	// SecurityMode selects the wire security mode. The empty value is the
+	// supported legacy plaintext path. Secure Pro DJ Link is intentionally not
+	// implemented until an authorized integration supplies its protocol and
+	// authentication mechanism.
+	SecurityMode string
 	// Observe receives valid status packets captured on the shared status port.
 	Observe    func(Device)
 	MediaCache *MediaCache // optional incoming status enrichment; allocated only while ON
@@ -60,6 +65,8 @@ type ExportConfig struct {
 
 type ExportStatus struct {
 	Enabled          bool   `json:"enabled"`
+	SecurityMode     string `json:"securityMode,omitempty"`
+	SecurePeer       string `json:"securePeer,omitempty"` // a player on the link whose firmware encrypts: "CDJ-3000 3.64"
 	Number           byte   `json:"number"`
 	Players          string `json:"players,omitempty"` // one per deck of this unit: "1,3"
 	Root             string `json:"root,omitempty"`
@@ -67,6 +74,37 @@ type ExportStatus struct {
 	PortmapPort      int    `json:"portmapPort,omitempty"`
 	DiscoveryAddress string `json:"discoveryAddress,omitempty"`
 	StatusAddress    string `json:"statusAddress,omitempty"`
+}
+
+const (
+	// ProlinkSecurityLegacy is the only wire mode implemented by this package.
+	ProlinkSecurityLegacy = "legacy-unencrypted"
+	// ProlinkSecuritySecure names the vendor-secure mode without claiming to
+	// implement it; selecting it must fail closed in startExport.
+	ProlinkSecuritySecure = "secure"
+)
+
+// encryptsLink reports whether a player with this firmware has AlphaTheta's encrypted Pro DJ Link (CDJ-3000 3.64, CDJ-3000X 1.83 and
+// later). It asks its DJ about an "Unencrypted connection" when it meets one that has not.
+func encryptsLink(name, firmware string) bool {
+	switch name = strings.ToUpper(name); {
+	case strings.HasPrefix(name, "CDJ-3000X"):
+		return firmware >= "1.83"
+	case strings.HasPrefix(name, "CDJ-3000"):
+		return firmware >= "3.64"
+	}
+	return false
+}
+
+// securePeerLocked names the lowest player on the link whose firmware encrypts, "" when there is none.
+func (r *exportRun) securePeerLocked() string {
+	number, who := byte(0), ""
+	for _, p := range r.peers {
+		if encryptsLink(p.name, p.firmware) && (who == "" || p.number < number) {
+			number, who = p.number, p.name+" "+p.firmware
+		}
+	}
+	return who
 }
 
 // Exporter is inert until SetEnabled(true): constructing it, asking its status,
@@ -287,7 +325,7 @@ func (e *Exporter) SetDeck(d ExportDeck, decks ...ExportDeck) {
 		r.songLocked(d.File)
 	}
 	if !d.Master {
-		r.handoff, r.yielded = 0, false
+		r.handoff, r.yielded, r.bySilence = 0, false, false
 	}
 	old, oldPlayers := r.player, r.players
 	if renumber {
@@ -337,7 +375,7 @@ func (e *Exporter) RequestMaster(ip net.IP) error {
 	// what a handoff is there to avoid. No answer for half a second: ask again
 	// (heardLocked), the request is one UDP packet.
 	now := time.Now()
-	r.yielded, r.asked, r.claimAt, r.askUntil = false, now, now.Add(masterWait), now.Add(masterAsk)
+	r.yielded, r.bySilence, r.asked, r.claimAt, r.askUntil = false, false, now, now.Add(masterWait), now.Add(masterAsk)
 	r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 	return nil
 }
@@ -354,6 +392,7 @@ func (e *Exporter) ClaimMaster() {
 	}
 	r.mu.Lock()
 	r.yielded, r.claimAt, r.askUntil = false, time.Time{}, time.Time{}
+	r.bySilence = r.bySilence || len(r.masters) > 0 // the player that has it does not answer, and never let go of it
 	r.mu.Unlock()
 }
 
@@ -492,9 +531,9 @@ func (e *Exporter) Status() ExportStatus {
 		players = append(players, strconv.Itoa(int(n)))
 	}
 	r.mu.Unlock()
-	st := ExportStatus{Enabled: true, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
+	st := ExportStatus{Enabled: true, SecurityMode: r.securityMode, Number: r.number(), Players: strings.Join(players, ","), DiscoveryAddress: r.discovery.LocalAddr().String(), StatusAddress: r.status.LocalAddr().String()}
 	r.mu.Lock()
-	st.Root = r.root
+	st.Root, st.SecurePeer = r.root, r.securePeerLocked()
 	offered := r.driveLocked() || r.streamedLocked() != nil // the servers stay when a drive is pulled, with nothing in them
 	r.mu.Unlock()
 	if r.nfs != nil && offered {
@@ -544,6 +583,7 @@ type exportPeer struct {
 	ip        net.IP
 	first     time.Time // its first keepalive
 	heard     bool      // it has sent us a status packet
+	firmware  string    // what its status packets say, "" before the first
 	sixPlayer bool      // supports 6-player Pro DJ Link (CDJ-3000 / XDJ-AZ / model code != 0)
 }
 
@@ -583,6 +623,7 @@ type exportRun struct {
 	discovery, status *net.UDPConn
 	beat              *net.UDPConn // nil when the port is taken
 	statusCast        *net.UDPConn // the status port's broadcasts (rekordbox's 0x29); nil in tests
+	beatOwn           *net.UDPConn // what players send to our address alone on the beat port, MASTER and SYNC; nil in most tests
 	deck              ExportDeck
 	decks             []ExportDeck       // each deck of this unit, a player of its own
 	players           []byte             // our player numbers, players[0] == player; empty while we have none
@@ -593,6 +634,7 @@ type exportRun struct {
 	// asked, claimAt, askUntil: see RequestMaster. syncN is our sync counter
 	// (status bytes 84-87), syncMax the largest another player reported.
 	yielded                  bool
+	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
@@ -609,6 +651,7 @@ type exportRun struct {
 	mu                       sync.Mutex
 	peers                    map[string]exportPeer
 	player                   byte
+	securityMode             string
 	probed                   bool
 	mounted                  bool
 	linkOnly                 bool // active Pro DJ Link presence without a local USB/Engine export root
@@ -1020,6 +1063,13 @@ func (r *exportRun) mountedNowLocked() bool {
 }
 
 func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt *atomic.Int64) (*exportRun, error) {
+	securityMode := cfg.SecurityMode
+	if securityMode == "" {
+		securityMode = ProlinkSecurityLegacy
+	}
+	if securityMode != ProlinkSecurityLegacy {
+		return nil, fmt.Errorf("prolink: unsupported security mode %q; refusing to send unknown or encrypted traffic", securityMode)
+	}
 	root := cfg.Root
 	if root == "" {
 		if roots := cfg.drives(); len(roots) > 0 {
@@ -1065,7 +1115,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 		cfg.Streams = &streamFiles{Streams: cfg.Streams}
 		nfs.Streams = cfg.Streams
 	}
-	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac,
+	r := &exportRun{name: cfg.Name, stay: cfg.AllowLinkOnly, tried: tried, heardAt: heardAt, streams: cfg.Streams, network: network, observe: cfg.Observe, nfs: nfs, deck: deck, decks: decks, ip: ip, mac: mac, securityMode: securityMode,
 		peers: make(map[string]exportPeer), done: make(chan struct{}), wake: make(chan struct{}, 1), beatWake: make(chan struct{}, 1), statusWake: make(chan struct{}, 1), positionWake: make(chan struct{}, 1)}
 	r.takeLocked(media)
 	if nfs != nil {
@@ -1132,6 +1182,7 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	} else {
 		r.wg.Add(1)
 		go r.receiveBeats()
+		r.listenOwnBeats(ip)
 	}
 	// rekordbox broadcasts its status (0x29, the master flag); Linux gives a broadcast
 	// only to a socket on the wildcard or the broadcast address, never to one on the
@@ -1152,6 +1203,24 @@ func startExport(cfg ExportConfig, deck ExportDeck, decks []ExportDeck, heardAt 
 	go r.announceLoop(probe)
 	go r.beatLoop()
 	return r, nil
+}
+
+// listenOwnBeats opens the beat port on our own address. rb-bridge has the wildcard too, and of two such sockets the system gives a packet for one
+// address to a single one, that which was opened last: a CDJ that asked us for MASTER was never answered when it was the bridge's (#579). A
+// socket on the address itself comes before both.
+func (r *exportRun) listenOwnBeats(ip net.IP) {
+	at, ok := r.beat.LocalAddr().(*net.UDPAddr)
+	if !ok || !at.IP.IsUnspecified() {
+		return
+	}
+	c, err := listenLinkUDP(net.JoinHostPort(ip.String(), strconv.Itoa(at.Port)), false)
+	if err != nil {
+		log.Printf("prolink: what players send to us alone may get lost: %v", err)
+		return
+	}
+	r.beatOwn = c
+	r.wg.Add(1)
+	go r.receiveBeatsOn(c)
 }
 
 // beatAddress is where the export listens on the beat port. Players broadcast
@@ -1184,6 +1253,9 @@ func (r *exportRun) close() {
 	}
 	if r.beat != nil {
 		r.beat.Close()
+	}
+	if r.beatOwn != nil {
+		r.beatOwn.Close()
 	}
 	r.mu.Lock()
 	r.player, r.players = 0, nil
@@ -1494,9 +1566,18 @@ func (r *exportRun) receiveMedia(c *net.UDPConn) {
 // is never below the newest one on the link (#217; the warning itself was byte
 // 0xb6, see statusPacket). Caller holds r.mu.
 func (r *exportRun) heardLocked(ip net.IP, b []byte) {
+	fw := ""
+	if len(b) >= 0x80 && b[10] == 0x0a {
+		if v := b[0x7c:0x80]; v[1] == '.' && digit(v[0]) && digit(v[2]) && digit(v[3]) {
+			fw = string(v)
+		}
+	}
 	for key, p := range r.peers {
-		if !p.heard && p.ip.Equal(ip) {
+		if p.ip.Equal(ip) && (!p.heard || fw != "" && p.firmware != fw) {
 			p.heard = true
+			if fw != "" {
+				p.firmware = fw
+			}
 			r.peers[key] = p
 		}
 	}
@@ -1507,9 +1588,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 		// the handoff at 0x36 (dysentery). It takes and hands over master as a player does.
 		number, flags, to = b[0x21], b[0x27], b[0x36]
 	case len(b) >= 0x80 && b[10] == 0x0a:
-		if fw := b[0x7c:0x80]; fw[1] == '.' && digit(fw[0]) && digit(fw[2]) && digit(fw[3]) && string(fw) > r.firmware {
-			r.firmware = string(fw)
-		}
+		r.firmware = max(r.firmware, fw)
 		if len(b) < 0xa0 {
 			return
 		}
@@ -1529,8 +1608,8 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 		if _, was := r.masters[number]; was {
 			delete(r.masters, number)
 			// A paused deck leaves it vacant, as a paused CDJ would (MASTER pressed takes it).
-			if r.yielded && !r.peerMasterLocked(now) && r.deckLocked(r.masterPlayerLocked()).Playing {
-				r.yielded = false
+			if r.yielded && !r.peerMasterLocked(now) && r.leadPlaysLocked() {
+				r.yielded, r.bySilence = false, false
 			}
 		}
 		return
@@ -1550,7 +1629,7 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	case r.oursLocked(to):
 		// It hands master to us: claim it now. The request is settled, so a late
 		// or repeated answer to it changes nothing any more.
-		r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, now
+		r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, now
 	case r.handoff != 0 && number == r.handoff:
 		r.yielded, r.handoff, r.askUntil = true, 0, time.Time{} // the player we agreed to has taken it
 	case r.deck.Master && !r.yielded && r.handoff == 0 && !bytes.HasPrefix(b[11:], []byte("EngineX")):
@@ -1560,11 +1639,15 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 				r.asked = now
 				r.sendLocked(r.beatConn(), r.handoffPacket(0x26, 0x28), &net.UDPAddr{IP: ip, Port: 50001})
 			}
-		case !r.deckLocked(r.masterPlayerLocked()).Playing && !now.Before(r.claimAt):
+		case !r.leadPlaysLocked() && !now.Before(r.claimAt):
 			// It holds master and our master deck is paused, and nobody pressed MASTER
 			// on ours: a CDJ would not take it, so neither do we (rekordbox's Link panel
 			// showed our paused deck as MASTER next to its own).
 			r.yielded = true
+		case r.bySilence:
+			// It was only out of hearing (its cable, a switch that started again) and is MASTER still: it keeps it. A CDJ-3000 does
+			// not let go of it when it hears ours, so both said that they are MASTER for good.
+			r.yielded, r.bySilence = true, false
 		}
 	}
 }
@@ -1592,16 +1675,39 @@ func (r *exportRun) reclaimMasterLocked(now time.Time) {
 	}
 }
 
+// leadPlaysLocked: the deck that is Engine's master plays. A CDJ can have the number of that deck, then another of our players speaks for it.
+// Caller holds r.mu.
+func (r *exportRun) leadPlaysLocked() bool { return r.spokenLocked(r.masterPlayerLocked()).Playing }
+
+// masterGone: a player that was MASTER and has said nothing for so long has left the link (its keepalives count as long). For the tests.
+var masterGone = 10 * time.Second
+
+// masterLeftLocked gives MASTER back to our deck when the player that had it was switched off or its cable was pulled: it did not let go of
+// it, and it can come back under another number. Caller holds r.mu.
+func (r *exportRun) masterLeftLocked(now time.Time) {
+	for n, at := range r.masters {
+		if now.Sub(at) > masterGone {
+			delete(r.masters, n)
+		}
+	}
+	if r.yielded && r.handoff == 0 && len(r.masters) == 0 && r.leadPlaysLocked() {
+		r.yielded, r.bySilence = false, true
+		r.wakeStatus()
+	}
+}
+
 func digit(c byte) bool { return c >= '0' && c <= '9' }
 
 // receiveBeats passes CDJ-3000 absolute position packets straight to Observe:
 // at 30 ms they filled the status queue and status packets (play/pause) were
 // dropped, so a paused CDJ still looked like it was playing.
-func (r *exportRun) receiveBeats() {
+func (r *exportRun) receiveBeats() { r.receiveBeatsOn(r.beat) }
+
+func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 	defer r.wg.Done()
 	b := make([]byte, 512)
 	for {
-		n, addr, err := r.beat.ReadFromUDP(b)
+		n, addr, err := c.ReadFromUDP(b)
 		if err != nil {
 			if errors.Is(err, net.ErrClosed) {
 				return
@@ -1615,7 +1721,7 @@ func (r *exportRun) receiveBeats() {
 		if n >= 0x2c && string(b[:10]) == magic && b[10] == 0x27 && b[0x2b] == 1 && r.network.Contains(addr.IP) {
 			r.mu.Lock()
 			if time.Now().Before(r.askUntil) { // an answer to our request, once
-				r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
+				r.yielded, r.bySilence, r.claimAt, r.askUntil, r.granted = false, false, time.Time{}, time.Time{}, time.Now() // the master agreed: claim it now
 				r.wakeStatus()
 			}
 			r.mu.Unlock()
@@ -1640,6 +1746,41 @@ func (r *exportRun) receiveBeats() {
 			}
 		}
 	}
+}
+
+func (r *exportRun) applySyncControlLocked(b []byte) {
+	if len(b) < 0x2c || !r.oursLocked(b[0x27]) {
+		return
+	}
+	target := b[0x27]
+	command := binary.BigEndian.Uint32(b[0x28:0x2c])
+	setSync := func(d *ExportDeck, sync bool) {
+		if d.Number == target {
+			d.Sync = sync
+		}
+	}
+	switch command {
+	case 0x10:
+		setSync(&r.deck, true)
+		for i := range r.decks {
+			setSync(&r.decks[i], true)
+		}
+	case 0x20:
+		setSync(&r.deck, false)
+		for i := range r.decks {
+			setSync(&r.decks[i], false)
+		}
+	case 0x01:
+		r.deck.Master = true
+		for i := range r.decks {
+			if r.decks[i].Number == target {
+				r.decks[i].Master = true
+			}
+		}
+		r.yielded, r.bySilence, r.handoff, r.askUntil = false, false, 0, time.Time{}
+	}
+	r.wakeStatus()
+	r.wakeBeat()
 }
 
 func (r *exportRun) observeLoop() {
@@ -1744,6 +1885,7 @@ func (r *exportRun) announceLoop(probe time.Duration) {
 			old := r.player
 			r.mounted = r.mountedNowLocked()
 			r.chooseLocked(now)
+			r.masterLeftLocked(now)
 			changed := old != r.player
 			hasPeers := r.hasLivePeersLocked(now)
 			r.mu.Unlock()
@@ -1840,12 +1982,23 @@ func (r *exportRun) mediaPacket() []byte {
 	for i, n := range u[:limit] {
 		binary.BigEndian.PutUint16(b[0x2c+2*i:], n)
 	}
+	mediaText(b, 0x6c, r.lib.Exported)
+	if r.lib.Exported != "" {
+		mediaText(b, 0x84, "1000")
+	}
 	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(r.lib.Tracks), 65535)))
 	b[0xaa] = 1
 	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(r.lib.Playlists), 65535)))
 	binary.BigEndian.PutUint64(b[0xb0:], r.capacity)
 	binary.BigEndian.PutUint64(b[0xb8:], r.free)
 	return b
+}
+
+// mediaText writes a text of a media answer: the name, the day of the export, its version.
+func mediaText(b []byte, at int, s string) {
+	for i, u := range utf16.Encode([]rune(s)) {
+		binary.BigEndian.PutUint16(b[at+2*i:], u)
+	}
 }
 
 // driveLocked: our player's USB slot holds a drive. Caller holds r.mu.
@@ -1867,14 +2020,9 @@ func (r *exportRun) streamMediaPacket(lib *rekordbox.Library) []byte {
 	b[0x21] = r.player
 	binary.BigEndian.PutUint16(b[0x22:], 0x9c)
 	b[0x27], b[0x2b] = r.player, slotSD
-	text := func(at int, s string) {
-		for i, u := range utf16.Encode([]rune(s)) {
-			binary.BigEndian.PutUint16(b[at+2*i:], u)
-		}
-	}
-	text(0x2c, StreamFolder)
-	text(0x6c, time.Now().Format("2006-01-02"))
-	text(0x84, "1000")
+	mediaText(b, 0x2c, StreamFolder)
+	mediaText(b, 0x6c, time.Now().Format("2006-01-02"))
+	mediaText(b, 0x84, "1000")
 	binary.BigEndian.PutUint16(b[0xa6:], uint16(min(len(lib.Tracks), 65535)))
 	b[0xaa] = 1
 	binary.BigEndian.PutUint16(b[0xae:], uint16(min(len(lib.Playlists), 65535)))

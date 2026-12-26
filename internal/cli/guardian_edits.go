@@ -171,3 +171,22 @@ func (g *guardianEdits) beforeEngine(before error, errOut io.Writer) {
 		fmt.Fprintf(errOut, "engine-guardian: queued edits: applied=%d left=%d %s\n", h.queued, h.queuedLeft, h.queuedWhy)
 	}
 }
+
+// lostCovers gives the songs of the internal library the covers that wait for them (pkg/dbhealer/lost_covers.go), on the same terms.
+func (g *guardianEdits) lostCovers(before error, errOut io.Writer) {
+	if before != nil || !dbhealer.LostCoversWait(g.mount) {
+		return
+	}
+	ctx, cancel := g.limit(g.hold)
+	defer cancel()
+	err := enginedb.CheckLibrary(ctx, g.mount)
+	n := 0
+	if err == nil {
+		n, err = dbhealer.GiveBackLostCovers(ctx, g.mount)
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, "engine-guardian: lost covers:", err)
+		return
+	}
+	fmt.Fprintf(errOut, "engine-guardian: lost covers: given back=%d\n", n)
+}

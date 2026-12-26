@@ -271,14 +271,14 @@ func newDBMedium(slot byte, lib *rekordbox.Library) *dbMedium {
 			m.art[path] = id
 		}
 	}
-	upper := make(map[uint32]string, len(lib.Tracks))
+	place := make(map[uint32]string, len(lib.Tracks))
 	for _, t := range lib.Tracks {
 		if _, twice := m.tracks[t.ID]; !twice {
 			m.order = append(m.order, t.ID)
 		}
-		m.tracks[t.ID], upper[t.ID] = t, strings.ToUpper(t.Title)
+		m.tracks[t.ID], place[t.ID] = t, namePlace(t.Title)
 	}
-	slices.SortStableFunc(m.order, func(a, b uint32) int { return strings.Compare(upper[a], upper[b]) })
+	slices.SortStableFunc(m.order, func(a, b uint32) int { return strings.Compare(place[a], place[b]) })
 	return m
 }
 

@@ -19,6 +19,13 @@
     big: '<path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>',
   };
   const svg = (n) => `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">${ICON[n]}</svg>`;
+  // The signs of Ko-fi, WeChat and Binance, from Simple Icons (CC0).
+  const SIGN = {
+    kofi: "M23.881 8.948c-.773-4.085-4.859-4.593-4.859-4.593H.723c-.604 0-.679.798-.679.798s-.082 7.324-.022 11.822c.164 2.424 2.586 2.672 2.586 2.672s8.267-.023 11.966-.049c2.438-.426 2.683-2.566 2.658-3.734 4.352.24 7.422-2.831 6.649-6.916zm-11.062 3.511c-1.246 1.453-4.011 3.976-4.011 3.976s-.121.119-.31.023c-.076-.057-.108-.09-.108-.09-.443-.441-3.368-3.049-4.034-3.954-.709-.965-1.041-2.7-.091-3.71.951-1.01 3.005-1.086 4.363.407 0 0 1.565-1.782 3.468-.963 1.904.82 1.832 3.011.723 4.311zm6.173.478c-.928.116-1.682.028-1.682.028V7.284h1.77s1.971.551 1.971 2.638c0 1.913-.985 2.667-2.059 3.015z",
+    wechat: "M8.691 2.188C3.891 2.188 0 5.476 0 9.53c0 2.212 1.17 4.203 3.002 5.55a.59.59 0 0 1 .213.665l-.39 1.48c-.019.07-.048.141-.048.213 0 .163.13.295.29.295a.326.326 0 0 0 .167-.054l1.903-1.114a.864.864 0 0 1 .717-.098 10.16 10.16 0 0 0 2.837.403c.276 0 .543-.027.811-.05-.857-2.578.157-4.972 1.932-6.446 1.703-1.415 3.882-1.98 5.853-1.838-.576-3.583-4.196-6.348-8.596-6.348zM5.785 5.991c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178A1.17 1.17 0 0 1 4.623 7.17c0-.651.52-1.18 1.162-1.18zm5.813 0c.642 0 1.162.529 1.162 1.18a1.17 1.17 0 0 1-1.162 1.178 1.17 1.17 0 0 1-1.162-1.178c0-.651.52-1.18 1.162-1.18zm5.34 2.867c-1.797-.052-3.746.512-5.28 1.786-1.72 1.428-2.687 3.72-1.78 6.22.942 2.453 3.666 4.229 6.884 4.229.826 0 1.622-.12 2.361-.336a.722.722 0 0 1 .598.082l1.584.926a.272.272 0 0 0 .14.047c.134 0 .24-.111.24-.247 0-.06-.023-.12-.038-.177l-.327-1.233a.582.582 0 0 1-.023-.156.49.49 0 0 1 .201-.398C23.024 18.48 24 16.82 24 14.98c0-3.21-2.931-5.837-6.656-6.088V8.89c-.135-.01-.27-.027-.407-.03zm-2.53 3.274c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.97-.982zm4.844 0c.535 0 .969.44.969.982a.976.976 0 0 1-.969.983.976.976 0 0 1-.969-.983c0-.542.434-.982.969-.982z",
+    binance: "M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z",
+  };
+  const sign = (n) => `<svg class="sign" viewBox="0 0 24 24" aria-hidden="true"><path d="${SIGN[n]}"/></svg>`;
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
@@ -87,6 +94,24 @@
     $("#h-how").innerHTML = `<code>${m.file}</code><br>${T(m.gen === "gen1" ? I.install.gen1 : I.install.gen2)}`;
   }
 
+  const G = I.support.give, KOFI = G.ways[0].href;
+  const kofi = () => `<a class="btn kofi" href="${KOFI}" target="_blank" rel="noopener" data-kofi>${sign("kofi")}${T(G.button)}</a>`;
+  // Support: three ways next to each other, lit like the pads of a unit. No window ever opens by itself.
+  function support() {
+    const pad = (w) => {
+      const go = w.id === "kofi"; // to scan or to click; on a phone only to click
+      const inner = `<b>${sign(w.id)}${T(w.t)}</b><span class="pay-q"><img${w.href ? "" : ' class="zoom"'} src="assets/support/${w.code}?v=${V}" alt="${attr(plain(w.t))}" width="200" height="200" loading="lazy"></span><span class="pay-go">${go ? sign("kofi") : ""}${T(w.d)}</span>`;
+      return w.href ? `<a class="pay ${w.id}" href="${w.href}" target="_blank" rel="noopener"${go ? " data-kofi" : ""}>${inner}</a>` : `<div class="pay ${w.id}">${inner}</div>`;
+    };
+    return `<section id="h-support"><div class="give"><div class="give-t"><h2>${T(G.title)}</h2><p>${T(G.text)}</p><p class="give-f">${T(G.fine)}</p></div>
+      <div class="pads">${G.ways.map(pad).join("")}</div></div></section>`;
+  }
+  // The same in one line, below the downloads.
+  function supportLine(l) {
+    lang = l;
+    return `<div class="give-line blk">${sign("kofi")}<p>${T(G.line)}</p><div>${kofi()}<a class="more" href="#h-support">${G.ways.slice(1).map((w) => T(w.t)).join(" · ")}</a></div></div>`;
+  }
+
   function render(l) {
     lang = l;
     const u = UI[lang], P = I.install, S = I.support;
@@ -120,10 +145,11 @@
         <ol class="three">${P.steps.map((x) => `<li><h3>${T(x.t)}</h3><p>${T(x.d)}</p></li>`).join("")}</ol>
         <div class="get${start ? " two" : ""}">${picker()}${start}</div>
         <div class="ends"><div><h3>${T(P.back_title)}</h3><p>${T(P.back)}</p><a class="more" href="#update-restore">${T(I.guide_link)}</a></div>
-          <div><h3>${T(S.title)}</h3><p>${T(S.text)}</p><a class="more" href="${GH}/issues" target="_blank" rel="noopener">${T(S.issues)}</a> <a class="more" href="${GH}/discussions" target="_blank" rel="noopener">${T(S.talk)}</a> <a class="more" href="${GH}#sponsor" target="_blank" rel="noopener">${T(S.sponsor)}</a></div></div>
+          <div><h3>${T(S.title)}</h3><p>${T(S.text)}</p><a class="more" href="${GH}/issues" target="_blank" rel="noopener">${T(S.issues)}</a> <a class="more" href="${GH}/discussions" target="_blank" rel="noopener">${T(S.talk)}</a> <a class="more" href="#h-support">${T(S.sponsor)}</a></div></div>
       </section>
+      ${support()}
       <footer class="h-foot"><p>${T(S.licence)}</p>
-        <p><a href="#downloads">${u.dl}</a><a href="#install">${u.docs}</a><a href="#mods">${u.mods}</a><a href="${GH}/releases" target="_blank" rel="noopener">${u.rel}</a><a href="${GH}" target="_blank" rel="noopener">GitHub</a></p></footer>
+        <p><a href="#downloads">${u.dl}</a><a href="#install">${u.docs}</a><a href="#mods">${u.mods}</a><a href="${GH}/releases" target="_blank" rel="noopener">${u.rel}</a><a href="${GH}" target="_blank" rel="noopener">GitHub</a><a href="#h-support">${T(G.nav)}</a></p></footer>
     </div>`;
     pick();
     $("#h-model").addEventListener("change", pick);
@@ -214,5 +240,14 @@
     return r ? `<figure class="shot blk"><video controls loop playsinline preload="none" width="${r.w || 1280}" height="${r.h || 800}" poster="${src}.jpg?v=${V}" aria-label="${attr(alt)}" src="${src}.mp4?v=${V}"></video><figcaption>${cap}</figcaption></figure>` : "";
   }
 
-  window.EXHome = { render, clip };
+  // Ko-fi's payment box alone, in a small window of its own; a phone, a middle click or a blocked window opens Ko-fi's page as any link does. Not in a
+  // frame of this page: Ko-fi first asks some visitors whether they are human, and inside a frame that question is only a broken page.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-kofi]");
+    if (!a || e.button || e.metaKey || e.ctrlKey || e.shiftKey || innerWidth < 700) return;
+    const w = 480, h = Math.min(780, screen.availHeight - 40), x = Math.round(screenX + (outerWidth - w) / 2), y = Math.max(0, Math.round(screenY + (outerHeight - h) / 2));
+    if (window.open(`${KOFI}/?hidefeed=true&widget=true&embed=true&preview=true`, "kofi", `popup,width=${w},height=${h},left=${x},top=${y}`)) e.preventDefault();
+  });
+
+  window.EXHome = { render, clip, supportLine, supportTab: (l) => { lang = l; return `<a class="give-tab" href="#h-support">${sign("kofi")}<span>${T(G.nav)}</span></a>`; } };
 })();

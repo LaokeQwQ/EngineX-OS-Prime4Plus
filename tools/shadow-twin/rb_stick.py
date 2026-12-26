@@ -245,15 +245,15 @@ def one_library(path: Path, specs: list[Spec], playlist: str = "Matrix") -> None
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript("""
 CREATE TABLE content(content_id INTEGER PRIMARY KEY, title TEXT, bpmx100 INTEGER, length INTEGER, path TEXT, fileName TEXT, fileSize INTEGER,
-  samplingRate INTEGER, bitrate INTEGER, analysisDataFilePath TEXT, hasModified INTEGER, cueUpdateCount INTEGER, dateAdded TEXT);
+  samplingRate INTEGER, bitrate INTEGER, analysisDataFilePath TEXT, hasModified INTEGER, cueUpdateCount INTEGER, dateAdded TEXT, rating INTEGER);
 CREATE TABLE cue(cue_id INTEGER PRIMARY KEY, content_id INTEGER, kind INTEGER, colorTableIndex INTEGER, cueComment TEXT, isActiveLoop INTEGER,
   inUsec INTEGER, outUsec INTEGER);
 CREATE TABLE playlist(playlist_id INTEGER PRIMARY KEY, sequenceNo INTEGER, name TEXT, attribute INTEGER, playlist_id_parent INTEGER);
 CREATE TABLE playlist_content(playlist_id INTEGER, content_id INTEGER, sequenceNo INTEGER);
 """)
-        db.executemany("INSERT INTO content VALUES(?, ?, ?, ?, ?, ?, ?, ?, 320, ?, 0, 0, '2026-12-01')",
+        db.executemany("INSERT INTO content VALUES(?, ?, ?, ?, ?, ?, ?, ?, 320, ?, 0, 0, '2026-12-01', ?)",
                        [(s.id, s.title or Path(s.rel).stem, round(s.bpm * 100) if s.anlz else 0, round(s.seconds), "/" + (s.export_rel or s.rel),
-                         Path(s.rel).name, s.size, RATE, s.anlz_path) for s in specs])
+                         Path(s.rel).name, s.size, RATE, s.anlz_path, s.rating) for s in specs])
         db.executemany("INSERT INTO cue VALUES(?, ?, 1, 0, '', 0, ?, -1)", [(s.id, s.id, s.cue_ms * 1000) for s in specs if s.anlz])
         db.execute("INSERT INTO playlist VALUES(1, 1, ?, 0, 0)", (playlist,))
         db.executemany("INSERT INTO playlist_content VALUES(1, ?, ?)", [(s.id, n) for n, s in enumerate(specs, 1)])

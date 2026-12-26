@@ -42,6 +42,7 @@ PLACES = [
     (427, "cloned drive loses its overviews", "reset_uuid_fn", 0, 120),
     (1103, "new song counts as new again: tempo job", "tt_bpm_fn", 0, 150),
     (1103, "new song counts as new again: saving", "tt_task_fn", 0, 60),
+    (1331, "cover gone at the second load: the job that makes it", "tt_cover_fn", 0, 200),
     (845, "unit restarts when a linked unit drops", ("LINK_TCP", 0), 0, 24),
     (1132, "start waits five seconds for the inputs", ("INPUT_WAIT", 0), 64, 40),
     (614, "mains brightness on battery: state at the start", "power_status_ctor_fn", 0, 60),

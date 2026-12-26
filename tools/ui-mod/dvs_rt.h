@@ -91,6 +91,7 @@ struct dvs_rt_ring {
     uint32_t curve;        /* bit i = deck i+1's record comes without one (dvs_curve.h). Published off-RT. */
     uint32_t pair[4];      /* deck i+1 reads this physical pair, counted from 1; 0 = pair i+1. Published off-RT. */
     int32_t carrier[4];    /* deck i+1's record: carrier Hz, negative when it turns backwards; 0 = not known. Off-RT. */
+    int32_t rest[4];       /* the same without a look at the clock: carrier is 0 as well when the record has not turned for two seconds. Off-RT. */
     uint32_t dup_frames;   /* mmap frames already tapped by an earlier begin (relaxed) */
     /* Audio-thread motion (dvs_motion.h): the tap writes, the deck's scratch code reads queue[]. */
     struct dvs_motion motion[4];
@@ -483,7 +484,10 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
             ring->captured += chunk;
             done += chunk;
         }
-        for (unsigned d = 0u; d < 4u; d++) __atomic_store_n(&ring->queue[d].w, turn[d], __ATOMIC_RELEASE);
+        for (unsigned d = 0u; d < 4u; d++) {
+            __atomic_store_n(&ring->queue[d].w, turn[d], __ATOMIC_RELEASE);
+            if (active & (UINT32_C(1) << d)) dvs_motion_watch(&ring->queue[d], &ring->motion[d], &ring->coef[d], turn[d]);
+        }
     }
 
     /* Mute timecode in place before Engine reads the buffer (explicit volatile
@@ -689,7 +693,8 @@ struct dvs_ipc_hdr {
     uint16_t pair_peak[4];
     uint16_t chan_peak[DVS_RT_MAX_CHANNELS];
     uint8_t  pair[4];         /* physical pair per deck, 1..4; 0 = none */
-    uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks */
+    uint8_t  drive;           /* bit i: the hook has moved deck i+1 itself, the UI need not send it ticks; bit i+4: it has taken it back itself, and the UI has not
+                               * touched the platter yet (hook_scratch_fill) */
     uint8_t  heard;           /* bit i: deck i+1's record turned within the last 0.15 s */
     uint8_t  ch3;             /* PRIME 4 / PRIME 4+: why the turntable on CH3 is not used although a deck needs it, DVS_CH3_* */
     uint8_t  missing;         /* what the input of a deck with DVS lacks, DVS_MISSING_* (dvs_missing.h) */

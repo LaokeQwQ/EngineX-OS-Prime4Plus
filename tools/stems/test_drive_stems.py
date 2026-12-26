@@ -37,6 +37,9 @@ SCHEMA = '''CREATE TABLE Information (id INTEGER PRIMARY KEY, uuid TEXT);
 CREATE TABLE Track (id INTEGER PRIMARY KEY, length INTEGER, path TEXT, filename TEXT, title TEXT, artist TEXT, streamingSource TEXT, uri TEXT, dateAdded INTEGER,
                     originDatabaseUuid TEXT, originTrackId INTEGER);'''
 
+LISTS = '''CREATE TABLE Playlist (id INTEGER PRIMARY KEY, title TEXT, parentListId INTEGER, isPersisted BOOLEAN, nextListId INTEGER);
+CREATE TABLE PlaylistEntity (id INTEGER PRIMARY KEY, listId INTEGER, trackId INTEGER, databaseUuid TEXT, nextEntityId INTEGER);'''
+
 
 def music(seconds, rate=44100, seed=1):
     t = np.arange(int(seconds * rate)) / rate
@@ -105,6 +108,16 @@ class Drive(unittest.TestCase):
             wav(self.root / 'music' / name, seed=id_, **sound)
         self.db.execute('INSERT INTO Track VALUES (?, 3, ?, ?, ?, ?, ?, NULL, ?, ?, ?)',
                         (id_, '../music/' + name, name, 'Title %d' % id_, 'Artist', stream, id_, origin[0], origin[1]))
+        self.db.commit()
+
+    def playlists(self, *lists):
+        """(number, name, the list above it, the one after it, its songs: a number here, or (library, number there))"""
+        self.db.executescript(LISTS)
+        for id_, title, above, after, songs in lists:
+            self.db.execute('INSERT INTO Playlist VALUES (?, ?, ?, 1, ?)', (id_, title, above, after))
+            for s in songs:
+                of, track = s if isinstance(s, tuple) else (UUID, s)
+                self.db.execute('INSERT INTO PlaylistEntity (listId, trackId, databaseUuid, nextEntityId) VALUES (?, ?, ?, 0)', (id_, track, of))
         self.db.commit()
 
     def stems(self, where, name, content=b'x' * 10):
@@ -224,6 +237,61 @@ class LibraryTests(Drive):
         db.close()
         with self.assertRaisesRegex(d.Stop, 'two different libraries'):
             d.join(str(self.root), str(copy))
+
+
+class PlaylistTests(Drive):
+    """Discussion 554: a big card takes a night, and for one evening a few playlists are enough."""
+    def library(self):
+        for i in range(1, 7):
+            self.song(i)
+        self.song(7, origin=(DESK, 70))
+        self.song(8, origin=(DESK, 80))
+        self.song(9, origin=(DESK, 80))  # two songs from one
+        self.playlists((3, 'Friday', 0, 5, (1, 2)), (5, 'Empty', 0, 4, ()), (4, 'Weddings', 0, 0, (3,)), (9, 'Dinner', 4, 8, (4, 1)), (8, 'Caf\u00e9', 4, 0, ((DESK, 70), (DESK, 80), 99)),
+                       (2, 'Opening', 0, 3, (6,)))
+
+    def test_the_order_and_the_names_are_the_units(self):
+        self.library()
+        self.assertEqual([(x.id, x.path, x.rows) for x in d.playlists_of(str(self.lib))],
+                         [(2, 'Opening', {6}), (3, 'Friday', {1, 2}), (4, 'Weddings', {1, 3, 4, 7}), (9, 'Weddings / Dinner', {1, 4}), (8, 'Weddings / Caf\u00e9', {7})])
+        for damage in ('UPDATE Playlist SET nextListId = 3 WHERE id = 4',  # a chain without an end, and one that names nobody
+                       'UPDATE Playlist SET nextListId = 77', 'UPDATE Playlist SET parentListId = 8 WHERE id = 4'):  # lists that lie in each other
+            self.db.execute(damage)
+            self.db.commit()
+            self.assertEqual({x.id for x in d.playlists_of(str(self.lib))} - {4, 8, 9}, {2, 3}, damage)
+        self.db.execute('DROP TABLE PlaylistEntity')
+        self.db.commit()
+        self.assertEqual(d.playlists_of(str(self.lib)), [])
+
+    def test_only_their_songs_and_the_others_later(self):
+        self.library()
+        m = PlainMaker()
+        self.assertEqual(self.run_it(m, playlists=[9, 3]), (3, {}))
+        self.assertEqual(sorted(m.made), ['song1.wav', 'song2.wav', 'song4.wav'])
+        self.assertIn('Only the songs of 2 playlists: Weddings / Dinner; Friday.\n3 songs of 3 without Stems.\n', self.said.getvalue())  # not of the eight on the drive
+        self.assertEqual(self.run_it(playlists=[3]), (0, {}))
+        m = PlainMaker()
+        self.assertEqual(self.run_it(m, playlists=[4])[0], 2)  # a list has the songs of those below it, too
+        self.assertEqual(sorted(m.made), ['song3.wav', 'song7.wav'])
+        self.assertEqual(self.run_it()[0], 2)
+        with self.assertRaisesRegex(d.Stop, 'no playlist with the number 5 '):
+            self.run_it(playlists=[5])
+
+    def test_the_program(self):
+        self.library()
+        me = [sys.executable, str(Path(d.__file__)), '--drive', str(self.root)]
+        r = subprocess.run([*me, '--list'], capture_output=True, encoding='utf-8', env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+        self.assertEqual(r.stdout.splitlines()[1:], ['Playlists, with the numbers for --playlists:', '      2  Opening: 1 song, 1 without Stems', '      3  Friday: 2 songs, 2 without Stems',
+                                                     '      4  Weddings: 4 songs, 4 without Stems', '      9  Weddings / Dinner: 2 songs, 2 without Stems', '      8  Weddings / Caf\u00e9: 1 song, 1 without Stems'])
+        r = subprocess.run([*me, '--list', '--playlists', '9 3'], capture_output=True, text=True)  # as PowerShell hands over 9,3
+        self.assertEqual((r.returncode, r.stdout), (0, 'STICK: 3 songs in these playlists, 3 without Stems, 0 with Stems that a unit or Engine DJ made, or in Standard quality.\n'))
+        self.assertEqual(subprocess.run([*me, '--list', '--playlists', '77'], capture_output=True).returncode, 1)
+        for wrong in ('Friday', '', ',', '3-9'):
+            self.assertEqual(subprocess.run([*me, '--playlists', wrong], capture_output=True).returncode, 2, wrong)
+
+    def test_numbers(self):
+        for text, want in (('1', [1]), (' 1, 3 - 5 ', [1, 3, 4, 5]), ('3;1 1', [3, 1]), ('0', None), ('7', None), ('5-3', None), ('2024', None), ('1a', None), ('', None), ('Friday', None)):
+            self.assertEqual(d.numbers(text, 6), want, text)
 
 
 class BetterTests(Drive):
@@ -411,12 +479,52 @@ class LauncherTests(Drive):
         self.assertEqual(out, '--drive\n%s\n' % self.root)
         self.assertIn('[1] Make Stems for the drive "STICK" here, without a unit: 1 song without Stems\n  [2] Help the units in the network, as always\n', err)
         self.assertEqual(self.ask('2\n')[0], '')
+        out, err = self.ask('3\nyes\n1\n')  # anything else is not "help the network"
+        self.assertEqual((out, err.count('Type a number from 1 to 2.')), ('--drive\n%s\n' % self.root, 2))
         out, err = self.ask('2\n', high=True)
         self.assertEqual(out, '--drive\n%s\n--better\n' % self.root)
         self.assertIn('[2] Make better Stems (High) for the drive "STICK": 1 without and 1 song with other Stems', err)
         out, err = self.ask(None, wait=0.05)  # a computer that starts this by itself with a drive in it
         self.assertEqual(out, '')
         self.assertIn('No answer', err)
+
+    @unittest.skipUnless(os.name == 'posix', 'the keyboard of Windows is another one')
+    def test_the_second_question(self):
+        """Discussion 554: all songs, or only some playlists."""
+        for i in (1, 2, 3, 4):
+            self.song(i)
+        self.stems('Stems', '4 %s.stems' % UUID)
+        self.playlists((1, 'Friday', 0, 2, (1, 4)), (2, 'Weddings', 0, 3, (2,)), (3, 'Friends', 0, 5, (2, 3)), (5, 'Ready', 0, 0, (4,)))
+        drive = '--drive\n%s\n' % self.root
+        for typed in ('1\n1\n', '1\n\n', '1\n2\n\n', '1\nhelp\n1\n'):
+            out, err = self.ask(typed)
+            self.assertEqual(out, drive, typed)
+        self.assertIn('Type a number from 1 to 2.\nChoose [1]: ', err)
+        self.assertIn('Which songs?\n  [1] All of them: 3 songs\n  [2] Only some playlists\nChoose [1]: ', err)
+        out, err = self.ask('1\n', wait=0.05)
+        self.assertEqual(out, drive)
+        self.assertIn('No answer: all songs.', err)
+        out, err = self.ask('1\n2\n3, 1\n')
+        self.assertEqual(out, drive + '--playlists\n3,1\n')
+        self.assertIn('  [1] Friday: 1 song\n  [2] Weddings: 1 song\n  [3] Friends: 2 songs\nType the numbers', err)  # not the one that has them all
+        self.assertIn('Friends; Friday: 3 songs.', err)
+        out, err = self.ask('1\n2\nfri\nparty\n1-2\n')
+        self.assertEqual(out, drive + '--playlists\n1,2\n')
+        self.assertIn('Playlists: \n  [1] Friday: 1 song\n  [3] Friends: 2 songs\nType', err)  # their numbers stay
+        self.assertIn('No playlist is called that.', err)
+        self.db.execute("UPDATE Playlist SET title = '3' WHERE id = 1")  # a list called like the number of another one
+        self.db.commit()
+        out, err = self.ask('1\n2\n3\n1\n')
+        self.assertEqual(out, drive + '--playlists\n1\n')
+        self.assertIn('A playlist is called "3", and that is a number here, too. Type the number in front of the one you mean.\n\n  [1] 3: 1 song\n  [3] Friends: 2 songs\n', err)
+        self.assertEqual(self.ask('1\n2\n3\n3\n')[0], drive + '--playlists\n3\n')  # said again: the number
+        out, err = self.ask('2\n2\n4\n', high=True)  # better ones for songs that have some: the list that is ready has something to do then
+        self.assertEqual(out, drive + '--better\n--playlists\n5\n')
+
+    def test_ctrl_c_at_the_question_ends_all_of_it(self):
+        with mock.patch.object(d, 'offer', side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(d.main(['--offer']), 130)
+        self.assertIn('Stopped.', err.getvalue())
 
     def test_no_question_when_there_is_nothing_to_do(self):
         self.assertEqual(self.ask('', drives=[]), ('', ''))

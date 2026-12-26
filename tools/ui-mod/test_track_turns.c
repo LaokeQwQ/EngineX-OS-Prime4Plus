@@ -1,4 +1,4 @@
-// The job that saves a song's tempo waits for the one that saves the song: track_turns.h and install_track_turns.
+// The job that saves a song's tempo waits for the ones that save the song and its cover (#584): track_turns.h and install_track_turns.
 // Native (AArch64) and armhf, from the repository root:
 //   gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_track_turns.c -ldl -lpthread -lm -o out/test_track_turns
 //   arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_track_turns.c -ldl -lpthread -lm -o out/test_track_turns32
@@ -12,7 +12,7 @@ int hook_test_engine = 1;
 
 struct row {
     double bpm;
-    int analysed, key;
+    int analysed, key, cover;
 };
 static struct row library;
 static pthread_mutex_t db = PTHREAD_MUTEX_INITIALIZER; // SQLite: one statement at a time, not one job at a time
@@ -38,7 +38,7 @@ static int save_takes, bpm_takes; // ms between a job's start and its write
 // Every job works on a copy of its own. After a write Engine tells the other copies of the song, and they take over what they have not
 // changed themselves. Seen in the real Engine: a deck's copy that is told of the row from before the analysis keeps its mark and loses the
 // key. For every song the tempo job runs twice: about half a second before the analysis ends, and again when the save has begun.
-static struct row deck, *bpm_copy;
+static struct row deck, *bpm_copy, *cover_copy;
 static pthread_mutex_t copies = PTHREAD_MUTEX_INITIALIZER;
 
 // UpdateTrackBPMJob: reads the row, puts the deck's tempo in, writes all of it back.
@@ -55,8 +55,29 @@ static void engine_bpm_job(void *job) {
     mine.bpm = 128;
     row_write(mine);
     deck.key = mine.key;
+    if (cover_copy) *cover_copy = mine; // so a cover that is just being made is gone
     pthread_mutex_unlock(&copies);
     __atomic_store_n(&bpm_done, 1, __ATOMIC_RELEASE);
+}
+
+// ReimportTrackMetadataJob, for a song that is new to the drive: makes the small picture of its cover and writes the row with it.
+static int cover_begun, cover_takes;
+static void *cover_self, *cover_thread;
+static void engine_cover_job(void *job, void *self, void *thread) {
+    (void)job;
+    cover_self = self, cover_thread = thread;
+    pthread_mutex_lock(&copies);
+    struct row mine = row_read();
+    mine.cover = 5;
+    cover_copy = &mine;
+    pthread_mutex_unlock(&copies);
+    __atomic_store_n(&cover_begun, 1, __ATOMIC_RELEASE);
+    ms(cover_takes);
+    pthread_mutex_lock(&copies);
+    cover_copy = NULL;
+    row_write(mine);
+    if (bpm_copy) bpm_copy->cover = mine.cover;
+    pthread_mutex_unlock(&copies);
 }
 
 // A Task keeps the function it is made of in the object; Engine's run of every Task calls that.
@@ -87,6 +108,7 @@ static union {
 } tables __attribute__((aligned(65536)));
 #define BPM_SLOT 3
 #define TASK_SLOT (65536 / sizeof(uintptr_t) + 5)
+#define COVER_SLOT 6
 
 extern const char __executable_start[];
 static struct engine_build fake;
@@ -98,14 +120,17 @@ static void stock_tables(void) {
     assert(!mprotect(&tables, sizeof tables, PROT_READ | PROT_WRITE));
     ((uintptr_t *)&tables)[BPM_SLOT] = (uintptr_t)engine_bpm_job;
     ((uintptr_t *)&tables)[TASK_SLOT] = (uintptr_t)engine_task;
+    ((uintptr_t *)&tables)[COVER_SLOT] = (uintptr_t)engine_cover_job;
     fake = (struct engine_build){.name = "test",
                                  .tt_bpm_slot = at((uintptr_t *)&tables + BPM_SLOT), .tt_bpm_fn = at((void *)engine_bpm_job),
                                  .tt_task_slot = at((uintptr_t *)&tables + TASK_SLOT), .tt_task_fn = at((void *)engine_task),
-                                 .tt_save = {at((void *)saving_track)}, .tt_invoker = offsetof(struct task, function)};
+                                 .tt_save = {at((void *)saving_track)}, .tt_invoker = offsetof(struct task, function),
+                                 .tt_cover_slot = at((uintptr_t *)&tables + COVER_SLOT), .tt_cover_fn = at((void *)engine_cover_job)};
     build = &fake;
 }
 
 static int bpm_replaced(void) { return ((uintptr_t *)&tables)[BPM_SLOT] != (uintptr_t)engine_bpm_job; }
+static int cover_replaced(void) { return ((uintptr_t *)&tables)[COVER_SLOT] != (uintptr_t)engine_cover_job; }
 static int task_replaced(void) { return ((uintptr_t *)&tables)[TASK_SLOT] != (uintptr_t)engine_task; }
 
 // Engine starts a job through the table of its class.
@@ -117,6 +142,34 @@ static void *run_task(void *function) {
     struct task t = {.function = (void (*)(void))function};
     ((void (*)(void *))((uintptr_t *)&tables)[TASK_SLOT])(&t);
     return NULL;
+}
+
+static void *run_cover(void *unused) {
+    ((void (*)(void *, void *, void *))((uintptr_t *)&tables)[COVER_SLOT])(NULL, &cover_self, &cover_thread);
+    return unused;
+}
+
+// A new song: its cover is made, and its tempo is written `after` ms later (before 0: the tempo is first). Returns the row they leave.
+static struct row new_song(int after) {
+    row_write((struct row){.bpm = 0, .analysed = 0, .key = -1, .cover = 1});
+    cover_begun = bpm_has_read = 0;
+    pthread_t bpm, cover;
+    if (after < 0) {
+        assert(!pthread_create(&bpm, NULL, run_bpm, NULL));
+        while (!__atomic_load_n(&bpm_has_read, __ATOMIC_ACQUIRE)) sched_yield();
+        assert(!pthread_create(&cover, NULL, run_cover, NULL));
+    } else {
+        assert(!pthread_create(&cover, NULL, run_cover, NULL));
+        if (after) {
+            while (!__atomic_load_n(&cover_begun, __ATOMIC_ACQUIRE)) sched_yield();
+            ms(after - 1);
+        }
+        assert(!pthread_create(&bpm, NULL, run_bpm, NULL));
+    }
+    pthread_join(bpm, NULL);
+    pthread_join(cover, NULL);
+    assert(cover_self == &cover_self && cover_thread == &cover_thread);
+    return row_read();
 }
 
 // The analysis is over: the deck's copy has what it found, and the job that saves it starts.
@@ -170,6 +223,16 @@ int main(void) {
     left = analysed_song(0);
     assert(left.bpm == 128 && left.analysed && left.key == 7);
 
+    // A cover that is being made while the tempo is written is lost (#584).
+    cover_takes = 40, bpm_takes = 1;
+    left = new_song(1);
+    assert(left.bpm == 128 && left.cover == 1);
+    left = new_song(20);
+    assert(left.bpm == 128 && left.cover == 1);
+    cover_takes = 1, bpm_takes = 40; // and one that is made between the tempo's look and its writing keeps: that job is told
+    left = new_song(-1);
+    assert(left.bpm == 128 && left.cover == 5);
+
     // An Engine without verified places, one with something else in either place, and the switched-off feature: nothing is changed.
     fake.tt_bpm_slot = 0;
     install_track_turns(base, page);
@@ -202,6 +265,41 @@ int main(void) {
         for (int k = 0; k < SC_SAVES; k++) assert(!tt_saves.began[k]);
         assert(!tt_saves.waiting);
     }
+
+    // And its cover, whichever of the two begins first, or both at once.
+    assert(cover_replaced());
+    for (int i = 0; i < 60; i++) {
+        static const int after[] = {-1, 0, 1, 5, 20};
+        cover_takes = i & 1 ? 30 : 2, bpm_takes = i & 2 ? 20 : 0;
+        left = new_song(after[i % 5]);
+        assert(left.bpm == 128 && left.cover == 5);
+        assert(!sc_save_busy(&tt_saves) && !sc_save_busy(&tt_tempos) && !tt_saves.waiting);
+    }
+    // A tempo job that never ends keeps no cover waiting for longer than the limit.
+    uint64_t lost;
+    const int hung = sc_save_begin(&tt_tempos, &lost);
+    cover_takes = 0;
+    uint64_t begun = sc_save_now();
+    run_cover(NULL);
+    begun = sc_save_now() - begun;
+    assert(begun >= SC_TEMPO_LIMIT_NS && begun < SC_TEMPO_LIMIT_NS + 100000000u);
+    // Three wait already, tempo jobs and cover jobs together: the next cover goes on at once, and a tempo that comes later still sees it.
+    sc_save_end(&tt_tempos, hung, lost);
+    assert(sc_save_begin(&tt_tempos, &lost) == hung);
+    tt_saves.waiting = SC_SAVE_WAITING;
+    uint64_t fourth, came = sc_save_now();
+    const int its = sc_cover_begin(&tt_saves, &tt_tempos, &fourth);
+    came = sc_save_now() - came;
+    assert(came < SC_TEMPO_LIMIT_NS / 2 && tt_saves.waiting == SC_SAVE_WAITING);
+    assert(its >= 0 && tt_saves.began[its] == fourth && sc_save_busy(&tt_saves));
+    sc_save_end(&tt_saves, its, fourth);
+    tt_saves.waiting = 0;
+    sc_save_end(&tt_tempos, hung, lost);
+    // An Engine whose cover job is not the one we know: only the save is waited for, as before.
+    stock_tables();
+    fake.tt_cover_fn += 8;
+    install_track_turns(base, page);
+    assert(bpm_replaced() && task_replaced() && !cover_replaced());
 
     // Only the tempo waits. While a save is stuck at its drive every other job goes on, another save too.
     save_takes = 0, bpm_takes = 0;
@@ -245,5 +343,5 @@ int main(void) {
     for (int i = 0; i < SC_SAVES; i++) sc_save_end(&tt_saves, i, each[i]);
 
     unlink(conf);
-    puts("a song's tempo waits until the song is saved: PASS");
+    puts("a song's tempo waits until the song and its cover are saved: PASS");
 }

@@ -27,9 +27,12 @@ import (
 //
 // The idea of taking the place from beat grid and waveform is that of Automix DJ by Loris Linic (GPL-3.0-or-later), the community Mod for the PRIME GO.
 
-var uiAutoMixBars = []string{"2", "4", "8"}
+var (
+	uiAutoMixBars       = []string{"2", "4", "8"}
+	uiAutoMixReturnBars = []string{"4", "8", "16"}
+)
 
-// autoMixText is its part of settings.conf: only what differs from the defaults (off; in time, 4 bars, back to the song's own BPM).
+// autoMixText is its part of settings.conf: only what differs from the defaults (off; in time, 4 bars, back to the song's own BPM over 16).
 func (v uiSettings) autoMixText() string {
 	text := ""
 	if v.AutoMix {
@@ -44,6 +47,9 @@ func (v uiSettings) autoMixText() string {
 	if !v.AutoMixReturn {
 		text += "auto_mix_return=0\n"
 	}
+	if v.AutoMixReturnBars != "16" && slices.Contains(uiAutoMixReturnBars, v.AutoMixReturnBars) {
+		text += "auto_mix_return_bars=" + v.AutoMixReturnBars + "\n"
+	}
 	return text
 }
 
@@ -53,6 +59,10 @@ func (v *uiSettings) loadAutoMix(key, val string) {
 	case key == "auto_mix_bars":
 		if slices.Contains(uiAutoMixBars, val) {
 			v.AutoMixBars = val
+		}
+	case key == "auto_mix_return_bars":
+		if slices.Contains(uiAutoMixReturnBars, val) {
+			v.AutoMixReturnBars = val
 		}
 	case val != "0" && val != "1":
 	case key == "auto_mix":
@@ -77,6 +87,11 @@ func (v *uiSettings) updateAutoMix(q url.Values) error {
 	}
 	if q.Has("autoMixBars") {
 		if next.AutoMixBars = q.Get("autoMixBars"); !slices.Contains(uiAutoMixBars, next.AutoMixBars) {
+			return errors.New("invalid setting")
+		}
+	}
+	if q.Has("autoMixReturnBars") {
+		if next.AutoMixReturnBars = q.Get("autoMixReturnBars"); !slices.Contains(uiAutoMixReturnBars, next.AutoMixReturnBars) {
 			return errors.New("invalid setting")
 		}
 	}

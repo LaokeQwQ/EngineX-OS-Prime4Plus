@@ -285,7 +285,7 @@ var (
 	// StageLinQ Timeout in s; 5 is Engine's own, the only ones the UI hook writes are the others.
 	uiStagelinqTimeouts = []int{5, 10, 15, 20, 30}
 	uiFineTempoRanges   = []int{1, 2, 4, 6, 8}
-	uiGlideRates        = []float64{0.5, 1, 2, 5} // Glide to Original Tempo: BPM change per bar
+	uiGlideRates        = []float64{0.5, 1, 2, 5, 10, 15} // Glide to Original Tempo: BPM change per bar
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	// Keep style order stable across upgrades. Engine names are accepted only for legacy clients.
@@ -632,11 +632,13 @@ type uiSettings struct {
 	// (mic_echo_beats=, engine_ui_hook.c); "off" (the default) is the speed chosen on the unit.
 	MicEchoBeats string `json:"micEchoBeats"`
 	// AutoMix (#578, auto_mix.go): while the official Continue is on, the next song comes in on a free deck before the last one has ended. In time with
-	// it or not, over 2, 4 or 8 bars, and back to its own BPM afterwards or not. auto_mix=1, auto_mix_sync=0, auto_mix_bars=, auto_mix_return=0.
-	AutoMix       bool   `json:"autoMix"`
-	AutoMixSync   bool   `json:"autoMixSync"`
-	AutoMixBars   string `json:"autoMixBars"`
-	AutoMixReturn bool   `json:"autoMixReturn"`
+	// it or not, over 2, 4 or 8 bars, and back to its own BPM afterwards, over 4, 8 or 16 bars, or not. auto_mix=1,
+	// auto_mix_sync=0, auto_mix_bars=, auto_mix_return=0, auto_mix_return_bars=.
+	AutoMix           bool   `json:"autoMix"`
+	AutoMixSync       bool   `json:"autoMixSync"`
+	AutoMixBars       string `json:"autoMixBars"`
+	AutoMixReturn     bool   `json:"autoMixReturn"`
+	AutoMixReturnBars string `json:"autoMixReturnBars"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -965,7 +967,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1283,7 +1285,7 @@ func (s *Server) loadUI() uiSettings {
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "stems_fx":
 			v.StemsFX = val == "1"
-		case "auto_mix", "auto_mix_sync", "auto_mix_bars", "auto_mix_return":
+		case "auto_mix", "auto_mix_sync", "auto_mix_bars", "auto_mix_return", "auto_mix_return_bars":
 			v.loadAutoMix(key, val)
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")

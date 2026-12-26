@@ -233,7 +233,7 @@ static int send_pcm(int fd, const int16_t *pcm, size_t nframes, unsigned sr, uin
         hdr.pair[1] = 2u;
         hdr.pair[3] = 3u; /* Deck 4 on capture channels 5,6; Deck 3 on none */
         hdr.phono = test_phono;
-        hdr.drive = 1u;
+        hdr.drive = 1u | 0x90u; /* the hook moves deck 1, and has taken decks 1 and 4 back itself; Deck 4 has DVS off */
         hdr.ch3 = DVS_CH3_ZONE;
         hdr.missing = 4; /* DVS_MISSING_ONE */
         hdr.heard = 1u;
@@ -470,7 +470,7 @@ int main(int argc, char **argv) {
         !strstr(json, "\"captureChannels\":[10,11,12,13,14,15,1344,17]") ||
         !strstr(json, "\"ringDropped\":7,\"mmapDupFrames\":256") ||
         !strstr(json, ",\"ch3\":\"zone\"") || !strstr(json, ",\"missing\":\"oneonly\"") ||
-        !strstr(json, "\"deck\":1,") || !strstr(json, "\"rests\":true,\"profile\":\"serato_cd\"") || count_in_file(status, "\"rests\":") != 1 ||
+        !strstr(json, "\"deck\":1,") || !strstr(json, "\"took\":true,\"profile\":\"serato_cd\"") || count_in_file(status, "\"rests\":") != 1 || !strstr(json, "\"rests\":true,\"took\":true,") || count_in_file(status, "\"took\":") != 1 ||
         !strstr(json, "\"pair\":1,\"pairPeak\":111,\"drive\":true,\"heard\":true,\"carrierHz\":1000") ||
         !strstr(json, "\"pair\":0,\"pairPeak\":0,\"drive\":false") ||
         !strstr(json, "\"pair\":3,\"pairPeak\":333,\"drive\":false,\"heard\":false,\"carrierHz\":0") ||

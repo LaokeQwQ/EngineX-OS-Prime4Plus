@@ -432,7 +432,15 @@ func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 	if lastID <= 0 {
 		return
 	}
-	p := dropboxCursorPath(mount)
+	content := fmt.Sprintf("%s %d %s\n", dropboxCursorPrefix, lastID, dbUUID)
+	if dbUUID == "" {
+		content = fmt.Sprintf("%s %d\n", dropboxCursorPrefix, lastID)
+	}
+	writeCursorFile(dropboxCursorPath(mount), content)
+}
+
+// writeCursorFile replaces a small file of ours next to the library in one step. It is only a memory: without it the work is done again.
+func writeCursorFile(p, content string) {
 	dir := filepath.Dir(p)
 	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return
@@ -440,15 +448,11 @@ func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 	if info, err := os.Lstat(p); err == nil && !info.Mode().IsRegular() {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, dropboxCursorFile+"-*")
+	tmp, err := os.CreateTemp(dir, filepath.Base(p)+"-*")
 	if err != nil {
 		return
 	}
 	tmpName := tmp.Name()
-	content := fmt.Sprintf("%s %d %s\n", dropboxCursorPrefix, lastID, dbUUID)
-	if dbUUID == "" {
-		content = fmt.Sprintf("%s %d\n", dropboxCursorPrefix, lastID)
-	}
 	if _, err := tmp.WriteString(content); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)

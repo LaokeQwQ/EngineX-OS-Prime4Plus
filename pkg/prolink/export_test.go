@@ -85,6 +85,60 @@ func TestExportDefaultOffIsInert(t *testing.T) {
 	}
 	e.Close()
 }
+
+func TestExportReportsLegacySecurityMode(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	e := NewExporter(testExportConfig(root))
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Status().SecurityMode; got != ProlinkSecurityLegacy {
+		t.Fatalf("security mode %q, want %q", got, ProlinkSecurityLegacy)
+	}
+}
+
+// The diagnosis warns of the encrypted link only where a player has it.
+func TestExportNamesAPlayerThatEncrypts(t *testing.T) {
+	status := func(firmware string) []byte {
+		b := make([]byte, 0xa0)
+		b[10] = 0x0a
+		copy(b[0x7c:], firmware)
+		return b
+	}
+	for _, c := range []struct{ name, firmware, want string }{
+		{"CDJ-3000", "3.20", ""}, {"CDJ-3000", "3.63", ""}, {"CDJ-3000", "3.64", "CDJ-3000 3.64"}, {"CDJ-3000", "4.00", "CDJ-3000 4.00"},
+		{"CDJ-3000X", "1.82", ""}, {"CDJ-3000X", "1.83", "CDJ-3000X 1.83"}, {"XDJ-AZ", "3.64", ""}, {"CDJ-2000NXS2", "3.64", ""}, {"CDJ-3000", "x.64", ""},
+	} {
+		ip := net.IPv4(127, 63, 0, 2)
+		r := &exportRun{peers: map[string]exportPeer{"a": {number: 2, name: c.name, ip: ip}, "b": {number: 1, name: "rekordbox", ip: net.IPv4(127, 63, 0, 3)}}}
+		if got := r.securePeerLocked(); got != "" {
+			t.Fatalf("%s before its first status: %q", c.name, got)
+		}
+		r.heardLocked(ip, status(c.firmware))
+		if got := r.securePeerLocked(); got != c.want {
+			t.Errorf("%s %s: %q, want %q", c.name, c.firmware, got, c.want)
+		}
+	}
+}
+
+func TestExportRejectsUnsupportedSecurityMode(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	for _, mode := range []string{ProlinkSecuritySecure, "unknown-encrypted"} {
+		cfg := testExportConfig(root)
+		cfg.SecurityMode = mode
+		e := NewExporter(cfg)
+		if err := e.SetEnabled(true); err == nil || !strings.Contains(err.Error(), "refusing to send") {
+			t.Fatalf("mode %q: error = %v", mode, err)
+		}
+		if got := e.Status(); got != (ExportStatus{}) {
+			t.Fatalf("mode %q started export: %+v", mode, got)
+		}
+	}
+}
+
 func TestExportToggleAndCollision(t *testing.T) {
 	root := t.TempDir()
 	testfixture.Export(t, root)
@@ -341,8 +395,8 @@ func TestExportDBServerAndNFS(t *testing.T) {
 	tx := uint32(0)
 	query := func(kind uint16, args ...uint32) []dbMessage { t.Helper(); return dbMenu(t, c, &tx, kind, args...) }
 	items := query(0x1000, 0, 0x00ffffff)
-	if len(items) != 5 || items[0].args[6].n != 0x84 || items[1].args[6].n != 0x83 || items[2].args[6].n != 0x81 || items[3].args[6].n != 0x82 || items[4].args[6].n != 0x91 {
-		t.Fatal("root menu must offer playlists, tracks, artists, albums and the search")
+	if got := words(items); got != "PLAYLIST TRACK ARTIST KEY BPM SEARCH" {
+		t.Fatalf("root menu: %s", got)
 	}
 	items = query(0x1105, 0, 0, 1)
 	if len(items) != 2 || items[0].args[1].n != 10 || items[1].args[1].n != 13 {
@@ -1166,7 +1220,7 @@ func TestExportFirmwareNotOlderThanPlayers(t *testing.T) {
 	r := &exportRun{player: 3}
 	ip := net.IPv4(127, 63, 0, 2)
 	for _, c := range []struct{ heard, want string }{
-		{"", "3.30"}, {"1.44", "3.30"}, {"3.41", "3.41"}, {"3.3\x00", "3.41"}, {"x.99", "3.41"}, {"9999", "3.41"}, {"3.30", "3.41"}, {"4.02", "4.02"}, {"1.85", "4.02"},
+		{"", "3.30"}, {"1.44", "3.30"}, {"3.41", "3.41"}, {"3.3\x00", "3.41"}, {"x.99", "3.41"}, {"9999", "3.41"}, {"3.30", "3.41"}, {"3.64", "3.64"}, {"4.02", "4.02"}, {"1.85", "4.02"},
 	} {
 		if c.heard != "" {
 			r.heardLocked(ip, status(c.heard))
@@ -1321,6 +1375,137 @@ func TestExportBeatPortTakesBroadcasts(t *testing.T) {
 		if got := beatAddress(c.cfg, c.ip); got != c.want {
 			t.Fatalf("beat port for %v: %s, want %s", c.ip, got, c.want)
 		}
+	}
+}
+
+// rb-bridge listens on the beat port as well, on every address, and in a unit it can have opened it after the export. A CDJ sends its request for
+// MASTER to our address alone, and gets its answer (#579: pressed on a CDJ-3000, it asked four times and gave up).
+func TestACDJGetsMasterBesideTheBridge(t *testing.T) {
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	cfg := testExportConfig(root)
+	cfg.IP, cfg.BeatAddr, cfg.Observe = net.IPv4(127, 63, 91, 1), "0.0.0.0:0", func(Device) {}
+	e := NewExporter(cfg)
+	defer e.Close()
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 2*time.Second)
+	port := e.run.beat.LocalAddr().(*net.UDPAddr).Port
+	bridge, err := listenLinkUDP(net.JoinHostPort("0.0.0.0", strconv.Itoa(port)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	cdj, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 63, 91, 2), Port: 50001})
+	if err != nil {
+		t.Skip("beat port:", err)
+	}
+	defer cdj.Close()
+	e.SetDeck(ExportDeck{Playing: true, Master: true, BPM: 128})
+	if _, err := cdj.WriteToUDP((&exportRun{player: 2}).handoffPacket(0x26, 0x28), &net.UDPAddr{IP: cfg.IP, Port: port}); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(2 * time.Second); ; {
+		_ = cdj.SetReadDeadline(until)
+		b := make([]byte, 128)
+		n, _, err := cdj.ReadFromUDP(b)
+		if err != nil {
+			t.Fatalf("no answer to the CDJ's request: %v", err)
+		}
+		if n == 0x2c && b[10] == 0x27 && b[0x21] == 4 && b[0x2b] == 1 {
+			break
+		}
+	}
+}
+
+// A CDJ that is MASTER is switched off while our deck plays beside it. It cannot let go of MASTER, and when it is back it can have another
+// number: our deck has MASTER by then, or a CDJ with BEAT SYNC finds nobody to follow (#579).
+func TestMasterComesBackFromACDJThatIsSwitchedOff(t *testing.T) {
+	old := masterGone
+	masterGone = 400 * time.Millisecond
+	defer func() { masterGone = old }()
+	root := t.TempDir()
+	testfixture.Export(t, root)
+	cfg := testExportConfig(root)
+	cfg.IP = net.IPv4(127, 63, 92, 1)
+	for _, at := range []*string{&cfg.DBAddr, &cfg.PortmapAddr, &cfg.DiscoveryAddr, &cfg.StatusAddr} {
+		*at = "127.63.92.1:0"
+	}
+	e := NewExporter(cfg)
+	defer func() { e.Close() }() // before masterGone is set back
+	if err := e.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	waitNumber(t, e, 4, 2*time.Second)
+	r := e.run
+	cdj := net.IPv4(127, 63, 92, 2)
+	says := func(number, flags byte) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.peers["cdj"] = exportPeer{number: number, name: "CDJ-3000", seen: time.Now(), ip: cdj}
+		r.heardLocked(cdj, peerStatus(number, "CDJ-3000", flags, 0, 0xff, 1))
+	}
+	ours := func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.masterLocked(time.Now()) }
+	decks := func(first bool) { // deck 1 plays and is Engine's master, deck 3 stands still
+		lead, other := ExportDeck{Number: 1, Playing: first, Master: true, BPM: 128}, ExportDeck{Number: 3}
+		e.SetDeck(lead, lead, other)
+	}
+	// The CDJ is player 1, the number of our deck 1: our player 3 speaks for that deck.
+	says(1, 0xe4)
+	e.LeaveMaster()
+	decks(true)
+	for until := time.Now().Add(1800 * time.Millisecond); time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		if says(1, 0xe4); ours() { // longer than our own look at the link takes
+			t.Fatal("MASTER taken from a CDJ that is there")
+		}
+	}
+	if says(1, 0xc4); !ours() {
+		t.Fatal("the CDJ gave MASTER up, our deck plays, and nobody is MASTER")
+	}
+	says(1, 0xe4)
+	e.LeaveMaster()
+	for until := time.Now().Add(3 * time.Second); !ours(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the CDJ is off, and nobody is MASTER")
+		}
+	}
+	if says(2, 0xc4); !ours() {
+		t.Fatal("the CDJ is back as player 2, and nobody is MASTER")
+	}
+	// Only its cable was out: the CDJ is MASTER all along, ours took it meanwhile, and one of them has to give way.
+	says(2, 0xe4)
+	e.LeaveMaster()
+	for until := time.Now().Add(3 * time.Second); !ours(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the CDJ is out of hearing, and nobody is MASTER")
+		}
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the cable is in again: the CDJ says MASTER, and so do we")
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the CDJ says MASTER, and we took it back")
+	}
+	// The same when the next deck of ours starts before the ten seconds are over: nobody answers, so it claims MASTER.
+	if e.ClaimMaster(); !ours() {
+		t.Fatal("MASTER claimed, and it is not ours")
+	}
+	if says(2, 0xe4); ours() {
+		t.Fatal("the cable is in again: the CDJ says MASTER, and so do we, after a deck of ours claimed it")
+	}
+	if says(2, 0xc4); !ours() {
+		t.Fatal("the CDJ gave MASTER up, our deck plays, and nobody is MASTER")
+	}
+	// What a CDJ gave us stays ours, also when it says for a moment longer that it is MASTER.
+	says(2, 0xe4)
+	e.LeaveMaster()
+	_ = e.RequestMaster(cdj)
+	r.mu.Lock()
+	r.yielded, r.claimAt, r.askUntil, r.granted = false, time.Time{}, time.Time{}, time.Now() // as receiveBeats notes the answer
+	r.mu.Unlock()
+	if says(2, 0xe4); !ours() {
+		t.Fatal("the CDJ gave MASTER to us, and we gave it back")
 	}
 }
 

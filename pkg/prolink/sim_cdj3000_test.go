@@ -430,7 +430,7 @@ func TestSimCDJ3000ClientToDenon(t *testing.T) {
 		}
 		return out
 	}
-	if items := query(0x1000, 0, 0xffffff); len(items) != 5 || items[0].nums[1] != 5 {
+	if items := query(0x1000, 0, 0xffffff); len(items) < 5 || items[0].nums[1] != 5 {
 		t.Fatal("root")
 	}
 	if items := query(0x1105, 0, 0, 1); len(items) != 2 {

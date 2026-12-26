@@ -55,10 +55,10 @@ func (c *ctxReader) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
 
-func thumbnail(ctx context.Context, src image.Image) (image.Image, error) {
+func thumbnail(ctx context.Context, src image.Image, most int) (image.Image, error) {
 	b := src.Bounds()
 	srcW, srcH := b.Dx(), b.Dy()
-	scale := math.Min(1, float64(artworkTargetMaxDim)/float64(max(srcW, srcH)))
+	scale := math.Min(1, float64(most)/float64(max(srcW, srcH)))
 	w, h := max(1, int(math.Round(float64(srcW)*scale))), max(1, int(math.Round(float64(srcH)*scale)))
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 
@@ -287,7 +287,7 @@ func encodeNormalizedJPEG(ctx context.Context, src image.Image, oversized bool) 
 		err     error
 	)
 	if oversized {
-		img, err = thumbnail(ctx, src)
+		img, err = thumbnail(ctx, src, artworkTargetMaxDim)
 		quality = 80
 	} else {
 		img, err = opaqueOverWhite(ctx, src)

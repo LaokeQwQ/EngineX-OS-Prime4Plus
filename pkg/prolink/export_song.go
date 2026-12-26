@@ -304,7 +304,7 @@ func (e *Exporter) SetUnit(d ExportDeck, pressed bool) {
 		case held && !r.wasMaster && !now.Before(r.askUntil) && now.Sub(r.granted) > masterWait:
 			r.yielded = true
 		case !held && r.yielded && d.Playing && r.handoff == 0:
-			r.yielded = false
+			r.yielded, r.bySilence = false, true
 		}
 		r.mu.Unlock()
 	}
@@ -314,6 +314,22 @@ func (e *Exporter) SetUnit(d ExportDeck, pressed bool) {
 	}
 	if pressed && len(ask) == 0 && d.Master {
 		e.ClaimMaster()
+	}
+}
+
+// LeaveMaster leaves the tempo master with the player that has it: a deck of ours has become Engine's master by itself, nobody pressed
+// MASTER. It is ours when that player lets go of it.
+func (e *Exporter) LeaveMaster() {
+	e.mu.Lock()
+	r := e.run
+	e.mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now := time.Now(); r.peerMasterLocked(now) && now.Sub(r.granted) > masterWait {
+		r.yielded, r.askUntil = true, time.Time{}
 	}
 }
 
