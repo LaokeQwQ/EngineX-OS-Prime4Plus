@@ -34,6 +34,7 @@ import (
 
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/history"
+	"github.com/Cd1s/EngineX-OS/pkg/pinyin"
 	"github.com/Cd1s/EngineX-OS/pkg/prolink"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	"github.com/skip2/go-qrcode"
@@ -94,6 +95,8 @@ type Config struct {
 	RelayURL string
 	// TidalAPIURL and TidalAuthURL override TIDAL's servers in tests.
 	TidalAPIURL, TidalAuthURL string
+	// StageLinQAddr overrides the passive StageLinQ UDP listener in tests.
+	StageLinQAddr string
 	// StreamingAccountsPath is Engine's read-only account map for upgrade migration.
 	StreamingAccountsPath string
 	// BPM looks up tempo and key for browsed tracks; nil turns that off.
@@ -258,16 +261,27 @@ type Server struct {
 	perfTuneRunning bool
 	perfTunePending bool
 	perfTuneWG      sync.WaitGroup
-	cdjStreams      *cdjStreams // the streaming songs for the CDJs on the link
-	closed          chan struct{}
-	closeOnce       sync.Once
-	dropStop        chan struct{} // closed when a server with an upload starts to shut down
-	dropStopOnce    sync.Once
-	dropServers     sync.Map // *http.Server -> true once its shutdown hook is registered
-	dropSwept       sync.Map // drive -> when sweepDropParts looked through it
-	lanProbeWG      sync.WaitGroup
-	spotifyMDNSMu   sync.Mutex
-	spotifyMDNSStop chan struct{}
+	// PRIME 4+ UI adapters that remain optional on non-deck hosts.
+	imeOnce          sync.Once
+	imeEngine        *pinyin.Engine
+	imeFuzzyDisabled atomic.Bool
+	stageLinq        *stageLinqMonitor
+	stageLinqRelayOn atomic.Bool
+	bootPreviewSeq   atomic.Int64
+	themeRev         atomic.Int64
+	themeMu          sync.Mutex
+	themeNotifyMu    sync.Mutex
+	themeNotifyCh    chan struct{}
+	cdjStreams       *cdjStreams // the streaming songs for the CDJs on the link
+	closed           chan struct{}
+	closeOnce        sync.Once
+	dropStop         chan struct{} // closed when a server with an upload starts to shut down
+	dropStopOnce     sync.Once
+	dropServers      sync.Map // *http.Server -> true once its shutdown hook is registered
+	dropSwept        sync.Map // drive -> when sweepDropParts looked through it
+	lanProbeWG       sync.WaitGroup
+	spotifyMDNSMu    sync.Mutex
+	spotifyMDNSStop  chan struct{}
 
 	callbacksMu            sync.RWMutex
 	onProlinkChange        func(bool)
@@ -756,6 +770,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.scrubStems() // a released file's credentials go before any request
 	s.stemsMu.Unlock()
 	s.tidal = newTidalGateway(s)
+	s.RegisterIMERoutes()
+	s.RegisterThemeRoutes()
+	s.RegisterNetworkRoutes()
+	s.startStageLinQ()
 	s.registerLiveStems()
 	s.startRekordboxOnDemand()
 	s.startAnalyzerService()
@@ -1084,6 +1102,7 @@ func (s *Server) Close() {
 	s.askClose() // Line In's and Share Decks' listener (#329)
 	s.stopDVSProcess()
 	s.closeDeckShareBeacon()
+	s.closeStageLinQ()
 	s.lanProbeWG.Wait()
 	s.mu.Lock()
 	var closers []interface{ Close() }

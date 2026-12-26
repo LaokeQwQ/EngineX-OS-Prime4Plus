@@ -294,6 +294,8 @@ var (
 	uiColorFxEngines      = []string{"classic", "new"}
 	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
 	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
+	uiGitHubMirrors       = []string{"auto", "gh-proxy", "off"}
+	uiImeModes            = []string{"native", "zh"}
 	uiShadowModes         = []string{"auto", "engine", "cdj"}
 	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
 	uiFxTimeModes         = []string{"beats", "ms"}
@@ -634,6 +636,15 @@ type uiSettings struct {
 	PerfProfile string `json:"perfProfile"`
 	AutoGC      bool   `json:"autoGc"`
 	AutoSched   bool   `json:"autoSched"`
+	// Deck-side integrations retained by the PRIME 4+ fork.
+	GitHubMirror   string `json:"githubMirror"`
+	ImeMode        string `json:"imeMode"`
+	ImeFuzzy       bool   `json:"imeFuzzy"`
+	StageLinqRelay bool   `json:"stageLinqRelay"`
+	UiTheme        string `json:"uiTheme"`
+	BootAnim       string `json:"bootAnim"`
+	ThemeRev       int64  `json:"themeRev"`
+	BootPreviewSeq int64  `json:"bootPreviewSeq"`
 	// PhonoA / PhonoB configure native Line output level / inverse-RIAA PHONO per layer on Gen-1
 	// standalone players ("line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"). Default "line".
 	PhonoA string `json:"phonoA"`
@@ -964,6 +975,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true,
+		GitHubMirror: "auto", ImeMode: "native", ImeFuzzy: true, UiTheme: "stock", BootAnim: "stock",
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
@@ -1355,6 +1367,26 @@ func (s *Server) loadUI() uiSettings {
 			v.JogInvertRight = val == "1" || strings.EqualFold(val, "true")
 		case "sd_high_speed":
 			v.SdHighSpeed = val == "1" || strings.EqualFold(val, "true")
+		case "github_mirror":
+			if slices.Contains(uiGitHubMirrors, val) {
+				v.GitHubMirror = val
+			}
+		case "ime_mode":
+			if slices.Contains(uiImeModes, val) {
+				v.ImeMode = val
+			}
+		case "ime_fuzzy":
+			v.ImeFuzzy = val != "0" && !strings.EqualFold(val, "false")
+		case "ui_theme":
+			if theme, ok := normalizeUiTheme(val); ok {
+				v.UiTheme = theme
+			}
+		case "boot_anim":
+			if slices.Contains(uiBootAnims, val) {
+				v.BootAnim = val
+			}
+		case "stagelinq_relay":
+			v.StageLinqRelay = val == "1" || strings.EqualFold(val, "true")
 		case "pioneer_fx":
 			if slices.Contains(uiPioneerFxModes, val) {
 				v.PioneerFx = val
@@ -1494,6 +1526,10 @@ func (s *Server) loadUI() uiSettings {
 	v.PerformanceMode = NormalizePerformanceMode(v.PerformanceMode)
 	s.cloudExtras.Store(cloudExtraMask(v))
 	s.prolinkShareOn.Store(v.ProlinkShare)
+	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
+	s.stageLinqRelayOn.Store(v.StageLinqRelay)
+	v.ThemeRev = s.themeRev.Load()
+	v.BootPreviewSeq = s.bootPreviewSeq.Load()
 	v.Analyzer = analyzerName(v.AIBeatgrid)
 	return v
 }
@@ -1540,6 +1576,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		if err == nil {
 			s.cloudExtras.Store(cloudExtraMask(v))
 			s.prolinkShareOn.Store(v.ProlinkShare)
+			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
+			s.stageLinqRelayOn.Store(v.StageLinqRelay)
 			s.applyShadowFlags(v)
 			s.syncSpotifyMDNS(v)
 			s.wakeProlinkExport()
@@ -1557,6 +1595,8 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 			}
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
+			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)
+			s.stageLinqRelayOn.Store(prev.StageLinqRelay)
 		}
 		endMut(err == nil)
 	}()
@@ -1588,6 +1628,24 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 		stemsTarget = "official"
 	}
 	text := "lang=" + v.Language + "\nwaveform=" + v.Waveform + "\nsources=" + strings.Join(v.Sources, ",") + "\nknown=" + strings.Join(allUIServices, ",") + "\nscope=" + v.Scope + "\nquality=" + v.Quality + "\nspotify_source=" + v.SpotifySource + "\nnetease_mode=" + v.NeteaseMode + "\nstems_target=" + stemsTarget + "\nplayhead=" + strconv.FormatFloat(v.Playhead, 'f', -1, 64) + "\n"
+	if slices.Contains(uiGitHubMirrors, v.GitHubMirror) && v.GitHubMirror != "auto" {
+		text += "github_mirror=" + v.GitHubMirror + "\n"
+	}
+	if slices.Contains(uiImeModes, v.ImeMode) && v.ImeMode != "native" {
+		text += "ime_mode=" + v.ImeMode + "\n"
+	}
+	if !v.ImeFuzzy {
+		text += "ime_fuzzy=0\n"
+	}
+	if v.StageLinqRelay {
+		text += "stagelinq_relay=1\n"
+	}
+	if theme, ok := normalizeUiTheme(v.UiTheme); ok && theme != "stock" {
+		text += "ui_theme=" + theme + "\n"
+	}
+	if slices.Contains(uiBootAnims, v.BootAnim) && v.BootAnim != "stock" {
+		text += "boot_anim=" + v.BootAnim + "\n"
+	}
 	if v.KeyboardLayout != "" && v.KeyboardLayout != "en_US" {
 		text += "keyboard_layout=" + v.KeyboardLayout + "\n"
 	}
@@ -2566,7 +2624,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	bad := func(field, val string, allowed []string) bool {
 		return q.Has(field) && !slices.Contains(allowed, val)
 	}
-	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("stemsQuality", q.Get("stemsQuality"), uiStemsQualities) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) || bad("profileLoadMode", q.Get("profileLoadMode"), uiProfileLoadModes) {
+	if bad("spotifySource", q.Get("spotifySource"), uiSpotifySources) || bad("stemsTarget", q.Get("stemsTarget"), uiStemsTargets) || bad("stemsQuality", q.Get("stemsQuality"), uiStemsQualities) || bad("lang", q.Get("lang"), uiLanguages) || bad("keyboardLayout", q.Get("keyboardLayout"), keyboardLayouts) || bad("waveform", q.Get("waveform"), uiWaveforms) || bad("quality", q.Get("quality"), uiQualities) || bad("neteaseMode", q.Get("neteaseMode"), uiNeteaseModes) || bad("fourDeckRole", q.Get("fourDeckRole"), uiFourDeckRoles) || bad("streamSortRole", q.Get("streamSortRole"), uiStreamSortRoles) || bad("streamSortOrder", q.Get("streamSortOrder"), uiStreamSortOrders) || bad("pioneerFx", q.Get("pioneerFx"), uiPioneerFxModes) || bad("colorFxEngine", q.Get("colorFxEngine"), uiColorFxEngines) || bad("colorFxSlot", q.Get("colorFxSlot"), uiColorFxSlots) || bad("pioneerFxFilter", q.Get("pioneerFxFilter"), uiPioneerFxOverrides) || bad("pioneerFxEcho", q.Get("pioneerFxEcho"), uiPioneerFxOverrides) || bad("pioneerFxWash", q.Get("pioneerFxWash"), uiPioneerFxOverrides) || bad("pioneerFxNoise", q.Get("pioneerFxNoise"), uiPioneerFxOverrides) || bad("pioneerFxReverb", q.Get("pioneerFxReverb"), uiPioneerFxOverrides) || bad("shadowMode", q.Get("shadowMode"), uiShadowModes) || bad("githubMirror", q.Get("githubMirror"), uiGitHubMirrors) || bad("imeMode", q.Get("imeMode"), uiImeModes) || bad("fxTimeMode", q.Get("fxTimeMode"), uiFxTimeModes) || bad("rbLibraryView", q.Get("rbLibraryView"), uiRbLibraryViews) || bad("deckBarAction", q.Get("deckBarAction"), uiDeckBarActions) || bad("trackGain", q.Get("trackGain"), uiTrackGains) || bad("profileLoadMode", q.Get("profileLoadMode"), uiProfileLoadModes) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
