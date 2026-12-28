@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -393,6 +394,8 @@ func readDropboxCursor(mount, dbUUID string) (int64, bool) {
 	return id, true
 }
 
+var dropboxChmodFile = (*os.File).Chmod
+
 func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 	if lastID <= 0 {
 		return
@@ -407,33 +410,28 @@ func writeDropboxCursor(mount, dbUUID string, lastID int64) {
 // writeCursorFile replaces a small file of ours next to the library in one step. It is only a memory: without it the work is done again.
 func writeCursorFile(p, content string) {
 	dir := filepath.Dir(p)
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(dir); err != nil {
+		log.Printf("dbhealer: cursor directory: %v", err)
+		return
+	} else if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return
 	}
-	if info, err := os.Lstat(p); err == nil && !info.Mode().IsRegular() {
+	if info, err := os.Lstat(p); err == nil {
+		if !info.Mode().IsRegular() {
+			return
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		log.Printf("dbhealer: cursor destination: %v", err)
 		return
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(p)+"-*")
+	err := writeLibraryFileAtomic(p, filepath.Base(p)+"-*", func(tmp *os.File) error {
+		if _, err := tmp.WriteString(content); err != nil {
+			return err
+		}
+		return ignoreChmodErr(dropboxChmodFile(tmp, 0o644))
+	})
 	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, p); err != nil {
-		_ = os.Remove(tmpName)
+		log.Printf("dbhealer: could not save %s: %v", filepath.Base(p), err)
 	}
 }
 

@@ -607,29 +607,35 @@ func writeArtworkFileAtomic(artDir, fname string, data []byte) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	tmp := dst + ".tmp"
-	if st, err := os.Lstat(tmp); err == nil && !st.Mode().IsRegular() {
-		return fmt.Errorf("artwork temp path %s is not a regular file", fname+".tmp")
-	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	return writeLibraryFileAtomic(dst, ".art-*.tmp", func(f *os.File) error {
+		if _, err := f.Write(data); err != nil {
+			return err
+		}
+		return ignoreChmodErr(f.Chmod(0o644))
+	})
+}
+
+// Artwork writers and cursor updates must never truncate a shared scratch file.
+// Each caller validates its destination; publish only a fully synced, closed file.
+func writeLibraryFileAtomic(dst, pattern string, write func(*os.File) error) error {
+	f, err := os.CreateTemp(filepath.Dir(dst), pattern)
 	if err != nil {
 		return err
 	}
-	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr != nil {
-		_ = os.Remove(tmp)
-		return werr
+	tmp := f.Name()
+	if err = write(f); err == nil {
+		err = f.Sync()
 	}
-	if cerr != nil {
-		_ = os.Remove(tmp)
-		return cerr
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	if err == nil {
+		err = os.Rename(tmp, dst)
 	}
-	return nil
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 func probeFileHeader(ctx context.Context, f *os.File, size int64, buf []byte) (image.Config, string, error) {

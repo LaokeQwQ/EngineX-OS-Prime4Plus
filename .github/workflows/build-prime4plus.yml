@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (Go / C-NEON-RT / Overlay / Python)
+    name: Verify (ARMv7 / C-NEON-RT / Overlay / Python)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -47,7 +47,7 @@ jobs:
         id: toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy
           # Host-only setting on the disposable runner for ThreadSanitizer.
           sudo sysctl -q -w vm.mmap_rnd_bits=28
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
@@ -144,6 +144,9 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -eu
+          # Select a user-readable location for optional lab fixtures. A host
+          # with ENGINEX_LAB already configured keeps its own lab.
+          export ENGINEX_LAB="${ENGINEX_LAB:-$RUNNER_TEMP/firmware-lab}"
           python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
           python3 -m unittest \
             tools/az01-packer/test_data_bundle.py \
@@ -152,24 +155,44 @@ jobs:
             tools/az01-packer/test_docs_audit.py \
             tools/az01-packer/test_ui_mod_bh2.py
 
+  go-regressions:
+    name: Go race and package regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libsqlite3-dev sqlite3 nodejs python3-pil
+          # Host-only setting on the disposable runner for ThreadSanitizer.
+          sudo sysctl -q -w vm.mmap_rnd_bits=28
       - name: Go race & full package tests
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        env:
+          # Long t.TempDir test names need a short prefix for sockaddr_un.
+          TMPDIR: /tmp
         run: |
           set -eu
-          mkdir -p /dev/shm/go-test
-          trap 'rm -rf /dev/shm/go-test' EXIT
-          TMPDIR=/dev/shm/go-test go test -race -count=1 \
+          go test -race -count=1 \
             ./cmd/enginex-installer ./cmd/enginex-sign ./cmd/enginex-stemsd ./cmd/enginex-suite \
             ./internal/... \
             ./pkg/analyzer ./pkg/broadcast ./pkg/compat ./pkg/deemixclient ./pkg/djay \
             ./pkg/enginedb ./pkg/mods ./pkg/pinyin ./pkg/prolink ./pkg/providers ./pkg/rbstate \
             ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
-          TMPDIR=/dev/shm/go-test go test -count=1 ./cmd/enginex-relay
-          TMPDIR=/dev/shm/go-test go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
-          TMPDIR=/dev/shm/go-test go test -race -count=1 ./pkg/webui
-          TMPDIR=/dev/shm/go-test go test -race -count=1 -run 'TestR3_' ./pkg/bridge ./pkg/dbhealer
-          TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/bridge
-          TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/dbhealer
+          go test -count=1 ./cmd/enginex-relay
+          go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
+          go test -race -count=1 ./pkg/webui
+          go test -race -count=1 -run 'TestR3_' ./pkg/bridge ./pkg/dbhealer
+          go test -count=1 -timeout 8m ./pkg/bridge
+          go test -count=1 -timeout 8m ./pkg/dbhealer
 
   native-arm:
     name: Native ARM timing and browse-cache regression
@@ -203,7 +226,7 @@ jobs:
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
-    needs: [verify, native-arm]
+    needs: [verify, go-regressions, native-arm]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:

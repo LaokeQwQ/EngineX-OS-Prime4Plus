@@ -128,7 +128,6 @@ func newBrowseCache(state string) *browseCache {
 	if dir != "" {
 		c.diskReads = make(chan struct{}, browseDiskReaders)
 		c.reading = make(map[string]chan struct{})
-		c.discarding = make(map[string]*browseFlight)
 		c.pruneDisk()
 		c.pending = slices.Clone(c.diskIndex)
 	}
@@ -526,6 +525,9 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 		}
 		discard := c.dir != "" && (revoked || oversized || partial)
 		if discard {
+			if c.discarding == nil {
+				c.discarding = make(map[string]*browseFlight)
+			}
 			c.discarding[key] = f
 		}
 		c.mu.Unlock()
@@ -761,7 +763,7 @@ func (c *browseCache) persistDisk(key string, data []byte, now time.Time, owner 
 	_, err = f.Write(b)
 	st, statErr := f.Stat()
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || !c.publishSnapshot(owner, key, tmp) {
+	if err != nil || closeErr != nil || !c.publishSnapshot(owner, name, tmp) {
 		_ = os.Remove(tmp)
 		return
 	}
@@ -779,13 +781,18 @@ func (c *browseCache) persistDisk(key string, data []byte, now time.Time, owner 
 
 // A clear can finish while encoding or writing a large temp file. Recheck
 // at the rename boundary. Hold no cache lock across filesystem operations.
-func (c *browseCache) publishSnapshot(owner *browseFlight, key, tmp string) bool {
+func (c *browseCache) publishSnapshot(owner *browseFlight, name, tmp string) bool {
+	// Use the same filename already allocated for the disk index.
+	key, ok := strings.CutSuffix(name, ".json")
+	if !ok {
+		return false
+	}
 	c.publishMu.Lock()
 	defer c.publishMu.Unlock()
 	c.mu.Lock()
 	current := c.flights[key] == owner
 	c.mu.Unlock()
-	if !current || os.Rename(tmp, filepath.Join(c.dir, key+".json")) != nil {
+	if !current || os.Rename(tmp, filepath.Join(c.dir, name)) != nil {
 		return false
 	}
 	// Under diskMu: a superseded delete must not unlink this new snapshot.

@@ -410,6 +410,7 @@ type Engine struct {
 	userDictPath string
 
 	mu             sync.RWMutex
+	dictRevision   uint64 // incremented under mu for every commit
 	maxLastUsed    int64
 	userByKey      map[string]*userWordEntry // text + "\x00" + pinyin
 	userByPinyin   map[string][]*userWordEntry
@@ -417,7 +418,8 @@ type Engine struct {
 	userBigrams    map[string]map[string]*userBigramEntry // prev -> next -> entry
 	bigramCount    int
 
-	saveMu sync.Mutex
+	saveMu        sync.Mutex
+	savedRevision uint64 // protected by saveMu; only advances after a successful rename
 }
 
 // NewEngine creates an IME engine. When userDictPath is non-empty, learned user
@@ -654,14 +656,12 @@ func (e *Engine) Commit(text, pinyin, prev string) {
 		}
 	}
 
-	var snap *userDictDisk
-	if e.userDictPath != "" {
-		snap = e.snapshotUserDictLocked()
-	}
+	e.dictRevision++
+	revision := e.dictRevision
 	e.mu.Unlock()
 
-	if snap != nil {
-		e.saveUserDict(snap)
+	if e.userDictPath != "" {
+		e.saveUserDict(revision)
 	}
 }
 
@@ -674,6 +674,15 @@ func (e *Engine) snapshotUserDictLocked() *userDictDisk {
 	for _, w := range e.userByKey {
 		disk.Words = append(disk.Words, *w)
 	}
+	for _, m := range e.userBigrams {
+		for _, bg := range m {
+			disk.Bigrams = append(disk.Bigrams, *bg)
+		}
+	}
+	return disk
+}
+
+func (disk *userDictDisk) sortEntries() {
 	sort.Slice(disk.Words, func(i, j int) bool {
 		if disk.Words[i].Count != disk.Words[j].Count {
 			return disk.Words[i].Count > disk.Words[j].Count
@@ -683,11 +692,6 @@ func (e *Engine) snapshotUserDictLocked() *userDictDisk {
 		}
 		return disk.Words[i].Text < disk.Words[j].Text
 	})
-	for _, m := range e.userBigrams {
-		for _, bg := range m {
-			disk.Bigrams = append(disk.Bigrams, *bg)
-		}
-	}
 	sort.Slice(disk.Bigrams, func(i, j int) bool {
 		if disk.Bigrams[i].Count != disk.Bigrams[j].Count {
 			return disk.Bigrams[i].Count > disk.Bigrams[j].Count
@@ -700,20 +704,28 @@ func (e *Engine) snapshotUserDictLocked() *userDictDisk {
 		}
 		return disk.Bigrams[i].Next < disk.Bigrams[j].Next
 	})
-	return disk
 }
 
-func (e *Engine) saveUserDict(disk *userDictDisk) {
-	if e.userDictPath == "" {
+// Commit releases mu before queueing here. Writers may arrive out of order:
+// take the latest snapshot once per batch, skipping revisions already on disk.
+// Only the copy needs the read lock, not sorting, JSON encoding or file I/O.
+func (e *Engine) saveUserDict(requested uint64) {
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
+	if requested <= e.savedRevision {
 		return
 	}
+
+	e.mu.RLock()
+	revision := e.dictRevision
+	disk := e.snapshotUserDictLocked()
+	e.mu.RUnlock()
+
+	disk.sortEntries()
 	data, err := json.Marshal(disk)
 	if err != nil {
 		return
 	}
-	e.saveMu.Lock()
-	defer e.saveMu.Unlock()
-
 	dir := filepath.Dir(e.userDictPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
@@ -737,7 +749,9 @@ func (e *Engine) saveUserDict(disk *userDictDisk) {
 	if err != nil {
 		return
 	}
-	_ = os.Rename(tmpName, e.userDictPath)
+	if err := os.Rename(tmpName, e.userDictPath); err == nil {
+		e.savedRevision = revision
+	}
 }
 
 type userSnapshot struct {

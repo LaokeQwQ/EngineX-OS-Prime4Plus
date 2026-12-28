@@ -137,7 +137,7 @@ func TestBrowseInvalidationAtDiskPublication(t *testing.T) {
 	}
 	c.clearMemory()
 	c.flights["snapshot"] = &browseFlight{done: make(chan struct{})}
-	if c.publishSnapshot(old, "snapshot", tmp) {
+	if c.publishSnapshot(old, "snapshot.json", tmp) {
 		t.Fatal("cleared writer published over its replacement")
 	}
 	if _, err := os.Stat(filepath.Join(c.dir, "snapshot.json")); !os.IsNotExist(err) {
@@ -358,4 +358,90 @@ func TestBrowseQueuedReadCannotUndoClear(t *testing.T) {
 			t.Fatal("cleared request consumed a read slot or repopulated the cache")
 		}
 	})
+}
+
+// Compare the cost of delivering the same caller-owned metadata on a single
+// runner. Unlike the small cross-version benchmark, include nested artist
+// credits and mixed-width strings, and verify the caller can mutate a track.
+func BenchmarkBrowseWarmMetadata100(b *testing.B) {
+	page := browseData{Tracks: make([]browseTrack, 100)}
+	for i := range page.Tracks {
+		id := strconv.Itoa(i)
+		page.Tracks[i] = browseTrack{
+			Track: providers.Track{
+				ID: id, CatalogID: "catalog-" + id, Title: "演出准备 / Track " + id, Album: "set " + id,
+				Artist: "Artist " + id, Artists: []string{"Artist " + id, "Guest " + id},
+				DurationMS: 182000 + int64(i), Provider: "demo", Key: "7B", BPM: 128.1,
+				CoverURL: "https://example.invalid/cover/" + id,
+			},
+			Thumb: "https://example.invalid/thumb/" + id,
+		}
+	}
+	data, err := json.Marshal(page)
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Run("json", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			v, err := decodeBrowse(data)
+			if err != nil || len(v.Tracks) != 100 || v.Tracks[0].Artists[1] != "Guest 0" {
+				b.Fatal("incomplete metadata")
+			}
+			v.Tracks[0].Artists[1] = "changed"
+		}
+	})
+	b.Run("warm", func(b *testing.B) {
+		c := newBrowseCache("")
+		c.insert("page", &browseEntry{data: data, at: c.now(), used: c.now()})
+		load := func(context.Context) (browseData, error) {
+			b.Error("unexpected upstream request")
+			return browseData{}, errBrowseBusy
+		}
+		_, err := c.get(context.Background(), "page", load)
+		if err != nil || c.entries["page"].view == nil {
+			b.Fatal("view not promoted")
+		}
+		b.ReportAllocs()
+		for b.Loop() {
+			v, err := c.get(context.Background(), "page", load)
+			if err != nil || len(v.Tracks) != 100 || v.Tracks[0].Artists[1] != "Guest 0" {
+				b.Fatal("shared or incomplete metadata")
+			}
+			v.Tracks[0].Artists[1] = "changed"
+		}
+	})
+}
+
+func TestBrowseFailedDiscardDoesNotServeStaleFiles(t *testing.T) {
+	c := newBrowseCache(t.TempDir())
+	key := browseKey("demo", "viewer", "tracks", "p")
+	data, _ := json.Marshal(browseFixture("obsolete"))
+	c.writeDisk(key, data, c.now())
+	// Exercise an unlink error even when CI runs the test as root.
+	displaced := filepath.Join(c.dir, key+".json")
+	saved := displaced + ".held"
+	if err := os.Rename(displaced, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(displaced, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(displaced, "keep"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.drop(key)
+	if err := os.Rename(displaced, displaced+".dir"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(saved, displaced); err != nil {
+		t.Fatal(err)
+	}
+	c.clearMemory()
+	v, err := c.get(context.Background(), key, func(context.Context) (browseData, error) {
+		return browseFixture("live"), nil
+	})
+	if err != nil || len(v.Lists) != 1 || v.Lists[0].Title != "live" {
+		t.Fatal("read stale metadata after a failed unlink")
+	}
 }

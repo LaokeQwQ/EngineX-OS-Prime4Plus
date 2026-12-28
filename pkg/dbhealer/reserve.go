@@ -33,11 +33,22 @@ var (
 	reserveWritable        = writable
 	reserveLink            = os.Link
 	reserveRename          = os.Rename
+	reserveChmod           = os.Chmod
 	reserveAfterHeaderRead func(string)
 	reserveBeforeCopy      func(string)
 	reserveBeforeRename    func(string)
 	reserveAfterRename     func(string)
 )
+
+// FAT/exFAT and some FUSE mounts expose fixed permission bits. Apply this
+// exception only to chmod on a newly written file, never to writes or sync.
+func ignoreChmodErr(err error) error {
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.ENOSYS) {
+		return nil
+	}
+	return err
+}
 
 // reserveBeforeSidecarUnlink, in tests, runs between the cleanup's validation and its unlinks.
 var reserveBeforeSidecarUnlink func(string)
@@ -404,7 +415,7 @@ func normalizeReserveContext(ctx context.Context, path string, validate func(con
 		os.Remove(tmp)
 		return false, fmt.Errorf("%s: %w", path, err)
 	}
-	if err = os.Chmod(tmp, origInfo.Mode().Perm()); err != nil {
+	if err = ignoreChmodErr(reserveChmod(tmp, origInfo.Mode().Perm())); err != nil {
 		os.Remove(tmp)
 		return false, err
 	}

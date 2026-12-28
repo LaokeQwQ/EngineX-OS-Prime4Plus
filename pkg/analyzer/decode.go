@@ -309,6 +309,22 @@ func decodeWAVData(r io.Reader, format, channels, sampleRate, bits int) (*Audio,
 	}
 }
 
+// Cap the first FLAC PCM buffer at 1 MiB. The declared sample count
+// is only a hint; even a header with no frames may claim a full track.
+const maxInitialFLACPrealloc = 1 << 18
+
+// growSamples reserves one decoded frame without letting append grow beyond
+// the sample budget. The caller has checked add <= maxSamples - len(s).
+func growSamples(s []float32, add, maxSamples int) []float32 {
+	need := len(s) + add
+	if need <= cap(s) {
+		return s
+	}
+	grown := make([]float32, len(s), min(maxSamples, max(need, 2*cap(s))))
+	copy(grown, s)
+	return grown
+}
+
 // DecodeFLAC 用纯 Go 的 mewkiz/flac 解码。
 func DecodeFLAC(r io.Reader) (audio *Audio, err error) {
 	defer func() {
@@ -337,9 +353,7 @@ func DecodeFLAC(r io.Reader) (audio *Audio, err error) {
 		BitsPerSample: int(info.BitsPerSample),
 		Format:        "flac",
 	}
-	if info.NSamples > 0 {
-		a.Samples = make([]float32, 0, info.NSamples)
-	}
+	declared := int(info.NSamples) // checked against MaxDecodedSamples above
 	scale := 1 / (float64(int64(1)<<(info.BitsPerSample-1)) * float64(info.NChannels))
 	for {
 		fr, err := stream.Next()
@@ -363,9 +377,20 @@ func DecodeFLAC(r io.Reader) (audio *Audio, err error) {
 			return nil, fmt.Errorf("analyzer: flac: %w", err)
 		}
 		n := fr.Subframes[0].NSamples
-		if len(a.Samples)+n > MaxDecodedSamples {
+		if n > MaxDecodedSamples-len(a.Samples) {
 			return nil, errors.New("analyzer: PCM memory limit exceeded")
 		}
+		if a.Samples == nil && declared > 0 {
+			a.Samples = make([]float32, 0, min(declared, maxInitialFLACPrealloc))
+		}
+		// Keep the last allocation tight on valid tracks. For unknown or
+		// understated lengths keep decoding under the global bound; the
+		// existing end-of-stream count check still diagnoses mismatches.
+		limit := MaxDecodedSamples
+		if declared >= len(a.Samples)+n {
+			limit = declared
+		}
+		a.Samples = growSamples(a.Samples, n, limit)
 		for i := 0; i < n; i++ {
 			var sum int64
 			for _, sf := range fr.Subframes {

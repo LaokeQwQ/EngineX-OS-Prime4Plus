@@ -157,7 +157,11 @@ func StreamSync(args []string) error {
 	// background affinity. Never set affinity for Engine/ALSA/Qt processes here.
 	webui.UnblockRadios("/sys/class/rfkill", "/var/lib/connman/settings")
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	defer applyDefaultMemLimit(defaultMemLimitBytes)()
+	// Prefer the supervisor's explicit budget; only inspect /proc for
+	// direct launches with no GOMEMLIMIT (including larger JC11S units).
+	if os.Getenv("GOMEMLIMIT") == "" {
+		defer applyDefaultMemLimit(adaptiveMemLimitBytes())()
+	}
 	guard := resourceguard.New(cfg)
 	reports, err := guard.ApplyToProcess(0)
 	if err != nil {

@@ -165,13 +165,25 @@ func combSearch(env []float64, fps, center, span, step, phaseStep float64, tick 
 	}
 
 	best := -1.0
-	it := 0
+	// One cancellation/throttle check per batch, including the first.
+	// Bound batches by both phase count and estimated interpolation work:
+	// a long track costs much more per candidate than a short preview.
+	const batchWork = 16 * tickEvery
+	remaining := 0
 	for b := center - span; b <= center+span+1e-9; b += step {
 		p := 60 * fps / b
 		if p <= 0 || math.IsInf(p, 0) || math.IsNaN(p) {
 			return 0, 0, false, ErrTooShort
 		}
+		work := max(16, int(math.Min(batchWork, math.Ceil(float64(len(env))/p))))
 		for ph := 0.0; ph < p; ph += phaseStep {
+			if remaining < work {
+				if err := tick(0); err != nil {
+					return 0, 0, false, err
+				}
+				remaining = batchWork
+			}
+			remaining -= work
 			sum := 0.0
 			for t := ph; t < float64(len(env)-1); t += p {
 				i := int(t)
@@ -180,10 +192,6 @@ func combSearch(env []float64, fps, center, span, step, phaseStep float64, tick 
 			}
 			if sum > best {
 				best, bpm, phase, ok = sum, b, ph, true
-			}
-			it++
-			if err := tick(it * tickEvery); err != nil {
-				return 0, 0, false, err
 			}
 		}
 	}
