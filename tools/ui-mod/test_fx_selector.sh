@@ -79,12 +79,25 @@ for arch in "$native_arch" armhf; do
     echo "test_ms_master_hook $arch PASS"
     for contract in fast off; do
         define=(); if [ "$contract" = off ]; then define=(-DGOLDEN_FP_OFF); fi
-        # Match the repository ARM suite: use its language standard and release header settings.
-        "$compiler" -std=gnu11 -U_FORTIFY_SOURCE -O2 "${define[@]}" -ffp-contract="$contract" "$repo/tools/ui-mod/test_px_off_golden.c" -lm -o "$work/test_px_off_golden-$arch-$contract"
-        if [ "$arch" = armhf ]; then
-            run_logged "$work/test_px_off_golden-$arch-$contract.log" run_armhf "$work/test_px_off_golden-$arch-$contract"
-        else
-            run_logged "$work/test_px_off_golden-$arch-$contract.log" "$work/test_px_off_golden-$arch-$contract"
+        # Keep the fixed references and additionally compare all five modes
+        # against an independently built, pinned upstream copy in release CI.
+        runner=()
+        if [ "$arch" = armhf ]; then runner=(run_armhf); fi
+        flags=(-std=gnu11 -U_FORTIFY_SOURCE -O2 -ffp-contract="$contract")
+        base="$work/test_px_off_golden-$arch-$contract"
+        if [ -n "${PX_REFERENCE_DIR:-}" ]; then
+            if [ "$arch" = AZ04 ] && [ "$contract" = fast ] &&
+               "$compiler" --version | grep -Fq '(Ubuntu 14.2.0-4ubuntu2~24.04.2) 14.2.0'; then
+                define+=(-DPX_UBUNTU_GCC_14_2_AARCH64)
+            fi
+            "$compiler" "${flags[@]}" -DPX_HEADER_BASELINE "$PX_REFERENCE_DIR/test_px_off_golden.c" -lm -o "$base-upstream"
+            run_logged "$base-upstream.log" "${runner[@]}" "$base-upstream"
+        fi
+        "$compiler" "${flags[@]}" "${define[@]}" "$repo/tools/ui-mod/test_px_off_golden.c" -lm -o "$base"
+        run_logged "$base.log" "${runner[@]}" "$base"
+        if [ -n "${PX_REFERENCE_DIR:-}" ]; then
+            diff -u "$base-upstream.log" "$base.log"
+            echo "PX matches upstream $arch $contract"
         fi
         echo "test_px_off_golden $arch $contract PASS"
     done

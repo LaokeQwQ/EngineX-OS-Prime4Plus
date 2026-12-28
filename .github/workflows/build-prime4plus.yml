@@ -95,7 +95,7 @@ jobs:
             tools/stems/run-home-worker.sh
 
       # Report all independent failures in one run. A failed step still
-      # fails verify and prevents the firmware build and publication.
+      # fails verify and prevents publication.
       - name: Rootfs overlay & boot safety tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
@@ -117,54 +117,6 @@ jobs:
             tools/az01-packer/test_release_manifest.py \
             tools/az01-packer/test_docs_audit.py \
             tools/az01-packer/test_ui_mod_bh2.py
-
-  compare-native-px:
-    name: Compare native PX against the merged upstream headers
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 1dd78f60b52833e4d3a537d13c942bdf067b364d
-          path: reference
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /tools/ui-mod/pioneer_fx.h
-            /tools/ui-mod/pioneer_ms.h
-            /tools/ui-mod/hook_mem.h
-            /tools/ui-mod/test_px_off_golden.c
-      - name: Compare compiler settings on identical input
-        run: |
-          set -euo pipefail
-          gcc-14 --version
-          # Keep diagnostics separate from the mandatory golden test.
-          for src in reference/tools/ui-mod tools/ui-mod; do
-            for fp in fast off; do
-              for profile in default hosted release; do
-                extra=()
-                case "$profile" in
-                  hosted) extra=(-std=gnu11 -U_FORTIFY_SOURCE);;
-                  release) extra=(-std=gnu11 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fPIC);;
-                esac
-                echo "$src $fp $profile"
-                bin="$RUNNER_TEMP/px-probe"
-                gcc-14 -O2 -ffp-contract="$fp" -DPX_HEADER_BASELINE "${extra[@]}" "$src/test_px_off_golden.c" -lm -o "$bin"
-                "$bin"
-              done
-            done
-          done
-          for src in reference/tools/ui-mod tools/ui-mod; do
-            echo "maintained command: $src"
-            gcc-14 -U_FORTIFY_SOURCE -std=gnu11 -O2 "$src/test_px_off_golden.c" -lm -o "$RUNNER_TEMP/px-test"
-            "$RUNNER_TEMP/px-test" || echo "Reference comparison needed for $src"
-          done
 
   arm-dsp:
     # The integrated mixer uses ARM assembly, including in the test harness.
@@ -189,11 +141,26 @@ jobs:
           sudo apt-get install -qy --no-install-recommends gcc gcc-14 g++ gcc-arm-linux-gnueabihf \
             libc6-dev-armhf-cross qemu-user libsqlite3-dev python3
           sudo sysctl -q -w vm.mmap_rnd_bits=28
+      # Keep the unmodified five-mode reference independent from our DSP.
+      # This is an ancestor of this fork, not an unpinned network download.
+      - name: Pin upstream audio reference (1dd78f60)
+        if: matrix.suite == 'effects'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1dd78f60b52833e4d3a537d13c942bdf067b364d
+          path: reference
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/ui-mod/pioneer_fx.h
+            /tools/ui-mod/pioneer_ms.h
+            /tools/ui-mod/hook_mem.h
+            /tools/ui-mod/test_px_off_golden.c
       - name: FX selector, DSP sanitizers and PX golden output
         if: matrix.suite == 'effects'
-        # Match the maintained native AArch64 golden toolchain in tests-arm.
         env:
           CC: gcc-14
+          PX_REFERENCE_DIR: reference/tools/ui-mod
         run: bash tools/ui-mod/test_fx_selector.sh
       - name: ARMv7 feature switches and audio activity
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
@@ -232,7 +199,11 @@ jobs:
         run: |
           set -eu
           TMPB=$RUNNER_TEMP
-          gcc -O2 -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
+          # Match color-fx-threads-tsan in tools/dev/c-tests.txt. GCC warns
+          # that it cannot instrument an atomic fence. Keep the diagnostic
+          # and fail immediately on any race in the instrumented code.
+          export TSAN_OPTIONS=halt_on_error=1
+          gcc -O2 -Wall -Wextra -Werror -Wno-error=tsan -fsanitize=thread -fno-omit-frame-pointer \
             tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_tsan"
           "$TMPB/test_color_fx_hook_tsan"
       - name: Storage adapter
@@ -372,7 +343,7 @@ jobs:
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
-    needs: [verify, arm-dsp, go-regressions, webui-regressions, native-arm]
+    # Build in parallel. Publication still requires every test job below.
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
@@ -634,7 +605,7 @@ jobs:
 
   publish:
     name: Publish the verified PRIME 4+ artifacts
-    needs: build-prime4plus
+    needs: [build-prime4plus, verify, arm-dsp, go-regressions, webui-regressions, native-arm]
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:

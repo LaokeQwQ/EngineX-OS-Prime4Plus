@@ -39,6 +39,14 @@ int main(void) {
          * -ffp-contract=fast. Use the non-contracted reference there too. */
 #if defined(__arm__) || defined(GOLDEN_FP_OFF) || (defined(__x86_64__) && !defined(__FMA__))
         static const uint64_t expected[] = {UINT64_C(0x3b23bbae06c9f7e9),UINT64_C(0x1c30e3f936a4e885),UINT64_C(0x961440d4a910c858),UINT64_C(0xc66c2842e30f814a),UINT64_C(0x7f3df92b104fc992)};
+#elif defined(PX_UBUNTU_GCC_14_2_AARCH64)
+# if !defined(__aarch64__) || __GNUC__ != 14 || __GNUC_MINOR__ != 2 || __GNUC_PATCHLEVEL__ != 0
+#  error "The Ubuntu reference is for native AArch64 GCC 14.2.0 only"
+# endif
+        /* Ubuntu 24.04 GCC 14.2.0 contracts Dub Echo differently. Measured on
+         * the untouched upstream 1dd78f60 header, not on the fork. The CI
+         * launcher also requires a byte-for-byte match to that build. */
+        static const uint64_t expected[] = {UINT64_C(0x01e9793add78ef9c),UINT64_C(0xa442fe20aa2e5ecb),UINT64_C(0x65a48b655db1f960),UINT64_C(0x2bf06b55e34885b2),UINT64_C(0xca87457ed034fb5b)};
 #elif defined(__GNUC__) && __GNUC__ < 14
         static const uint64_t expected[] = {UINT64_C(0xc95f7fdf087972c7),UINT64_C(0x15950e3e846bebaf),UINT64_C(0x65a48b655db1f960),UINT64_C(0xc69631c12bc70f9a),UINT64_C(0x493828d77ea34974)};
 #else
