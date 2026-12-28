@@ -32,7 +32,9 @@ if "${cross}readelf" -V "$out" | grep -E 'GLIBC_2\.(39\.|[4-9][0-9])'; then
     echo "enginex-dvsd needs glibc newer than target's 2.39" >&2
     exit 1
 fi
-needed=$("${cross}readelf" -d "$out" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort | tr '\n' ' ')
+# The armhf linker may list its own loader as a direct dependency.
+# Ignore only that loader; the remaining libraries must match exactly.
+needed=$("${cross}readelf" -d "$out" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | grep -vxF 'ld-linux-armhf.so.3' | sort | tr '\n' ' ')
 case $needed in
     "libc.so.6 libm.so.6 "|"libc.so.6 libgcc_s.so.1 libm.so.6 ") ;;
     *) echo "enginex-dvsd links unexpected libraries: $needed" >&2; exit 1 ;;

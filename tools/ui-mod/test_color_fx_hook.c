@@ -1028,15 +1028,23 @@ int main(void) {
         assert(__atomic_load_n(&cfx_overrides, __ATOMIC_RELAXED) == want);
         assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_PER_SWEEP);
         assert(__atomic_load_n(&cfx_style, __ATOMIC_RELAXED) == SC_PFX_SPIRAL);
-        assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_WASH) == SC_PFX_OFF);
-        assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_ECHO) == SC_PFX_DUB_ECHO);
+        assert(cfx_type_style(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), CFX_TYPE_WASH) == SC_PFX_OFF);
+        assert(cfx_type_style(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), CFX_TYPE_ECHO) == SC_PFX_DUB_ECHO);
     }
     // Back to All: the same file's per-button lines stay, the global Spiral plays again on every button.
     f = fopen(conf, "w"); fputs("pioneer_fx=spiral\npioneer_fx_filter=filter\npioneer_fx_echo=dub_echo\n", f); fclose(f);
     usleep(250000);
     assert(__atomic_load_n(&cfx_slot, __ATOMIC_RELAXED) == CFX_SLOT_ALL);
-    assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_ECHO) == SC_PFX_SPIRAL);
-    assert(cfx_type_style(cfx_style, cfx_slot, cfx_overrides, CFX_TYPE_FILTER) == SC_PFX_SPIRAL);
+    assert(cfx_type_style(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                          __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
+                          __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), CFX_TYPE_ECHO) == SC_PFX_SPIRAL);
+    assert(cfx_type_style(__atomic_load_n(&cfx_style, __ATOMIC_ACQUIRE),
+                          __atomic_load_n(&cfx_slot, __ATOMIC_ACQUIRE),
+                          __atomic_load_n(&cfx_overrides, __ATOMIC_ACQUIRE), CFX_TYPE_FILTER) == SC_PFX_SPIRAL);
 #if defined(__aarch64__)
     f = fopen(board, "w"); fputs("RMZ2\n", f); fclose(f);
     f = fopen(conf, "w"); fputs("pioneer_fx=space\n", f); fclose(f);
