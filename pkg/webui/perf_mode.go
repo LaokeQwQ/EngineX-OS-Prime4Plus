@@ -1,13 +1,11 @@
 package webui
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -200,25 +198,30 @@ func (s *Server) EnsureDeemixdOnFirstUse() error {
 const uiBusyHold = 2 * time.Second
 
 // MarkUIBusy records active DJ interaction (browsing, scrolling, layer switching)
-// so background workers yield CPU/IO immediately and Standard/Club/Minimal mains
-// input boost raises CPU floor briefly while cool.
+// so background workers yield immediately. Wake the scheduler once per burst;
+// repeated scrolling extends the window without launching a tuner per event.
 func (s *Server) MarkUIBusy(kind string) {
-	if s == nil {
+	if s == nil || s.libraryAnalysis == nil {
 		return
 	}
-	until := time.Now().Add(uiBusyHold)
+	now := time.Now()
+	until := now.Add(uiBusyHold)
 	a := &s.libraryAnalysis.activity
 	a.Lock()
+	wasBusy := now.Before(a.uiBusyUntil)
 	if until.After(a.uiBusyUntil) {
 		a.uiBusyUntil = until
 	}
 	a.Unlock()
+	if !wasBusy {
+		s.notifyAutoSched()
+	}
 	s.triggerInputBoost()
 }
 
 // uiBusy reports whether the DJ recently interacted with the browser or layer switch.
 func (s *Server) uiBusy() bool {
-	if s == nil {
+	if s == nil || s.libraryAnalysis == nil {
 		return false
 	}
 	a := &s.libraryAnalysis.activity
@@ -245,7 +248,7 @@ func (s *Server) handleUIBusy(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// inputBooster temporarily lifts CPU scaling_min_freq to stock max (e.g. 1608 MHz
+// Before the scheduler takes ownership, inputBooster temporarily lifts CPU scaling_min_freq to stock max (e.g. 1608 MHz
 // on plain RK3288) on mains when cool (<80 C) during touch/browse/layer bursts,
 // then restores the idle floor so steady temperature stays ~72 C (#237/#298).
 type inputBooster struct {
@@ -254,6 +257,7 @@ type inputBooster struct {
 	boostHold time.Duration
 	boosted   bool
 	prevMin   string
+	boostMin  string
 	timer     *time.Timer
 	disabled  bool
 }
@@ -274,12 +278,23 @@ func (s *Server) triggerInputBoost() {
 	if sys == "" {
 		sys = inputBoostSysRoot
 	}
+	if sys == "/sys" && !isDeckStateDir(s.cfg.StateDir) {
+		return
+	}
+	s.uiMu.Lock()
+	v := s.loadUI()
+	s.uiMu.Unlock()
+	if !v.AutoSched || v.PerfProfile != "balanced" || s.inSafeMode() {
+		b.restoreLocked(sys)
+		return
+	}
 	hold := b.boostHold
 	if hold <= 0 {
 		hold = inputBoostHold
 	}
-	// Never boost on battery or when hot (>= 80 C).
-	if onBatteryPower(filepath.Join(sys, "class", "power_supply")) || hottestTempMC(sys) >= 80000 {
+	// Never boost on battery or without positive evidence of a cool deck.
+	hot := hottestTempMC(sys)
+	if hot <= 0 || hot >= 80000 || onBatteryPower(filepath.Join(sys, "class", "power_supply")) {
 		if b.boosted {
 			b.restoreLocked(sys)
 		}
@@ -301,7 +316,8 @@ func (s *Server) triggerInputBoost() {
 			return
 		}
 		b.prevMin = curMin
-		writeCPUFreqKnob(sys, "scaling_min_freq", maxFreq)
+		b.boostMin = maxFreq
+		changeCPUFloor(sys, curMin, maxFreq)
 		b.boosted = true
 	}
 	if b.timer != nil {
@@ -323,10 +339,12 @@ func (b *inputBooster) restoreLocked(sys string) {
 		b.timer = nil
 	}
 	if b.boosted && b.prevMin != "" {
-		writeCPUFreqKnob(sys, "scaling_min_freq", b.prevMin)
+		// A newer thermal/profile decision owns any floor it changed.
+		changeCPUFloor(sys, b.boostMin, b.prevMin)
 	}
 	b.boosted = false
 	b.prevMin = ""
+	b.boostMin = ""
 }
 
 func (b *inputBooster) close() {
@@ -352,6 +370,9 @@ func hottestTempMC(sys string) int {
 	matches, _ := filepath.Glob(filepath.Join(sys, "class", "thermal", "thermal_zone*", "temp"))
 	hot := 0
 	for _, p := range matches {
+		if readTrimmedSys(filepath.Join(filepath.Dir(p), "type")) == "reserve-thermal" {
+			continue
+		}
 		if n, err := strconv.Atoi(readTrimmedSys(p)); err == nil && n > hot {
 			hot = n
 		}
@@ -359,10 +380,12 @@ func hottestTempMC(sys string) int {
 	return hot
 }
 
-func writeCPUFreqKnob(sys, knob, val string) {
+func changeCPUFloor(sys, from, to string) {
 	for i := 0; i < 4; i++ {
-		p := filepath.Join(sys, "devices", "system", "cpu", "cpu"+strconv.Itoa(i), "cpufreq", knob)
-		_ = os.WriteFile(p, []byte(val+"\n"), 0o644)
+		p := filepath.Join(sys, "devices", "system", "cpu", "cpu"+strconv.Itoa(i), "cpufreq", "scaling_min_freq")
+		if readTrimmedSys(p) == from {
+			_ = os.WriteFile(p, []byte(to+"\n"), 0o644)
+		}
 	}
 }
 
@@ -391,7 +414,7 @@ func (s *Server) applyPerformanceModeSideEffects(prevMode, nextMode string) {
 		go s.modsResume()
 	}
 	// Re-apply perf-tune clocks for the new level (best effort, off request path).
-	go applyPerfTuneLive(context.Background())
+	s.triggerPerfTuneAsync()
 	s.notifyPerfModeChange(nextMode)
 }
 
@@ -411,22 +434,4 @@ func (s *Server) cancelBackgroundAnalysisForPerfMode() {
 	if tgq != nil {
 		tgq.stopBackfill()
 	}
-}
-
-func runPerfTuneCmd(ctx context.Context, bin string) error {
-	return exec.CommandContext(ctx, bin).Run()
-}
-
-// applyPerfTuneLive runs enginex-perf-tune when present on a real deck.
-var applyPerfTuneLive = func(ctx context.Context) {
-	perf := os.Getenv("ENGINEX_PERF_TUNE")
-	if perf == "" {
-		perf = "/usr/local/bin/enginex-perf-tune"
-	}
-	if _, err := os.Stat(perf); err != nil {
-		return
-	}
-	c, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	_ = runPerfTuneCmd(c, perf)
 }

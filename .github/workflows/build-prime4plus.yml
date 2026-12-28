@@ -44,6 +44,7 @@ jobs:
           cache: true
 
       - name: Install verification toolchain
+        id: toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil
@@ -95,13 +96,17 @@ jobs:
             tools/aacenc/build.sh \
             tools/stems/run-home-worker.sh
 
+      # Report all independent failures in one run. A failed step still
+      # fails verify and prevents the firmware build and publication.
       - name: Rootfs overlay & boot safety tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -eu
           bash tests/test_rootfs_overlay.sh
           bash tests/test_boot_safety.sh
 
       - name: C DSP, NEON, sanitizer, RT callback & edisksd-hook tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -eu
           bash tools/ui-mod/test_fx_selector.sh
@@ -136,6 +141,7 @@ jobs:
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" selftest
 
       - name: Python unit & packer tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -eu
           python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
@@ -147,6 +153,7 @@ jobs:
             tools/az01-packer/test_ui_mod_bh2.py
 
       - name: Go race & full package tests
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           set -eu
           mkdir -p /dev/shm/go-test

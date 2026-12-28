@@ -116,7 +116,7 @@ func TestAutoSchedulerTiersThermalSliceAndSafeMode(t *testing.T) {
 	}
 	sc.mu.Unlock()
 
-	// 1. Confirmed idle + low CPU -> idle tier, sliceQuota stays 75 (no unnecessary systemctl call).
+	// 1. Confirmed idle + low CPU -> idle tier, the first step establishes 75% exactly once.
 	if err := os.WriteFile(audioActPath, []byte("busy=0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +132,10 @@ func TestAutoSchedulerTiersThermalSliceAndSafeMode(t *testing.T) {
 	}
 	if snap := s.thermalHealthSnapshot(); !snap.AutoSched || snap.SchedTier != "idle" || snap.SliceQuotaPct != 75 {
 		t.Fatalf("idle thermal snapshot = %+v", snap)
+	}
+
+	if !slices.Equal(quotas, []int{75}) {
+		t.Fatalf("boot/steady idle quotas = %v, want one 75%% apply", quotas)
 	}
 
 	// 2. Deck starts playing -> active tier, background slice throttled to 30%.
@@ -309,4 +313,118 @@ func strconvU64(v uint64) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+func TestAutoSchedulerOwnsUIBoostAndSettingsRefresh(t *testing.T) {
+	m := newMockThermalSys(t, true)
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.fan = newFanController(m.root, func() string { return "auto" })
+	sc := s.sched
+	sc.interval = time.Hour
+	sc.runDir, sc.procStatPath, sc.uiActivityPath = t.TempDir(), "", ""
+	s.reclaim.audioActivityPath = filepath.Join(sc.runDir, "absent")
+	modes := make(chan string, 8)
+	sc.applyMode = func(ctx context.Context, mode string) error {
+		select {
+		case modes <- mode:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	wantMode := func(want string) {
+		t.Helper()
+		select {
+		case got := <-modes:
+			if got != want {
+				t.Fatalf("applied tier = %s, want %s", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no scheduler wake for %s", want)
+		}
+	}
+	sc.start()
+	wantMode("active")     // unknown playback is not idle
+	s.MarkUIBusy("browse") // the real QML path, without a synthetic ui-activity file
+	wantMode("boost")
+	// A settings-only refresh must run even when the calculated tier stays the same.
+	s.triggerPerfTuneAsync()
+	wantMode("boost")
+	m.setTemps(t, 85500, 49000)
+	sc.notify()
+	wantMode("thermal")
+	tier, quota, _ := sc.snapshot("balanced", true, false)
+	if tier != "thermal" || quota != schedSlicePlayPct {
+		t.Fatalf("thermal UI burst = %s/%d", tier, quota)
+	}
+}
+
+func TestAutoSchedulerRetriesFailedPublishTuneAndQuota(t *testing.T) {
+	m := newMockThermalSys(t, true)
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.fan = newFanController(m.root, func() string { return "auto" })
+	sc := s.sched
+	sc.runDir = filepath.Join(t.TempDir(), "not-a-directory")
+	sc.procStatPath, sc.uiActivityPath = "", ""
+	s.reclaim.audioActivityPath = filepath.Join(t.TempDir(), "unknown")
+	if err := os.WriteFile(sc.runDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var quotas []int
+	sc.setSliceQuota = func(_ context.Context, n int) error {
+		quotas = append(quotas, n)
+		if len(quotas) == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	attempts := 0
+	sc.applyMode = func(_ context.Context, tier string) error {
+		got, err := os.ReadFile(filepath.Join(sc.runDir, "sched-mode"))
+		if err != nil || strings.TrimSpace(string(got)) != tier {
+			t.Fatalf("tune before tier published: %s %q %v", tier, got, err)
+		}
+		attempts++
+		if attempts == 1 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	sc.step()
+	if attempts != 0 || sc.hasSliceQuota {
+		t.Fatal("failed publication or quota was treated as applied")
+	}
+	if err := os.Remove(sc.runDir); err != nil {
+		t.Fatal(err)
+	}
+	sc.step()
+	sc.step()
+	sc.step()
+	if attempts != 2 || !slices.Equal(quotas, []int{30, 30}) || !sc.hasSliceQuota || sc.sliceQuota != 30 {
+		t.Fatalf("same-tier retries: tunes=%d quotas=%v snapshot=%d", attempts, quotas, sc.sliceQuota)
+	}
+}
+
+func TestAutoSchedulerSensorLossDoesNotReleaseThermalClamp(t *testing.T) {
+	in := schedInputs{autoSched: true, perfProfile: "balanced", uiBusy: true, prevThermal: "hot"}
+	now := time.Now()
+	for _, tt := range []struct {
+		valid bool
+		temp  float64
+		tier  string
+	}{{false, 0, "thermal"}, {true, 0, "thermal"}, {true, 81, "thermal"}, {true, 80, "active"}, {false, 0, "active"}, {true, 79, "boost"}} {
+		in.tempValid, in.maxTempC = tt.valid, tt.temp
+		tier, stage, _, _ := computeSchedTier(in, "", time.Time{}, now)
+		if tier != tt.tier {
+			t.Fatalf("prev=%s valid=%v temp=%v: got %s, want %s", in.prevThermal, tt.valid, tt.temp, tier, tt.tier)
+		}
+		in.prevThermal = stage
+	}
+	in.tempValid = false
+	tier, _, _, _ := computeSchedTier(in, "boost", now.Add(time.Second), now)
+	if tier == "boost" {
+		t.Fatal("lost sensor left a held boost active")
+	}
 }

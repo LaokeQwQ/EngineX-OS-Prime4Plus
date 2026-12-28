@@ -64,6 +64,7 @@ type autoScheduler struct {
 	sliceQuota     int
 	hasSliceQuota  bool
 	boostUntil     time.Time
+	pendingTune    bool // mode change or an unsuccessful publish/apply; only step runs the tuner
 	wroteSchedFile bool
 	changedQuota   bool
 
@@ -99,10 +100,13 @@ func (sc *autoScheduler) defaultApplyMode(ctx context.Context, _ string) error {
 	}
 	script := resolvePerfTuneScript()
 	if script == "" {
-		return nil
+		return os.ErrNotExist
 	}
 	cmd := exec.CommandContext(ctx, script, "--if-changed")
-	if out, err := cmd.CombinedOutput(); err != nil && ctx.Err() == nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -113,11 +117,14 @@ func (sc *autoScheduler) defaultSetSliceQuota(ctx context.Context, pct int) erro
 		return nil
 	}
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		return nil
+		return err
 	}
 	arg := fmt.Sprintf("CPUQuota=%d%%", pct)
 	cmd := exec.CommandContext(ctx, "systemctl", "set-property", "--runtime", "enginex-background.slice", arg)
-	if out, err := cmd.CombinedOutput(); err != nil && ctx.Err() == nil {
+	if out, err := cmd.CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -192,8 +199,13 @@ func hasActiveBackgroundJobs(jobs *Jobs) bool {
 }
 
 func nextThermalStage(tempValid bool, maxTempC float64, prev string) string {
-	if !tempValid {
-		return "cool"
+	if !tempValid || maxTempC <= 0 {
+		// Losing a sensor is not evidence that a hot deck cooled down.
+		// Keep the hot clamp, otherwise suppress boost until a cool sample.
+		if prev == "hot" {
+			return "hot"
+		}
+		return "warm"
 	}
 	if maxTempC >= schedThermalHotLimitC || (prev == "hot" && maxTempC > schedThermalHotClearC) {
 		return "hot"
@@ -264,6 +276,13 @@ func (sc *autoScheduler) step() {
 	if sc == nil || sc.s == nil {
 		return
 	}
+	// Consume the request before loading settings. A change during this turn
+	// remains pending for the next wake, rather than being lost on success.
+	sc.mu.Lock()
+	requested := sc.pendingTune
+	sc.pendingTune = false
+	sc.mu.Unlock()
+
 	sc.s.uiMu.Lock()
 	ui := sc.s.loadUI()
 	sc.s.uiMu.Unlock()
@@ -312,7 +331,7 @@ func (sc *autoScheduler) step() {
 		prevThermal:   prevThermal,
 		playingDecks:  playingDecks,
 		confirmedIdle: confirmedIdle,
-		uiBusy:        uiActivityRecent(uiActPath, now),
+		uiBusy:        sc.s.uiBusy() || uiActivityRecent(uiActPath, now),
 		activeJobs:    hasActiveBackgroundJobs(sc.s.jobs),
 	}
 	tier, nextThermal, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
@@ -329,61 +348,87 @@ func (sc *autoScheduler) step() {
 	sc.tier = tier
 	sc.thermalStage = nextThermal
 	sc.boostUntil = nextBoost
-	sc.sliceQuota = sliceQuota
-	sc.hasSliceQuota = true
 	tierChanged := prevTier != tier
 	thermalChanged := prevThermal != nextThermal
 	quotaChanged := !hasPrevQuota || prevQuota != sliceQuota
 	wrotePrev := sc.wroteSchedFile
 	sc.mu.Unlock()
 
-	if canWriteDisk && runDir != "" {
-		schedFile := filepath.Join(runDir, "sched-mode")
-		if isAutoSchedTier(tier) {
-			if tierChanged || thermalChanged || !wrotePrev {
-				if err := os.MkdirAll(runDir, 0o755); err == nil {
-					if err := writeAtomic(runDir, "sched-mode", []byte(tier+"\n")); err == nil {
-						sc.mu.Lock()
-						sc.wroteSchedFile = true
-						sc.mu.Unlock()
-					}
-				}
-			}
-		} else if wrotePrev || tierChanged {
-			if err := os.Remove(schedFile); err == nil || errors.Is(err, os.ErrNotExist) {
-				sc.mu.Lock()
-				sc.wroteSchedFile = false
-				sc.mu.Unlock()
-			}
-		}
-	}
-
-	if (tierChanged || thermalChanged) && (isAutoSchedTier(tier) || isAutoSchedTier(prevTier)) && applyFn != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := applyFn(ctx, tier); err != nil && sc.s != nil && isDeckStateDir(sc.s.cfg.StateDir) {
-			log.Printf("stream-sync: auto-sched perf-tune (%s): %v", tier, err)
-		}
-		cancel()
-	}
-
 	if (tierChanged && (tier == "boost" || prevTier == "boost" || tier == "thermal" || prevTier == "thermal")) || thermalChanged {
 		sc.s.notifyFanMode()
 	}
 
+	// The shipping slice has no CPUQuota. Apply even the first idle quota,
+	// and remember only confirmed changes so a failed throttle is retried.
 	if quotaChanged && sliceFn != nil {
-		// On boot before any throttling, don't run systemctl just to confirm default 75%.
-		if hasPrevQuota || sliceQuota != schedSliceIdlePct {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if err := sliceFn(ctx, sliceQuota); err != nil && sc.s != nil && isDeckStateDir(sc.s.cfg.StateDir) {
-				log.Printf("stream-sync: auto-sched slice CPUQuota=%d%%: %v", sliceQuota, err)
-			} else {
-				sc.mu.Lock()
-				sc.changedQuota = sliceQuota < schedSliceIdlePct
-				sc.mu.Unlock()
-			}
-			cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := sliceFn(ctx, sliceQuota)
+		cancel()
+		if err == nil {
+			sc.mu.Lock()
+			sc.sliceQuota = sliceQuota
+			sc.hasSliceQuota = true
+			sc.changedQuota = sliceQuota < schedSliceIdlePct
+			sc.mu.Unlock()
+		} else if sc.enableOS {
+			log.Printf("stream-sync: auto-sched slice CPUQuota=%d%%: %v", sliceQuota, err)
 		}
 	}
+
+	// Publish the requested tier before invoking the script. A failed write
+	// must never apply a stale sched-mode or be hidden by an unchanged tier.
+	changed := tierChanged || thermalChanged || requested
+	automatic := isAutoSchedTier(tier)
+	var err error
+	if canWriteDisk && runDir != "" {
+		if automatic && (changed || !wrotePrev) {
+			if err = os.MkdirAll(runDir, 0o755); err == nil {
+				err = writeAtomic(runDir, "sched-mode", []byte(tier+"\n"))
+			}
+		} else if !automatic && (wrotePrev || changed) {
+			err = os.Remove(filepath.Join(runDir, "sched-mode"))
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err == nil {
+			sc.mu.Lock()
+			sc.wroteSchedFile = automatic
+			sc.mu.Unlock()
+		}
+	}
+
+	if err == nil && !safeMode && changed && (requested || automatic || isAutoSchedTier(prevTier)) && applyFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err = applyFn(ctx, tier)
+		cancel()
+	}
+	if err != nil {
+		sc.mu.Lock()
+		sc.pendingTune = true
+		sc.mu.Unlock()
+		if sc.enableOS {
+			log.Printf("stream-sync: auto-sched perf-tune (%s): %v", tier, err)
+		}
+	}
+}
+
+// queueTune gives the deck scheduler sole ownership of live clock changes,
+// including settings-only transitions that do not change the computed tier.
+func (sc *autoScheduler) queueTune() bool {
+	if sc == nil {
+		return false
+	}
+	sc.mu.Lock()
+	started := sc.started
+	if started {
+		sc.pendingTune = true
+	}
+	sc.mu.Unlock()
+	if started {
+		sc.notify()
+	}
+	return started
 }
 
 func (sc *autoScheduler) start() {
@@ -403,6 +448,10 @@ func (sc *autoScheduler) start() {
 	sc.wg.Add(1)
 	sc.mu.Unlock()
 
+	// Retire any short, pre-scheduler input boost before applying the first tier.
+	if sc.s != nil {
+		sc.s.inputBoost.close()
+	}
 	go func() {
 		defer sc.wg.Done()
 		sc.step()
@@ -473,14 +522,14 @@ func (sc *autoScheduler) snapshot(perfProfile string, autoSched, safeMode bool) 
 	defer sc.mu.Unlock()
 	cpuPct = sc.cpuPct
 	sliceQuota = sc.sliceQuota
-	if !sc.hasSliceQuota {
+	if !sc.hasSliceQuota && sc.tier == "" {
 		sliceQuota = schedSliceIdlePct
 	}
 	if safeMode || !autoSched {
 		if !safeMode && perfProfile != "" && perfProfile != "balanced" {
 			return perfProfile, sliceQuota, cpuPct
 		}
-		return "off", schedSliceIdlePct, cpuPct
+		return "off", sliceQuota, cpuPct
 	}
 	if perfProfile != "" && perfProfile != "balanced" {
 		return perfProfile, sliceQuota, cpuPct

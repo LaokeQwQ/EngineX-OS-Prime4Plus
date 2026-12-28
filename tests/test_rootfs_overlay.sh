@@ -1260,6 +1260,29 @@ unset ENGINEX_UI_HEALTHY_AFTER ENGINEX_UI_ALIVE_CMD
     SERVICE_RESULT=signal sh "$GUARD" stop
     sh "$GUARD" pre
     [[ ! -e $warm_root/ui/qml-cache ]] || fail 'crash kept warm-sealed qml-cache'
+
+    # #421: a clean stop must not mask a pack change or an unsealed cache.
+    # Unlike the power-cut cases, there is no running-sentinel to force cleanup.
+    qml=$warm_root/ui/qml-cache
+    for seal in pack-a unsealed pack-b; do
+        SERVICE_RESULT=success sh "$GUARD" stop
+        [[ ! -e $warm_root/ui/running-sentinel && ! -e $warm_root/ui/last-crash ]] ||
+            fail '#421: expected a clean stop before checking the QML cache'
+        mkdir -p "$qml"
+        printf '%0200d' 0 > "$qml/warm.qmlc"
+        if [[ $seal != unsealed ]]; then printf '%s\n' "$seal" > "$qml/.warm"; fi
+        printf '1 2 0\n' > "$warm_root/ui/fx-selector.request"
+        printf '1 2 0\n' > "$warm_root/ui/fx-selector.ack"
+        sh "$GUARD" pre
+        [[ ! -e $warm_root/ui/fx-selector.request && ! -e $warm_root/ui/fx-selector.ack ]] ||
+            fail "#421: clean start with $seal left an orphaned FX selector handshake"
+        if [[ $seal == pack-b ]]; then
+            [[ -f $qml/warm.qmlc && $(cat "$qml/.warm") == pack-b ]] ||
+                fail '#421: clean start with a matching pack must keep sealed QML bytecode'
+        else
+            [[ ! -e $qml ]] || fail "#421: clean start with $seal must purge the QML cache for pack-b"
+        fi
+    done
 )
 ok 'warm-sealed qml-cache survives healthy power cuts while purging untrusted files, pack updates and crashes'
 
@@ -1572,6 +1595,27 @@ mkdir -p "$TMP/ui-cue" "$TMP/ui-cue-safe"; : > "$TMP/ui-cue-safe/safe-mode"
 cue_pre "$TMP/ui-cue"
 [[ $(grep -c '^mount --bind .*/JC11_Mixer_' "$GUARD_LOG") == 2 ]] || fail '#506: a PRIME 4 needs both mixer files bound at the start'
 has 'scCueAnswer(cueInfo)' "$TMP/cue-patched/JC11_Mixer_Device.qml"
+# JC11S keeps its own CUE mixer pair, even with a four-deck role and player resources installed.
+(
+    cue_code=$TMP/jc11s-code
+    printf 'JC11S\0' > "$cue_code"
+    mkdir -p "$cue_dir/JC11S" "$TMP/ui-cue-plus"
+    cp -R "$assign/JP07" "$cue_dir/"
+    for part in Device Assignments; do
+        cp "$cue_dir/JC11/JC11_Mixer_$part.qml" "$cue_dir/JC11S/JC11S_Mixer_$part.qml"
+    done
+    printf 'four_deck_waveform=1\nfour_deck_role=12\n' > "$TMP/ui-cue-plus/settings.conf"
+    : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
+    cue_pre "$TMP/ui-cue-plus"
+    [[ $(grep -c '^mount --bind ' "$GUARD_LOG") == 2 ]] || fail '#506: PRIME 4+ must only bind its mixer pair'
+    for part in Device Assignments; do
+        qml=JC11S_Mixer_$part.qml
+        grep -Fxq "mount --bind $TMP/cue-patched/$qml $cue_dir/JC11S/$qml" "$GUARD_LOG" ||
+            fail "#506: PRIME 4+ missing mixer bind for $qml"
+    done
+    has 'scCueAnswer(cueInfo)' "$TMP/cue-patched/JC11S_Mixer_Device.qml"
+    has 'device.scCueCheck()' "$TMP/cue-patched/JC11S_Mixer_Assignments.qml"
+)
 : > "$GUARD_LOG"; rm -f "$GUARD_LOG.bound"
 cue_pre "$TMP/ui-cue-safe"
 lacks 'JC11_Mixer_' "$GUARD_LOG"
@@ -1648,6 +1692,13 @@ ok 'browse encoder: stock zoom steps and stock hold actions'
 has 'scLanStems' "$ROOT/tools/ui-mod/build_packs.py"
 has 'lanStems' "$ROOT/pkg/webui/ui_settings.go"
 ok 'About shows the LAN stems renderer'
+
+# #146: on-screen previous/next track only on PRIME GO / Mixstream (no physical Track Skip keys).
+has 'scNoSkipKeys' "$ROOT/tools/ui-mod/build_packs.py"
+has 'NH08S' "$ROOT/tools/ui-mod/build_packs.py"
+has 'scNoSkipKeys && !scPlaysOn' "$ROOT/tools/ui-mod/build_packs.py"
+has '/Track/${modelData.n}' "$ROOT/tools/ui-mod/build_packs.py"
+ok 'on-screen track skip buttons only on models without physical keys'
 
 # PRIME 4+ (JC11S) Gen-2 bundle wiring: CPU 2 isolation, LimitCORE=0, volatile journald, apfs-fuse/usb-audio, block-tune udev.
 BDB=$ROOT/tools/az01-packer/build-data-bundle.py
@@ -2096,9 +2147,16 @@ ok 'Gen-1 stream-sync, deemixd and sd-highspeed do not block engine.service on n
 # (for Gen-1) enginex-suite-exec cold/warm/middle-byte tamper re-extraction.
 (
     mm=$TMP/model-matrix
-    mkdir -p "$mm/assign/JP07" "$mm/assign/JP13" "$mm/bin"
-    printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "SC5000 Controller Assignment"\n    Layer {\n        note: 11\n        midiChannel: globalConfig.midiChannel\n    }\n    DeckAssignmentConfig {\n        id: deckConfig\n        midiChannel: 1\n    }\n}\n' > "$mm/assign/JP07/JP07_Controller_Assignments.qml"
-    printf 'Item {}\n' > "$mm/assign/JP13/JP13_Controller_Assignments.qml"
+    # Provide all six real assignment targets. A partial tree would exercise the
+    # guard's fallback and could let another player's controller satisfy the test.
+    mkdir -p "$mm/bin"
+    for board in JP07 JP08 JP13 JP14; do
+        mkdir -p "$mm/assign/$board"
+        printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "%s Controller Assignment"\n    Layer {\n        note: 11\n        midiChannel: globalConfig.midiChannel\n    }\n    DeckAssignmentConfig {\n        id: deckConfig\n        midiChannel: 1\n    }\n}\n' "$board" > "$mm/assign/$board/${board}_Controller_Assignments.qml"
+    done
+    for board in JP07 JP13; do
+        printf 'Item { property string p: "/GUI/Decks/Deck/ActiveDeck" }\n' > "$mm/assign/$board/${board}_Display_Assignments.qml"
+    done
     cat > "$mm/bin/mount" <<'MOCK'
 #!/bin/sh
 echo "mount $*" >> "$MM_LOG"; echo "$3" >> "$MM_LOG.bound"
@@ -2230,12 +2288,32 @@ MOCK
             PATH=$mm/bin:$PATH sh "$GUARD" pre
         }
         run_mm_guard
-        if grep -q '^mount --bind ' "$mc/guard.log"; then fail "model $model ($code): unexpectedly bound player assignment QML"; fi
+        [[ $(cat "$mc/patched/role") == 12 ]] || fail "model $model ($code): did not record role=12"
+        if [[ $role_kind == player ]]; then
+            case $code in
+                JP07|JP08) display=JP07 ;;
+                JP13|JP14) display=JP13 ;;
+                *) fail "player $model ($code): no expected display assignment" ;;
+            esac
+            [[ $(grep -c '^mount --bind ' "$mc/guard.log") == 2 ]] ||
+                fail "player $model ($code): expected exactly one controller and one display bind"
+            for qml in "$mm/assign/$code/${code}_Controller_Assignments.qml" "$mm/assign/$display/${display}_Display_Assignments.qml"; do
+                patched=$mc/patched/${qml##*/}
+                grep -Fxq "mount --bind $patched $qml" "$mc/guard.log" ||
+                    fail "player $model ($code): wrong assignment bind for $qml"
+                has 'EngineX #49: 4-deck role 12' "$patched"
+            done
+        else
+            [[ $role_kind == nonplayer ]] || fail "model $model ($code): unknown assignment role $role_kind"
+            if grep -q '^mount --bind ' "$mc/guard.log"; then fail "non-player $model ($code): bound player assignment QML"; fi
+        fi
+        cp "$mc/guard.log" "$mc/cold-binds.log"
         [[ -s $mc/rb.log && -s $mc/gd.log && -s $mc/ui/.rgb-prune-fp && -s $mc/ui/.mp3-guard-fp ]] ||
             fail "model $model ($code): initial run did not run tools and write bound fingerprints"
         : > "$mc/rb.log"; : > "$mc/gd.log"
         run_mm_guard
         [[ ! -s $mc/rb.log && ! -s $mc/gd.log ]] || fail "model $model ($code): warm run did not fast-skip"
+        cmp -s "$mc/cold-binds.log" "$mc/guard.log" || fail "model $model ($code): warm run changed assignment mounts"
         python3 -c 'import sys; b=bytearray(open(sys.argv[1],"rb").read()); b[24]=7; open(sys.argv[1],"wb").write(b)' "$db2/m.db"
         touch -d '2025-01-01 00:00:00Z' "$db2/m.db"
         run_mm_guard

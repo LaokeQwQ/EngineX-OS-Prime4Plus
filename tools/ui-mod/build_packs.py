@@ -13449,6 +13449,9 @@ SERVICES_MAIN = """
 		}
 	}
 
+	QtObject {
+		Component.onCompleted: if (planckQuickView.isMainScreen) root.scBootstrapUiTheme()
+	}
 	function scBootstrapUiTheme() {
 		// Load via loopback HTTP (Qt6 disables file:// XHR unless QML_XHR_ALLOW_FILE_READ=1).
 		scFetchCustomTheme()
@@ -13761,8 +13764,22 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
     and EmbeddedMain.qml's live boot preview overlay (cyber, vinyl, minimal, custom)."""
     is_anim = f"/\\.(gif|webp)$/i.test({custom_url_expr})"
     return f"""
+			Loader {{
+				id: {prefix}ModeLoader
+				anchors.fill: parent
+				active: ({running_expr}) && {mode_expr} !== "stock"
+				sourceComponent: {mode_expr} === "cyber" ? {prefix}CyberScene
+					: {mode_expr} === "vinyl" ? {prefix}VinylScene
+					: {mode_expr} === "minimal" ? {prefix}MinimalScene
+					: {mode_expr} === "custom" ? {prefix}CustomScene : null
+				readonly property bool sceneReady: status === Loader.Ready && item !== null && item.sceneReady
+			}}
+
 			// 1. Cyber Pulse: obsidian booth reactor, HUD brackets, dual orbital tick rings, 11-bar harmonic equalizer & sweep beam
+			Component {{
+				id: {prefix}CyberScene
 			Rectangle {{
+				readonly property bool sceneReady: true
 				id: {prefix}CyberMode
 				objectName: "EngineX_BootMode_cyber"
 				anchors.fill: parent
@@ -14018,9 +14035,13 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 					}}
 				}}
 			}}
+			}}
 
 			// 2. Vinyl Spin: brushed-alloy direct-drive platter, 36 strobe dots, specular sheen grooves & articulated tonearm
+			Component {{
+				id: {prefix}VinylScene
 			Rectangle {{
+				readonly property bool sceneReady: true
 				id: {prefix}VinylMode
 				objectName: "EngineX_BootMode_vinyl"
 				anchors.fill: parent
@@ -14293,9 +14314,13 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 					}}
 				}}
 			}}
+			}}
 
 			// 3. Minimal Dark: stealth OLED obsidian void, ambient breathing halo, dual-layer laser beam
+			Component {{
+				id: {prefix}MinimalScene
 			Rectangle {{
+				readonly property bool sceneReady: true
 				id: {prefix}MinimalMode
 				objectName: "EngineX_BootMode_minimal"
 				anchors.fill: parent
@@ -14395,13 +14420,16 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 					}}
 				}}
 			}}
+			}}
 
 			// 4. Custom Uploaded GIF / WebP (AnimatedImage) + PNG / JPG fallback (Image)
+			Component {{
+				id: {prefix}CustomScene
 			Rectangle {{
 				anchors.fill: parent
 				color: "#000000"
-				visible: {mode_expr} === "custom" && ({anim_id}.status === Image.Ready || {static_id}.status === Image.Ready)
-			}}
+				readonly property bool sceneReady: {anim_id}.status === Image.Ready || {static_id}.status === Image.Ready
+				visible: sceneReady
 			AnimatedImage {{
 				id: {anim_id}
 				objectName: "EngineX_BootMode_customAnim"
@@ -14423,6 +14451,8 @@ def _boot_anim_modes_qml(prefix, mode_expr, running_expr, custom_url_expr, anim_
 				cache: false
 				visible: {mode_expr} === "custom" && status === Image.Ready && (!({is_anim}) || {anim_id}.status === Image.Error)
 				source: {mode_expr} === "custom" && {custom_url_expr} !== "" && (!({is_anim}) || {anim_id}.status === Image.Error) ? {custom_url_expr} : ""
+			}}
+			}}
 			}}"""
 
 
@@ -14625,11 +14655,11 @@ BOOT_PREVIEW_OVERLAY = """
 					Rectangle {
 						anchors.fill: parent
 						color: "#000000"
-						visible: root.scBootAnim === "stock" || (root.scBootAnim === "custom" && scPreviewCustomAnim.status !== Image.Ready && scPreviewCustomStatic.status !== Image.Ready)
+						visible: !scPreviewModeLoader.sceneReady
 						Image {
 							anchors.fill: parent
 							fillMode: Image.PreserveAspectCrop
-							source: Qt.resolvedUrl("./img/SplashScreen" + (PlanckGUI.views.isPortrait ? "_portrait" : PlanckGUI.views.isAspect16x9 ? "_16x9" : "") + ".png")
+							source: parent.visible ? Qt.resolvedUrl("./img/SplashScreen" + (PlanckGUI.views.isPortrait ? "_portrait" : PlanckGUI.views.isAspect16x9 ? "_16x9" : "") + ".png") : ""
 						}
 					}
 """ + _boot_anim_modes_qml(
@@ -14673,15 +14703,19 @@ SPLASH_SCREEN_CUSTOM_PROPS = """
         property string bootAnim: "stock"
         property string customSplashUrl: ""
         readonly property bool ackActive: splashscreen.hasConfirmation && splashscreen.isReady
-        readonly property bool customIsAnimated: /\\.(gif|webp)$/i.test(customSplashUrl)
-        readonly property bool customSplashReady: (customIsAnimated && customSplashAnim.status === Image.Ready) || customSplashStatic.status === Image.Ready
-        readonly property bool showStockSplash: ackActive || bootAnim === "stock" || (bootAnim === "custom" && !customSplashReady)
-        readonly property bool animRunning: splashscreenLoader.active && !ackActive
+        // Do not load the default film before reading the local mode. A missing
+        // upload falls back to the still, not to the film enabled for stock.
+        property bool bootConfigReady: false
+        property bool bootFilmRequested: true
+        readonly property bool allowBootFilm: bootConfigReady && bootAnim === "stock" && bootFilmRequested
+        readonly property bool showStockSplash: ackActive || (bootConfigReady && (bootAnim === "stock" ? (!scBootAnim.visible || scBootAnim.bgFailed) : !splashModeLoader.sceneReady))
+        readonly property bool animRunning: bootConfigReady && splashscreenLoader.active && !ackActive
 
         function applyBootConfig(mode, splashFile) {
             var m = (mode === "stock" || mode === "cyber" || mode === "vinyl" || mode === "minimal" || mode === "custom") ? mode : "stock"
             var f = typeof splashFile === "string" ? splashFile.trim() : ""
             if (f && (f.indexOf("/") >= 0 || f.indexOf("\\\\") >= 0 || f.indexOf("..") >= 0)) f = ""
+            bootFilmRequested = m === "stock"
             if (m === "custom" && !f) {
                 bootAnim = "stock"
                 customSplashUrl = ""
@@ -14722,7 +14756,10 @@ SPLASH_SCREEN_CUSTOM_PROPS = """
             } catch (e) {}
         }
 
-        Component.onCompleted: readBootSplashConfig()
+        Component.onCompleted: {
+            readBootSplashConfig()
+            bootConfigReady = true
+        }
 """
 
 SPLASH_SCREEN_CUSTOM_LAYER = """        Item {
@@ -23846,7 +23883,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
             ("\t\tImage {\n\t\t\tsource:",
              "\t\tImage {\n\t\t\tanchors.fill: parent\n\t\t\tsource:"),
             ("source: splashscreen.hasConfirmation && splashscreen.isReady",
-             "source: (!scBootAnim.visible || scBootAnim.bgFailed) ? (splashscreen.hasConfirmation && splashscreen.isReady"),
+             "source: splashscreen.showStockSplash ? (splashscreen.hasConfirmation && splashscreen.isReady"),
             (": splashscreenLoader.source\n",
              ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: splashscreen.showStockSplash\n"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),

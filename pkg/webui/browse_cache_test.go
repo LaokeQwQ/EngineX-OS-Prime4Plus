@@ -18,6 +18,11 @@ import (
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
+// Fixture seeding outside any provider flight.
+func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
+	c.persistDisk(key, data, now, nil)
+}
+
 func browseFixture(title string) browseData {
 	return browseData{Lists: []providers.Playlist{{ID: "1", Title: title, Count: 1}}}
 }

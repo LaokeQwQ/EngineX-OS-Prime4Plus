@@ -18,13 +18,20 @@ func TestPerformanceModeSettingsMigrationAnd304(t *testing.T) {
 	pausedPath := filepath.Join(t.TempDir(), "minimal-club-mode", "paused.json")
 
 	oldPaused := legacyClubModePausedPath
-	oldApply := applyPerfTuneLive
+	oldRunner := perfTuneRunner
 	t.Cleanup(func() {
 		legacyClubModePausedPath = oldPaused
-		applyPerfTuneLive = oldApply
+		perfTuneRunner = oldRunner
 	})
 	legacyClubModePausedPath = pausedPath
-	applyPerfTuneLive = func(_ context.Context) {}
+	tuned := make(chan struct{}, 1)
+	perfTuneRunner = func(_ context.Context) error {
+		select {
+		case tuned <- struct{}{}:
+		default:
+		}
+		return nil
+	}
 
 	// 1. Default without paused.json is standard.
 	s := New(Config{AccessToken: "tok", UIDir: uiDir, StateDir: stateDir}, nil)
@@ -62,6 +69,11 @@ func TestPerformanceModeSettingsMigrationAnd304(t *testing.T) {
 		if body.PerformanceMode != want {
 			t.Fatalf("response performanceMode = %q, want %q", body.PerformanceMode, want)
 		}
+	}
+	select {
+	case <-tuned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("performanceMode did not trigger the shared tuner")
 	}
 	badReq := httptest.NewRequest(http.MethodPost, "/v1/enginex/ui?performanceMode=turbo", nil)
 	badReq.RemoteAddr = "127.0.0.1:42000"
@@ -129,7 +141,17 @@ func TestUIBusyYieldsWorkersAndInputBoostsSafely(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(dir, "scaling_min_freq"), []byte("1200000\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(dir, "scaling_max_freq"), []byte("1608000\n"), 0o644)
 	}
-	tz := filepath.Join(sys, "class", "thermal", "thermal_zone0")
+	reserve := filepath.Join(sys, "class", "thermal", "thermal_zone0")
+	if err := os.MkdirAll(reserve, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reserve, "type"), []byte("reserve-thermal"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(reserve, "temp"), []byte("99000"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tz := filepath.Join(sys, "class", "thermal", "thermal_zone1")
 	_ = os.MkdirAll(tz, 0o755)
 	_ = os.WriteFile(filepath.Join(tz, "temp"), []byte("68000\n"), 0o644)
 
@@ -160,5 +182,30 @@ func TestUIBusyYieldsWorkersAndInputBoostsSafely(t *testing.T) {
 	s.MarkUIBusy("layer")
 	if got := readTrimmedSys(minPath); got != "1200000" {
 		t.Fatalf("boosted despite hot temp: %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(tz, "temp")); err != nil {
+		t.Fatal(err)
+	}
+	s.MarkUIBusy("browse")
+	if got := readTrimmedSys(minPath); got != "1200000" {
+		t.Fatalf("boosted without usable temperature: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(tz, "temp"), []byte("68000"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.inputBoost.mu.Lock()
+	s.inputBoost.boostHold = time.Hour
+	s.inputBoost.mu.Unlock()
+	s.MarkUIBusy("layer")
+	if got := readTrimmedSys(minPath); got != "1608000" {
+		t.Fatalf("cool burst floor = %q", got)
+	}
+	if err := os.WriteFile(minPath, []byte("816000\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.inputBoost.close()
+	if got := readTrimmedSys(minPath); got != "816000" {
+		t.Fatalf("boost restore overwrote newer thermal floor: %q", got)
 	}
 }

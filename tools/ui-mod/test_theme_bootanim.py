@@ -313,6 +313,22 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
         self.assertIn("PRIME 4+ · JC11S", splash)
         self.assertIn("EngineX OS · PRIME 4+", splash)
         self.assertIn("visible: splashscreen.showStockSplash", splash)
+        self.assertIn("source: splashscreen.showStockSplash ?", splash)
+        self.assertIn("property bool bootConfigReady: false", splash)
+        self.assertIn("readBootSplashConfig()\n            bootConfigReady = true", splash)
+        self.assertIn("!filmOff && splashscreen.allowBootFilm", splash)
+        self.assertIn("visible: !scPreviewModeLoader.sceneReady", bp.BOOT_PREVIEW_OVERLAY)
+        for qml, prefix, mode, running in (
+            (splash, "splash", "splashscreen.bootAnim", "splashscreen.animRunning"),
+            (bp.BOOT_PREVIEW_OVERLAY, "scPreview", "root.scBootAnim", "root.scBootPreviewVisible"),
+        ):
+            self.assertEqual(qml.count(f"id: {prefix}ModeLoader"), 1)
+            self.assertIn(f'active: ({running}) && {mode} !== "stock"', qml)
+            self.assertIn("status === Loader.Ready && item !== null && item.sceneReady", qml)
+            for name in ("cyber", "vinyl", "minimal", "custom"):
+                scene = f"{prefix}{name.capitalize()}Scene"
+                self.assertIn(f'{mode} === "{name}" ? {scene}', qml)
+                self.assertRegex(qml, rf"Component \{{\s+id: {scene}\s+Rectangle \{{")
 
     def test_embedded_main_skin_wallpaper_preview_and_keyboard_style_guards(self):
         # Properties and safe EngineOS.UI.Style guards in SERVICES_MAIN
@@ -340,6 +356,10 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
             "waveformRGBLowColor: true",
         ):
             self.assertIn(tok, bp.SERVICES_MAIN)
+
+        # The watch must actually start once, not merely exist for the JS harness.
+        self.assertEqual(bp.SERVICES_MAIN.count("root.scBootstrapUiTheme()"), 1)
+        self.assertRegex(bp.SERVICES_MAIN, r"QtObject \{\s+Component\.onCompleted: if \(planckQuickView\.isMainScreen\) root\.scBootstrapUiTheme\(\)\s+\}")
 
         # Zero-freeze guarantee: scApplyUiTheme MUST NOT call Style.resetTheme() synchronously
         apply_fn = extract_service_function("scApplyUiTheme")
@@ -782,6 +802,8 @@ const bootReq = bootSlice.find(r => r.url === "http://127.0.0.1:8080/v1/enginex/
 const watchReq = bootSlice.find(r => r.url.startsWith("http://127.0.0.1:8080/v1/enginex/theme/watch"));
 assert.ok(bootReq, "bootstrap must fetch /v1/enginex/theme");
 assert.ok(watchReq, "bootstrap must open /v1/enginex/theme/watch");
+state.scStartThemeWatch();
+assert.equal(httpRequests.filter(r => r.url.includes("/theme/watch") && r.readyState === 1).length, 1);
 bootReq.readyState = 4;
 bootReq.status = 200;
 bootReq.responseText = JSON.stringify({{
@@ -841,6 +863,8 @@ console.log("THEME_BOOTANIM_JS_PASS");
         m_cfg = re.search(r"        function readBootSplashConfig\(\) \{[\s\S]*?\n        \}", splash)
         self.assertIsNotNone(m_apply)
         self.assertIsNotNone(m_cfg)
+        film = re.search(r"readonly property bool allowBootFilm: (.+)", splash)[1]
+        still = re.search(r"readonly property bool showStockSplash: (.+)", splash)[1]
 
         script = f"""
 const assert = require('node:assert/strict');
@@ -875,6 +899,28 @@ const ctx = {{ bootAnim: "stock", customSplashUrl: "", Qt, Component, XMLHttpReq
 vm.createContext(ctx);
 vm.runInContext({json.dumps(m_apply.group(0))}, ctx);
 vm.runInContext({json.dumps(m_cfg.group(0))}, ctx);
+
+// Evaluate the actual QML film/still bindings, including cold start and failed uploads.
+function outputs(mode, file, ready, off = false, failed = false, ack = false) {{
+    ctx.applyBootConfig(mode, file);
+    ctx.ackActive = ack;
+    const film = !off && !ack && vm.runInContext({json.dumps(film)}, ctx);
+    ctx.scBootAnim = {{ visible: film, bgFailed: failed }};
+    ctx.splashModeLoader = {{ sceneReady: ready }};
+    return [film && !failed, vm.runInContext({json.dumps(still)}, ctx)];
+}}
+ctx.bootConfigReady = false;
+assert.deepEqual(outputs("stock", "", false), [false, false]);
+ctx.bootConfigReady = true;
+for (const mode of ["cyber", "vinyl", "minimal", "custom"]) {{
+    assert.deepEqual(outputs(mode, "boot-splash.gif", true), [false, false]);
+    assert.deepEqual(outputs(mode, "boot-splash.gif", false), [false, true]);
+    assert.deepEqual(outputs(mode, "boot-splash.gif", true, false, false, true), [false, true]);
+}}
+assert.deepEqual(outputs("custom", "", false), [false, true]);
+assert.deepEqual(outputs("stock", "", false, true), [false, true]);
+assert.deepEqual(outputs("stock", "", false, false, true), [false, true]);
+assert.deepEqual(outputs("stock", "", false), [true, false]);
 
 // Missing config & offline HTTP -> stock
 ctx.readBootSplashConfig();

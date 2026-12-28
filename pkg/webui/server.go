@@ -24,7 +24,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -999,8 +998,9 @@ func (s *Server) releaseBrowseCaches() {
 	if s.tidal.searches != nil {
 		s.tidal.searches.clear()
 	}
+	// Release ownership now. Leave collection to Go and the playback-aware
+	// reclaimer; callers may be holding uiMu while a deck is playing.
 	s.tidal.clearArtCache()
-	debug.FreeOSMemory()
 }
 
 func (s *Server) syncSpotifyMDNS(v uiSettings) {
@@ -1022,7 +1022,6 @@ func (s *Server) syncSpotifyMDNS(v uiSettings) {
 		s.spotifyMDNSStop = nil
 		s.spotifyMDNSMu.Unlock()
 		close(stop)
-		debug.FreeOSMemory()
 		return
 	}
 	s.spotifyMDNSMu.Unlock()

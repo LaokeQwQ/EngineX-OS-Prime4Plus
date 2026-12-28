@@ -24,6 +24,35 @@ func writeMockMemInfo(t *testing.T, path string, totalMB, availMB int) {
 	}
 }
 
+func TestSourceShutdownDropsCachesWithoutForcingGC(t *testing.T) {
+	// Use only a private gateway: no workers, timers or real devices.
+	g := &tidalGateway{browse: newBrowseCache(""), searches: newSearchCache()}
+	s := &Server{tidal: g}
+	g.browse.insert("lists", &browseEntry{data: []byte("page")})
+	g.searches.insert("search", &browseEntry{data: []byte("match")})
+	g.artCache = map[string][]byte{"cover": {1}}
+	g.artCacheBytes = 1
+	g.artAge = []string{"cover"}
+	stop := make(chan struct{})
+	s.spotifyMDNSStop = stop
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	s.syncSpotifyMDNS(uiSettings{})
+	s.releaseBrowseCaches()
+	runtime.ReadMemStats(&after)
+	select {
+	case <-stop:
+	default:
+		t.Fatal("Spotify discovery still running")
+	}
+	if g.browse.bytes != 0 || g.searches.bytes != 0 || g.artCacheBytes != 0 || len(g.artCache)+len(g.artAge) != 0 {
+		t.Fatal("source shutdown retained cache contents")
+	}
+	if after.NumForcedGC != before.NumForcedGC {
+		t.Fatal("settings path forced a synchronous collection")
+	}
+}
+
 func TestMemReclaimerTiersAndPlaybackSafety(t *testing.T) {
 	tmp := t.TempDir()
 	memFile := filepath.Join(tmp, "meminfo")
@@ -620,5 +649,55 @@ func TestMemReclaimer32BitArmLowMemPressure(t *testing.T) {
 	clk = clk.Add(2 * time.Minute)
 	if ran := r.step(); ran || gcCalls.Load() != 5 {
 		t.Fatalf("64-bit meminfo without LowTotal unexpectedly triggered lowmem reclaim: ran=%v gc=%d", ran, gcCalls.Load())
+	}
+}
+
+func TestReclaimRejectsEmptyDeckReportsAndRechecksAfterGC(t *testing.T) {
+	tmp := t.TempDir()
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	r := s.reclaim
+	r.memInfoPath = filepath.Join(tmp, "meminfo")
+	r.trimReqPath = filepath.Join(tmp, "trim")
+	r.dropCachesPath = filepath.Join(tmp, "drop")
+	r.audioActivityPath = filepath.Join(tmp, "audio")
+	writeMockMemInfo(t, r.memInfoPath, 2000, 120)
+	s.shadow.mu.Lock()
+	s.shadow.ownAt, s.shadow.clockAt = time.Now(), time.Now()
+	s.shadow.own, s.shadow.clockDecks = nil, nil
+	s.shadow.mu.Unlock()
+	s.remote.report([]remoteDeck{}, nil, false)
+	if !s.anyDeckPlaying() {
+		t.Fatal("fresh but empty QML reports confirmed idle")
+	}
+	writeAudio := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(r.audioActivityPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAudio("busy=0\nbusy=1\n")
+	if !s.anyDeckPlaying() {
+		t.Fatal("malformed audio heartbeat confirmed idle")
+	}
+	writeAudio("busy=0\n")
+	r.runGC = func() { writeAudio("busy=1\n") }
+	if !r.step() {
+		t.Fatal("expected pressure reclaim")
+	}
+	if _, err := os.Stat(r.dropCachesPath); !os.IsNotExist(err) {
+		t.Fatal("auto reclaim dropped cache after playback resumed")
+	}
+	writeAudio("busy=0\n")
+	r.runGC = func() {
+		if err := os.Remove(r.audioActivityPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := r.ReclaimNow(); got.DroppedPageCache {
+		t.Fatal("manual reclaim dropped cache after telemetry was lost")
+	}
+	if _, err := os.Stat(r.dropCachesPath); !os.IsNotExist(err) {
+		t.Fatal("manual reclaim touched drop_caches")
 	}
 }

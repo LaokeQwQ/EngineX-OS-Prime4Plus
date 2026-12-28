@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ const (
 	browseMemoryBytes = 4 << 20
 	browseDiskBytes   = 64 << 20
 	browseEntries     = 64
+	// Count the warm reader against the same limit as foreground reads.
+	// A large entry needs both its input and decoded representation.
+	browseDiskReaders = 2
+	browseMaxLoads    = 32
 	// One serial pass, with at most 1/8 of the 32-bit deck's browse budget.
 	browseWarmFiles = browseEntries / 8
 	browseWarmBytes = browseMemoryBytes / 8
@@ -50,6 +55,8 @@ var (
 
 type browseEntry struct {
 	data            []byte
+	view            *browseData // immutable, only promoted after a foreground hit
+	viewBytes       int
 	at, used, retry time.Time
 	disk            bool
 	partial         bool
@@ -63,21 +70,30 @@ type browseFlight struct {
 type browseCache struct {
 	// diskMu serializes publication and the oldest-first disk index.
 	// Only the startup snapshot is shared (by copy) with the warm pass.
-	diskMu    sync.Mutex
-	diskStamp os.FileInfo
-	diskIndex []browseDiskCandidate
+	diskMu sync.Mutex
+	// Serializes only the final publish with clear, never reads, encoding or writes.
+	publishMu sync.Mutex
+	diskReads chan struct{}
+	// Guarded by mu, not diskMu. A RAM clear can detach waiters, but
+	// must not cancel deletion of an obsolete disk page. Bounded by activeLoads.
+	discarding  map[string]*browseFlight
+	diskReadOff bool // a failed unlink means old snapshots cannot be trusted
+	diskStamp   os.FileInfo
+	diskIndex   []browseDiskCandidate
 
-	mu         sync.Mutex
-	reading    map[string]chan struct{} // foreground disk reads; allocate a channel only on contention
-	dir        string
-	entries    map[string]*browseEntry
-	flights    map[string]*browseFlight
-	gen        map[string]uint64
-	bytes      int
-	maxBytes   int
-	maxEntries int
-	now        func() time.Time
-	ttl, stale time.Duration
+	mu          sync.Mutex
+	reading     map[string]chan struct{} // foreground disk reads; allocate a channel only on contention
+	dir         string
+	entries     map[string]*browseEntry
+	flights     map[string]*browseFlight
+	gen         map[string]uint64 // only tombstones for a currently outstanding read
+	activeLoads int               // includes detached flights until their provider actually returns
+	bytes       int
+	viewBytes   int
+	maxBytes    int
+	maxEntries  int
+	now         func() time.Time
+	ttl, stale  time.Duration
 
 	// Under mu: a one-shot startup index and the active warm pass. The
 	// foreground path never needs diskMu to start or invalidate a pass.
@@ -110,7 +126,9 @@ func newBrowseCache(state string) *browseCache {
 		maxBytes: browseMemoryBytes, maxEntries: browseEntries, now: time.Now, ttl: browseTTL, stale: browseStale,
 	}
 	if dir != "" {
+		c.diskReads = make(chan struct{}, browseDiskReaders)
 		c.reading = make(map[string]chan struct{})
+		c.discarding = make(map[string]*browseFlight)
 		c.pruneDisk()
 		c.pending = slices.Clone(c.diskIndex)
 	}
@@ -158,20 +176,27 @@ func (c *browseCache) preloadDisk(pass *browseWarmPass, files []browseDiskCandid
 		c.mu.Lock()
 		maxBytes, maxEntries := c.limits()
 		limit := min(budget, maxBytes-c.bytes)
-		if c.warm != pass || limit <= 0 || len(c.entries) >= maxEntries {
+		if c.warm != pass || c.diskReadOff || limit <= 0 || len(c.entries) >= maxEntries {
 			c.mu.Unlock()
 			return
 		}
 		_, reading := c.reading[key]
-		if reading || file.size > int64(limit) || c.entries[key] != nil || c.flights[key] != nil || c.gen[key] != 0 {
+		if reading || c.discarding[key] != nil || file.size > int64(limit) || c.entries[key] != nil || c.flights[key] != nil || c.gen[key] != 0 {
 			c.mu.Unlock()
 			continue
+		}
+		select {
+		case c.diskReads <- struct{}{}:
+		default:
+			c.mu.Unlock()
+			return // don't compete with a backlog of foreground reads
 		}
 		pass.key = key
 		c.mu.Unlock()
 
 		remaining--
 		entry, n := c.readDiskLimited(key, now, limit)
+		<-c.diskReads
 		// Normalizing JSON may expand a short disk payload (e.g. HTML escapes).
 		// Bound both the total flash traffic and the admitted memory.
 		if entry != nil {
@@ -179,7 +204,7 @@ func (c *browseCache) preloadDisk(pass *browseWarmPass, files []browseDiskCandid
 		}
 		budget -= n
 		c.mu.Lock()
-		if entry != nil && c.warm == pass && pass.key == key && c.entries[key] == nil &&
+		if entry != nil && !c.diskReadOff && c.discarding[key] == nil && c.warm == pass && pass.key == key && c.entries[key] == nil &&
 			c.flights[key] == nil && c.gen[key] == 0 && len(c.entries) < maxEntries && len(entry.data) <= maxBytes-c.bytes {
 			if file.at.Before(now) {
 				entry.used = file.at
@@ -203,10 +228,17 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 	c.mu.Lock()
 	now := c.now()
 	e := c.entries[key]
-	if e == nil && c.dir != "" && c.flights[key] == nil {
+	if e == nil && c.dir != "" && !c.diskReadOff && c.flights[key] == nil && c.discarding[key] == nil {
+		epoch := c.epoch
 		if err := c.lookupDisk(ctx, key, now); err != nil {
 			c.mu.Unlock()
 			return browseData{}, err
+		}
+		if c.epoch != epoch {
+			// A settings change or reclaim detached the original request.
+			// Don't start another fetch with the old provider after that clear.
+			c.mu.Unlock()
+			return browseData{}, errBrowseBusy
 		}
 		now, e = c.now(), c.entries[key]
 	}
@@ -225,9 +257,12 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 			if (e.disk || now.Sub(e.at) >= c.ttl) && !now.Before(e.retry) {
 				c.start(key, load)
 			}
-			data := e.data
+			view := e.view
 			c.mu.Unlock()
-			return decodeBrowse(data)
+			if view != nil {
+				return view.clone(), nil
+			}
+			return c.decodeHit(key, e)
 		}
 		if e.err != nil && now.Before(e.retry) {
 			err := e.err
@@ -256,22 +291,59 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 // handles flash I/O and JSON decoding. Its caller publishes either an entry
 // or a provider flight before releasing mu to followers.
 func (c *browseCache) lookupDisk(ctx context.Context, key string, now time.Time) error {
-	if done, busy := c.reading[key]; busy {
-		if done == nil {
-			done = make(chan struct{})
-			c.reading[key] = done
+	since := c.epoch
+	for {
+		if done, busy := c.reading[key]; busy {
+			if done == nil {
+				done = make(chan struct{})
+				c.reading[key] = done
+			}
+			c.mu.Unlock()
+			var err error
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-done:
+			}
+			c.mu.Lock()
+			return err
 		}
-		c.mu.Unlock()
-		var err error
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// No per-key state while queued. Recheck the key after waiting:
+		// a different request may already have supplied this snapshot.
 		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-done:
+		case c.diskReads <- struct{}{}:
+		default:
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				c.mu.Lock()
+				return ctx.Err()
+			case c.diskReads <- struct{}{}:
+			}
+			c.mu.Lock()
+			if err := ctx.Err(); err != nil {
+				<-c.diskReads
+				return err
+			}
+			if c.epoch != since {
+				<-c.diskReads
+				return errBrowseBusy
+			}
+			now = c.now()
+			if c.diskReadOff || c.discarding[key] != nil || c.entries[key] != nil || c.flights[key] != nil {
+				<-c.diskReads
+				return nil
+			}
+			if _, busy := c.reading[key]; busy {
+				<-c.diskReads
+				continue
+			}
 		}
-		c.mu.Lock()
-		return err
+		break
 	}
-
 	c.reading[key] = nil
 	// Let an explicit lookup win even if the resulting refresh has
 	// already discarded its tombstone when a slow speculative read ends.
@@ -281,8 +353,13 @@ func (c *browseCache) lookupDisk(ctx context.Context, key string, now time.Time)
 	gen, epoch := c.gen[key], c.epoch
 	c.mu.Unlock()
 	entry := c.readDisk(key, now)
+	<-c.diskReads
 	c.mu.Lock()
+	stale := c.gen[key] != gen || c.epoch != epoch
 	c.finishDiskRead(key, gen, epoch, entry)
+	if stale {
+		return errBrowseBusy
+	}
 	return nil
 }
 
@@ -293,9 +370,10 @@ func (c *browseCache) finishDiskRead(key string, gen, epoch uint64, entry *brows
 		close(done)
 	}
 	delete(c.reading, key)
-	if entry != nil && c.entries[key] == nil && c.flights[key] == nil && c.gen[key] == gen && c.epoch == epoch {
+	if entry != nil && !c.diskReadOff && c.discarding[key] == nil && c.entries[key] == nil && c.flights[key] == nil && c.gen[key] == gen && c.epoch == epoch {
 		c.insert(key, entry)
 	}
+	delete(c.gen, key)
 }
 
 func (c *browseCache) drop(key string) {
@@ -303,22 +381,22 @@ func (c *browseCache) drop(key string) {
 		return
 	}
 	if c.dir != "" {
-		// Remove first, then advance the generation while still excluding
-		// writers. A concurrent reader cannot see the new generation and
-		// restore the old file while drop waits for diskMu.
+		// Remove first, while excluding writers. A reader already in
+		// progress is invalidated under mu below.
 		c.diskMu.Lock()
 		defer c.diskMu.Unlock()
 		c.removeDisk(key)
 	}
 	c.mu.Lock()
-	if c.gen == nil {
-		c.gen = map[string]uint64{}
+	if _, busy := c.reading[key]; busy {
+		c.gen[key]++
 	}
-	c.gen[key]++
-	if e := c.entries[key]; e != nil {
-		c.bytes -= len(e.data)
-		delete(c.entries, key)
+	if c.warm != nil && c.warm.key == key {
+		c.warm.key = ""
 	}
+	delete(c.flights, key)
+	delete(c.discarding, key)
+	c.forgetEntry(key)
 	c.mu.Unlock()
 }
 
@@ -327,21 +405,18 @@ func (c *browseCache) clear() {
 	if c == nil {
 		return
 	}
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
 	c.pending, c.warm = nil, nil
-	if c.gen == nil {
-		c.gen = map[string]uint64{}
-	}
-	for k := range c.entries {
-		c.gen[k]++
-		delete(c.entries, k)
-	}
-	for k := range c.flights {
-		c.gen[k]++
-	}
-	c.bytes = 0
+	clear(c.gen)
+	clear(c.entries)
+	// Waiters already holding a flight can finish. New callers must not
+	// join the stale result, and its completion must not evict a successor.
+	clear(c.flights)
+	c.bytes, c.viewBytes = 0, 0
 }
 
 // clearMemory drops all in-memory cached entries while preserving any disk snapshots.
@@ -359,10 +434,10 @@ func (c *browseCache) evictExpired() int {
 	c.pending, c.warm = nil, nil
 	now := c.now()
 	removed := 0
+	c.releaseViews()
 	for k, e := range c.entries {
 		if now.Sub(e.at) > c.ttl {
-			c.bytes -= len(e.data)
-			delete(c.entries, k)
+			c.forgetEntry(k)
 			removed++
 		}
 	}
@@ -378,10 +453,10 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 	if f := c.flights[key]; f != nil {
 		return f
 	}
-	if len(c.flights) >= 32 {
+	if c.activeLoads >= browseMaxLoads {
 		return nil
 	}
-	flightGen := c.gen[key]
+	c.activeLoads++
 	f := &browseFlight{done: make(chan struct{})}
 	c.flights[key] = f
 	go func() {
@@ -406,9 +481,11 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 			}
 		}()
 		c.mu.Lock()
-		invalidated := c.gen[key] != flightGen
+		invalidated := c.flights[key] != f
 		now := c.now()
-		persist := !invalidated && err == nil && len(data) <= browseEntryBytes
+		maxBytes, _ := c.limits()
+		fits := len(data) <= min(browseEntryBytes, maxBytes)
+		persist := !invalidated && err == nil && fits
 		oversized := !invalidated && err == nil && !persist
 		var status providers.StatusError
 		revoked := !invalidated && errors.As(err, &status) && (status == 401 || status == 403)
@@ -424,7 +501,7 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 			// reader must join this flight rather than reload that snapshot.
 			c.insert(key, &browseEntry{used: now})
 		} else if !invalidated && err != nil && !errors.Is(err, errBrowseBusy) {
-			if partial {
+			if partial && fits {
 				// Keep the prefix with its error for native pagination, never as a
 				// complete hit or a disk snapshot. Only another request retries it.
 				c.insert(key, &browseEntry{data: data, partial: true, err: err, used: now, retry: now.Add(browseRetry)})
@@ -432,7 +509,11 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 				c.insert(key, &browseEntry{err: err, used: now, retry: now.Add(browseRetry)})
 			} else if e := c.entries[key]; e != nil {
 				if e.partial {
-					data = e.data // A failed retry still has the preceding prefix.
+					// A larger, uncached prefix still belongs to the current
+					// caller. Fall back to the old one only on an empty reply.
+					if len(data) == 0 {
+						data = e.data
+					}
 					var pending providers.StatusError
 					if errors.As(e.err, &pending) && (pending == 401 || pending == 403) {
 						err = errors.Join(pending, err)
@@ -443,34 +524,40 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 				c.insert(key, &browseEntry{err: err, used: now, retry: now.Add(browseRetry)})
 			}
 		}
+		discard := c.dir != "" && (revoked || oversized || partial)
+		if discard {
+			c.discarding[key] = f
+		}
 		c.mu.Unlock()
 		// Slow flash writes cannot hold up unrelated warm reads. Serialize disk
 		// maintenance independently; atomic rename makes concurrent reads safe.
-		if persist || revoked || oversized || partial {
+		if c.dir != "" && (persist || discard) {
 			c.diskMu.Lock()
-			if revoked || oversized || partial {
+			c.mu.Lock()
+			write := persist && c.flights[key] == f
+			remove := discard && c.discarding[key] == f
+			c.mu.Unlock()
+			if write {
+				c.persistDisk(key, data, now, f)
+			} else if remove {
 				c.removeDisk(key)
-			} else {
-				// clear or drop may have invalidated this result while
-				// it waited behind another flash write.
 				c.mu.Lock()
-				current := c.gen[key] == flightGen
-				c.mu.Unlock()
-				if current {
-					c.writeDisk(key, data, now)
+				if c.discarding[key] == f {
+					delete(c.discarding, key)
 				}
+				c.mu.Unlock()
 			}
 			c.diskMu.Unlock()
 		}
 		c.mu.Lock()
-		if oversized {
-			if e := c.entries[key]; e != nil {
-				c.bytes -= len(e.data)
-				delete(c.entries, key)
+		if c.flights[key] == f {
+			if oversized {
+				c.forgetEntry(key)
 			}
+			delete(c.flights, key)
 		}
+		c.activeLoads--
 		f.data, f.err = data, err
-		delete(c.flights, key)
 		close(f.done)
 		c.mu.Unlock()
 	}()
@@ -481,6 +568,84 @@ func decodeBrowse(data []byte) (browseData, error) {
 	var v browseData
 	err := json.Unmarshal(data, &v)
 	return v, err
+}
+
+// clone copies the slices that callers enrich or reorder. Strings are
+// immutable. Bound each nested artist slice so append cannot affect a neighbour.
+func (v browseData) clone() browseData {
+	out := browseData{Lists: slices.Clone(v.Lists), Tracks: slices.Clone(v.Tracks)}
+	n := 0
+	for i := range v.Tracks {
+		n += len(v.Tracks[i].Artists)
+	}
+	artists := make([]string, n)
+	for i := range out.Tracks {
+		src := out.Tracks[i].Artists
+		if src == nil {
+			continue
+		}
+		n := copy(artists, src)
+		out.Tracks[i].Artists = artists[:n:n]
+		artists = artists[n:]
+	}
+	return out
+}
+
+// Charge the actual slice capacities on this architecture. The serialized
+// length is an upper bound for the decoded string payload of our own JSON.
+func (v browseData) cost(encoded int) int {
+	n := encoded + int(reflect.TypeFor[browseData]().Size())
+	n += cap(v.Lists) * int(reflect.TypeFor[providers.Playlist]().Size())
+	n += cap(v.Tracks) * int(reflect.TypeFor[browseTrack]().Size())
+	stringSize := int(reflect.TypeFor[string]().Size())
+	for i := range v.Tracks {
+		n += cap(v.Tracks[i].Artists) * stringSize
+	}
+	return n
+}
+
+// Only a second visit spends space on a decoded view. It must fit in
+// unused cache bytes, and views together get at most 1/8 of the existing
+// budget. Disk snapshots are being refreshed and are not promoted.
+func (c *browseCache) decodeHit(key string, e *browseEntry) (browseData, error) {
+	v, err := decodeBrowse(e.data)
+	if err != nil || e.disk || len(e.data) > browseMemoryBytes/8 {
+		return v, err
+	}
+	n := v.cost(len(e.data))
+	c.mu.Lock()
+	maxBytes, _ := c.limits()
+	save := c.entries[key] == e && e.view == nil && n <= maxBytes-c.bytes && n <= maxBytes/8-c.viewBytes
+	if save {
+		e.view, e.viewBytes = &v, n
+		c.viewBytes += n
+		c.bytes += n
+	}
+	c.mu.Unlock()
+	if save {
+		return v.clone(), nil
+	}
+	return v, nil
+}
+
+// Call with mu held. Views are expendable before evicting a useful snapshot.
+func (c *browseCache) releaseViews() {
+	if c.viewBytes == 0 {
+		return
+	}
+	for _, e := range c.entries {
+		e.view, e.viewBytes = nil, 0
+	}
+	c.bytes -= c.viewBytes
+	c.viewBytes = 0
+}
+
+func (c *browseCache) forgetEntry(key string) {
+	if e := c.entries[key]; e != nil {
+		c.bytes -= len(e.data) + e.viewBytes
+		c.viewBytes -= e.viewBytes
+		delete(c.entries, key)
+	}
 }
 
 func (c *browseCache) limits() (int, int) {
@@ -495,12 +660,16 @@ func (c *browseCache) limits() (int, int) {
 }
 
 func (c *browseCache) insert(key string, e *browseEntry) {
-	if old := c.entries[key]; old != nil {
-		c.bytes -= len(old.data)
+	maxBytes, maxEntries := c.limits()
+	c.forgetEntry(key)
+	if len(e.data) > maxBytes {
+		return
 	}
 	c.entries[key] = e
 	c.bytes += len(e.data)
-	maxBytes, maxEntries := c.limits()
+	if c.bytes > maxBytes {
+		c.releaseViews()
+	}
 	for c.bytes > maxBytes || len(c.entries) > maxEntries {
 		oldest := ""
 		for k, v := range c.entries {
@@ -508,8 +677,7 @@ func (c *browseCache) insert(key string, e *browseEntry) {
 				oldest = k
 			}
 		}
-		c.bytes -= len(c.entries[oldest].data)
-		delete(c.entries, oldest)
+		c.forgetEntry(oldest)
 	}
 }
 
@@ -560,7 +728,7 @@ func (c *browseCache) readDiskLimited(key string, now time.Time, limit int) (*br
 	return &browseEntry{data: data, at: v.At, used: now, disk: true}, n
 }
 
-func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
+func (c *browseCache) persistDisk(key string, data []byte, now time.Time, owner *browseFlight) {
 	if c.dir == "" {
 		return
 	}
@@ -575,6 +743,9 @@ func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
 	}
 	b, err := json.Marshal(browseDiskEntry{now, v})
 	if err != nil || len(b) > browseEntryBytes {
+		// The metadata can fit while its timestamped envelope cannot.
+		// Eviction must not make an older, smaller page reappear.
+		c.removeDisk(key)
 		return
 	}
 	// The space backstop may have removed the whole cache directory.
@@ -590,7 +761,7 @@ func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
 	_, err = f.Write(b)
 	st, statErr := f.Stat()
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || os.Rename(tmp, filepath.Join(c.dir, name)) != nil {
+	if err != nil || closeErr != nil || !c.publishSnapshot(owner, key, tmp) {
 		_ = os.Remove(tmp)
 		return
 	}
@@ -604,6 +775,24 @@ func (c *browseCache) writeDisk(key string, data []byte, now time.Time) {
 	if c.trimDisk(true) {
 		c.diskStamp, _ = os.Stat(c.dir)
 	}
+}
+
+// A clear can finish while encoding or writing a large temp file. Recheck
+// at the rename boundary. Hold no cache lock across filesystem operations.
+func (c *browseCache) publishSnapshot(owner *browseFlight, key, tmp string) bool {
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
+	c.mu.Lock()
+	current := c.flights[key] == owner
+	c.mu.Unlock()
+	if !current || os.Rename(tmp, filepath.Join(c.dir, key+".json")) != nil {
+		return false
+	}
+	// Under diskMu: a superseded delete must not unlink this new snapshot.
+	c.mu.Lock()
+	delete(c.discarding, key)
+	c.mu.Unlock()
+	return true
 }
 
 // Disk maintenance runs under diskMu (or during construction). Reuse the
@@ -632,6 +821,11 @@ func (c *browseCache) removeDisk(key string) {
 	name := key + ".json"
 	current := c.diskCurrent()
 	if err := os.Remove(filepath.Join(c.dir, name)); err != nil && !os.IsNotExist(err) {
+		// Do not grow an unbounded per-key blacklist on a read-only volume.
+		// Continue serving memory and provider results for this session.
+		c.mu.Lock()
+		c.diskReadOff = true
+		c.mu.Unlock()
 		return
 	}
 	c.forgetDisk(name)

@@ -590,14 +590,16 @@ assert.equal(r.updates, 10, r.log.join('\n'));
 
         shown = self._js(re.search(r"\n\t\t\tvisible: (!\(splashscreen[^\n]*)", qml)[1])
 
-        def visible(filmOff, confirm=False):
-            return bool(eval(shown, {"__builtins__": {}}, {"filmOff": filmOff, "splashscreen": _Splash(confirm)}))
+        def visible(filmOff, confirm=False, allowed=True):
+            return bool(eval(shown, {"__builtins__": {}}, {"filmOff": filmOff, "splashscreen": _Splash(confirm, allowed)}))
 
         class _Splash:
-            def __init__(self, confirm):
+            def __init__(self, confirm, allowed):
                 self.hasConfirmation = self.isReady = confirm
+                self.allowBootFilm = allowed
 
         self.assertTrue(visible(False))
+        self.assertFalse(visible(False, allowed=False), "the film must not run behind a selected scene or upload")
         self.assertFalse(visible(True))
         self.assertFalse(visible(False, confirm=True), "the stock acknowledgement screen, as before")
         # The hook reads the switch where it used to start the player, when the UI pack loads; the opt-in early player of

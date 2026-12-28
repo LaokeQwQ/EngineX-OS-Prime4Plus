@@ -1480,7 +1480,7 @@ def build_splash_qml_snippet(
         "\t\t\treadonly property bool filmOff: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitWidth > scBootFilmSwitch.implicitHeight",
         *(["\t\t\treadonly property bool filmRuns: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > scBootFilmSwitch.implicitWidth",
            "\t\t\treadonly property bool filmFirst: scBootFilmSwitch.status === Image.Ready && scBootFilmSwitch.implicitHeight > 1 && scBootFilmSwitch.implicitWidth > 1"] if include_video else []),
-        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff",
+        "\t\t\tvisible: !(splashscreen.hasConfirmation && splashscreen.isReady) && !filmOff && splashscreen.allowBootFilm",
         "\t\t\treadonly property bool bgFailed: scBootAnimLoader.status === Loader.Error || (scBootAnimLoader.item !== null && scBootAnimLoader.item.bgFailed)",
         "\t\t\topacity: scBootAnimLoader.item !== null && scBootAnimLoader.item.bgReady ? 1 : 0",
         # Only there the picture may stay a moment after Engine is ready, no longer than stock's own (build_packs.py SPLASH_STAYS), or until the DJ

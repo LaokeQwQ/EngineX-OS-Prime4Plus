@@ -144,10 +144,8 @@ func newMemReclaimer(s *Server) *memReclaimer {
 		audioActivityPath: reclaimAudioActivityPath,
 		now:               time.Now,
 		readMemStats:      runtime.ReadMemStats,
-		runGC: func() {
-			runtime.GC()
-			debug.FreeOSMemory()
-		},
+		// FreeOSMemory already performs a collection before scavenging.
+		runGC:    debug.FreeOSMemory,
 		interval: reclaimInterval,
 		stop:     make(chan struct{}),
 	}
@@ -210,13 +208,13 @@ func readAudioActivity(path string, now time.Time) (busy, fresh bool) {
 	if err != nil {
 		return false, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		switch strings.TrimSpace(line) {
-		case "busy=0":
-			return false, true
-		case "busy=1":
-			return true, true
-		}
+	// The producer writes a single record atomically. Conflicting, partial or
+	// otherwise malformed heartbeats cannot confirm idle playback.
+	switch strings.TrimSpace(string(b)) {
+	case "busy=0":
+		return false, true
+	case "busy=1":
+		return true, true
 	}
 	return false, false
 }
@@ -256,16 +254,20 @@ func (s *Server) playbackTelemetry() (playingDecks int, confirmedIdle bool) {
 	if s.shadow != nil {
 		s.shadow.mu.Lock()
 		if !s.shadow.ownAt.IsZero() && now.Sub(s.shadow.ownAt) <= playingDeckFreshness {
-			qmlFresh = true
 			for _, d := range s.shadow.own {
+				if d.Deck >= 1 && d.Deck <= 4 {
+					qmlFresh = true
+				}
 				if d.Playing || d.Cue {
 					playing[d.Deck] = true
 				}
 			}
 		}
 		if !s.shadow.clockAt.IsZero() && now.Sub(s.shadow.clockAt) <= playingDeckFreshness {
-			qmlFresh = true
 			for _, d := range s.shadow.clockDecks {
+				if d.Deck >= 1 && d.Deck <= 4 {
+					qmlFresh = true
+				}
 				if d.Playing || d.Cue {
 					playing[d.Deck] = true
 				}
@@ -281,8 +283,10 @@ func (s *Server) playbackTelemetry() (playingDecks int, confirmedIdle bool) {
 	if s.remote != nil {
 		s.remote.mu.Lock()
 		if !s.remote.stateAt.IsZero() && now.Sub(s.remote.stateAt) <= playingDeckFreshness {
-			qmlFresh = true
 			for _, d := range s.remote.decks {
+				if d.Deck >= 1 && d.Deck <= 4 {
+					qmlFresh = true
+				}
 				if d.Playing {
 					playing[d.Deck] = true
 				}
@@ -406,7 +410,8 @@ func (r *memReclaimer) step() (ran bool) {
 		_ = touchTrimRequest(trimPath, now)
 		// Emergency idle tier: ONLY when fresh telemetry explicitly confirms idle and
 		// (MemAvailable < 160 MiB OR 32-bit ARM ZONE_NORMAL LowFree < 48 MiB), drop clean pagecache ("1\n").
-		if confirmedIdle && emergencyMem {
+		// GC and trimming can outlast the idle heartbeat or a new PLAY.
+		if confirmedIdle && emergencyMem && !r.s.inSafeMode() && !r.s.anyDeckPlaying() {
 			_ = dropCleanPageCache(dropPath)
 		}
 		r.mu.Lock()
@@ -464,8 +469,11 @@ func (r *memReclaimer) ReclaimNow() ReclaimResult {
 	}
 	trimmed := touchTrimRequest(trimPath, now)
 	dropped := false
-	if confirmedIdle {
-		dropped = dropCleanPageCache(dropPath)
+	if confirmedIdle && !r.s.inSafeMode() {
+		playingDecks, confirmedIdle = r.s.playbackTelemetry()
+		if confirmedIdle {
+			dropped = dropCleanPageCache(dropPath)
+		}
 	}
 
 	afterMem := readProcMemInfo(memPath)
@@ -542,6 +550,9 @@ func (s *Server) handleSystemReclaim(w http.ResponseWriter, r *http.Request) {
 
 func resolvePerfTuneScript() string {
 	var candidates []string
+	if override := os.Getenv("ENGINEX_PERF_TUNE"); filepath.IsAbs(override) {
+		candidates = append(candidates, override)
+	}
 	if exe, err := perfTuneExecutable(); err == nil && exe != "" {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "enginex-perf-tune"))
 	}
@@ -559,6 +570,9 @@ func resolvePerfTuneScript() string {
 // canceled immediately when s.closed closes. No-op in unit tests unless
 // perfTuneRunner is explicitly injected.
 func (s *Server) triggerPerfTuneAsync() {
+	if s.sched.queueTune() || s.inSafeMode() {
+		return
+	}
 	runner := perfTuneRunner
 	if runner == nil && !isDeckStateDir(s.cfg.StateDir) {
 		return
