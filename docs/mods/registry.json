@@ -951,7 +951,7 @@
     },
     {
       "id": "automix-go",
-      "version": "3.0.2",
+      "version": "3.3.2",
       "category": "audio",
       "issueNumber": 517,
       "author": "Loris Linic",
@@ -980,9 +980,9 @@
         "e": "Mixes from song to song by itself on a PRIME GO: beat-synced or as a plain crossfade, at a place it finds for itself."
       },
       "description": {
-        "s": "社区 Mod，作者 Loris Linic（#517），仅限 PRIME GO（JP11）。启用后点时间旁的 `AUTOMIX` 打开面板：ON / OFF、MIX NOW、Beat mix（同步）或 Crossfade（不同步）、长度、热切点与下一首（按列表顺序、最合调性或最接近的 BPM）。接歌点自动选在尾奏或最后一段长间奏；曲目上的热切点 8（出）与 7（入）优先。开启前请将两路推子推满，横推子与滤波旋钮置中，一轨播放播放列表中的曲目，另一轨载入下一首。碰到它正在移动的推子或旋钮，控制即交还给你。它与 Mod“CPU 与内存负载显示”用的是同一个位置，请先关闭那一个。面板为英文。小助手程序只读曲库，且只在所有碟轨停止 45 秒后运行。作者已在 PRIME GO 真机测试；我们在 PRIME GO 的软件沙箱中测试过。",
-        "t": "社群 Mod，作者 Loris Linic（#517），僅限 PRIME GO（JP11）。啟用後點時間旁的 `AUTOMIX` 開啟面板：ON / OFF、MIX NOW、Beat mix（同步）或 Crossfade（不同步）、長度、熱提示點與下一首（依清單順序、最合調性或最接近的 BPM）。接歌點自動選在尾奏或最後一段長間奏；曲目上的熱提示點 8（出）與 7（入）優先。開啟前請將兩路推桿推滿，橫推桿與濾波旋鈕置中，一軌播放播放清單中的曲目，另一軌載入下一首。碰到它正在移動的推桿或旋鈕，控制即交還給你。它與 Mod「CPU 與記憶體負載顯示」用的是同一個位置，請先關閉那一個。面板為英文。小助手程式唯讀曲庫，且只在所有碟軌停止 45 秒後執行。作者已在 PRIME GO 實機測試；我們在 PRIME GO 的軟體沙箱中測試過。",
-        "e": "Community Mod by Loris Linic (#517), for the PRIME GO (JP11) only. While it is on, tap `AUTOMIX` next to the clock for its panel: ON / OFF, MIX NOW, Beat mix (in sync) or Crossfade (without sync), the length, hot cues, and the next song (list order, best key or closest BPM). It mixes at a song's outro or in its last long break; your own hot cues 8 (out) and 7 (in) come first. Before you switch it on: both channel faders up, crossfader and filter knobs in the centre, one deck playing a song of a playlist and the other loaded with the next one. Touch a fader or knob that it is moving and you have the controls back. It uses the same place as the Mod `CPU & RAM Load`, so switch that one off first. The panel is in English. A small helper reads the library, never writes to it, and only runs when no deck has played for 45 seconds. The author tested it on a PRIME GO, we in the software sandbox of the PRIME GO."
+        "s": "社区 Mod，作者 Loris Linic（#517），仅限 PRIME GO（JP11）。启用后点时间旁的大写字母 A 打开面板（白色：关；绿色：开；红色：有问题）：ON / OFF、MIX NOW、Beat mix（同步，用均衡器过渡）或 Crossfade（不同步）、长度、热切点与下一首（按列表顺序、最合调性或最接近的 BPM）。3.3.2 新增：Beat mix 用均衡器把下一首逐段带入，并在过渡中间交换低音；两首歌速度相差太大时改为普通淡入淡出。热切点含义变了：In（7）是低音进入处，Out（8）是低音结束处；为 3.0.2 设置的切点需要移到这两处。请把`均衡器类型`设为`隔离 (ISO)`（机器默认是 `标准`，此时用 MIX NOW 过渡后仍能听到一点旧歌的低音），并关闭`推子回音`。开启前请将两路推子推满，横推子与滤波旋钮置中，一轨播放播放列表中的曲目，另一轨载入下一首。碰到它正在移动的推子或 EQ 旋钮，它会自行关闭，控制权交还给你。过渡途中按 OFF，旧歌会立即停止。它会关闭 Engine 的`连续播放`，之后一直保持关闭，直到你自己打开。“CPU 与内存负载显示”和“Open Decks Manager”也会改动时钟，三者请只启用一个。启用或停用本 Mod 后需重启 Engine。面板为英文。小助手程序只读曲库，且只在所有碟轨停止 45 秒后运行。作者已在 PRIME GO 真机测试；我们在 PRIME GO 的软件沙箱中测试过。",
+        "t": "社群 Mod，作者 Loris Linic（#517），僅限 PRIME GO（JP11）。啟用後點時間旁的大寫字母 A 開啟面板（白色：關；綠色：開；紅色：有問題）：ON / OFF、MIX NOW、Beat mix（同步，用等化器過渡）或 Crossfade（不同步）、長度、熱提示點與下一首（依清單順序、最合調性或最接近的 BPM）。3.3.2 新增：Beat mix 用等化器把下一首逐段帶入，並在過渡中間交換低音；兩首歌速度相差太大時改為一般淡入淡出。熱提示點的含義改了：In（7）是低音進入處，Out（8）是低音結束處；為 3.0.2 設定的提示點需要移到這兩處。請把`等化器類型`設為`隔離 (ISO)`（機器預設是 `標準`，此時用 MIX NOW 過渡後仍能聽到一點舊歌的低音），並關閉`推桿回音`。開啟前請將兩路推桿推滿，橫推桿與濾波旋鈕置中，一軌播放播放清單中的曲目，另一軌載入下一首。碰到它正在移動的推桿或 EQ 旋鈕，它會自行關閉，控制權交還給你。過渡途中按 OFF，舊歌會立即停止。它會關閉 Engine 的`連續播放`，之後一直保持關閉，直到你自己打開。「CPU 與記憶體負載顯示」和「Open Decks Manager」也會改動時鐘，三者請只啟用一個。啟用或停用本 Mod 後需重新啟動 Engine。面板為英文。小助手程式唯讀曲庫，且只在所有碟軌停止 45 秒後執行。作者已在 PRIME GO 實機測試；我們在 PRIME GO 的軟體沙箱中測試過。",
+        "e": "Community Mod by Loris Linic (#517), for the PRIME GO (JP11) only. While it is on, tap the A next to the clock for its panel (white: off, green: on, red: something is wrong): ON / OFF, MIX NOW, Beat mix (in sync, mixed with the EQ) or Crossfade (without sync), the length, hot cues, and the next song (list order, best key or closest BPM). New in 3.3.2: a Beat mix brings the next song in with the EQ and swaps the bass in the middle, and two songs whose tempos are too far apart get a plain crossfade. Hot cues have a new meaning: In (7) is where the bass comes in, Out (8) where it stops; move the cues you set for 3.0.2 there. Set `EQ Type` to `Isolate` (the unit starts on `Normal`, where some of the old bass stays audible after `MIX NOW`) and switch `Fader Echo` off. Before you switch it on: both channel faders up, crossfader and filter knobs in the centre, one deck playing a song of a playlist and the other loaded with the next one. Touch a fader or EQ knob that it is moving and it switches itself off: the controls are yours again. OFF in the middle of a mix stops the old song at once. It switches Engine's `Continue` off, and that stays off until you switch it on again. `CPU & RAM Load` and `Open Decks Manager` change the clock, too: use only one of the three. Restart Engine after switching the Mod on or off. The panel is in English. A small helper reads the library, never writes to it, and only runs when no deck has played for 45 seconds. The author tested it on a PRIME GO, we in the software sandbox of the PRIME GO."
       },
       "models": "PRIME GO (JP11)",
       "supportedBoards": [
@@ -995,9 +995,9 @@
         "e": "Tested by its author on a PRIME GO"
       },
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/automix-go",
-      "downloadUrl": "mods/packages/automix-go-3.0.2.tar.gz",
-      "size": 867448,
-      "sha256": "9195436a1198f52973a5c3da0781a914f833961dd6371d6596358014b1899b0f"
+      "downloadUrl": "mods/packages/automix-go-3.3.2.tar.gz",
+      "size": 872418,
+      "sha256": "5f11ce7c8dc9e3dc017d6060886d2670083518b13efab1d2f2c6a84d4b63807e"
     }
   ]
 }

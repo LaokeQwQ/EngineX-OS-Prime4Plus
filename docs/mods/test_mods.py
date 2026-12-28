@@ -134,7 +134,8 @@ class ModTests(unittest.TestCase):
     # A unit carries the list of community Mods it was built with (pkg/webui/community_mods.go) and fetches the file that list
     # names from the website. A file that a published version names is joined by a newer one, never taken away: the unit's
     # "Install" would end in "not found" until its owner updates.
-    KEPT = {"xdj-az-ui-theme-3.0.0.tar.gz": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"}  # v5.4.0.4 to v5.4.0.5
+    KEPT = {"xdj-az-ui-theme-3.0.0.tar.gz": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f",  # v5.4.0.4 to v5.4.0.5
+            "automix-go-3.0.2.tar.gz": "9195436a1198f52973a5c3da0781a914f833961dd6371d6596358014b1899b0f"}  # v5.4.0.5 r4 to r10 (#517)
 
     def test_a_file_that_published_units_fetch_stays_online(self):
         for name, sha in self.KEPT.items():
@@ -142,7 +143,7 @@ class ModTests(unittest.TestCase):
         listed = {Path(m["downloadUrl"]).name for m in json.loads((BASE / "registry.json").read_text(encoding="utf-8"))["mods"]}
         there = {p.name for p in (BASE / "packages").glob("*.tar.gz")}
         self.assertEqual(there, listed | set(self.KEPT), "a file no list names, or a kept one that is listed again")
-        for tag in ("v5.4.0.4", "v5.4.0.4-r5", "v5.4.0.5"):  # where the tags are at hand
+        for tag in ("v5.4.0.4", "v5.4.0.4-r5", "v5.4.0.5", "v5.4.0.5-r4", "v5.4.0.5-r10"):  # where the tags are at hand
             old = subprocess.run(["git", "show", f"{tag}:docs/mods/registry.json"], cwd=BASE, capture_output=True, text=True, encoding="utf-8")
             for mod in json.loads(old.stdout)["mods"] if old.returncode == 0 else ():
                 if not mod.get("official"):

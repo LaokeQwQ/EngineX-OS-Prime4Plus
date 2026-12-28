@@ -134,9 +134,9 @@ window.ENGINEX_INTRO = {
         "by": { "s": "一位 PRIME 4 用户，两台唱机", "t": "一位 PRIME 4 使用者，兩台唱盤", "e": "A PRIME 4 owner, two turntables" }
       },
       "note": {
-        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。如果 SC LIVE 4 背面的 `MIC 2 / AUX` 开关会切断其中一路输入，这款机型一次就只能接一台唱机。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
-        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。如果 SC LIVE 4 背面的 `MIC 2 / AUX` 開關會切斷其中一路輸入，這款機型一次就只能接一台唱盤。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
-        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. If the `MIC 2 / AUX` switch on the back of the SC LIVE 4 cuts one of the two inputs, that model takes one turntable at a time. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
+        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。SC LIVE 4 背面的 `MIC 2 / AUX` 开关请放在 MIC 2：一位用户在真机上测过，AUX 输入此时照常工作。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
+        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。SC LIVE 4 背面的 `MIC 2 / AUX` 開關請放在 MIC 2：一位使用者在實機上測過，AUX 輸入此時照常運作。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
+        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
       },
       "on": { "s": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "t": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "e": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE" }
     },
