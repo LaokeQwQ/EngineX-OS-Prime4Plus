@@ -161,7 +161,10 @@ func TestTheNextSongIsThereWhenOneIsFinished(t *testing.T) {
 	<-making
 	waited := false
 	go func() {
-		_, _, err := askSong(ctx, b.computer, "seconds=10", 1<<20, func(s *Song) {
+		// Use the same per-window renderer speed for both jobs. An instant
+		// second renderer can finish writing to its client while the first
+		// client is still draining its larger result, even with FIFO work.
+		_, _, err := askSong(ctx, b.computer, "seconds=10 pace=150ms", 1<<20, func(s *Song) {
 			s.Sent, s.At = func() { sent <- 2 }, func(x float64) { waited = waited || x < 0 }
 		})
 		order <- 2

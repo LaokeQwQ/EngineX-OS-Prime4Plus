@@ -79,7 +79,8 @@ for arch in "$native_arch" armhf; do
     echo "test_ms_master_hook $arch PASS"
     for contract in fast off; do
         define=(); if [ "$contract" = off ]; then define=(-DGOLDEN_FP_OFF); fi
-        "$compiler" -O2 "${define[@]}" -ffp-contract="$contract" "$repo/tools/ui-mod/test_px_off_golden.c" -lm -o "$work/test_px_off_golden-$arch-$contract"
+        # Match the repository ARM suite: use its language standard and release header settings.
+        "$compiler" -std=gnu11 -U_FORTIFY_SOURCE -O2 "${define[@]}" -ffp-contract="$contract" "$repo/tools/ui-mod/test_px_off_golden.c" -lm -o "$work/test_px_off_golden-$arch-$contract"
         if [ "$arch" = armhf ]; then
             run_logged "$work/test_px_off_golden-$arch-$contract.log" run_armhf "$work/test_px_off_golden-$arch-$contract"
         else

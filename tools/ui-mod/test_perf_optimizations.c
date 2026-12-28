@@ -976,10 +976,15 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
         {"/media/SDCARD/Engine Library/Database2/m.db", 1},
         {"/media/SDCARD/Engine Library/Database2/fsm.db", 1},
     };
-    char root[200], conf[260];
+    char root[200], conf[260], ram[260];
     snprintf(root, sizeof root, "%.180s/folders", root_in);
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", root);
     mkdir_p_test(root);
+    // The fsm.db-journal case also passes through the live journal redirect.
+    // Keep it inside the private fixture, not the host's /run.
+    const char *ram_before = folder_list_journal_ram;
+    snprintf(ram, sizeof ram, "%s/ram-journal", root);
+    folder_list_journal_ram = ram;
     sqlite_exec_original = (sqlite_exec_fn)exec_bridge;
     sqlite_internal_root_override = root;
     void *real = dp_fdatasync_cache;
@@ -1029,6 +1034,7 @@ static void test_folder_list_is_not_written_out(const char *root_in) {
     hf_reload();
     dp_fdatasync_cache = real;
     build = build_before;
+    folder_list_journal_ram = ram_before;
     sqlite_internal_root_override = NULL;
     puts("The folder list is not written out at every transaction, every other database is: PASS");
 }

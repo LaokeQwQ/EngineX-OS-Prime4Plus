@@ -483,32 +483,6 @@ static int newer(const struct stat *a,const struct stat *b) {
     return a->st_mtim.tv_sec!=b->st_mtim.tv_sec?a->st_mtim.tv_sec>b->st_mtim.tv_sec:a->st_mtim.tv_nsec>b->st_mtim.tv_nsec;
 }
 static struct owned_view *find_view(const char *,const char *);
-static int dir_bytes_bounded(int dirfd,int64_t deadline,unsigned depth,uint64_t stop_at,uint64_t *bytes) {
-    if(depth>64)return 0;
-    int copyfd=openat(dirfd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(copyfd<0)return -1;
-    DIR *dir=fdopendir(copyfd);if(!dir){close(copyfd);return -1;}
-    int rc=0;struct dirent *e;
-    for(;;) {
-        errno=0;e=HOOK_READDIR(dir);if(!e){if(errno)rc=-1;break;}
-        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
-        if(budget(deadline)){rc=-1;break;}
-        if(stop_at&&*bytes>=stop_at)break;
-        struct stat st;
-        if(fstatat(dirfd,e->d_name,&st,AT_SYMLINK_NOFOLLOW))continue;
-        if(S_ISREG(st.st_mode)) {
-            uint64_t sz=(uint64_t)st.st_size;
-            *bytes=(*bytes>UINT64_MAX-sz)?UINT64_MAX:(*bytes+sz);
-            if(stop_at&&*bytes>=stop_at)break;
-        } else if(S_ISDIR(st.st_mode)) {
-            int sub=openat(dirfd,e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-            if(sub<0)continue;
-            rc=dir_bytes_bounded(sub,deadline,depth+1,stop_at,bytes);
-            close(sub);
-            if(rc)break;
-        }
-    }
-    int saved=errno;closedir(dir);errno=saved;return rc;
-}
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
@@ -517,7 +491,7 @@ static int dir_bytes_bounded(int dirfd,int64_t deadline,unsigned depth,uint64_t 
 static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
                              char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
-    struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;int timed_out=0;
+    struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;
     while((e=readdir(d))) {
         if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
@@ -541,7 +515,6 @@ static int oldest_generation(const char *cache,const char *identity,uint64_t *to
             if(!*name_out||newer(&best_st,&st)){best_st=st;snprintf(id_out,NAME_MAX+1,"%s",e->d_name);snprintf(name_out,NAME_MAX+1,"%s",l->d_name);}
         }
         closedir(g);
-        if(timed_out)break;
     }
     closedir(d);return *name_out&&!budget(deadline)?0:-1;
 }

@@ -118,6 +118,54 @@ jobs:
             tools/az01-packer/test_docs_audit.py \
             tools/az01-packer/test_ui_mod_bh2.py
 
+  compare-native-px:
+    name: Compare native PX against the merged upstream headers
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1dd78f60b52833e4d3a537d13c942bdf067b364d
+          path: reference
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/ui-mod/pioneer_fx.h
+            /tools/ui-mod/pioneer_ms.h
+            /tools/ui-mod/hook_mem.h
+            /tools/ui-mod/test_px_off_golden.c
+      - name: Compare compiler settings on identical input
+        run: |
+          set -euo pipefail
+          gcc-14 --version
+          # Keep diagnostics separate from the mandatory golden test.
+          for src in reference/tools/ui-mod tools/ui-mod; do
+            for fp in fast off; do
+              for profile in default hosted release; do
+                extra=()
+                case "$profile" in
+                  hosted) extra=(-std=gnu11 -U_FORTIFY_SOURCE);;
+                  release) extra=(-std=gnu11 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fPIC);;
+                esac
+                echo "$src $fp $profile"
+                bin="$RUNNER_TEMP/px-probe"
+                gcc-14 -O2 -ffp-contract="$fp" -DPX_HEADER_BASELINE "${extra[@]}" "$src/test_px_off_golden.c" -lm -o "$bin"
+                "$bin"
+              done
+            done
+          done
+          for src in reference/tools/ui-mod tools/ui-mod; do
+            echo "maintained command: $src"
+            gcc-14 -U_FORTIFY_SOURCE -std=gnu11 -O2 "$src/test_px_off_golden.c" -lm -o "$RUNNER_TEMP/px-test"
+            "$RUNNER_TEMP/px-test" || echo "Reference comparison needed for $src"
+          done
+
   arm-dsp:
     # The integrated mixer uses ARM assembly, including in the test harness.
     # Exercise native AArch64 and emulated ARMv7, never an x86 approximation.
@@ -135,6 +183,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install native and armhf test dependencies
+        id: deps
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends gcc gcc-14 g++ gcc-arm-linux-gnueabihf \
@@ -146,29 +195,58 @@ jobs:
         env:
           CC: gcc-14
         run: bash tools/ui-mod/test_fx_selector.sh
-      - name: Hook integration, NEON, sanitizers and real-time callbacks
-        if: matrix.suite == 'callbacks'
+      - name: ARMv7 feature switches and audio activity
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
           set -eu
-          TMPB=$(mktemp -d)
-          trap 'rm -rf "$TMPB"' EXIT
+          TMPB=$RUNNER_TEMP
           arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' \
             -o "$TMPB/test_hook_features" tools/ui-mod/test_hook_features.c -ldl -lpthread
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/test_hook_features"
+      - name: SQLite tuning and memory pressure (ASan/UBSan)
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
             tools/ui-mod/test_perf_optimizations.c -lsqlite3 -ldl -lpthread -lm -o "$TMPB/test_perf_optimizations"
           "$TMPB/test_perf_optimizations"
+      - name: Pinyin search (ASan/UBSan)
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
             tools/ui-mod/test_pinyin_like.c -lsqlite3 -o "$TMPB/test_pinyin_like"
           "$TMPB/test_pinyin_like"
+      - name: Color FX (ASan/UBSan)
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
             tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_asan"
           "$TMPB/test_color_fx_hook_asan"
+      - name: Color FX (TSan)
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           gcc -O2 -Wall -Wextra -Werror -fsanitize=thread -fno-omit-frame-pointer \
             tools/ui-mod/test_color_fx_hook.c -ldl -lpthread -lm -o "$TMPB/test_color_fx_hook_tsan"
           "$TMPB/test_color_fx_hook_tsan"
+      - name: Storage adapter
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           gcc -O2 -Wall -Wextra tools/edisksd-hook/test_edisksd_hook.c -o "$TMPB/test_edisksd_hook" -ldl
           "$TMPB/test_edisksd_hook"
+      - name: ARMv7 real-time callback, NEON and positive control
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          TMPB=$RUNNER_TEMP
           W=$(python3 -c 'from tools.dev.suites import c_environment; print(c_environment()["RT_WRAPS"])')
           # QEMU cannot measure deadlines. It still has to run all 8,400 blocks,
           # report zero forbidden calls, pass its own assertions and self-test.
@@ -212,7 +290,7 @@ jobs:
             ./pkg/analyzer ./pkg/broadcast ./pkg/compat ./pkg/deemixclient ./pkg/djay \
             ./pkg/enginedb ./pkg/mods ./pkg/pinyin ./pkg/prolink ./pkg/providers ./pkg/rbstate \
             ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
-      - name: Relay and Web UI regression tests
+      - name: Relay regression tests
         if: ${{ !cancelled() }}
         env:
           TMPDIR: /tmp
@@ -220,9 +298,6 @@ jobs:
           set -eu
           go test -count=1 ./cmd/enginex-relay
           go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
-          # The drop-volume tests mount a tiny tmpfs. Build as the runner,
-          # executing only the test binary in a private mount namespace.
-          go test -race -count=1 -exec 'sudo unshare --mount --propagation private --' ./pkg/webui
       - name: Library storage and bridge regressions
         if: ${{ !cancelled() }}
         env:
@@ -232,6 +307,38 @@ jobs:
           go test -race -count=1 -run 'TestR3_' ./pkg/bridge ./pkg/dbhealer
           go test -count=1 -timeout 8m ./pkg/bridge
           go test -count=1 -timeout 8m ./pkg/dbhealer
+
+  # Keep the full package, including the SQLite driver, under the race
+  # detector. With 2,200+ tests a single pass exceeds Go's default 10m.
+  # A separate runner lets the remaining package checks proceed in parallel.
+  webui-regressions:
+    name: Full Web UI race regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends libsqlite3-dev sqlite3 nodejs python3-pil
+          # Host-only setting on the disposable runner for ThreadSanitizer.
+          sudo sysctl -q -w vm.mmap_rnd_bits=28
+      - name: Web UI, providers and private tmpfs tests
+        env:
+          TMPDIR: /tmp
+        run: |
+          set -eu
+          # The drop-volume tests mount a tiny tmpfs. Build as the runner,
+          # executing only the test binary in a private mount namespace.
+          go test -race -timeout 45m -count=1 -exec 'sudo unshare --mount --propagation private --' ./pkg/webui
 
   native-arm:
     name: Native ARM timing and browse-cache regression
@@ -265,7 +372,7 @@ jobs:
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
-    needs: [verify, arm-dsp, go-regressions, native-arm]
+    needs: [verify, arm-dsp, go-regressions, webui-regressions, native-arm]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:
