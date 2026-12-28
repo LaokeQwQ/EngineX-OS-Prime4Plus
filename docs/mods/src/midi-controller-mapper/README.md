@@ -41,4 +41,28 @@ The decks have no Python, compiler, or package manager ([#208](https://github.co
 
 ## Hardware LED Feedback Limitation
 
-In standard USB MIDI mode (`PC MODE`), the **Pioneer CDJ-400** is transmit-only for button/LED states and does not illuminate hardware LEDs in response to external MIDI Note/CC messages. Deck playback status, Vinyl/CDJ jog mode, and soft-takeover **`▲ UP` / `▼ DN` / `● NEUTRAL`** indicators are displayed directly on the EngineX screen. The preset schema (`ledFeedback`) includes optional LED mapping definitions for controllers that support incoming MIDI LED feedback.
+In standard USB MIDI mode (`PC MODE`), the **Pioneer CDJ-400** is transmit-only for button/LED states and does not illuminate hardware LEDs in response to external MIDI Note/CC messages. Deck playback status, Vinyl/CDJ jog mode, and soft-takeover **`▲ UP` / `▼ DN` / `● NEUTRAL`** indicators are displayed directly on the EngineX screen. The helper is input-only. Presets declaring enabled hardware LED feedback or nonempty LED mappings are rejected.
+
+## Programmable controller templates
+
+Both templates use MIDI channel 1 (JSON channel 0). They intentionally have no
+USB auto-match rule: program the controller to send the numbers below and use
+the helper's existing loopback `configure` action with the preset ID and the
+actual `selectedDevice` from `/status`. For example, send
+`{"action":"configure","presetId":"generic-decks-34","selectedDevice":"20:0","targetDeck":3}`
+to `POST /action` (replace `20:0`). Enable only after checking the port.
+
+| Template | Targets | Tempo input |
+|---|---|---|
+| `generic-decks-34` | Note 46 selects logical deck 3; 47 selects 4 | CC20 MSB then CC52 LSB (14-bit) |
+| `generic-layer-b` | Pick the companion's logical deck manually (1–4); no physical layer toggle | Standard pitch bend, LSB first |
+
+Both use notes 36–42 for Play, momentary transport Cue, Loop In, Loop Out,
+Reloop, Load Selected and Browse View respectively; CC16 scrolls using
+two's-complement relative steps. Velocity-zero Note On also releases a button.
+Soft takeover is on. Selector buttons only route future input; after switching,
+the bridge releases held controls on their previous deck and waits for fresh
+deck state before moving the tempo fader. Hardware selector presses don't write
+storage on every press. These templates target programmable controllers, not
+vendor-defined MIDI assignments. Transport Cue is **not** a Hot Cue pad; the
+current bridge has no Hot Cue bank action, hardware layer command or LED output.

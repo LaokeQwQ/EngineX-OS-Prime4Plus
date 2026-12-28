@@ -300,8 +300,8 @@ func boundedDir(path string, limit int) ([]os.DirEntry, error) {
 }
 
 // modDigest hashes a mod folder's complete content: every path, its type and its bytes, links
-// by their target, without following them. Cached per folder until a file's size, time or
-// inode changes.
+// by their target, without following them. Even a rewrite with the same size, inode and
+// restored mtime invalidates the Linux cache through ctime.
 func modDigest(dir string) (string, error) {
 	return modDigestBounded(dir, maxModDigestEntries, maxModDigestDepth)
 }
@@ -360,11 +360,8 @@ func modDigestBounded(dir string, entryLimit, depthLimit int) (string, error) {
 	}
 	sig := sha256.New()
 	for _, f := range files {
-		var ino uint64
-		if st, ok := f.info.Sys().(*syscall.Stat_t); ok {
-			ino = st.Ino
-		}
-		fmt.Fprintf(sig, "%q %v %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), ino)
+		dev, ino, ctimSec, ctimNsec := statSignature(f.info)
+		fmt.Fprintf(sig, "%q %v %d %d %d %d %d %d\n", f.rel, f.info.Mode(), f.info.Size(), f.info.ModTime().UnixNano(), dev, ino, ctimSec, ctimNsec)
 	}
 	key := hex.EncodeToString(sig.Sum(nil))
 	digestCacheMu.Lock()
@@ -448,9 +445,11 @@ func NewManager(mediaRoot, uiDir string) *Manager {
 // Reading a Mod means reading every QML file it names, for every Mod on every drive, with the manager's lock held and before
 // anybody switched one on. So its size is looked at first. The largest Mod in docs/mods/packages names 22 files, 0.7 MiB.
 const (
-	maxModFiles      = 512
-	maxModQMLBytes   = 8 << 20
-	maxModAssetBytes = 16 << 20
+	maxModFiles          = 512
+	maxModQMLBytes       = 8 << 20
+	maxModAssetBytes     = 16 << 20
+	maxOverlayCopyBytes  = 512 << 10 // one QML source
+	maxModAssetFileBytes = 4 << 20   // one keyboard asset
 	// Of all Mods on one removable drive; each file also counts for modFileCost, because opening one takes time too.
 	maxDriveModBytes = 32 << 20
 	modFileCost      = 16 << 10
@@ -579,7 +578,7 @@ func validateAssetMapping(modDir, evalModDir, src, dst string) error {
 	if err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("asset source %q is not a regular file", src)
 	}
-	if st.Size() == 0 || st.Size() > 4*1024*1024 {
+	if st.Size() == 0 || st.Size() > maxModAssetFileBytes {
 		return fmt.Errorf("asset source %q has invalid size %d", src, st.Size())
 	}
 	return nil
@@ -637,7 +636,7 @@ func validateQMLMapping(modDir, evalModDir, src, dst string) error {
 	if st.Size() == 0 {
 		return fmt.Errorf("QML source file %q is empty", src)
 	}
-	if st.Size() > 512*1024 {
+	if st.Size() > maxOverlayCopyBytes {
 		return fmt.Errorf("QML source file %q exceeds 512 KiB limit (%d bytes)", src, st.Size())
 	}
 
@@ -939,6 +938,11 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 		if err != nil {
 			return nil, err
 		}
+		// A PAX global header names metadata, not a path to extract. Its name
+		// can be absolute; every actual entry still goes through isSafeRelPath.
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
@@ -952,8 +956,6 @@ func (m *Manager) InstallArchiveWithOptions(r io.Reader, opts CompatibilityOptio
 			if err := os.MkdirAll(path, 0755); err != nil {
 				return nil, err
 			}
-		case tar.TypeXGlobalHeader: // git archive / GitHub tarballs start with a pax global header
-			continue
 		case tar.TypeReg, tar.TypeRegA:
 			if h.Size < 0 || h.Size > limit-total {
 				return nil, errors.New("archive contents exceed 16 MiB")
@@ -1106,17 +1108,16 @@ func (m *Manager) upgradeLocked(old Mod, staged, id string) (*Mod, error) {
 			list[i].Quarantined = true
 			log.Printf("mods: upgrade %s left disabled: %v", id, list[i].compatErr)
 		}
-		if enabled && (!list[i].Valid || m.isSafeModeQuarantinedLocked(state) || m.lifecycle(list[i], "start") != nil) {
-			if list[i].Valid && !m.isSafeModeQuarantinedLocked(state) {
-				log.Printf("mods: upgrade %s: the new version did not start; left disabled", id)
-				ms := state.Mods[id]
-				ms.Enabled = false
-				state.Mods[id] = ms
-				if err := m.saveStateLocked(state); err != nil {
-					return nil, err
-				}
-				list[i].Enabled = false
+		// Discovery combines the global safe mode with the per-Mod quarantine.
+		if enabled && list[i].Valid && !list[i].Quarantined && m.lifecycle(list[i], "start") != nil {
+			log.Printf("mods: upgrade %s: the new version did not start; left disabled", id)
+			ms := state.Mods[id]
+			ms.Enabled = false
+			state.Mods[id] = ms
+			if err := m.saveStateLocked(state); err != nil {
+				return nil, err
 			}
+			list[i].Enabled = false
 		}
 		if err := m.applyActiveOverlayLocked(""); err != nil {
 			return nil, err
@@ -1636,8 +1637,11 @@ func (m *Manager) applyActiveOverlayLocked(activePackDir string) (err error) {
 		}
 		sort.Strings(assetSrcs)
 		for _, src := range assetSrcs {
+			if copyErr != nil { // don't lose a failed QML copy when the next asset succeeds
+				break
+			}
 			dst := mod.Assets[src]
-			if copyErr = copyFile(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp")); copyErr != nil {
+			if copyErr = copyFileLimit(filepath.Join(mod.Dir, src), filepath.Join(stagingDir, dst+".modtmp"), maxModAssetFileBytes); copyErr != nil {
 				copyErr = fmt.Errorf("failed to copy asset %s to overlay: %w", src, copyErr)
 				break
 			}
@@ -1864,7 +1868,7 @@ func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) 
 			continue
 		}
 		files = append(files, f)
-		if err := copyFile(filepath.Join(overlayDir, f), filepath.Join(root, strings.TrimPrefix(filepath.ToSlash(f), "keyboard_layouts/"))); err != nil {
+		if err := copyOverlayFile(overlayDir, f, filepath.Join(root, strings.TrimPrefix(filepath.ToSlash(f), "keyboard_layouts/"))); err != nil {
 			_ = os.RemoveAll(root)
 			return err
 		}
@@ -1876,10 +1880,22 @@ func (m *Manager) syncKeyboardOverlay(overlayDir string, appliedFiles []string) 
 	return os.WriteFile(filepath.Join(root, "manifest"), []byte(strings.Join(files, "\n")+"\n"), 0644)
 }
 
-// copyFile puts the whole copy in the place of dst, or leaves dst as it was: a full disk never leaves half a screen behind.
-const maxOverlayCopyBytes = 512 << 10
+// Replicate a staged tree. Only keyboard_layouts can contain validated
+// non-QML assets; original QML sources always use the smaller limit.
+func copyOverlayFile(root, rel, dst string) error {
+	limit := int64(maxOverlayCopyBytes)
+	if strings.HasPrefix(filepath.ToSlash(rel), "keyboard_layouts/") {
+		limit = maxModAssetFileBytes
+	}
+	return copyFileLimit(filepath.Join(root, rel), dst, limit)
+}
 
 func copyFile(src, dst string) error {
+	return copyFileLimit(src, dst, maxOverlayCopyBytes)
+}
+
+// copyFileLimit puts the whole copy in place of dst, or leaves dst as it was: a full disk never leaves half a screen behind.
+func copyFileLimit(src, dst string, limit int64) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
@@ -1895,8 +1911,8 @@ func copyFile(src, dst string) error {
 	if !st.Mode().IsRegular() {
 		return fmt.Errorf("%s: not a regular file", filepath.Base(src))
 	}
-	if st.Size() < 0 || st.Size() > maxOverlayCopyBytes {
-		return fmt.Errorf("%s: exceeds 512 KiB limit", filepath.Base(src))
+	if st.Size() < 0 || st.Size() > limit {
+		return fmt.Errorf("%s: exceeds %d KiB limit", filepath.Base(src), limit>>10)
 	}
 	out, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".part-")
 	if err != nil {
@@ -1906,9 +1922,9 @@ func copyFile(src, dst string) error {
 	defer os.Remove(tmp)
 	if err = out.Chmod(0644); err == nil {
 		var n int64
-		n, err = io.Copy(out, io.LimitReader(in, maxOverlayCopyBytes+1))
-		if err == nil && n > maxOverlayCopyBytes {
-			err = fmt.Errorf("%s: exceeds 512 KiB limit", filepath.Base(src))
+		n, err = io.Copy(out, io.LimitReader(in, limit+1))
+		if err == nil && n > limit {
+			err = fmt.Errorf("%s: exceeds %d KiB limit", filepath.Base(src), limit>>10)
 		}
 	}
 	if err == nil {
@@ -1936,7 +1952,7 @@ func copyDir(src, dst string) error {
 		if info.IsDir() {
 			return os.MkdirAll(target, 0755)
 		}
-		return copyFile(path, target)
+		return copyOverlayFile(src, rel, target)
 	})
 }
 
@@ -2135,7 +2151,6 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 	m.cleanupActivePackDir(activePackDir, appliedFiles)
 
 	for _, f := range appliedFiles {
-		src := filepath.Join(overlayDir, f)
 		dst := filepath.Join(activePackDir, f)
 		if bak := filepath.Join(activePackDir, modsBackupDir, f); !ours[f] && fileExists(dst) {
 			if !fileExists(bak) {
@@ -2147,11 +2162,11 @@ func (m *Manager) syncToActivePackDir(activePackDir, overlayDir string, appliedF
 				return err
 			}
 		}
-		if err := copyFile(src, dst); err != nil {
+		if err := copyOverlayFile(overlayDir, f, dst); err != nil {
 			return err
 		}
 		overlayDst := filepath.Join(activePackDir, "mods-overlay", f)
-		if err := copyFile(src, overlayDst); err != nil {
+		if err := copyOverlayFile(overlayDir, f, overlayDst); err != nil {
 			return err
 		}
 	}

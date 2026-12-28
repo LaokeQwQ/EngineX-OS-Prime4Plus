@@ -385,7 +385,7 @@ def package_files(mod, helpers, standalone_bins):
     qml_files.update(EXTRA_QML.get(mid, {}))
     manifest = {key: mod[key] for key in ("id", "version", "author", "category")}
     manifest.update(name=mod["name"]["e"], description=mod["description"]["e"], official=True,
-                    homepage="https://enginexdj.com/#mods", license="MIT",
+                    homepage="https://enginexdj.com/#mods", license="GPL-3.0-or-later",
                     qmlFiles=qml_files,
                     script="tailscale-helper.sh" if mid == "tailscale-remote" else "start.sh")
     files = {"mod.json": json_bytes(manifest),

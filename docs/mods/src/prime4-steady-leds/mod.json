@@ -1,0 +1,14 @@
+{
+  "id": "prime4-steady-leds",
+  "name": "PRIME 4 Steady LEDs",
+  "version": "0.1.0",
+  "author": "Sebluu",
+  "category": "interface",
+  "homepage": "https://github.com/Sebluu/EngineX-OS",
+  "description": "Experimental original PRIME 4 / JC11, Engine OS 5.3.0 only. Steady DJ-FX and Sweep-FX LEDs; PLAY off while paused, ended or empty. Engine UI restart required after enable/disable.",
+  "qmlFiles": {
+    "PlayCue.qml": "ControlSurfaceModules/ControlSurfaceModules/PlayCue.qml",
+    "DJFxActivate.qml": "ControlSurfaceModules/ControlSurfaceModules/DJFxActivate.qml",
+    "SweepFxSelect.qml": "ControlSurfaceModules/ControlSurfaceModules/SweepFxSelect.qml"
+  }
+}

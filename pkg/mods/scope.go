@@ -21,7 +21,8 @@ import (
 // The deck kernels enforce cpu.weight only (no cpuset, io, memory or CPU-quota controllers), so
 // nothing else changes: no memory or CPU limit is added or removed. The scope ends by itself when
 // the Mod's last process exits (--collect), so stopping or removing the Mod leaves nothing behind.
-const modResetShell = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 0-3 $$ >/dev/null 2>&1; ionice -c 2 -n 4 -p $$ >/dev/null 2>&1; exec /bin/sh "$@"`
+// PRIME 4+: allow all three non-audio CPUs, not CPU 0 (ALSA). nproc would only see the inherited mask.
+const modResetShell = `chrt -o -p 0 $$ 2>/dev/null; renice -n 0 -p $$ >/dev/null 2>&1; taskset -pc 1-3 $$ >/dev/null 2>&1; ionice -c 2 -n 4 -p $$ >/dev/null 2>&1; exec /bin/sh "$@"`
 
 // modScopeWeight matches systemd's default CPUWeight and IOWeight for a service.
 const modScopeWeight = "100"

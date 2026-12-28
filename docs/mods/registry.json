@@ -41,13 +41,13 @@
       ],
       "official": true,
       "downloadUrl": "mods/packages/tailscale-remote-1.104.5.tar.gz",
-      "sha256": "0b442aa33838451cd2fda0b010b292b301721c37a9f2c2898cc0762ebc398f73",
-      "size": 2852,
+      "sha256": "7081a0eb1fab1b858e79ffc28b72285b9eb2ecd36dc5b2ccf8170917dd205266",
+      "size": 14255,
       "models": "All 16 Models",
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "system-api-required"
     },
@@ -111,7 +111,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -164,7 +164,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -228,7 +228,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -284,7 +284,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -338,7 +338,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -383,7 +383,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "GPL-3.0-or-later",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src",
       "runtimeStatus": "background-helper",
       "helperArch": [
@@ -662,7 +662,7 @@
       "hardwareValidation": "not-tested",
       "stars": 0,
       "downloads": 0,
-      "license": "MIT",
+      "license": "Community",
       "sourceUrl": "https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/settings-polish",
       "runtimeStatus": "declarative-qml"
     },

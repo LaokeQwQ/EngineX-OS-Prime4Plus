@@ -401,7 +401,9 @@ func TestKeyboardModAssetsAndAvailabilitySurvivePackReplacement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(modDir, "keyboard_layouts", "he_IL", "main.qml"), []byte("KeyboardLayout {}\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(modDir, "font.ttf"), []byte("font"), 0644); err != nil {
+	// The manifest accepts up to 4 MiB per font, not the 512 KiB QML limit.
+	font := bytes.Repeat([]byte("font"), (4<<20)/4)
+	if err := os.WriteFile(filepath.Join(modDir, "font.ttf"), font, 0644); err != nil {
 		t.Fatal(err)
 	}
 	mgr := NewManager(mediaRoot, uiDir)
@@ -422,11 +424,45 @@ func TestKeyboardModAssetsAndAvailabilitySurvivePackReplacement(t *testing.T) {
 			t.Fatalf("overlay %s: %v", p, err)
 		}
 	}
+	for _, dir := range []string{
+		filepath.Join(uiDir, "mods-overlay", "keyboard_layouts"),
+		filepath.Join(uiDir, "mods-keyboard-overlay"),
+		filepath.Join(active, "keyboard_layouts"),
+		filepath.Join(active, "mods-overlay", "keyboard_layouts"),
+	} {
+		got, err := os.ReadFile(filepath.Join(dir, "he_IL", "font.ttf"))
+		if err != nil || !bytes.Equal(got, font) {
+			t.Fatalf("font in %s: %d bytes, %v", dir, len(got), err)
+		}
+	}
 	if err := mgr.SetModEnabled("keyboard-hebrew", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := mgr.AvailableKeyboardLayouts(); len(got) != 1 || got[0] != "en_US" {
 		t.Fatalf("disabled layouts: %v", got)
+	}
+}
+
+func TestModFailedQMLStagingIsNotMaskedByAnAsset(t *testing.T) {
+	root := t.TempDir()
+	ui := filepath.Join(root, "ui")
+	dir := filepath.Join(root, "mods", "partial")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeOverlayFile(t, filepath.Join(dir, "mod.json"), `{"id":"partial","qmlFiles":{"link.qml":"EngineXMods/partial/View.qml"},"assets":{"font.ttf":"keyboard_layouts/xx_XX/font.ttf"}}`)
+	writeOverlayFile(t, filepath.Join(dir, "real.qml"), "Item {}\n")
+	writeOverlayFile(t, filepath.Join(dir, "font.ttf"), "font")
+	// Resolves within the Mod at validation, but copying an owned QML page never follows links.
+	if err := os.Symlink("real.qml", filepath.Join(dir, "link.qml")); err != nil {
+		t.Fatal(err)
+	}
+	m := NewManager("", ui)
+	if err := m.SetModEnabled("partial", true); err != nil {
+		t.Fatal(err)
+	}
+	if !m.loadStateLocked().Mods["partial"].Quarantined || fileExists(filepath.Join(ui, "mods-keyboard-overlay")) {
+		t.Fatal("a Mod with an unreadable QML file published a partial overlay")
 	}
 }
 
