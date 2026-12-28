@@ -319,12 +319,22 @@ run_qml_compile_pass() {
         rm -rf "$sbx/data/enginex/ui"
         cp -a "$WORK/installed-data/enginex/ui" "$sbx/data/enginex/ui"
     fi
-    printf 'lang=%s\n' "$lang" > "$sbx/data/enginex/ui/settings.conf"
+    printf 'lang=%s\nperformance_mode=standard\n' "$lang" > "$sbx/data/enginex/ui/settings.conf"
 
-    (
-        cd "$WORK/installed-data/enginex/ui/packs/$lang"
-        find . -name '*.qml' | sed 's|^\./|qrc:/|' | LC_ALL=C sort
-    ) > "$sbx/urls.txt"
+    # A delta pack contains only from-en.delta and language-only files.
+    # Cover the effective QML tree, including every inherited English page.
+    # Stock sees the union so it can establish the same baseline for all.
+    local packs="$WORK/installed-data/enginex/ui/packs"
+    local -a languages=("$lang")
+    if [ "$mode" = "stock" ]; then
+        languages=(en zh-Hans zh-Hant es)
+    elif [ -f "$packs/$lang/from-en.delta" ]; then
+        languages+=(en)
+    fi
+    local part
+    for part in "${languages[@]}"; do
+        (cd "$packs/$part" && find . -type f -name '*.qml' | sed 's|^\./|qrc:/|')
+    done | LC_ALL=C sort -u > "$sbx/urls.txt"
     if [ "$lang" = "zh-Hans" ]; then
         (
             cd "$STOCK_ROOTFS"
@@ -332,7 +342,11 @@ run_qml_compile_pass() {
         ) >> "$sbx/urls.txt"
     fi
 
-    local probe="$sbx/data/enginex/ui/packs/$lang/Skins/Embedded/main.qml"
+    # The runtime resolves a delta's English main.qml before any loose file
+    # in the language directory. Only override the entry point, via the
+    # higher-priority mod overlay in this disposable compile sandbox. Do not
+    # touch the signed pack or the separate, unmodified boot sandbox.
+    local probe="$sbx/data/enginex/ui/mods-overlay/Skins/Embedded/main.qml"
     mkdir -p "$(dirname "$probe")"
     python3 -I - "$ROOT/tools/az01-packer/controller-qml-compile-probe.qml" "$probe" "JC11S-$mode-$lang" "$sbx/urls.txt" "$out_file.urls" <<'PY'
 import json, sys
@@ -371,6 +385,7 @@ timeout --kill-after=5s 180s chroot "\$R" /usr/bin/env -i \
     > "\$SBX/engine.log" 2>&1 || rc=\$?
 if ! grep -aq "CQC DONE|JC11S-$mode-$lang|" "\$SBX/engine.log"; then
     echo "CQC probe did not complete for $mode/$lang (rc=\$rc):" >&2
+    grep -aE 'CQC |ReferenceError|TypeError|Syntax error|Component is not ready|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 20 >&2 || true
     tail -n 60 "\$SBX/engine.log" >&2
     exit 1
 fi
@@ -401,6 +416,8 @@ def parse_log(path: Path):
         raise SystemExit(f"missing CQC DONE in {path}")
     ok_cnt, bad_cnt = int(dm.group(2)), int(dm.group(3))
     total = ok_cnt + bad_cnt
+    if not urls or total != len(urls):
+        raise SystemExit(f"incomplete CQC in {path}: {total} results for {len(urls)} URLs")
     fails = set()
     for m in fail_re.finditer(txt):
         idx = int(m.group(2)) - 1
@@ -411,6 +428,8 @@ def parse_log(path: Path):
         idx = int(m.group(2)) - 1
         if 0 <= idx < len(urls):
             errs.setdefault(urls[idx], []).append(m.group(3).strip())
+    if len(fails) != bad_cnt:
+        raise SystemExit(f"incomplete CQC diagnostics in {path}: {len(fails)} of {bad_cnt} failures")
     return total, bad_cnt, fails, errs
 
 s_total, s_bad, stock_fails, _ = parse_log(work / "cqc-stock.log")
@@ -422,7 +441,7 @@ CRITICAL_READY = (
     "qrc:/Skins/Embedded/Views/ControlCenter/ControlCenter.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml",
-    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/AboutTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml",
     "qrc:/Skins/Embedded/Items/SplashScreen.qml",
     "qrc:/Skins/Embedded/Items/Keyboard.qml",
 )
@@ -431,7 +450,8 @@ regressions = []
 for lang in ("zh-Hans", "zh-Hant", "en", "es"):
     total, bad, fails, errs = parse_log(work / f"cqc-pack-{lang}.log")
     new_fails = sorted(fails - stock_fails)
-    missing_crit = [u for u in CRITICAL_READY if u in fails]
+    tested = set((work / f"cqc-pack-{lang}.log.urls").read_text(encoding="utf-8").splitlines())
+    missing_crit = [u for u in CRITICAL_READY if u in fails or u not in tested]
     print(f"    pack {lang:7s}: {total - len(fails)}/{total} Ready, regressions_vs_stock={len(new_fails)}")
     for u in sorted(set(new_fails) | set(missing_crit)):
         detail = "; ".join(errs.get(u, ["failed to compile"]))
@@ -516,7 +536,13 @@ done
 
 kill "\$ENG_PID" "\$GW_PID" "\$SS_PID" 2>/dev/null || true
 wait 2>/dev/null || true
-[ "\$ready_ok" = "1" ] || exit 1
+if [ "\$ready_ok" != "1" ]; then
+    echo "Engine did not signal readiness. Last boot diagnostics:" >&2
+    for log_file in engine.log guard-pre.log guard-watch.log; do
+        tail -n 40 "\$SBX/\$log_file" >&2 || true
+    done
+    exit 1
+fi
 INNER
 
 ELOG="$BOOT_SBX/engine.log"

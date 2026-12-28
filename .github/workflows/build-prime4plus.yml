@@ -116,6 +116,7 @@ jobs:
             tools/az01-packer/test_round1_rootfs_and_deploy.py \
             tools/az01-packer/test_release_manifest.py \
             tools/az01-packer/test_docs_audit.py \
+            tools/az01-packer/test_settings_copy_ui.py \
             tools/az01-packer/test_ui_mod_bh2.py
 
   arm-dsp:

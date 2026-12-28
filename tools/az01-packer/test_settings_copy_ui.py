@@ -37,6 +37,33 @@ def with_extras(name):
 
 class SettingsCopyUI(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_deck_share_poll_uses_declared_state_and_single_flight(self):
+        # Run the actual poll, not the stub used for the profile-copy tests.
+        script = r'''
+"use strict";
+const assert = require("assert");
+let scShareStatusBusy = false, scShareLastRaw = "", scShareState = {};
+const calls = [];
+function scShareRequest(body, cb) { assert.strictEqual(body, null); calls.push(cb); }
+POLL
+scSharePoll(); scSharePoll();
+assert.strictEqual(calls.length, 1);
+const first = {undo: true}, raw = JSON.stringify(first);
+calls.shift()(first, "", 200, raw);
+assert.strictEqual(scShareState, first);
+scSharePoll(); calls.shift()({undo: true}, "", 200, raw);
+assert.strictEqual(scShareState, first);
+scSharePoll(); calls.shift()(null, "timeout");
+assert.strictEqual(scShareStatusBusy, false);
+scShareLastRaw = "";
+scSharePoll(); calls.shift()({undo: true}, "", 200, raw);
+assert.notStrictEqual(scShareState, first);
+'''.replace("POLL", js_function("scSharePoll"))
+        subprocess.run(["node", "-e", script], check=True)
+        for name in ("scShareSubmit", "scShareUndo"):
+            self.assertIn('scShareLastRaw = ""', js_function(name))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_restart_requires_accept_and_refuses_playback(self):
         script = r'''
 const assert = require('assert');

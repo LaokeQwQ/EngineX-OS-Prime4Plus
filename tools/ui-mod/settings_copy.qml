@@ -265,38 +265,6 @@
             scCopyLoadStage = 0; scCopyUSBLoading = false
         }
     }
-    function scCopyPanelOpen() {
-        return !!(scControlCenterProp && scControlCenterProp.translator && scControlCenterProp.translator.state)
-    }
-    function scCopyHandleState(state) {
-        if (!state) return
-        if (state.incoming && state.incoming.token !== scCopySeenIncoming) scCopySourcePrompt(state.incoming)
-        if (state.outgoing && !scCopyPeerBusy) {
-            scCopyPeerBusy = true
-            scCopyRequest("poll", {}, function(ok, error) { scCopyPeerBusy = false; if (!ok) scCopyNotice(error) })
-        }
-        if (state.received && !scCopyPreviewAsked) scCopyReceivePreview()
-        const op = state.operation || {}
-        if (scCopyLoadStage > 0 && op.phase !== "load" && op.phase !== "usb-load" && op.phase !== "done") scCopyLoadStage = 0
-        if ((op.phase === "load" || (op.phase === "usb-load" && scCopyUSBLoading)) && scCopyNativeID !== op.id) {
-            scCopyNativeID = op.id
-            scCopyLoadDeadline = Date.now() + 15000
-            scCopyLoadStarted = Date.now()
-            scCopyLoadStage = op.phase === "usb-load" ? 2 : 1
-        }
-        if (op.phase === "done" && scCopyNativeID === op.id && scCopySeenDone !== op.id) {
-            scCopySeenDone = op.id
-            if (op.operation === "undo" || op.operation === "rollback") scCopyNotice(scT("Previous settings restored"))
-            else scCopyNotice(scT("Settings copied"))
-        }
-        const lp = Planck.getProperty("/Client/Preferences/Profile/LoadApplicationProfile")
-        if (op.phase === "failed" && op.operation === "usb" && scCopyClearedUSBID !== op.id && !(lp && lp.translator && lp.translator.state)) {
-            scCopyUSBLoading = false
-            scCopyClearedUSBID = op.id
-            scCopyRequest("failed", {id: op.id, loading: false}, function(ok) { if (!ok) scCopyClearedUSBID = "" })
-        }
-        if (op.phase === "failed" && scCopySeenDone !== op.id) { scCopySeenDone = op.id; scCopyNotice(op.error) }
-    }
     function scCopyPoll() {
         if (typeof root !== "undefined" && root && root.scPerformanceMode === "ultra" && !scCopyUSBLoading && scCopyLoadStage === 0) return
         const now = Date.now()
@@ -311,7 +279,6 @@
             }
             if (dirty) scCopyRequests = scCopyRequests.filter(request => !request.done)
         }
-        scCopyRequests = scCopyRequests.filter(request => !request.done)
         if (scCopyStatusBusy) return
         scCopyStatusBusy = true
         scCopyRequest("", {}, function(state, _err, raw) {
@@ -345,7 +312,9 @@
                 if (op.operation === "undo" || op.operation === "rollback") scCopyNotice(scT("Previous settings restored"))
                 else if (!silentAutoUSB) scCopyNotice(scT("Settings copied"))
             }
-            if (op.phase === "failed" && op.operation === "usb" && scCopyClearedUSBID !== op.id && !Planck.getProperty("/Client/Preferences/Profile/LoadApplicationProfile").translator.state) {
+            const pendingUSBFailure = op.phase === "failed" && op.operation === "usb" && scCopyClearedUSBID !== op.id
+            const lp = pendingUSBFailure && Planck.getProperty("/Client/Preferences/Profile/LoadApplicationProfile")
+            if (pendingUSBFailure && !(lp && lp.translator && lp.translator.state)) {
                 scCopyUSBLoading = false
                 scCopyAutoUSB = false
                 scCopyClearedUSBID = op.id
@@ -373,26 +342,8 @@
         } else x.send()
     }
     function scSharePoll() {
-        const now = Date.now()
-        if (!scSharePollXhr) {
-            scSharePollXhr = new XMLHttpRequest()
-            scSharePollXhr.onreadystatechange = function() {
-                if (scSharePollXhr.readyState !== 4) return
-                scShareStatusBusy = false
-                if (scSharePollXhr.status !== 200) return
-                const raw = scSharePollXhr.responseText || ""
-                if (raw === scShareStateText) return
-                let state = null
-                try { state = JSON.parse(raw) } catch (e) {}
-                if (!state) return
-                scShareStateText = raw
-                scShareState = state
-            }
-        }
-        if (scSharePollXhr.readyState > 0 && scSharePollXhr.readyState < 4) {
-            if (now - scSharePollAt > 12000) { scSharePollXhr.abort(); scShareStatusBusy = false }
-            else return
-        }
+        // scShareRequest already tracks timeouts through scCopyRequests.
+        // Keep just one in-flight request and one raw-response cache.
         if (scShareStatusBusy) return
         scShareStatusBusy = true
         scShareRequest(null, function(state, _err, _status, raw) {
@@ -430,7 +381,7 @@
                 PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                 return
             }
-            scShareStateText = ""
+            scShareLastRaw = ""
             scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: res.summary || null})
             scSharePoll()
             root.scCall("")
@@ -447,12 +398,12 @@
             if (role !== Prompt.AcceptRole) return
             scShareRequest({action: "undo"}, function(res, error) {
                 if (!res) {
-                    scShareStateText = ""
+                    scShareLastRaw = ""
                     scSharePoll()
                     PlanckGUI.views.prompts.post({title: scT("Copy logins failed"), message: scCopyEscape(scT(error)), options: [{text: scT("OK"), role: Prompt.AcceptRole}]})
                     return
                 }
-                scShareStateText = ""
+                scShareLastRaw = ""
                 scShareState = Object.assign({}, scShareState, {undo: !!res.undo, lastCopy: null})
                 scSharePoll()
                 root.scCall("")
