@@ -375,8 +375,16 @@ class ThemeBootAnimStaticTest(unittest.TestCase):
         self.assertIn('objectName: "ControlCenter_ColorFx"', bp.COLOR_FX_TILE)
         self.assertIn("Style.active01Color", bp.COLOR_FX_TILE)
         self.assertIn("function scCfxInk(", bp.COLOR_FX_TILE)
-        self.assertIn("hwBtnAccents", bp.COLOR_FX_TILE)
-        self.assertIn("hwBtnShort", bp.COLOR_FX_TILE)
+        # The matrix now uses translated full button names rather than the F/E/W/N initials.
+        # Hardware order is not the order of the board's list of available Sweep FX.
+        self.assertIn('readonly property var scCfxHardwareIds: ["filter", "echo", "wash", "noise"]', bp.SERVICES_MAIN)
+        self.assertIn("hwBtnLabels: root.scCfxHardwareIds.map(scTypeLabel)", bp.COLOR_FX_TILE)
+        self.assertIn("root.scT(scColorFxTile.hwBtnLabels[cfxMatrixRow.btnIdx])", bp.COLOR_FX_TILE)
+        accents = re.search(r"readonly property var hwBtnAccents: (.+)", bp.COLOR_FX_TILE).group(1)
+        self.assertEqual(len(set(json.loads(accents))), 4)
+        self.assertIn("btnAccent: scColorFxTile.hwBtnAccents[btnIdx]", bp.COLOR_FX_TILE)
+        self.assertIn("inkOnPrimary: scCfxInk(accentCol)", bp.COLOR_FX_TILE)
+        self.assertIn('styleId === "stock" ? scColorFxTile.titleCol : scColorFxTile.inkOnPrimary', bp.COLOR_FX_TILE)
         self.assertNotIn("Overlay.modal", bp.COLOR_FX_TILE)
 
         # Chinese IME keyboard follows EngineOS.UI.Style with safe fallbacks

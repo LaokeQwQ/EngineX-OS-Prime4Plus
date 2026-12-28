@@ -191,6 +191,20 @@ func imageChanges(ctx context.Context, o *options, b *bundleInfo, fs *ext4.Image
 			cs.Remove = append(cs.Remove, path)
 		}
 	}
+	// As in install.sh and host-install-userdata.py, retry a failed boot only
+	// once a different pack version or signed release revision is installed.
+	prevVer := readImageTrimmed(fs, root+"/ui/.pack-version")
+	prevTag := readImageTrimmed(fs, root+"/bundle/release-tag")
+	if prevVer != b.Version || (b.Tag != "" && prevTag != b.Tag) {
+		for _, marker := range bootFallbackMarkers {
+			path := root + "/ui/" + marker
+			if kind, err := fs.Lstat(path); err != nil {
+				return cs, err
+			} else if kind == ext4.Regular || kind == ext4.Symlink {
+				cs.Remove = append(cs.Remove, path)
+			}
+		}
+	}
 	for _, dir := range b.bundle.UIDirs() {
 		cs.Directories = append(cs.Directories, root+"/ui/"+dir)
 	}
@@ -216,6 +230,23 @@ func imageChanges(ctx context.Context, o *options, b *bundleInfo, fs *ext4.Image
 		cs.Files = append(cs.Files, imageBytes(root+"/authorized_keys", data, 0o600))
 	}
 	return cs, nil
+}
+
+var bootFallbackMarkers = []string{
+	"safe-mode", "mods-quarantined", "boot-count", "boot-token", "boot-ready",
+	"last-crash", "boot-failures", "boot-window", "boot-progress", "boot-stage", "boot-report-latest",
+}
+
+func readImageTrimmed(fs *ext4.Image, path string) string {
+	kind, err := fs.Lstat(path)
+	if err != nil || kind != ext4.Regular {
+		return ""
+	}
+	b, err := fs.ReadFile(path, 256)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }
 
 func imageBytes(path string, data []byte, mode uint32) ext4.Entry {

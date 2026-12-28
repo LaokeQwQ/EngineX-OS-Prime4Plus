@@ -1,0 +1,47 @@
+#!/bin/sh
+# One attempt per boot, before Engine takes ownership of its input devices.
+set -eu
+root=${1:-}
+device=4-0026
+node="$root/sys/bus/i2c/devices/$device"
+driver="$root/sys/bus/i2c/drivers/ili2117"
+tr '\000' '\n' < "$root/proc/device-tree/compatible" | grep -Fxq 'inmusic,jp13' || exit 0
+[ "$(cat "$node/name")" = ili2118 ] && [ "$(readlink -f "$node/driver")" = "$driver" ] || exit 0
+
+# A successful probe after the failure, or actual input activity, supersedes
+# the early boot error. Fail closed if the kernel log or IRQ row is missing.
+dmesg | awk '
+    /ili2117 4-0026: Failed to get firmware version, err: -5$/ { stage=1 }
+    /ili2117 4-0026: error read touch data: -6$/ && stage == 1 { stage=2 }
+    /ili2117 4-0026: resetting touch IC$/ && stage == 2 { stage=3 }
+    /ili2117 4-0026: .*firmware version [0-9]/ { stage=0 }
+    END { exit !(stage == 3) }
+' || exit 0
+awk '
+    $NF == "ili2118" {
+        rows++
+        for (i=2; i<=NF && $i ~ /^[0-9]+$/; i++) { samples++; total+=$i }
+    }
+    END { exit !(rows == 1 && samples && total <= 1) }
+' "$root/proc/interrupts" || exit 0
+[ -w "$driver/bind" ] && [ -w "$driver/unbind" ] || exit 0
+command -v pidof >/dev/null || exit 0
+if pidof Engine >/dev/null; then exit 0; fi
+# A failed oneshot can be started again when engine.service restarts.
+# Keep the attempt marker in volatile /run even if the kernel refuses to bind.
+mkdir "$root/run/enginex-sc6000-touch-attempted" 2>/dev/null || exit 0
+bind_pending=1
+restore() {
+    if [ "$bind_pending" = 1 ] && [ ! -L "$node/driver" ]; then
+        bind_pending=0
+        printf '%s' "$device" > "$driver/bind"
+    fi
+}
+trap restore EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s' "$device" > "$driver/unbind"
+sleep 1
+restore
+[ "$(readlink -f "$node/driver")" = "$driver" ]
+trap - EXIT
+echo 'Rebound SC6000 touchscreen after failed boot probe'

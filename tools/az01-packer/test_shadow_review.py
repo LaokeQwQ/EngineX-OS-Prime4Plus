@@ -760,16 +760,36 @@ for(let i=0;i<80;i++) {now+=25;pos-=15*48;scShadowTick();assert(buffers.includes
 assert.strictEqual(scShadowOwn[0],post); assert.strictEqual(scShadowSent[0],sent);
 """)
 
+    def test_console_ignores_display_only_metadata_outside_line_in(self):
+        self.js(r"""
+scFourDeckRole = '';
+scConsoleLine = true;
+scLineMask = 1 << 2;
+scShadowApplyDisplay([{deck:2,key:'not-line-in',displayOnly:true}]);
+assert.equal(requests.length, 0);
+assert.equal(scShadowData(2), null);
+scLineMask = 0;
+scShadowApplyDisplay([{deck:2,key:'inactive-line',displayOnly:true,lineIn:true}]);
+assert.equal(requests.length, 0);
+assert.equal(scShadowData(2), null);
+""")
+
     def test_display_reload_fetches_the_new_session_metadata(self):
         self.js(r"""
+// PRIME 4+ follows the linked player's metadata on the active Line In channel.
+scFourDeckRole = '';
+scConsoleLine = true;
+scLineMask = 1 << 2;
 let metaRequests=0;
-scShadowDisplay[2]={key:'old-session',meta:{detailPending:false,cues:[{ms:100}],beats:[{ms:250}]}};
+scShadowDisplay[2]={key:'old-session',lineIn:true,meta:{detailPending:false,cues:[{ms:100}],beats:[{ms:250}]}};
 scShadowGridCache[2]={stale:true};
 globalThis.XMLHttpRequest=class {
     open(){}
     send(){metaRequests++;this.readyState=4;this.status=200;this.responseText=JSON.stringify({key:'new-session',detailPending:false,cues:[{ms:600}],beats:[{ms:300}]});this.onreadystatechange();}
 };
-scShadowApplyDisplay([{deck:2,key:'new-session',displayOnly:true}]);
+assert.equal(scShadowVisible(2),true);
+scShadowApplyDisplay([{deck:2,key:'new-session',displayOnly:true,lineIn:true}]);
+assert.equal(scShadowDisplay[2].key, 'new-session');
 assert.equal(metaRequests,1,'reload kept the completed metadata of the previous session');
 assert.equal(scShadowDisplay[2].meta.cues[0].ms,600);
 assert.equal(scShadowDisplay[2].meta.beats[0].ms,300);

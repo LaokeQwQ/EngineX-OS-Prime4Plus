@@ -227,7 +227,8 @@ if ($Backend -eq 'engine') {
     $EngineStemsBin = $resolvedEngineBin.Trim()
     $env:ENGINEX_ENGINE_STEMS_BIN = $EngineStemsBin
 }
-$resolvedBackend = (& $py $worker --backend $Backend --print-backend)
+$env:STEMS_DEMUCS_ENGINE = $Engine
+$resolvedBackend = (& $py $worker --backend $Backend --engine $Engine --print-backend)
 if ($resolvedBackend -eq 'htdemucs') {
     # Fetch the model weights now, not during a deck's first session.
     Invoke-Checked $py -c "from demucs.pretrained import get_model; get_model('htdemucs')"

@@ -6,6 +6,7 @@
 # shows an address (https://*.trycloudflare.com) and a password for the unit.
 #
 #   tools/stems/run-home-worker.sh                        # default: install demucs (htdemucs) and use it
+#   tools/stems/run-home-worker.sh --engine auto|torch|mlx # select the neural implementation
 #   tools/stems/run-home-worker.sh hpss                   # fast spectral split, numpy + scipy only
 #   tools/stems/run-home-worker.sh --with-tunnel          # also for a unit that is somewhere else (Cloudflare Quick Tunnel)
 #   tools/stems/run-home-worker.sh --high-quality          # also fetch htdemucs_ft (Demucs' four-model bag) so
@@ -26,7 +27,6 @@ home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
-engine=${STEMS_DEMUCS_ENGINE:-auto}
 engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}}
 engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
@@ -40,6 +40,7 @@ drive_join=
 drive_list=
 given=$#
 
+engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
 while [ "$#" -gt 0 ]; do
   arg=$1
   shift
@@ -193,7 +194,8 @@ other_python() { # $1: what has to be in it besides the basics
   "$py" -m pip index versions demucs >/dev/null 2>&1 || { echo "EngineX OS: what the helper needs has to be fetched once, and this computer cannot reach pypi.org now" >&2; return 1; }
   first=$py tried=$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || return 1
   for v in 3.14 3.13 3.12 3.11 3.10; do
-    [ "$v" != "$tried" ] && "python$v" -c pass 2>/dev/null || continue
+    [ "$v" != "$tried" ] || continue
+    "python$v" -c pass 2>/dev/null || continue
     echo "EngineX OS: what the helper needs could not be installed with Python $tried; trying Python $v" >&2
     rm -rf "$venv.new"
     py=$venv.new/bin/python3
@@ -293,8 +295,13 @@ if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
   elif [ "$backend" = auto ] && [ "$engine" = auto ]; then
     echo "EngineX OS: no usable HTDemucs engine; using hpss" >&2; backend=hpss
   else
-    "$py" -c 'from demucs.pretrained import get_model; get_model("htdemucs")'
+    echo "requested HTDemucs engine could not initialize" >&2; exit 1
   fi
+fi
+if [ -n "$prepared" ]; then
+  echo "EngineX OS: HTDemucs engine prepared: $prepared" >&2
+fi
+if [ "$prepared" = torch ]; then
   # An NVIDIA GPU that PyTorch cannot use means rendering on the CPU: say so.
   if command -v nvidia-smi >/dev/null 2>&1; then
     cuda=$("$py" "$here/worker.py" --cuda-check) || cuda="the CUDA check failed"
@@ -317,6 +324,7 @@ token_file=""
 tunnel_dir=
 tunnel_pid=
 worker_pid=
+# shellcheck disable=SC2317 # invoked by the EXIT trap below
 stop_children() {
   if [ -n "$worker_pid" ]; then kill "$worker_pid" 2>/dev/null || :; fi
   kill "$tunnel_pid" 2>/dev/null || :
@@ -378,19 +386,11 @@ min_free=
 case ${ENGINEX_STEMS_MIN_FREE_MB:-} in
   '') ;;
   *[!0-9]*) echo "ENGINEX_STEMS_MIN_FREE_MB must be a whole number of MB" >&2; exit 2 ;;
-  *) min_free="-min-free-mb $ENGINEX_STEMS_MIN_FREE_MB" ;;
+  *) min_free=$ENGINEX_STEMS_MIN_FREE_MB ;;
 esac
-if [ -n "$tunnel_pid" ]; then
-  # Keep the shell alive so the EXIT trap terminates the background tunnel process.
-  rc=0
-  # shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
-  "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions" $min_free || rc=$?
-  exit "$rc"
-fi
-# shellcheck disable=SC2086 # min_free is a flag and its value, or nothing
 set -- "$bin" -listen 0.0.0.0:17890 -token-file "$token_file" -python "$py" -worker "$here/worker.py" -backend "$backend" -sessions "$sessions"
 [ "$backend" = engine ] && set -- "$@" -engine-stems-bin "$engine_stems_bin"
-[ -n "$min_free" ] && set -- "$@" $min_free
+[ -n "$min_free" ] && set -- "$@" -min-free-mb "$min_free"
 [ -n "$tunnel_dir" ] && set -- "$@" -tunnel "$tunnel_dir"
 # With no helper, retain the direct exec. Otherwise keep the shell alive:
 # exec discards the EXIT trap, leaving the helper behind when stemsd exits.

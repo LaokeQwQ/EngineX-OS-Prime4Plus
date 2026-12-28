@@ -63,12 +63,14 @@ if [[ ${1:-} == tools/aacenc/build.sh ]]; then : > "$OUT"; exit 0; fi  # the SHO
 if [[ ${1:-} == tools/avdec/build.sh ]]; then : > "$OUT"; exit 0; fi  # the streaming audio decoder front end
 if [[ ${1:-} == tools/dvs/build.sh ]]; then : > "$OUT"; exit 0; fi  # the DVS timecode decoder daemon
 if [[ ${1:-} == tools/bootvid/build.sh ]]; then : > "$OUT"; exit 0; fi  # the static H.264 start-up video player
+if [[ ${1:-} == tools/ui-mod/build.sh ]]; then printf 'fresh-ui-hook\n' > "$OUT"; printf 'ui-hook\n' >> "$HOOK_BUILD_LOG"; exit 0; fi
+if [[ ${1:-} == tools/edisksd-hook/build.sh ]]; then printf 'fresh-edisksd-hook\n' > "$OUT"; printf 'edisksd-hook\n' >> "$HOOK_BUILD_LOG"; exit 0; fi
 exec /bin/sh "$@"
 MOCK
 chmod +x "$TMP/bin"/*
 none() { [[ -z $(find "$1" -maxdepth 1 -type f -name "$2") ]] || { echo "unexpected $2 in ${1##*/}" >&2; exit 1; }; }
 OUT="$TMP/out"
-HOOK_BUILD_LOG="$TMP/hook-builds.log"
+export HOOK_BUILD_LOG="$TMP/hook-builds.log"
 : > "$HOOK_BUILD_LOG"
 (
     cd "$ROOT"
@@ -113,6 +115,11 @@ none "$OUT_S6" '*SC5000*'
 none "$OUT_S6" '*PRIME*'
 none "$OUT_S6" '*Data-Bundle.tar.gz'
 printf 'ONLY_GROUP=SC6000 emits only the SC6000 group images\n'
+
+# Each group produces one of each helper, not just the first SC5000 variant.
+for helper in ui-hook edisksd-hook; do
+    [[ $(grep -cFx "$helper" "$HOOK_BUILD_LOG") == 3 ]] || { echo "missing or duplicate $helper build" >&2; exit 1; }
+done
 
 set +e
 (

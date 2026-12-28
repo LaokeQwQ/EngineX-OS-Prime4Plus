@@ -10944,6 +10944,7 @@ static const struct engine_edit edits_az04[] = {
 };
 
 static const int az04_exempt_features[] __attribute__((unused)) = {
+    HF_OUTPUT_EQ, AZ04_EXEMPT("hardware N/A: The PRIME 4+ native output controls are JC11S-only. AZ04 uses the shared Main/Booth software EQ (#511), not this board-specific control.")
     HF_STEMS_EQ, AZ04_EXEMPT("stock AZ04: Config.audio.hasStemsLevel is 1 natively")
     HF_SWEEP_FX, AZ04_EXEMPT("stock AZ04 already enables Sweep FX natively; Color FX knob hooks are active on AZ04")
     HF_AUX_INPUT, AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")

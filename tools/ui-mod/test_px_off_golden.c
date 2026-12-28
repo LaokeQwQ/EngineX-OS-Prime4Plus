@@ -5,10 +5,17 @@
 #define PX_HEADER "pioneer_fx.h"
 #endif
 #include PX_HEADER
+#ifndef PX_HEADER_BASELINE
+#include "test_fx_memory.h"
+#endif
 static struct sc_pfx_instance fx;
 int main(void) {
     for (int mode = 1; mode <= 5; ++mode) {
+#ifdef PX_HEADER_BASELINE
         memset(&fx, 0, sizeof fx);
+#else
+        fresh_instance(&fx);
+#endif
         uint32_t random = 1234567;
         uint64_t hash = UINT64_C(14695981039346656037);
         for (unsigned n = 0; n < 8 * 96000; n += 128) {

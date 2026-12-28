@@ -4174,43 +4174,11 @@ func (s *Server) sdHighSpeedPending(want bool) bool {
 	return true
 }
 
+// anyDeckPlaying reports whether playback is active OR playback state is unknown
+// (fail-closed) so live SD rebinds never fire during unmonitored standalone sets.
 func (s *Server) anyDeckPlaying() bool {
-	now := time.Now()
-	if s.shadow != nil {
-		s.shadow.mu.Lock()
-		switch {
-		case len(s.shadow.own) > 0 && now.Sub(s.shadow.ownAt) < 2*time.Second:
-			for _, d := range s.shadow.own {
-				if d.Playing {
-					s.shadow.mu.Unlock()
-					return true
-				}
-			}
-		case len(s.shadow.clockDecks) > 0 && now.Sub(s.shadow.clockAt) < 2*time.Second:
-			for _, d := range s.shadow.clockDecks {
-				if d.Playing {
-					s.shadow.mu.Unlock()
-					return true
-				}
-			}
-		}
-		for _, p := range s.shadow.peerDecks {
-			if !p.Stale && now.Sub(p.at) < 2*time.Second && p.Playing {
-				s.shadow.mu.Unlock()
-				return true
-			}
-		}
-		s.shadow.mu.Unlock()
-	}
-	for _, dev := range s.mergedDevices() {
-		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
-			continue
-		}
-		if dev.Playing || dev.PlayState1 == cdjCuePlay {
-			return true
-		}
-	}
-	return false
+	_, confirmedIdle := s.playbackTelemetry()
+	return !confirmedIdle
 }
 
 func (s *Server) applySDHighSpeed(enabled bool) (bool, error) {

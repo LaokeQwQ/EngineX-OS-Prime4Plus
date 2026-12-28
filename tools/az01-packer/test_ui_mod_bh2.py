@@ -123,6 +123,34 @@ tick(); assert.equal(pushed,1); assert.equal(stopped,1); assert.equal(scEnterTri
         self.assertNotIn("scNoSkipKeys", joined)
         self.assertIn("scHideTitleArtist", joined)
         self.assertIn("scSlotIcon", joined)
+        self.assertIn("scBesideRoom: Math.max(0, width - spacing)", joined)
+        self.assertIn('objectName: "EngineX_ArtistBeside"', joined)
+        for header in (key, "Skins/Embedded/Views/MainView/ArtistSong.qml"):
+            changes = edits[header]
+            self.assertEqual(changes, bp.edits(False, board="JC11S")[header])
+            for old, new in changes:
+                self.assertNotIn("scSkipKeys", old + new)
+                self.assertNotIn("scNoSkipKeys", old + new)
+                self.assertNotIn("pScPlay", old + new)
+
+    def test_composite_artist_song_has_skip_keys_for_primego_mixstream_bh2_a6_3(self):
+        bp = load_build_packs()
+        bp.ROOT = "Skins/Embedded/"
+        for board in ("JP11", "JP11S", "NH08", "NH08S", "NH10"):
+            with self.subTest(board=board):
+                edits = bp.edits(False, board=board)
+                for header in ("Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml",
+                               "Skins/Embedded/Views/MainView/ArtistSong.qml"):
+                    joined = "\n".join(new for _old, new in edits[header])
+                    self.assertEqual(joined.count("id: scSkipKeys"), 1)
+                    self.assertIn("scNoSkipKeys", joined)
+                    self.assertIn("PreviousTrack", joined)
+                    self.assertIn("NextTrack", joined)
+                    if header.endswith("DeckItem/ArtistSong.qml"):
+                        self.assertIn("eventPoint.position.x >= scSkipKeys.x", joined)
+                        self.assertIn("scSkipKeys.visible ? scSkipKeys.width + spacing : 0", joined)
+                    else:
+                        self.assertIn("scSkipKeys.visible ? scSkipKeys.left : parent.right", joined)
 
     def test_update_model_clears_when_up_to_date_bh2_a6_4(self):
         bp = load_build_packs()

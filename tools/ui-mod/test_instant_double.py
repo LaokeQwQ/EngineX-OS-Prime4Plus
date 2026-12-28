@@ -173,7 +173,18 @@ class InstantDoublePrime4PlusTest(unittest.TestCase):
             for rel in PLAYER_ONLY:
                 self.assertIn(rel, edits, (board, rel))
             self.assertIn("scInstantDoubleAction", repr(edits[CSM + "Sync.qml"]))
-        self.assertEqual(bp.edits(False, board="JP99"), bp.edits(False))
+        # Unknown hardware gets the generic mixer edits, not PRIME 4+'s fan/GC controls.
+        # Compare the full map to a generic mixer and the Instant Double hooks to stock.
+        for dev in (False, True):
+            generic = bp.edits(dev, board="JP99")
+            self.assertEqual(generic, bp.edits(dev, board="JC16"))
+            prime = bp.edits(dev)
+            for rel in PLAYER_ONLY:
+                self.assertNotIn(rel, generic, (dev, rel))
+            for rel in (CSM + "Sync.qml", CSM + "GlobalAssignmentConfig.qml"):
+                self.assertEqual(generic[rel], prime[rel], (dev, rel))
+            self.assertNotIn("scInstantDoubleAction", repr(generic))
+            self.assertNotIn("EngineXInstantDouble", repr(generic))
 
     def test_built_pack_leaves_stock_remote_deck_picker_untouched(self):
         if not QRC.is_dir():

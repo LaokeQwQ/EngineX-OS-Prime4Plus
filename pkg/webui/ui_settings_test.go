@@ -1603,7 +1603,11 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 			return pendingNext, nil
 		},
 	}
-	srv := httptest.NewServer(New(cfg, nil))
+	s := New(cfg, nil)
+	defer s.Close()
+	audioFile := filepath.Join(runDir, "audio-activity")
+	s.reclaim.audioActivityPath = audioFile
+	srv := httptest.NewServer(s)
 	defer srv.Close()
 
 	// 1. Default Off, pending false
@@ -1611,7 +1615,15 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 		t.Fatalf("unexpected defaults: code=%d %+v", code, v)
 	}
 
-	// 2. Toggle On persists sd_high_speed=1 and invokes apply hook
+	// 1b. Without fresh QML or audio-activity telemetry, anyDeckPlaying() MUST fail closed (playing=true).
+	if !s.anyDeckPlaying() {
+		t.Fatal("anyDeckPlaying must fail closed when playback state is unknown")
+	}
+
+	// 2. Toggle On while confirmed idle via audio-activity persists sd_high_speed=1 and invokes apply hook with playing=false
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if code, v := uiPost(t, srv.URL, "sdHighSpeed=1"); code != 200 || !v.SdHighSpeed || v.SdHighSpeedPending {
 		t.Fatalf("enable failed: code=%d %+v", code, v)
 	}
@@ -1624,13 +1636,18 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 	}
 
 	// 3. Reload keeps sd_high_speed=1
-	srv2 := httptest.NewServer(New(cfg, nil))
+	s2 := New(cfg, nil)
+	defer s2.Close()
+	srv2 := httptest.NewServer(s2)
 	defer srv2.Close()
 	if code, v := uiPost(t, srv2.URL, ""); code != 200 || !v.SdHighSpeed {
 		t.Fatalf("reload failed: code=%d %+v", code, v)
 	}
 
-	// 4. Playing guard reports sdHighSpeedPending from state file
+	// 4. Losing the heartbeat must defer the rebind just like active playback.
+	if err := os.Remove(audioFile); err != nil {
+		t.Fatal(err)
+	}
 	pendingNext = true
 	if err := os.WriteFile(filepath.Join(runDir, "sd-highspeed.state"), []byte("deferred\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -1638,10 +1655,16 @@ func TestSdHighSpeedDefaultsOffPersistsAndApplies(t *testing.T) {
 	if code, v := uiPost(t, srv.URL, "sdHighSpeed=0"); code != 200 || v.SdHighSpeed || !v.SdHighSpeedPending {
 		t.Fatalf("expected sdHighSpeedPending=true when deferred: code=%d %+v", code, v)
 	}
+	if len(calls) != 2 || calls[1].enabled || !calls[1].playing {
+		t.Fatalf("missing playback telemetry did not block a live rebind: %+v", calls)
+	}
 	pendingNext = false
 	_ = os.Remove(filepath.Join(runDir, "sd-highspeed.state"))
 
 	// 5. Revert on hardware apply error restores previous persisted setting
+	if err := os.WriteFile(audioFile, []byte("busy=0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	failNext = true
 	if code, _ := uiPost(t, srv.URL, "sdHighSpeed=1"); code != 500 {
 		t.Fatalf("expected 500 when apply reverts, got %d", code)

@@ -183,6 +183,7 @@ func TestTidalGatewayPlaylistStreamAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	ui := New(Config{AccessToken: "test-console-code", SpotifyClientID: testSpotifyClientID, DeezerURL: fakeDeezer(t).URL, UIDir: uiDir, StateDir: t.TempDir(), Factory: func(string, bool, string) (providers.Provider, error) { return fixtureProvider{}, nil }}, jobs)
+	defer ui.Close() // Join stream-overview workers before removing their temporary audio.
 	srv := httptest.NewServer(ui)
 	defer srv.Close()
 	var s Session
@@ -973,6 +974,7 @@ func TestSoundCloudPlaybackInfoCodecMatchesStreamWhenLosslessOnly(t *testing.T) 
 	defer jobs.Close()
 	sc := &providers.SoundCloud{BaseURL: cdn.URL, ClientID: "cid", Secret: "shh", Token: "t"}
 	ui := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, jobs)
+	defer ui.Close() // Join stream-overview workers before removing their temporary audio.
 	jobs.mu.Lock()
 	jobs.soundcloud = func() *providers.SoundCloud { return sc } // New wires its own
 	jobs.mu.Unlock()

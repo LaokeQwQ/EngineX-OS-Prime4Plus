@@ -282,6 +282,11 @@ quarantine() {
         rm -rf "$primary_ui/mods-overlay" 2>/dev/null || :
         { printf '' > "$primary_ui/mods-quarantined"; } 2>/dev/null || :
     fi
+    # The first retry without Mods (#514) still runs EngineX. Only a stock boot restores system defaults.
+    if safe_mode; then
+        restore_kernel_thermal
+        restore_stock_timesync
+    fi
     # A fallback during this boot must also undo our earlier assignment binds.
     assign=${ENGINEX_ASSIGNMENT_DIR:-/usr/Engine/AssignmentFiles/PresetAssignmentFiles}
     patched=${ENGINEX_ASSIGNMENT_PATCHED:-/run/enginex-assignments}
@@ -1394,18 +1399,12 @@ pre|settings)
     }
     gui_state="$state_dir/PlanckGuiState.json"
     [ -d "$state_dir" ] || mkdir -p "$state_dir" 2>/dev/null || :
-    if [ ! -s "$gui_state" ]; then
-        if printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":%s,"type":1}},"type":"Node"}}}\n' "$lighting_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ]; then
-            mv "$gui_state.tmp" "$gui_state" || rm -f "$gui_state.tmp"
-        else
-            rm -f "$gui_state.tmp"
-        fi
-    elif grep -q '"GUI"[[:space:]]*:[[:space:]]*{' "$gui_state"; then
+    if [ -s "$gui_state" ]; then
         # Token offsets preserve every unrelated byte and scope edits to GUI own
         # children/childorder (Decks has identically named nested containers).
         # awk creates the copy itself, and only when it has an edit to make: an unchanged file (every warm
         # boot) leaves no temporary behind, so no rm is needed.
-        state_bytes=$(LC_ALL=C awk -v state="$lighting_state" -v out="$gui_state.tmp" '
+        if state_bytes=$(LC_ALL=C awk -v state="$lighting_state" -v out="$gui_state.tmp" '
         function skip(i,    closer) {
             if (tok[i] != "{" && tok[i] != "[") return i + 1
             closer = tok[i] == "{" ? "}" : "]"
@@ -1438,6 +1437,12 @@ pre|settings)
                 c = substr(w, RSTART, 1)
                 start = p
                 if (index("[]{}:,", c)) {
+                    # Track only delimiter tokens, never braces in a quoted string.
+                    if (c == "{" || c == "[") closer_at[++depth] = (c == "{" ? "}" : "]")
+                    if (c == "}" || c == "]") {
+                        if (!depth || closer_at[depth] != c) broken = 1
+                        depth--
+                    }
                     p++
                 } else if (c == "\"") {
                     q = p + 1
@@ -1467,6 +1472,7 @@ pre|settings)
             }
         }
         END {
+            if (broken || depth || tok[1] != "{" || tok[nt] != "}") { print "corrupt"; exit }
             gui = member(member(1,"data"),"GUI")
             order = member(gui,"childorder"); children = member(gui,"children")
             if (!gui || tok[order] != "[" || tok[children] != "{") exit 1
@@ -1499,8 +1505,24 @@ pre|settings)
                 print a[ln] > out
             }
             printf "%.0f\n", bytes
-        }' "$gui_state") && publish_planck "$gui_state" "$state_bytes"
+        }' "$gui_state"); then
+            if [ "$state_bytes" = corrupt ]; then
+                # Only an explicit parser finding, not an awk/read error, can replace the original.
+                if [ -f "$gui_state" ] && [ ! -L "$gui_state" ] && [ ! -d "$gui_state.corrupt" ]; then
+                    mv -f "$gui_state" "$gui_state.corrupt" || :
+                fi
+            else
+                publish_planck "$gui_state" "$state_bytes"
+            fi
+        fi
         [ ! -e "$gui_state.tmp" ] || rm -f "$gui_state.tmp"
+    fi
+    if [ ! -s "$gui_state" ]; then
+        if printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":%s,"type":1}},"type":"Node"}}}\n' "$lighting_state" > "$gui_state.tmp" && [ -s "$gui_state.tmp" ]; then
+            mv "$gui_state.tmp" "$gui_state" || rm -f "$gui_state.tmp"
+        else
+            rm -f "$gui_state.tmp"
+        fi
     fi
     if [ "$1" = pre ]; then
     # Engine 5.3.0 cannot ATTACH anything while its internal m.db reserves page bytes

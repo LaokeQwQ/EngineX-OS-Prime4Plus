@@ -14,7 +14,8 @@ spec = importlib.util.spec_from_file_location("build_packs", HERE / "build_packs
 bp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bp)
 bp.ROOT = "Skins/Embedded/"
-EDITS = bp.edits(False)
+# Exercise the runtime gates in a pack containing the controls. The JC11S pack omits them entirely.
+EDITS = bp.edits(False, board="JP11")
 HEADERS = {"deck view": "Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/ArtistSong.qml", "older header": "Skins/Embedded/Views/MainView/ArtistSong.qml"}
 WITHOUT_KEYS = ["JP11", "JP11S", "NH08", "NH08S", "NH10"]
 

@@ -232,6 +232,95 @@ func TestRename234NativeImageAcceptsBothSuiteNames(t *testing.T) {
 	}
 }
 
+func TestNativeImageBackupClearsSafeModeOnRevisionOrVersionUpgrade(t *testing.T) {
+	ctx := ctxT(t)
+	r2 := buildBundle(t, "PRIME4PLUS", "5.4.0.1", "v5.4.0.1-r2")
+	r3 := buildBundle(t, "PRIME4PLUS", "5.4.0.1", "v5.4.0.1-r3")
+	bR2, err := readBundle(ctx, r2.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bR3, err := readBundle(ctx, r3.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build initial backup at v5.4.0.1-r2 and seed persistent safe-mode + crash markers.
+	o := testOpts(t)
+	o.defaults()
+	o.Key = filepath.Join(t.TempDir(), "no-key")
+	baseImg, _, err := buildImage(ctx, o, bR2, azDataSize, "base.img", "az01-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPath := filepath.Join(t.TempDir(), "seeded-r2.img")
+	src, closer, err := ext4.OpenFileSource(baseImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := ext4.OpenCopy(ctx, src, seedPath)
+	closer.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.Apply(ctx, ext4.ChangeSet{
+		Files: []ext4.Entry{
+			imageBytes("enginex/ui/safe-mode", []byte("ui-ready-timeout\n"), 0o600),
+			imageBytes("enginex/ui/boot-failures", []byte("3\n"), 0o600),
+			imageBytes("enginex/ui/mods-quarantined", []byte(""), 0o600),
+		},
+	}); err != nil {
+		rw.Close()
+		t.Fatal(err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A same-release repair must not restart a crash loop. Either the
+	// revision or the pack version changing gives the new UI another try.
+	next := buildBundle(t, "PRIME4PLUS", "5.4.0.2")
+	bNext, err := readBundle(ctx, next.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Backup = seedPath
+	for _, tc := range []struct {
+		name string
+		in   *bundleInfo
+		want ext4.Kind
+	}{
+		{"same", bR2, ext4.Regular},
+		{"revision", bR3, ext4.Missing},
+		{"version", bNext, ext4.Missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _, err := buildImage(ctx, o, tc.in, azDataSize, tc.name+".img", "az01-data")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ro, err := ext4.Open(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ro.Close()
+			for _, marker := range []string{"safe-mode", "boot-failures", "mods-quarantined"} {
+				if kind, err := ro.Lstat("enginex/ui/" + marker); err != nil || kind != tc.want {
+					t.Fatalf("ui/%s: got kind=%v err=%v, want %v", marker, kind, err, tc.want)
+				}
+			}
+			if got, err := ro.ReadFile("enginex/ui/.pack-version", 64); err != nil || string(got) != tc.in.Version+"\n" {
+				t.Fatalf("pack version readback: %q, %v", got, err)
+			}
+			if tc.in.Tag != "" {
+				if got, err := ro.ReadFile("enginex/bundle/release-tag", 64); err != nil || string(got) != tc.in.Tag+"\n" {
+					t.Fatalf("release-tag readback: %q, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 // Mode C must fit realistic deduplicated Gen-2 armhf (~64 MiB allocated) and AZ04 (~58 MiB)
 // payloads inside azDataSize with >= 8 MiB free margin, and reject an oversized bundle cleanly.
 func TestModeCImageBudgetMarginAndOverflowRefusal(t *testing.T) {

@@ -208,10 +208,6 @@ reclaim_rebuildable() {
         [ -e "$rs_p" ] || continue
         reap_path tree "$rs_p" "$rs_m"
     done
-    if [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream"; then
-        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
-            while IFS= read -r rs_n; do reap_path file "$rs_d/Stream/$rs_n"; done || :
-    fi
     if [ -d "$rs_d/logs" ] && [ ! -L "$rs_d/logs" ]; then
         rs_lat=$(cat "$rs_d/ui/boot-report-latest" 2>/dev/null || :)
         ls -tr "$rs_d/logs" 2>/dev/null | grep -E '^EngineX-boot-report-.*\.txt$' |
@@ -224,7 +220,7 @@ reclaim_rebuildable() {
     if ! rs_room && [ -d "$rs_d/Stream" ] && [ ! -L "$rs_d/Stream" ] && ! is_mounted "$rs_d/Stream" "$rs_m"; then
         rs_stream_has_mnt=0
         ! has_mount_under "$rs_d/Stream" "$rs_m" || rs_stream_has_mnt=1
-        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
+        ls -tr "$rs_d/Stream" 2>/dev/null | grep -E '^((netease-|soundcloud-|beatport-)?[0-9]+[.](flac|mp3|mp4)|spotify-[A-Za-z0-9]+[.](ogg|flac|mp3|mp4)|applemusic-(i[.])?[A-Za-z0-9]+[.]flac|official-[a-z0-9]+-[A-Za-z0-9._]+[.](ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}[.](flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}[.][^/]*|subsonic-[A-Za-z0-9_-]*[.][^/]*)$' |
             while IFS= read -r rs_n; do
                 ! rs_room || break
                 rs_f="$rs_d/Stream/$rs_n"
@@ -302,7 +298,8 @@ swap_undo() {
         fi
         rm -rf "$su_old"
     fi
-    rm -rf "$dest/.install-done"
+    rm -rf "$dest/.install-done" "$dest/.boot-loader"
+    rm -f "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"
 }"""
 
 # A host key of this deck's own (#494), in place of the firmware's key in its read-only /etc/ssh. One is
@@ -618,6 +615,12 @@ restore_gen2_timezone() {
             fi
         }
         if ! { render_conf > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
+            rm -f "$tmp" 2>/dev/null || :
+            return 0
+        fi
+        # A consistently short awk write can fool both byte counts below.
+        # Keep the original if the rewritten file has lost any of its lines.
+        if [ -f "$conf" ] && [ "$(wc -l < "$tmp")" -lt "$(wc -l < "$conf")" ]; then
             rm -f "$tmp" 2>/dev/null || :
             return 0
         fi
@@ -1422,14 +1425,21 @@ case " $boards" in *" inmusic,"*)
     base_upgrade_img=${ENGINEX_BASE_UPGRADE_IMG:-/data/az01-update.img}
     if [ -z "${ENGINEX_SKIP_BASE_UPGRADE:-}" ] && { [ "$dest" = /data/enginex ] || [ -n "${ENGINEX_BASE_UPGRADE_TEST:-}" ]; }; then
         bu_rc=0
-        "$src/bin/enginex-suite" base-upgrade --check >/dev/null 2>&1 || bu_rc=$?
-        if [ "$bu_rc" -eq 0 ]; then
+        bu_diag=$("$src/bin/enginex-suite" base-upgrade --check 2>&1) || bu_rc=$?
+        case "$bu_rc" in
+        0)
             need_base_upgrade=1
             if [ -d "$dest" ] && [ ! -L "$dest" ] && [ "$(avail_kib "$dest")" -lt 655360 ]; then
                 reclaim_rebuildable "$dest" "$src" 655360
             fi
             "$src/bin/enginex-suite" base-upgrade --stage "$base_upgrade_img"
-        fi
+            ;;
+        10|11) : ;;
+        *)
+            echo "cannot identify the stock Engine OS base (base-upgrade --check exited $bu_rc): ${bu_diag:-no diagnostic}" >&2
+            exit 1
+            ;;
+        esac
     fi ;;
 esac
 for path in "$dest" "$dest/bundle" "$dest/ui" "$dest/ui/packs" "$dest/ui/icons" "$dest/ui/keyboard_layouts" "$dest/.install-old" "$dest/.install-done" "$dest/.boot-loader" "$dest/.base-upgrade-pending" "$dest/.base-upgrade-pending.new"; do
@@ -1654,9 +1664,14 @@ mv "$alsa_dest/.99-enginex.conf.new" "$alsa_file"
 # Same-release repairs preserve fallback. A newly installed version or -rN revision gets one try.
 clear_fallback=0
 if [ "$(cat "$dest/ui/.pack-version" 2>/dev/null)" != "$(cat version.txt)" ]; then
+    rm -rf "$dest/ui/mods-overlay"
     clear_fallback=1
 elif [ -f release-tag ] && [ "$(cat "$old/bundle/release-tag" 2>/dev/null)" != "$(cat release-tag)" ]; then
     clear_fallback=1
+fi
+if [ "$clear_fallback" = 1 ]; then
+    rm -f "$dest/ui/safe-mode" "$dest/ui/mods-quarantined" "$dest/ui/boot-count" "$dest/ui/boot-token" "$dest/ui/boot-ready" \
+        "$dest/ui/last-crash" "$dest/ui/boot-failures" "$dest/ui/boot-window" "$dest/ui/boot-progress" "$dest/ui/boot-stage" "$dest/ui/boot-report-latest"
 fi
 rm -rf "$dest/ui/qml-cache" "$dest/cache/engine"
 rm -f "$dest/ui/fx-selector.request" "$dest/ui/fx-selector.ack" "$dest/ui/.rgb-prune-fp" "$dest/ui/.mp3-guard-fp"

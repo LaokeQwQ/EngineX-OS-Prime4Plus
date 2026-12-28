@@ -2053,6 +2053,50 @@ scenario(true, false); // Demo never connects; no Collection is opened.
 
 
 class UiModSourceTest(unittest.TestCase):
+    def test_cloud_source_switches_and_translations(self):
+        entries = bp.CLOUD_ENTRIES
+        translations = {row[0]: row for row in (line.split("\t") for line in
+            (REPO / "tools/ui-mod/i18n.tsv").read_text().splitlines())}
+        # Exercise the actual emitted JS, not just the Settings labels.
+        setter = extract_qml_js_block(SRC, "function scSetSource(id, on)")
+        js = "let scUiLoaded=true, scSources=['nas:keep']; const sent=[]; const scCall=v=>sent.push(v);function set(id,on)" + setter
+        for kind, title in [('googledrive','Google Drive'), ('onedrive','OneDrive')]:
+            self.assertIn(f'root.scSetSource("{kind}"',entries)
+            self.assertIn(f'root.scLoginBegin("{kind}")',entries)
+            for label in [title,title+' account','Sign in']:
+                self.assertIn(label, translations)
+                self.assertEqual(len([x for x in translations[label] if x]),4)
+            js += f";set('{kind}',true);set('{kind}',false);"
+        js += """if(JSON.stringify(sent)!==JSON.stringify(['source_googledrive=1','source_googledrive=0','source_onedrive=1','source_onedrive=0'])||scSources.join(',')!=='nas:keep')throw Error('bad persistence')"""
+        if not shutil.which('node'):
+            self.skipTest('node unavailable')
+        # The renderer and hardware navigation must share *exactly* one footer
+        # model, including available accounts and virtual server entries.
+        entries = bp.SERVICES_MAIN.split("readonly property var scSourceEntries: {", 1)[1].split("\n\t}\n", 1)[0]
+        focus = extract_qml_js_block(bp.SOURCE_FOOTER, "function scEntries()")
+        js += """;{
+        const scServices = ['googledrive','onedrive','nas'].map(id => ({id, name:id}));
+        scSources = ['googledrive','onedrive','nas:keep'];
+        const scCloudAvailable = ['onedrive'], scServersOf = () => [{scope:'nas:keep',name:'local'}];
+        const connectedSource = {expanded:false};
+        const Planck = {librarianController:{browserSourceControllerPtr:() => ({connectedSourceModel:() => null})}};
+        let root = {get scSourceEntries(){""" + entries + """}};
+        function hardwareRows()""" + focus + """
+        const rows = hardwareRows();
+        if (JSON.stringify(rows.map(x => x.id)) !== JSON.stringify(['onedrive','nas:keep']) ||
+            rows.some((x,i) => x.row !== i)) throw Error('footer focus diverges from rendering');
+        const flat = {scServices: ['nas','onedrive','deezer','tidal'].map(id => ({id})),
+                      scSources: ['nas','onedrive','deezer']};
+        root = Object.assign({scSourceEntries: []}, flat);
+        if (hardwareRows().length) throw Error('empty rendered footer must win');
+        root = flat;
+        if (JSON.stringify(hardwareRows().map(x => x.id)) !== '["deezer"]')
+            throw Error('legacy footer selected an unavailable or virtual service');
+        root = {};
+        if (hardwareRows().length) throw Error('uninitialized footer');
+        }"""
+        subprocess.run(['node','-e',js],check=True,capture_output=True)
+
     def test_boot_ready_waits_for_main_splash_and_never_blocks_gui(self):
         self.assertIn('!scBootSplash.active && planckQuickView.isMainScreen', bp.BOOT_READY)
         self.assertNotIn('scBootReadyTimer.parent', bp.BOOT_READY)
@@ -2782,7 +2826,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             # Typed, not var: a var property notifies on every write, which re-evaluated every binding of the capsule at each beat.
             self.assertIn(f"property QtObject scCueInfo{d}: null", bp.SERVICES_MAIN)
         self.assertNotIn("onTriggered: root.scCueTick", bp.SERVICES_MAIN)
-        self.assertIn("if (e.master && !at.master) at.wantMaster", bp.SERVICES_MAIN)
+        self.assertIn("if ((!e.link || !root.scPlayer) && e.master && !at.master) at.wantMaster", bp.SERVICES_MAIN)
 
     def test_shadow_throttles(self):
         self.assertIn("interval: 40; repeat: true", bp.SERVICES_MAIN)
@@ -2799,14 +2843,15 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("Math.abs(exact - shown) < 0.15 || (shown === 100 && exact > 100) ? exact : shown", m)
         self.assertIn("(p.playing ? 180 : 5)", m)
         self.assertIn("o.currentBpm = s.currentBpm", m)
-        self.assertIn("const wantSync = !!e.sync", m)
+        self.assertIn("const wantSync = !!e.sync && (!e.link || !root.scPlayer || at.nativeSync)", m)
+        self.assertIn("readonly property bool scPlayer: false", m)  # JC11S keeps console Sync even for a linked source
         self.assertIn("function scShadowSpeed(d, pitch, want)", m)
         self.assertIn("at.sd * 0.85 + drift * 0.15", m)
         self.assertNotIn("at.postPlay", m)  # the gap after Play is closed by scShadowBend, not a second seek
         self.assertIn("e.seq === at.lastSeq", m)
         self.assertIn('x.open("POST", "http://127.0.0.1:8080/v1/enginex/debug/shadow")', m)
         self.assertIn("root.scShadowDebug = !!r.debug", m)
-        self.assertIn("if (wantSync !== synced", m)
+        self.assertIn("if ((!e.link || !root.scPlayer || at.nativeSync) && wantSync !== synced", m)
         self.assertIn('if ((root.scTr("/Engine/Deck" + d + "/DeckIsMaster")', m)
 
     def test_shadow_unload_and_no_register_subscription(self):
@@ -2936,11 +2981,19 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             'visible: root.scHasStemsEq',
             'visible: root.scHasAutoLoopKnob',
             'readonly property bool scCanFourDeck',
-            'readonly property bool scConsoleLineBoard: true',
+            'readonly property bool scConsoleLineBoard: ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0',
         ):
             self.assertIn(expr, SRC)
-        for removed in ("scIsPlayerBoard", "scIsMixstream", "scIsAZ04", "FOUR_DECK_ENTRIES"):
-            self.assertNotIn(removed, bp.SERVICES_MAIN)
+        # The same primitives are used for the menu and remote-load predicates.
+        for flag in ("scIsPlayerBoard", "scIsMixstream", "scIsAZ04", "scCanFourDeck", "scConsoleLineBoard"):
+            self.assertEqual(bp.SERVICES_MAIN.count("readonly property bool " + flag + ":"), 1, flag)
+        self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
+        if shutil.which("node"):
+            names = ("scIsPlayerBoard", "scIsMixstream", "scIsAZ04", "scCanFourDeck", "scConsoleLineBoard")
+            declarations = "".join("const " + n + " = " + re.search(r"readonly property bool " + n + r": (.+)", bp.SERVICES_MAIN)[1] + ";\n" for n in names)
+            script = "const scBoard='JC11S', scPlayer=false, Config={device:{name:'JC11S'}};\n" + declarations
+            script += "require('assert/strict').deepEqual([" + ",".join(names) + "], [false,false,false,true,true]);"
+            subprocess.run(["node", "-e", script], check=True)
         self.assertIn('root.scHasMixer', bp.UPFADER_ECHO_TILE)
         self.assertIn('root.scHasMixer', bp.PLAYBACK_ENTRIES)
         self.assertIn('root.scHasStemsEq', bp.PLAYBACK_ENTRIES)
@@ -3119,7 +3172,8 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn('"75", "80", "85", "90", "95", "100", "105", "110"', bp.UI_SCALE_ENTRY)
         self.assertIn('"75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%"', bp.UI_SCALE_ENTRY)
         self.assertIn("entryWidth: narrow ? 104 : 88", bp.UI_SCALE_ENTRY)
-        self.assertIn("entryWidth: 104", bp.FOUR_DECK_ENTRIES)
+        self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
+        self.assertIn("entryWidth: 176", bp.CONSOLE_LINE_ENTRIES)
         self.assertIn("root.scTracklistWaveform", SRC)
 
     def test_ui_scale_stepper_increases_on_plus_and_decreases_on_minus(self):
@@ -4560,6 +4614,32 @@ globalThis.XMLHttpRequest = class {
             setup += "\nscShadowScratchTimer.tick=function(){" + timer.group(1) + "};\n"
         res = subprocess.run(["node", "-"], input=setup + "\n".join(functions) + "\n" + body, capture_output=True, text=True)  # stdin: near the 128 KiB argument limit (E2BIG)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_live_cdj_switch_drops_cover_meta_and_unsyncs_201(self):
+        # Review of 27e31e9: after a live switch to All CDJ Mode the slot leaves the cover of
+        # an Engine load (header-only meta, detail: false). The display must start over (no
+        # inherited meta, request or cached reply text), else the lane keeps the stretched
+        # overview for good. And the UnSync of the slot being unloaded must reach Engine
+        # although the display now draws that slot.
+        self.js(r"""
+const writes = [], props = {};
+globalThis.scTr = p => props[p] || (props[p] = {string: p === '/Engine/Deck2/SyncMode' ? 'On' : 'Off', set state(v) { writes.push(p + '=' + v); }, get state() { return p === '/Engine/Deck2/Play' || p === '/Engine/Deck2/Track/SongLoaded' ? true : undefined; }, set url(v) { writes.push(p + '=' + v); }});
+globalThis.scPressTimer = {restart() {}};
+const coverMeta = {detail: false, header: true};
+scShadowDisplay = {2: {key: 'peer:a', engine: true, meta: coverMeta, title: 'A'}};
+const coverRequest = scShadowDisplayRequests[2] = {key: 'peer:a', busy: false, started: 0, next: 0, tries: 1};
+scShadowDisplayText[2] = {key: 'peer:a', text: '{"detail":false}'};
+scShadowAt[2] = {path: '/peer.flac', id: 'peer:a', ready: true};
+scShadowApplyAll([{deck: 2, lineIn: true, key: 'peer:a', title: 'A', playing: true, at: now, positionMs: 500}], true);
+assert.equal(scShadowData(2).engine, false);
+assert.equal(scShadowData(2).meta, null); // not the cover's header-only meta
+assert.equal(scShadowDisplayText[2], undefined);
+assert.notStrictEqual(scShadowDisplayRequests[2], coverRequest); // a fresh fetch, not the cover's
+now += 400; // the unload after the debounce: its UnSync goes through although the display draws the slot
+scShadowApplyAll([{deck: 2, lineIn: true, key: 'peer:a', title: 'A', playing: true, at: now, positionMs: 500}], true);
+assert(writes.indexOf('/Engine/Deck2/Unload=true') >= 0, JSON.stringify(writes));
+assert(scPressQueue.some(e => e.path === '/Engine/Deck2/UnSync'), JSON.stringify(scPressQueue));
+""")
 
     def test_same_track_line_state_changes_are_applied(self):
         self.js(r"""
@@ -6057,8 +6137,16 @@ select(1); assert.deepStrictEqual(changes, ["consoleLineView=0", "consoleLineVie
         for lang in ("zh-Hans", "zh-Hant", "es"):
             table = {key: values[lang] for key, values in rows.items()}
             row = bp.translate(menu, table, set())
-            for key in ("Linked View", "Stock", "Line In"):
-                self.assertIn(table[key], row, (lang, key))
+            self.assertIn(table["Linked View"], row, lang)
+            # The shared button translates modelData, not the stable value used to select it.
+            qml = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/Base/ListEntry.qml"
+            button = "".join(rep for _, rep in bp.edits(False)[qml])
+            self.assertIn("text: root.scT(modelData)", button)
+            self.assertIn("isSelected(modelData)", button)
+            self.assertEqual(json.loads(re.search(r"values: (\[.*\])", row)[1]), ["Stock", "Line In"])
+            for key in ("Stock", "Line In"):
+                self.assertTrue(table[key].strip(), (lang, key))
+                self.assertNotEqual(table[key], key, (lang, key))
 
     def test_console_view_keeps_stock_lane_order_201(self):
         for hidden in ("Show Linked Player", "Deck Role", "Paired Player", "Shadow Deck Mode"):
@@ -6327,7 +6415,7 @@ assert.equal(runs, 1);
         return bp.SERVICES_MAIN[start.start():bp.SERVICES_MAIN.index("\n\t}", start.end()) + 3]
 
     def test_console_line_view_is_console_only_and_leaves_the_4_deck_gates_alone(self):
-        self.assertIn("readonly property bool scConsoleLineBoard: true", bp.SERVICES_MAIN)
+        self.assertIn('readonly property bool scConsoleLineBoard: ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0', bp.SERVICES_MAIN)
         self.assertIn("scConsoleLine = !!v.consoleLineView\n", bp.SERVICES_MAIN)
         # Shared helper declarations remain; no imported player flag can activate them on JC11S.
         self.assertIn('property string scFourDeckRole: ""', bp.SERVICES_MAIN)
@@ -6499,6 +6587,18 @@ assert.equal(requests.length, 0);
                     self.assertIn(text, main, (lang, text))
 
     # Console linking, stage 2: the console samples and posts only while a linked player asks and Line In is on.
+    def test_prime4plus_never_reads_a_player_number_for_the_console_post(self):
+        # JC11S is a console. Role and Share Decks cannot turn it into a reporting player.
+        m = re.search(r"readonly property int scOwnPlayer: \{\n(.*?)\n\t\}", bp.SERVICES_MAIN, re.S)
+        self.assertIsNotNone(m)
+        self.assertIn('property string scFourDeckRole: ""', bp.SERVICES_MAIN)
+        self.assertIn("readonly property bool scShareLive: false", bp.SERVICES_MAIN)
+        self.assertNotIn("sent.player", self._qml_fn("scShadowTick"))
+        self.assertNotIn("o.player =", self._qml_fn("scShadowPost"))
+        self.js('scFourDeckRole = ""; globalThis.scShareLive = false;\n'
+                'globalThis.scTr = () => { throw Error("unexpected player read") };\n'
+                'assert.equal((function() {' + m.group(1) + '})(), 0);')
+
     def test_the_console_sampler_does_not_run_without_an_asker(self):
         self.assertIn('running: root.scConsoleLine && root.scConsoleAsked', bp.SERVICES_MAIN)
         timer = re.search(r"Timer \{\n\t\tid: scShadowTickTimer\n(.*?)\n\t\}", bp.SERVICES_MAIN, re.S).group(1)
@@ -7526,8 +7626,8 @@ console.log(JSON.stringify([check(101), check(0)]))
         speed_patches = edits["Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/SpeedInfo.qml"]
         self.assertFalse(any("columnSpacing" in old for old, _ in speed_patches))
         self.assertTrue(any('text: "\\u00b1100"' in new and 'text: "-100.00%"' in new for _, new in speed_patches))
-        self.assertTrue(any("Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width))" in new for _, new in speed_patches))
-        self.assertTrue(any("Math.max(speedStateTextWidth, Math.ceil(scStateWorstMetrics.width))" in new for _, new in speed_patches))
+        self.assertTrue(any("Math.max(speedRangeTextWidth, Math.ceil(scRangeWorstMetrics.width)" in new for _, new in speed_patches))
+        self.assertTrue(any("scFineRangeWorstMetrics.width" in new for _, new in speed_patches))
         self.assertFalse(any("implicitWidth" in new for _, new in speed_patches))
         for item in ("AutoLoop", "BeatJump"):
             item_patches = edits[f"Skins/EngineOS/UI/CompositeControls/Deck/DeckItem/{item}.qml"]
@@ -7666,7 +7766,7 @@ console.log(JSON.stringify([check(101), check(0)]))
     def test_shadow_preserves_exact_tempo_and_applies_tempo_only_changes(self):
         value = re.search(r"bpmValue: \{(.*?)\n\s+\}", bp.SHADOW_LAYER, re.S).group(1)
         self.js(r"""
-const entry={deck:2,key:'tempo',bpm:128,pitch:1.7,currentBpm:130.17};
+const entry={deck:2,engine:true,key:'tempo',bpm:128,pitch:1.7,currentBpm:130.17};
 scShadowApplyDisplay([entry]);
 const first=scShadowData(2);
 assert.equal(first.currentBpm,130.17);
@@ -10314,8 +10414,311 @@ assert.equal(onlyFileName(), true);
 """)
 
 
+class ShadowMasterBackTest(unittest.TestCase):
+    """Engine Link: the master pauses, its copy on the peer plays on for the trip and is left master (i8b, 42aa60a)."""
+
+    def test_a_copy_that_holds_master_gives_it_to_a_real_deck(self):
+        ShadowDisplayTest.js(self, r"""
+const pressed = [];
+globalThis.scPress = path => pressed.push(path);
+const play = {2: false};
+globalThis.scShadowProperties = d => ({play: {state: !!play[d]}});
+const run = (lead, peerLead, peerPlaying, prev) => {
+    pressed.length = 0; now += 1000;
+    Object.assign(globalThis, {scShadowLead: lead, scShadowPeerLead: peerLead, scShadowPeerPlaying: peerPlaying, scShadowPrev: prev});
+    scShadowMasterBack([1, 3], now);
+    return pressed.join();
+};
+const deck = (ps, loaded, master) => ({ps: ps, loaded: loaded !== false, master: !!master});
+// The peer's copy of deck 1 holds master: deck 1 takes it back, stopped (as on stock) or playing.
+assert.equal(run(0, 1, false, {1: deck(false), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
+assert.equal(run(0, 1, true, {1: deck(true), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
+// Deck 1 stopped: the deck that plays takes it, ours or (its own QML) the peer's.
+assert.equal(run(0, 1, false, {1: deck(false), 3: deck(true)}), '/Engine/Deck3/RequestMaster');
+assert.equal(run(0, 1, true, {1: deck(false), 3: deck(false)}), '');
+// Nothing to take it with, nothing to do, or already done.
+assert.equal(run(0, 1, false, {1: deck(false, false), 3: deck(false)}), '');
+assert.equal(run(0, 0, false, {1: deck(true), 3: deck(false)}), '');
+assert.equal(run(0, 1, false, {1: deck(false, true, true), 3: deck(false)}), '');
+// Our copy (deck 2) holds master: our playing deck takes it once the copy stopped; else the peer does.
+assert.equal(run(2, 0, false, {1: deck(true), 3: deck(false)}), '/Engine/Deck1/RequestMaster');
+assert.equal(run(2, 0, false, {1: deck(false), 3: deck(false)}), '');
+play[2] = true;
+assert.equal(run(2, 0, true, {1: deck(true), 3: deck(false)}), '');
+// One press per 800 ms.
+play[2] = false;
+Object.assign(globalThis, {scShadowLead: 0, scShadowPeerLead: 1, scShadowPeerPlaying: false, scShadowPrev: {1: deck(false), 3: deck(false)}});
+pressed.length = 0; now += 1000;
+scShadowMasterBack([1, 3], now); now += 400; scShadowMasterBack([1, 3], now); now += 400; scShadowMasterBack([1, 3], now);
+assert.equal(pressed.length, 2);
+// The reply names the copy and whether a real deck of the peer plays; a stale one says nothing.
+globalThis.scShadowApplyDisplay = () => {};
+scShadowApplyAll([{deck: 2, shadowMaster: 1, playing: true}, {deck: 4, shadowMaster: 1}], true);
+assert.deepEqual([scShadowPeerLead, scShadowPeerPlaying], [1, true]);
+scShadowApplyAll([{deck: 2, shadowMaster: 1, playing: true, stale: true}], true);
+assert.deepEqual([scShadowPeerLead, scShadowPeerPlaying], [0, false]);
+""")
+        # The copy is told to the peer with every deck, and a change posts at once.
+        self.assertIn("o.shadowMaster = scShadowLead", SRC)
+        self.assertIn("if (lead !== scShadowLead) { scShadowLead = lead; edge = true }", SRC)
+
+
+@unittest.skipUnless(shutil.which("node"), "node needed for the landing behavioral checks")
+class ShadowLandingTest(unittest.TestCase):
+    """A playing seek freezes the decoder and can expose the old line first."""
+    js = ShadowDisplayTest.js
+    ENGINE = r"""
+Object.assign(globalThis,{scPlayer:true,scFourDeckRole:"13",scShadowDisplayOnly:false,scShadowEngineMask:30,scShadowBent:null});
+const T0=now, props=new Map(), seeks=[], presses=[];
+let shift=0, synced=false, rate=1, seq=0, tick=0, pending=null, base=10000;
+let losses=[90,90], oldFor=120, noise=true, ignored=false, readingOffset=0;
+const jitter=()=>readingOffset+(noise?rate*[0,-12,-28,-4,-18,-30,-8][tick%7]:0);
+function playback(){
+ if(!pending)return base+(now-T0)*rate;
+ if(ignored||now<pending.t+oldFor)return pending.old+(now-pending.t)*rate;
+ return pending.target+Math.max(0,now-pending.t-pending.loss)*rate;
+}
+globalThis.scShadowBendTimer={stop(){},restart(){}};
+globalThis.scShadowHolds=()=>true;globalThis.scShadowEnd=()=>false;
+globalThis.scShadowCues=()=>{};globalThis.scShadowBeat=()=>{};
+globalThis.scShadowSpeed=()=>{};globalThis.scPress=p=>presses.push(p);
+globalThis.scTr=path=>{
+ if(props.has(path))return props.get(path);
+ const p={state:path.endsWith('/PlayState')||path.endsWith('/SongLoaded'),
+ string:path.endsWith('/SpeedRange')?'100':path.endsWith('/SyncMode')?'Off':'',
+ get unnormalized(){return path.endsWith('/TrackPosition')?(playback()+jitter())*48:
+  path.endsWith('/TrackLength')?48000*400:0},
+ get value(){return path.endsWith('/SampleRate')?48000:this.v||0},
+ set value(v){this.v=v;if(path.endsWith('/SetSongPosition')){
+  const old=playback(),loss=losses[Math.min(seeks.length,losses.length-1)];
+  pending={t:now,target:v*400000,old:old,loss:loss};seeks.push(pending);
+ }}};props.set(path,p);return p;
+};
+scShadowAt[2]={path:'/a',id:'a',ready:true,seekAt:0,jumps:0};
+const apply=(extra={})=>scShadowApply(Object.assign({deck:2,path:'/a',id:'a',link:'peer',playing:true,
+ sync:synced,positionMs:10000+(now-T0)*rate+shift,at:now,pitch:(rate-1)*100,
+ bpm:128,currentBpm:128*rate,jumps:0,seq:++seq},extra));
+const step=(dt=80,extra={})=>{now+=dt;tick++;scShadowLine(now);scShadowLandingTick(now);apply(extra)};
+apply();for(let i=0;i<50;i++)step();
+const engage=(delta=-120)=>{shift+=delta;synced=true;step()};
+"""
+
+    def test_delayed_landing_is_measured_and_corrected_once_on_unchanged_sequences(self):
+        self.js(self.ENGINE + r"""
+engage();const unchanged=seq;
+for(let i=0;i<14;i++)step(80,{seq:unchanged});
+assert.equal(seeks.length,2,'one confirmed landing permits one compensated seek');
+assert.ok(Math.abs(scShadowAt[2].seekLoss-90)<=20,'seek loss must come from the issued command within block uncertainty');
+assert.ok(Math.abs(playback()-(10000+now-T0+shift))<16,'landing correction left a long bend tail');
+assert.ok(!scShadowAt[2].landing,'the second landing must be verified and closed');
+assert.ok(!presses.some(p=>p.endsWith('/RequestMaster')));
+""")
+
+    def test_source_motion_is_coalesced_and_never_learned_as_seek_loss(self):
+        self.js(self.ENGINE + r"""
+engage();step();shift+=60;step();
+for(let i=0;i<12;i++)step();
+assert.equal(seeks.length,2,'source updates replenished the seek budget');
+assert.ok(Math.abs(scShadowAt[2].seekLoss-90)<=20,'source phase movement contaminated learned loss');
+assert.ok(Math.abs(playback()-(10000+now-T0+shift))<16,'the correction did not use the latest source target');
+""")
+
+    def test_a_different_second_landing_loss_cannot_start_a_retry_loop(self):
+        self.js(self.ENGINE + r"""
+losses=[90,144];engage();
+for(let i=0;i<38;i++){if(i===12)shift+=45;step()}
+assert.equal(seeks.length,2,'changed native latency or source movement started a third seek');
+assert.equal(scShadowAt[2].transitionSeeks,2);
+""")
+
+    def test_a_temporarily_aligned_landing_keeps_its_one_compensation_budget(self):
+        self.js(self.ENGINE + r"""
+engage();step();shift-=90;
+for(let i=0;i<8;i++)step();
+assert.equal(seeks.length,1,'a coincident source phase change needs no correction');
+assert.ok(scShadowAt[2].landing && scShadowAt[2].landing.learned,'a transient alignment discarded transition tracking');
+shift+=60;
+for(let i=0;i<14;i++)step(80,{jumps:2});
+assert.equal(seeks.length,2,'later source phase must use the existing compensation');
+assert.ok(Math.abs(playback()-(10000+now-T0+shift))<20);
+for(let i=0;i<32;i++)step(80,{jumps:2});
+assert.equal(seeks.length,2,'a coalesced jump was replayed after the transition expired');
+""")
+
+    def test_landing_loss_uses_track_time_at_half_and_double_speed(self):
+        for speed in (0.5, 2):
+            with self.subTest(speed=speed):
+                engine = self.ENGINE.replace("synced=false, rate=1,", "synced=false, rate=" + str(speed) + ",")
+                self.js(engine + r"""
+engage(-120*rate);for(let i=0;i<16;i++)step();
+assert.equal(seeks.length,2);
+assert.ok(Math.abs(scShadowAt[2].seekLoss/rate-90)<=20);
+assert.ok(Math.abs(playback()-(10000+(now-T0)*rate+shift))<20*rate);
+""")
+
+    def test_cold_raw_baseline_cannot_learn_an_ignored_seek_from_newer_old_reads(self):
+        self.js(self.ENGINE + r"""
+noise=false;ignored=true;readingOffset=-35;scShadowAt[2].env=undefined;
+engage(120);readingOffset=0;
+for(let i=0;i<22;i++)step();
+assert.equal(seeks.length,1,'newer reads of an old line escaped the cold baseline band');
+assert.ok(!scShadowAt[2].landing,'unobservable ignored seek did not expire');
+""")
+
+    def test_a_separate_large_source_jump_is_immediate_after_the_sync_budget_is_spent(self):
+        self.js(self.ENGINE + r"""
+engage();for(let i=0;i<16;i++)step();
+assert.equal(seeks.length,2);
+const before=seeks.length;shift+=1000;step(80,{jumps:1});
+assert.equal(seeks.length,before+1,'the Sync correction budget delayed a separate cue/jump');
+assert.ok(!scShadowAt[2].landing,'a separate discontinuity must keep its original one-seek path');
+for(let i=0;i<12;i++)step(80,{jumps:1});
+assert.equal(seeks.length,before+1,'a cue jump caused an extra decoder flush');
+""")
+
+    def test_repeated_cues_and_loop_wraps_each_keep_one_seek(self):
+        self.js(self.ENGINE + r"""
+engage();for(let i=0;i<16;i++)step();
+let count=seeks.length,jumps=0;
+for(const delta of [1000,-750,1200,-5000,-5000,-5000]){
+ shift+=delta;step(80,{jumps:++jumps});
+ assert.equal(seeks.length,++count,'a transport discontinuity was deferred');
+ for(let i=0;i<9;i++)step(80,{jumps:jumps});
+ assert.equal(seeks.length,count,'a cue/loop wrap replenished compensation');
+ assert.ok(!scShadowAt[2].landing);
+}
+""")
+
+    def test_unsynced_tempo_and_jump_keep_the_original_transport_path(self):
+        self.js(self.ENGINE + r"""
+rate=1.03;shift=-300;step();
+assert.equal(seeks.length,1);
+assert.ok(!scShadowAt[2].landing,'a tempo-only change armed Sync compensation');
+shift+=1000;step(80,{jumps:1});
+assert.equal(seeks.length,2,'an unsynced jump was held by the transition budget');
+assert.ok(!scShadowAt[2].landing);
+""")
+
+    def test_observer_records_the_clamped_command_instead_of_an_unwritten_target(self):
+        self.js(self.ENGINE + r"""
+const at=scShadowAt[2];at.phaseHardUntil=now+4000;at.phaseStableAt=now;
+scShadowLandingSeek(2,at,399980,playback(),now,200);
+assert.equal(at.landing.target,400000,'loss was measured against an unclamped target');
+scShadowLandingSeek(2,at,-200,playback(),now,0);
+assert.equal(at.landing.target,0);
+""")
+
+    def test_old_advancing_reads_and_overlap_never_prove_a_landing(self):
+        self.js(self.ENGINE + r"""
+oldFor=450;engage();
+for(let i=0;i<4;i++)step();
+assert.equal(seeks.length,1,'old advancing reads caused a corrective seek');
+for(let i=0;i<12;i++)step();
+assert.equal(seeks.length,2,'a distinct backward landing was not recovered');
+// A forward displacement equal to the native seek loss overlaps the old line.
+now+=4500;pending=null;base=10000;shift=0;synced=false;noise=false;apply();
+for(let i=0;i<30;i++)step();
+const before=seeks.length;ignored=true;engage(90);
+for(let i=0;i<20;i++)step();
+assert.equal(seeks.length,before+1,'an ignored/ambiguous seek was learned and retried');
+assert.ok(!scShadowAt[2].landing,'ambiguous landing must expire');
+""")
+
+    def test_noop_sync_with_block_jitter_does_not_flush_the_decoder(self):
+        self.js(self.ENGINE + r"""
+engage(0);for(let i=0;i<35;i++){shift=[-12,18,-10,14,-2][i%5];step()}
+assert.equal(seeks.length,0,'a metadata-only Sync plus block jitter caused a seek');
+""")
+
+    def test_landing_cancels_on_pause_rate_role_source_loss_or_native_ownership(self):
+        for condition in ("pause", "rate", "role", "loss", "native", "cdj", "seek", "unload", "console", "display", "track"):
+            with self.subTest(condition=condition):
+                self.js(self.ENGINE + r"""
+engage();assert.ok(scShadowAt[2].landing);
+const before=seeks.length;
+""" + {
+                    "pause": "step(80,{playing:false});",
+                    "rate": "rate=1.03;step();",
+                    "role": "scFourDeckRole='12';step();",
+                    "loss": "now+=1600;scShadowLandingTick(now);",
+                    "native": "rate=2.03;step();",
+                    "cdj": "step(80,{link:''});",
+                    "seek": "scShadowSeek(2,scShadowAt[2],30000);",
+                    "unload": "scTr('/Engine/Deck2/Track/SongLoaded').state=false;step();",
+                    "console": "scPlayer=false;step();",
+                    "display": "scShadowDisplayOnly=true;step();",
+                    "track": "globalThis.scShadowLoad=()=>{};step(80,{id:'replacement'});",
+                }[condition] + r"""
+assert.ok(!scShadowAt[2].landing,'invalid ownership/lifecycle kept an observer');
+assert.ok(seeks.length<=before+1,'cancellation issued an extra correction');
+""")
+
+
 @unittest.skipUnless(shutil.which("node"), "node needed for the shadow-deck behavioral checks")
 class ShadowNativeOverRangeTest(unittest.TestCase):
+    def test_peer_copy_uses_native_sync_and_releases_it_without_a_clipped_write(self):
+        ShadowDisplayTest.js(self, r"""
+Object.assign(globalThis,{scPlayer:true,scFourDeckRole:'13',scShadowDisplayOnly:false,scShadowEngineMask:30});
+const props=new Map(), presses=[], speeds=[];
+globalThis.scShadowBent=null;
+let sync='Off';
+globalThis.scTr = path => {
+ if(props.has(path))return props.get(path);
+ const p={
+  state:path.endsWith('/SongLoaded')||path.endsWith('/PlayState'),
+  entries:['4','8','10','20','50','100'],index:5,value:path.endsWith('/SampleRate')?44100:0,url:'',
+  get string(){return path.endsWith('/SyncMode')?sync:path.endsWith('/SpeedRange')?'100':''},
+  get unnormalized(){return path.endsWith('/TrackLength')?44100*400:path.endsWith('/TrackPosition')?5000*44.1:0}
+ };props.set(path,p);return p;
+};
+globalThis.scShadowHolds=()=>true;
+globalThis.scShadowCues=()=>{};
+globalThis.scShadowEnd=()=>false;
+globalThis.scShadowBeat=()=>{};
+globalThis.scShadowSpeed=(d,p,r)=>speeds.push([d,p,r]);
+globalThis.scPress=p=>{presses.push(p);if(p.endsWith('/UnSync'))sync='Off';else if(p.endsWith('/Sync'))sync='BeatOrBarSync'};
+scShadowAt[2]={path:'/a',id:'a',ready:true,seekAt:now};
+let seq=0;
+const apply=(extra={})=>{
+ now+=1000;
+ scShadowApply(Object.assign({deck:2,path:'/a',id:'a',link:'peer',sync:true,playing:true,
+  positionMs:5000,at:now,pitch:103.09,bpm:71.003456,currentBpm:144.2,range:100,seq:++seq},extra));
+};
+apply();
+assert.equal(presses.pop(),'/Engine/Deck2/Sync');
+assert.equal(speeds.length,0,'a clipped fader must never replace native Sync');
+assert.equal(scShadowAt[2].nativeSync,true);
+apply();
+assert.equal(speeds.length,0);
+assert.equal(presses.length,0,'do not keep pressing an acknowledged Sync');
+// Beat Sync can select another beat: the copy must retain its position loop.
+for(let i=0;i<3;i++)apply({positionMs:6000});
+assert.equal(scShadowAt[2].seeks,1,'native Sync must not leave a one-beat song-position error');
+apply({sync:false});
+assert.equal(presses.pop(),'/Engine/Deck2/UnSync');
+apply({sync:false});
+assert.equal(speeds.length,0,'UnSync retains its native rate until the source moves the fader');
+apply({sync:false,pitch:20,currentBpm:85.2041472});
+assert.equal(scShadowAt[2].nativeSync,false);
+assert.equal(speeds.length,1,'normal fader control resumes inside the range');
+assert.ok(Math.abs(speeds[0][1]-20)<0.001);
+
+// Ordinary linked Sync stays on the existing fader/position path.
+presses.length=0;speeds.length=0;
+apply({pitch:3,currentBpm:73.13355968});
+assert.equal(presses.length,0);
+assert.equal(speeds.length,1);
+// A replacement track retains ownership so its Sync can be released.
+scShadowAt[2].nativeSync=true;
+apply({path:'/b',id:'b',sync:false});
+assert.equal(scShadowAt[2].nativeSync,true);
+// Eject releases the owned native Sync too.
+sync='TempoSync';scShadowAt[2].link='peer';scShadowAt[2].emptyAt=now-1000;
+scShadowEmpty(2,now);
+assert.ok(presses.includes('/Engine/Deck2/UnSync'));
+assert.ok(!presses.some(p=>p.endsWith('/RequestMaster')),'a copy must not request MASTER');
+""")
+
     def test_sender_uses_native_tempo_when_the_speed_display_is_clipped(self):
         ShadowDisplayTest.js(self, r"""
 globalThis.XMLHttpRequest = class { open(){this.readyState=1} send(){this.readyState=4;this.status=200} };
@@ -12460,7 +12863,7 @@ const state = {scUsbPreparing: false, scUsbPrepareKind: 'usb', scUsbPrepareState
     scUsbPrepareBlockSince: 0, scUsbPrepareFreshnessMs: 15000, scUsbPrepareBlockMaxMs: 180000, scUsbPrepareMount: '',
     scSources: [], scLoggedIn: [], scHasMixer: false,
     scHasStemsEq: false, scUiLoaded: true, scLastGoodTimeZone: '',
-    Number, String, Date: {now: () => 1000},
+    Number, String, Array, Date: {now: () => 1000},
     scT: s => s,
     Planck: {getProperty: () => ({translator: {index: 0}})}, Config: noop};
 state.root = state;
@@ -16894,7 +17297,10 @@ class RemoteLoadBehaviourTest(unittest.TestCase):
     def js(self, body):
         functions = []
         for name in ("scFileUrl", "scRemoteLocal", "scRemoteDecks", "scRemoteName", "scRemoteReport", "scRemoteHeld", "scRemoteCheck", "scRemoteReset",
-                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy"):
+                     "scRemotePoll", "scRemoteReply", "scRemoteExecute", "scRemoteLock", "scRemoteBusy",
+                     # transition hints run inside the same poll
+                     "scHintAudible", "scHintStep", "scHintFor", "scHintSet", "scHintAttach", "scHintSame",
+                     "scHintApply", "scHintRevs", "scHintTick"):
             start = re.search(r"(?m)^\tfunction " + name + r"\([^\n]*\) \{", bp.SERVICES_MAIN)
             self.assertIsNotNone(start, name)
             line_end = bp.SERVICES_MAIN.index("\n", start.start())
@@ -16923,6 +17329,7 @@ const locked = {};
 Object.assign(globalThis, {
     scRemoteLoad: true, scRemoteActive: null, scRemoteUpdates: [], scRemoteSent: [], scRemoteXhr: null, scRemoteAt: 0,
     scRemotePositions: {}, scRemoteMovedAt: {},
+    scHints: {}, scHintAt: 0, scHintSeconds: 15, scHasMixer: true, scHintShowable: {},
     scIsPlayerBoard: false, deckList: [1, 2],
     scDeckList() { return deckList; },
     scDeckLocked(d) { return !!locked[d]; },
@@ -16955,21 +17362,76 @@ globalThis.XMLHttpRequest = class {
         self.assertIsNotNone(m)
         return m.group(1)
 
+    def test_transition_hints_stop_counting_when_hidden_in_settings(self):
+        self.js(r"""
+scTransitionHints = true;
+scHintAt = 10000;
+scHintShowable = {1: 1};
+scHints = {1: {id: 'h1', held: 'track', audibleMs: 0, hidden: false, empty: false}};
+scRemoteHeld = d => 'track';
+scTr = path => path.includes('PostCrossfadeLevel') ? {value: 1} : path.includes('/Line') ? {state: false} : null;
+scShadowProperties = d => ({play: {state: true}});
+scHintTick(10500);
+assert.equal(scHints[1].audibleMs, 500);
+scTransitionHints = false;
+scHintTick(11500);
+assert.equal(scHints[1].audibleMs, 500, 'hidden hints must not expire while Transition Hints is off');
+scTransitionHints = true;
+scHintTick(12500);
+assert.equal(scHints[1].audibleMs, 1500);
+""")
+
     def test_local_decks_follow_the_board(self):
         self.js(r"""
 const local = () => scRemoteDecks().map(e => e.local);
-scBoard = 'JC11S';  // PRIME 4+: four local decks
+scBoard = 'JC11S';  // PRIME 4+: four decks
 assert.deepEqual(local(), [true, true, true, true]);
+scBoard = 'JP21';  // SC LIVE 4: four decks
+assert.deepEqual(local(), [true, true, true, true]);
+scBoard = 'JP20';  // SC LIVE 2: a 2-deck console
+assert.deepEqual(local(), [true, true, false, false]);
+scBoard = 'JP11';  // PRIME GO
+assert.deepEqual(local(), [true, true, false, false]);
+scBoard = 'JP07'; scIsPlayerBoard = true; deckList = [2, 4];  // a player: only its own decks
+assert.deepEqual(local(), [false, true, false, true]);
+""")
+
+    def test_decks_report_local_only_for_owned_unlocked_decks(self):
+        self.js(r"""
+deck(1, {play: true, loaded: true, title: 'A', artist: 'X'});
+deck(2, {});
+locked[2] = true;
+let d = scRemoteDecks();
+assert.deepEqual(d.map(e => e.deck), [1, 2, 3, 4]);
+assert.deepEqual(d[0], {deck: 1, local: true, loaded: true, playing: true, title: 'A', artist: 'X'});
+assert.equal(d[1].local, false);
+// A player in the 4-deck layout owns only its own decks.
+scIsPlayerBoard = true; locked[2] = false; deckList = [1, 3];
+d = scRemoteDecks();
+assert.deepEqual(d.map(e => e.local), [true, false, true, false]);
 """)
 
     def test_decks_report_local_for_all_four_prime4plus_decks(self):
         self.js(r"""
+scBoard = "JC11S";
 deck(1, {play: true, loaded: true, title: 'A', artist: 'X'});
 deck(2, {});
 let d = scRemoteDecks();
 assert.deepEqual(d.map(e => e.deck), [1, 2, 3, 4]);
 assert.deepEqual(d[0], {deck: 1, local: true, loaded: true, playing: true, title: 'A', artist: 'X'});
 assert.deepEqual(d.map(e => e.local), [true, true, true, true]);
+""")
+
+    def test_never_loads_a_playing_or_unavailable_deck(self):
+        self.js(r"""
+scBoard = "JC11S";
+deck(1, {play: true, loaded: true});
+scRemoteExecute({id: 'p', deck: 1, file: '/media/USB/a.mp3', path: 'a.mp3'});
+scRemoteExecute({id: 'n', deck: 3, file: '/media/USB/a.mp3', path: 'a.mp3'});
+assert.equal(engine['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].url, '');
+assert.equal(scRemoteActive, null);
+assert.deepEqual(scRemoteUpdates.map(u => [u.id, u.status, u.reason]),
+    [['p', 'rejected', 'deck playing'], ['n', 'failed', 'deck unavailable']]);
 """)
 
     def test_poll_posts_decks_and_updates_and_loads_an_idle_deck(self):
@@ -17010,15 +17472,19 @@ scRemotePoll();
 assert.deepEqual(sent[2].updates, []);
 """)
 
-    def test_never_loads_a_playing_or_unavailable_deck(self):
+    def test_never_loads_a_playing_or_locked_deck(self):
         self.js(r"""
 deck(1, {play: true, loaded: true});
+deck(2, {});
+locked[2] = true;
 scRemoteExecute({id: 'p', deck: 1, file: '/media/USB/a.mp3', path: 'a.mp3'});
+scRemoteExecute({id: 'l', deck: 2, file: '/media/USB/a.mp3', path: 'a.mp3'});
 scRemoteExecute({id: 'n', deck: 3, file: '/media/USB/a.mp3', path: 'a.mp3'});
 assert.equal(engine['/Client/Librarian/AddToDatabaseAndLoadToDeck1'].url, '');
+assert.equal(engine['/Client/Librarian/AddToDatabaseAndLoadToDeck2'].url, '');
 assert.equal(scRemoteActive, null);
 assert.deepEqual(scRemoteUpdates.map(u => [u.id, u.status, u.reason]),
-    [['p', 'rejected', 'deck playing'], ['n', 'failed', 'deck unavailable']]);
+    [['p', 'rejected', 'deck playing'], ['l', 'rejected', 'deck locked'], ['n', 'failed', 'deck unavailable']]);
 """)
 
     def test_an_audible_deck_without_play_state_is_busy(self):
@@ -17657,8 +18123,14 @@ assert.deepEqual(evalLoad({showBrowseView: false, areDialogsOpen: false, wavefor
         self.assertFalse(hasattr(bp, "FOUR_DECK_ENTRIES"))
         self.assertIn('text: "Linked View"', bp.CONSOLE_LINE_ENTRIES)
         self.assertIn('values: ["Stock", "Line In"]', bp.CONSOLE_LINE_ENTRIES)
-        self.assertNotIn("scFourDeckRole", bp.SERVICES_MAIN)
-        self.assertNotIn("scPairedOn", bp.SERVICES_MAIN)
+        self.assertIn('property string scFourDeckRole: ""', bp.SERVICES_MAIN)
+        self.assertIn('readonly property bool scPlayer: false', bp.SERVICES_MAIN)
+        for player_only in ("scFourDeckRole", "scPairedOn", "scShadowMode"):
+            self.assertNotIn(player_only, bp.CONSOLE_LINE_ENTRIES)
+        self.assertNotRegex(bp.SERVICES_MAIN, r"\bv\.(?:fourDeckRole|pairedOn)\b")
+        # The remote API may report a display preference, never a player role.
+        self.assertIn('readonly property bool scShareLive: false', bp.SERVICES_MAIN)
+        self.assertNotRegex(bp.SERVICES_MAIN, r"(?m)^\s*(?:root\.)?(?:scFourDeckRole|scFourDeckOn|scPairedOn)\s*=\s*[^=\s\"]")
 
     def test_preview_waveform_tap_seek_270(self):
         """#270: tapping preview waveform starts+seeks when idle, seeks on second tap, clears on hide."""
@@ -24235,10 +24707,10 @@ class StemsProcessingQmlTest(unittest.TestCase):
         m_go = re.search(r'uiStemsTargets\s*=\s*\[\]string\{([^}]+)\}', go_src)
         self.assertIsNotNone(m_go)
         expected_ids = re.findall(r'"([^"]+)"', m_go.group(1))
-        self.assertEqual(expected_ids, ["auto", "lan", "server", "local"])
-        expected_values = ["Auto", "LAN Computer", "Server", "On Deck"]
+        self.assertEqual(expected_ids, ["official", "auto", "lan", "server", "local"])
+        expected_values = ["Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"]
 
-        self.assertIn('property string scStemsTarget: "auto"', bp.SERVICES_MAIN)
+        self.assertIn('property string scStemsTarget: "official"', bp.SERVICES_MAIN)
         self.assertLess(
             bp.QUALITY_ENTRY.index('text: "NetEase Download"'),
             bp.QUALITY_ENTRY.index('text: "Stems Processing"'),
@@ -24249,7 +24721,6 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block, "Stems Processing ListEntry missing from QUALITY_ENTRY")
         body = block.group(1)
-        self.assertNotIn('scIsAZ04', body)
         self.assertIn(f"readonly property var ids: {json.dumps(expected_ids)}", body)
         self.assertIn(f"values: {json.dumps(expected_values)}", body)
         self.assertIn("currentValue: values[Math.max(0, ids.indexOf(root.scStemsTarget))]", body)
@@ -24278,20 +24749,22 @@ class StemsProcessingQmlTest(unittest.TestCase):
         keys = [r[0] for r in raw_rows]
         self.assertEqual(len(keys), len(set(keys)), "duplicate keys in i18n.tsv")
         table = {r[0]: r[1:] for r in raw_rows}
-        self.assertEqual(table.get("Stems Processing"), ["Stems 处理方式", "Stems 處理方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Stems Processing"), ["Stems 分轨方式", "Stems 分軌方式", "Procesamiento de Stems"])
+        self.assertEqual(table.get("Official (Engine)"), ["官方引擎", "官方引擎", "Oficial (Engine)"])
         self.assertEqual(table.get("Auto"), ["自动", "自動", "Automático"])
         self.assertEqual(table.get("LAN Computer"), ["局域网电脑", "區域網路電腦", "Ordenador LAN"])
         self.assertEqual(table.get("Server"), ["服务器", "伺服器", "Servidor"])
         self.assertEqual(table.get("On Deck"), ["本机 Stems", "本機 Stems", "En reproductor"])
         dicts = bp.encoded_dicts(bp.load_dict())
-        for lang, want_title, want_auto, want_lan, want_srv, want_local in (
-            ("en", "Stems Processing", "Auto", "LAN Computer", "Server", "On Deck"),
-            ("zh-Hans", "Stems 处理方式", "自动", "局域网电脑", "服务器", "本机 Stems"),
-            ("zh-Hant", "Stems 處理方式", "自動", "區域網路電腦", "伺服器", "本機 Stems"),
-            ("es", "Procesamiento de Stems", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
+        for lang, want_title, want_official, want_auto, want_lan, want_srv, want_local in (
+            ("en", "Stems Processing", "Official (Engine)", "Auto", "LAN Computer", "Server", "On Deck"),
+            ("zh-Hans", "Stems 分轨方式", "官方引擎", "自动", "局域网电脑", "服务器", "本机 Stems"),
+            ("zh-Hant", "Stems 分軌方式", "官方引擎", "自動", "區域網路電腦", "伺服器", "本機 Stems"),
+            ("es", "Procesamiento de Stems", "Oficial (Engine)", "Automático", "Ordenador LAN", "Servidor", "En reproductor"),
         ):
             d = json.loads(dicts[lang])
             self.assertEqual(d["Stems Processing"], want_title, lang)
+            self.assertEqual(d["Official (Engine)"], want_official, lang)
             self.assertEqual(d["Auto"], want_auto, lang)
             self.assertEqual(d["LAN Computer"], want_lan, lang)
             self.assertEqual(d["Server"], want_srv, lang)
@@ -24315,6 +24788,8 @@ class StemsProcessingQmlTest(unittest.TestCase):
         )
         self.assertIsNotNone(block)
         body = block.group(1)
+        vis_match = re.search(r'visible:\s*(.+)', body)
+        vis_expr = vis_match.group(1).strip() if vis_match else 'true'
         ids_expr = re.search(r'readonly property var ids:\s*(.+)', body).group(1).strip()
         vals_expr = re.search(r'values:\s*(.+)', body).group(1).strip()
         cur_expr = re.search(r'currentValue:\s*(.+)', body).group(1).strip()
@@ -24326,9 +24801,9 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const noop = new Proxy(function() {}, {get: () => noop, apply: () => noop});\n"
             "const calls = [];\n"
             "const state = {\n"
-            "  scStemsTarget: 'auto', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
-            "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: true,\n"
-            "  scHasStemsEq: true, scUiLoaded: true, scLastGoodTimeZone: '',\n"
+            "  scIsAZ04: false, scStemsTarget: 'official', scSpotifySource: 'auto', scNeteaseMode: 'official', scQuality: 'flac',\n"
+            "  scFeaturesOff: [], scSources: [], scLoggedIn: [], scHasMixer: false,\n"
+            "  scHasStemsEq: false, scIsPlayerBoard: false, scUiLoaded: true, scLastGoodTimeZone: '',\n"
             "  Number, String, Array, Math, decodeURIComponent,\n"
             "  scT: s => s, scOff: name => state.scFeaturesOff.indexOf(name) >= 0,\n"
             "  scCall: q => { calls.push(q); state.scApplyQuery(q); },\n"
@@ -24343,12 +24818,14 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "const entry = vm.runInContext(`({\n"
             f"  ids: {ids_expr},\n"
             f"  values: {vals_expr},\n"
+            f"  get visible() {{ return {vis_expr}; }},\n"
             f"  get currentValue() {{ const values = this.values, ids = this.ids; return {cur_expr}; }},\n"
             f"  onSelected: function(index) {{ const ids = this.ids; ({sel_expr})(index); }},\n"
             "})`, ctx);\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(entry.visible, true);\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "const expected = [\n"
-            "  ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
+            "  ['official', 'Official (Engine)'], ['auto', 'Auto'], ['lan', 'LAN Computer'], ['server', 'Server'], ['local', 'On Deck'],\n"
             "];\n"
             "for (let i = 0; i < expected.length; i++) {\n"
             "  entry.onSelected(i);\n"
@@ -24363,14 +24840,17 @@ class StemsProcessingQmlTest(unittest.TestCase):
             "  assert.equal(state.scStemsTarget, id);\n"
             "  assert.equal(entry.currentValue, label);\n"
             "}\n"
-            "// Omitted or empty stemsTarget defaults to auto; unknown falls back to values[0].\n"
+            "// Omitted or empty stemsTarget defaults to official; unknown falls back to values[0].\n"
             "state.scApply({});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
             "state.scApply({stemsTarget: ''});\n"
-            "assert.equal(state.scStemsTarget, 'auto');\n"
+            "assert.equal(state.scStemsTarget, 'official');\n"
             "state.scStemsTarget = 'unknown';\n"
-            "assert.equal(entry.currentValue, 'Auto');\n"
+            "assert.equal(entry.currentValue, 'Official (Engine)');\n"
+            "// AZ04 boards expose the row.\n"
+            "state.scIsAZ04 = true;\n"
+            "assert.equal(entry.visible, true);\n"
         )
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -26297,9 +26777,8 @@ class Issue432Az04StemsUiGatesTest(unittest.TestCase):
             "Skins/Embedded/Views/BrowseView/Components/Craylist.qml",
             "Skins/Embedded/Views/BrowseView/Components/Components/StemsIcon.qml",
         ):
-            self.assertIn(en, rows)
-            self.assertEqual(rows[en]["zh-Hans"], hans, en)
-            self.assertEqual(rows[en]["zh-Hant"], hant, en)
+            self.assertIn(rel, ed)
+            self.assertIn("scStemsTarget", "".join(new for _, new in ed[rel]), rel)
 
         qrc = LAB / "5.4.0/qrc"
         if not qrc.is_dir():
@@ -29878,7 +30357,8 @@ assert.equal(scGlobalConfig.scIsLiveStemDeck("/Engine/Deck1/"), false);
         edits = bp.edits(False)
         kb_path = bp.ROOT + "Items/Keyboard.qml"
         self.assertIn(kb_path, edits)
-        kb_new = edits[kb_path][0][1]
+        kb_new = "".join(new for _, new in edits[kb_path])
+        self.assertIn("EngineX_ImeNativeBottomBar", kb_new)
         self.assertIn('VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]', kb_new)
         self.assertIn("VirtualKeyboardSettings.locale =", kb_new)
         self.assertIn("function onScKeyboardLayoutChanged()", kb_new)
@@ -30099,7 +30579,7 @@ class EngineXChoiceRowsTest(unittest.TestCase):
             "rekordbox Library View": (bp.LIBRARY_ENTRIES, 'scCall("rbLibraryView=" + ids[index])'),
             "Copy settings from another deck": (bp.SETTINGS_COPY_ENTRIES, "scCopyBegin(values[index])"),
             "Pad LED Brightness": (bp.LED_ENTRY, 'scCall("ledBrightness=" + ids[index])'),
-            "Shadow Deck Mode": (bp.VIEW_ENTRIES, 'scCall("shadowMode=" + ids[index])'),
+            "Linked View": (bp.CONSOLE_LINE_ENTRIES, 'scCall("consoleLineView=" + index)'),
         }
         for label, (qml, write) in rows.items():
             with self.subTest(label=label):
@@ -30232,7 +30712,12 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
         for label, block in self.list_rows():
             stops = re.search(r"readonly property bool scStopAtEnds: true\n", block) is not None
             literal = re.search(r"\bvalues: (\[[^\]]*\])\n", block) or re.search(r"readonly property var times: (\[[^\]]*\])\n", block)
-            values = json.loads(literal.group(1)) if literal else []
+            raw = literal.group(1) if literal else "[]"
+            # The English CPU and fan labels differ from their translation keys.
+            for label_en, key in (("Performance", "High Performance"), ("Max", "Full Speed")):
+                branch = f'root.scLang === "en" ? "{label_en}" : root.scT("{key}")'
+                raw = raw.replace(branch, json.dumps(label_en))
+            values = json.loads(raw)
             levels = [float(m.group(1)) / float(m.group(2) or 1) if m else v for v in values for m in [number.fullmatch(str(v))]]
             numbers = [v for v in levels if isinstance(v, float)]
             if label in self.LEVELS:

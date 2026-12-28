@@ -25,7 +25,7 @@ def elements(text):
         yield text[start:].strip()
 
 
-def check(source, batch_allowlist=None, target_arch="armhf"):
+def check(source, batch_allowlist=None, target_arch="all"):
     errors = []
     if target_arch not in ("armhf", "aarch64", "all"):
         raise ValueError(f"unsupported target architecture: {target_arch}")
@@ -787,8 +787,8 @@ def _check_az04_build_descriptors(nocomment, nocomment_lines, clean_lines, offse
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        '--target-arch', choices=('armhf', 'aarch64', 'all'), default='armhf',
-        help='architecture contract to validate (default: armhf / PRIME 4+)',
+        '--target-arch', choices=('armhf', 'aarch64', 'all'), default='all',
+        help='architecture contract to validate (default: all; the PRIME 4+ packer requests armhf explicitly)',
     )
     parser.add_argument('source', nargs='?', type=Path)
     args = parser.parse_args()

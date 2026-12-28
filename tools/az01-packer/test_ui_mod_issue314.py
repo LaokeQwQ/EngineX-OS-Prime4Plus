@@ -76,14 +76,20 @@ assert.equal(request.body.comment, 'Warmup');
 assert.equal(request.body.genre, 'House');
 request.finish(200, {genre: 'House', comment: 'Warmup', label: 'L'});
 assert.equal(scComment, 'Warmup');
+// A successful response must replace the optimistic edit with the server's values.
+scOpenMetadata('Comment', scComment); scCommitMetadata(scEditField, 'draft');
+request.finish(200, {genre: 'Disco', comment: 'saved', label: 'D', pending: true});
+assert.deepEqual([scGenre, scComment, scLabel], ['Disco', 'saved', 'D']);
+assert.equal(scMetadataStatus, 'Queued until the drive is inserted');
 // The next song (same id on another drive) is loaded before the reply: its details stay.
 for (const status of [200, 500]) {
     scDeckTrackUri.translator.string = 'file:///media/A/first.wav';
     scOpenMetadata('Comment', scComment); scCommitMetadata(scEditField, 'late');
     scDeckTrackUri.translator.string = 'file:///media/B/second.wav';
-    scGenre = 'Techno'; scComment = 'second'; scLabel = 'M';
+    scGenre = 'Techno'; scComment = 'second'; scLabel = 'M'; scMetadataStatus = '';
     request.finish(status, {genre: 'House', comment: 'late', label: 'L'});
     assert.deepEqual([scGenre, scComment, scLabel], ['Techno', 'second', 'M'], 'a late reply overwrote the next song');
+    assert.equal(scMetadataStatus, '', 'a late reply changed the next song status');
 }
 // The next song is loaded while the keyboard is open: nothing is written, and the page says so.
 scDeckTrackUri.translator.string = 'file:///media/A/first.wav';

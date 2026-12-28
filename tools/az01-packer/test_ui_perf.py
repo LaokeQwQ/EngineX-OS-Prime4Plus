@@ -330,6 +330,18 @@ if (heard !== 1 || alive.size) throw Error("the long poll's end: " + heard + ", 
         cover = 'url = "' + packs.SERVICE + 'art?song="\nif (url.indexOf("' + packs.SERVICE + 'art?") !== 0)'
         self.assertEqual(len(set(re.findall(r"http://[0-9.]+:8080/v1/enginex/art\?", packs.share_requests(cover)))), 1)
 
+    def test_theme_watch_and_reclaim_do_not_block_ui_or_theme_assets(self):
+        # A watch can wait 20s; GC runs synchronously. Neither may occupy a connection
+        # needed by settings, the theme manifest, or any skin image.
+        paths = ("ui", "theme/watch", "system/reclaim", "theme", "theme/wallpaper")
+        urls = [packs.share_requests('"' + packs.SERVICE + path + '?rev=1"') for path in paths]
+        hosts = [url.split(":8080/", 1)[0] for url in urls]
+        self.assertEqual(len(set(hosts)), len(paths))
+        for path in ("theme/slot/control", "theme/slot/browser", "theme/slot/badge", "theme/preset-art/"):
+            url = packs.share_requests('"' + packs.SERVICE + path + '"')
+            self.assertEqual(url.split(":8080/", 1)[0], hosts[-1], path)
+            self.assertTrue(url.endswith('/v1/enginex/' + path + '"'), path)
+
     def test_stream_sync_answers_on_every_loopback_address(self):
         """The service must listen on all of 127.0.0.0/8, on every model."""
         repo = Path(packs.__file__).resolve().parents[2]

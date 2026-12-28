@@ -39,6 +39,7 @@ static void seen(const char *name);
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
+#include "test_alsa_playback.h"
 #include "test_fx_memory.h"
 #include <assert.h>
 #include <math.h>
@@ -1098,7 +1099,8 @@ int main(int argc, char **argv) {
     alsa_readi_cache = (void *)rt_mi_readi; alsa_writei_cache = (void *)rt_mi_writei;
     alsa_state_cache = (void *)rt_alsa_state; alsa_prepare_cache = (void *)rt_alsa_state;
     dvs_pcm_record_capture(&rt_mi_in, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
-    mi_note_output(&rt_mi_out, "hw:0", 48000u, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    assert(test_playback_setup(&rt_mi_out, 48000u, MI_CH) == 0);
+    assert(__atomic_load_n(&alsa_writei_guards_on, __ATOMIC_ACQUIRE) && mi_out_rate == 48000u);
     assert(mi_out == (uintptr_t)&rt_mi_out && dvs_capture_pcm == (uintptr_t)&rt_mi_in);
     memset(dvs_ring.pair, 0, sizeof dvs_ring.pair); /* deck N on pair N again, see test_dvs_pair_gate */
     for (int i = 0; i < MAX_FRAMES * MI_CH; i++) rt_mi_play[i] = (int32_t)(0.4f * wave[(unsigned)(i * 3) & (WAVE - 1)] * 2147483647.5);

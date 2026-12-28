@@ -254,6 +254,9 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.5`. Row numbers
 | **r10: #506, songs in quick succession are heard at once** | `tools/ui-mod/build_packs.py` (`scDvsSongGone`) | 1350 | `1a0540545` | ten LOADs in a row while the record runs |
 | **r10: #506, Track start keeps its mark when the needle slides, and does not go by one late reading** | `tools/ui-mod/build_packs.py` (`scDvsRecordIs`, `scDvsPlaced`, `scDvsWaits`) | 1351, 1352 | `4e1873d6d` | needle to and fro over the first grooves; ten drops before the beginning |
 | **r10: #579, MASTER both ways beside a CDJ-3000** | `pkg/prolink/export.go`, `export_song.go`, `prolink.go`, `pkg/webui/prolink.go`, `shadow.go` | 1353, 1354, 1355, 1356 | `c8d6b365f`, `01d39a80e`, `f31be5081`, `d8ae0f609`, `21001e3db` | a real CDJ-3000 beside the unit: MASTER both ways, BEAT SYNC on the CDJ. SYNC on our deck does not follow a CDJ yet |
+| **PRIME 4+ r11: preserve the JC11S skin and boot screens** | DreamSkin crop, watch updates, integer QML dimensions, startup animation and Key Shift pads | 1357, 1358, 1361, 1362 | PRIME 4+ integration | Check framing, switching and physical pads on a unit; no device timings claimed |
+| **PRIME 4+ r11: update discovery and playback-aware scheduling** | Retain same-version revision handling, audio telemetry, memory pressure and thermal limits | 1359, 1360 | PRIME 4+ integration | Confirm on a unit under load; an absent activity signal is not proof of idle |
+| **PRIME 4+ r11: bounded browse warmup, an incremental disk index and shared cold reads** | `pkg/webui/browse_cache.go` and its regression and benchmark suites | 1363–1364 | `2ed9cf45` | ARM runner numbers are not hardware latency measurements |
 
 ## 1b. Deferred to the next update
 

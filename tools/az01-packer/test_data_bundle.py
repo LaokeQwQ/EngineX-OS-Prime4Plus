@@ -382,7 +382,7 @@ class DataBundleTest(unittest.TestCase):
         tools.mkdir()
         for name, body in {
             'fake-gcc': 'echo gcc', 'fake-ld': 'echo ld', 'fake-strip': ':', 'fake-readelf': '[ "$1" = -h ] && echo "  Machine:   ARM"; exit 0',
-            'git': 'for x; do last=$x; done; case " $* " in *" clone "*) mkdir -p "$last/.git" ;; esac',
+            'git': 'for x; do last=$x; done; case " $* " in *" clone "*|*" init "*) mkdir -p "$last/.git" ;; esac',
             'flock': ':', 'meson': ':', 'ninja': 'mkdir -p "$BUILD_ROOT/sysroot-armhf/lib" "$BUILD_ROOT/sysroot-armhf/include/fuse3"; : > "$BUILD_ROOT/sysroot-armhf/lib/libfuse3.a"; : > "$BUILD_ROOT/sysroot-armhf/include/fuse3/fuse.h"',
             'make': 'echo program > "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"; chmod 755 "$BUILD_ROOT/out-lkl/tools/lkl/lklfuse"',
         }.items():
@@ -928,6 +928,40 @@ class DataBundleTest(unittest.TestCase):
         self.assertFalse(shared.exists())
         for path, data in keep.items():
             self.assertEqual(path.read_bytes(), data, str(path))
+
+    def test_install_upgrade_clears_stale_qml_cache_markers_and_version_upgrade_mods_overlay(self):
+        dest, engine, alsa = self.tmp / 'custom', self.tmp / 'engine', self.tmp / 'alsa'
+        src_old = self.extract(self.build(version='5.3.0.5', out='v530'))
+        env = {**self.env, 'ENGINEX_CUSTOM': str(dest), 'ENGINEX_ALSA_OVERLAY': str(alsa),
+               'ENGINEX_ENGINE_DATA_DIR': str(engine)}
+        subprocess.run(['sh', str(src_old / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+
+        for p in (dest / 'ui/qml-cache/stale.qmlc', engine / '.cache/qml/old.qmlc',
+                  dest / 'ui/mods-overlay/OldMod.qml', dest / 'ui/fx-selector.request',
+                  dest / 'ui/fx-selector.ack', dest / 'ui/.rgb-prune-fp', dest / 'ui/.mp3-guard-fp',
+                  dest / 'ui/settings.conf', dest / 'ui-scale.env', dest / 'mods/m/mod.json',
+                  dest / 'authorized_keys'):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'seed-' + p.name.encode())
+
+        ui_new = self.ui_tar({'packs/a/Main.qml': b'Item { property int v: 2 }', 'icons/x.svg': b'<svg/>'}, name='packs540.tar.gz')
+        src_new = self.extract(self.build(version='5.4.0.1', out='v540', ui_packs=ui_new))
+        subprocess.run(['sh', str(src_new / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+
+        for stale in (dest / 'ui/qml-cache', engine / '.cache/qml', dest / 'ui/mods-overlay',
+                      dest / 'ui/fx-selector.request', dest / 'ui/fx-selector.ack',
+                      dest / 'ui/.rgb-prune-fp', dest / 'ui/.mp3-guard-fp'):
+            self.assertFalse(stale.exists(), f'{stale} must be cleared on version upgrade (#421)')
+        for keep_path in (dest / 'ui/settings.conf', dest / 'ui-scale.env', dest / 'mods/m/mod.json', dest / 'authorized_keys'):
+            self.assertEqual(keep_path.read_bytes(), b'seed-' + keep_path.name.encode(), str(keep_path))
+
+        # Same-version reinstall clears qml-cache while preserving mods-overlay.
+        for p in (dest / 'ui/qml-cache/stale.qmlc', dest / 'ui/mods-overlay/Compat.qml'):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'compat')
+        subprocess.run(['sh', str(src_new / 'install.sh')], env=env, capture_output=True, text=True, check=True)
+        self.assertFalse((dest / 'ui/qml-cache').exists())
+        self.assertTrue((dest / 'ui/mods-overlay/Compat.qml').exists())
 
     def test_uninstall_keeps_packs_installed_by_someone_else(self):
         src = self.extract(self.build())

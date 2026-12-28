@@ -58,6 +58,17 @@ static void test_impulses(void) {
     assert(first44 == 500u * 441u / 10u);
     assert(sc_ms_fx_rate(96000u) == 48000u && sc_ms_fx_rate(88200u) == 44100u);
     printf("Dub Echo impulse 500 ms @ 44.1 kHz = %u frames PASS\n", first44);
+    /* A deck's measured delay is already in its own samples: never
+     * rescale that delay through the master-rate fallback. */
+    fresh();
+    sc_ms_set_rate(&state, 96000u);
+    state.samples = 22050.0f;
+    float ml = 0.0f, mr = 0.0f;
+    sc_ms_mix(&state, 0.5f, 0, &ml, &mr, 4, 500u, 0.5f, 0);
+    assert(state.delay == 22050.0f && state.next_delay == 22050.0f && !state.fade);
+    state.samples = 0.0f;
+    sc_ms_mix(&state, 0, 0, &ml, &mr, 4, 500u, 0.5f, 0);
+    assert(state.delay == 22050.0f && fabsf(state.next_delay - 24000.0f) < 0.01f && state.fade);
     /* Low Cut Echo (mode 16) also obeys exact millisecond delay timing. */
     fresh();
     sc_ms_set_rate(&state, 48000u);

@@ -1440,7 +1440,7 @@ bootRetryStarted:['EngineX retry requested. Reload this page after Engine restar
 bootRetry:['Retry EngineX','重试 EngineX','重試 EngineX','Reintentar EngineX'],
 bootReport:['Download boot report','下载启动报告','下載啟動報告','Descargar informe de arranque'],
 bootFallbackSaved:['EngineX fell back to stock Engine. A boot report was saved to your USB drive.','EngineX 已回退至原厂 Engine，启动报告已保存到 U 盘。','EngineX 已退回原廠 Engine，啟動報告已儲存至隨身碟。','EngineX ha vuelto al Engine original. Se ha guardado un informe de arranque en tu unidad USB.'],
-bootFallbackNoDrive:['EngineX fell back to stock Engine. A boot report was saved locally; a writable USB/SD drive is unavailable. Insert one to export the report.','EngineX 已回退至原厂 Engine。启动报告已保存在本机；当前没有可写的 U 盘或 SD 卡，插入后将自动导出。','EngineX 已退回原廠 Engine。啟動報告已儲存在本機；目前沒有可寫入的隨身碟或 SD 卡，插入後將自動匯出。','EngineX ha vuelto al Engine original. El informe de arranque se ha guardado en el equipo; no hay ninguna unidad USB/SD con escritura. Inserta una para exportarlo.'],
+bootFallbackNoDrive:['EngineX fell back to stock Engine. A boot report was saved locally; a writable USB/SD drive is unavailable. Insert one to export the report.','EngineX 已回退至原厂 Engine。启动报告已保存在本机；当前没有可写的 U 盘或 SD 卡，插入后将自动导出。','EngineX 已退回原廠 Engine。啟動報告已儲存在本機；目前沒有可寫入的隨身碟或 SD 卡，插入後將自動匯出。','EngineX ha vuelto al Engine original. El informe de arranque se ha guardado en el deck; no hay ninguna unidad USB/SD con escritura. Inserta una para exportarlo.'],
 bootFallbackNoReport:['EngineX fell back to stock Engine. The boot report is currently unavailable.','EngineX 已回退至原厂 Engine，启动报告暂不可用。','EngineX 已退回原廠 Engine，啟動報告暫時無法使用。','EngineX ha vuelto al Engine original. El informe de arranque no está disponible ahora mismo.'],
 current:['Now','当前','目前','Actual'],
 on:['on','开','開','activado'],
@@ -1843,7 +1843,12 @@ async function saveCloudGoogle(){const b={googleDriveClientId:$('cloudGId').valu
 async function clearCloudGoogle(){await post('cloud/config',{clearGoogleDrive:true});$('cloudGId').value=$('cloudGSecret').value=$('cloudGRedirect').value='';await showCloudConfig();showUI(await api('ui'));await refreshSessions()}
 let amPollTimer=null,amWasSignedIn=null;
 function safeHref(u){
- try{const p=new URL(String(u||''));return (p.protocol==='https:'||p.protocol==='http:')&&!p.username&&!p.password?p.href:''}catch{return ''}
+ try{
+  const raw=String(u||''),p=new URL(raw);
+  if((p.protocol!=='https:'&&p.protocol!=='http:')||p.username||p.password)return '';
+  // Keep an already canonical bare origin as shown in the console and copied to the clipboard.
+  return raw===p.origin?p.origin:p.href
+ }catch{return ''}
 }
 function webLink(id,url){
  const e=$(id),u=safeHref(url);e.hidden=!u;

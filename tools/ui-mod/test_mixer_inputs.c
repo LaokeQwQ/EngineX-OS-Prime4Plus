@@ -31,6 +31,7 @@
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
 #include "engine_ui_hook.c"
+#include "test_alsa_playback.h"
 
 #include <assert.h>
 #include <math.h>
@@ -298,7 +299,8 @@ static void start(const char *dir, const char *board) {
     memset(dvs_requested_modes, 0, sizeof dvs_requested_modes);
     dvs_refresh_deck_bindings(board, 4u);
     dvs_pcm_record_capture(&in_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 32u, 3, 0);
-    mi_note_output(&out_pcm, "hw:0", FS, MI_CH, DVS_ALSA_FMT_S32_LE, 3, 1);
+    assert(test_playback_setup(&out_pcm, FS, MI_CH) == 0);
+    assert(__atomic_load_n(&alsa_writei_guards_on, __ATOMIC_ACQUIRE));
     look();
 }
 static void stop(void) { dvs_pcm_forget_capture(&in_pcm); mi_out = 0; }

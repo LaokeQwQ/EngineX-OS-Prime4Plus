@@ -8,6 +8,7 @@
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine = 1;
 #include "engine_ui_hook.c"
+#include "test_alsa_playback.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -35,6 +36,7 @@ static uint32_t fake_master_with_nonfinite(void *host, void *ctx, int in_ch, con
 
 static void test_master_sanitizes_with_limiter_off(void) {
     dsp_originals[DSP_MASTER] = (void *)fake_master_with_nonfinite;
+    four_deck_pad_on = 0;
     gain_enabled = 0;
     lim_enabled = 0;
     bt_send_orig = NULL;
@@ -244,6 +246,13 @@ static void test_alsa_xrun_counter_and_publish(void) {
     fclose(cf);
     hf_reload();
     alsa_xrun_reset_for_test();
+    struct mock_pcm bypass = {.state = 4, .first_rc = -EPIPE};
+    alsa_writei_cache = (void *)mock_writei;
+    assert(test_playback_setup(&bypass, 48000u, 2u) == 0);
+    assert(!__atomic_load_n(&alsa_writei_guards_on, __ATOMIC_ACQUIRE));
+    assert(snd_pcm_writei(&bypass, "x", 256) == -EPIPE && bypass.write_calls == 1);
+    assert(!__atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED));
+    alsa_writei_cache = NULL;
     xrun_publish_once();
     assert(access(state, F_OK) != 0);
 
@@ -260,6 +269,7 @@ static void test_alsa_xrun_counter_and_publish(void) {
 
 /* #506: what was late when the card ran dry. One thread computes and writes, as Engine's does. The times are only looked at from below, so that a busy computer
  * does not change what is found. */
+static int gap_pcm;
 static unsigned gap_sleep_us, gap_spin_us, gap_write_us;
 static long gap_write_rc;
 static void gap_spin(unsigned us) {
@@ -291,7 +301,7 @@ static void *gap_other_thread(void *arg) {
 static void gap_round(unsigned before_us, unsigned sleep_us, unsigned spin_us, unsigned write_us, long rc) {
     static float side[2][441];
     static int32_t pcm_buffer[512];
-    static int pcm, first; /* first: Engine's output, which has an address of its own */
+    static int first; /* first: Engine's output, which has an address of its own */
     float *out[2] = {side[0], side[1]};
     if (before_us) usleep(before_us);
     gap_sleep_us = sleep_us;
@@ -299,7 +309,7 @@ static void gap_round(unsigned before_us, unsigned sleep_us, unsigned spin_us, u
     hook_master_output(&first, NULL, 0, NULL, 2, out, 441);
     gap_write_us = write_us;
     gap_write_rc = rc;
-    assert(snd_pcm_writei(&pcm, pcm_buffer, 256) == rc);
+    assert(snd_pcm_writei(&gap_pcm, pcm_buffer, 256) == rc);
 }
 static void *gap_new_thread(void *arg) { /* Engine has begun its sound anew */
     (void)arg;
@@ -312,10 +322,11 @@ static void test_what_was_late(void) {
     struct sc_gap_times t;
     uint32_t turn = 0;
     unsigned old_rate = master_rate;
-    master_rate = 44100;
     dsp_originals[DSP_MASTER] = (void *)gap_master;
     alsa_writei_cache = (void *)gap_writei;
     alsa_state_cache = (void *)gap_state;
+    assert(test_playback_setup(&gap_pcm, 44100u, 2u) == 0);
+    assert(__atomic_load_n(&alsa_writei_guards_on, __ATOMIC_ACQUIRE) && master_rate == 44100u);
     memset(&sound_gap, 0, sizeof sound_gap);
     sound_gap_on = 0;
     gap_round(0, 0, 0, 0, -EPIPE);

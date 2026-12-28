@@ -116,6 +116,7 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                 ['sh', str(UI_GUARD), 'fallback', 'ui-ready-timeout'],
                 env={**os.environ, 'ENGINEX_MIGRATION': str(MIGRATION), 'ENGINEX_SYS_ROOT': str(sys_root),
                      'ENGINEX_UI_DIR': str(root / 'ui'), 'ENGINEX_PRIMARY_UI_DIR': str(root / 'ui'),
+                     'ENGINEX_TIMESYNCD_DROPIN': str(root / 'no-ntp.conf'),
                      'ENGINEX_LEGACY_UI_DIR': str(root / 'legacy-ui'), 'ENGINEX_GUARD_RUN_DIR': str(root / 'guard-run')},
                 capture_output=True, text=True,
             )
@@ -546,7 +547,7 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
         if probe.returncode != 0:
             return
         script = f'''set -euo pipefail
-repo="{REPO}"
+repo=$1
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp -dR /etc/alternatives "$tmp/alternatives"
@@ -571,8 +572,17 @@ test "$(readlink /var/lib/enginex-relay)" = "private/enginex-relay"
 grep -qx 'dynamic-secret' /var/lib/enginex-relay/config.json
 sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
 '''
-        r = subprocess.run(['unshare', '-r', '-m', '-n', '--propagation', 'private', 'bash', '-c', script],
-                           capture_output=True, text=True)
+        # Namespace root may not traverse the CI runner's private checkout. Stage the
+        # unmodified test inputs before unshare, without changing checkout permissions.
+        with tempfile.TemporaryDirectory(prefix='r1-relay-', dir='/tmp') as td:
+            for src in (MIGRATION, RELAY_MIGRATE, RELAY_MIGRATE.with_name('install.sh'),
+                        RELAY_MIGRATE.with_name('enginex-relay.service')):
+                dst = Path(td) / src.relative_to(REPO)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dst)
+            r = subprocess.run(['unshare', '-r', '-m', '-n', '--propagation', 'private',
+                                'bash', '-c', script, 'relay-test', td],
+                               cwd=td, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_engine_ui_guard_clean_boot_qml_cache_and_corrupt_gui_state(self):

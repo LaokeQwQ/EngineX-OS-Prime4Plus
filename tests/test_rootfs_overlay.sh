@@ -956,6 +956,7 @@ brcm_opts='debug=1'
 ok 'brcmfmac workaround on BCM4339 and whenever no chip is identified, stock only on an identified other chip'
 
 GUARD=$ROOT/rootfs-overlay/etc/enginex/engine-ui-guard
+export ENGINEX_TIMESYNCD_DROPIN=$TMP/guard-timesyncd.conf
 export ENGINEX_UI_DIR=$TMP/ui-guard ENGINEX_STREAMING_ACCOUNTS=$TMP/StreamingAccounts.json
 export ENGINEX_ENGINE_DATA_DIR=$TMP/engine-data ENGINEX_GUARD_PRE_MARK=$TMP/guard-pre-mark
 # #56: every start leaves Engine a TIDAL account entry (valid JSON, other accounts
@@ -1413,7 +1414,7 @@ printf 'import airAssignments 1.0\nMidiAssignment {\n    objectName: "SC5000 Con
 printf 'Item {}\n' > "$assign/JP13/JP13_Controller_Assignments.qml"
 cat > "$TMP/guard-bin/mount" <<'MOCK'
 #!/bin/sh
-echo "mount $*" >> "$GUARD_LOG"
+echo "mount $*" >> "$GUARD_LOG"; echo "$3" >> "$GUARD_LOG.bound"
 MOCK
 cat > "$TMP/guard-bin/umount" <<'MOCK'
 #!/bin/sh
@@ -1495,12 +1496,23 @@ done
 printf 'lang=en\n' > "$TMP/ui-roles/settings.conf"
 # Settings copy refreshes derived controls without replaying recovery or recoloring.
 mkdir -p "$TMP/ui-copy/qml-cache" "$TMP/copy-state"
-printf 'four_deck_waveform=1\nfour_deck_role=24\n' > "$TMP/ui-copy/settings.conf"
+printf 'engine_lighting=1\nfour_deck_waveform=1\nfour_deck_role=24\n' > "$TMP/ui-copy/settings.conf"
 printf 'keep\n' > "$TMP/ui-copy/qml-cache/keep"
 printf 'copy-token\n' > "$TMP/ui-copy/boot-token"
 printf '7\n' > "$TMP/ui-copy/boot-count"
+cat > "$TMP/copy-state/PlanckClientState.json" <<'JSON'
+{
+ "PlayerColor3": {
+  "color": "#ff000000"
+ }
+}
+JSON
 printf '{"data":{"GUI":{"childorder":["SoundSwitchViewEnabled"],"children":{"SoundSwitchViewEnabled":{"state":false,"type":1}},"type":"Node"}}}\n' > "$TMP/copy-state/PlanckGuiState.json"
-ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state ENGINEX_ASSIGNMENT_DIR=$TMP/assign PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
+printf 'JC11S\n' > "$TMP/board-pcode"
+: > "$GUARD_LOG"
+ENGINEX_PRODUCT_CODE_FILE=$TMP/board-pcode ENGINEX_UI_DIR=$TMP/ui-copy ENGINEX_STATE_DIR=$TMP/copy-state ENGINEX_ASSIGNMENT_DIR=$TMP/assign PATH=$TMP/guard-bin:$PATH sh "$GUARD" settings
+has '"color": "#ff000000"' "$TMP/copy-state/PlanckClientState.json"
+[[ $(cat "$TMP/assign-patched/role") == 24 ]] || fail 'settings copy lost the receiver role'
 has '"state":true' "$TMP/copy-state/PlanckGuiState.json"
 [[ ! -s $GUARD_LOG ]] || fail 'engine-ui-guard unexpectedly mounted Gen-1 player assignment QML'
 [[ $(cat "$TMP/ui-copy/boot-token") == copy-token && $(cat "$TMP/ui-copy/boot-count") == 7 && -f $TMP/ui-copy/qml-cache/keep ]] || fail 'settings refresh replayed crash recovery'

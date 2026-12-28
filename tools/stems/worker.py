@@ -17,6 +17,7 @@ import ctypes
 import io
 import math
 import os
+import platform
 import queue
 import select
 import signal
@@ -112,6 +113,7 @@ class ReadAhead(Input):
         self._cond = threading.Condition()
         self._chunks, self._queued, self._eof, self._limit = deque(), 0, False, limit
         self._error = None
+        self._need_more = False
         threading.Thread(target=self._pump, daemon=True).start()
 
     def _pump(self):
@@ -330,21 +332,19 @@ class Separator:
         return out
 
 
-# Aligned to htdemucs's native 7.8 s segment so single-segment chunks avoid
-# apply_model(split=True) double-splitting (1.73x wasted compute on 10 s chunks).
-CHUNK, OVERLAP = 7.8, 0.75  # seconds: htdemucs window and crossfade
+# Leave headroom for the half-second random shift on a standard 7.8 s HTDemucs
+# model so the common case needs only one inference per overlap-add window.
+CHUNK, OVERLAP = 7.0, 0.75  # seconds: htdemucs window and crossfade
 
 
 def demucs_mlx_available():
-    return sys.platform == 'darwin' and all(importlib.util.find_spec(m) for m in ('demucs_mlx', 'mlx'))
+    return (sys.platform == 'darwin' and platform.machine().lower() in ('arm64', 'aarch64')
+            and all(_module_available(m) for m in ('demucs_mlx', 'mlx')))
 
 
 def torch_demucs_available():
-    return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
+    return all(_module_available(m) for m in ('torch', 'demucs', 'julius'))
 
-
-def demucs_available():
-    return demucs_mlx_available() or torch_demucs_available()
 
 def _module_available(name):
     if name in sys.modules:
@@ -424,8 +424,10 @@ def resolve_backend(name):
         return 'engine'
     if name == 'hpss':
         return 'hpss'
-    if not demucs_available():
-        raise ValueError('the demucs backend needs: pip install demucs')
+    if not available_engine():
+        if name == 'auto':
+            return 'hpss'
+        raise ValueError('HTDemucs needs PyTorch + demucs, or demucs-mlx on Apple Silicon')
     return 'htdemucs'
 
 
@@ -617,9 +619,9 @@ def model_segment(model):
 
 
 def _demucs_needs_split(frames, segment_frames, model_rate, shifts):
-    # Demucs and demucs-mlx add the shift context before applying split. A
-    # shifted invocation extends its input by at most 0.5 seconds, independent
-    # of the number of shifts; keep a one-segment input unsplit otherwise.
+    # apply_model in demucs and demucs-mlx shifts BEFORE applying split.
+    # Each shifted invocation extends its own input by at most 0.5 seconds
+    # (not 0.5 seconds times the number of shifts).
     return frames + (int(model_rate * 0.5) if shifts else 0) > segment_frames
 
 
@@ -765,7 +767,7 @@ def _load_demucs_torch():
     load_demucs.model = name
     model = _model
     order = [model.sources.index(s) for s in ('vocals', 'bass', 'drums')]
-    seg_samples = int(round(model_segment(model) * model.samplerate))
+    seg_samples = int(model_segment(model) * model.samplerate)
     default_overlap = 0.1 if device == 'cpu' else 0.25
     demucs_overlap = _env_float('STEMS_DEMUCS_OVERLAP', default_overlap, 0.0, 0.5)
     demucs_shifts = demucs_shifts_for(name)
@@ -779,7 +781,7 @@ def _load_demucs_torch():
         if rate != model.samplerate:
             mix = resample_frac(mix, rate, model.samplerate)
         mix_len = mix.shape[-1] if hasattr(mix, 'shape') else int(round(n * model.samplerate / rate))
-        use_split = mix_len > seg_samples
+        use_split = _demucs_needs_split(mix_len, seg_samples, model.samplerate, demucs_shifts)
         with torch.no_grad():
             if use_fp16:
                 with torch.amp.autocast('cuda', dtype=torch.float16):
@@ -1626,8 +1628,6 @@ def serve(src, dst, backend='hpss'):
     # On GPUs (cuda/mps/mlx), GPU inference and C PyAV encoding overlap across threads;
     # on CPU-only hosts inline stays the default unless STEMS_ENCODE_THREAD is set explicitly.
     jobs = queue.Queue(maxsize=256)
-    encode_err = [None]
-    encode_dead = threading.Event()
 
     encoder_error = None
     failed = threading.Event()
