@@ -54,7 +54,7 @@ jobs:
         if: matrix.language == 'c-cpp'
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc libdrm-dev
+          sudo apt-get install -y gcc libdrm-dev gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -67,12 +67,13 @@ jobs:
         if: matrix.language == 'c-cpp'
         run: |
           set -eu
+          # These device sources use ARM assembly and the JC11S hard-float ABI.
           OUT=$(mktemp -d)
-          cc -shared -fPIC -O2 -Itools/ui-mod tools/ui-mod/engine_ui_hook.c -ldl -lpthread -lm -o "$OUT/libengine-ui-hook.so"
-          cc -shared -fPIC -O2 tools/edisksd-hook/edisksd_hook.c -ldl -o "$OUT/libedisksd-hook.so"
-          cc -shared -fPIC -O2 tools/ui-mod/qrc_dump.c -ldl -o "$OUT/qrc_dump.so"
-          cc -shared -fPIC -O2 tools/az01-packer/cc-fit-identity.c -ldl -o "$OUT/cc-fit-identity.so"
-          cc -shared -fPIC -O2 tools/az01-packer/led_brightness_driver.c -ldl -lpthread -lm -o "$OUT/led_brightness_driver.so"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 -Itools/ui-mod tools/ui-mod/engine_ui_hook.c -ldl -lpthread -lm -o "$OUT/libengine-ui-hook.so"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 tools/edisksd-hook/edisksd_hook.c -ldl -o "$OUT/libedisksd-hook.so"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 tools/ui-mod/qrc_dump.c -ldl -o "$OUT/qrc_dump.so"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 tools/az01-packer/cc-fit-identity.c -ldl -o "$OUT/cc-fit-identity.so"
+          arm-linux-gnueabihf-gcc -shared -fPIC -O2 tools/az01-packer/led_brightness_driver.c -ldl -lpthread -lm -o "$OUT/led_brightness_driver.so"
           if pkg-config --exists libdrm; then
             cc -O2 $(pkg-config --cflags --libs libdrm) tools/drmgrab/drmgrab.c -o "$OUT/drmgrab"
           fi

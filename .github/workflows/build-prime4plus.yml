@@ -121,9 +121,13 @@ jobs:
   arm-dsp:
     # The integrated mixer uses ARM assembly, including in the test harness.
     # Exercise native AArch64 and emulated ARMv7, never an x86 approximation.
-    name: ARM DSP, sanitizers and ARMv7 callbacks
+    name: ARM DSP and sanitizers (${{ matrix.suite }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 35
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [effects, callbacks]
     permissions:
       contents: read
     steps:
@@ -133,13 +137,19 @@ jobs:
       - name: Install native and armhf test dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends gcc g++ gcc-arm-linux-gnueabihf \
+          sudo apt-get install -qy --no-install-recommends gcc gcc-14 g++ gcc-arm-linux-gnueabihf \
             libc6-dev-armhf-cross qemu-user libsqlite3-dev python3
           sudo sysctl -q -w vm.mmap_rnd_bits=28
-      - name: C DSP, NEON, sanitizer, RT callback & edisksd-hook tests
+      - name: FX selector, DSP sanitizers and PX golden output
+        if: matrix.suite == 'effects'
+        # Match the maintained native AArch64 golden toolchain in tests-arm.
+        env:
+          CC: gcc-14
+        run: bash tools/ui-mod/test_fx_selector.sh
+      - name: Hook integration, NEON, sanitizers and real-time callbacks
+        if: matrix.suite == 'callbacks'
         run: |
           set -eu
-          bash tools/ui-mod/test_fx_selector.sh
           TMPB=$(mktemp -d)
           trap 'rm -rf "$TMPB"' EXIT
           arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' \

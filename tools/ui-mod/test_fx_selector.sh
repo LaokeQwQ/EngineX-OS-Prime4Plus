@@ -22,7 +22,7 @@ for test in test_pioneer_selector test_dsp_smooth test_fx_ms test_ms_lazy test_j
             asan) flags+=(-fsanitize=address,undefined -fno-sanitize-recover=undefined) ;;
             tsan) flags+=(-fsanitize=thread) ;;
         esac
-        gcc "${flags[@]}" "$repo/tools/ui-mod/$test.c" -lm -o "$work/$test-$sanitizer"
+        "${CC:-gcc}" "${flags[@]}" "$repo/tools/ui-mod/$test.c" -lm -o "$work/$test-$sanitizer"
         run_logged "$work/$test-$sanitizer.log" "$work/$test-$sanitizer"
         echo "$test $sanitizer PASS"
     done
@@ -69,7 +69,7 @@ run_logged "$work/test_reverb_time.log" run_armhf "$work/test_reverb_time"
 echo "test_reverb_time armhf PASS"
 if [ "$native_arch" = aarch64 ]; then native_arch=AZ04; fi
 for arch in "$native_arch" armhf; do
-    compiler=gcc; if [ "$arch" = armhf ]; then compiler=arm-linux-gnueabihf-gcc; fi
+    compiler=${CC:-gcc}; if [ "$arch" = armhf ]; then compiler=arm-linux-gnueabihf-gcc; fi
     "$compiler" -O2 "$repo/tools/ui-mod/test_ms_master_hook.c" -ldl -lpthread -lm -o "$work/test_ms_master_hook-$arch"
     if [ "$arch" = armhf ]; then
         run_logged "$work/test_ms_master_hook-$arch.log" run_armhf "$work/test_ms_master_hook-$arch"
