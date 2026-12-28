@@ -15606,7 +15606,7 @@ static uintptr_t *oa_find_activate_got(void *target) {
 }
 
 /* lean_mix.h in Engine (32 bit): the same sound with less work. */
-#if defined(__arm__)
+#if !defined(__aarch64__)
 typedef void (*sends_fn)(struct sc_sends *, unsigned, const float *const *, unsigned, float *const *, int);
 static sends_fn sends_original;
 static struct { const void *sends; int frames; } sends_seen[16]; // a PRIME 4 has five such mixers, an SC LIVE 4 nine; the one with nine senders changes between the sound threads

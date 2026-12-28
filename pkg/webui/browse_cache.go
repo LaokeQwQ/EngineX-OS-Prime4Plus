@@ -67,6 +67,15 @@ type browseFlight struct {
 	data []byte
 	err  error
 }
+
+// One waiter group per contended read. A request that arrived after an
+// invalidation must be able to distinguish a discarded read from a disk miss.
+type browseDiskWait struct {
+	done     chan struct{}
+	finalGen uint64
+	stale    bool
+}
+
 type browseCache struct {
 	// diskMu serializes publication and the oldest-first disk index.
 	// Only the startup snapshot is shared (by copy) with the warm pass.
@@ -82,7 +91,7 @@ type browseCache struct {
 	diskIndex   []browseDiskCandidate
 
 	mu          sync.Mutex
-	reading     map[string]chan struct{} // foreground disk reads; allocate a channel only on contention
+	reading     map[string]*browseDiskWait // foreground disk reads; allocate a channel only on contention
 	dir         string
 	entries     map[string]*browseEntry
 	flights     map[string]*browseFlight
@@ -127,7 +136,7 @@ func newBrowseCache(state string) *browseCache {
 	}
 	if dir != "" {
 		c.diskReads = make(chan struct{}, browseDiskReaders)
-		c.reading = make(map[string]chan struct{})
+		c.reading = make(map[string]*browseDiskWait)
 		c.pruneDisk()
 		c.pending = slices.Clone(c.diskIndex)
 	}
@@ -241,6 +250,12 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 		}
 		now, e = c.now(), c.entries[key]
 	}
+	// Cancellation must not spend a provider slot, start preloading or
+	// refresh a stale page. Already running shared flights are unaffected.
+	if err := ctx.Err(); err != nil {
+		c.mu.Unlock()
+		return browseData{}, err
+	}
 	if len(c.pending) > 0 {
 		c.scheduleDiskPreload(key, now)
 	}
@@ -292,20 +307,33 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 func (c *browseCache) lookupDisk(ctx context.Context, key string, now time.Time) error {
 	since := c.epoch
 	for {
-		if done, busy := c.reading[key]; busy {
-			if done == nil {
-				done = make(chan struct{})
-				c.reading[key] = done
+		if group, busy := c.reading[key]; busy {
+			if group == nil {
+				group = &browseDiskWait{done: make(chan struct{})}
+				c.reading[key] = group
 			}
+			gen := c.gen[key]
 			c.mu.Unlock()
 			var err error
 			select {
 			case <-ctx.Done():
 				err = ctx.Err()
-			case <-done:
+			case <-group.done:
 			}
 			c.mu.Lock()
-			return err
+			if err != nil {
+				return err
+			}
+			if c.epoch != since || group.finalGen != gen {
+				return errBrowseBusy
+			}
+			if !group.stale || c.diskReadOff || c.discarding[key] != nil || c.entries[key] != nil || c.flights[key] != nil {
+				return nil
+			}
+			// The leader predated our clear/drop. It could not use the
+			// snapshot, but we can retry it under the new generation.
+			now = c.now()
+			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -365,8 +393,10 @@ func (c *browseCache) lookupDisk(ctx context.Context, key string, now time.Time)
 // finishDiskRead runs under mu. A memory clear invalidates even a key that
 // had no entry or provider flight when the read started.
 func (c *browseCache) finishDiskRead(key string, gen, epoch uint64, entry *browseEntry) {
-	if done := c.reading[key]; done != nil {
-		close(done)
+	if group := c.reading[key]; group != nil {
+		group.finalGen = c.gen[key]
+		group.stale = group.finalGen != gen || c.epoch != epoch
+		close(group.done)
 	}
 	delete(c.reading, key)
 	if entry != nil && !c.diskReadOff && c.discarding[key] == nil && c.entries[key] == nil && c.flights[key] == nil && c.gen[key] == gen && c.epoch == epoch {
@@ -486,13 +516,19 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 		fits := len(data) <= min(browseEntryBytes, maxBytes)
 		persist := !invalidated && err == nil && fits
 		oversized := !invalidated && err == nil && !persist
+		tooLarge := !invalidated && errors.Is(err, errBrowseTooLarge)
 		var status providers.StatusError
 		revoked := !invalidated && errors.As(err, &status) && (status == 401 || status == 403)
 		// A complete snapshot outlives a partial refresh unless its login was revoked.
 		kept := c.entries[key]
-		partial := !invalidated && err != nil && len(data) > 0 && (revoked || kept == nil || kept.partial || kept.data == nil)
+		partial := !invalidated && !tooLarge && err != nil && len(data) > 0 && (revoked || kept == nil || kept.partial || kept.data == nil)
 		if persist {
 			c.insert(key, &browseEntry{data: data, at: now, used: now})
+		} else if tooLarge {
+			// A newly over-limit playlist is not a transient transport error.
+			// Don't serve yesterday's prefix, or refetch thousands of tracks
+			// every five seconds while the user keeps the page open.
+			c.insert(key, &browseEntry{err: err, used: now, retry: now.Add(max(c.ttl, browseRetry))})
 		} else if oversized {
 			// Never keep returning an older small snapshot when a successful
 			// refresh grew beyond the per-entry budget. Return it uncached.
@@ -523,7 +559,7 @@ func (c *browseCache) start(key string, load func(context.Context) (browseData, 
 				c.insert(key, &browseEntry{err: err, used: now, retry: now.Add(browseRetry)})
 			}
 		}
-		discard := c.dir != "" && (revoked || oversized || partial)
+		discard := c.dir != "" && (revoked || tooLarge || oversized || partial)
 		if discard {
 			if c.discarding == nil {
 				c.discarding = make(map[string]*browseFlight)

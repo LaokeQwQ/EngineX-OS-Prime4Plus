@@ -398,7 +398,9 @@ func (sc *autoScheduler) step() {
 		}
 	}
 
-	if err == nil && !safeMode && changed && (requested || automatic || isAutoSchedTier(prevTier)) && applyFn != nil {
+	// A fixed profile still has temperature-dependent CPU/GPU floors. Run
+	// --if-changed on entry and at thermal edges, not on every poll.
+	if err == nil && !safeMode && changed && applyFn != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		err = applyFn(ctx, tier)
 		cancel()

@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (ARMv7 / C-NEON-RT / Overlay / Python)
+    name: Verify (ARMv7 / Overlay / Python)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -48,8 +48,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy
-          # Host-only setting on the disposable runner for ThreadSanitizer.
-          sudo sysctl -q -w vm.mmap_rnd_bits=28
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -105,8 +103,40 @@ jobs:
           bash tests/test_rootfs_overlay.sh
           bash tests/test_boot_safety.sh
 
-      - name: C DSP, NEON, sanitizer, RT callback & edisksd-hook tests
+      - name: Python unit & packer tests
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: |
+          set -eu
+          # Select a user-readable location for optional lab fixtures. A host
+          # with ENGINEX_LAB already configured keeps its own lab.
+          export ENGINEX_LAB="${ENGINEX_LAB:-$RUNNER_TEMP/firmware-lab}"
+          python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
+          python3 -m unittest \
+            tools/az01-packer/test_data_bundle.py \
+            tools/az01-packer/test_round1_rootfs_and_deploy.py \
+            tools/az01-packer/test_release_manifest.py \
+            tools/az01-packer/test_docs_audit.py \
+            tools/az01-packer/test_ui_mod_bh2.py
+
+  arm-dsp:
+    # The integrated mixer uses ARM assembly, including in the test harness.
+    # Exercise native AArch64 and emulated ARMv7, never an x86 approximation.
+    name: ARM DSP, sanitizers and ARMv7 callbacks
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native and armhf test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc g++ gcc-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross qemu-user libsqlite3-dev python3
+          sudo sysctl -q -w vm.mmap_rnd_bits=28
+      - name: C DSP, NEON, sanitizer, RT callback & edisksd-hook tests
         run: |
           set -eu
           bash tools/ui-mod/test_fx_selector.sh
@@ -139,21 +169,6 @@ jobs:
           cat "$TMPB/rt.log"
           grep -Eq '^rt-callback blocks=8400 .*banned=0([[:space:]]|$)' "$TMPB/rt.log"
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" selftest
-
-      - name: Python unit & packer tests
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: |
-          set -eu
-          # Select a user-readable location for optional lab fixtures. A host
-          # with ENGINEX_LAB already configured keeps its own lab.
-          export ENGINEX_LAB="${ENGINEX_LAB:-$RUNNER_TEMP/firmware-lab}"
-          python3 -m unittest discover -s tools/ui-mod -p 'test_*.py'
-          python3 -m unittest \
-            tools/az01-packer/test_data_bundle.py \
-            tools/az01-packer/test_round1_rootfs_and_deploy.py \
-            tools/az01-packer/test_release_manifest.py \
-            tools/az01-packer/test_docs_audit.py \
-            tools/az01-packer/test_ui_mod_bh2.py
 
   go-regressions:
     name: Go race and package regressions
@@ -189,7 +204,15 @@ jobs:
             ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
           go test -count=1 ./cmd/enginex-relay
           go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
-          go test -race -count=1 ./pkg/webui
+          # The drop-volume tests mount a tiny tmpfs. Build as the runner,
+          # executing only the test binary in a private mount namespace.
+          go test -race -count=1 -exec 'sudo unshare --mount --propagation private --' ./pkg/webui
+      - name: Library storage and bridge regressions
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: /tmp
+        run: |
+          set -eu
           go test -race -count=1 -run 'TestR3_' ./pkg/bridge ./pkg/dbhealer
           go test -count=1 -timeout 8m ./pkg/bridge
           go test -count=1 -timeout 8m ./pkg/dbhealer
@@ -226,7 +249,7 @@ jobs:
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
-    needs: [verify, go-regressions, native-arm]
+    needs: [verify, arm-dsp, go-regressions, native-arm]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     permissions:

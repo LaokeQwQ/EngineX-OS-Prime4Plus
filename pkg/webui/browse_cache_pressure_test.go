@@ -445,3 +445,107 @@ func TestBrowseFailedDiscardDoesNotServeStaleFiles(t *testing.T) {
 		t.Fatal("read stale metadata after a failed unlink")
 	}
 }
+
+func TestBrowseDiskFollowerAfterClear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newBrowseCache(t.TempDir())
+		key := browseKey("demo", "user", "lists", "")
+		data, _ := json.Marshal(browseFixture("offline"))
+		c.writeDisk(key, data, c.now())
+		c.reading[key] = nil // old reader is blocked in flash I/O
+		offline := func(context.Context) (browseData, error) { return browseData{}, errors.New("offline") }
+		old := make(chan error, 1)
+		go func() { _, err := c.get(context.Background(), key, offline); old <- err }()
+		synctest.Wait()
+		c.clearMemory()
+		var got browseData
+		var err error
+		go func() { got, err = c.get(context.Background(), key, offline) }()
+		synctest.Wait()
+		c.mu.Lock()
+		c.finishDiskRead(key, 0, 0, nil)
+		c.mu.Unlock()
+		synctest.Wait()
+		if !errors.Is(<-old, errBrowseBusy) {
+			t.Fatal("pre-clear follower restarted")
+		}
+		if err != nil || len(got.Lists) != 1 || got.Lists[0].Title != "offline" {
+			t.Fatalf("post-clear follower missed disk snapshot: %+v, %v", got, err)
+		}
+	})
+}
+
+func TestBrowseDroppedFollowerDoesNotStartOldProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newBrowseCache(t.TempDir())
+		key := browseKey("demo", "user", "lists", "")
+		c.reading[key] = nil
+		result := make(chan error, 1)
+		go func() {
+			_, err := c.get(context.Background(), key, func(context.Context) (browseData, error) {
+				t.Error("invalidated follower started a new fetch")
+				return browseFixture("old"), nil
+			})
+			result <- err
+		}()
+		synctest.Wait()
+		c.drop(key)
+		c.mu.Lock()
+		c.finishDiskRead(key, 0, 0, nil)
+		c.mu.Unlock()
+		synctest.Wait()
+		if !errors.Is(<-result, errBrowseBusy) || len(c.entries) != 0 || len(c.gen) != 0 {
+			t.Fatal("dropped metadata returned")
+		}
+	})
+}
+
+func TestBrowseOverLimitRefreshForgetsCompleteSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newBrowseCache(t.TempDir())
+		key := browseKey("demo", "user", "tracks", "collection")
+		ctx := context.Background()
+		if _, err := c.get(ctx, key, func(context.Context) (browseData, error) { return browseFixture("old"), nil }); err != nil {
+			t.Fatal(err)
+		}
+		if c.readDisk(key, c.now()) == nil {
+			t.Fatal("expected initial snapshot")
+		}
+		time.Sleep(c.ttl + time.Second)
+		calls := 0
+		load := func(context.Context) (browseData, error) {
+			calls++
+			return browseData{}, fmt.Errorf("new page: %w", errBrowseTooLarge)
+		}
+		if _, err := c.get(ctx, key, load); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		time.Sleep(browseRetry + time.Second)
+		got, err := c.get(ctx, key, load)
+		synctest.Wait()
+		if !errors.Is(err, errBrowseTooLarge) || len(got.Lists) != 0 || calls != 1 || c.readDisk(key, c.now()) != nil {
+			t.Fatalf("over-limit refresh retained stale data or retried too soon: %+v, %v, %d", got, err, calls)
+		}
+		time.Sleep(c.ttl)
+		if _, err := c.get(ctx, key, func(context.Context) (browseData, error) { return browseFixture("new"), nil }); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestBrowseCancelledColdSearchStartsNoWork(t *testing.T) {
+	c := newBrowseCache("")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var calls atomic.Int32
+	_, err := c.get(ctx, "search", func(context.Context) (browseData, error) {
+		calls.Add(1)
+		return browseFixture("unused"), nil
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !errors.Is(err, context.Canceled) || c.activeLoads != 0 || len(c.entries) != 0 || calls.Load() != 0 {
+		t.Fatalf("cancelled search: err=%v loads=%d entries=%d calls=%d", err, c.activeLoads, len(c.entries), calls.Load())
+	}
+}

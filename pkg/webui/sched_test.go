@@ -428,3 +428,51 @@ func TestAutoSchedulerSensorLossDoesNotReleaseThermalClamp(t *testing.T) {
 		t.Fatal("lost sensor left a held boost active")
 	}
 }
+
+func TestFixedProfileThermalTransitions(t *testing.T) {
+	for _, profile := range []string{"performance", "cool", "balanced"} {
+		t.Run(profile, func(t *testing.T) {
+			m := newMockThermalSys(t, true)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "settings.conf"), []byte("perf_profile="+profile+"\nauto_sched=0\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := New(Config{UIDir: dir, StateDir: t.TempDir()}, nil)
+			defer s.Close()
+			s.fan = newFanController(m.root, func() string { return "auto" })
+			sc := s.sched
+			sc.runDir, sc.procStatPath, sc.uiActivityPath = t.TempDir(), "", ""
+			s.reclaim.audioActivityPath = filepath.Join(sc.runDir, "absent")
+			expected := profile
+			if expected == "balanced" {
+				expected = "off"
+			}
+			calls := 0
+			sc.applyMode = func(_ context.Context, tier string) error {
+				if tier != expected {
+					t.Errorf("tier %q, want %q", tier, expected)
+				}
+				calls++
+				return nil
+			}
+			for _, tc := range []struct {
+				temp  string
+				calls int
+			}{
+				{"52000", 1}, {"52000", 1}, {"82000", 2}, {"81000", 2},
+				{"85000", 3}, {"81000", 3}, {"80000", 4}, {"79000", 5}, {"52000", 5},
+			} {
+				if err := os.WriteFile(filepath.Join(m.cpuZone, "temp"), []byte(tc.temp+"\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				sc.step()
+				if calls != tc.calls {
+					t.Fatalf("at %s mC: %d tune calls, want %d", tc.temp, calls, tc.calls)
+				}
+				if _, err := os.Stat(filepath.Join(sc.runDir, "sched-mode")); !os.IsNotExist(err) {
+					t.Fatalf("unexpected automatic tier file: %v", err)
+				}
+			}
+		})
+	}
+}

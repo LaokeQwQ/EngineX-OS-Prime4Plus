@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/pkg/compat"
 	_ "modernc.org/sqlite"
 )
 
@@ -257,6 +258,7 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 	tracksByID := make(map[string]*Track)
 	var allTracks []Track
 	var posDurs []float64
+	resolver := newTrackPathResolver(mountRoot)
 
 	for tRows.Next() {
 		var idVal any
@@ -273,7 +275,7 @@ func readSQLiteLibrary(mountRoot, dbPath string) (*Library, error) {
 			continue
 		}
 
-		absPath, relPath, ok := resolveTrackPath(mountRoot, rawPath)
+		absPath, relPath, ok := resolver.resolve(rawPath)
 		if !ok {
 			continue
 		}
@@ -681,6 +683,7 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 
 	var playlists []Playlist
 	trackMap := make(map[string]Track)
+	resolver := newTrackPathResolver(mountRoot)
 
 	for _, e := range entries {
 		if e.IsDir() {
@@ -692,7 +695,7 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 		}
 
 		m3uPath := filepath.Join(djayDir, e.Name())
-		pl, err := parseM3UFile(mountRoot, m3uPath)
+		pl, err := resolver.parseM3UFile(m3uPath)
 		if err != nil || pl == nil {
 			continue
 		}
@@ -720,7 +723,7 @@ func readM3UDir(mountRoot, djayDir string) (*Library, error) {
 	}, nil
 }
 
-func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
+func (r *trackPathResolver) parseM3UFile(m3uPath string) (*Playlist, error) {
 	f, err := os.Open(m3uPath)
 	if err != nil {
 		return nil, err
@@ -798,15 +801,14 @@ func parseM3UFile(mountRoot, m3uPath string) (*Playlist, error) {
 			continue
 		}
 
-		// Audio track path
-		rawAudioPath := line
-		candPath := rawAudioPath
-		if !filepath.IsAbs(rawAudioPath) {
-			candPath = filepath.Join(filepath.Dir(m3uPath), rawAudioPath)
+		// Relative paths can refer to the playlist directory or the volume.
+		candPath := line
+		if !filepath.IsAbs(line) && !strings.HasPrefix(line, "file://") {
+			candPath = filepath.Join(filepath.Dir(m3uPath), line)
 		}
-		absPath, relPath, ok := resolveTrackPath(mountRoot, candPath)
-		if !ok {
-			absPath, relPath, ok = resolveTrackPath(mountRoot, rawAudioPath)
+		absPath, relPath, ok := r.resolve(candPath)
+		if !ok && candPath != line {
+			absPath, relPath, ok = r.resolve(line)
 		}
 
 		if ok {
@@ -926,7 +928,28 @@ func parseM3ULoops(v string) []SavedLoop {
 	return loops
 }
 
+// One resolver per SQLite scan or M3U directory. Build the folded/NFC
+// directory index only when an exact lookup misses, never across mounts.
+type trackPathResolver struct {
+	mount     string
+	evalMount string
+	index     *compat.Resolver
+}
+
+func newTrackPathResolver(mountRoot string) *trackPathResolver {
+	mount := filepath.Clean(mountRoot)
+	evalMount, err := filepath.EvalSymlinks(mount)
+	if err != nil {
+		evalMount = mount
+	}
+	return &trackPathResolver{mount: mount, evalMount: evalMount}
+}
+
 func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
+	return newTrackPathResolver(mountRoot).resolve(rawPath)
+}
+
+func (r *trackPathResolver) resolve(rawPath string) (string, string, bool) {
 	if rawPath == "" {
 		return "", "", false
 	}
@@ -947,8 +970,6 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		rawVariants = []string{rawPath}
 	}
 
-	mountClean := filepath.Clean(mountRoot)
-
 	var candidates []string
 	for _, variant := range rawVariants {
 		cleaned := filepath.Clean(filepath.FromSlash(variant))
@@ -957,27 +978,41 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 			parts := strings.Split(filepath.ToSlash(cleaned), "/")
 			if len(parts) >= 3 && (parts[1] == "Volumes" || parts[1] == "media" || parts[1] == "mnt") {
 				relFromDrive := strings.Join(parts[3:], "/")
-				candidates = append(candidates, filepath.Join(mountClean, filepath.FromSlash(relFromDrive)))
+				candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(relFromDrive)))
 			}
 		} else {
-			candidates = append(candidates, filepath.Join(mountClean, cleaned))
+			candidates = append(candidates, filepath.Join(r.mount, cleaned))
 		}
-	}
-
-	evalMount, err := filepath.EvalSymlinks(mountClean)
-	if err != nil {
-		evalMount = mountClean
 	}
 
 	for _, cand := range candidates {
 		candClean := filepath.Clean(cand)
 
-		rel, err := filepath.Rel(mountClean, candClean)
+		rel, err := filepath.Rel(r.mount, candClean)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
 
+		// Apply the same volume-root rules to literal and normalized names.
+		// Keep the literal spelling for the initial stat (including backslashes).
+		if _, err := compat.CleanRelative(filepath.ToSlash(rel)); err != nil {
+			continue
+		}
 		st, err := os.Stat(candClean)
+		if os.IsNotExist(err) {
+			if r.index == nil {
+				r.index, err = compat.NewResolver(r.mount)
+				if err != nil {
+					continue
+				}
+			}
+			rel, err = r.index.Resolve(filepath.ToSlash(rel))
+			if err != nil {
+				continue
+			}
+			candClean = filepath.Join(r.mount, filepath.FromSlash(rel))
+			st, err = os.Stat(candClean)
+		}
 		if err != nil || !st.Mode().IsRegular() {
 			continue
 		}
@@ -986,7 +1021,7 @@ func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 		if err != nil {
 			continue
 		}
-		relEval, err := filepath.Rel(evalMount, evalCand)
+		relEval, err := filepath.Rel(r.evalMount, evalCand)
 		if err != nil || relEval == ".." || strings.HasPrefix(relEval, ".."+string(filepath.Separator)) {
 			continue
 		}
