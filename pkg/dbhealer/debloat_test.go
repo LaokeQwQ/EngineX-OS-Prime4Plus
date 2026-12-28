@@ -41,13 +41,16 @@ func TestDebloatScriptCompleteOfflineAndIdempotent(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "offline image with spaces")
 	os.MkdirAll(root, 0755)
 	put(t, root, "usr/Engine/Scripts/engine", "#!/bin/sh\n/usr/bin/az01-ethernet-speed 100\n/usr/bin/az01-ethernet-speed 1000\n")
-	put(t, root, "usr/Engine/Scripts/setup-prerequisites.sh", `#!/bin/sh
+	// #298: keep the vendor audio IRQ on CPU 3 and USB/Ethernet on CPU 1.
+	// CPU 2 is reserved for background work on PRIME 4+.
+	const stockPrereq = `#!/bin/sh
 /usr/Engine/Scripts/set-irq-affinity.sh ffa30000 1
 /usr/Engine/Scripts/set-irq-affinity.sh ffb20000 3
 /usr/Engine/Scripts/set-irq-affinity.sh eth0 1
 /usr/Engine/Scripts/set-irq-affinity.sh ehci_hcd 1
 /usr/Engine/Scripts/set-irq-affinity.sh ff540000 1
-`)
+`
+	put(t, root, "usr/Engine/Scripts/setup-prerequisites.sh", stockPrereq)
 	put(t, root, "usr/Engine/Scripts/cleanup-JP07.sh", "#!/bin/sh\nexit 0\n")
 	put(t, root, "usr/Engine/Scripts/setup-usb-gadget.sh", "#!/bin/sh\nshift1\n")
 	put(t, root, "usr/Engine/Scripts/encrypt-fs.sh", "#!/bin/sh\nif false; then\n/usr/bin/az01-update --erase-data\nfi\n")
@@ -65,11 +68,8 @@ func TestDebloatScriptCompleteOfflineAndIdempotent(t *testing.T) {
 	if strings.Contains(engine, "speed 100\n") || strings.Count(engine, "speed 1000") != 2 {
 		t.Fatal(engine)
 	}
-	prereq := read(t, root, "usr/Engine/Scripts/setup-prerequisites.sh")
-	for _, line := range []string{"ffa30000 1", "ffb20000 0", "eth0 2", "ehci_hcd 2", "ff540000 2"} {
-		if !strings.Contains(prereq, line) {
-			t.Fatal(prereq)
-		}
+	if got := read(t, root, "usr/Engine/Scripts/setup-prerequisites.sh"); got != stockPrereq {
+		t.Fatalf("debloat rewrote stock IRQ setup:\n%s", got)
 	}
 	target, err := os.Readlink(filepath.Join(root, "usr/Engine/Scripts/cleanup"))
 	if err != nil || target != "cleanup-JP07.sh" {
@@ -148,7 +148,10 @@ func TestOverlayUnitsAndRuntimePolicy(t *testing.T) {
 	guardian := read(t, root, "etc/systemd/system/engine-guardian.service")
 	// The retired database watch is now the boot watchdog. It must get a fair
 	// CPU slice even while ordinary background work saturates the service core.
-	for _, text := range []string{"CPUAffinity=3", "CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
+	if strings.Count(guardian, "\nCPUAffinity=") != 1 || !strings.Contains(guardian, "\nCPUAffinity=2\n") {
+		t.Fatal("boot watchdog must stay on the PRIME 4+ background core (CPU 2)")
+	}
+	for _, text := range []string{"CPUSchedulingPolicy=other", "Nice=10", "IOSchedulingClass=best-effort", "LimitCORE=0", "ExecStart=/etc/enginex/engine-ui-guard watch"} {
 		if !strings.Contains(guardian, text) {
 			t.Fatal(text)
 		}

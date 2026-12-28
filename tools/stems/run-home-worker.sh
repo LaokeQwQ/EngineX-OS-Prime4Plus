@@ -26,6 +26,7 @@ home_dir=${ENGINEX_STEMS_HOME:-$HOME/.enginex-stems}
 venv=$home_dir/venv
 with_tunnel=${ENGINEX_WITH_TUNNEL:-0}
 backend=""
+engine=${STEMS_DEMUCS_ENGINE:-auto}
 engine_stems_bin=${ENGINEX_ENGINE_STEMS_BIN:-${ENGINEX_STEMS_OFFICIAL_BIN:-${ENGINEX_NATIVE_STEMS_BIN:-}}}
 engine_stems_pkg=${ENGINEX_ENGINE_STEMS_PACKAGE:-${ENGINEX_OFFICIAL_STEMS_PACKAGE:-}}
 switch_mode=0
@@ -39,7 +40,9 @@ drive_join=
 drive_list=
 given=$#
 
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+  arg=$1
+  shift
   case "$arg" in
     --with-tunnel|--tunnel) with_tunnel=1 ;;
     --switch) switch_mode=1 ;;

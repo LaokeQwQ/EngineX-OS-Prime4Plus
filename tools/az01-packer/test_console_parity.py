@@ -63,11 +63,22 @@ STANDS_FOR = {
 NOT_FOLDED = ["open #%s>summary" % i for i in ("cloudConfigCard", "cfCard", "communityMods", "gen2Card", "hfCard")]
 # What going to a place asks for. The old page did it when its Library section was opened, and while the relay card was open.
 # #470: whether there is a PIN, and how many browsers are signed in, is asked for where it stands, not whenever the page is opened.
-PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"], "s-remote.reach": ["/api/signin"]}
+PLACES_ASK = {"s-files": ["/api/stems/files", "/api/stems/requests"], "s-remote.relay": ["/api/relay"], "s-remote.reach": ["/api/signin"],
+              "s-deck.thermal": ["/api/thermal", "/api/audio-xruns"], "s-deck.theme": ["/api/theme"], "s-deck.network": ["/api/network/status"]}
 # Asked by a timer wherever the page is, as before: the helper's sign-in while it is open, the loudness run while it runs.
 ON_ITS_OWN = ["/api/applemusic", "/api/trackgain/backfill"]
 # Addresses of the deck that the old page did not know: address -> what it is for.
-REQUESTS_NEW = {"stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
+REQUESTS_NEW = {"thermal": "PRIME 4+: fan and scheduler status on the cooling page",
+                "system/reclaim": "PRIME 4+: reclaim unused memory on request",
+                "theme": "PRIME 4+: read and edit DreamSkin and the boot animation",
+                "theme/boot-splash": "PRIME 4+: custom boot media",
+                "theme/preview-boot": "PRIME 4+: preview the boot animation on request",
+                "theme/wallpaper": "PRIME 4+: custom background",
+                "network/status": "PRIME 4+: interface and StageLinQ status on the network page",
+                "network/optimize": "PRIME 4+: apply network settings on request",
+                "network/stagelinq/ping": "PRIME 4+: refresh StageLinQ discovery on request",
+                "update": "PRIME 4+: read release metadata on request; never install it here",
+                "stems/missing": "#549: the songs that have no Stems, asked for only while that source is chosen in the Stems Manager",
                 "stems/look": "#549: how far the list that is being made is, asked for only while an answer takes longer than a second",
                 "settings-file": "discussion 554: the settings from a file on the phone, asked for only by a tap",
                 "signin": "#470: the owner's PIN, and signing the other browsers out",
@@ -146,8 +157,8 @@ TASKS = {
 STATES = [[], ["apple", "remote", "tslogin", "quarantine", "fallback"], ["signedout", "tsnew", "gainrun"], ["empty", "tsoff"]]
 PLACES = """ s-music s-music.drop s-music.queue s-music.more s-music.netease s-music.spotify s-music.applemusic s-music.soundcloud s-music.deezer s-music.beatport s-music.googledrive s-music.onedrive
  s-music.tidal s-files s-files.stems s-files.prepare s-files.sets s-files.history s-files.relocate s-files.analyze s-files.traktor s-files.rekordbox s-files.bpm s-deck s-deck.sound s-deck.fx s-deck.stems
- s-deck.dvs s-deck.hands s-deck.screen s-deck.drives s-deck.share s-deck.copy s-remote s-remote.server s-remote.direct s-remote.reach s-remote.net s-remote.relay s-remote.ssh s-more s-more.community s-help
- s-help.backup s-help.features s-help.gen2""".split(" ")
+ s-deck.dvs s-deck.hands s-deck.screen s-deck.drives s-deck.share s-deck.copy s-deck.thermal s-deck.theme s-deck.network s-remote s-remote.server s-remote.direct s-remote.reach s-remote.net s-remote.relay s-remote.ssh s-more s-more.community s-help
+ s-help.backup s-help.features s-help.gen2 s-help.updates""".split(" ")
 PLACES = [p.strip() for p in PLACES]
 CLOCK = 31_000  # milliseconds the page is watched for what it asks by itself
 

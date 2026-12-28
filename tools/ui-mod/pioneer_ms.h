@@ -1,4 +1,4 @@
-/* Optional PX delay timing (#162), scaled to runtime FX callback rate (default 48 kHz).
+/* Optional PX delay timing (#162), at Engine's 96 kHz callback rate.
  * Separate state keeps the existing #88 rings and arithmetic unchanged OFF.
  * No allocation, clearing, locks or libm on the audio thread. */
 #ifndef SC_PIONEER_MS_H
@@ -8,15 +8,17 @@
 #include <string.h>
 #include "hook_mem.h"
 
+#define SC_MS_LOW_CUT_ECHO 16 /* same ID in the DSP and the Color FX engine */
 #define SC_MS_DEFAULT_RATE 48000u
-#define SC_MS_RING 196608u /* 4000 ms * 48 + 4608 pitch-window headroom */
-#define SC_MS_FADE 960u    /* 20 ms @ 48 kHz */
+#define SC_MS_RING 393216u /* 4000 ms * 96 + pitch-window headroom */
+#define SC_MS_FADE 1920u  /* 20 ms */
 struct sc_pfx_ms {
     float *l, *r; /* SC_MS_RING samples each, one block; NULL until sc_ms_prepare. Read only while `ready` is 2 */
     unsigned pos, valid, fade;
     int mode;
     float delay, next_delay, blend, head, head2, lp_l, lp_r, hp_l, hp_r;
     unsigned ready;
+    unsigned rate; /* optional FX-bus fallback, not the measured unit rate in samples */
     /* #342, the PX selector only; the audio owner writes them, sc_ms_prepare leaves them. */
     float samples;  /* > 0: the delay itself, in samples of the effect's own rate; 0: `ms` at 96 kHz (master output) */
     int beats;      /* 1: the delay is the deck's beat division: the levels and filters of the classic PX effects */
@@ -26,7 +28,22 @@ struct sc_pfx_ms {
 
 #define SC_MS_SLACK 8.0f   /* a beat time that moves by less (0.2 ms: tempo jitter) starts no new crossfade */
 #define SC_MS_ROLL_XF 64u
-static inline int sc_ms_effect(int mode) { return mode == 1 || mode == 2 || mode == 4; }
+static inline unsigned sc_ms_fx_rate(unsigned rate) {
+    if (!rate) return SC_MS_DEFAULT_RATE;
+    if (rate > 48000u) rate /= 2u;
+    if (rate < 8000u) rate = 8000u;
+    if (rate > 48000u) rate = 48000u;
+    return rate;
+}
+
+static inline void sc_ms_set_rate(struct sc_pfx_ms *s, unsigned rate) {
+    if (!s) return;
+    __atomic_store_n(&s->rate, sc_ms_fx_rate(rate), __ATOMIC_RELAXED);
+}
+
+static inline int sc_ms_effect(int mode) {
+    return mode == 1 || mode == 2 || mode == 4 || mode == SC_MS_LOW_CUT_ECHO;
+}
 static inline unsigned sc_ms_clamp(unsigned ms) { return ms < 10 ? 10 : (ms > 4000 ? 4000 : ms); }
 
 /* Digits only, with overflow rejection; in particular "ms" is never numeric. */
@@ -83,62 +100,34 @@ static inline int sc_ms_prepare(struct sc_pfx_ms *s) {
     return 1;
 }
 
-/* Branchless IEEE-754 bit-range flush + +-4.0f clamp (0x1e3ce508 = 1e-20f, 0x40800000 = 4.0f, 0x7f61b1e6 = 3e38f). */
 static inline float sc_ms_clean(float x) {
-    uint32_t bits;
-    memcpy(&bits, &x, sizeof bits);
-    uint32_t a = bits & 0x7fffffffu;
-    if (a < 0x1e3ce508u || a > 0x7f61b1e6u) return 0.0f;
-    if (a <= 0x40800000u) return x;
-    return (bits & 0x80000000u) ? -4.0f : 4.0f;
+    if (!(x >= -3e38f && x <= 3e38f)) return 0.0f;
+    if (x > 4.0f) return 4.0f;
+    if (x < -4.0f) return -4.0f;
+    return x > -1e-20f && x < 1e-20f ? 0.0f : x;
 }
-
-static inline float sc_ms_sat(float x) {
-    float a = x < 0.0f ? -x : x;
-#if defined(__ARM_NEON)
-    float32x2_t vd = vdup_n_f32(1.0f + a);
-    float32x2_t vr = vrecpe_f32(vd);
-    vr = vmul_f32(vr, vrecps_f32(vd, vr));
-    return x * vget_lane_f32(vr, 0);
-#else
-    return x / (1.0f + a);
-#endif
-}
-
-static inline void sc_ms_read_stereo(const struct sc_pfx_ms *s, float delay, float *ol, float *or_) {
+static inline float sc_ms_sat(float x) { return x / (1.0f + (x < 0 ? -x : x)); }
+static inline float sc_ms_read(const struct sc_pfx_ms *s, const float *buf, float delay) {
     unsigned d = (unsigned)delay;
-    if (d > s->valid) { *ol = 0.0f; *or_ = 0.0f; return; }
+    if (d > s->valid) return 0.0f;
     unsigned a = s->pos >= d ? s->pos - d : s->pos + SC_MS_RING - d;
-    unsigned b = a ? a - 1u : SC_MS_RING - 1u;
-    float frac = delay - (float)d;
-    if (d + 1u > s->valid) {
-        *ol = s->l[a] * (1.0f - frac);
-        *or_ = s->r[a] * (1.0f - frac);
-    } else {
-        float la = s->l[a], ra = s->r[a];
-        *ol = la + frac * (s->l[b] - la);
-        *or_ = ra + frac * (s->r[b] - ra);
-    }
+    unsigned b = a ? a - 1 : SC_MS_RING - 1;
+    float previous = d + 1 > s->valid ? 0.0f : buf[b];
+    return buf[a] + (delay - (float)d) * (previous - buf[a]);
 }
-
 static inline float sc_ms_window(float delay, float maximum) {
     return delay * 0.5f < maximum ? delay * 0.5f : maximum;
 }
-
-static inline void sc_ms_shift_stereo(const struct sc_pfx_ms *s, float delay, float window, float a,
-                                      float *ol, float *or_) {
+static inline float sc_ms_shift(const struct sc_pfx_ms *s, const float *buf,
+                                 float delay, float window, float a) {
     float b = a + 0.5f;
     if (b >= 1.0f) b -= 1.0f;
     float weight = 1.0f - 2.0f * (a < 0.5f ? 0.5f - a : a - 0.5f);
-    float al, ar, bl, br;
-    sc_ms_read_stereo(s, delay - a * window, &al, &ar);
-    sc_ms_read_stereo(s, delay - b * window, &bl, &br);
-    float wb = 1.0f - weight;
-    *ol = weight * al + wb * bl;
-    *or_ = weight * ar + wb * br;
+    return weight * sc_ms_read(s, buf, delay - a * window)
+        + (1.0f - weight) * sc_ms_read(s, buf, delay - b * window);
 }
 static inline float sc_ms_tap(const struct sc_pfx_ms *s, const float *buf, float delay, int mode) {
-    if (mode == 4) return sc_ms_read(s, buf, delay);
+    if (mode == 4 || mode == SC_MS_LOW_CUT_ECHO) return sc_ms_read(s, buf, delay);
     /* The pitch shifter reads up to one window ahead of `delay`, half of it on average: on the beat its middle is the echo. */
     const float mid = s->beats ? 0.5f : 0.0f;
     float w = sc_ms_window(delay, mode == 1 ? 4096.0f : 3072.0f);
@@ -219,18 +208,21 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
     else mode = s->mode; /* Keep the sounding algorithm until its fade reaches zero. */
     dl = sc_ms_clean(dl); dr = sc_ms_clean(dr);
     *l = sc_ms_clean(*l); *r = sc_ms_clean(*r);
-    unsigned rate = __atomic_load_n(&s->rate, __ATOMIC_RELAXED);
-    if (!rate) rate = SC_MS_DEFAULT_RATE;
-    const float spms = (float)rate * (1.0f / 1000.0f);
-    const float max_delay = (float)(SC_MS_RING - 2u);
+    /* The selector normally supplies the unit's own measured delay. A
+     * master with no explicit bus rate retains its original 96 kHz timing. */
+    float target = s->samples;
+    if (!(target > 0.0f)) {
+        unsigned rate = __atomic_load_n(&s->rate, __ATOMIC_RELAXED);
+        target = (float)sc_ms_clamp(ms) * (rate ? (float)rate * 0.001f : 96.0f);
+    }
+    if (!enabled) target = s->next_delay;
     if (s->blend == 0.0f) {
         s->pos = s->valid = s->fade = 0;
-        s->delay = s->next_delay = s->samples > 0.0f ? s->samples : (float)sc_ms_clamp(ms) * 96.0f;
+        s->delay = s->next_delay = target;
         s->head = s->head2 = s->lp_l = s->lp_r = s->hp_l = s->hp_r = 0;
     }
     const int classic = s->beats && !master;
     const float side = classic && mode == 4 ? 24.0f : 0.0f; /* Dub Echo's right side comes 0.5 ms later */
-    float target = !enabled ? s->next_delay : s->samples > 0.0f ? s->samples : (float)sc_ms_clamp(ms) * 96.0f;
     float moved = target - s->delay;
     if (!s->fade && moved != 0.0f && (!classic || moved >= SC_MS_SLACK || moved <= -SC_MS_SLACK)) { s->next_delay = target; s->fade = SC_MS_FADE; }
     float tl = sc_ms_tap(s, s->l, s->delay, mode), tr = sc_ms_tap(s, s->r, s->delay + side, mode);
@@ -245,14 +237,14 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
     if (s->head >= 1.0f) s->head -= 1.0f;
     s->head2 += 1.0f / sc_ms_window(s->delay, 2048.0f);
     if (s->head2 >= 1.0f) s->head2 -= 1.0f;
-    if (mode == 4) {
-        const float low = classic ? 0.014f : 0.06f;
+    if (mode == 4 || mode == SC_MS_LOW_CUT_ECHO) {
+        const float low = mode == SC_MS_LOW_CUT_ECHO ? 0.08f + param * 0.16f : (classic ? 0.014f : 0.06f);
         s->hp_l = sc_ms_clean(s->hp_l + low * (tl - s->hp_l));
         s->hp_r = sc_ms_clean(s->hp_r + low * (tr - s->hp_r));
         tl -= s->hp_l; tr -= s->hp_r;
     }
     if (mode != 1) {
-        float cutoff = mode == 4 ? (classic ? 0.62f : 0.28f) : 0.40f;
+        float cutoff = mode == 4 ? (classic ? 0.62f : 0.28f) : (mode == SC_MS_LOW_CUT_ECHO ? 0.72f : 0.40f);
         s->lp_l = sc_ms_clean(s->lp_l + cutoff * (tl - s->lp_l));
         s->lp_r = sc_ms_clean(s->lp_r + cutoff * (tr - s->lp_r));
         tl = s->lp_l; tr = s->lp_r;
@@ -276,10 +268,10 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
     s->r[s->pos] = sc_ms_clean(dr * send + fb_r);
     if (++s->pos == SC_MS_RING) s->pos = 0;
     if (s->valid < SC_MS_RING) ++s->valid;
-    s->blend += enabled ? inv_fade : -inv_fade;
+    s->blend += enabled ? 1.0f / SC_MS_FADE : -1.0f / SC_MS_FADE;
     if (s->blend > 1.0f) s->blend = 1.0f;
     if (s->blend < 0.0f) s->blend = 0.0f;
-    float gain = mode == 2 ? 0.65f : 0.70f;
+    float gain = mode == 2 ? 0.65f : (mode == SC_MS_LOW_CUT_ECHO ? 0.78f : 0.70f);
     float wet_l, wet_r;
     if (classic) { /* Dub Echo puts out the track and the echo (sc_pfx_replaces_dry): here the part it adds to the track */
         wet_l = mode == 4 ? sc_ms_clip(dl + tl * 0.48f) - dl : sc_ms_clip(tl);

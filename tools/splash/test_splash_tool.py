@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import splash_tool as st  # noqa: E402
@@ -130,11 +131,26 @@ class StockSlotsNeverReusedForAnotherDigit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             stock = os.path.join(d, "stock.bin")
             st._write(stock, st.encode_bin(W, H, layout_stock(ART_540)[2]))
-            with self.assertRaises(SystemExit) as cm:
+            # All digits now have glyphs. Simulate an incomplete table, as on the original release.
+            with patch.dict(st.DRAWN_GLYPHS), self.assertRaises(SystemExit) as cm:
+                del st.DRAWN_GLYPHS["6"]
                 st.main(["render", "--preset", "enginex", "--stock", stock, "--version", "5.4.0.6",
                          "--bin", os.path.join(d, "o.bin")])
             self.assertIn("'6'", str(cm.exception.code))
             self.assertFalse(os.path.exists(os.path.join(d, "o.bin")))
+
+    def test_all_digits_and_540_stock_versions(self):
+        # The 5.4.0 art has a 4 instead of a 3. Every release digit must still be distinct.
+        stock, art = layout_stock(ART_540), flat_art()
+        patches = set()
+        for digit in "0123456789":
+            with self.subTest(digit=digit):
+                canvas = st.render_splash(stock, "5.4.0." + digit, art=art)
+                pixels = bytes(canvas[(y * W + x) * 4] for y in range(727, 775) for x in range(1228, 1258))
+                self.assertGreater(max(pixels), 200)
+                self.assertLessEqual(max(pixels), 246)
+                patches.add(pixels)
+        self.assertEqual(len(patches), 10)
 
     def test_drawn_3_is_a_3(self):
         c = st.render_splash(layout_stock(ART_540), "3", art=flat_art(10, 10, 10))
@@ -171,7 +187,8 @@ class Codec(unittest.TestCase):
         rgb = bytes((i * 37 + 11) & 255 for i in range(w * h * 3))
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "f.png")
-            open(p, "wb").write(filtered_png(w, h, rgb))
+            with open(p, "wb") as f:
+                f.write(filtered_png(w, h, rgb))
             _, _, rgba = st.read_png(p)
             self.assertEqual(bytes(rgba[0::4] + rgba[1::4]), bytes(rgb[0::3] + rgb[1::3]))
             self.assertEqual(bytes(rgba[2::4]), bytes(rgb[2::3]))

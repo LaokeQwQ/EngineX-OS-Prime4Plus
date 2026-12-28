@@ -343,6 +343,9 @@ def torch_demucs_available():
     return all(importlib.util.find_spec(m) for m in ('torch', 'demucs', 'julius'))
 
 
+def demucs_available():
+    return demucs_mlx_available() or torch_demucs_available()
+
 def _module_available(name):
     if name in sys.modules:
         return sys.modules[name] is not None
@@ -611,6 +614,13 @@ def model_segment(model):
     except (TypeError, ValueError):
         return CHUNK
     return seg if seg > 0 else CHUNK
+
+
+def _demucs_needs_split(frames, segment_frames, model_rate, shifts):
+    # Demucs and demucs-mlx add the shift context before applying split. A
+    # shifted invocation extends its input by at most 0.5 seconds, independent
+    # of the number of shifts; keep a one-segment input unsplit otherwise.
+    return frames + (int(model_rate * 0.5) if shifts else 0) > segment_frames
 
 
 def _resample_np(x, src_rate, dst_rate):

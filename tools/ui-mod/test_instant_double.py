@@ -4,11 +4,15 @@
 PRIME 4+ (JC11S) is a standalone 4-deck console where stock Engine handles Instant Double
 natively across all 4 decks without player-board shadow-copy picker interception (ID_PICKER,
 GlobalAssignmentConfig.scInstantDoubleAction, Sync.qml, Load.qml, RemoteDeckPicker/*.qml).
+The upstream player tests explicitly request a player build, never the default pack.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import json
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,53 +32,181 @@ import legacy_names as legacy
 QRC = legacy.lab_path() / "5.4.0/qrc"
 PICKER = "Skins/Embedded/Views/RemoteDeckPicker/"
 CSM = "ControlSurfaceModules/ControlSurfaceModules/"
+COPY_PATH = "net://b/c54d975471d04323/enginex/shadow-v3/peer-ce86e311329a1d37/track-a.wav"
+REAL_PATH = "net://b/c54d975471d04323/music/track-a.wav"
+
+STOCK = {
+    CSM + "GlobalAssignmentConfig.qml": """    readonly property bool compactBrowserVisible: waveformIsForeground && waveformsAreVertical
+
+    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground
+    readonly property bool canLoad: trackSelectedInBrowseView || compactBrowserVisible
+""",
+    CSM + "Sync.qml": """                switch (module.syncHoldAction) {
+                    case Action.InstantDouble:
+                        return deckAction.instantDouble
+                    case Action.KeySync:
+""",
+    CSM + "Load.qml": """            doubleAction: deckAction.instantDouble
+
+            property string privateDeckIndex: deckConfig.activeDeckIndex
+""",
+    CSM + "private/ActionWithGridCueEdit.qml": """import InputAssignment 0.1
+
+    property var hasCueEdit: true
+
+    singleEnabled: true
+    holdEnabled: true
+
+    singleTarget: PropertyTarget {
+""",
+    PICKER + "LocalData.qml": """    property bool isStreamingValid: trackName.startsWith("streaming://")
+    property bool isValid: isAnalyzed &&
+        deckIndex !== targetDeck &&
+        (isOnOwnDrive || trackDevice === sourceDevice || isStreamingValid)
+}
+""",
+    PICKER + "RemoteData.qml": """    property string trackName: trackNameRetriever.result ? trackNameRetriever.result : ""
+
+    property bool isValid: {
+        let streamingOK = false
+        if (trackName.startsWith("streaming://")) {
+            streamingOK = true
+        }
+        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)
+    }
+}
+""",
+    PICKER + "JsonRetriever.qml": """    Timer {
+        interval: 250
+        triggeredOnStart: true
+        running: !pRemoteProperty
+        repeat: true
+        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()
+    }
+}
+""",
+    PICKER + "RemoteDeckPickerDeck.qml": """    function triggerSelection() {
+        var jsonMessage =
+            '{ "uuid": "' + entry.itemData.remoteUuid + '", "deckIndex": ' + entry.itemData.deckIndex + " }"
+        pDeckInformation.translator.string = jsonMessage
+    }
+""",
+    PICKER + "RemoteDeckPicker.qml": """    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)
+
+                    listView.forceActiveFocus()
+                    visualPositioningDelayer.restart()
+                }
+            }
+        }
+
+        Timer {
+            id: globalIndexUpdateDelayer
+            interval: 100
+            repeat: false
+            onTriggered: updateGlobalIndexes()
+        }
+
+            header: RemoteDeckPickerPlayer {
+                width: listView.width
+                itemDataComponent: LocalData {
+                    targetDeck: selectionDialog.targetDeck
+                }
+                deckCount: visibleDeckCount
+                onChanged: globalIndexUpdateDelayer.restart()
+            }
+            delegate: RemoteDeckPickerPlayer {
+                width: listView.width
+                itemDataComponent: RemoteData {
+                    remoteUuid: uuid ? uuid : ""
+                }
+                deckCount: 4 // TODO: Replace with proper Property from remote!
+                onChanged: globalIndexUpdateDelayer.restart()
+            }
+""",
+}
+
+
+PLAYER_ONLY = (
+    CSM + "Load.qml",
+    CSM + "private/ActionWithGridCueEdit.qml",
+    PICKER + "LocalData.qml",
+    PICKER + "RemoteData.qml",
+    PICKER + "JsonRetriever.qml",
+    PICKER + "RemoteDeckPickerDeck.qml",
+    PICKER + "RemoteDeckPicker.qml",
+)
 
 
 class InstantDoublePrime4PlusTest(unittest.TestCase):
     def test_player_only_instant_double_overrides_stay_pruned(self):
-        src = BUILD_PACKS.read_text(encoding="utf-8")
         self.assertFalse(hasattr(bp, "ID_PICKER"))
-        for symbol in (
-            "ID_PICKER",
-            "scInstantDoubleAction",
-            "EngineXInstantDouble",
-            "scIdDecks",
-            "scIdSourceList",
-            "scIdLog",
-            "scOnlyRow",
-        ):
-            with self.subTest(symbol=symbol):
-                self.assertNotIn(symbol, src)
+        for dev in (False, True):
+            edits = bp.edits(dev)
+            for rel, changes in edits.items():
+                emitted = changes if isinstance(changes, str) else "\n".join(new for _, new in changes)
+                for symbol in ("ID_PICKER", "scInstantDoubleAction", "EngineXInstantDouble",
+                               "scIdDecks", "scIdSourceList", "scIdLog", "scOnlyRow"):
+                    self.assertNotIn(symbol, emitted, (dev, rel, symbol))
+            for rel in PLAYER_ONLY:
+                self.assertNotIn(rel, edits, (dev, rel))
 
     def test_stock_instant_double_qml_files_are_unmodified(self):
-        old_root = bp.ROOT
-        try:
-            bp.ROOT = "Skins/Embedded/"
-            edits = bp.edits(False)
-        finally:
-            bp.ROOT = old_root
+        edits = bp.edits(False)
+        self.assertEqual(edits, bp.edits(False, board="JC11S"))
+        # Only MASTER LED and the single-press Sync Guard may modify Sync.qml.
+        sync = edits[CSM + "Sync.qml"]
+        self.assertEqual(len(sync), 2)
+        self.assertIn("readonly property string isMasterPath:", sync[0][0])
+        self.assertIn("singleTarget: PropertyTarget", sync[1][0])
+        self.assertIn("scSyncGuardBlocks", sync[1][1])
+        self.assertNotIn("instantdouble", repr(sync).lower())
 
-        for rel in (
-            CSM + "Sync.qml",
-            CSM + "Load.qml",
-            CSM + "private/ActionWithGridCueEdit.qml",
-            PICKER + "LocalData.qml",
-            PICKER + "RemoteData.qml",
-            PICKER + "JsonRetriever.qml",
-            PICKER + "RemoteDeckPickerDeck.qml",
-            PICKER + "RemoteDeckPicker.qml",
-        ):
-            with self.subTest(rel=rel):
-                self.assertNotIn(rel, edits)
-
-        # GlobalAssignmentConfig.qml keeps PRIME 4+ pad brightness / beat jump / custom pad modes
-        # without injecting player-only scInstantDoubleAction interception.
-        gcfg_edits = edits.get(CSM + "GlobalAssignmentConfig.qml", [])
-        self.assertTrue(gcfg_edits)
-        joined = "\n".join(new for _, new in gcfg_edits)
+        # GlobalAssignmentConfig keeps PRIME 4+ pad brightness and custom pad modes.
+        joined = "\n".join(new for _, new in edits[CSM + "GlobalAssignmentConfig.qml"])
         self.assertNotIn("scInstantDoubleAction", joined)
         self.assertIn("scPadBrightness", joined)
         self.assertIn("scPadModeSlots", joined)
+
+    def test_only_player_boards_ship_the_picker(self):
+        for board in ("JP07", "JP08", "JP13", "JP14"):
+            edits = bp.edits(False, board=board)
+            for rel in PLAYER_ONLY:
+                self.assertIn(rel, edits, (board, rel))
+            self.assertIn("scInstantDoubleAction", repr(edits[CSM + "Sync.qml"]))
+        self.assertEqual(bp.edits(False, board="JP99"), bp.edits(False))
+
+    def test_built_pack_leaves_stock_remote_deck_picker_untouched(self):
+        if not QRC.is_dir():
+            self.skipTest("5.4.0 qrc fixture not available")
+        with tempfile.TemporaryDirectory(prefix="instant-double-p4p-") as tmp:
+            out = Path(tmp) / "packs"
+            subprocess.run(
+                ["python3", str(BUILD_PACKS), "--qrc", str(QRC), "--out", str(out)],
+                check=True, capture_output=True, text=True,
+            )
+            en = out / "en"
+            for rel in PLAYER_ONLY:
+                self.assertFalse((en / rel).exists(), f"PRIME 4+ pack must not override stock {rel}")
+            rel = CSM + "Sync.qml"
+            stock = (QRC / rel).read_text(encoding="utf-8")
+            for old, new in bp.edits(False)[rel]:
+                stock = bp.patch(stock, old, new, rel)
+            self.assertEqual((en / rel).read_text(encoding="utf-8"), stock)
+            self.assertIn("return deckAction.instantDouble", stock)
+
+
+_EDITS = {}
+
+
+def patched(rel: str) -> str:
+    if not _EDITS:
+        _EDITS.update(bp.edits(False, board="JP07"))
+    text = STOCK[rel]
+    for old, new in _EDITS.get(rel, []):
+        if old in text:  # other edits of the file anchor on lines these snippets leave out
+            text = bp.patch(text, old, new, rel)
+    return text
+
 
 def node(script: str):
     r = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
@@ -84,7 +216,7 @@ def node(script: str):
 
 
 def picker_function(name: str) -> str:
-    m = re.search(r"\n    function " + name + r"\(.*?\) \{\n.*?\n    \}\n", getattr(bp, "ID_PICKER", ""), re.S)
+    m = re.search(r"\n    function " + name + r"\(.*?\) \{\n.*?\n    \}\n", patched(PICKER + "RemoteDeckPicker.qml"), re.S)
     assert m, f"RemoteDeckPicker.{name}"
     return m.group(0)
 
@@ -124,7 +256,7 @@ class InstantDoubleTest(unittest.TestCase):
         # Round 5 (maintainer): 2 Decks on the four player boards goes through the pack too (the test below).
         # The consoles and the other all-in-ones, the 64-bit units (PRIME 4 G2 JP24, SYSTEM ONE RMZ2) and any
         # other board keep stock's own press, whatever isPlayer says.
-        for is_player, board in ((False, "JC11"), (False, "JC16"), (False, "NH08"), (False, "JP11"), (False, "JP21"),
+        for is_player, board in ((False, "JC11S"), (True, "JC11S"), (False, "JC11"), (False, "JC16"), (False, "NH08"), (False, "JP11"), (False, "JP21"),
                                  (False, "JP24"), (True, "JP24"), (False, "RMZ2"), (True, "RMZ2"), (True, "JP99")):
             out = self.action(is_player, board)
             self.assertTrue(out["stock"], board)
@@ -358,9 +490,9 @@ class InstantDoubleTest(unittest.TestCase):
         # Until it has an answer (every 3 s from the picker's start) and at each press, in 2 Decks only.
         self.assertIn("    Timer {\n        interval: 3000\n        repeat: true\n        triggeredOnStart: true\n"
                       '        running: selectionDialog.scRole === "" && !selectionDialog.scIdDebugKnown\n'
-                      "        onTriggered: selectionDialog.scIdAskDebug()\n    }\n", bp.ID_PICKER)
+                      "        onTriggered: selectionDialog.scIdAskDebug()\n    }\n", patched(PICKER + "RemoteDeckPicker.qml"))
         for n in (1, 2, 3, 4):
-            self.assertIn(f"        onChanged: selectionDialog.scIdPress({n})\n", bp.ID_PICKER)
+            self.assertIn(f"        onChanged: selectionDialog.scIdPress({n})\n", patched(PICKER + "RemoteDeckPicker.qml"))
         ask, press = picker_function("scIdAskDebug"), picker_function("scIdPress")
         out = node(f"""
             const asked = [], decided = []
@@ -447,7 +579,7 @@ class InstantDoubleTest(unittest.TestCase):
         rdp = patched(PICKER + "RemoteDeckPicker.qml")
         self.assertIn('                deckCount: selectionDialog.scRole !== "" ? 4 : visibleDeckCount\n', rdp)
         self.assertIn("                deckCount: 4 // TODO", rdp)  # the other units' four decks, as stock
-        role = re.search(r"readonly property string scRole: (.*)\n", getattr(bp, "ID_PICKER", ""))
+        role = re.search(r"readonly property string scRole: (.*)\n", patched(PICKER + "RemoteDeckPicker.qml"))
         self.assertIsNotNone(role, "RemoteDeckPicker.scRole")
         out = node(f"""
             const r = []
@@ -717,9 +849,9 @@ class InstantDoubleTest(unittest.TestCase):
     def test_the_source_switch_runs_on_two_timers_only_while_it_lasts(self):
         for name, ms, fn in (("scIdSourceWait", 50, "scIdSourceTick"), ("scIdSourceBack", 250, "scIdSourceBackTick")):
             self.assertIn(f"    Timer {{\n        id: {name}\n        interval: {ms}\n        repeat: true\n"
-                          f"        onTriggered: if (!selectionDialog.{fn}()) stop()\n    }}\n", bp.ID_PICKER)
+                          f"        onTriggered: if (!selectionDialog.{fn}()) stop()\n    }}\n", patched(PICKER + "RemoteDeckPicker.qml"))
         self.assertIn('readonly property QObjProperty pScIdSourceNow: Planck.getProperty("/Client/Librarian/DevicesController/'
-                      'CurrentDeviceNetworkPath")', bp.ID_PICKER)
+                      'CurrentDeviceNetworkPath")', patched(PICKER + "RemoteDeckPicker.qml"))
 
     def test_every_pick_is_logged_before_engine_gets_it(self):
         deck = patched(PICKER + "RemoteDeckPickerDeck.qml")

@@ -211,7 +211,7 @@ has 'not mounted by edisksd: /dev/sdb' "$MOCK_ROOT/output"
 ok 'coldplug discovery skips partitioned whole disks at once; a superfloppy stick is still waited for'
 
 fixture
-mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs}
+mkdir -p "$ENGINEX_PROC_ROOT/sys/"{vm,fs,net/core}
 for knob in vm/swappiness vm/vfs_cache_pressure vm/dirty_background_ratio vm/dirty_ratio vm/dirty_background_bytes vm/dirty_bytes vm/dirty_expire_centisecs fs/file-max; do
     printf '99\n' > "$ENGINEX_PROC_ROOT/sys/$knob"
 done
@@ -229,6 +229,15 @@ printf 'performance\n' > "$gpu/governor"
 printf '100000000 200000000 300000000 400000000 600000000\n' > "$gpu/available_frequencies"
 printf '600000000\n' > "$gpu/max_freq"
 printf '600000000\n' > "$gpu/min_freq"
+printf '100\n' > "$gpu/polling_interval"
+for dev in sda sdb sdc sdd mmcblk1; do
+    mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched"
+    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/add_random"
+    printf '1\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rq_affinity"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/rotational"
+    printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/low_latency"
+    printf '8\n' > "$ENGINEX_SYS_ROOT/block/$dev/queue/iosched/slice_idle"
+done
 for dev in sda sdb mmcblk1; do
     mkdir -p "$ENGINEX_SYS_ROOT/block/$dev/queue" "$ENGINEX_SYS_ROOT/block/$dev/bdi"
     printf '0\n' > "$ENGINEX_SYS_ROOT/block/$dev/bdi/strict_limit"
@@ -251,7 +260,7 @@ printf 'none mq-deadline [bfq]\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/scheduler
 printf '1\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/rotational"
 printf '128\n' > "$ENGINEX_SYS_ROOT/block/sdd/queue/read_ahead_kb"
 printf '[none]\n' > "$ENGINEX_SYS_ROOT/block/mmcblk1/queue/scheduler"
-mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue" "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi" "$ENGINEX_SYS_ROOT/block/mmcblk0/device" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
+mkdir -p "$ENGINEX_SYS_ROOT/block/mmcblk0/queue/iosched" "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi" "$ENGINEX_SYS_ROOT/block/mmcblk0/device" "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand"
 printf 'MMC\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/device/type"
 printf '0\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/strict_limit"
 printf '100\n' > "$ENGINEX_SYS_ROOT/block/mmcblk0/bdi/max_ratio"
@@ -374,7 +383,7 @@ ok 'CPU/GPU clocks, sysctl, read-ahead and schedulers are set and idempotent; IR
 
 # Auto-BBR probing + low-bufferbloat TCP/UDP/multicast + loose rp_filter=2 across dual-homed NICs.
 mkdir -p "$ENGINEX_PROC_ROOT/sys/net/ipv4/conf/"{all,default,eth0,wlan0,lo}
-for knob in net/core/rmem_default net/core/wmem_default \
+for knob in net/core/default_qdisc net/core/rmem_default net/core/wmem_default \
     net/ipv4/tcp_congestion_control net/ipv4/tcp_notsent_lowat net/ipv4/tcp_autocorking \
     net/ipv4/tcp_sack net/ipv4/tcp_dsack net/ipv4/tcp_window_scaling net/ipv4/tcp_timestamps \
     net/ipv4/tcp_rfc1337 net/ipv4/tcp_fin_timeout net/ipv4/tcp_keepalive_time \
@@ -434,7 +443,7 @@ has 300000000 "$gpu/min_freq"
 printf '90000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 100000000 "$gpu/min_freq"
-# perf_profile: performance (1416000 / 400MHz, pulling CPU floor to 1200000 above 82C) and cool (816000 / 200MHz).
+# perf_profile: performance (1416000 / 400MHz, pulling CPU floor to 1200000 at 82C) and cool (816000 / 200MHz).
 mkdir -p "$ENGINEX_UI_DIR"
 printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 printf 'perf_profile=performance\n' > "$ENGINEX_UI_DIR/settings.conf"
@@ -469,17 +478,17 @@ sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 50000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate"
 printf '10000\n' > "$ENGINEX_SYS_ROOT/devices/system/cpu/cpufreq/ondemand/sampling_rate_min"
 rm -f "$ENGINEX_UI_DIR/settings.conf"
-ok 'reserve-thermal is ignored, perf_profile knobs apply with >82C pullback, and a hot cpu-thermal zone keeps the lowest GPU clock'
+ok 'reserve-thermal is ignored, perf_profile knobs apply with >=82C pullback, and a hot cpu-thermal zone keeps the lowest GPU clock'
 
-# Auto dynamic scheduler tiers (boost/active/idle/thermal) when perf_profile=balanced & auto_sched!=0, plus dirty_*_bytes=0 clear.
+# Auto dynamic scheduler tiers (boost/active/idle/thermal) when perf_profile=balanced & auto_sched!=0, without disabling the upstream recording writeback cap.
 printf '51200\n' > "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
 printf '1048576\n' > "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
 printf 'balanced\n' > "$MOCK_ROOT/dummy" && rm -f "$MOCK_ROOT/dummy"
 printf 'boost\n' > "$MOCK_ROOT/sched-mode"
 printf '65000\n' > "$ENGINEX_SYS_ROOT/class/thermal/thermal_zone1/temp"
 ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
-has 0 "$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes"
-has 0 "$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes"
+[[ $(<"$ENGINEX_PROC_ROOT/sys/vm/dirty_background_bytes") == 51200 ]] || fail 'lost writeback background threshold'
+[[ $(<"$ENGINEX_PROC_ROOT/sys/vm/dirty_bytes") == 16777216 ]] || fail 'lost recording writeback cap'
 has 1416000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 has 400000000 "$gpu/min_freq"
 printf 'idle\n' > "$MOCK_ROOT/sched-mode"
@@ -495,7 +504,7 @@ printf 'boost\n' > "$MOCK_ROOT/sched-mode"
 ENGINEX_SCHED_MODE_FILE="$MOCK_ROOT/sched-mode" sh "$PERF" > "$MOCK_ROOT/output" 2>&1
 has 1200000 "$ENGINEX_SYS_ROOT/devices/system/cpu/cpu0/cpufreq/scaling_min_freq"
 rm -f "$ENGINEX_UI_DIR/settings.conf" "$MOCK_ROOT/sched-mode"
-ok 'dirty_background_bytes/dirty_bytes cleared cleanly and auto_sched dynamic sched-mode tiers apply when enabled'
+ok 'recording writeback caps preserved and auto_sched dynamic sched-mode tiers apply when enabled'
 
 rm "$gpu/governor"
 ln -s /dev/full "$gpu/governor"
@@ -531,8 +540,15 @@ has 'Environment=GOGC=50' "$ROOT/rootfs-overlay/etc/systemd/system/rb-bridge.ser
 has 'OOMScoreAdjust=900' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-deemixd.service"
 has 'Storage=volatile' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
 has 'RuntimeMaxUse=16M' "$ROOT/rootfs-overlay/etc/systemd/journald.conf.d/enginex.conf"
-[[ ! -e $ROOT/rootfs-overlay/etc/udev/rules.d/65-enginex-power.rules ]] || fail 'battery udev rule 65-enginex-power.rules must be removed for AC-only PRIME 4+'
-[[ ! -e $ROOT/rootfs-overlay/etc/systemd/system/enginex-power-profile.service ]] || fail 'battery unit enginex-power-profile.service must be removed for AC-only PRIME 4+'
+# Gen-1 still has battery decks. The Gen-2 /data activation script must
+# instead remove obsolete power helpers from AC-only PRIME 4+ deployments.
+has 'ENV{SYSTEMD_WANTS}+="enginex-power-profile.service"' "$ROOT/rootfs-overlay/etc/udev/rules.d/65-enginex-power.rules"
+has 'ExecStart=/usr/local/bin/enginex-perf-tune --if-changed' "$ROOT/rootfs-overlay/etc/systemd/system/enginex-power-profile.service"
+bundle_builder=$ROOT/tools/az01-packer/build-data-bundle.py
+has 'rm -f "$udev_dir/65-enginex-power.rules"' "$bundle_builder"
+has 'rm -f /run/systemd/system/enginex-rb-bridge.service /run/systemd/system/enginex-deemixd.service /run/systemd/system/enginex-power-profile.service' "$bundle_builder"
+lacks 'rootfs-overlay/etc/udev/rules.d/65-enginex-power.rules' "$bundle_builder"
+lacks 'rootfs-overlay/etc/systemd/system/enginex-power-profile.service' "$bundle_builder"
 for service in enginex-storage-discover.service enginex-storage@.service; do
     file=$ROOT/rootfs-overlay/etc/systemd/system/$service
     has 'Nice=19' "$file"

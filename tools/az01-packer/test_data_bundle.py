@@ -821,6 +821,44 @@ class DataBundleTest(unittest.TestCase):
         hmod.inject(img, r3['bundle'])
         self.assertIsNone(hmod.image_kind(img, 'enginex/ui/safe-mode'))
 
+    def test_prime4plus_release_helpers_and_usb_audio(self):
+        source = HERE.parents[1] / 'rootfs-overlay/usr/sbin/enginex-usb-audio'
+        original = self.extract(self.build(prefix='PRIME4PLUS'))
+        self.assertEqual((original / 'bin/enginex-usb-audio').read_bytes(), source.read_bytes())
+        generic = self.extract(self.build(out='generic'))
+        self.assertFalse((generic / 'bin/enginex-usb-audio').exists())
+        with self.assertRaisesRegex(SystemExit, 'only supported for PRIME4PLUS'):
+            self.build(out='other-model', usb_audio=source)
+        with self.assertRaisesRegex(SystemExit, 'missing or empty enginex-usb-audio'):
+            self.build(out='no-usb', prefix='PRIME4PLUS', usb_audio=self.tmp / 'missing')
+
+        script = self.tmp / 'usb audio'
+        script.write_bytes(b'#!/bin/sh\nexit 0\n')
+        args = [sys.executable, '-I', str(HERE / 'build-data-bundle.py'), '5.4.0.5',
+                '--suite', str(self.suite), '--hook', str(self.hook), '--prefix', 'PRIME4PLUS',
+                '--release-tag', 'v5.4.0.5-r11', '--usb-audio', str(script), '--ui-packs', str(self.ui),
+                '--out', str(self.tmp / 'cli')]
+        helpers = {'--avdec': 'enginex-avdec', '--dvsd': 'enginex-dvsd',
+                   '--bootvid': 'enginex-bootvid', '--fsck-hfsplus': 'fsck.hfsplus'}
+        for flag, name in helpers.items():
+            path = self.tmp / name
+            path.write_bytes(fake_elf(bdb.EM_ARM, name.encode()))
+            args.extend([flag, str(path)])
+        result = subprocess.run(args, capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        src = self.extract(json.loads(result.stdout))
+        self.assertEqual((src / 'release-tag').read_text(), 'v5.4.0.5-r11\n')
+        self.assertEqual((src / 'bin/enginex-usb-audio').read_bytes(), script.read_bytes())
+        boot = (src / 'boot-activate.sh').read_text()
+        self.assertNotRegex(boot, r'@[A-Z_]{4,}@')
+        syntax = subprocess.run(['sh', '-n', str(src / 'boot-activate.sh')], capture_output=True, text=True)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        manifest = (src / 'SHA256SUMS').read_text().splitlines()
+        for name in [*helpers.values(), 'enginex-usb-audio']:
+            packed = src / 'bin' / name
+            self.assertTrue(packed.stat().st_mode & 0o100, name)
+            self.assertIn(f'{hashlib.sha256(packed.read_bytes()).hexdigest()}  bin/{name}', manifest)
+
     def test_sd_high_speed_script_is_packaged_and_wired_at_boot(self):
         src = self.extract(self.build())
         script = src / 'bin/enginex-sd-highspeed'
@@ -3507,7 +3545,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
 
         guardian_text = (units / 'engine-guardian.service').read_text()
         for line in (f'Environment="ENGINEX_PERF_TUNE={dest}/bundle/bin/enginex-perf-tune"',
-                     'CPUAffinity=2', 'CPUSchedulingPolicy=other', 'Nice=10',
+                     'CPUAffinity=3', 'CPUSchedulingPolicy=other', 'Nice=10',
                      'IOSchedulingClass=best-effort', 'IOSchedulingPriority=7', 'LimitCORE=0'):
             self.assertIn(line, guardian_text)
 
@@ -3517,7 +3555,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
         perf_text = (units / 'enginex-perf-tune.service').read_text()
         for line in (f'ExecStart={dest}/bundle/bin/enginex-perf-tune',
                      f'Environment="ENGINEX_UI_DIR={dest}/ui"',
-                     'CPUAffinity=2', 'Nice=10'):
+                     'CPUAffinity=3', 'Nice=10'):
             self.assertIn(line, perf_text)
 
         block_rule = run_dir / 'udev/rules.d/66-enginex-block-tune.rules'
@@ -3539,7 +3577,7 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
 
         for svc in ('enginex-stream-sync.service',):
             txt = (units / svc).read_text()
-            for line in ('Slice=enginex-background.slice', 'CPUAffinity=2', '--cpu 2', 'Nice=19', 'IOSchedulingClass=idle', 'OOMScoreAdjust=800'):
+            for line in ('Slice=enginex-background.slice', 'CPUAffinity=3', '--cpu 3', 'Nice=19', 'IOSchedulingClass=idle', 'OOMScoreAdjust=800'):
                 self.assertIn(line, txt, f'{svc} missing {line}')
 
         uninst = self.tmp / 'uninstall-236.sh'
@@ -3722,7 +3760,15 @@ pkill() { printf 'pkill %s\\n' "$*" >> "$KILLED"; }
                 self.assertEqual(r0.returncode, 0, r0.stderr)
                 self.host_commands.write_text('')
                 units = run_dir / 'systemd/system'
-                self.assertNotIn('network.target', (units / 'enginex-stream-sync.service').read_text())
+                cpu = 2 if prefix == 'PRIME4PLUS' else 3
+                if prefix == 'PRIME4PLUS':
+                    self.assertIn('\nAllowedCPUs=2\n', (units / 'enginex-background.slice').read_text())
+                sync = (units / 'enginex-stream-sync.service').read_text()
+                self.assertIn(f'--cpu {cpu}\n', sync)
+                self.assertNotIn('network.target', sync)
+                for name in ('engine-guardian.service', 'enginex-stream-sync.service', 'sshd.service.d/50-enginex-background.conf'):
+                    self.assertIn(f'\nCPUAffinity={cpu}\n', (units / name).read_text())
+                self.assertIn(f'--cpu {cpu} >/dev/null', ba.read_text())
                 self.assertFalse((units / 'enginex-deemixd.service').exists())
                 self.assertFalse((units / 'enginex-rb-bridge.service').exists())
                 eng_conf = (units / 'engine.service.d/99-enginex.conf').read_text()
@@ -3800,6 +3846,8 @@ class UnusableMigrationHelperTest(unittest.TestCase):
              'tools/az01-packer/host-install-fastboot.sh', 'tools/az01-packer/host-install-usbupdate.py',
              'rootfs-overlay/etc/enginex/engine-ui-guard', 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed',
              'rootfs-overlay/usr/local/bin/enginex-perf-tune',
+             'rootfs-overlay/etc/udev/rules.d/66-enginex-block-tune.rules',
+             'rootfs-overlay/etc/udev/rules.d/61-enginex-sd-highspeed.rules',
              'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf')
     HELPER = 'rootfs-overlay/usr/libexec/enginex-migration'
 

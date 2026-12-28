@@ -8,6 +8,9 @@ that still passes on a mutant of its own guard would only be checking text.
 The identity fixture is compiled natively with the host gcc and run on a small PIE test program whose build id, memory at the
 patch site and path are those of the situation tested (Linux with gcc only; skipped elsewhere).
 """
+import http.server
+import io
+import json
 import os
 import platform
 import re
@@ -16,6 +19,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +27,8 @@ SCRIPT = (HERE / 'release-gate-gen2.sh').read_text()
 SCRIPT_GEN1 = (HERE / 'release-gate.sh').read_text()
 OWN_IMPORT = (HERE / 'gate-own-import.sh').read_text()
 FIXTURE = HERE / 'cc-fit-identity.c'
+GEN1_MOCK = 'Cd1s/EngineX-OS'
+GEN2_REPO = 'LaokeQwQ/EngineX-OS-Prime4Plus'
 
 
 def shell_function(script, name):
@@ -600,6 +606,66 @@ class IdentityFixtureBehaviourTests(unittest.TestCase):
         self.assertEqual(survivors, [], 'mutants the fixture tests do not notice')
 
 
+class Prime4PlusReleaseTests(unittest.TestCase):
+    def test_jc11s_armhf_image_and_release_url(self):
+        tag = 'v5.4.0.5-r11'
+        image = 'PRIME4PLUS-5.4.0.5-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img'
+        code = '\n'.join(['set -eu', shell_function(SCRIPT, 'model_setup'), shell_function(SCRIPT, 'asset_json'),
+                          'PREFIX=PRIME4PLUS; model_setup', 'echo "$PRODUCT $COMPAT $GOARCH_PROBE $ELF_MACHINE"',
+                          'asset_json "$1" "$2"'])
+        board, asset = subprocess.check_output(['bash', '-c', code, 'gate', tag, image], text=True).splitlines()
+        self.assertEqual(board, 'JC11S inmusic,jc11s arm 40')
+        url = f'https://github.com/{GEN2_REPO}/releases/download/{tag}/{image}'
+        self.assertEqual(json.loads(asset), {'name': image, 'browser_download_url': url})
+
+    def test_only_the_fork_serves_the_mock_release(self):
+        # Exercise the gate's real request handler without sockets or TLS fixtures.
+        server = SCRIPT.split('cat > "$W/mock/server.py"', 1)[1]
+        handler = server[server.index('class H('):server.index('\nsrv = ')]
+        with tempfile.TemporaryDirectory() as directory:
+            scope = dict(http=http, os=os, re=re, json=json, root=directory)
+            exec(handler, scope)
+
+            def get(path):
+                reply = SimpleNamespace(path=path, send_error=lambda code: code, wfile=io.BytesIO(),
+                                        send_response=lambda code: self.assertEqual(code, 200),
+                                        send_header=lambda *args: None, end_headers=lambda: None)
+                return scope['H'].reply(reply, True) or reply.wfile.getvalue().decode()
+
+            # All the refusal cases have their own repository. Metadata must point
+            # to that same repository, otherwise the updater refuses it too soon.
+            for suffix in ('', '-installed', '-unsigned', '-badsig', '-edited', '-tampered', '-r3'):
+                tag = 'v1' + suffix
+                folder = Path(directory, 'assets', tag)
+                folder.mkdir(parents=True)
+                root = f'https://github.com/{GEN2_REPO}/releases/'
+                names = ('test.img',) if suffix == '-unsigned' else ('test.img', 'SHA256SUMS.txt')
+                for name in names:
+                    (folder / name).write_text(f'{tag}/{name}')
+                assets = [{'name': name, 'browser_download_url': f'{root}download/{tag}/{name}'} for name in names]
+                release = dict(tag_name=tag, html_url=f'{root}tag/{tag}', assets=assets)
+                filename = 'release-old.json' if suffix == '-installed' else f'release{suffix}.json'
+                Path(directory, filename).write_text(json.dumps(release))
+
+                repo = GEN2_REPO + suffix
+                data = json.loads(get(f'/repos/{repo}/releases/latest'))
+                self.assertEqual(data['html_url'], f'https://github.com/{repo}/releases/tag/{tag}')
+                self.assertEqual(data['tag_name'], tag)
+                self.assertEqual([a['name'] for a in data['assets']], list(names))
+                for asset in data['assets']:
+                    name = asset['name']
+                    path = f'/{repo}/releases/download/{tag}/{name}'
+                    self.assertEqual(asset['browser_download_url'], 'https://github.com' + path)
+                    self.assertEqual(get(path), f'{tag}/{name}')
+                    if suffix:
+                        self.assertEqual(get(f'/{repo}/releases/download/v1/{name}'), 404)
+                        self.assertEqual(get(f'/{GEN2_REPO}/releases/download/{tag}/{name}'), 404)
+            self.assertEqual(get(f'/repos/{GEN1_MOCK}/releases/latest'), 404)
+            self.assertEqual(get(f'/{GEN1_MOCK}/releases/download/v1/test.img'), 404)
+            self.assertEqual(get(f'/repos/{GEN2_REPO}-old/releases/latest'), 404)
+            self.assertEqual(get(f'/{GEN2_REPO}-unsigned/releases/download/v1-unsigned/SHA256SUMS.txt'), 404)
+
+
 @unittest.skipUnless(platform.system() == 'Linux', 'GNU sed, as on the build host')
 class AskRepoTests(unittest.TestCase):
     """2026-12-24, JP07: Engine's screen saved the playhead in the same twentieth of a second in which the gate took its mock repository out of
@@ -608,7 +674,7 @@ class AskRepoTests(unittest.TestCase):
     # stream-sync saves like this: it reads the file, changes something, and puts a new one in its place
     SAVE = 'late_save() { local old; old=$(cat "$1"); sleep 0.2; printf \'%s\\nplayhead=0.33\\n\' "$old" > "$1.new"; mv "$1.new" "$1"; }\n'
     START = 'printf \'lang=en\\nquality=flac\\n\' > conf\n'
-    BACK = START + 'echo github_repo=Cd1s/EngineX-OS-installed >> conf\nlate_save conf & sleep 0.05\nask_repo conf; echo "rc=$?" > rc; wait\n'
+    BACK = START + 'echo github_repo={repo}-installed >> conf\nlate_save conf & sleep 0.05\nask_repo conf; echo "rc=$?" > rc; wait\n'
     AWAY = START + 'late_save conf & sleep 0.05\nask_repo conf unsigned; echo "rc=$?" > rc; wait\n'
 
     def outcome(self, function, steps):
@@ -617,19 +683,23 @@ class AskRepoTests(unittest.TestCase):
             return Path(d, 'rc').read_text().strip(), Path(d, 'conf').read_text().split()
 
     def test_a_save_in_between_neither_brings_the_line_back_nor_takes_it_away(self):
-        for script in (SCRIPT_GEN1, SCRIPT):
+        for script, repo in ((SCRIPT_GEN1, GEN1_MOCK), (SCRIPT, GEN2_REPO)):
             function = shell_function(script, 'ask_repo')
-            self.assertEqual(self.outcome(function, self.BACK), ('rc=0', ['lang=en', 'quality=flac', 'playhead=0.33']))
+            self.assertEqual(self.outcome(function, self.BACK.format(repo=repo)),
+                             ('rc=0', ['lang=en', 'quality=flac', 'playhead=0.33']))
             rc, conf = self.outcome(function, self.AWAY)
-            self.assertEqual((rc, sorted(conf)), ('rc=0', ['github_repo=Cd1s/EngineX-OS-unsigned', 'lang=en', 'playhead=0.33', 'quality=flac']))
+            self.assertEqual((rc, sorted(conf)),
+                             ('rc=0', [f'github_repo={repo}-unsigned', 'lang=en', 'playhead=0.33', 'quality=flac']))
 
     def test_looking_once_is_not_enough(self):
-        once = mutate(shell_function(SCRIPT_GEN1, 'ask_repo'), 'for n in 1 2 3 4 5 6; do', 'for n in 1; do')
-        self.assertIn('github_repo=Cd1s/EngineX-OS-installed', self.outcome(once, self.BACK)[1])
-        self.assertNotIn('github_repo=Cd1s/EngineX-OS-unsigned', self.outcome(once, self.AWAY)[1])
+        for script, repo in ((SCRIPT_GEN1, GEN1_MOCK), (SCRIPT, GEN2_REPO)):
+            once = mutate(shell_function(script, 'ask_repo'), 'for n in 1 2 3 4 5 6; do', 'for n in 1; do')
+            self.assertIn(f'github_repo={repo}-installed', self.outcome(once, self.BACK.format(repo=repo))[1])
+            self.assertNotIn(f'github_repo={repo}-unsigned', self.outcome(once, self.AWAY)[1])
 
     def test_both_gates_change_the_repository_in_no_other_way(self):
-        self.assertEqual(shell_function(SCRIPT_GEN1, 'ask_repo'), shell_function(SCRIPT, 'ask_repo'))
+        self.assertEqual(shell_function(SCRIPT_GEN1, 'ask_repo').replace(GEN1_MOCK, GEN2_REPO),
+                         shell_function(SCRIPT, 'ask_repo'))
         for script in (SCRIPT_GEN1, SCRIPT):
             rest = [l for l in code_lines(script.replace(shell_function(script, 'ask_repo'), '')) if 'github_repo=' in l]
             self.assertEqual(rest, [])

@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -37,10 +38,12 @@ struct sc_tap {
     float *l, *r;   /* SC_TAP_FRAMES each, one block, taken for the first listener; there whenever `on` is 1 */
     uint32_t head;  /* frames ever pushed (wraps); audio thread writes, release */
     int on;         /* a reader is connected; drain thread writes */
+    int writer;     /* one lock-free producer at a time (master or ALSA capture) */
     /* Drain thread only. */
     uint32_t tail;          /* published (release) so the audio thread's overwrites follow the reads */
     int fd;
     uint32_t rate;          /* snapped device rate, 0 until measured */
+    uint32_t source_rate;   /* producer-published source rate, 0 while unknown */
     uint32_t probe_head;    /* rate measurement start */
     uint64_t probe_ns;
     double phase;           /* resampler position in source frames, relative to tail */
@@ -225,6 +228,14 @@ static inline int sc_tap_connect(struct sc_tap *t, const char *path) {
 static inline uint32_t sc_tap_drain_once(struct sc_tap *t, const char *path) {
     if (t->fd < 0 && !sc_tap_connect(t, path)) return 0;
     uint32_t head = __atomic_load_n(&t->head, __ATOMIC_ACQUIRE);
+    uint32_t source_rate = __atomic_load_n(&t->source_rate, __ATOMIC_ACQUIRE);
+    if (source_rate && source_rate != t->rate) {
+        t->rate = source_rate;
+        t->probe_head = head;
+        t->probe_ns = sc_tap_now_ns();
+        t->phase = 0;
+        __atomic_store_n(&t->tail, head, __ATOMIC_RELEASE);
+    }
     if (!t->rate) {
         uint64_t ns = sc_tap_now_ns() - t->probe_ns;
         if (ns < 1000000000u) return 0; /* 1 s: block-size jitter stays well under the 2% snap */

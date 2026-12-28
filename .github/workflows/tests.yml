@@ -41,6 +41,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends libsqlite3-dev e2fsprogs python3-numpy python3-scipy python3-pil \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          # test_backend.sh mounts a private tmpfs here in its own namespace.
+          sudo mkdir -p /data
       - name: Part ${{ matrix.part }} of 6
         # As root, like a deck and the ARM hosts: some tests mount, chroot or change owners.
         run: |

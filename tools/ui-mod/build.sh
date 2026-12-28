@@ -10,8 +10,12 @@ set -eu
 # ENGINEX_HOOK_DISABLE="stems,zoom30" leaves those features out of this build (names: hook_features.h).
 orig_pwd=$(pwd)
 cd "$(dirname "$0")"
-python3 check_hook_features.py
 cross=${CROSS-arm-linux-gnueabihf-}
+case "$cross" in
+    *aarch64*|*arm64*) target_arch=aarch64 ;;
+    *) target_arch=armhf ;;
+esac
+python3 check_hook_features.py --target-arch "$target_arch"
 case "${OUT-}" in
     "") out=../../rootfs-overlay/etc/enginex/libengine-ui-hook.so ;;
     /*) out=$OUT ;;

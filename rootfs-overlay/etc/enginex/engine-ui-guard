@@ -41,6 +41,33 @@ read_sys_var() {
         { IFS= read -r "$2" < "$1"; } 2>/dev/null || :
     fi
 }
+read_power_mode_var() {
+    _rpm_hb= _rpm_bd= _rpm_bc= _rpm_ha= _rpm_ao=
+    for _rpm_ps in "$watch_sys"/class/power_supply/*; do
+        [ -d "$_rpm_ps" ] || continue
+        read_sys_var "$_rpm_ps/type" _rpm_t
+        case $_rpm_t in
+        Battery)
+            _rpm_hb=1
+            read_sys_var "$_rpm_ps/status" _rpm_s
+            case $_rpm_s in
+            Discharging) _rpm_bd=1 ;;
+            Charging) _rpm_bc=1 ;;
+            esac
+            ;;
+        Mains|USB)
+            _rpm_ha=1
+            read_sys_var "$_rpm_ps/online" _rpm_o
+            [ "$_rpm_o" = 1 ] && _rpm_ao=1
+            ;;
+        esac
+    done
+    if [ -n "$_rpm_hb" ] && { [ -n "$_rpm_bd" ] || { [ -n "$_rpm_ha" ] && [ -z "$_rpm_ao" ] && [ -z "$_rpm_bc" ]; }; }; then
+        eval "$1=battery"
+    else
+        eval "$1=mains"
+    fi
+}
 read_thermal_state_var() {
     _rt_hot=0
     for _rt_zdir in "$watch_sys"/class/thermal/thermal_zone*; do
@@ -54,16 +81,28 @@ read_thermal_state_var() {
         case $_rt_t in ''|*[!0-9]*) continue ;; esac
         [ "$_rt_t" -gt "$_rt_hot" ] && _rt_hot=$_rt_t
     done
-    if [ "$_rt_hot" -gt 85000 ]; then
+    # Match the CPU scheduler (82/79 C) and GPU (85/80 C) hysteresis.
+    if [ "$_rt_hot" -ge 85000 ] ||
+       { [ "${2:-cool}" = hot ] && [ "$_rt_hot" -gt 80000 ]; }; then
         eval "$1=hot"
-    elif [ "${2:-cool}" = hot ] && [ "$_rt_hot" -gt 80000 ]; then
-        eval "$1=hot"
-    elif [ "$_rt_hot" -ge 80000 ]; then
-        eval "$1=warm"
-    elif [ "${2:-cool}" = warm ] && [ "$_rt_hot" -gt 75000 ]; then
+    elif [ "$_rt_hot" -ge 82000 ] ||
+         { [ "$_rt_hot" -gt 79000 ] && { [ "${2:-cool}" = warm ] || [ "${2:-cool}" = hot ]; }; }; then
         eval "$1=warm"
     else
         eval "$1=cool"
+    fi
+    # Minimal/Ultra change governor above 80 C. Turbo caps at exactly
+    # 80 C and only opens again at <=75 C. Reuse the same sensor pass.
+    if [ "$_rt_hot" -eq 0 ]; then
+        _rt_band=unknown
+    elif [ "$_rt_hot" -gt 80000 ]; then
+        _rt_band=over
+    elif [ "$_rt_hot" -eq 80000 ]; then
+        _rt_band=limit
+    elif [ "$_rt_hot" -gt 75000 ]; then
+        _rt_band=hold
+    else
+        _rt_band=open
     fi
 }
 # Safe-mode returns hardware fan control cleanly to the kernel (step_wise).
@@ -885,8 +924,15 @@ watch)
     # It never opens a library. Progress means completed work, not a heartbeat.
     IFS= read -r since < "${ENGINEX_BOOT_UPTIME:-/proc/uptime}" 2>/dev/null || since=0
     since=${since%%.*}; seen= progress= exported=0
-    has_thermal_hw= last_tstate=cool
+    has_thermal_hw= last_tstate=cool last_band=
+    watch_perf_state=${ENGINEX_POWER_STATE_FILE:-/run/enginex/power-profile-mode}
+    has_battery_hw= last_pmode=mains
     perf_tune=${ENGINEX_PERF_TUNE:-/usr/local/bin/enginex-perf-tune}
+    for ps in "$watch_sys"/class/power_supply/*; do
+        [ -d "$ps" ] || continue
+        read_sys_var "$ps/type" ps_type
+        [ "$ps_type" = Battery ] && has_battery_hw=1 && break
+    done
     for tz in "$watch_sys"/class/thermal/thermal_zone*; do
         [ -d "$tz" ] || continue
         if [ -r "$tz/type" ]; then
@@ -895,7 +941,11 @@ watch)
         fi
         [ -r "$tz/temp" ] && has_thermal_hw=1 && break
     done
-    [ -z "$has_thermal_hw" ] || read_thermal_state_var last_tstate ""
+    [ -z "$has_battery_hw" ] || read_power_mode_var last_pmode
+    if [ -n "$has_thermal_hw" ]; then
+        read_thermal_state_var last_tstate ""
+        last_band=$_rt_band
+    fi
     trap 'exit 0' TERM INT HUP
     while :; do
         # Builtins only once the UI is ready: this turn runs every second of a session, and its
@@ -952,12 +1002,35 @@ watch)
                     fi
                 fi
                 sleep_for=$idle_poll
+                perf_changed=
+                if [ -n "$has_battery_hw" ]; then
+                    read_power_mode_var cur_pmode
+                    if [ "$cur_pmode" != "$last_pmode" ]; then
+                        last_pmode=$cur_pmode
+                        perf_changed=1
+                    fi
+                fi
                 if [ -n "$has_thermal_hw" ]; then
                     read_thermal_state_var cur_tstate "$last_tstate"
                     if [ "$cur_tstate" != "$last_tstate" ]; then
                         last_tstate=$cur_tstate
-                        [ ! -x "$perf_tune" ] || "$perf_tune" --if-changed >/dev/null 2>&1 || :
+                        perf_changed=1
+                    elif [ "$last_band" != "$_rt_band" ]; then
+                        # Avoid extra forks for Standard/Club, including
+                        # the 83 -> 80 C hold in the dynamic warm tier.
+                        read_sys_var "$watch_perf_state" watch_profile
+                        case $watch_profile in
+                            *:minimal:*|*:ultra:*) perf_changed=1 ;;
+                            *:performance:*|*:boost:*)
+                                if [ "$last_band" = unknown ] || [ "$_rt_band" = unknown ]; then
+                                    perf_changed=1
+                                fi ;;
+                        esac
                     fi
+                    last_band=$_rt_band
+                fi
+                if [ -n "$perf_changed" ] && [ -x "$perf_tune" ]; then
+                    "$perf_tune" --if-changed >/dev/null 2>&1 || :
                 fi
             elif [ -n "$token" ]; then
                 if [ "$token" != "$seen" ]; then
@@ -1347,89 +1420,51 @@ pre|settings)
                 k = skip(k+2)
                 if (tok[k] == ",") k++
             }
-            function member(i, key,    k) {
-                if (tok[i] != "{") return 0
-                for (k = i + 1; k <= nt && tok[k] != "}";) {
-                    if (tok[k] == "\"" key "\"" && tok[k+1] == ":") return k+2
-                    k = skip(k+2)
-                    if (tok[k] == ",") k++
-                }
-                return 0
-            }
-            function add_edit(ln, col, del, ins) {
-                ne++
-                eline[ne] = ln; ecol[ne] = col; edel[ne] = del; eins[ne] = ins
-            }
-            {
-                a[NR] = $0
-                s = $0
-                len = length(s)
-                p = 1
-                while (p <= len) {
-                    w = substr(s, p, 256)
-                    if (!match(w, /[^ \t\r]/)) { p += length(w); continue }
-                    p += RSTART - 1
-                    c = substr(w, RSTART, 1)
-                    start = p
-                    if (index("[]{}:,", c)) {
-                        p++
-                    } else if (c == "\"") {
-                        q = p + 1
-                        while (q <= len) {
-                            chunk = substr(s, q, 256)
-                            k = index(chunk, "\"")
-                            if (!k) { q += length(chunk); continue }
-                            bs = 0
-                            qp = q + k - 2
-                            while (qp > start && substr(s, qp, 1) == "\\") { bs++; qp-- }
-                            q += k
-                            if (bs % 2 == 0) break
-                        }
-                        p = q
-                    } else {
-                        p++
-                        while (p <= len) {
-                            ch = substr(s, p, 1)
-                            if (ch == " " || ch == "\t" || ch == "\r" || index("[]{}:,", ch)) break
-                            p++
-                        }
+            return 0
+        }
+        function add_edit(ln, col, del, ins) {
+            ne++
+            eline[ne] = ln; ecol[ne] = col; edel[ne] = del; eins[ne] = ins
+        }
+        {
+            a[NR] = $0
+            s = $0
+            len = length(s)
+            p = 1
+            while (p <= len) {
+                w = substr(s, p, 256)
+                if (!match(w, /[^ \t\r]/)) { p += length(w); continue }
+                p += RSTART - 1
+                c = substr(w, RSTART, 1)
+                start = p
+                if (index("[]{}:,", c)) {
+                    p++
+                } else if (c == "\"") {
+                    q = p + 1
+                    while (q <= len) {
+                        chunk = substr(s, q, 256)
+                        k = index(chunk, "\"")
+                        if (!k) { q += length(chunk); continue }
+                        bs = 0
+                        qp = q + k - 2
+                        while (qp > start && substr(s, qp, 1) == "\\") { bs++; qp-- }
+                        q += k
+                        if (bs % 2 == 0) break
                     }
-                    tok[++nt] = substr(s, start, p - start)
-                    tline[nt] = NR
-                    tcol[nt] = start
-                    tsize[nt] = p - start
-                }
-            }
-            END {
-                gui = member(member(1,"data"),"GUI")
-                order = member(gui,"childorder"); children = member(gui,"children")
-                if (!gui || tok[order] != "[" || tok[children] != "{") exit 1
-                found = 0
-                end_order = skip(order) - 1
-                for (i = order+1; i < end_order; i++)
-                    if (tok[i] == "\"SoundSwitchViewEnabled\"") { found = 1; break }
-                lighting = member(children,"SoundSwitchViewEnabled")
-                if (lighting) {
-                    value = member(lighting,"state")
-                    if (!value || tok[value] !~ /^(true|false)$/) exit 1
-                    if (found && tok[value] == state) exit 3
-                    if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
-                    if (tok[value] != state) add_edit(tline[value], tcol[value], tsize[value], state)
+                    p = q
                 } else {
-                    if (!found) add_edit(tline[order], tcol[order]+1, 0, "\"SoundSwitchViewEnabled\"" (tok[order+1] == "]" ? "" : ","))
-                    add_edit(tline[children], tcol[children]+1, 0, "\"SoundSwitchViewEnabled\":{\"state\":" state ",\"type\":1}" (tok[children+1] == "}" ? "" : ","))
+                    p++
+                    while (p <= len) {
+                        ch = substr(s, p, 1)
+                        if (ch == " " || ch == "\t" || ch == "\r" || index("[]{}:,", ch)) break
+                        p++
+                    }
                 }
-                if (ne == 2 && eline[1] == eline[2] && ecol[1] < ecol[2]) {
-                    tl=eline[1]; tc=ecol[1]; td=edel[1]; ti=eins[1]
-                    eline[1]=eline[2]; ecol[1]=ecol[2]; edel[1]=edel[2]; eins[1]=eins[2]
-                    eline[2]=tl; ecol[2]=tc; edel[2]=td; eins[2]=ti
-                }
-                for (e = 1; e <= ne; e++) {
-                    ln = eline[e]; col = ecol[e]; del = edel[e]; ins = eins[e]
-                    a[ln] = substr(a[ln], 1, col-1) ins substr(a[ln], col+del)
-                }
-                for (ln = 1; ln <= NR; ln++) print a[ln]
-            }' "$gui_state"
+                tok[++nt] = substr(s, start, p - start)
+                tline[nt] = NR
+                tcol[nt] = start
+                tsize[nt] = p - start
+            }
         }
         END {
             gui = member(member(1,"data"),"GUI")

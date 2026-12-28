@@ -6,6 +6,8 @@ int hook_test_engine;
 #define OA_SHADOW "/tmp/test-oa-replay/shadow-v3"
 #define OA_ENGINE_COPIES "/tmp/test-oa-replay/copies/"
 static char stems_bundle_file[4096], stems_bin_file[4096], stems_enginex_file[4096], stems_enginex_bin_file[4096];
+static char stems_settings_file[4096];
+#define STEMS_SETTINGS_PATH stems_settings_file
 static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of the dispatch test
 #define SC_RBS_ROOT test_stage_root
 #define STEMS_BUNDLE_PROCESSOR stems_bundle_file
@@ -20,6 +22,13 @@ static char test_stage_root[128]; // the rekordbox stage (rekordbox_stage.h) of 
 #include <float.h>
 
 static unsigned dsp_calls, dsp_seen_generation, dsp_seen_sampler_generation;
+
+static void write_stems_target(const char *target) {
+    FILE *f = fopen(stems_settings_file, "w");
+    assert(f);
+    if (target) assert(fprintf(f, "stems_target=%s\n", target) > 0);
+    assert(!fclose(f));
+}
 
 // Frames left in the ramp of one common tail; -1 if it has no slot yet.
 static int32_t chain_ramp(const void *common) {
@@ -332,6 +341,21 @@ static void test_dsp_hooks(void) {
         __atomic_store_n(&gain_enabled, 0, __ATOMIC_RELAXED);
         assert(master_calls == 3);
         puts("ARM airDeviceCallback (#58): displaced per-build prologue, 7-argument ABI, both stereo pairs limited to -0.1 dBFS only when on: PASS");
+        // #49: in the 4-deck layout Engine gets 8 outputs, the card's 4 first.
+        four_deck_pad_on = 1;
+        memset(buf, 0, sizeof buf);
+        assert(call((void *)0x11, (void *)0x22, 2, in, 4, out, 64) == 0x5a);
+        // Engine gets 8 scratch outputs; the role picks the deck on each of the card's pairs.
+        assert(master_seen_channels == 8 && buf[0][0] == 2.0f && buf[3][1] == -2.0f && four_deck_pad[7][1] == -2.0f);
+        four_deck_route[0] = 2, four_deck_route[1] = -1; // role 13 / 1 style: RCA B silent
+        memset(buf, 0, sizeof buf);
+        four_deck_pad[4][0] = 0; // deck 3, rewritten by the mock to 2.0
+        assert(call((void *)0x11, (void *)0x22, 2, in, 4, out, 64) == 0x5a);
+        assert(buf[0][0] == 2.0f && buf[2][0] == 0.0f && buf[3][1] == 0.0f);
+        four_deck_route[0] = 0, four_deck_route[1] = 1;
+        four_deck_pad_on = 0;
+        assert(call((void *)0x11, (void *)0x22, 2, in, 4, out, 64) == 0x5a && master_seen_channels == 4);
+        puts("ARM airDeviceCallback (#49): all 4 decks render, the role routes them to the card's pairs, only in the 4-deck layout: PASS");
     }
 
     unsigned char gate[0x200] = {0};
@@ -466,6 +490,7 @@ static void test_stems(void) {
     image[build->feature_true] = 1;
     prepare_stems_feature((uintptr_t)image, page);
     uint32_t *feature = (void *)(image + build->feature_object);
+    if (is_sclive) assert(build->output_eq_object);
     uint32_t *output_eq = build->output_eq_object ? (void *)(image + build->output_eq_object) : NULL;
     uint32_t *other = feature + 8;
     uint32_t false_ptr = (uint32_t)(uintptr_t)(image + (build->feature_true + 1));
@@ -514,8 +539,11 @@ static void test_config(void) {
     for (int model = 0; model < 6; model++) {
         uchar config[0x600], expected[0x600];
         memset(config, 0xa0 + model, sizeof config);
+        config[0x12e] = model & 1; // #166: NH and non-NH
         memcpy(expected, config, sizeof expected);
         for (size_t i = 0; i < 5; i++) expected[fields[i]] = i == 4 ? 0 : 1;
+        if (!strcmp(build->name, "5.4.0"))
+            expected[0x2b8] = 1; // gen1 only: hasStemsProcessorFactoryInstalled
         expected[0x54] = 1; // #152: Config.audio.hasStemsLevel
         expected[3] = 1; // Config.audio.hasBluetoothOutput: Engine's own A2DP source
         if (config[0x12e]) {
@@ -1273,6 +1301,9 @@ static void test_patch_files(const char *filename) {
     }
     assert(api);
     assert(api[55] == build->sqlite_exec && api[70] == build->sqlite_open && api[135] == build->sqlite_open_v2);
+    // Compare the dispatcher fixture with Engine's actual last_insert_rowid / step slots.
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(api[65] == 0x1e3abe8 && api[94] == 0x1f0eed8);
+    else assert(api[65] == 0x1dcc348 && api[94] == 0x1ea0638);
     assert(!memcmp(image + build->sqlite_exec, build->sqlite_prefix[0], 8));
     if (build->sqlite_opendb) {
         const uint32_t *open = (const void *)(image + build->sqlite_open);
@@ -1672,12 +1703,19 @@ static void test_stems_processor_prefers_enginex(void) {
     snprintf(stems_enginex_bin_file, sizeof stems_enginex_bin_file, "%s/enginex/bin/stems-processor", dir);
     snprintf(stems_bundle_file, sizeof stems_bundle_file, "%s/legacy/stems-processor", dir);
     snprintf(stems_bin_file, sizeof stems_bin_file, "%s/legacy/bin-stems-processor", dir);
+    snprintf(stems_settings_file, sizeof stems_settings_file, "%s/settings.conf", dir);
     const char *stock = "/usr/local/bin/stems-processor";
     assert(raw_access(stock, F_OK) != 0); // Run on the build host, never a deck.
     hook_test_engine = 1;
     FILE *f = fopen(stems_enginex_bin_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 0\n", f) >= 0 && !fclose(f) && !chmod(stems_enginex_bin_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // no compat link needed
+    static const char *const targets[] = {"official", "auto", "lan", "server", "local"};
+    for (size_t i = 1; i < sizeof targets / sizeof *targets; i++) {
+        write_stems_target(targets[i]);
+        assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file));
+    }
+    write_stems_target("official");
     f = fopen(stems_bundle_file, "w");
     assert(f && fputs("#!/bin/sh\nexit 1\n", f) >= 0 && !fclose(f) && !chmod(stems_bundle_file, 0755));
     assert(!strcmp(stems_processor_path(stock), stems_enginex_bin_file)); // and it wins over a legacy copy
@@ -1685,7 +1723,8 @@ static void test_stems_processor_prefers_enginex(void) {
     assert(!strcmp(stems_processor_path(stock), stems_bundle_file)); // a deck not migrated yet
     assert(!unlink(stems_bundle_file));
     hook_test_engine = 0;
-    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = 0;
+    unlink(stems_settings_file);
+    stems_enginex_file[0] = stems_enginex_bin_file[0] = stems_bundle_file[0] = stems_bin_file[0] = stems_settings_file[0] = 0;
     assert(snprintf(p, sizeof p, "%s/enginex/bin", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/enginex", dir) > 0 && !rmdir(p));
     assert(snprintf(p, sizeof p, "%s/legacy", dir) > 0 && !rmdir(p) && !rmdir(dir));
@@ -1912,24 +1951,28 @@ static char *rec_stream_image(const char *filename, size_t *len) {
 static void test_rec_stream(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = rec_stream_image(filename, &len);
-    size_t first = build->edit_count, count = 0;
+    size_t sites[8], count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
-        if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count);
+        if (build->edits[i].group == EDIT_REC_STREAM) {
+            assert(count < sizeof sites / sizeof *sites);
+            sites[count++] = i;
+        }
+    // More edit groups now follow recording. The eight sites must still be contiguous.
+    assert(count == 8 && sites[7] == sites[0] + 7);
     // Exact replacement instructions (A32): nop / mov rX, #0 / branch to the loop tail.
     const uint32_t want[8] = {0xe320f000, 0xe3a07000, 0xe3a07000, 0xe3a03000, 0xe3a03000, 0, 0xe320f000, 0xe320f000};
     for (size_t k = 0; k < 8; k++) {
-        const struct engine_edit *e = &build->edits[first + k];
+        const struct engine_edit *e = &build->edits[sites[k]];
         assert(edit_state((uintptr_t)image, e) == 1); // stock bytes on the real binary
         uint32_t ins; memcpy(&ins, e->replacement, 4);
         if (k != 5) assert(ins == want[k]);
     }
     // Recorder guard: the conditional branch becomes unconditional, same target.
     uint32_t cond, uncond;
-    memcpy(&cond, build->edits[first + 5].expected, 4); memcpy(&uncond, build->edits[first + 5].replacement, 4);
+    memcpy(&cond, build->edits[sites[5]].expected, 4); memcpy(&uncond, build->edits[sites[5]].replacement, 4);
     assert((cond & 0xf0000000) == 0x00000000 && (uncond & 0xf0000000) == 0xe0000000 && (cond & 0x0fffffff) == (uncond & 0x0fffffff));
     // The adjacent PlaylistDeck/PlayState read (+0xf2) stays stock.
-    uint32_t pdeck; memcpy(&pdeck, image + build->edits[first + 4].offset - 4, 4);
+    uint32_t pdeck; memcpy(&pdeck, image + build->edits[sites[4]].offset - 4, 4);
     assert(pdeck == 0xe5d720f2);
     munmap(image, len);
 
@@ -1939,19 +1982,21 @@ static void test_rec_stream(const char *filename) {
     product_code_path = code_path;
     const struct { const char *board; int corrupt, patched; } cases[] = {
         {"JP07", 0, 0}, {"JP08", 0, 0}, {"JP13", 0, 0}, {"JP14", 0, 0},
-        {"JC11", 0, 1}, {"JC16", 0, 1}, {"NH08", 0, 1}, {"NH08S", 0, 1}, {"NH10", 0, 1}, {"JP11", 0, 1}, {"JP21", 0, 1}, {"JC11", 1, 0}};
+        {"JC11", 0, 1}, {"JC16", 0, 1}, {"NH08", 0, 1}, {"NH08S", 0, 1}, {"NH10", 0, 1}, {"JP11", 0, 1}, {"JP21", 0, 1}, {"JC11", 1, 0},
+        {"JC11S", 0, 1}, {"JC11S", 1, 0}};
     for (size_t c = 0; c < sizeof cases / sizeof *cases; c++) {
         FILE *f = fopen(code_path, "w");
         assert(f && fputs(cases[c].board, f) >= 0 && !fclose(f));
         image = rec_stream_image(filename, &len);
-        if (cases[c].corrupt) image[build->edits[first + 7].offset] ^= 0xff;
+        if (cases[c].corrupt) image[build->edits[sites[7]].offset] ^= 0xff;
         const char *board = cases[c].board;
         // First generation (5.4.0): the counts of release-gate.sh. SC LIVE 4 build (5.4.0-sclive4): the counts of
-        // release-gate-gen2.sh (JP21 has the 3 AUX sites; NH08S / NH10 have none but the 2 board-gated Mixstream sites).
+        // release-gate-gen2.sh (JC11S / JP21 have the 3 AUX sites; NH08S / NH10 have none but the 2 board-gated Mixstream sites).
         int gate = !cases[c].corrupt && (!strcmp(build->name, "5.4.0") ?
             (!strcmp(board, "JP07") || !strcmp(board, "JP13") || !strcmp(board, "JC11") || !strcmp(board, "NH08")) :
-            !strcmp(build->name, "5.4.0-sclive4") && (!strcmp(board, "JP21") || !strcmp(board, "NH08S") || !strcmp(board, "NH10")));
+            !strcmp(build->name, "5.4.0-sclive4") && (!strcmp(board, "JP21") || !strcmp(board, "JC11S") || !strcmp(board, "NH08S") || !strcmp(board, "NH10")));
         if (gate) {
+            prepare_aux((uintptr_t)image, page);
             prepare_config((uintptr_t)image, page);
             prepare_reverb_time((uintptr_t)image, page);
             prepare_input_wait((uintptr_t)image, page);
@@ -1962,7 +2007,7 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? (!strcmp(board, "JP21") ? 36 : 35) :
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? ((!strcmp(board, "JP21") || !strcmp(board, "JC11S")) ? 36 : 35) :
                             (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 34 : 22));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
@@ -1970,18 +2015,18 @@ static void test_rec_stream(const char *filename) {
         }
         apply_engine_edits((uintptr_t)image, page); // idempotent
         for (size_t k = 0; k < 8; k++) {
-            int st = edit_state((uintptr_t)image, &build->edits[first + k]);
+            int st = edit_state((uintptr_t)image, &build->edits[sites[k]]);
             if (cases[c].corrupt && k == 7) assert(st == 0);
             else assert(st == (cases[c].patched ? 2 : 1));
         }
-        // The rest of the table is unaffected: the gateway edit still applies.
-        for (size_t i = 0; i < first; i++)
+        // The rest of the table is unaffected by the board: the gateway edit still applies.
+        for (size_t i = 0; i < build->edit_count; i++)
             if (build->edits[i].group == EDIT_GATEWAY) assert(edit_state((uintptr_t)image, &build->edits[i]) == 2);
         munmap(image, len);
     }
     product_code_path = saved;
     unlink(code_path);
-    printf("#206 recording with streaming tracks (%s): 8 sites stock->patched on PRIME 4+, none on a 1-site mismatch: PASS\n", build->name);
+    printf("#206 recording with streaming tracks (%s): 8 sites stock->patched on all-in-ones, untouched on JP07/JP08/JP13/JP14, none on a 1-site mismatch: PASS\n", build->name);
 }
 
 // #336 S17: multi-unit Instant Double remote TrackLength handling.
@@ -2277,16 +2322,25 @@ static int drive_load(sqlite_bind_int64_fn entry, const char *dir) {
     return drive_load_kind(entry, NULL, dir, 0);
 }
 
-static void test_analysis_dispatch(const char *off, int gateway, int stage) {
-    enum { lock = 0x1ef4100, prepare = 0x1ef4614, close_v2 = 0x1ec0ad4, filename = 0x1e4fd74,
-           bind = 0x1e7eb70, bind_int = 0x1e7ec08, bind_text = 0x1e7ea1c, db_handle = 0x1e391f0, sql_text = 0x1e39280,
-           step = 0x1f0eed8, last_insert = 0x1e3ac48, size = 0x2e00000 };
+static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage, int jc11s) {
+    // Exercise both the player's peer + offline path and PRIME 4+'s offline-only path.
+    const char *profile = jc11s ? "5.4.0-sclive4" : "5.4.0";
+    const uint32_t lock = jc11s ? 0x1ef4100 : 0x1e85860, prepare = jc11s ? 0x1ef4614 : 0x1e85d74,
+        close_v2 = jc11s ? 0x1ec0ad4 : 0x1e52234, filename = jc11s ? 0x1e4fd74 : 0x1de14d4,
+        bind = jc11s ? 0x1e7eb70 : 0x1e102d0, bind_int = jc11s ? 0x1e7ec08 : 0x1e10368,
+        bind_text = jc11s ? 0x1e7ea1c : 0x1e1017c, db_handle = jc11s ? 0x1e391f0 : 0x1dca950,
+        sql_text = jc11s ? 0x1e39280 : 0x1dca9e0, step = jc11s ? 0x1f0eed8 : 0x1ea0638,
+        last_insert = jc11s ? 0x1e3abe8 : 0x1dcc348;
+    // The Gen-1 player-only sites must remain untouched for JC11S, even with four-deck on.
+    enum { analyze = 0xf15130, load = 0xe268c0, queue_loaded = 0xb652d0, loaded_slot = 0x2cec620,
+           loaded_fn = 0xefdfcc, size = 0x2e00000 };
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uintptr_t base = (uintptr_t)image;
-    select_build(&engine_builds[0]);
-    assert(!strcmp(build->name, "5.4.0-sclive4"));
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
+        if (!strcmp(engine_builds[i].name, profile)) select_build(&engine_builds[i]);
+    assert(build && !strcmp(build->name, profile));
     uint32_t *api = (void *)(base + build->sqlite_api);
     api[116] = base + prepare; api[179] = base + close_v2; api[180] = base + filename;
     api[5] = base + bind; api[4] = base + bind_int; api[10] = base + bind_text; api[49] = base + db_handle; api[153] = base + sql_text;
@@ -2295,10 +2349,16 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
     const uint32_t db_code[] = {0xe3500000, 0x15900000, 0xe12fff1e};
     const uint32_t sql_code[] = {0xe3500000, 0x159000d0, 0xe12fff1e};
     const uint32_t step_code[] = {0xe59f3d88, 0xe16d42f4};
+    const uint32_t load_code[] = {0xebffbd5f, 0xe1a01005, 0xe1a00007, 0xe12fff36};
+    const uint32_t queue_loaded_code[] = {0xe59330d8, 0xe12fff33};
     memcpy(image + lock, lock_code, sizeof lock_code);
+    memcpy(image + analyze, lock_code, sizeof lock_code);
     memcpy(image + db_handle, db_code, sizeof db_code);
     memcpy(image + sql_text, sql_code, sizeof sql_code);
     memcpy(image + step, step_code, sizeof step_code);
+    memcpy(image + load, load_code, sizeof load_code);
+    memcpy(image + queue_loaded, queue_loaded_code, sizeof queue_loaded_code);
+    *(uintptr_t *)(image + loaded_slot) = base + loaded_fn;
     *(uint32_t *)(image + prepare + 0x1c) = 0xeb000000u | (((uint32_t)(lock - prepare - 0x1c - 8) >> 2) & 0xffffffu);
     uint32_t *short_bind = (void *)(image + bind_int);
     short_bind[0] = 0xe1a03fc2;
@@ -2312,25 +2372,29 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
     assert(!mprotect((void *)((base + bind_text) & ~(page - 1)), page, PROT_READ | PROT_EXEC));
     __builtin___clear_cache(image + bind_text, image + bind + sizeof bind_code + 8);
 
-    char dir[] = "/tmp/enginex-dispatch-XXXXXX", board[128], loading[128], rbx[128], library[128], conf[128], history[64];
+    char dir[] = "/tmp/enginex-dispatch-XXXXXX", board[128], loading[128], rbx[128], peer[128], sidecar[128], library[128], conf[128], history[64];
     char offline[128], offline_album[128], offline_sidecar[160];
     assert(mkdtemp(dir));
     snprintf(test_stage_root, sizeof test_stage_root, "%s/stage", dir);
     snprintf(board, sizeof board, "%s/board", dir);
     snprintf(loading, sizeof loading, "%s/.loading", dir);
     snprintf(rbx, sizeof rbx, "%s/712.bin", dir);
+    snprintf(peer, sizeof peer, "%s/peer-a", dir);
+    snprintf(sidecar, sizeof sidecar, "%s/peer-a/track.wav.analysis", dir);
     snprintf(library, sizeof library, "%s/m.db", dir);
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
     snprintf(history, sizeof history, "%s/history", dir);
+    assert(!mkdir(peer, 0700));
     snprintf(offline, sizeof offline, "%s/Offline", dir);
     snprintf(offline_album, sizeof offline_album, "%s/Offline/spotify-x", dir);
     snprintf(offline_sidecar, sizeof offline_sidecar, "%s/Offline/spotify-x/t.flac.analysis", dir);
     assert(!mkdir(offline, 0700) && !mkdir(offline_album, 0700));
     sc_offline_root = offline;
     static const char data[] = "RBXA1" "\5\0\0\0" "track" "\5\0\0\0" "waves" "\5\0\0\0" "beats" "\1\0\0\0" "c" "\0\0\0\0";
-    analysis_file(board, "JC11S", 5);
+    analysis_file(board, jc11s ? "JC11S" : "JP07", jc11s ? 5 : 4);
     analysis_file(loading, "", 0);
     analysis_file(rbx, data, sizeof data - 1);
+    analysis_file(sidecar, data, sizeof data - 1);
     analysis_file(offline_sidecar, data, sizeof data - 1);
     if (*off) analysis_file(conf, off, strlen(off));
     hf_path = conf;
@@ -2343,16 +2407,23 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
 
     install_rekordbox_analysis(base, page);
     assert(!!rbx_prepare_original == gateway);
-    assert(!!rbx_bind_original == (gateway || stage));
+    assert(!!rbx_bind_original == (gateway || shadow || stage));
     assert(!!rbx_bind_text_original == stage);
     assert((memcmp(image + lock, lock_code, sizeof lock_code) != 0) == gateway);
     install_shadow_analysis(base, page);
-    assert(shadow_analysis_enabled == gateway);
-    assert((memcmp(image + step, step_code, sizeof step_code) != 0) == gateway);
-    if (gateway || stage) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
+    // Offline Library copies fill with the gateway alone; peer copies need four-deck.
+    assert(shadow_analysis_enabled == (shadow || gateway));
+    assert((memcmp(image + step, step_code, sizeof step_code) != 0) == (shadow || gateway));
+    assert((memcmp(image + analyze, lock_code, sizeof lock_code) != 0) == shadow);
+    assert((*(uintptr_t *)(image + loaded_slot) == (uintptr_t)shadow_loaded_on_deck) == shadow);
+    assert((*(uintptr_t *)(image + loaded_slot) == base + loaded_fn) == !shadow);
+    if (gateway || shadow || stage) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
     else assert(!memcmp(image + bind, bind_code, sizeof bind_code));
     if (stage) assert(((const uint32_t *)(base + bind_text))[1] == (uintptr_t)rbx_bind_text);
     else assert(!memcmp(image + bind_text, bind_text_code, sizeof bind_text_code));
+    // The stock consumers use the prepared statement's SQLite handle and SQL.
+    // Use libsqlite adapters for the test statements while keeping the patched
+    // entry and its original bind trampoline in the path.
     rbx_statement_sql = analysis_sql;
     rbx_statement_db = analysis_db;
     rbx_sqlite.filename = shadow_sqlite.filename = analysis_filename;
@@ -2364,15 +2435,58 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
         "CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY,trackData BLOB,overviewWaveFormData BLOB,"
         "beatData BLOB,quickCues BLOB,loops BLOB,thirdPartySourceId INTEGER,activeOnLoadLoops INTEGER);"
         "INSERT INTO Track(id,uri,label,path) VALUES(1,'streaming://TIDAL/Track/712','rekordbox [Test]',''),"
-        "(3,'','','" SC_OFFLINE_REL "spotify-x/t.flac');"
-        "INSERT INTO PerformanceData(trackId) VALUES(1),(3);", NULL, NULL, NULL) == SQLITE_OK);
+        "(2,'','','" SC_SHADOW_REL "peer-a/track.wav'),(3,'','','" SC_OFFLINE_REL "spotify-x/t.flac');"
+        "INSERT INTO PerformanceData(trackId) VALUES(1),(2),(3);", NULL, NULL, NULL) == SQLITE_OK);
     sqlite_bind_int64_fn entry = (void *)(base + bind);
     const char *shadow_read = SC_SHADOW_TRACK_READ "t.isAnalyzed FROM Track AS t WHERE t.id = ?";
+    analysis_bind(entry, db, SC_RBX_ANALYSIS_SELECT "?", 2);
+    assert(pragma(db, "SELECT count(*) FROM PerformanceData WHERE trackData IS NOT NULL") == 0);
+    // Engine can snapshot isAnalyzed on the Track read before it binds the
+    // PerformanceData statement. The late rekordbox payload must be usable here.
     analysis_bind(entry, db, shadow_read, 1);
     assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 1") == gateway);
     assert(pragma(db, "SELECT count(*) FROM PerformanceData WHERE trackData IS NOT NULL") == gateway);
+    analysis_bind(entry, db, shadow_read, 2);
+    assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 2") == shadow);
+    assert(pragma(db, "SELECT count(*) FROM PerformanceData WHERE trackData IS NOT NULL") == gateway + shadow);
     analysis_bind(entry, db, shadow_read, 3);
-    assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 3") == gateway);
+    assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 3") == (gateway || shadow));
+    if (shadow) {
+        char regrid_marker[160], regrid_run[160], perf_file[160];
+        snprintf(regrid_marker, sizeof regrid_marker, "%s/peer-a/track.wav.perf.regrid", dir);
+        snprintf(regrid_run, sizeof regrid_run, "%s/peer-a/track.wav.perf.regrid.run", dir);
+        snprintf(perf_file, sizeof perf_file, "%s/peer-a/track.wav.perf", dir);
+        analysis_file(regrid_marker, "g2", 2);
+        unsigned char fake_ltd[0xd0] = {0};
+        fake_ltd[0xc8] = 1;
+        // Non-AnalysisQueue callers see the real loaded state and leave .perf.regrid untouched.
+        assert(shadow_loaded_on_deck(fake_ltd) == 1);
+        assert(access(regrid_marker, F_OK) == 0 && !unlink(regrid_marker));
+        // Armed regrid without a valid .perf refuses to clear isAnalyzed (fail-closed).
+        analysis_file(regrid_run, "g2", 2);
+        shadow_regrid_queued = 1;
+        analysis_bind(entry, db, shadow_read, 2);
+        assert(shadow_regrid_queued == 0);
+        assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 2") == 1);
+        // With a valid EXPF v1 .perf present, armed regrid clears isAnalyzed so AnalysisQueue replays the new grid.
+        {
+            FILE *pf = fopen(perf_file, "wb");
+            assert(pf);
+            uint32_t ver = 1, lt = 20, lb = 4, lo = 27;
+            double bpm = 128.0;
+            unsigned char z[32] = {0};
+            assert(fwrite("EXPF", 1, 4, pf) == 4 && fwrite(&ver, 4, 1, pf) == 1 && fwrite(&bpm, 8, 1, pf) == 1);
+            assert(fwrite(&lt, 4, 1, pf) == 1 && fwrite(z, 1, lt, pf) == lt);
+            assert(fwrite(&lb, 4, 1, pf) == 1 && fwrite(z, 1, lb, pf) == lb);
+            assert(fwrite(&lo, 4, 1, pf) == 1 && fwrite(z, 1, lo, pf) == lo);
+            fclose(pf);
+        }
+        shadow_regrid_queued = 1;
+        analysis_bind(entry, db, shadow_read, 2);
+        assert(shadow_regrid_queued == 0);
+        assert(pragma(db, "SELECT isAnalyzed FROM Track WHERE id = 2") == 0);
+        assert(!unlink(perf_file) && !unlink(regrid_run));
+    }
     assert(sqlite3_close(db) == SQLITE_OK);
     // A staged rekordbox stick row is filled at its load (by id or by path, slot 1 or 2) only with rb-bridge on.
     assert(drive_load(entry, dir) == stage);
@@ -2384,7 +2498,7 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
         assert(!unlink(saved));
         snprintf(saved, sizeof saved, "%s/712-1-quickCues", history);
         assert(!unlink(saved));
-        snprintf(saved, sizeof saved, "%s/712-1-unmarked", history);
+        snprintf(saved, sizeof saved, "%s/712-1-unmarked", history); // the fill's own record
         assert(!unlink(saved) && !rmdir(history));
     }
     if (*off) assert(!unlink(conf));
@@ -2392,9 +2506,9 @@ static void test_analysis_dispatch(const char *off, int gateway, int stage) {
     snprintf(rowmap, sizeof rowmap, "%s/rowmap", dir);
     unlink(rowmap);
     assert(!unlink(offline_sidecar) && !rmdir(offline_album) && !rmdir(offline));
-    assert(!unlink(library) && !unlink(rbx) && !unlink(loading) && !unlink(board) && !rmdir(dir));
+    assert(!unlink(library) && !unlink(sidecar) && !rmdir(peer) && !unlink(rbx) && !unlink(loading) && !unlink(board) && !rmdir(dir));
     assert(!munmap(image, size));
-    printf("Installed SQLite bind dispatcher isolates rekordbox, the stage fill and offline (off: %s): PASS\n", *off ? off : "none");
+    printf("Installed SQLite bind dispatcher isolates rekordbox, the stage fill and shadow (%s, off: %s): PASS\n", profile, *off ? off : "none");
 }
 
 static void *mock_aq_posted_obj;
@@ -2951,8 +3065,12 @@ static void test_stream_ov_swap_sclive4(void) {
     char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED);
     uintptr_t base = (uintptr_t)image;
-    select_build(&engine_builds[0]);
-    assert(!strcmp(build->name, "5.4.0-sclive4"));
+    const struct engine_build *selected = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) { selected = &engine_builds[i]; break; }
+    }
+    assert(selected != NULL);
+    select_build(selected);
     char dir[] = "/tmp/stov-scl4-XXXXXX";
     assert(mkdtemp(dir));
     char conf[160], dldir[160], settings[160];
@@ -3016,6 +3134,61 @@ static void test_stream_ov_swap_sclive4(void) {
     rmdir(dldir); rmdir(dir);
     assert(!munmap(image, size));
     printf("Native stream overview progressive swap (5.4.0-sclive4): PASS\n");
+}
+
+static void test_shadow_regrid_fail_closed_gates(int fault) {
+    enum { add_tracks = 0xb568a4, vtable = 0x2cdb3d4,
+           meta_fn = 0x9737a8, dtor_d1 = 0x97cfac, dtor_d0 = 0x97d290,
+           event_plt = 0x16c84c, connect_plt = 0x16c888, size = 0x2e00000 };
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char *image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(image != MAP_FAILED);
+    uintptr_t base = (uintptr_t)image;
+    const struct engine_build *selected = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) {
+        if (!strcmp(engine_builds[i].name, "5.4.0")) { selected = &engine_builds[i]; break; }
+    }
+    assert(selected != NULL);
+    select_build(selected);
+    char dir[] = "/tmp/regrid-gate-XXXXXX";
+    assert(mkdtemp(dir));
+    char board[128], conf[128], sock[128];
+    snprintf(board, sizeof board, "%s/compatible", dir);
+    snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
+    snprintf(sock, sizeof sock, "%s/regrid.sock", dir);
+    analysis_file(board, fault == 5 ? "AZ01" : "JP07", 4);
+    hf_path = conf;
+    hf_reload();
+    product_code_path = board;
+    shadow_regrid_sock_path = sock;
+    const uint32_t add_prefix[] = {0xe16d42f4, 0xe1cd81f0};
+    memcpy(image + add_tracks, add_prefix, sizeof add_prefix);
+    *(uintptr_t *)(image + vtable + 0x00) = base + meta_fn;
+    *(uintptr_t *)(image + vtable + 0x0c) = base + dtor_d1;
+    *(uintptr_t *)(image + vtable + 0x10) = base + dtor_d0;
+    *(uintptr_t *)(image + vtable + 0x14) = base + event_plt;
+    *(uintptr_t *)(image + vtable + 0x28) = base + connect_plt;
+    shadow_post_event = mock_post_event;
+    shadow_qevent_ctor = fault == 3 ? mock_qevent_ctor_bad_offset
+                       : fault == 4 ? mock_qevent_ctor_too_big : mock_qevent_ctor;
+    shadow_qevent_dtor = mock_qevent_dtor;
+    shadow_qevent_reg = mock_qevent_reg;
+    shadow_op_new = mock_op_new;
+    shadow_qobj_event_sym = (void *)(uintptr_t)mock_aq_event_orig;
+    shadow_qobj_connect_sym = (void *)(uintptr_t)mock_aq_connect_orig;
+    if (fault == 1) *(uintptr_t *)(image + vtable + 0x00) ^= 4;
+    if (fault == 2) memset(image + add_tracks, 0, sizeof add_prefix);
+    assert(install_shadow_regrid(base, page) == 0);
+    assert(shadow_regrid_enabled == 0);
+    assert(access(sock, F_OK) != 0);
+    if (fault != 1) assert(*(uintptr_t *)(image + vtable + 0x00) == base + meta_fn);
+    assert(*(uintptr_t *)(image + vtable + 0x0c) == base + dtor_d1);
+    assert(*(uintptr_t *)(image + vtable + 0x10) == base + dtor_d0);
+    assert(*(uintptr_t *)(image + vtable + 0x14) == base + event_plt);
+    assert(*(uintptr_t *)(image + vtable + 0x28) == base + connect_plt);
+    assert(!unlink(board) && !rmdir(dir));
+    assert(!munmap(image, size));
+    printf("Native AnalysisQueue regrid fail-closed gate (fault %d): PASS\n", fault);
 }
 
 // #346 review proof (Finding 1) + oa_replay choke point: missing or corrupt .perf
@@ -3303,14 +3476,46 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_rekordbox_rows_site(argv[i]); }
     // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
     // it is left as Engine has it.
-    static const struct { const char *off; int gateway, stage; } cases[] = {
-        {"", 1, 1}, {"gateway", 0, 1}, {"rb-bridge", 1, 0}, {"gateway,rb-bridge", 0, 0},
+    static const struct { const char *off; int gateway, shadow, stage; } cases[] = {
+        {"", 1, 1, 1}, {"gateway", 0, 1, 1}, {"four-deck", 1, 0, 1}, {"gateway,four-deck", 0, 0, 1},
+        {"rb-bridge", 1, 1, 0}, {"gateway,rb-bridge", 0, 1, 0}, {"four-deck,rb-bridge", 1, 0, 0},
+        {"gateway,four-deck,rb-bridge", 0, 0, 0},
     };
-    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+    for (int jc11s = 0; jc11s <= 1; jc11s++) {
+        for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+            fflush(NULL);
+            pid_t child = fork(); assert(child >= 0);
+            if (!child) {
+                test_analysis_dispatch(cases[i].off, cases[i].gateway, jc11s ? 0 : cases[i].shadow, cases[i].stage, jc11s);
+                exit(0);
+            }
+            int status;
+            assert(waitpid(child, &status, 0) == child);
+            assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+    }
+    static const struct { const char *build_name; const char *off; int enabled; } regrid_cases[] = {
+        {"5.4.0", "", 1},
+        {"5.4.0", "four-deck", 0},
+        {"5.4.0", "rb-bridge", 0},
+        {"5.4.0-sclive4", "", 0},
+    };
+    for (size_t i = 0; i < sizeof regrid_cases / sizeof *regrid_cases; i++) {
         fflush(NULL);
         pid_t child = fork(); assert(child >= 0);
         if (!child) {
-            test_analysis_dispatch(cases[i].off, cases[i].gateway, cases[i].stage);
+            test_shadow_regrid_native(regrid_cases[i].build_name, regrid_cases[i].off, regrid_cases[i].enabled);
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    for (int fault = 1; fault <= 5; fault++) {
+        fflush(NULL);
+        pid_t child = fork(); assert(child >= 0);
+        if (!child) {
+            test_shadow_regrid_fail_closed_gates(fault);
             exit(0);
         }
         int status;
@@ -3318,6 +3523,23 @@ int main(int argc, char **argv) {
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
     test_shadow_regrid_missing_perf_fallback();
+    const struct { const char *build_name; const char *off; int enabled; } stov_cases[] = {
+        {"5.4.0", "", 1},
+        {"5.4.0", "four-deck\nrb-bridge\n", 1},
+        {"5.4.0", "gateway", 0},
+        {"5.4.0-sclive4", "", 0},
+    };
+    for (size_t i = 0; i < sizeof stov_cases / sizeof *stov_cases; i++) {
+        fflush(NULL);
+        pid_t child = fork(); assert(child >= 0);
+        if (!child) {
+            test_stream_ov_live_replay_native(stov_cases[i].build_name, stov_cases[i].off, stov_cases[i].enabled);
+            exit(0);
+        }
+        int status;
+        assert(waitpid(child, &status, 0) == child);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
     {
         fflush(NULL);
         pid_t child = fork(); assert(child >= 0);

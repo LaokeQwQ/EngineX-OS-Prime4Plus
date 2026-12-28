@@ -382,11 +382,13 @@ const root = globalThis;
 const props = {};
 const mk = (overrides = {}) => Object.assign({ state: false, value: 0, unnormalized: 0, string: "", index: 0 }, overrides);
 function scTr(path) { return props[path] || (props[path] = mk()); }
+root.scTr = scTr; // QML calls through the root as well as by name.
 const Planck = { getProperty: path => ({ translator: scTr(path) }) };
 const pm = { enabled: true, active: true, isAligned: false, phaseOffset: 0.20 };
 const PlanckGUI = { views: { getPhaseMeter: d => (d === 1 ? pm : null) } };
 
-var scLineMask = 0, scConsoleLine = false, scConsoleAsked = false, scShareLive = false, scShareAsked = false;
+var scFourDeckRole = "", scPlayer = false, scShadowCdjMaster = false;
+var scLineMask = 0, scConsoleLine = true, scConsoleAsked = true, scShareLive = false, scShareAsked = false;
 var scShadowDisplayOnly = false, scShadowDebug = false, scShadowLead = 0, scShadowActiveDeck = 0;
 var scShadowMineRole = "", scShadowMine = [], scShadowOwn = [], scShadowSent = [], scShadowPrev = {}, scShadowSampleSpare = {};
 var scShadowDeckProperties = {}, scShadowCueCache = {}, scShadowTextAt = {}, scShadowAt = {}, scPhaseMeterKept = {};
@@ -462,7 +464,9 @@ assert.strictEqual(scShadowTickTimer.interval, 80, "steady drift must not wake 4
 
 // 2. Small off-trend jog nudge (-0.04 beats, < 15 ms lineMs threshold) posts within <= 160 ms, not 500 ms.
 // Advance right after a heartbeat so a 500 ms-only sender would wait ~420 ms more.
+const waitStarted = now;
 while (now - scShadowPostAt >= 160) {
+    assert(now - waitStarted < 640, "missing sender heartbeat before nudge");
     now += 80; posSamples += 80 * 48;
     scTr("/Engine/Deck2/Track/TrackPosition").unnormalized = posSamples;
     pm.phaseOffset += rate * 80 / 1000;

@@ -56,6 +56,8 @@ class LayoutNotesTest(unittest.TestCase):
         switch = view.index('text: "Beat Jump Pad Bank"')
         players = note(view, PLAYERS)
         self.assertTrue(players, "the Beat Jump note is missing")
+        mixstream = note(view, MIXSTREAM)
+        self.assertTrue(mixstream, "the Mixstream note is missing")
         # Directly under the switch, before the next row of the page.
         nxt = view.index('text: "Hide Roll Triplets (1/4T, 1/2T)"')
         self.assertLess(switch, view.index(players), "note above its switch")

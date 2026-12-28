@@ -1219,8 +1219,15 @@ int main(void) {
         assert(sc_rbb_inspect_stmt(&st) == NULL);
 
         /* Now .rb-bridge-browse appears and Engine re-opens m.db (stick swap / late bridge):
-         * tbl_epoch advances and invalidates the stale negative cache entry for the exact same &st. */
+         * the shared drive generation advances and invalidates the stale negative cache entry for the exact same &st. */
         const char *late_idx = "RBB1 7f3c2a10-0000-4000-8000-000000000099\nT\t77\t180.000\t44100\t/PIONEER/USBANLZ/000/ANLZ0000.DAT\n";
+        write_file_all(nidx, late_idx, strlen(late_idx));
+        sc_rbb_note_path(nmdb);
+        assert(sc_rbb_column_int_hook(&st, 1) == 1);
+        assert(!unlink(nidx));
+        sc_rbb_note_path(nmdb);
+        assert(sc_rbb_column_int_hook(&st, 1) == 0);
+        assert(sc_rbb_inspect_stmt(&st) == NULL);
         write_file_all(nidx, late_idx, strlen(late_idx));
         sc_rbb_note_path(nmdb);
         assert(sc_rbb_column_int_hook(&st, 1) == 1);

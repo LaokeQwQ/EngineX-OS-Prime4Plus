@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +215,18 @@ const (
 	maxTrackedWriteClients = 64
 )
 
+var (
+	uiThemes       = []string{"stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"}
+	uiThemeAliases = map[string]string{
+		"club-oled":     "gothic-void",
+		"cyber-neon":    "cyber-booth",
+		"pioneer-pro":   "aurora-nebula",
+		"emerald-pulse": "aurora-nebula",
+		"crimson-booth": "sakura-night",
+	}
+	uiBootAnims = []string{"stock", "cyber", "vinyl", "minimal", "custom"}
+)
+
 // writeSeqTracker enforces monotonic per-client write ordering under the caller's write lock,
 // preventing a delayed or timed-out POST from overwriting a newer committed setting.
 type writeSeqTracker struct {
@@ -290,29 +303,32 @@ var (
 	// UI Scale presets: the QML mod scales the loaded UI live (EmbeddedMain uiLoader).
 	uiUIScales = []int{110, 105, 100, 95, 90, 85, 80, 75}
 	// Keep style order stable across upgrades. Engine names are accepted only for legacy clients.
-	uiPioneerFxModes      = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"}
-	uiColorFxEngines      = []string{"classic", "new"}
-	uiColorFxSlots        = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
-	uiPioneerFxOverrides  = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
-	uiGitHubMirrors       = []string{"auto", "gh-proxy", "off"}
-	uiImeModes            = []string{"native", "zh"}
-	uiShadowModes         = []string{"auto", "engine", "cdj"}
-	uiRbLibraryViews      = []string{"folders", "merged", "device", "onelibrary"}
-	uiFxTimeModes         = []string{"beats", "ms"}
-	uiFxSelectTimeouts    = []int{0, 1500, 3000, 5000, 8000}
-	uiFxKnobSteps         = []int{1, 2, 3, 4, 6}
-	uiFanModes            = []string{"auto", "cool", "quiet", "max"}
-	uiPerfProfiles        = []string{"balanced", "performance", "cool"}
-	uiReverbOffTails      = []string{"off", "5-8s", "8-12s", "follow"}
-	uiJogNudgeCurves      = []string{"stock", "cdj"}
-	uiStemsEqPasts        = []string{"louder", "only"}     // #541
-	uiStemsHomes          = []string{"library", "enginex"} // #545
-	uiStemsComputers      = []string{stemsComputersOne, stemsComputersAll}
-	uiJogNudgeMaxes       = []string{"100", "150", "200"}
-	uiSrcModes            = []string{"sinc", "cubic", "direct"}
-	uiTrackSounds         = []string{"clean", "stock"} // #464
-	uiPhonoModes          = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
-	uiMixstreamFxDefaults = []string{"Echo", "Flanger", "Delay", "Phaser"}
+	uiPioneerFxModes     = []string{"off", "spiral", "pitch_echo", "slip_roll", "dub_echo", "space", "filter", "jet", "crush", "echo", "noise", "pitch", "reverb", "sweep", "gate_comp", "auto_tune", "low_cut_echo", "mobius_saw"}
+	uiColorFxEngines     = []string{"classic", "new"}
+	uiColorFxSlots       = []string{"all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"}
+	uiPioneerFxOverrides = uiPioneerFxModes // a Sweep FX button's own style: off or one of the global styles
+	// Per-button Color FX matrix for PRIME 4+'s 4 physical Sweep FX buttons (Filter, Echo, Wash, Noise).
+	uiColorFxSlotStyleDefaults = []string{"stock", "stock", "stock", "stock"}
+	uiColorFxSlotStyles        = append([]string{"stock"}, uiPioneerFxModes[1:]...)
+	uiGitHubMirrors            = []string{"auto", "gh-proxy", "off"}
+	uiImeModes                 = []string{"native", "zh"}
+	uiShadowModes              = []string{"auto", "engine", "cdj"}
+	uiRbLibraryViews           = []string{"folders", "merged", "device", "onelibrary"}
+	uiFxTimeModes              = []string{"beats", "ms"}
+	uiFxSelectTimeouts         = []int{0, 1500, 3000, 5000, 8000}
+	uiFxKnobSteps              = []int{1, 2, 3, 4, 6}
+	uiFanModes                 = []string{"auto", "cool", "quiet", "max"}
+	uiPerfProfiles             = []string{"balanced", "performance", "cool"}
+	uiReverbOffTails           = []string{"off", "5-8s", "8-12s", "follow"}
+	uiJogNudgeCurves           = []string{"stock", "cdj"}
+	uiStemsEqPasts             = []string{"louder", "only"}     // #541
+	uiStemsHomes               = []string{"library", "enginex"} // #545
+	uiStemsComputers           = []string{stemsComputersOne, stemsComputersAll}
+	uiJogNudgeMaxes            = []string{"100", "150", "200"}
+	uiSrcModes                 = []string{"sinc", "cubic", "direct"}
+	uiTrackSounds              = []string{"clean", "stock"} // #464
+	uiPhonoModes               = []string{"line", "1.228v", "0.316v", "2mv", "5mv", "10mv", "20mv"}
+	uiMixstreamFxDefaults      = []string{"Echo", "Flanger", "Delay", "Phaser"}
 	// All 26 Engine Beat FX, spelled exactly as Engine's MainFxCollection names them (case-sensitive).
 	uiMixstreamFxChoices = []string{
 		"Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler",
@@ -767,7 +783,9 @@ type uiSettings struct {
 	ProfileLoadMode      string   `json:"profileLoadMode"`
 	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
-	StemsFX              bool     `json:"stemsFx"` // #511: the Stems pads' own echo-out effects (stems_fx=1, stem_fx.h; off by default)
+	StemsFX              bool     `json:"stemsFx"`      // #511: the Stems pads' own echo-out effects (stems_fx=1, stem_fx.h; off by default)
+	KeyShiftPads         bool     `json:"keyShiftPads"` // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
+	KeyShiftCue          int      `json:"keyShiftCue"`  // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
 	FineTempoMode        bool     `json:"fineTempoMode"`
@@ -790,6 +808,7 @@ type uiSettings struct {
 	SdHighSpeedPending   bool     `json:"sdHighSpeedPending,omitempty"`
 	ColorFxEngine        string   `json:"colorFxEngine"` // compatibility field for older consoles and settings copies
 	PioneerFx            string   `json:"pioneerFx"`
+	ColorFxSlots         []string `json:"colorFxSlots,omitempty"`
 	ColorFxSlot          string   `json:"colorFxSlot"`
 	PioneerFxFilter      string   `json:"pioneerFxFilter,omitempty"`
 	PioneerFxEcho        string   `json:"pioneerFxEcho,omitempty"`
@@ -975,6 +994,7 @@ func (s *Server) loadUI() uiSettings {
 		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true,
+		KeyShiftPads: true, KeyShiftCue: 1,
 		GitHubMirror: "auto", ImeMode: "native", ImeFuzzy: true, UiTheme: "stock", BootAnim: "stock",
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
 		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
@@ -1367,6 +1387,16 @@ func (s *Server) loadUI() uiSettings {
 			v.JogInvertRight = val == "1" || strings.EqualFold(val, "true")
 		case "sd_high_speed":
 			v.SdHighSpeed = val == "1" || strings.EqualFold(val, "true")
+		case "key_shift_pads":
+			v.KeyShiftPads = val != "0" && !strings.EqualFold(val, "false")
+		case "key_shift_cue":
+			if n, err := strconv.Atoi(val); err == nil && n >= 0 && n <= 8 {
+				v.KeyShiftCue = n
+			}
+		case "cfx_slots":
+			if slots, ok := parseColorFxSlots(val); ok {
+				v.ColorFxSlots = slots
+			}
 		case "github_mirror":
 			if slices.Contains(uiGitHubMirrors, val) {
 				v.GitHubMirror = val
@@ -1528,6 +1558,12 @@ func (s *Server) loadUI() uiSettings {
 	s.prolinkShareOn.Store(v.ProlinkShare)
 	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
 	s.stageLinqRelayOn.Store(v.StageLinqRelay)
+	// Migrate the four PRIME 4+ buttons into the upstream routing table once.
+	// An explicit per_sweep table always wins, regardless of file order.
+	if v.ColorFxSlot != "per_sweep" && s.colorFXOnBoard() && len(v.ColorFxSlots) != 0 && !slices.Equal(v.ColorFxSlots, uiColorFxSlotStyleDefaults) {
+		v.setLegacyColorFxSlots(v.ColorFxSlots)
+	}
+	v.ColorFxSlots = v.legacyColorFxSlots()
 	v.ThemeRev = s.themeRev.Load()
 	v.BootPreviewSeq = s.bootPreviewSeq.Load()
 	v.Analyzer = analyzerName(v.AIBeatgrid)
@@ -1592,6 +1628,17 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 					s.releaseBrowseCaches()
 					break
 				}
+			}
+			if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
+				s.notifyThemeWatchers()
+			}
+			// Includes settings-copy prestart and imports, not just /api/ui.
+			if prev.FanMode != v.FanMode {
+				s.notifyFanMode()
+			}
+			if prev.PerfProfile != v.PerfProfile || prev.AutoSched != v.AutoSched {
+				s.notifyAutoSched()
+				s.triggerPerfTuneAsync()
 			}
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
@@ -1884,6 +1931,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if slices.Contains(uiFineTempoRanges, v.FineTempoRange) && v.FineTempoRange != 4 {
 		text += "fine_tempo_range=" + strconv.Itoa(v.FineTempoRange) + "\n"
 	}
+	if !v.KeyShiftPads {
+		text += "key_shift_pads=0\n"
+	}
+	if v.KeyShiftCue != 1 {
+		text += "key_shift_cue=" + strconv.Itoa(v.KeyShiftCue) + "\n"
+	}
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
 	}
@@ -2000,6 +2053,98 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	s.syncDVSProcess(v)
 	return writeUIScaleEnv(v.UIScale)
+}
+
+func normalizeColorFxSlotStyle(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "off" || s == "none" {
+		s = "stock"
+	}
+	if !slices.Contains(uiColorFxSlotStyles, s) {
+		return "", false
+	}
+	return s, true
+}
+
+func parseColorFxSlots(val string) ([]string, bool) {
+	parts := strings.Split(val, ",")
+	if len(parts) != len(uiColorFxSlotStyleDefaults) {
+		return nil, false
+	}
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		style, ok := normalizeColorFxSlotStyle(p)
+		if !ok {
+			return nil, false
+		}
+		out[i] = style
+	}
+	return out, true
+}
+
+// cfx_slots used Filter/Echo/Wash/Noise order (not uiPioneerFxTypes order).
+// Keep just one persisted routing table; never clear the fifth, Reverb, button.
+var legacyColorFxButtons = [...]string{"filter", "echo", "wash", "noise"}
+
+func (v *uiSettings) setLegacyColorFxSlots(slots []string) {
+	v.ColorFxSlot = "per_sweep"
+	for i, t := range legacyColorFxButtons {
+		style := slots[i]
+		if style == "stock" {
+			style = "off"
+		}
+		*v.pioneerFxOverride(t) = style
+	}
+}
+
+func (v *uiSettings) legacyColorFxSlots() []string {
+	slots := slices.Clone(uiColorFxSlotStyleDefaults)
+	if v.ColorFxSlot == "per_sweep" {
+		for i, t := range legacyColorFxButtons {
+			if style := *v.pioneerFxOverride(t); style != "" && style != "off" {
+				slots[i] = style
+			}
+		}
+	}
+	return slots
+}
+
+func (s *Server) updateLegacyColorFxSlots(v *uiSettings, q url.Values) bool {
+	var slots []string
+	if q.Has("colorFxSlots") {
+		var ok bool
+		if slots, ok = parseColorFxSlots(q.Get("colorFxSlots")); !ok {
+			return false
+		}
+	}
+	for i, keys := range [4][2]string{
+		{"colorFxSlotFilter", "cfxSlot1"}, {"colorFxSlotEcho", "cfxSlot2"},
+		{"colorFxSlotWash", "cfxSlot3"}, {"colorFxSlotNoise", "cfxSlot4"},
+	} {
+		for _, k := range keys {
+			if !q.Has(k) {
+				continue
+			}
+			style, ok := normalizeColorFxSlotStyle(q.Get(k))
+			if !ok {
+				return false
+			}
+			if slots == nil {
+				slots = v.legacyColorFxSlots()
+			}
+			slots[i] = style
+		}
+	}
+	if slots != nil && q.Get("colorFxSlot") != "per_sweep" {
+		if !s.colorFXOnBoard() {
+			return false
+		}
+		v.setLegacyColorFxSlots(slots)
+		if !q.Has("pioneerFx") {
+			v.PioneerFx = "off"
+		}
+	}
+	return true
 }
 
 // Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, engine_ui_hook.c color_fx_route.h): pioneer_fx_<type>= is
@@ -2273,6 +2418,7 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			if v.ColorFxSlot == "per_sweep" {
 				v.ColorFxSlot = "all"
 			}
+			v.ColorFxSlots = slices.Clone(uiColorFxSlotStyleDefaults)
 			for _, t := range uiPioneerFxTypes {
 				*v.pioneerFxOverride(t) = "off"
 			}
@@ -2629,6 +2775,12 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
 	}
+	if bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) ||
+		!s.updateLegacyColorFxSlots(&v, q) {
+		s.uiMu.Unlock()
+		s.failUI(w, 400, errors.New("invalid setting"))
+		return
+	}
 	if q.Get("colorFxSlot") == "per_sweep" && !s.colorFXOnBoard() {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
@@ -2666,6 +2818,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}{
 		{"soundSwitchQuickAccess", "sound_switch_quick_access", &v.SoundSwitchQuickAccess},
 		{"eqModeBadges", "eq_mode_badges", &v.EqModeBadges},
+		{"keyShiftPads", "key_shift_pads", &v.KeyShiftPads},
+		{"stageLinqRelay", "stagelinq_relay", &v.StageLinqRelay},
+		{"imeFuzzy", "ime_fuzzy", &v.ImeFuzzy},
+		{"autoGc", "auto_gc", &v.AutoGC},
+		{"autoSched", "auto_sched", &v.AutoSched},
 	} {
 		if q.Has(setting.query) || q.Has(setting.legacy) {
 			param := q.Get(setting.query)
@@ -2680,6 +2837,71 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			*setting.dst = b
 		}
+	}
+	if q.Has("githubMirror") {
+		v.GitHubMirror = q.Get("githubMirror")
+	}
+	if q.Has("fanMode") {
+		v.FanMode = q.Get("fanMode")
+	}
+	if q.Has("perfProfile") {
+		v.PerfProfile = q.Get("perfProfile")
+	}
+	if q.Has("imeMode") || q.Has("ime_mode") {
+		val := q.Get("imeMode")
+		if !q.Has("imeMode") {
+			val = q.Get("ime_mode")
+		}
+		if !slices.Contains(uiImeModes, val) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.ImeMode = val
+	}
+	if q.Has("uiTheme") || q.Has("ui_theme") {
+		val := q.Get("uiTheme")
+		if !q.Has("uiTheme") {
+			val = q.Get("ui_theme")
+		}
+		norm, ok := normalizeUiTheme(val)
+		if !ok {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.UiTheme = norm
+	}
+	if q.Has("bootAnim") || q.Has("boot_anim") {
+		val := q.Get("bootAnim")
+		if !q.Has("bootAnim") {
+			val = q.Get("boot_anim")
+		}
+		if !slices.Contains(uiBootAnims, val) {
+			s.uiMu.Unlock()
+			s.failUI(w, 400, errors.New("invalid setting"))
+			return
+		}
+		v.BootAnim = val
+	}
+	if q.Has("keyShiftCue") || q.Has("key_shift_cue") {
+		raw := strings.TrimSpace(q.Get("keyShiftCue"))
+		if !q.Has("keyShiftCue") {
+			raw = strings.TrimSpace(q.Get("key_shift_cue"))
+		}
+		var cue int
+		if strings.EqualFold(raw, "off") {
+			cue = 0
+		} else {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 || n > 8 {
+				s.uiMu.Unlock()
+				s.failUI(w, 400, errors.New("invalid setting"))
+				return
+			}
+			cue = n
+		}
+		v.KeyShiftCue = cue
 	}
 	if q.Has("performanceMode") || q.Has("performance_mode") {
 		raw := q.Get("performanceMode")
@@ -3283,6 +3505,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			*v.pioneerFxOverride(t) = q.Get(key)
 		}
 	}
+	v.ColorFxSlots = v.legacyColorFxSlots()
 	if q.Has("fxTimeMode") {
 		v.FxTimeMode = q.Get("fxTimeMode")
 	}

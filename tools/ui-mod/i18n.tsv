@@ -397,8 +397,8 @@ No signed-in service could get this track. Check the network and Settings > Serv
 TIDAL sends this track encrypted, so EngineX cannot make its Stems.	TIDAL 对这首曲目加密传输，EngineX 无法为它制作 Stems。	TIDAL 對這首曲目加密傳輸，EngineX 無法為它製作 Stems。	TIDAL envía esta pista cifrada, así que EngineX no puede crear sus Stems.
 TIDAL needs you to sign in again. Open TIDAL on this deck, then try again.	TIDAL 需要重新登录。请在本机打开 TIDAL，然后重试。	TIDAL 需要重新登入。請在本機開啟 TIDAL，然後重試。	TIDAL necesita que vuelvas a iniciar sesión. Abre TIDAL en este equipo e inténtalo de nuevo.
 Too many tracks at once. Add the rest again when these are done.	一次添加的曲目太多。请等这些完成后再添加其余曲目。	一次加入的曲目太多。請等這些完成後再加入其餘曲目。	Demasiadas pistas a la vez. Añade el resto cuando terminen estas.
-Stem	分轨 Stems	分軌 Stems	Separar
-Cue Countdown	热标拍数倒数	熱標拍數倒數	Cuenta atrás de Cue
+Stem	Stem	Stem	Separar
+Cue Countdown	Cue 拍数倒数	Cue 拍數倒數	Cuenta atrás de Cue
 Mixer Menu	混音台菜单	混音器選單	Menú del mezclador
 Mixer Settings	混音台设置	混音器設定	Ajustes del mezclador
 Channels	通道	通道	Canales
@@ -915,6 +915,9 @@ Slow	慢	慢	Lento
 Fastest	最快	最快	Muy rápido
 Color FX Button	Color FX 触发按键	Color FX 觸發按鍵	Botón Color FX
 Color FX plays on the chosen Sweep FX button only; All = any button	Color FX 只在所选的滤波效果按键上生效；全部 = 任意按键	Color FX 只在所選的濾波效果按鍵上生效；全部 = 任意按鍵	Color FX solo suena en el botón FX de barrido elegido; Todos = cualquier botón
+Reset to Stock	恢复原厂	恢復原廠	Restaurar original
+Hold SHIFT + Sweep FX button to cycle its effect	按住 SHIFT + Sweep FX 键可快速切换该键效果	按住 SHIFT + Sweep FX 鍵可快速切換該鍵效果	Mantén SHIFT + botón Sweep FX para cambiar su efecto
+4-BTN	四键自定义	四鍵自訂	4 BOTONES
 Global Color FX Style	全局 Color FX 风格	全域 Color FX 風格	Estilo Color FX global
 Per Sweep FX	按效果键	按效果鍵	Por botón FX
 Sweep FX Button	滤波效果按键	濾波效果按鍵	Botón Sweep FX
@@ -1083,3 +1086,49 @@ Paused by Performance Mode (Club)	已被性能模式（俱乐部）暂停	已被
 Paused by Performance Mode (Minimal)	已被性能模式（精简）暂停	已被效能模式（精簡）暫停	Pausado por el Modo de rendimiento (Mínimo)
 Paused by Performance Mode (Ultra)	已被性能模式（极速）暂停	已被效能模式（極速）暫停	Pausado por el Modo de rendimiento (Ultra)
 EngineX started without your Mods because the screen did not start with them. See Mod Hub in the Web Console.	EngineX 启动时停用了 Mod，因为启用 Mod 时界面无法启动。请在网页控制台的 Mod 插件中心查看。	EngineX 啟動時停用了 Mod，因為啟用 Mod 時介面無法啟動。請在網頁控制台的 Mod 外掛中心查看。	EngineX arrancó sin tus Mods porque la pantalla no se iniciaba con ellos. Consulta Mod Hub en la Consola web.
+Fine Tempo Mode	精细调速模式	精細調速模式	Modo de tempo fino
+Fine Tempo Range	精细调速范围	精細調速範圍	Rango de tempo fino
+All Engine Mode	全部 Engine 模式	全部 Engine 模式	Modo todo Engine
+All CDJ Mode	全部 CDJ 模式	全部 CDJ 模式	Modo todo CDJ
+Show Console	显示一体机	顯示一體機	Mostrar consola
+Share Decks	共享碟轨	共享碟軌	Compartir decks
+Pitch Bend → Beat Jump	Pitch Bend 按键改为 Beat Jump	Pitch Bend 按鍵改為 Beat Jump	Pitch Bend → Beat Jump
+FX Slot 1	FX 槽位 1	FX 槽位 1	Ranura FX 1
+FX Slot 2	FX 槽位 2	FX 槽位 2	Ranura FX 2
+FX Slot 3	FX 槽位 3	FX 槽位 3	Ranura FX 3
+FX Slot 4	FX 槽位 4	FX 槽位 4	Ranura FX 4
+Paired Player	双碟机配对	雙碟機配對	Reproductor emparejado
+No paired player	未连接配对碟机	未連接配對碟機	Sin reproductor emparejado
+Show Linked Player	显示联机碟机	顯示聯機碟機	Mostrar reproductor vinculado
+Deck Bar Quick Action	碟轨栏快捷按钮	碟軌列快捷按鈕	Acción rápida de barra
+Slip	Slip 滑移	Slip 滑移	Slip
+Beat Jump ×1/2 ×2	节拍跳跃 ×1/2 ×2	節拍跳躍 ×1/2 ×2	Beat Jump ×1/2 ×2
+Fan Mode	风扇模式	風扇模式	Modo de ventilador
+Cool	低温	低溫	Frío
+Quiet	静音	靜音	Silencioso
+Full Speed	全速	全速	Máximo
+Balanced	均衡	均衡	Equilibrado
+High Performance	高性能	高效能	Alto rendimiento
+Auto Memory Cleanup	自动内存回收	自動記憶體回收	Limpieza automática de memoria
+Memory Cleanup	内存回收	記憶體回收	Limpieza de memoria
+Free RAM	立即释放内存	立即釋放記憶體	Liberar RAM
+Reclaiming…	正在释放…	正在釋放…	Liberando…
+Freed %1 MB · %2 MB free	已释放 %1 MB · 可用 %2 MB	已釋放 %1 MB · 可用 %2 MB	Liberados %1 MB · %2 MB libres
+Memory optimized · %1 MB free	内存已整理 · 可用 %1 MB	記憶體已整理 · 可用 %1 MB	Memoria optimizada · %1 MB libres
+Memory cleaned	内存已释放	記憶體已釋放	Memoria liberada
+Cleanup failed	内存释放失败	記憶體釋放失敗	Error al liberar memoria
+GitHub Mirror	GitHub 加速镜像	GitHub 加速鏡像	Espejo de GitHub
+Auto (CN Proxy)	自动 (国内加速)	自動 (中國加速)	Auto (Proxy CN)
+GH-Proxy	GH-Proxy	GH-Proxy	GH-Proxy
+Direct	直连	直連	Directo
+4-Button	独立映射	獨立映射	4 botones
+Update installed. Restarting Engine…	更新已安装，正在重启 Engine…	更新已安裝，正在重新啟動 Engine…	Actualización instalada. Reiniciando Engine…
+Auto Dynamic Scheduling	自动动态调度	自動動態調度	Programación dinámica automática
+Key Shift (Shift + HOT CUE)	Shift + HOT CUE 键位变调	Shift + HOT CUE 鍵位變調	Key Shift (Shift + HOT CUE)
+Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue	Shift + HOT CUE 开启 1–8 打击垫升降调；可在屏幕上修改指定 Hot Cue	Shift + HOT CUE 開啟 1–8 打擊墊升降調；可在螢幕上修改指定 Hot Cue	Shift + HOT CUE: cambio de tono en pads 1–8; edita el Hot Cue en pantalla
+Key Shift Target Cue	Key Shift 指定 Hot Cue	Key Shift 指定 Hot Cue	Hot Cue de Key Shift
+Off (Key Only)	关闭（仅变调）	關閉（僅變調）	Desactivado (solo tono)
+Key Shift	键位变调	鍵位變調	Cambio de tono
+Key Only	仅变调	僅變調	Solo tono
+Key 0	原调	原調	Tono 0
+CPU Profile	CPU 调度模式	CPU 排程模式	Perfil de CPU

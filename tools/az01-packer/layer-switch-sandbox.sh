@@ -15,6 +15,7 @@ set -euo pipefail
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?new work directory required}")
 PRODUCT=${LSW_PRODUCT:-JP21}
+MODES=${LSW_MODES:-default}
 case $PRODUCT in
     JP21) IMAGE=fw-5.3.0/SCLIVE4-5.3.0-Update.img CARD=${LSW_CARD:-JP21} OUT=${LSW_OUT:-8} IN=${LSW_IN:-2} ;;
     JC11) IMAGE=fw-5.3.0/PRIME4-5.3.0-Update.img CARD=${LSW_CARD:-JC11} OUT=${LSW_OUT:-8} IN=${LSW_IN:-2} ;;

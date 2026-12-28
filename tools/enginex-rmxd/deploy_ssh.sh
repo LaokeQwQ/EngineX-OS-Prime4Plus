@@ -18,7 +18,7 @@ TAR=/tmp/prime4-rmx-bundle.tar.gz
 
 build_armhf_artifacts() {
     echo "==> Checking hook features and mods manifest..."
-    python3 "$REPO/tools/ui-mod/check_hook_features.py"
+    python3 "$REPO/tools/ui-mod/check_hook_features.py" --target-arch armhf
     sh "$DIR/build.sh"
 
     rm -rf "$STAGE"

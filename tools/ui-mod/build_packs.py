@@ -776,15 +776,117 @@ FX_CONTROLLER = r'''
 FX_SELECTOR = r'''
     readonly property int scFxUnit: Config.audio.fx.sendEffectSlots > 0 ? (indicator === "2" ? 2 : 1) : (indicator === "2" ? 4 : 3)
     readonly property var scFxController: root.scFxControllers[scFxUnit - 1] || null
-    readonly property var scFxNames: scFxController ? scFxController.scFxNames : (djFxView ? Array.from(djFxView.effectsNames) : [])
+    readonly property bool scMixFxOpen: Config.audio.fx.hasNHFx && typeof root !== "undefined" && !!root && root.scMixstreamControls && !!root.scMixstreamFxOpen
+    property int scMixFxTargetSlot: 0
+    readonly property var scMixFxList: (typeof root !== "undefined" && root && root.scMixstreamFxAll && root.scMixstreamFxAll.length > 0)
+        ? root.scMixstreamFxAll
+        : ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo",
+           "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down",
+           "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb",
+           "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter",
+           "Backspin", "Brake", "Crush"]
+    readonly property var scFxNames: scMixFxOpen ? scMixFxList : (scFxController ? scFxController.scFxNames : (djFxView ? Array.from(djFxView.effectsNames) : []))
     readonly property int scFxIndex: scFxController ? scFxController.scFxIndex : -1
-    readonly property int scFxSelected: scFxController ? scFxController.scFxSelected : -1
+    readonly property int scFxSelected: !scMixFxOpen && scFxController ? scFxController.scFxSelected : -1
     readonly property bool scFxPopupOpen: scFxController ? scFxController.scFxPopupOpen : false
-    function scFxRegister() { if (scFxController && djFxView) scFxController.djFxView = djFxView }
+    function scFxRegister() {
+        if (scFxController && djFxView) scFxController.djFxView = djFxView
+        const scBoard = typeof root !== "undefined" && root && root.scBoard !== undefined ? String(root.scBoard || "") : (typeof Config !== "undefined" && Config && Config.device ? String(Config.device.name || "") : "")
+        const cfgBoard = typeof Config !== "undefined" && Config && Config.device && Config.device.name !== undefined ? String(Config.device.name || "") : scBoard
+        if (["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0 && ["NH08", "NH08S", "NH10"].indexOf(cfgBoard) >= 0 && typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && Config.audio.fx.hasNHFx && !Config.audio.fx.hasDJFx && !(Number(Config.audio.fx.sendEffectSlots) > 0) && !(Config.device && Config.device.hasDJFxContinuousKnobs) && typeof root !== "undefined" && root && root.scMixFxAmountEnabled && root.scSyncMixFxAmount) root.scSyncMixFxAmount()
+    }
     onScFxControllerChanged: scFxRegister()
     onDjFxViewChanged: scFxRegister()
     Component.onCompleted: scFxRegister()
+    function scToEngineFx(name) { return name === "Flanger (-)" ? "Flanger (\u2013)" : name }
+    function scFromEngineFx(name) { return name === "Flanger (\u2013)" ? "Flanger (-)" : name }
+    function scMixFxCurrentIndex() {
+        const slotFx = (typeof root !== "undefined" && root && root.scMixstreamFx && root.scMixstreamFx[scMixFxTargetSlot]) ? String(root.scMixstreamFx[scMixFxTargetSlot]) : ""
+        const curName = slotFx || scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "")
+        const lo = curName.toLowerCase()
+        for (let i = 0; i < scFxNames.length; i++) {
+            if (String(scFxNames[i]).toLowerCase() === lo) return i
+        }
+        return 0
+    }
+    function scMixFxOpenPopup() {
+        if (typeof root === "undefined" || !root) return
+        let activeSlot = -1
+        const pActive = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")
+        if (pActive && pActive.translator && pActive.translator.value > 0) {
+            const decoded = Math.round(pActive.translator.value * 8.0) - 1
+            if (decoded >= 0 && decoded < 4) activeSlot = decoded
+        }
+        let slot = activeSlot
+        const slots = Array.isArray(root.scMixstreamFx) && root.scMixstreamFx.length === 4 ? root.scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
+        const cur = scFromEngineFx(djFxView && djFxView.selectParameter ? String(djFxView.selectParameter.valueText || "") : "").toLowerCase()
+        if (cur && (slot < 0 || String(slots[slot]).toLowerCase() !== cur)) {
+            for (let i = 0; i < slots.length; i++) {
+                if (String(slots[i]).toLowerCase() === cur) { slot = i; break }
+            }
+        }
+        scMixFxTargetSlot = slot >= 0 && slot < 4 ? slot : 0
+        root.scMixstreamFxOpen = true
+    }
+    Component {
+        id: scMixFxSlotBarComp
+        Item {
+            height: 68
+            RowLayout {
+                anchors {
+                    horizontalCenter: parent.horizontalCenter
+                    bottom: parent.bottom
+                    bottomMargin: 12
+                }
+                width: Math.min(parent.width - 32, 860)
+                height: 48
+                spacing: 12
+                Repeater {
+                    model: 4
+                    Button {
+                        objectName: "EngineX_MixstreamFxSlotBtn_" + (index + 1)
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        readonly property bool selected: djFx.scMixFxTargetSlot === index
+                        readonly property string fxLabel: (typeof root !== "undefined" && root && root.scMixstreamFx && root.scMixstreamFx[index]) ? root.scMixstreamFx[index] : ""
+                        background: Rectangle {
+                            radius: 12
+                            color: parent.selected ? Style.active01Color : (parent.down ? Style.surface03Color : Style.surface02Color)
+                            border.width: 2
+                            border.color: parent.selected ? Style.active01Color : Style.surface03Color
+                        }
+                        contentItem: Text {
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            font: Style.fontH2
+                            color: parent.selected ? Style.surface01Color : Style.font02Color
+                            text: (typeof root !== "undefined" && root.scT ? root.scT("Slot %1") : "Slot %1").arg(index + 1) + ": " + parent.fxLabel
+                        }
+                        onClicked: djFx.scMixFxTargetSlot = index
+                    }
+                }
+            }
+        }
+    }
     function scFxAccept(index) {
+        if (scMixFxOpen) {
+            const fxName = (index >= 0 && index < scFxNames.length) ? scFxNames[index] : ""
+            if (fxName) {
+                const engineFx = scToEngineFx(fxName)
+                for (let ch = 1; ch <= 2; ch++) {
+                    const p = Planck.getProperty("/Engine/Mixer/Channel" + ch + "/DJFx/Type")
+                    if (p && p.translator) p.translator.string = engineFx
+                }
+                const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")
+                if (pSlot && pSlot.translator) pSlot.translator.value = (scMixFxTargetSlot + 1) / 8.0
+                if (typeof root !== "undefined" && root && root.scCall) {
+                    root.scCall("mixstreamFx" + (scMixFxTargetSlot + 1) + "=" + encodeURIComponent(fxName))
+                }
+            }
+            if (typeof root !== "undefined" && root) root.scMixstreamFxOpen = false
+            return
+        }
         if (scFxController && scFxController.scFxEnabled) scFxController.scFxAccept(index)
         else if (djFxView) djFxView.selectEffect(index)
     }
@@ -829,6 +931,10 @@ FX_SELECTOR = r'''
         if (p && p.translator) p.translator.unnormalized = t
     }
     function scFxAbort() {
+        if (scMixFxOpen) {
+            if (typeof root !== "undefined" && root) root.scMixstreamFxOpen = false
+            return
+        }
         if (scFxController) {
             scFxController.scFxStopAutoCommit()
             scFxController.scFxBrowsing = false
@@ -839,6 +945,67 @@ FX_SELECTOR = r'''
         }
         if (djFxView) djFxView.abortSelecting()
     }
+'''
+
+# #276: on the SC LIVE 2 / SC LIVE 4 the hardware FX selector picks where the effect goes, and the screen did not
+# say which. The stock assignment files (JP20 / JP21 `FxAssignmentConfig` + `DJFxAssign`, CC 40) set exactly one of
+# /Engine/Mixer/<Channel1..4|Main>/DJFx/Assigned; this badge in front of the effect name only reads them.
+FX_ASSIGN_BADGE = r'''    Item {
+        id: scFxAssign
+        objectName: `DJFx${djFx.indicator}_Assign`
+        readonly property var scTargets: ({
+            "JP20": ["Channel1", "Channel2", "Main"],
+            "JP21": ["Channel1", "Channel2", "Channel3", "Channel4", "Main"]
+        })[Config.device.name] || []
+        readonly property var scProps: scTargets.map(t => Planck.getProperty(`/Engine/Mixer/${t}/DJFx/Assigned`))
+        readonly property var scAssigned: {
+            const out = []
+            for (let i = 0; i < scProps.length; i++) {
+                const p = scProps[i]
+                if (p && p.translator && p.translator.state) out.push(scTargets[i])
+            }
+            return out
+        }
+        readonly property string scLabel: scAssigned.length === 0 ? "–" : scAssigned.map(t => t === "Main"
+            ? (typeof root !== "undefined" && root.scT ? root.scT("Main") : "Main")
+            : t.slice(7)).join(" ")
+        visible: scTargets.length > 0
+        Layout.minimumWidth: visible ? 72 : 0
+        Layout.maximumWidth: visible ? 72 : 0
+        Layout.fillHeight: true
+        Layout.leftMargin: visible ? 12 : 0
+        Layout.topMargin: 10
+        Layout.bottomMargin: 10
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            radius: 4
+            border.width: 2
+            border.color: scFxAssign.scAssigned.length > 0 ? Style.font02Color : Style.disabled01Color
+        }
+        Column {
+            anchors.centerIn: parent
+            width: parent.width - 8
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: "FX"
+                color: Style.disabled01Color
+                font: Style.mainFont(12, Font.Normal, Font.AllUppercase)
+            }
+            Text {
+                objectName: `DJFx${djFx.indicator}_Assign_Target`
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 10
+                text: scFxAssign.scLabel
+                color: scFxAssign.scAssigned.length > 0 ? Style.font02Color : Style.disabled01Color
+                font: Style.mainFont(22, Font.Bold, Font.AllUppercase)
+            }
+        }
+    }
+
 '''
 
 FX_KNOB = r'''
@@ -939,8 +1106,11 @@ AUTO_MIX_MAIN = (HERE / "auto_mix.qml").read_text(encoding="utf-8")  # #578
 ROOT = "Skins/Embedded/"
 # Engine's own placeholder of a list row without a cover, in the qrc (AlbumArt.qml, scRowArt).
 ART_PLACEHOLDER_53 = "AlbumArtPlaceholder.png"
-# The Instant Double side of the stock deck picker (RemoteDeckPicker.qml), see edits().
-ID_PICKER = r'''
+
+
+def _player_instant_double(out):
+    """Generate the upstream shadow-copy picker only for player boards."""
+    picker_qml = r'''
     // EngineX: Instant Double on the player boards, 2 Decks and 4 Decks (GlobalAssignmentConfig.scInstantDoubleAction).
     property Item scSelection: null
     readonly property var scIdProps: [1, 2, 3, 4].map(n => Planck.createProperty("EngineXInstantDouble" + n, false, 3))
@@ -1200,6 +1370,175 @@ ID_PICKER = r'''
         onChanged: selectionDialog.scIdPress(4)
     }
 '''
+    # Instant Double as on two stock players (#336 forum list, r2 deck tests). Engine doubles at
+    # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
+    # 4-deck layout's silent copies: with a copy as the only one it loaded the copy, paused, onto
+    # the deck. A copy is known by its slot (the unit's role), never by its file: a copy of a track
+    # on this unit's own stick is that very file (id-1130). Each unit blocks its copy slots for the
+    # other unit's Instant Double (stock /Engine/Deck<n>/Track/InstantDoubleBlocked, set in
+    # scShadowHolds: Engine clears it at every load), so the other unit's Engine counts none of
+    # them and never doubles a deck from its own copy. Engine's own press and list stay. On the
+    # four player boards, in both layouts (2 Decks too since round 5, the maintainer: no drive picked
+    # first there either), the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
+    # as EngineXCycleView), which presses Engine's Instant Double (the same /Engine/Deck<n>/InstantDouble/Sync
+    # as stock's) unless every deck Engine would count is a copy: then it shows the list without them, as
+    # stock shows when there is no deck to double. In the 4-deck layout the list lists all four of the
+    # unit's decks (stock lists VisibleDeckCount, 2 there, while Engine counts four), never shows a copy
+    # and takes a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
+    # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
+    # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
+    # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
+    def id_action(how):
+        return (f"globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble, {how})"
+                " : deckAction.instantDouble")
+    out["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
+        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n",
+        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n"
+        "    property var scInstantDoubleAt: ({})\n"
+        "    // how: 1 SYNC hold, 2 LOAD double press, 3 browse knob double press (for the debug log)\n"
+        "    function scInstantDoubleAction(deck, stock, how) {\n"
+        "        if ([\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
+        "        return function () {\n"
+        "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
+        "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDouble\" + n)\n"
+        "            if (!p || !p.translator) return stock() // no GUI side: stock\n"
+        "            if (now - (scGlobalConfig.scInstantDoubleAt[n] || 0) < 1000) return // stock's guard\n"
+        "            scGlobalConfig.scInstantDoubleAt[n] = now\n"
+        "            const h = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDoubleHow\")\n"
+        "            if (h && h.translator) h.translator.value = how / 4\n"
+        "            p.translator.state = false\n"
+        "            p.translator.state = true\n"
+        "        }\n"
+        "    }\n",
+    )]
+    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
+        "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
+        f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
+    ))
+    out["ControlSurfaceModules/ControlSurfaceModules/Load.qml"] = [(
+        "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action(2)}\n")]
+    out["ControlSurfaceModules/ControlSurfaceModules/private/ActionWithGridCueEdit.qml"] = [(
+        "import InputAssignment 0.1\n", "import InputAssignment 0.1\nimport QtQml 2.12\n"), (
+        "    singleEnabled: true\n    holdEnabled: true\n",
+        "    singleEnabled: true\n    holdEnabled: true\n"
+        "    Component.onCompleted: if (doubleAction && globalConfig.scInstantDoubleAction)\n"
+        "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction, 3)\n",
+    )]
+    picker = ROOT + "Views/RemoteDeckPicker/"
+    # scRole: the unit's own decks in the 4-deck layout ("" otherwise, and every rule below is off).
+    out[picker + "LocalData.qml"] = [(
+        "    property bool isValid: isAnalyzed &&\n",
+        "    property bool scNoCopies: false\n"
+        "    property string scRole: \"\"\n"
+        "    readonly property bool scCopy: scRole !== \"\" && scRole.indexOf(String(deckIndex)) < 0\n"
+        "    property bool isValid: !(scNoCopies && scCopy) && isAnalyzed &&\n",
+    )]
+    # The other unit's copies: blocked by it (its Engine and ours read the stock flag), and its copy
+    # of a deck of ours sits in that deck's slot holding that deck's file, before the block too.
+    out[picker + "RemoteData.qml"] = [
+        ("    property bool isValid: {\n",
+         "    property bool scNoCopies: false\n"
+         "    property string scRole: \"\"\n"
+         "    property bool scBlocked: scBlockedRetriever.result ? scBlockedRetriever.result : false\n"
+         "    JsonRetriever {\n"
+         "        id: scBlockedRetriever\n"
+         "        path: \"/Engine/Deck%1/Track/InstantDoubleBlocked\".arg(deckIndex)\n"
+         "        type: \"state\"\n"
+         "        remoteUuid: remoteData.remoteUuid\n"
+         "    }\n"
+         "    readonly property bool scOurSlot: scRole !== \"\" && scRole.indexOf(String(deckIndex)) >= 0\n"
+         "    readonly property QObjProperty pScOurLoaded: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/SongLoaded\".arg(deckIndex)) : null\n"
+         "    readonly property QObjProperty pScOurPath: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/TrackNetworkPath\".arg(deckIndex)) : null\n"
+         "    function scFile(p) {\n"
+         "        let f = String(p || \"\")\n"
+         "        f = f.slice(f.lastIndexOf(\"/\") + 1)\n"
+         "        try { f = decodeURIComponent(f) } catch (e) {}\n"
+         "        return f.normalize ? f.normalize(\"NFC\") : f\n"
+         "    }\n"
+         "    readonly property bool scMirror: !!(pScOurLoaded && pScOurLoaded.translator && pScOurLoaded.translator.state\n"
+         "        && pScOurPath && pScOurPath.translator) && scFile(trackNetworkPath) !== \"\" && scFile(trackNetworkPath) === scFile(pScOurPath.translator.string)\n"
+         "    readonly property bool scCopy: scRole !== \"\" && (scBlocked || scMirror)\n"
+         "    // The state the rule reads, not arrived yet (JsonRetriever.scRefill asks for it again).\n"
+         "    readonly property bool scUnfilled: [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]\n"
+         "        .some(r => !!r.pRemoteProperty && r.value === \"\")\n"
+         "    function scRefill() {\n"
+         "        for (const r of [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]) r.scRefill()\n"
+         "    }\n"
+         "    property bool isValid: {\n"),
+        ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
+         "        !(scNoCopies && scCopy) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
+    ]
+    no_copies = ("scNoCopies: selectionDialog.scRole !== \"\" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
+                 "                    scRole: selectionDialog.scRole\n")
+    # The other unit's state for one path: stock registers each path once, and one registered while
+    # that unit was still starting (after a restart) never fills. Then its decks counted for neither the
+    # list nor Engine's own Instant Double, which reads the same state (id-1130 round 3). Register it
+    # again until it fills: Unregister, then Register, each cleared first (a repeated value is no change).
+    out[picker + "JsonRetriever.qml"] = [(
+        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n',
+        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n'
+        "\n"
+        "    property int scRefills: 0\n"
+        "    function scRefill() {\n"
+        "        const u = remoteUuid ? Planck.getProperty(\"/RemoteState/%1/Unregister\".arg(remoteUuid)) : null\n"
+        "        if (!pRemoteProperty || value !== \"\" || !path || !u || !u.translator\n"
+        "            || !pRemoteStateAdapterRegister || !pRemoteStateAdapterRegister.translator) return\n"
+        "        u.translator.string = \"\"\n"
+        "        u.translator.string = path\n"
+        "        pRemoteStateAdapterRegister.translator.string = \"\"\n"
+        "        pRemoteStateAdapterRegister.translator.string = path\n"
+        "        scRefills = scRefills + 1\n"
+        "    }\n"
+        "    Timer {\n"
+        "        interval: Math.min(30000, 1000 << Math.min(scRefills, 5))\n"
+        "        running: !!pRemoteProperty && value === \"\"\n"
+        "        repeat: true\n"
+        "        onTriggered: scRefill()\n"
+        "        onRunningChanged: if (!running) scRefills = 0\n"
+        "    }\n",
+    )]
+    out[picker + "RemoteDeckPickerDeck.qml"] = [(
+        "        pDeckInformation.translator.string = jsonMessage\n",
+        "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
+        "        pDeckInformation.translator.string = jsonMessage\n")]
+    out[picker + "RemoteDeckPicker.qml"] = [
+        ("import Embedded\n", "import Embedded\nimport Common\n"),
+        ('    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n',
+         '    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n' + picker_qml),
+        ("        id: selection\n", "        id: selection\n        Component.onCompleted: selectionDialog.scSelection = selection\n"),
+        ("                    visualPositioningDelayer.restart()\n                }\n",
+         "                    visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n                }\n"),
+        ("        Timer {\n            id: globalIndexUpdateDelayer\n",
+         "        Timer {\n"
+         "            id: scOnlyRow\n"
+         "            interval: 150\n"
+         "            onTriggered: {\n"
+         "                if (!selectionDialog.shown || selectionDialog.context !== RemoteDeckPickerContext.InstantDouble) return\n"
+         "                var rows = []\n"
+         "                var players = getPlayers()\n"
+         "                for (var i = 0; i < players.length; ++i) {\n"
+         "                    if (typeof players[i].getDeck !== \"function\") continue\n"
+         "                    var count = players[i].deckCount !== undefined ? players[i].deckCount : 4\n"
+         "                    for (var d = 0; d < count; ++d) {\n"
+         "                        var deck = players[i].getDeck(d)\n"
+         "                        if (deck && deck.itemData && deck.itemData.isValid) rows.push(deck)\n"
+         "                    }\n"
+         "                }\n"
+         "                selectionDialog.scIdLog(\"list\", {deck: selectionDialog.targetDeck, rows: rows.length, take: rows.length === 1}, selectionDialog.scIdDecks(selectionDialog.targetDeck))\n"
+         "                if (rows.length === 1) rows[0].triggerSelection()\n"
+         "            }\n"
+         "        }\n\n"
+         "        Timer {\n            id: globalIndexUpdateDelayer\n"),
+        ("                    targetDeck: selectionDialog.targetDeck\n",
+         "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
+        ('                    remoteUuid: uuid ? uuid : ""\n',
+         '                    remoteUuid: uuid ? uuid : ""\n                    ' + no_copies),
+        # This unit's own Layer B is Deck 3 or 4 there, and Engine counts all four decks.
+        ("                deckCount: visibleDeckCount\n",
+         "                deckCount: selectionDialog.scRole !== \"\" ? 4 : visibleDeckCount\n"),
+    ]
+
+
 # Translated, and scanned for compared literals.
 TRANSLATED = ("Skins/Embedded/", "Skins/UIKit/")
 # One pack per language; i18n.tsv has a column for each one after English.
@@ -2377,7 +2716,11 @@ SERVICES_MAIN = """
 	property bool scSdHighSpeed: false // RK3288 SD High Speed (50 MHz), off by default
 	property bool scSdHighSpeedPending: false
 	readonly property string scBoard: typeof Config !== "undefined" && Config && Config.device ? String(Config.device.name || "") : ""
-	readonly property bool scHasMixer: true
+	readonly property bool scIsPlayerBoard: scPlayer || ["JP07", "JP08", "JP13", "JP14"].indexOf(scBoard) >= 0
+	readonly property bool scHasParameterButtons: scBoard === "" || ["JP07", "JP08", "JP13", "JP14", "JC11", "JC11S", "JC16", "JC20", "JP20", "JP21", "JP24", "RMZ2"].indexOf(scBoard) >= 0
+	readonly property bool scIsAZ04: ["JP24", "RMZ2"].indexOf(scBoard) >= 0
+	readonly property bool scIsMixstream: typeof Config !== "undefined" && Config && Config.audio && Config.audio.fx && !!Config.audio.fx.hasNHFx
+	readonly property bool scHasMixer: !scIsPlayerBoard
 	// Hook features the running Engine has off (hook-disable.conf): their rows hide.
 	// Empty when stream-sync does not know: every row stays.
 	property var scFeaturesOff: []
@@ -2600,11 +2943,14 @@ SERVICES_MAIN = """
 		let req = root.scShadowFeedXhrs[d]
 		if (!req) req = root.scShadowFeedXhrs[d] = new XMLHttpRequest()
 		else if (req.readyState > 0 && req.readyState < 4) {
-			if (now - (root.scShadowFeedAt[d] || 0) < 1000) return
+			// Coalesce frames, not start/stop edges: after a clear there may be no next tick.
+			if (on && scShadowFeedSent[d] !== "off" && now - (root.scShadowFeedAt[d] || 0) < 1000) return
+			req.onreadystatechange = null
 			if (typeof req.abort === "function") req.abort()
 		}
 		scShadowFeedSent[d] = sent
-		const req = new XMLHttpRequest()
+		root.scShadowFeedAt[d] = now
+		if (!on) req.onreadystatechange = null
 		// "line": the hook draws this deck by the source's own line, told from Engine to Engine; a scratch then needs no frames from here.
 		if (on) req.onreadystatechange = function() { if (req.readyState === 4 && req.status === 200) at.tell = req.responseText.indexOf('"line":true') >= 0 ? Date.now() : 0 }
 		req.open("POST", "http://127.0.0.1:8080/v1/enginex/shadow/position-feed")
@@ -2659,6 +3005,10 @@ SERVICES_MAIN = """
 	function scDeckLocked(deck) { const isLine = !!(scShadowDisplay[deck] && scShadowDisplay[deck].lineIn); return scFourDeckRole !== "" && (isLine || scFourDeckRole.indexOf(String(deck)) < 0) && (scPlayer || !!scShadowData(deck) || (((scShadowEngineMask >> deck) & 1) === 1 && !!(scShadowAt[deck] && scShadowAt[deck].path))) }
 	// Swipe left loads the role's first deck, swipe right its second (0: stock).
 	function scSwipeDeck(right) { return scFourDeckRole === "" ? 0 : parseInt(scFourDeckRole[right ? scFourDeckRole.length - 1 : 0]) }
+	// PRIME 4+ keeps the shared helpers in console mode, regardless of imported player settings.
+	property string scFourDeckRole: ""
+	readonly property bool scPlayer: false
+	readonly property bool scShareLive: false
 	property bool scFourDeckOn: false // the saved switch; Engine applies it on restart
 	property string scFourDeckRoleSetting: "auto"
 	// #201 Show Linked Player: Off = Stock, On = the 4-deck layout where Decks picks
@@ -3172,7 +3522,8 @@ SERVICES_MAIN = """
 		const now = Date.now(), g = scGcState
 		let p = scGcProps
 		if (!p) p = [{}, {}, {}, {}]
-		let playing = false, sig = 0
+		let playing = false, moving = false, sig = 0
+		if (!g.pos) { g.pos = []; g.movedAt = [] }
 		for (let d = 1; d <= 4; d++) {
 			// Playing also means a held CUE preview: PlayState stays false while it
 			// sounds and scrolls (scShadowTick's sample, own decks), or the Play command.
@@ -3181,6 +3532,9 @@ SERVICES_MAIN = """
 			if (!x.play) x.play = scTr("/Engine/Deck" + d + "/PlayState")
 			if (!x.cmd) x.cmd = scTr("/Engine/Deck" + d + "/Play")
 			if (!x.length) x.length = scTr("/Engine/Deck" + d + "/Track/TrackLength")
+			if (!x.pos) x.pos = scTr("/Engine/Deck" + d + "/Track/TrackPosition")
+			if (!x.touch) x.touch = scTr("/Engine/Deck" + d + "/ExternalScratchWheelTouch")
+			if (!x.platter) x.platter = scTr("/Engine/Deck" + d + "/PlatterUserAction")
 			if (d === 1) {
 				if (!x.play || !x.cmd || !x.length) {
 					if (typeof scGcIdle !== "undefined") scGcIdle = false
@@ -3189,6 +3543,13 @@ SERVICES_MAIN = """
 				scGcProps = p
 			}
 			if ((x.play && x.play.state) || (x.cmd && x.cmd.state) || (own && own.playing) || (s && s.playing && !s.stale)) playing = true
+			// Without shadow decks (four-deck off) scShadowTick never samples: a moving
+			// position (CUE preview, scratch, search) or a touched jog blocks it by itself.
+			// It only defers a load's collections: loading moves the position once too.
+			const pos = x.pos ? x.pos.value : undefined
+			if (pos !== undefined && pos !== g.pos[d]) g.movedAt[d] = now
+			g.pos[d] = pos
+			if ((x.touch && x.touch.state) || (x.platter && x.platter.state) || now - (g.movedAt[d] || 0) < 1500) moving = true
 			sig = sig * 31 + (x.length ? x.length.unnormalized || 0 : 0)
 		}
 		if (sig !== g.loadSig || scGcLoadSeq !== g.loadSeq) { g.loadSig = sig; g.loadSeq = scGcLoadSeq; g.loadAt = now }
@@ -3206,11 +3567,12 @@ SERVICES_MAIN = """
 		}
 		if (!g.quietSince) g.quietSince = now
 		// 1.5 s settle: a cue-play tap or a quick pause/play must not collect.
-		const stopped = g.armed && now - g.quietSince >= 1500
-		const loaded = g.loadAt > 0 && now - g.loadAt >= 1500
+		const settled = now - g.quietSince >= 1500
+		const stopped = g.armed && settled
+		const loaded = g.loadAt > 0 && now - g.loadAt >= 1500 && settled
 		// Engine keeps loading (waveform, analysis, library) for seconds after the
 		// length is known: collect once more 6 s on if the deck still rests.
-		const follow = g.followAt > 0 && now >= g.followAt
+		const follow = g.followAt > 0 && now >= g.followAt && settled
 		// 3 s apart: a load and its display data arriving a moment later both count.
 		if (!(stopped || loaded || follow) || now - g.lastRun < 3000) {
 			if (typeof scGcIdle !== "undefined") scGcIdle = !g.armed && !g.loadAt && !g.followAt
@@ -3343,7 +3705,7 @@ SERVICES_MAIN = """
 		if (c.libraryView) s.library = !!c.libraryView.visibleSettingValue
 		if (PlanckGUI.views.isPortrait) s.albumArt = !!c.deckController.albumArtVisible
 		for (const [k] of scViewPrefs) {
-			if (k === "scBeatJumpPads") continue // hardware Shift + LOOP mode is not part of a view
+			if (k === "scBeatJumpPads" && !root.scIsMixstream) continue // hardware Shift + LOOP mode is not part of a view
 			s[k] = typeof root[k] === "boolean" ? root[k] : String(root[k])
 		}
 		return s
@@ -3367,7 +3729,7 @@ SERVICES_MAIN = """
 		if (typeof s.albumArt === "boolean" && PlanckGUI.views.isPortrait && !!c.deckController.albumArtVisible !== s.albumArt) c.deckController.onDisplayAlbumArtClicked()
 		const q = [] // a view saved before these keys keeps the current settings
 		for (const [k, key] of scViewPrefs) {
-			if (k === "scBeatJumpPads") continue // a view saved before this change holds it Off: it must not turn the mode off
+			if (k === "scBeatJumpPads" && !root.scIsMixstream) continue // a view saved before this change holds it Off: it must not turn the mode off
 			const want = s[k]
 			if (typeof want === "boolean" && want !== !!root[k]) q.push(key + "=" + (want ? 1 : 0))
 			else if (typeof want === "string" && want !== String(root[k])) q.push(key + "=" + encodeURIComponent(want))
@@ -3971,7 +4333,7 @@ SERVICES_MAIN = """
 	// and a channel on its Engine input is never touched. Off, or on with no channel on Line In,
 	// nothing here runs: no timer, no request, no stream-sync loop.
 	property bool scConsoleLine: false
-	readonly property bool scConsoleLineBoard: true
+	readonly property bool scConsoleLineBoard: ["JC11", "JC11S", "JP21", "JP24"].indexOf(scBoard) >= 0
 	property int scLineMask: 0 // bit N: channel N's input is Line In, as the mixer says (a signal, never polled)
 	readonly property bool scLineLive: scConsoleLine && scLineMask !== 0
 	function scLineSync() {
@@ -4402,8 +4764,14 @@ SERVICES_MAIN = """
 		if (scConsoleAsked) scShadowWake()
 	}
 	function scConsoleSendDecks() {
+		// Decks are ordered by channel. Reuse the list while its membership is unchanged.
+		const prev = scShadowMine
+		let mask = 0, old = 0
+		for (let d = 1; d <= 4; d++) if (((scLineMask >> d) & 1) === 0 && scShadowProperties(d).loaded.state) mask |= 1 << d
+		for (let i = 0; i < prev.length; i++) old |= 1 << prev[i]
+		if (mask === old) return prev
 		const out = []
-		for (let d = 1; d <= 4; d++) if (((scLineMask >> d) & 1) === 0 && scShadowProperties(d).loaded.state) out.push(d)
+		for (let d = 1; d <= 4; d++) if (mask & (1 << d)) out.push(d)
 		return out
 	}
 	// Share Decks (#329), the same channel the other way round: a player in the Stock layout is shown by a console's
@@ -4621,7 +4989,7 @@ SERVICES_MAIN = """
 		if (typeof scPinSingleRoleLayer === "function") scPinSingleRoleLayer()
 		const now = Date.now()
 		const own = scConsoleSendDecks()
-		if (own.join() !== scShadowMine.join()) { scShadowMine = own; scShadowOwn.length = own.length; scShadowPostPending = true; scShadowPostFull = true }
+		if (own !== scShadowMine) { scShadowMine = own; scShadowOwn.length = own.length; scShadowPostPending = true; scShadowPostFull = true }
 		scShadowMineRole = "console"
 		const mine = scShadowMine
 		let edge = scShadowPostPending, busy = false, moving = false, anyScratch = false, landing = false
@@ -4834,7 +5202,9 @@ SERVICES_MAIN = """
 			scShadowSampleSpare[d] = p || {}
 		}
 		if (scShadowLead !== 0) { scShadowLead = 0; edge = true }
-		if (scShadowActiveDeck !== 0) { scShadowActiveDeck = 0; edge = true }
+		const layer = root.scIsPlayerBoard && scFourDeckRole ? root.scTr(scLayerPath(scFourDeckRole)) : null
+		const active = layer && mine.length ? mine[layer.index === 1 ? mine.length - 1 : 0] : 0
+		if (active !== scShadowActiveDeck) { scShadowActiveDeck = active; edge = true }
 		// Every edge (play, CUE, jump, pitch, master, sync, track) posts at once. The
 		// heartbeat only proves liveness (Go marks a peer stale after 2 s) and corrects
 		// the peer's extrapolation, which runs on the exact pitch: 500 ms keeps 1.5 s of
@@ -4976,6 +5346,7 @@ SERVICES_MAIN = """
 				(sent.phase !== o.phase && now - scShadowPostAt >= 100)) edge = true // slip's timeline runs on: in full at every heartbeat while it is active
 		}
 		scShadowPostAt = now; scShadowPostPending = false
+		const tag = scShadowMineRole === "share" ? "?share=" + scShareSession : ""
 		// Nothing the peer shows changed: ping instead of serialising the decks again
 		// (stream-sync keeps them live and extrapolated). Full post at least every 5 s.
 		if (!edge && !scShadowPostFull && now - scShadowFullAt < 5000 && own.length === scShadowSent.length) {
@@ -5032,6 +5403,10 @@ SERVICES_MAIN = """
 							root.scShadowResponseVersion = version
 							root.scShadowDebug = !!r.debug
 							root.scShadowApplyAll(r.decks || root.scShadowEmptyArray, r.displayOnly !== false)
+							if (root.scIsPlayerBoard && root.scFourDeckRole) {
+								const cm = root.scRoleConflictMask(r.role || root.scFourDeckRole, r.conflict, r.decks)
+								if (cm !== root.scRoleConflict) root.scRoleConflict = cm
+							}
 							root.scShadowIdle = r.displayOnly === false && x.getResponseHeader("X-Shadow-Idle") === "1"
 							const updated = r.ver !== undefined && r.ver !== root.scShadowVer
 							const scratching = (r.decks || root.scShadowEmptyArray).some(d => !!d.scratch)
@@ -5156,8 +5531,10 @@ SERVICES_MAIN = """
 	function scShadowEngineHeld() { return scShadowHeldBy(1) || scShadowHeldBy(2) || scShadowHeldBy(3) || scShadowHeldBy(4) }
 	function scShadowApplyAll(decks, displayOnly) {
 		scShadowDisplayOnly = displayOnly !== false
+		if (root.scPairedOn) scPairedFollow(decks)
 		const head = {}
 		if (!scShadowDisplayOnly) for (const d of [1, 2, 3, 4]) {
+			if (scFourDeckRole && scFourDeckRole.indexOf(String(d)) >= 0) continue
 			const e = decks.find(x => x.deck === d)
 			if (e && e.path) {
 				const h = head[d] = {master: typeof e.lead === "boolean" ? e.lead : e.master, sync: !!e.sync, title: e.title || "", artist: e.artist || "", keyName: e.keyName || "",
@@ -5221,6 +5598,7 @@ SERVICES_MAIN = """
 		scShadowApplyDisplay(decks.filter(e => e.displayOnly === true).concat(scShadowCovers(decks))) // the slots Engine holds are cleared there
 		const now = Date.now()
 		for (const d of [1, 2, 3, 4]) {
+			if (scFourDeckRole && scFourDeckRole.indexOf(String(d)) >= 0) continue
 			const e = decks.find(x => x.deck === d)
 			const at = scShadowAt[d]
 			// A slot whose source became a CDJ falls through: scShadowEmpty unloads what Engine still holds.
@@ -5261,7 +5639,7 @@ SERVICES_MAIN = """
 	function scShadowApply(e) {
 		const d = e.deck
 		if (((scShadowEngineMask >> d) & 1) === 0) return
-		if (!e.path) return
+		if (!e.path || (scFourDeckRole && scFourDeckRole.indexOf(String(d)) >= 0)) return
 		const g = p => root.scTr("/Engine/Deck" + d + p)
 		const now = Date.now()
 		let at = scShadowAt[d] || {path: ""}
@@ -6759,19 +7137,20 @@ SERVICES_MAIN = """
 		}
 	}
 	property bool scBeatJumpPads: false
-	// Beat Jump pad mode (Shift + LOOP) reads this setting in the controller engine from
+	// Beat Jump pad mode (Shift + LOOP on every non-Mixstream board) reads this setting in the controller engine from
 	// /GUI/Scripted/EngineXBeatJumpPads (0.5 Off, 1 On; 0 until the settings are loaded): a change is instant there.
 	property bool scBeatJumpPadsSynced: false
-	readonly property var scBeatJumpPadsPropRef: Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
+	readonly property var scBeatJumpPadsPropRef: !scIsMixstream && Planck.createProperty("EngineXBeatJumpPads", 0.0, 0)
 	readonly property var scBeatJumpPadsProp: scBeatJumpPadsPropRef && Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 	function scSyncBeatJumpPads() {
+		if (root.scIsMixstream) return
 		const p = scBeatJumpPadsProp && scBeatJumpPadsProp.translator ? scBeatJumpPadsProp : Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")
 		if (!p || !p.translator || !scUiLoaded) { scBeatJumpPadsSynced = false; return }
 		p.translator.value = scBeatJumpPads ? 1.0 : 0.5
 		scBeatJumpPadsSynced = true
 	}
 	Timer {
-		interval: 250; running: root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
+		interval: 250; running: !root.scIsMixstream && root.scUiLoaded && !root.scBeatJumpPadsSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncBeatJumpPads()
 	}
 	// Root keeps its one onScBeatJumpPadsChanged handler (views); a second one on root does not compile.
@@ -6811,6 +7190,27 @@ SERVICES_MAIN = """
 		if (!p || !p.translator || !scUiLoaded) { scFineTempoSynced = false; return }
 		p.translator.value = scFineTempoMode ? (scFineTempoRange / 16.0) : 0.0
 		scFineTempoSynced = true
+	}
+	onScFineTempoModeChanged: scSyncFineTempoConfig()
+	onScFineTempoRangeChanged: scSyncFineTempoConfig()
+	Timer {
+		interval: 250; running: root.scUiLoaded && !root.scFineTempoSynced; repeat: true; triggeredOnStart: true
+		onTriggered: root.scSyncFineTempoConfig()
+	}
+	Connections {
+		target: root
+		function onScKeyShiftPadsChanged() { root.scSyncKeyShiftSettings() }
+		function onScKeyShiftCueChanged() { root.scSyncKeyShiftSettings() }
+	}
+	Connections {
+		target: root.scKeyShiftDecksProp && root.scKeyShiftDecksProp.translator ? root.scKeyShiftDecksProp.translator : null
+		ignoreUnknownSignals: true
+		function onValueChanged() { root.scReadKeyShiftDecksFromState() }
+	}
+	Connections {
+		target: root.scKeyShiftBanksProp && root.scKeyShiftBanksProp.translator ? root.scKeyShiftBanksProp.translator : null
+		ignoreUnknownSignals: true
+		function onValueChanged() { root.scReadKeyShiftBanksFromState() }
 	}
 	Timer {
 		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced); repeat: true; triggeredOnStart: true
@@ -6933,6 +7333,12 @@ SERVICES_MAIN = """
 		interval: 8000; repeat: false
 		onTriggered: root.scReclaimStatus = ""
 	}
+	// Hardware reason: only the three Mixstream models have the four assignable Beat FX buttons.
+	readonly property bool scMixstreamControls: scIsMixstream && ["NH08", "NH08S", "NH10"].indexOf(scBoard) >= 0
+	property var scMixstreamFx: ["Echo", "Flanger", "Delay", "Phaser"]
+	property bool scMixstreamSweepOpen: false
+	property bool scMixstreamFxOpen: false
+	property string scDeckBarAction: "slip"
 	property bool scRollHideTriplets: false
 	property var scPadModeSlots: ["Default", "Default", "Default", "Default"]
 	readonly property var scMixstreamFxAll: ["Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo", "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down", "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb", "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter", "Backspin", "Brake", "Crush"]
@@ -6948,8 +7354,8 @@ SERVICES_MAIN = """
 		if (list.length === 16 && list.every(x => scPadJobAll.indexOf(x) >= 0) && !scSameItems(scCustomPads, list)) scCustomPads = list
 	}
 	property bool scMixstreamFxSynced: false
-	readonly property var scMixstreamFxSlotPropRefs: [0, 1, 2, 3].map(i => Planck.createProperty("EngineXMixstreamFxSlot" + i, 0.0, 0))
-	readonly property var scMixstreamFxActiveSlotPropRef: Planck.createProperty("EngineXMixstreamFxActiveSlot", 0.125, 0)
+	readonly property var scMixstreamFxSlotPropRefs: scMixstreamControls ? [0, 1, 2, 3].map(i => Planck.createProperty("EngineXMixstreamFxSlot" + i, 0.0, 0)) : []
+	readonly property var scMixstreamFxActiveSlotPropRef: scMixstreamControls ? Planck.createProperty("EngineXMixstreamFxActiveSlot", 0.125, 0) : null
 	function scSyncMixstreamFxSlots() {
 		if (!scUiLoaded) { scMixstreamFxSynced = false; return }
 		const cur = Array.isArray(scMixstreamFx) && scMixstreamFx.length === 4 ? scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]
@@ -6962,9 +7368,9 @@ SERVICES_MAIN = """
 		}
 		scMixstreamFxSynced = ok
 	}
-	onScMixstreamFxChanged: scSyncMixstreamFxSlots()
+	onScMixstreamFxChanged: if (scMixstreamControls) scSyncMixstreamFxSlots()
 	Timer {
-		interval: 250; running: root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
+		interval: 250; running: root.scMixstreamControls && root.scUiLoaded && !root.scMixstreamFxSynced; repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncMixstreamFxSlots()
 	}
 	// #424: Mixstream (NH08/NH08S/NH10, hasNHFx, no physical Wet/Dry knob) initializes each
@@ -7106,62 +7512,106 @@ SERVICES_MAIN = """
 		return type === "filter" ? scPioneerFxFilter : type === "noise" ? scPioneerFxNoise : type === "echo" ? scPioneerFxEcho
 			: type === "wash" ? scPioneerFxWash : type === "reverb" ? scPioneerFxReverb : "off"
 	}
+	// Anything but a style is off, as in the hook: unknown text, and the global value of earlier test builds.
+	function scSetCfxOverride(type, val) {
+		const v = scCfxStyleIds.indexOf(val) >= 0 ? val : "off"
+		if (type === "filter") scPioneerFxFilter = v
+		else if (type === "noise") scPioneerFxNoise = v
+		else if (type === "echo") scPioneerFxEcho = v
+		else if (type === "wash") scPioneerFxWash = v
+		else if (type === "reverb") scPioneerFxReverb = v
+	}
+
+	// PRIME 4+ wire order, also used by old cfx_slots files. The matrix is a view of
+	// per_sweep, not a second set of overrides. Never index the Playback list by wire.
+	readonly property var scCfxHardwareIds: ["filter", "echo", "wash", "noise"]
+	readonly property var scColorFxSlotStyleAll: ["stock"].concat(scCfxStyleIds.slice(1))
+	readonly property var scColorFxSlots: scCfxHardwareIds.map(function(t) { const id = scCfxOverride(t); return scCfxPerSweep && id !== "off" ? id : "stock" })
+	readonly property bool scColorFxMatrixActive: scCfxPerSweep && scCfxTypeIds.some(function(t) { return scCfxOverride(t) !== "off" })
+	property string scCfxLastStyle: "dub_echo"
+	property var scCfxLastSlots: null
+	function scColorFxNormalizeSlotStyle(raw) {
+		const s = String(raw || "").trim().toLowerCase()
+		if (s === "off" || s === "none") return "stock"
+		return scColorFxSlotStyleAll.indexOf(s) >= 0 ? s : ""
+	}
+	function scColorFxLegacySlots(raw) {
+		const parts = Array.isArray(raw) ? raw : String(raw || "").split(",")
+		if (parts.length !== scCfxHardwareIds.length) return null
+		const slots = parts.map(scColorFxNormalizeSlotStyle)
+		return slots.every(function(s) { return !!s }) ? slots : null
+	}
+	function scImportColorFxSlots(slots) {
+		for (let i = 0; i < scCfxHardwareIds.length; ++i)
+			scSetCfxOverride(scCfxHardwareIds[i], slots[i] === "stock" ? "off" : slots[i])
+		scColorFxSlot = "per_sweep"
+	}
+	// Accept pre-upgrade query echoes. Explicit per_sweep wins regardless of key order;
+	// intentionally parse these first so any named overrides in the same reply win.
+	function scCfxApplyLegacyQuery(parts) {
+		let slots = null
+		const edits = []
+		for (const part of parts) {
+			const eq = part.indexOf("=")
+			if (eq < 0) continue
+			const key = part.slice(0, eq), val = decodeURIComponent(part.slice(eq + 1))
+			if (key === "colorFxSlot" && val === "per_sweep") return
+			if (key === "colorFxSlots" || key === "cfx_slots") {
+				slots = scColorFxLegacySlots(val)
+				if (!slots) return
+			} else {
+				const i = ["colorFxSlotFilter", "colorFxSlotEcho", "colorFxSlotWash", "colorFxSlotNoise", "cfxSlot1", "cfxSlot2", "cfxSlot3", "cfxSlot4"].indexOf(key)
+				if (i < 0) continue
+				const id = scColorFxNormalizeSlotStyle(val)
+				if (!id) return
+				edits.push([i % 4, id])
+			}
+		}
+		if (edits.length && !slots) slots = scColorFxSlots.slice()
+		for (const edit of edits) slots[edit[0]] = edit[1]
+		if (slots) {
+			scImportColorFxSlots(slots)
+			scPioneerFx = "off" // as in updateLegacyColorFxSlots; explicit pioneerFx is applied next
+		}
+	}
 	function scColorFxSlotStyle(idx) {
-		if (idx < 0 || idx >= 4 || !Array.isArray(scColorFxSlots) || idx >= scColorFxSlots.length) return "stock"
-		const s = scColorFxNormalizeSlotStyle(scColorFxSlots[idx])
-		return s || "stock"
+		return scColorFxSlots[idx] || "stock"
 	}
 	function scColorFxSetSlot(idx, style) {
-		if (idx < 0 || idx >= 4) return
-		const norm = scColorFxNormalizeSlotStyle(style)
-		if (!norm) return
-		const next = [0, 1, 2, 3].map(i => scColorFxSlotStyle(i))
-		next[idx] = norm
-		scColorFxSlots = next
-		scPioneerFx = "off"
-		root.scCall("pioneerFx=off&colorFxSlots=" + next.join(","))
+		const type = scCfxHardwareIds[idx]
+		const id = scColorFxNormalizeSlotStyle(style)
+		if (!type || !id || scCfxTypeIds.indexOf(type) < 0) return
+		root.scCall("colorFxSlot=per_sweep&" + scCfxOverrideKey(type) + "=" + (id === "stock" ? "off" : id))
 	}
 	function scColorFxResetSlots() {
-		scColorFxSlots = ["stock", "stock", "stock", "stock"]
-		scPioneerFx = "off"
-		root.scCall("pioneerFx=off&colorFxSlots=stock,stock,stock,stock")
+		scCfxLastSlots = null
+		scCfxLastStyle = "dub_echo"
+		root.scCall("colorFxSlot=all&pioneerFx=off&" + scCfxTypeIds.map(function(t) { return scCfxOverrideKey(t) + "=off" }).join("&"))
 	}
 	function scCfxToggle() {
-		if (scColorFxMatrixActive) {
-			scCfxLastSlots = [0, 1, 2, 3].map(i => scColorFxSlotStyle(i))
-			if (scPioneerFx && scPioneerFx !== "off") scCfxLastStyle = scPioneerFx
-			scColorFxSlots = ["stock", "stock", "stock", "stock"]
-			scPioneerFx = "off"
-			root.scCall("pioneerFx=off&colorFxSlots=stock,stock,stock,stock")
+		if (scCfxPerSweep) {
+			// Muting the physical buttons must not accidentally start the saved global style.
+			const mute = scColorFxMatrixActive
+			if (mute) scCfxLastSlots = scCfxTypeIds.map(scCfxOverride)
+			const saved = scCfxLastSlots
+			root.scCall(scCfxTypeIds.map(function(t, i) {
+				const id = mute ? "off" : saved && saved.length === scCfxTypeIds.length ? saved[i] : i === 0 ? scCfxLastStyle : "off"
+				return scCfxOverrideKey(t) + "=" + id
+			}).join("&"))
 			return
 		}
-		if (scPioneerFx && scPioneerFx !== "off") {
-			scCfxLastStyle = scPioneerFx
-			scCfxLastSlots = null
-			scPioneerFx = "off"
-			root.scCall("pioneerFx=off")
-			return
-		}
-		if (Array.isArray(scCfxLastSlots) && scCfxLastSlots.length === 4 && scCfxLastSlots.some(s => s && s !== "stock")) {
-			const restore = scCfxLastSlots.slice()
-			scColorFxSlots = restore
-			root.scCall("colorFxSlots=" + restore.join(","))
-			return
-		}
-		const target = scCfxLastStyle && scCfxLastStyle !== "off" ? scCfxLastStyle : "dub_echo"
-		scPioneerFx = target
-		root.scCall("pioneerFx=" + target)
+		if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx
+		root.scCall("pioneerFx=" + (scPioneerFx === "off" ? scCfxLastStyle : "off"))
 	}
 	function scCfxCycleSlot(slotIdx) {
-		if (slotIdx < 0 || slotIdx >= 4) return
-		const cur = scColorFxSlotStyle(slotIdx)
-		const at = Math.max(0, scColorFxSlotStyleAll.indexOf(cur))
-		const next = scColorFxSlotStyleAll[(at + 1) % scColorFxSlotStyleAll.length]
-		scColorFxSetSlot(slotIdx, next)
+		if (slotIdx < 0 || slotIdx >= scCfxHardwareIds.length) return
+		const at = Math.max(0, scColorFxSlotStyleAll.indexOf(scColorFxSlotStyle(slotIdx)))
+		scColorFxSetSlot(slotIdx, scColorFxSlotStyleAll[(at + 1) % scColorFxSlotStyleAll.length])
 	}
 	// Hardware quick-cycle bridge: SHIFT + Sweep FX button (SweepFxSelect.qml) writes (slot + 1) * 0.1 + 0.01
 	// to /GUI/Scripted/EngineXCfxCycle; main UI cycles that button's Pioneer FX and clears the property to 0.
-	property var scCfxCyclePropRef: Planck.createProperty("EngineXCfxCycle", 0.0, 0)
+	readonly property bool scCfxCycleEnabled: scBoard === "JC11S" && scColorFxAvailable && !root.scOff("dsp-guards")
+	property var scCfxCyclePropRef: scCfxCycleEnabled ? Planck.createProperty("EngineXCfxCycle", 0.0, 0) : null
 	property var scCfxCycleProp: scCfxCyclePropRef ? Planck.getProperty("/GUI/Scripted/EngineXCfxCycle") : null
 	property bool scCfxCycleReady: !!(scCfxCycleProp && scCfxCycleProp.translator)
 	function scEnsureCfxCycleProp() {
@@ -7176,7 +7626,7 @@ SERVICES_MAIN = """
 		}
 	}
 	Timer {
-		interval: 250; running: !root.scCfxCycleReady; repeat: true; triggeredOnStart: true
+		interval: 250; running: !root.scCfxCycleReady && root.scCfxCycleEnabled; repeat: true; triggeredOnStart: true
 		onTriggered: root.scEnsureCfxCycleProp()
 	}
 	function scCfxHandleHardwareCycle() {
@@ -7187,7 +7637,7 @@ SERVICES_MAIN = """
 		if (raw <= 0) return
 		p.translator.value = 0.0
 		const slot = Math.floor(raw / 10) - 1
-		if (slot >= 0 && slot < 4 && root.scColorFxAvailable && !root.scOff("dsp-guards")) scCfxCycleSlot(slot)
+		if (slot >= 0 && slot < 4 && root.scCfxCycleEnabled) scCfxCycleSlot(slot)
 	}
 	Connections {
 		target: root.scCfxCycleProp && root.scCfxCycleProp.translator ? root.scCfxCycleProp.translator : null
@@ -8881,6 +9331,7 @@ SERVICES_MAIN = """
 	function scApplyQuery(query) {
 		if (!query) return
 		const parts = String(query).split("&")
+		if (/(?:^|&)(?:colorFxSlots|cfx_slots|colorFxSlot(?:Filter|Echo|Wash|Noise)|cfxSlot[1-4])=/.test(query)) scCfxApplyLegacyQuery(parts)
 		for (let i = 0; i < parts.length; i++) {
 			const eq = parts[i].indexOf("=")
 			if (eq < 0) continue
@@ -8888,6 +9339,18 @@ SERVICES_MAIN = """
 			const val = decodeURIComponent(parts[i].slice(eq + 1))
 			const on = val === "1" || val === "true"
 			if (key === "lang" && val) scLang = val
+			else if (key === "imeMode" && (val === "native" || val === "zh")) scImeMode = val
+			else if (key === "imeFuzzy") scImeFuzzy = on
+			else if (key === "uiTheme") {
+				const nt = typeof scNormalizeUiTheme === "function" ? scNormalizeUiTheme(val) : ""
+				if (nt) {
+					scUiTheme = nt
+					if (nt === "custom") { if (typeof scFetchCustomTheme === "function") scFetchCustomTheme() }
+					else if (typeof scApplyUiTheme === "function") scApplyUiTheme()
+				}
+			}
+			else if (key === "bootAnim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) scBootAnim = val
+			else if (key === "stageLinqRelay") scStageLinqRelay = on
 			else if (key === "keyboardLayout" && val && scKeyboardLayoutId(val) && scKeyboardLayoutHas(val)) scKeyboardLayout = val
 			else if (key === "waveform" && val) scWave = val
 			else if (key === "quality" && val) scQuality = val
@@ -8945,7 +9408,7 @@ SERVICES_MAIN = """
 			else if (key === "fxOffOnLoad") scFxOffOnLoad = on
 			else if (key === "hotCueParameterStems") scHotCueParameterStems = on
 			else if (key === "stemsFx") scStemsFx = on
-			else if (key === "pioneerFx") scPioneerFx = val || "off"
+			else if (key === "pioneerFx") { scPioneerFx = val || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
 			else if (key === "colorFxSlot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) scColorFxSlot = val }
 			else if (/^pioneerFx(Filter|Noise|Echo|Wash|Reverb)$/.test(key)) scSetCfxOverride(key.slice(9).toLowerCase(), val)
 			else if (key === "fxTimeMode") scFxMsApply(val, scFxTimeMs)
@@ -8960,6 +9423,9 @@ SERVICES_MAIN = """
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "keyShiftPads") scKeyShiftPads = on
 			else if (key === "keyShiftCue") { const c = val === "off" ? 0 : parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
+			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
+			else if (key === "fineTempoMode") scFineTempoMode = on
+			else if (key === "fineTempoRange") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
 			else if (key === "swapLoopOrder") scSwapLoopOrder = on
 			else if (key === "syncGuardPct") scSyncGuardPct = parseInt(val) || 0
 			else if (key === "browserDualColumn") scDualColumn = on
@@ -9010,6 +9476,21 @@ SERVICES_MAIN = """
 					const next = saved.concat(extras)
 					if (!scSameItems(scSources, next)) scSources = next
 				}
+			}
+			else if (key.indexOf("mixstreamFx") === 0 && key.length === 12) {
+				const idx = parseInt(key.slice(11)) - 1
+				if (idx >= 0 && idx < 4 && root.scMixstreamFxAll.indexOf(val) >= 0) {
+					const next = (scMixstreamFx && scMixstreamFx.length === 4 ? scMixstreamFx : ["Echo", "Flanger", "Delay", "Phaser"]).slice()
+					next[idx] = val
+					scMixstreamFx = next
+				}
+			}
+			else if (key === "mixstreamFx" && val) {
+				const fx = val.split(",").map(s => s.trim())
+				if (fx.length === 4 && fx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0)) scMixstreamFx = fx
+			}
+			else if (key === "deckBarAction") {
+				if (["slip", "beatjump", "off"].indexOf(val) >= 0) root.scDeckBarAction = val
 			}
 			else if (key === "rollHideTriplets") root.scRollHideTriplets = on
 			else if (key === "beatFxHidden") root.scBeatFxHidden = val ? val.split(",").map(x => x.trim()).filter(Boolean) : []
@@ -9462,7 +9943,8 @@ SERVICES_MAIN = """
 		if (typeof scUsbPrepareStamp === "function") scUsbPrepareStamp(prepWasBlocking, (up && typeof up.mount === "string") ? up.mount : "")
 		if (v.fxSelectorAvailable !== undefined) {
 			scFxMasterBypassed = !!v.fxSelectorAvailable
-			scFxSelectorAvailable = scFxMasterBypassed && Config.audio.fx.hasDJFx
+			if (root.scMixstreamControls) scFxSelectorAvailable = scFxMasterBypassed && Config.audio.fx.hasNHFx
+			else scFxSelectorAvailable = scFxMasterBypassed && Config.audio.fx.hasDJFx
 		}
 		if (v.colorFxAvailable !== undefined) scColorFxAvailable = !!v.colorFxAvailable
 		scEnsureTidal()
@@ -9647,11 +10129,17 @@ SERVICES_MAIN = """
 			else if (v.key_shift_pads !== undefined) scKeyShiftPads = v.key_shift_pads !== "0" && v.key_shift_pads !== 0 && v.key_shift_pads !== false
 			if (v.keyShiftCue !== undefined) { const c = parseInt(v.keyShiftCue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
 			else if (v.key_shift_cue !== undefined) { const c = parseInt(v.key_shift_cue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
+			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
+			else if (v.pitch_bend_beat_jump !== undefined) scPitchBendBeatJump = v.pitch_bend_beat_jump === "1" || v.pitch_bend_beat_jump === 1 || v.pitch_bend_beat_jump === true
+			if (v.fineTempoMode !== undefined) scFineTempoMode = !!v.fineTempoMode
+			else if (v.fine_tempo_mode !== undefined) scFineTempoMode = v.fine_tempo_mode === "1" || v.fine_tempo_mode === 1 || v.fine_tempo_mode === true
+			if (v.fineTempoRange !== undefined) { const r = parseInt(v.fineTempoRange); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
+			else if (v.fine_tempo_range !== undefined) { const r = parseInt(v.fine_tempo_range); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
 			if (v.restoreBpmOnUnsync !== undefined) scRestoreBpmOnUnsync = !!v.restoreBpmOnUnsync
 			else if (v.restore_bpm_on_unsync !== undefined) scRestoreBpmOnUnsync = v.restore_bpm_on_unsync === "1" || v.restore_bpm_on_unsync === 1 || v.restore_bpm_on_unsync === true
 			if (v.glideToOriginal !== undefined) scGlideToOriginal = !!v.glideToOriginal
 			if (v.glideRate !== undefined) { const r = parseFloat(v.glideRate); if (scGlideRates.indexOf(r) >= 0) scGlideRate = r }
-			if (v.mixstreamFx && typeof v.mixstreamFx !== "string" && v.mixstreamFx.length === 4) {
+			if (Array.isArray(v.mixstreamFx) && v.mixstreamFx.length === 4) {
 				if (v.mixstreamFx.every(x => root.scMixstreamFxAll.indexOf(x) >= 0) && !scSameItems(root.scMixstreamFx, v.mixstreamFx)) root.scMixstreamFx = v.mixstreamFx
 			} else if (typeof v.mixstream_fx === "string") {
 				const fx = v.mixstream_fx.split(",").map(s => s.trim()).filter(Boolean)
@@ -9697,10 +10185,16 @@ SERVICES_MAIN = """
 			if (v.srcMode !== undefined) { if (["sinc", "cubic", "direct"].indexOf(v.srcMode) >= 0) scSrcMode = scIsPlayerBoard ? v.srcMode : "sinc" }
 			else if (v.src_mode !== undefined) { if (["sinc", "cubic", "direct"].indexOf(v.src_mode) >= 0) scSrcMode = scIsPlayerBoard ? v.src_mode : "sinc" }
 			if (["clean", "stock"].indexOf(v.trackSound) >= 0) scTrackSound = v.trackSound
-			if (v.pioneerFx !== undefined) scPioneerFx = v.pioneerFx || "off"
-			else if (v.pioneer_fx !== undefined) scPioneerFx = v.pioneer_fx || "off"
+			if (v.pioneerFx !== undefined) { scPioneerFx = v.pioneerFx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
+			else if (v.pioneer_fx !== undefined) { scPioneerFx = v.pioneer_fx || "off"; if (scPioneerFx !== "off") scCfxLastStyle = scPioneerFx }
 			if (v.colorFxSlot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.colorFxSlot) >= 0) scColorFxSlot = v.colorFxSlot }
 			else if (v.color_fx_slot !== undefined) { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(v.color_fx_slot) >= 0) scColorFxSlot = v.color_fx_slot }
+			const legacyCfx = v.colorFxSlots !== undefined ? v.colorFxSlots : v.cfx_slots
+			const cfxRoute = v.colorFxSlot !== undefined ? v.colorFxSlot : v.color_fx_slot
+			if (legacyCfx !== undefined && cfxRoute !== "per_sweep") {
+				const slots = scColorFxLegacySlots(legacyCfx)
+				if (slots && (cfxRoute === undefined || slots.some(s => s !== "stock"))) scImportColorFxSlots(slots)
+			}
 			for (const t of ["filter", "noise", "echo", "wash", "reverb"]) {
 				const ck = "pioneerFx" + t.charAt(0).toUpperCase() + t.slice(1)
 				const ov = v[ck] !== undefined ? v[ck] : v["pioneer_fx_" + t]
@@ -9724,6 +10218,10 @@ SERVICES_MAIN = """
 			}
 			if (v.bootAnim !== undefined && scValidAnims.indexOf(v.bootAnim) >= 0) scBootAnim = v.bootAnim
 			else if (v.boot_anim !== undefined && scValidAnims.indexOf(v.boot_anim) >= 0) scBootAnim = v.boot_anim
+			if (v.transitionHints !== undefined) scTransitionHints = !!v.transitionHints
+			if (v.hintSeconds !== undefined) scHintSeconds = root.scHintSecondsOf(v.hintSeconds)
+			if (v.hintSize !== undefined) scHintSize = root.scHintSizeOf(v.hintSize)
+			if (v.stagelinqTimeout !== undefined) scStagelinqTimeout = parseInt(v.stagelinqTimeout) || 5
 			if (v.stageLinqRelay !== undefined) scStageLinqRelay = !!v.stageLinqRelay
 			else if (v.stagelinq_relay !== undefined) scStageLinqRelay = v.stagelinq_relay === "1" || v.stagelinq_relay === 1 || v.stagelinq_relay === true
 			let scThemeRevChanged = false
@@ -9770,6 +10268,7 @@ SERVICES_MAIN = """
 		const wasUiLoaded = scUiLoaded
 		scUiLoaded = true
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
+		if (root.scMixstreamControls && typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (typeof scSyncCustomPads === "function") scSyncCustomPads()
 		if (!wasUiLoaded) {
@@ -9822,6 +10321,10 @@ SERVICES_MAIN = """
 	}
 	function scParseSettingsConf(text) {
 		let fxMode = "beats", fxMs = 500
+		let legacyCfx = null
+		root.scColorFxSlot = "all"
+		root.scPioneerFx = "off"
+		root.scPioneerFxFilter = root.scPioneerFxNoise = root.scPioneerFxEcho = root.scPioneerFxWash = root.scPioneerFxReverb = "off" // only styles are saved
 		scCueCountdown = true // default on: only an explicit cue_countdown=0 turns it off
 		root.scKeyboardLayout = "en_US"
 		root.scKeyboardLayouts = ["en_US"]
@@ -9854,6 +10357,11 @@ SERVICES_MAIN = """
 		root.scDvsStart1 = root.scDvsStart2 = root.scDvsStart3 = root.scDvsStart4 = 10
 		root.scHotCueParameterStems = false
 		root.scStemsFx = false
+		root.scFanMode = "auto"
+		root.scPerfProfile = "balanced"
+		root.scGitHubMirror = "auto"
+		root.scAutoSched = true
+		root.scAutoGc = true
 		root.scBeatJumpPads = false // off unless beat_jump_pads=1, on the four players too (they have physical Beat Jump buttons)
 		root.scDeckBarAction = "slip"
 		root.scTrackGain = "off"
@@ -9868,6 +10376,7 @@ SERVICES_MAIN = """
 		root.scImeFuzzy = true
 		root.scUiTheme = "stock"
 		root.scBootAnim = "stock"
+		root.scStagelinqTimeout = 5 // never written at 5 s (stock)
 		root.scStageLinqRelay = false
 		let searchFields = ["song", "artist"]
 		let restoreBpm = false // assigned once below: no Off/On blink on the controller's centre LED
@@ -9932,6 +10441,9 @@ SERVICES_MAIN = """
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "key_shift_pads") root.scKeyShiftPads = val !== "0" && val !== "false"
 			else if (key === "key_shift_cue") { const c = parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) root.scKeyShiftCue = c }
+			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
+			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
+			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
 			else if (key === "restore_bpm_on_unsync") restoreBpm = val === "1" || val === "true"
 			else if (key === "glide_to_original") glide = val === "1" || val === "true"
 			else if (key === "glide_rate") { const r = parseFloat(val); if (root.scGlideRates.indexOf(r) >= 0) glideRate = r }
@@ -9963,8 +10475,12 @@ SERVICES_MAIN = """
 			else if (key === "jog_nudge_max") { if (["100", "150", "200"].indexOf(val) >= 0) root.scNudgeMax = root.scIsPlayerBoard ? val : "100" }
 			else if (key === "src_mode") { if (["sinc", "cubic", "direct"].indexOf(val) >= 0) root.scSrcMode = root.scIsPlayerBoard ? val : "sinc" }
 			else if (key === "track_sound") { if (["clean", "stock"].indexOf(val) >= 0) root.scTrackSound = val }
-			else if (key === "pioneer_fx") root.scPioneerFx = val || "off"
+			else if (key === "pioneer_fx") { root.scPioneerFx = val || "off"; if (root.scPioneerFx !== "off") root.scCfxLastStyle = root.scPioneerFx }
 			else if (key === "auto_tracklist") root.scAutoTracklist = val === "1" || val === "true"
+			else if (key === "cfx_slots") {
+				const slots = root.scColorFxLegacySlots(val)
+				if (slots) legacyCfx = slots
+			}
 			else if (key === "color_fx_slot") { if (["all", "per_sweep", "filter", "noise", "echo", "wash", "reverb"].indexOf(val) >= 0) root.scColorFxSlot = val }
 			else if (/^pioneer_fx_(filter|noise|echo|wash|reverb)$/.test(key)) root.scSetCfxOverride(key.slice(11), val)
 			else if (key === "debug_telemetry") root.scShadowDebug = val === "1" || val === "true"
@@ -9972,19 +10488,23 @@ SERVICES_MAIN = """
 			else if (key === "ime_fuzzy") root.scImeFuzzy = val !== "0" && val !== "false"
 			else if (key === "ui_theme") { const nt = typeof scNormalizeUiTheme === "function" ? scNormalizeUiTheme(val) : ""; if (nt) root.scUiTheme = nt }
 			else if (key === "boot_anim" && ["stock", "cyber", "vinyl", "minimal", "custom"].indexOf(val) >= 0) root.scBootAnim = val
+			else if (key === "stagelinq_timeout") root.scStagelinqTimeout = parseInt(val) || 5
 			else if (key === "stagelinq_relay") root.scStageLinqRelay = val === "1" || val === "true"
 			else if (key === "search_fields") {
 				const sf = val.split(",").map(s => s.trim()).filter(Boolean)
 				if (sf.length > 0) searchFields = sf
 			}
 		}
+		if (legacyCfx && root.scColorFxSlot !== "per_sweep" && legacyCfx.some(s => s !== "stock")) root.scImportColorFxSlots(legacyCfx)
 		root.scRestoreBpmOnUnsync = restoreBpm
 		root.scGlideToOriginal = glide
 		root.scGlideRate = glideRate
 		if (typeof scSyncReverseJog === "function") scSyncReverseJog(true)
 		if (typeof scSyncBpmDecimals === "function") scSyncBpmDecimals()
+		if (root.scMixstreamControls && typeof scSyncMixstreamFxSlots === "function") scSyncMixstreamFxSlots()
 		if (typeof scSyncPadModeSlots === "function") scSyncPadModeSlots()
 		if (typeof scSyncCustomPads === "function") scSyncCustomPads()
+		if (typeof scSyncKeyShiftSettings === "function") scSyncKeyShiftSettings()
 		if (typeof scSyncSearchFields === "function") scSyncSearchFields(searchFields)
 		if (root.scUiTheme === "custom" && typeof scLoadLocalCustomTheme === "function") scLoadLocalCustomTheme()
 		if (typeof scApplyUiTheme === "function") scApplyUiTheme()
@@ -10172,6 +10692,7 @@ SERVICES_MAIN = """
 		c.restorePreviouslySelectedSource()
 		return true
 	}
+	property string scCloudUserCode: ""
 	property string scLogin: ""
 	property string scLoginOpen: ""
 	property string scLoginStatus: ""
@@ -10252,9 +10773,11 @@ SERVICES_MAIN = """
 			root.scPendingTap = ""
 		}
 		scLogin = id
+		scCloudUserCode = ""
 		scLoginStatus = "starting"
 		scLoginRequest("POST", id, function(v) {
 			scLoginSerial++
+			scCloudUserCode = v.userCode || ""
 			scLoginStatus = v.status
 			scLoginLocal = /:8080\\/m\\//.test(v.target || "")
 		})
@@ -10566,17 +11089,128 @@ SERVICES_MAIN = """
 	property real scRemoteAt: 0
 	property var scRemotePositions: ({}) // deck -> position at the last look (scRemoteBusy)
 	property var scRemoteMovedAt: ({}) // deck -> when its position last moved
+	// Transition hints: a crowd announcement the client sent with a load (or later by
+	// request id or deck number). One per deck, bound to the file the deck held when it
+	// arrived; it hides after scHintSeconds of audible play in one go (0: until the DJ
+	// taps it away). deck -> {id, short, long, wish, rev, showRev, held, audibleMs, hidden}
+	property var scHints: ({})
+	property real scHintAt: 0
+	property bool scTransitionHints: true
+	property int scHintSeconds: 15
+	property int scHintSize: 1 // Hint Text Size: 0 Small .. 3 Extra Large
+	// deck -> hint layers that can show its hint now (a horizontal deck waveform high
+	// enough). None (vertical layout, low lane): the hint waits instead of running out unseen.
+	property var scHintShowable: ({})
+	// Once a second at rest (the poll is EngineX's largest recurring GUI-thread job and
+	// most of its JS garbage), twice a second while a load waits for Engine. webui counts
+	// a deck report as fresh for 3 s (remoteStateTTL).
 	Timer {
-		interval: 500; repeat: true; running: root.scRemoteLoad
+		interval: root.scRemoteActive ? 500 : 1000; repeat: true; running: root.scRemoteLoad
 		onTriggered: root.scRemotePoll()
 		// Only when the switch turns off: no work at all while it stays off.
 		onRunningChanged: if (!running) root.scRemoteReset()
 	}
 	function scRemoteReset() {
 		if (scRemoteActive || scRemoteUpdates.length || scRemoteSent.length) { scRemoteActive = null; scRemoteUpdates = []; scRemoteSent = [] }
+		if (Object.keys(scHints).length) scHints = ({})
+		scHintAt = 0
 	}
-	// Decks this unit may load: all four decks on PRIME 4+.
-	function scRemoteLocal(d) { return d >= 1 && d <= 4 }
+	// Audible: the deck plays, and Engine's channel level after the channel fader and the
+	// crossfader is up, unless the channel is on its line input. Without that level
+	// (no mixer) playing alone counts.
+	function scHintAudible(playing, level, line, hasLevel) { return !!playing && !line && (!hasLevel || level > 0.02) }
+	function scHintStep(h, audible, dtMs, seconds) {
+		const ms = audible ? h.audibleMs + dtMs : 0
+		return Object.assign({}, h, {audibleMs: ms, hidden: h.hidden || (seconds > 0 && ms >= seconds * 1000)})
+	}
+	function scHintFor(d) { return scHints[d] || null }
+	function scHintCan(d, on) {
+		const n = Object.assign({}, scHintShowable)
+		n[d] = Math.max(0, (n[d] || 0) + (on ? 1 : -1))
+		scHintShowable = n
+	}
+	function scHintSecondsOf(x) { const n = parseInt(x); return [0, 5, 10, 15, 30, 60].indexOf(n) >= 0 ? n : 15 }
+	function scHintSizeOf(x) { const n = parseInt(x); return n >= 0 && n <= 3 ? n : 1 }
+	// Pixel sizes of the short and the long text. A low lane (4-deck view) scales both
+	// down until two lines of each fit (line height ~1.3, 16 px of margins), 14 px at
+	// least; where even that does not fit, only the short text shows (both: false).
+	function scHintFont(size, height) {
+		const i = scHintSizeOf(size), s = [17, 21, 25, 30][i], l = [15, 18, 22, 26][i]
+		const f = Math.min(1, Math.max(0, (height - 16) / (2.6 * (s + l))))
+		const sp = Math.max(14, Math.floor(s * f)), lp = Math.max(14, Math.floor(l * f)) // not short/long: QML reserves them
+		if (2.6 * (sp + lp) + 16 <= height) return {short: sp, long: lp, both: true}
+		return {short: Math.max(14, Math.min(s, Math.floor((height - 16) / 2.6))), long: lp, both: false}
+	}
+	function scHintSet(d, h) {
+		const n = Object.assign({}, scHints)
+		if (h) n[d] = h
+		else delete n[d]
+		scHints = n
+	}
+	function scHintDismiss(d) {
+		const h = scHints[d]
+		if (h && !h.hidden) root.scHintSet(d, Object.assign({}, h, {hidden: true}))
+	}
+	function scHintAttach(d, id, hint, held) {
+		const t = hint || {}
+		root.scHintSet(d, {id: String(id), short: String(t.short || ""), long: String(t.long || ""), wish: !!t.wish,
+			rev: Number(t.rev) || 0, showRev: Number(t.showRev) || 0, held: held, audibleMs: 0, hidden: false})
+	}
+	function scHintSame(a, b) { return String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase() }
+	// A hints[] entry of the poll: an update for the hint a deck holds, or (with title and
+	// artist) a hint by deck number, taken only while that deck shows this very track: the
+	// same file when the client named it (path), else the same title and artist.
+	function scHintApply(e) {
+		const d = parseInt(e.deck)
+		if (!(d >= 1 && d <= 4)) return
+		const h = scHints[d]
+		if (e.title !== undefined && !(h && h.id === e.id)) {
+			const p = root.scShadowProperties(d), held = root.scRemoteHeld(d)
+			const same = e.path ? held !== "" && (held === e.path || root.scRemoteName(held) === root.scRemoteName(e.path))
+				: root.scHintSame(p.title.string, e.title) && root.scHintSame(p.artist.string, e.artist)
+			if (p.loaded.state && same) root.scHintAttach(d, e.id, e, held)
+			return
+		}
+		if (!h || h.id !== e.id) return
+		const n = Object.assign({}, h, {short: String(e.short || ""), long: String(e.long || ""), wish: !!e.wish, rev: Number(e.rev) || 0})
+		if ((Number(e.showRev) || 0) !== h.showRev) { n.showRev = Number(e.showRev) || 0; n.hidden = false; n.audibleMs = 0 }
+		root.scHintSet(d, n)
+	}
+	function scHintRevs() {
+		const revs = {}
+		for (const k of Object.keys(scHints)) revs[scHints[k].id] = scHints[k].rev
+		return revs
+	}
+	// Every poll: drop a hint whose deck now holds another file, count audible time.
+	// While Engine reloads (also the same file) the deck shows no track for a moment: an
+	// empty deck keeps its hint while SongLoading is set and for up to 10 s without it.
+	function scHintTick(now) {
+		const dt = scHintAt > 0 ? Math.min(1000, Math.max(0, now - scHintAt)) : 0
+		scHintAt = now
+		for (const k of Object.keys(scHints)) {
+			const d = Number(k), h = scHints[k]
+			const held = root.scRemoteHeld(d)
+			if (held === "") {
+				const loading = !!(root.scTr("/Engine/Deck" + d + "/Track/SongLoading") || {}).state
+				const since = loading ? 0 : (h.emptySince || now)
+				// empty: kept, but not drawn over a deck without its track
+				if (since > 0 && now - since > 10000) root.scHintSet(d, null)
+				else if (since !== (h.emptySince || 0) || !h.empty) root.scHintSet(d, Object.assign({}, h, {emptySince: since, empty: true}))
+				continue
+			}
+			if (held !== h.held) { root.scHintSet(d, null); continue }
+			if (h.empty) { root.scHintSet(d, Object.assign({}, h, {emptySince: 0, empty: false})); continue }
+			if (!root.scTransitionHints || h.hidden || !((root.scHintShowable[d] || 0) > 0)) continue
+			const level = root.scTr("/Engine/Mixer/Channel" + d + "/Crossfader/PostCrossfadeLevel")
+			const line = root.scTr("/Engine/Mixer/Channel" + d + "/Line")
+			const p = root.scShadowProperties(d)
+			const n = root.scHintStep(h, root.scHintAudible(p.play.state, level ? Number(level.value) : 0, !!(line && line.state), root.scHasMixer && !!level), dt, root.scHintSeconds)
+			if (n.hidden !== h.hidden || n.audibleMs !== h.audibleMs) root.scHintSet(d, n)
+		}
+	}
+	// Decks this unit may load: not held by a peer; on a player its own decks, on a
+	// 2-deck console decks 1 and 2 only.
+	function scRemoteLocal(d) { return !root.scDeckLocked(d) && (root.scIsPlayerBoard ? root.scDeckList().indexOf(d) >= 0 : root.scCanFourDeck || d <= 2) }
 	// Busy: Engine plays the deck, or it is audible without PlayState. On a real
 	// SC LIVE 4 PlayState stayed false with CUE held (preview), while scratching
 	// and while searching, and a load replaced the previewed track. Those move the
@@ -10596,8 +11230,13 @@ SERVICES_MAIN = """
 		const decks = []
 		for (let d = 1; d <= 4; d++) {
 			const p = root.scShadowProperties(d)
-			decks.push({deck: d, local: root.scRemoteLocal(d), loaded: !!p.loaded.state, playing: root.scRemoteBusy(d),
-				title: String(p.title.string || ""), artist: String(p.artist.string || "")})
+			const e = {deck: d, local: root.scRemoteLocal(d), loaded: !!p.loaded.state, playing: root.scRemoteBusy(d),
+				title: String(p.title.string || ""), artist: String(p.artist.string || "")}
+			// The track as Engine names it and the hint it holds, only when there is one.
+			const held = root.scRemoteHeld(d)
+			if (held) e.path = held
+			if (root.scHints[d]) e.hint = root.scHints[d].id
+			decks.push(e)
 		}
 		return decks
 	}
@@ -10648,11 +11287,13 @@ SERVICES_MAIN = """
 		else if (now > a.until && (!loading || now > a.until + 55000)) { status = "failed"; reason = "timeout" }
 		if (!status) return
 		scRemoteActive = null
+		if (status === "loaded") root.scHintAttach(a.deck, a.id, a.hint, held)
 		root.scRemoteReport(a.id, status, reason)
 	}
 	function scRemotePoll() {
 		const now = Date.now()
 		root.scRemoteCheck(now)
+		root.scHintTick(now)
 		let x = scRemoteXhr
 		if (!x) {
 			x = new XMLHttpRequest() // kept: one object for good
@@ -10663,24 +11304,26 @@ SERVICES_MAIN = """
 			if (now - scRemoteAt < 5000) return
 			x.abort()
 		}
-		scRemoteSent = scRemoteSent.concat(scRemoteUpdates)
-		scRemoteUpdates = []
+		if (scRemoteUpdates.length) { scRemoteSent = scRemoteSent.concat(scRemoteUpdates); scRemoteUpdates = [] }
 		scRemoteAt = now
 		x.open("POST", "http://127.0.0.1:8080/v1/enginex/remote-load")
 		x.setRequestHeader("Content-Type", "application/json")
 		// active: the request this deck still waits for, so webui keeps it "loading"
 		// during a slow load instead of ending it with its 8 s backstop.
 		x.send(JSON.stringify({decks: root.scRemoteDecks(), lockPlayingDeck: root.scRemoteLock(), updates: scRemoteSent,
-			active: scRemoteActive ? scRemoteActive.id : ""}))
+			active: scRemoteActive ? scRemoteActive.id : "", hints: root.scHintRevs()}))
 	}
 	function scRemoteReply() {
 		const x = scRemoteXhr
 		if (!x || x.readyState !== 4) return
 		if (x.status !== 200) return // scRemoteSent goes out again with the next poll
 		scRemoteSent = []
-		let req = null
-		try { req = JSON.parse(x.responseText).request } catch (err) {}
-		if (req && req.id && root.scRemoteLoad) root.scRemoteExecute(req)
+		let reply = null
+		try { reply = JSON.parse(x.responseText) } catch (err) {}
+		if (!reply || !root.scRemoteLoad) return
+		for (const e of Array.isArray(reply.hints) ? reply.hints : []) root.scHintApply(e)
+		const req = reply.request
+		if (req && req.id) root.scRemoteExecute(req)
 	}
 	function scRemoteExecute(req) {
 		const deck = parseInt(req.deck)
@@ -10700,7 +11343,7 @@ SERVICES_MAIN = """
 		load.url = root.scFileUrl(req.file)
 		let path = String(req.path)
 		if (path.normalize) path = path.normalize("NFC")
-		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false}
+		scRemoteActive = {id: req.id, deck: deck, file: String(req.file), path: path, until: Date.now() + 5000, before: before, fresh: false, hint: req.hint || null}
 	}
 	// Keep Engine's Performance Pads bar on screen and analytics off. ShowStemsList is
 	// left to the user's Settings -> Profile -> Application toggle (#381).
@@ -12217,6 +12860,695 @@ SERVICES_MAIN = """
 			Component.onCompleted: ensure()
 		}
 	}
+
+	// Restored PRIME 4+ downstream state/settings retained across upstream sync.
+	property string scImeMode: "native"
+	property bool scImeFuzzy: true
+	property string scUiTheme: "stock"
+	property string scBootAnim: "stock"
+	property bool scStageLinqRelay: false
+	property int scStagelinqTimeout: 5
+	property int scThemeRev: 0
+	property int scBootPreviewSeq: -1
+	property bool scBootPreviewSynced: false
+	property string scWallpaperUrl: ""
+	property string scBrowserBgUrl: ""
+	property string scControlBgUrl: ""
+	property string scBadgeUrl: ""
+	property string scWallpaperPresetArt: ""
+	property int scWallpaperOpacity: 72
+	property int scWallpaperFocalX: 50
+	property int scWallpaperFocalY: 50
+	property int scWallpaperScale: 100
+	property string scScrimStyle: "balanced"
+	property int scVignetteStrength: 0
+	property int scAmbientGlow: 0
+	property int scGlassBorderGlow: 70
+	property int scBadgeX: 88
+	property int scBadgeY: 82
+	property int scBadgeScale: 100
+	property int scBadgeOpacity: 88
+	property string scBoothTag: ""
+	property string scBoothTagPos: "off"
+	property var scCustomThemeColors: ({})
+	property var scThemeXhr: null
+	property int scThemeReqSeq: 0
+	property bool scBootPreviewVisible: false
+	property string scBootPreviewCustomUrl: ""
+	readonly property var scDreamSkinArtFiles: ({
+		"gothic-void": "gothic-void.jpg",
+		"cyber-booth": "cyber-booth.jpg",
+		"aurora-nebula": "aurora-nebula.jpg",
+		"sakura-night": "sakura-night.jpg"
+	})
+	readonly property var scDreamSkinPresetOpacity: ({
+		"gothic-void": 76,
+		"cyber-booth": 78,
+		"aurora-nebula": 74,
+		"sakura-night": 76
+	})
+	readonly property bool scControlCenterOpen: typeof PlanckGUI !== "undefined" && PlanckGUI.views && PlanckGUI.views.controlCenter ? (!!PlanckGUI.views.controlCenter.isOpen || (PlanckGUI.views.controlCenter.dragPosition || 0) > 0.2) : false
+	readonly property bool scBrowseViewOpen: typeof Planck !== "undefined" && Planck.getProperty("/GUI/ShowBrowseView") && Planck.getProperty("/GUI/ShowBrowseView").translator ? !!Planck.getProperty("/GUI/ShowBrowseView").translator.state : false
+	readonly property string scActiveDreamSkinSlot: {
+		if (scUiTheme !== "custom") return "main"
+		if (scControlCenterOpen && scControlBgUrl !== "") return "control"
+		if (scBrowseViewOpen && scBrowserBgUrl !== "") return "browser"
+		return "main"
+	}
+	readonly property string scActiveDreamSkinArt: {
+		if (scUiTheme === "stock") return ""
+		if (scUiTheme === "custom") {
+			if (scActiveDreamSkinSlot === "control" && scControlBgUrl !== "") return scControlBgUrl
+			if (scActiveDreamSkinSlot === "browser" && scBrowserBgUrl !== "") return scBrowserBgUrl
+			if (scWallpaperUrl !== "") return scWallpaperUrl
+			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
+				return "file:///data/enginex/ui/icons/dreamskins/" + scDreamSkinArtFiles[scWallpaperPresetArt]
+			return ""
+		}
+		const f = scDreamSkinArtFiles[scUiTheme]
+		return f ? ("file:///data/enginex/ui/icons/dreamskins/" + f) : ""
+	}
+	readonly property string scActiveDreamSkinFallbackArt: {
+		if (scUiTheme === "stock") return ""
+		if (scUiTheme === "custom") {
+			if (scActiveDreamSkinSlot === "control" && scControlBgUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/slot/control?rev=" + scThemeRev
+			if (scActiveDreamSkinSlot === "browser" && scBrowserBgUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/slot/browser?rev=" + scThemeRev
+			if (scWallpaperUrl !== "") return "http://127.0.0.1:8080/v1/enginex/theme/wallpaper?rev=" + scThemeRev
+			if (scWallpaperPresetArt && scDreamSkinArtFiles[scWallpaperPresetArt])
+				return "http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scWallpaperPresetArt
+			return ""
+		}
+		return scDreamSkinArtFiles[scUiTheme] ? ("http://127.0.0.1:8080/v1/enginex/theme/preset-art/" + scUiTheme) : ""
+	}
+	readonly property string scActiveBadgeArt: (scUiTheme === "custom" && scBadgeUrl !== "") ? scBadgeUrl : ""
+	readonly property string scActiveBadgeFallbackArt: (scUiTheme === "custom" && scBadgeUrl !== "") ? ("http://127.0.0.1:8080/v1/enginex/theme/slot/badge?rev=" + scThemeRev) : ""
+	readonly property int scEffectiveWallpaperOpacity: {
+		if (scUiTheme === "custom") return Math.max(0, Math.min(90, scWallpaperOpacity))
+		return scDreamSkinPresetOpacity[scUiTheme] || 76
+	}
+	readonly property int scEffectiveFocalX: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalX)) : 50
+	readonly property int scEffectiveFocalY: scUiTheme === "custom" ? Math.max(0, Math.min(100, scWallpaperFocalY)) : 50
+	readonly property int scEffectiveWallpaperScale: scUiTheme === "custom" ? Math.max(100, Math.min(160, scWallpaperScale)) : 100
+	readonly property string scEffectiveScrimStyle: scUiTheme === "custom" ? scScrimStyle : "balanced"
+	readonly property int scEffectiveVignette: scUiTheme === "custom" ? Math.max(0, Math.min(100, scVignetteStrength)) : 0
+	readonly property int scEffectiveAmbientGlow: scUiTheme === "custom" ? Math.max(0, Math.min(100, scAmbientGlow)) : 0
+	readonly property int scEffectiveBorderGlow: scUiTheme === "custom" ? Math.max(0, Math.min(100, scGlassBorderGlow)) : 70
+	readonly property var scStyleColorKeys: ({
+		base01Color: true, opaqueBase01Color: true, surfaceCast01Color: true,
+		surface01Color: true, surface02Color: true, surface03Color: true, surface04Color: true,
+		font01Color: true, font02Color: true, fontStaticBrightColor: true, fontInverted02Color: true,
+		icon01Color: true, icon02Color: true, icon03Color: true, iconStaticBrightColor: true,
+		active01Color: true, active02Color: true, active03Color: true,
+		activeFauxOpacityColor: true, activePadFontColor: true,
+		focus01Color: true, focus02Color: true,
+		disabled01Color: true, disabled02Color: true, error01Color: true,
+		loopActiveColor: true, loopInactiveColor: true, loopLabelBackgroundColor: true,
+		stemsEnabledColor: true, slicer01Color: true, slicer02Color: true, gridlinesColor: true,
+		waveformRGBLowColor: true, waveformRGBMidColor: true, waveformRGBHighColor: true,
+		waveformLowColor: true, waveformMidColor: true, waveformHighColor: true,
+		keyboardAlphanumericColor: true, keyboardNonAlphanumericColor: true,
+		screenSaverBackgroundColor: true, splashScreenBackgroundColor: true,
+		deckBlueColor: true, deckCyanColor: true, deckGreenColor: true, deckLimeColor: true,
+		deckOrangeColor: true, deckPurpleColor: true, deckRedColor: true, deckYellowColor: true
+	})
+	readonly property var scUiThemePalettes: ({
+		"gothic-void": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc08090e", surfaceCast01Color: "#b008090e",
+			surface01Color: "#7c08090e", surface02Color: "#9c10121a", surface03Color: "#b81a1c24", surface04Color: "#cc2c2a26",
+			font01Color: "#c9c5bd", font02Color: "#fffaf0", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#090806",
+			icon01Color: "#c4bfb4", icon02Color: "#fff8e7", icon03Color: "#807b70", iconStaticBrightColor: "#ffffff",
+			active01Color: "#f5b841", active02Color: "#d49622", active03Color: "#4a340b",
+			activeFauxOpacityColor: "#332408", activePadFontColor: "#090806",
+			focus01Color: "#b338280e", focus02Color: "#cc573e14",
+			disabled01Color: "#6d6b66", disabled02Color: "#80101116", error01Color: "#ff5c5c",
+			loopActiveColor: "#9ef5b841", loopInactiveColor: "#52f5b841", loopLabelBackgroundColor: "#cc08090e",
+			stemsEnabledColor: "#ffb74d", slicer01Color: "#f5b841", slicer02Color: "#ffe082", gridlinesColor: "#66807458",
+			keyboardAlphanumericColor: "#ba242220", keyboardNonAlphanumericColor: "#a8111116",
+			screenSaverBackgroundColor: "#050508", splashScreenBackgroundColor: "#050508"
+		},
+		"cyber-booth": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc060a16", surfaceCast01Color: "#b0060a16",
+			surface01Color: "#7c060b18", surface02Color: "#9c0c1428", surface03Color: "#b8141f3b", surface04Color: "#cc223259",
+			font01Color: "#b5c9e8", font02Color: "#f2f8ff", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#060a16",
+			icon01Color: "#a9c2e6", icon02Color: "#eef8ff", icon03Color: "#687da3", iconStaticBrightColor: "#ffffff",
+			active01Color: "#00e5ff", active02Color: "#00b4d8", active03Color: "#00445c",
+			activeFauxOpacityColor: "#002e40", activePadFontColor: "#050912",
+			focus01Color: "#b30e2f4a", focus02Color: "#cc1a4a70",
+			disabled01Color: "#5e7094", disabled02Color: "#800a1021", error01Color: "#ff3d7f",
+			loopActiveColor: "#9e00e5ff", loopInactiveColor: "#5200e5ff", loopLabelBackgroundColor: "#cc060a16",
+			stemsEnabledColor: "#ff2a85", slicer01Color: "#00e5ff", slicer02Color: "#ff2a85", gridlinesColor: "#663c598a",
+			keyboardAlphanumericColor: "#ba1b2645", keyboardNonAlphanumericColor: "#a80d1426",
+			screenSaverBackgroundColor: "#04060d", splashScreenBackgroundColor: "#04060d"
+		},
+		"aurora-nebula": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc060c17", surfaceCast01Color: "#b0060c17",
+			surface01Color: "#7c060e1a", surface02Color: "#9c0c1829", surface03Color: "#b813243b", surface04Color: "#cc1e3654",
+			font01Color: "#b8d4e0", font02Color: "#f0fcff", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#050b12",
+			icon01Color: "#adcdd9", icon02Color: "#ebfcff", icon03Color: "#658594", iconStaticBrightColor: "#ffffff",
+			active01Color: "#38e8d5", active02Color: "#0ea5e9", active03Color: "#0b4a4e",
+			activeFauxOpacityColor: "#073136", activePadFontColor: "#050b12",
+			focus01Color: "#b30e3242", focus02Color: "#cc184f66",
+			disabled01Color: "#5c7887", disabled02Color: "#800a1421", error01Color: "#ff5e73",
+			loopActiveColor: "#9e38e8d5", loopInactiveColor: "#5238e8d5", loopLabelBackgroundColor: "#cc060c17",
+			stemsEnabledColor: "#38bdf8", slicer01Color: "#38e8d5", slicer02Color: "#38bdf8", gridlinesColor: "#663b6478",
+			keyboardAlphanumericColor: "#ba182b42", keyboardNonAlphanumericColor: "#a80c1726",
+			screenSaverBackgroundColor: "#04080f", splashScreenBackgroundColor: "#04080f"
+		},
+		"sakura-night": {
+			base01Color: "#00000000", opaqueBase01Color: "#cc0c0812", surfaceCast01Color: "#b00c0812",
+			surface01Color: "#7c0d0914", surface02Color: "#9c171022", surface03Color: "#b8241833", surface04Color: "#cc382447",
+			font01Color: "#d4bcc9", font02Color: "#fff5f9", fontStaticBrightColor: "#ffffff", fontInverted02Color: "#10070d",
+			icon01Color: "#ccb2c0", icon02Color: "#fff0f6", icon03Color: "#856878", iconStaticBrightColor: "#ffffff",
+			active01Color: "#ff5e8e", active02Color: "#e03e70", active03Color: "#57172d",
+			activeFauxOpacityColor: "#3b0f1e", activePadFontColor: "#ffffff",
+			focus01Color: "#b33d152b", focus02Color: "#cc5e2042",
+			disabled01Color: "#7c6270", disabled02Color: "#80120c1a", error01Color: "#ff4d6a",
+			loopActiveColor: "#9effb74d", loopInactiveColor: "#52ffb74d", loopLabelBackgroundColor: "#cc0c0812",
+			stemsEnabledColor: "#ffb74d", slicer01Color: "#ff5e8e", slicer02Color: "#ffb74d", gridlinesColor: "#666e465c",
+			keyboardAlphanumericColor: "#ba291b33", keyboardNonAlphanumericColor: "#a8140e1f",
+			screenSaverBackgroundColor: "#07050a", splashScreenBackgroundColor: "#07050a"
+		}
+	})
+	property var scStockStyleCache: null
+	property var scStylePendingKeys: []
+	property var scStylePendingMap: ({})
+	property string scWallpaperSig: ""
+	property string scBrowserBgSig: ""
+	property string scControlBgSig: ""
+	property string scBadgeSig: ""
+	property var scThemeWatchXhr: null
+	property bool scThemeWatchSynced: false
+	property bool scKeyShiftPads: true
+	property int scKeyShiftCue: 1
+	property bool scKeyShiftPadsSynced: false
+	property bool scKeyShiftCueSynced: false
+	property int scKeyShiftDecksMask: 0
+	property int scKeyShiftBanksMask: 0
+	readonly property var scKeyShiftPadsPropRef: Planck.createProperty("EngineXKeyShiftPads", 0.0, 0)
+	readonly property var scKeyShiftCuePropRef: Planck.createProperty("EngineXKeyShiftCue", 0.0, 0)
+	readonly property var scKeyShiftDecksPropRef: Planck.createProperty("EngineXKeyShiftDecks", 0.0, 0)
+	readonly property var scKeyShiftBanksPropRef: Planck.createProperty("EngineXKeyShiftBanks", 0.0, 0)
+	readonly property var scKeyShiftPadsProp: scKeyShiftPadsPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")
+	readonly property var scKeyShiftCueProp: scKeyShiftCuePropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")
+	readonly property var scKeyShiftDecksProp: scKeyShiftDecksPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+	readonly property var scKeyShiftBanksProp: scKeyShiftBanksPropRef && Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+
+
+	// Restored downstream style/theme and boot preview timers.
+	Timer {
+		id: scBootPreviewTimer
+		interval: 4500
+		repeat: false
+		onTriggered: root.scDismissBootPreview()
+	}
+	Timer {
+		id: scStyleApplyTimer
+		interval: 16
+		repeat: true
+		onTriggered: root.scFlushStyleChunk(10)
+	}
+	Timer {
+		id: scThemeWatchRetryTimer
+		interval: 2000
+		repeat: false
+		onTriggered: root.scStartThemeWatch()
+	}
+
+	// Restored PRIME 4+ theme, boot preview and key-shift runtime methods.
+	function scNormalizeUiTheme(v) {
+		if (typeof v !== "string") return ""
+		const s = v.trim()
+		const valid = ["stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"]
+		if (valid.indexOf(s) >= 0) return s
+		const aliases = {
+			"club-oled": "gothic-void",
+			"cyber-neon": "cyber-booth",
+			"pioneer-pro": "aurora-nebula",
+			"emerald-pulse": "aurora-nebula",
+			"crimson-booth": "sakura-night"
+		}
+		return aliases[s] || ""
+	}
+
+	function scReadLocalText(url, cb) {
+		try {
+			const x = new XMLHttpRequest()
+			x.open("GET", url)
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				const ok = (x.status === 0 || x.status === 200) && x.responseText
+				if (typeof cb === "function") cb(ok ? String(x.responseText) : "")
+			}
+			x.send()
+		} catch (e) {
+			if (typeof cb === "function") cb("")
+		}
+	}
+
+	function scCaptureStockStyleOnce() {
+		if (scStockStyleCache || typeof Style === "undefined" || !Style || !scStyleColorKeys) return
+		const snap = {}
+		const keys = Object.keys(scStyleColorKeys)
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			if (k in Style) {
+				try { snap[k] = String(Style[k]) } catch (e) {}
+			}
+		}
+		scStockStyleCache = snap
+	}
+
+	function scColorSame(cur, want) {
+		try {
+			if (typeof Qt !== "undefined" && Qt && typeof Qt.colorEqual === "function") {
+				return Qt.colorEqual(cur, want)
+			}
+		} catch (e) {}
+		return String(cur || "").toLowerCase() === String(want || "").toLowerCase()
+	}
+
+	function scFlushStyleChunk(limit) {
+		if (typeof Style === "undefined" || !Style || !scStylePendingKeys || scStylePendingKeys.length === 0) {
+			scStyleApplyTimer.stop()
+			return
+		}
+		const n = Math.min(limit || 10, scStylePendingKeys.length)
+		for (let i = 0; i < n; i++) {
+			const k = scStylePendingKeys[i]
+			const val = scStylePendingMap[k]
+			if (val !== undefined && (k in Style)) {
+				try {
+					if (!scColorSame(Style[k], val)) Style[k] = val
+				} catch (e) {}
+			}
+		}
+		if (n >= scStylePendingKeys.length) {
+			scStylePendingKeys = []
+			scStylePendingMap = ({})
+			scStyleApplyTimer.stop()
+		} else {
+			scStylePendingKeys = scStylePendingKeys.slice(n)
+		}
+	}
+
+	function scApplyUiTheme() {
+		try {
+			if (typeof Style === "undefined" || !Style) return
+			scCaptureStockStyleOnce()
+			const mode = scNormalizeUiTheme(scUiTheme) || "stock"
+			let palette = null
+			if (mode === "custom") {
+				palette = (typeof scCustomThemeColors === "object" && scCustomThemeColors) ? scCustomThemeColors : null
+			} else if (mode !== "stock" && typeof scUiThemePalettes === "object" && scUiThemePalettes && scUiThemePalettes[mode]) {
+				palette = scUiThemePalettes[mode]
+			}
+			const keys = Object.keys(scStyleColorKeys || {})
+			const wantMap = {}
+			for (let i = 0; i < keys.length; i++) {
+				const k = keys[i]
+				let val = (palette && typeof palette[k] === "string" && /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(palette[k]))
+					? palette[k]
+					: (scStockStyleCache ? scStockStyleCache[k] : undefined)
+				if (val !== undefined && (k in Style) && !scColorSame(Style[k], val)) {
+					wantMap[k] = val
+				}
+			}
+			const dirty = Object.keys(wantMap)
+			if (dirty.length === 0) {
+				scStylePendingKeys = []
+				scStylePendingMap = ({})
+				scStyleApplyTimer.stop()
+				return
+			}
+			// Prioritize core visible surface/text/accent tokens in Frame 0 for instant response,
+			// then stream secondary deck/waveform/keyboard tokens across 16ms ticks to prevent UI freezes.
+			const priority = [
+				"base01Color", "surface01Color", "surface02Color", "surface03Color", "surface04Color",
+				"opaqueBase01Color", "surfaceCast01Color", "active01Color", "font02Color", "font01Color",
+				"focus01Color", "focus02Color"
+			]
+			const ordered = []
+			for (let i = 0; i < priority.length; i++) {
+				if (wantMap[priority[i]] !== undefined) ordered.push(priority[i])
+			}
+			for (let i = 0; i < dirty.length; i++) {
+				if (priority.indexOf(dirty[i]) < 0) ordered.push(dirty[i])
+			}
+			scStylePendingKeys = ordered
+			scStylePendingMap = wantMap
+			scFlushStyleChunk(12)
+			if (scStylePendingKeys.length > 0) scStyleApplyTimer.restart()
+		} catch (e) {}
+	}
+
+	function scApplyThemePayload(data) {
+		if (!data || typeof data !== "object") return
+		const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+		if (typeof data.uiTheme === "string") {
+			const nt = scNormalizeUiTheme(data.uiTheme)
+			if (nt) scUiTheme = nt
+		}
+		if (typeof data.bootAnim === "string" && validAnims.indexOf(data.bootAnim) >= 0) scBootAnim = data.bootAnim
+		if (typeof data.stageLinqRelay === "boolean") scStageLinqRelay = data.stageLinqRelay
+		const colors = (data.customTheme && typeof data.customTheme.colors === "object" && data.customTheme.colors)
+			? data.customTheme.colors
+			: (typeof data.colors === "object" && data.colors ? data.colors : {})
+		scCustomThemeColors = colors
+		let wf = "", wSize = 0
+		if (data.wallpaper && typeof data.wallpaper === "object") {
+			wf = (data.wallpaper.present && data.wallpaper.file) ? String(data.wallpaper.file).trim() : ""
+			wSize = Number(data.wallpaper.size) || 0
+		} else if (data.customTheme && typeof data.customTheme.wallpaperFile === "string") {
+			wf = data.customTheme.wallpaperFile.trim()
+		} else if (typeof data.wallpaperFile === "string") {
+			wf = data.wallpaperFile.trim()
+		}
+		if (wf && (wf.indexOf("/") >= 0 || wf.indexOf("\\\\") >= 0 || wf.indexOf("..") >= 0)) wf = ""
+		let pa = ""
+		if (data.wallpaper && typeof data.wallpaper.presetArt === "string") pa = data.wallpaper.presetArt.trim()
+		else if (data.customTheme && typeof data.customTheme.presetArt === "string") pa = data.customTheme.presetArt.trim()
+		scWallpaperPresetArt = (pa && scDreamSkinArtFiles[pa]) ? pa : ""
+		let op = typeof scWallpaperOpacity === "number" ? scWallpaperOpacity : 72
+		if (data.wallpaper && typeof data.wallpaper.opacity === "number") op = data.wallpaper.opacity
+		else if (data.customTheme && typeof data.customTheme.wallpaperOpacity === "number") op = data.customTheme.wallpaperOpacity
+		else if (typeof data.wallpaperOpacity === "number") op = data.wallpaperOpacity
+		scWallpaperOpacity = Math.max(0, Math.min(90, Math.round(op)))
+		let fx = typeof scWallpaperFocalX === "number" ? scWallpaperFocalX : 50
+		if (data.wallpaper && typeof data.wallpaper.focalX === "number") fx = data.wallpaper.focalX
+		else if (data.customTheme && typeof data.customTheme.focalX === "number") fx = data.customTheme.focalX
+		scWallpaperFocalX = Math.max(0, Math.min(100, Math.round(fx)))
+		let fy = typeof scWallpaperFocalY === "number" ? scWallpaperFocalY : 50
+		if (data.wallpaper && typeof data.wallpaper.focalY === "number") fy = data.wallpaper.focalY
+		else if (data.customTheme && typeof data.customTheme.focalY === "number") fy = data.customTheme.focalY
+		scWallpaperFocalY = Math.max(0, Math.min(100, Math.round(fy)))
+		let sc = typeof scWallpaperScale === "number" ? scWallpaperScale : 100
+		if (data.wallpaper && typeof data.wallpaper.scale === "number") sc = data.wallpaper.scale
+		else if (data.customTheme && typeof data.customTheme.wallpaperScale === "number") sc = data.customTheme.wallpaperScale
+		scWallpaperScale = Math.max(100, Math.min(160, Math.round(sc)))
+		const nextWpUrl = wf ? ("file:///data/enginex/ui/" + wf) : ""
+		const nextWpSig = wf ? (wf + ":" + wSize + ":" + (data.themeRev || 0)) : ""
+		if (nextWpUrl !== scWallpaperUrl) {
+			scWallpaperUrl = nextWpUrl
+			scWallpaperSig = nextWpSig
+		} else if (nextWpUrl && wSize > 0 && scWallpaperSig !== "" && scWallpaperSig.split(":")[1] !== String(wSize)) {
+			// Same filename overwritten with new cropped artwork -> force clean image reload once.
+			scWallpaperUrl = ""
+			scWallpaperUrl = nextWpUrl
+			scWallpaperSig = nextWpSig
+		} else {
+			scWallpaperSig = nextWpSig
+		}
+		const ctObj = (data.customTheme && typeof data.customTheme === "object") ? data.customTheme : data
+		const cleanSlotMeta = function(slotKey, fallbackField) {
+			let sf = "", sz = 0
+			if (data.slots && data.slots[slotKey] && data.slots[slotKey].present && data.slots[slotKey].file) {
+				sf = String(data.slots[slotKey].file).trim()
+				sz = Number(data.slots[slotKey].size) || 0
+			} else if (ctObj && typeof ctObj[fallbackField] === "string") {
+				sf = ctObj[fallbackField].trim()
+			}
+			if (sf && (sf.indexOf("/") >= 0 || sf.indexOf("\\\\") >= 0 || sf.indexOf("..") >= 0)) sf = ""
+			return { url: sf ? ("file:///data/enginex/ui/" + sf) : "", sig: sf ? (sf + ":" + sz) : "" }
+		}
+		const brM = cleanSlotMeta("browser", "browserBgFile")
+		if (brM.url !== scBrowserBgUrl || (brM.url && brM.sig !== scBrowserBgSig)) {
+			if (brM.url && brM.url === scBrowserBgUrl) scBrowserBgUrl = ""
+			scBrowserBgUrl = brM.url
+			scBrowserBgSig = brM.sig
+		}
+		const ccM = cleanSlotMeta("control", "controlBgFile")
+		if (ccM.url !== scControlBgUrl || (ccM.url && ccM.sig !== scControlBgSig)) {
+			if (ccM.url && ccM.url === scControlBgUrl) scControlBgUrl = ""
+			scControlBgUrl = ccM.url
+			scControlBgSig = ccM.sig
+		}
+		const bgM = cleanSlotMeta("badge", "badgeFile")
+		if (bgM.url !== scBadgeUrl || (bgM.url && bgM.sig !== scBadgeSig)) {
+			if (bgM.url && bgM.url === scBadgeUrl) scBadgeUrl = ""
+			scBadgeUrl = bgM.url
+			scBadgeSig = bgM.sig
+		}
+		if (ctObj) {
+			if (typeof ctObj.scrimStyle === "string" && ["balanced", "cinema", "neon-top", "duotone", "clear"].indexOf(ctObj.scrimStyle) >= 0) scScrimStyle = ctObj.scrimStyle
+			if (typeof ctObj.vignetteStrength === "number") scVignetteStrength = Math.max(0, Math.min(100, Math.round(ctObj.vignetteStrength)))
+			if (typeof ctObj.ambientGlow === "number") scAmbientGlow = Math.max(0, Math.min(100, Math.round(ctObj.ambientGlow)))
+			if (typeof ctObj.glassBorderGlow === "number") scGlassBorderGlow = Math.max(0, Math.min(100, Math.round(ctObj.glassBorderGlow)))
+			if (typeof ctObj.badgeX === "number") scBadgeX = Math.max(0, Math.min(100, Math.round(ctObj.badgeX)))
+			if (typeof ctObj.badgeY === "number") scBadgeY = Math.max(0, Math.min(100, Math.round(ctObj.badgeY)))
+			if (typeof ctObj.badgeScale === "number") scBadgeScale = Math.max(30, Math.min(200, Math.round(ctObj.badgeScale)))
+			if (typeof ctObj.badgeOpacity === "number") scBadgeOpacity = Math.max(10, Math.min(100, Math.round(ctObj.badgeOpacity)))
+			if (typeof ctObj.boothTag === "string") scBoothTag = ctObj.boothTag.trim().slice(0, 36)
+			if (typeof ctObj.boothTagPos === "string" && ["off", "bottom-left", "bottom-right", "top-center"].indexOf(ctObj.boothTagPos) >= 0) scBoothTagPos = ctObj.boothTagPos
+		}
+		if (data.bootSplash && typeof data.bootSplash === "object") {
+			const bf = (data.bootSplash.present && data.bootSplash.file) ? String(data.bootSplash.file).trim() : ""
+			scBootPreviewCustomUrl = (bf && bf.indexOf("/") < 0 && bf.indexOf("\\\\") < 0 && bf.indexOf("..") < 0)
+				? ("file:///data/enginex/ui/" + bf) : ""
+		}
+		scApplyUiTheme()
+	}
+
+	function scLoadLocalCustomTheme() {
+		scFetchCustomTheme()
+	}
+
+	function scFetchCustomTheme() {
+		try {
+			if (scThemeXhr) { try { scThemeXhr.abort() } catch (e) {} }
+			const seq = ++scThemeReqSeq
+			const x = new XMLHttpRequest()
+			scThemeXhr = x
+			x.open("GET", "http://127.0.0.1:8080/v1/enginex/theme")
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4 || seq !== scThemeReqSeq) return
+				if (scThemeXhr === x) scThemeXhr = null
+				if (x.status !== 200) return
+				let data = null
+				try { data = JSON.parse(x.responseText) } catch (e) {}
+				if (data && typeof data === "object") scApplyThemePayload(data)
+			}
+			x.send()
+		} catch (e) {}
+	}
+
+	function scHandleThemeWatchEvent(ev) {
+		if (!ev || typeof ev !== "object") return
+		const validAnims = ["stock", "cyber", "vinyl", "minimal", "custom"]
+		if (typeof ev.bootAnim === "string" && validAnims.indexOf(ev.bootAnim) >= 0) scBootAnim = ev.bootAnim
+		if (typeof ev.bootSplashFile === "string") {
+			const bf = ev.bootSplashFile.trim()
+			scBootPreviewCustomUrl = (bf && bf.indexOf("/") < 0 && bf.indexOf("\\\\") < 0 && bf.indexOf("..") < 0)
+				? ("file:///data/enginex/ui/" + bf) : ""
+		}
+		let themeChanged = false
+		if (typeof ev.uiTheme === "string") {
+			const nt = scNormalizeUiTheme(ev.uiTheme)
+			if (nt && nt !== scUiTheme) {
+				scUiTheme = nt
+				themeChanged = true
+			}
+		}
+		let revChanged = false
+		if (ev.themeRev !== undefined) {
+			const trev = parseInt(ev.themeRev)
+			if (!isNaN(trev)) {
+				if (scThemeWatchSynced && trev !== scThemeRev) revChanged = true
+				scThemeRev = trev
+			}
+		}
+		let previewFired = false
+		if (ev.bootPreviewSeq !== undefined) {
+			const pseq = parseInt(ev.bootPreviewSeq)
+			if (!isNaN(pseq)) {
+				const synced = scBootPreviewSynced
+				const prevSeq = scBootPreviewSeq
+				scBootPreviewSeq = pseq
+				scBootPreviewSynced = true
+				if (synced && prevSeq >= 0 && pseq > prevSeq) previewFired = true
+			}
+		}
+		const wasSynced = scThemeWatchSynced
+		scThemeWatchSynced = true
+		if (previewFired) {
+			scTriggerBootPreview()
+		}
+		if (wasSynced && (themeChanged || revChanged)) {
+			if (scUiTheme === "custom") {
+				scFetchCustomTheme()
+			} else if (themeChanged) {
+				scApplyUiTheme()
+			}
+		}
+	}
+
+	function scStartThemeWatch() {
+		try {
+			if (scThemeWatchXhr && scThemeWatchXhr.readyState > 0 && scThemeWatchXhr.readyState < 4) return
+			const x = new XMLHttpRequest()
+			scThemeWatchXhr = x
+			let url = "http://127.0.0.1:8080/v1/enginex/theme/watch"
+			if (scThemeWatchSynced) {
+				url += "?themeRev=" + encodeURIComponent(String(scThemeRev))
+					+ "&bootPreviewSeq=" + encodeURIComponent(String(Math.max(0, scBootPreviewSeq)))
+					+ "&uiTheme=" + encodeURIComponent(scUiTheme || "stock")
+					+ "&bootAnim=" + encodeURIComponent(scBootAnim || "stock")
+					+ "&timeoutMs=20000"
+			}
+			x.open("GET", url)
+			x.onreadystatechange = function() {
+				if (x.readyState !== 4) return
+				if (scThemeWatchXhr === x) scThemeWatchXhr = null
+				if (x.status === 200) {
+					let ev = null
+					try { ev = JSON.parse(x.responseText) } catch (e) {}
+					if (ev) scHandleThemeWatchEvent(ev)
+					scStartThemeWatch()
+				} else {
+					scThemeWatchRetryTimer.restart()
+				}
+			}
+			x.send()
+		} catch (e) {
+			scThemeWatchRetryTimer.restart()
+		}
+	}
+
+	function scBootstrapUiTheme() {
+		// Load via loopback HTTP (Qt6 disables file:// XHR unless QML_XHR_ALLOW_FILE_READ=1).
+		scFetchCustomTheme()
+		scStartThemeWatch()
+	}
+
+	function scTriggerBootPreview() {
+		// Start preview immediately with zero Style mutations; scBootPreviewCustomUrl is
+		// already kept fresh by /v1/enginex/theme/watch and scApplyThemePayload.
+		scBootPreviewVisible = true
+		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.restart === "function")
+			scBootPreviewTimer.restart()
+	}
+
+	function scDismissBootPreview() {
+		scBootPreviewVisible = false
+		if (typeof scBootPreviewTimer !== "undefined" && scBootPreviewTimer && typeof scBootPreviewTimer.stop === "function")
+			scBootPreviewTimer.stop()
+	}
+
+	function scSyncKeyShiftSettings() {
+		const pp = scKeyShiftPadsProp && scKeyShiftPadsProp.translator ? scKeyShiftPadsProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")
+		const pc = scKeyShiftCueProp && scKeyShiftCueProp.translator ? scKeyShiftCueProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftCue")
+		if (!pp || !pp.translator || !pc || !pc.translator || !scUiLoaded) {
+			scKeyShiftPadsSynced = false; scKeyShiftCueSynced = false; return
+		}
+		pp.translator.value = scKeyShiftPads ? 1.0 : 0.5
+		pc.translator.value = (Math.max(0, Math.min(8, scKeyShiftCue)) + 1) / 16.0
+		if (!scKeyShiftPads) scSetKeyShiftDeckMask(0)
+		scKeyShiftPadsSynced = true
+		scKeyShiftCueSynced = true
+	}
+
+	function scDeckBit(d) { return d >= 1 && d <= 4 ? (1 << d) : 0 }
+	function scReadKeyShiftDecksFromState() {
+		const p = scKeyShiftDecksProp && scKeyShiftDecksProp.translator ? scKeyShiftDecksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+		if (!p || !p.translator) return scKeyShiftDecksMask
+		const m = Math.round(p.translator.value * 32.0) & 30
+		if (m !== scKeyShiftDecksMask) scKeyShiftDecksMask = m
+		return m
+	}
+
+	function scIsKeyShiftDeck(d) {
+		return scKeyShiftPads && (scKeyShiftDecksMask & scDeckBit(d)) !== 0
+	}
+
+	function scSetKeyShiftDeckMask(mask) {
+		const clean = mask & 30
+		scKeyShiftDecksMask = clean
+		const p = scKeyShiftDecksProp && scKeyShiftDecksProp.translator ? scKeyShiftDecksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftDecks")
+		if (p && p.translator) p.translator.value = clean / 32.0
+	}
+
+	function scSetKeyShiftDeck(d, on) {
+		const bit = scDeckBit(d)
+		if (!bit) return
+		if (on && scKeyShiftPads) {
+			const pv = Planck.getProperty("/Engine/Deck%1/Pads/View".arg(d))
+			const po = Planck.getProperty("/Engine/Deck%1/Pads/IndexOffset".arg(d))
+			if (pv && pv.translator && pv.translator.string !== "CUES") pv.translator.string = "CUES"
+			if (po && po.translator && po.translator.unnormalized !== 0) po.translator.unnormalized = 0
+		}
+		const cur = scReadKeyShiftDecksFromState()
+		const next = on && scKeyShiftPads ? (cur | bit) : (cur & ~bit)
+		scSetKeyShiftDeckMask(next)
+	}
+
+	function scReadKeyShiftBanksFromState() {
+		const p = scKeyShiftBanksProp && scKeyShiftBanksProp.translator ? scKeyShiftBanksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+		if (!p || !p.translator) return scKeyShiftBanksMask
+		const m = Math.round(p.translator.value * 256.0) & 255
+		if (m !== scKeyShiftBanksMask) scKeyShiftBanksMask = m
+		return m
+	}
+
+	function scGetKeyShiftBank(d) {
+		if (d < 1 || d > 4) return 0
+		const b = (scKeyShiftBanksMask >> ((d - 1) * 2)) & 3
+		return (b === 1 || b === 2) ? b : 0
+	}
+
+	function scStepKeyShiftBank(d, dir) {
+		if (d < 1 || d > 4) return
+		const order = [1, 0, 2]
+		const cur = scGetKeyShiftBank(d)
+		const pos = Math.max(0, order.indexOf(cur))
+		const nextPos = dir < 0 ? Math.max(0, pos - 1) : (dir > 0 ? Math.min(2, pos + 1) : pos)
+		const nextBank = order[nextPos]
+		const shift = (d - 1) * 2
+		const curMask = scReadKeyShiftBanksFromState()
+		const nextMask = (curMask & ~(3 << shift)) | (nextBank << shift)
+		scKeyShiftBanksMask = nextMask
+		const p = scKeyShiftBanksProp && scKeyShiftBanksProp.translator ? scKeyShiftBanksProp : Planck.getProperty("/GUI/Scripted/EngineXKeyShiftBanks")
+		if (p && p.translator) p.translator.value = nextMask / 256.0
+	}
+
+	function scKeyShiftSemitones(bank) {
+		return bank === 1 ? [-7, -6, -5, -4, -3, -2, -1, 0] : (bank === 2 ? [0, 1, 2, 3, 4, 5, 6, 7] : [-3, -2, -1, 0, 1, 2, 3, 4])
+	}
+
+	function scApplyDeckKeySemitone(d, target) {
+		if (d < 1 || d > 4) return
+		const pKl = Planck.getProperty("/Engine/Deck%1/Track/KeyLock".arg(d))
+		if (pKl && pKl.translator && pKl.translator.editable !== false && !pKl.translator.state) pKl.translator.state = true
+		const pOff = Planck.getProperty("/Engine/Deck%1/Track/KeyOffset".arg(d))
+		const pReset = Planck.getProperty("/Engine/Deck%1/Track/KeyReset".arg(d))
+		const pInc = Planck.getProperty("/Engine/Deck%1/Track/IncrementKey".arg(d))
+		const pDec = Planck.getProperty("/Engine/Deck%1/Track/DecrementKey".arg(d))
+		const cur = pOff && pOff.translator && typeof pOff.translator.unnormalized === "number" ? Math.round(pOff.translator.unnormalized) : 0
+		if (target === 0) {
+			if (cur !== 0 && pReset && pReset.translator && pReset.translator.editable !== false) pReset.translator.state = true
+			return
+		}
+		let delta = target - cur
+		if (1 + Math.abs(target) < Math.abs(delta) && pReset && pReset.translator && pReset.translator.editable !== false) {
+			pReset.translator.state = true
+			delta = target
+		}
+		const n = Math.min(24, Math.abs(delta))
+		const pStep = delta > 0 ? pInc : pDec
+		if (pStep && pStep.translator && pStep.translator.editable !== false) {
+			for (let i = 0; i < n; i++) pStep.translator.state = true
+		}
+	}
+
+	function scTriggerKeyShiftCue(d, down) {
+		const cue = scKeyShiftCue
+		if (cue < 1 || cue > 8) return
+		if (down) {
+			const pEx = Planck.getProperty("/Engine/Deck%1/Track/QuickCue%2Exists".arg(d).arg(cue))
+			if (!(pEx && pEx.translator && pEx.translator.state)) return
+		}
+		const pPad = Planck.getProperty("/Engine/Deck%1/Pads/Pad%2/Action".arg(d).arg(cue))
+		if (pPad && pPad.translator && pPad.translator.editable !== false) pPad.translator.value = down ? 1.0 : 0.0
+	}
+
 """
 # Perf wave 2: the deck-side default of the Web Console switch "Rest hidden waveforms"; keep equal to
 # uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PauseHiddenWaveformsDefaultTest checks it).
@@ -13549,6 +14881,7 @@ LOGIN_DIALOG = """
 						if (root.scLoginStatus === "error") return root.scT("Couldn't load the login code. Tap the code to retry.")
 						if (root.scLoginStatus === "expired") return root.scT("The QR code expired.")
 						if (root.scLoginStatus === "scanned") return root.scT("Confirm on your phone")
+						if (root.scLogin === "onedrive" && root.scCloudUserCode) return root.scT("Scan with your phone camera.") + " " + root.scCloudUserCode
 						if (root.scLogin === "netease") return root.scT("Scan in the NetEase Cloud Music app, not with the camera or WeChat") + "\n\n" + root.scT("Only one phone? Take a photo of this code, then in the app tap Scan and pick the photo from Album.")
 						return root.scT(root.scLoginLocal ? "Scan with your phone camera. Phone and deck must be on the same network." : "Scan with your phone camera.")
 					}
@@ -14531,35 +15864,6 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
 			}
 		},
 		EntryBase.ListEntry {
-			text: "Layer A Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
-			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
-			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
-			currentValue: root.scPhonoA === "" ? "" : (values[ids.indexOf(root.scPhonoA)] || "Line")
-			readonly property bool scStopAtEnds: true
-			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
-		},
-		EntryBase.ListEntry {
-			text: "Layer B Output"
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
-			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
-			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
-			currentValue: root.scPhonoB === "" ? "" : (values[ids.indexOf(root.scPhonoB)] || "Line")
-			readonly property bool scStopAtEnds: true
-			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
-		},
-		Text {
-			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
-			Layout.fillWidth: true
-			leftPadding: 24; rightPadding: 24
-			wrapMode: Text.WordWrap
-			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
-			font.pixelSize: 16
-			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
-		},
-		EntryBase.ListEntry {
 			objectName: "EngineX_TrackSound"
 			text: "Track Sound"
 			visible: !root.scOff("song-sound") && !root.scOff("dsp-guards")
@@ -14708,15 +16012,18 @@ PLAYBACK_ENTRIES = (switch_entry("Restore BPM on Sync Off", "scRestoreBpmOnUnsyn
     + switch_entry("Hot Cue Parameter Arrows", "scHotCueParameterStems", "hotCueParameterStems", '\t\t\tvisible: root.scHasParameterButtons\n') + """
 		EntryBase.ListEntry {
 			text: "Color FX Button"
-			visible: root.scColorFxAvailable && root.scPioneerFx !== "off" && !root.scColorFxMatrixActive && !root.scOff("dsp-guards")
-			readonly property var ids: ["all", "filter", "echo", "wash", "noise"]
-			values: ["All", "Filter", "Echo", "Wash", "Noise"]
-			currentValue: values[Math.max(0, ids.indexOf(root.scColorFxSlot))]
+			// Always offered with Color FX: Per Sweep FX needs no global style. Only the Sweep FX buttons the board has (scCfxSlotIds); a saved
+			// button the board lacks lights no button.
+			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
+			readonly property var ids: root.scCfxSlotIds
+			values: root.scCfxSlotLabels
+			currentValue: ids.indexOf(root.scColorFxSlot) >= 0 ? values[ids.indexOf(root.scColorFxSlot)] : ""
 			onSelected: function(index) { root.scCall("colorFxSlot=" + ids[index]) }
 		},
 		EntryBase.ListEntry {
-			objectName: "EngineX_ColorFxSlot_0"
-			text: "Filter Button FX"
+			text: "Global Color FX Style"
+			// Played by each channel's filter knob; shown only where the hook installed that (its ready marker).
+			// With Color FX Button = Per Sweep FX it is not played: greyed out, showing Off; pioneer_fx= is kept.
 			visible: root.scColorFxAvailable && !root.scOff("dsp-guards")
 			enabled: !root.scCfxPerSweep
 			readonly property var ids: root.scCfxStyleIds
@@ -14798,13 +16105,60 @@ PAD_JOBS = (("NONE",) + tuple(f"CUE{n}" for n in range(1, 9)) + tuple("LOOP_" + 
             + tuple("STEM_" + n for n in PAD_PARTS + ("ACAPELLA", "INSTRUMENTAL")) + tuple("STEMFX_" + n for n in PAD_PARTS))
 
 
+MIXSTREAM_FX_ALL = (
+    "Echo", "Echo Out", "Swell Verb", "Delay", "Flanger", "Phaser", "Hold Echo",
+    "Ping Pong", "Recycler", "Roll", "Stutter Out", "Riser", "Pitch Down",
+    "Scale Down", "Reverb", "LFO Verb", "Reverb Drop", "Reverse Verb",
+    "Reverb Rise", "Flanger (-)", "Flex Gate", "BeatBreak", "LFO Filter",
+    "Backspin", "Brake", "Crush",
+)
+
+def playback_entries(board):
+    # Keep the analog output controls and their warning together. Consoles
+    # must not offer a player-only output level, even during UI start-up.
+    if board not in ("JP07", "JP08", "JP13", "JP14"):
+        return PLAYBACK_ENTRIES
+    player_outputs = '''		EntryBase.ListEntry {
+			text: "Layer A Output"
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
+			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
+			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
+			currentValue: root.scPhonoA === "" ? "" : (values[ids.indexOf(root.scPhonoA)] || "Line")
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scConfirmPhono("A", ids[index]) }
+		},
+		EntryBase.ListEntry {
+			text: "Layer B Output"
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			readonly property var ids: ["2mv", "5mv", "10mv", "20mv", "0.316v", "1.228v", "line"]
+			values: ["Phono 2 mV", "Phono 5 mV", "Phono 10 mV", "Phono 20 mV", "Line 0.316 V", "Line 1.228 V", "Line"]
+			// "" for the moment scConfirmPhono clears it: a cancelled prompt puts the stepper back only when this text changes.
+			currentValue: root.scPhonoB === "" ? "" : (values[ids.indexOf(root.scPhonoB)] || "Line")
+			readonly property bool scStopAtEnds: true
+			onSelected: function(index) { root.scConfirmPhono("B", ids[index]) }
+		},
+		Text {
+			visible: root.scIsPlayerBoard && !root.scOff("dsp-guards") && !root.scOff("phono-out")
+			Layout.fillWidth: true
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			color: (root.scPhonoA !== "line" || root.scPhonoB !== "line") ? "#f0a030" : "#9a9a9a"
+			font.pixelSize: 16
+			text: "Connect RCA to mixer PHONO input with amplifier muted first; Safe Mode or stock firmware restores full 2 Vrms Line level!"
+		},
+'''
+    anchor = '\t\tEntryBase.ListEntry {\n\t\t\tobjectName: "EngineX_TrackSound"'
+    return PLAYBACK_ENTRIES.replace(anchor, player_outputs + anchor, 1)
+
+
 def mixstream_fx_entries():
     defaults = ("Echo", "Flanger", "Delay", "Phaser")
     vals_js = json.dumps(list(MIXSTREAM_FX_ALL))
     out = []
     for i, label in enumerate(("FX Slot 1", "FX Slot 2", "FX Slot 3", "FX Slot 4")):
         out.append(f"""\t\t\tEntryBase.ListEntry {{
-\t\t\t\tvisible: root.scIsMixstream
+\t\t\t\tvisible: root.scMixstreamControls
 \t\t\t\ttext: "{label}"
 \t\t\t\treadonly property var ids: values
 \t\t\t\tvalues: {vals_js}
@@ -14832,7 +16186,26 @@ def pad_mode_slot_entries():
 # Beat Jump Pad Bank: Mixstream's on-screen bank; on every other board Shift + LOOP's hardware pad mode (SYSTEM ONE: Shift + ROLL). Off by default
 # on every board; the row stays visible on every device model so a DJ can turn it on.
 # One note line under it says what it does on each kind of board (the jump length is the deck's own Beat Jump size).
-BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
+BEAT_JUMP_ENTRIES = (switch_entry("Key Shift (Shift + HOT CUE)", "scKeyShiftPads", "keyShiftPads", '\t\t\tvisible: root.scBoard === "JC11S"\n')
+    + """
+		@HEADLINE@ {
+			visible: root.scBoard === "JC11S"
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			Layout.preferredHeight: implicitHeight
+			color: "#9a9a9a"
+			text: "Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue"
+		},
+		EntryBase.ListEntry {
+			visible: root.scBoard === "JC11S"
+			text: "Key Shift Target Cue"
+			readonly property var ids: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+			values: ["Off (Key Only)", "Cue 1", "Cue 2", "Cue 3", "Cue 4", "Cue 5", "Cue 6", "Cue 7", "Cue 8"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scKeyShiftCue))]
+			onSelected: function(index) { root.scCall("keyShiftCue=" + ids[index]) }
+		},
+"""
+    + switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJumpPads")
     + """
 		@HEADLINE@ {
 			visible: !root.scIsMixstream && root.scBoard !== "RMZ2"
@@ -14875,7 +16248,7 @@ BEAT_JUMP_ENTRIES = (switch_entry("Beat Jump Pad Bank", "scBeatJumpPads", "beatJ
 """
     + """
 			EntryBase.ListEntry {
-				visible: root.scIsMixstream
+				visible: root.scMixstreamControls
 				text: "Deck Bar Quick Action"
 				readonly property var ids: ["slip", "beatjump", "off"]
 				values: ["Slip", "Beat Jump ×1/2 ×2", "Off"]
@@ -15223,7 +16596,7 @@ LED_ENTRY = """
 PERF_GC_ENTRIES = ("""
 		EntryBase.ListEntry {
 			objectName: "EngineX_PerfProfile"
-			text: "Performance Mode"
+			text: "CPU Profile"
 			readonly property var ids: ["balanced", "performance", "cool"]
 			values: ["Balanced", root.scLang === "en" ? "Performance" : root.scT("High Performance"), "Cool"]
 			currentValue: values[Math.max(0, ids.indexOf(root.scPerfProfile))]
@@ -16437,16 +17810,44 @@ COLOR_FX_TILE = """
 			readonly property int curIdx: Math.max(0, styleIds.indexOf(shownStyle))
 			readonly property int curSlotIdx: slotIds.indexOf(root.scColorFxSlot) // -1: reverb saved on a board without it
 			readonly property bool activeOn: shownStyle !== "off"
+			readonly property var matrixIds: root.scColorFxSlotStyleAll
+			readonly property var matrixLabels: matrixIds.map(function(id) { return id === "stock" ? "Stock" : root.scCfxStyleLabel(id) })
+			readonly property var hwBtnLabels: root.scCfxHardwareIds.map(scTypeLabel)
+			readonly property bool hasMatrix: root.scBoard === "JC11S"
+			readonly property var hwBtnAccents: ["#38bdf8", "#a78bfa", "#34d399", "#fbbf24"]
+			readonly property bool matrixOn: hasMatrix && root.scColorFxMatrixActive
+			readonly property bool anyOn: perSweep ? root.scColorFxMatrixActive : activeOn
+			readonly property color accentCol: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00c3e3"
+			readonly property color accent2Col: typeof Style !== "undefined" && Style && Style.stemsEnabledColor ? Style.stemsEnabledColor : "#38bdf8"
+			readonly property color activeCol: matrixOn ? accent2Col : accentCol
+			readonly property color inkOnActive: scCfxInk(activeCol)
+			readonly property color inkOnPrimary: scCfxInk(accentCol)
+			readonly property color titleCol: typeof Style !== "undefined" && Style && Style.font02Color ? Style.font02Color : "#f5f7fb"
+			readonly property color mutedCol: typeof Style !== "undefined" && Style && Style.font01Color ? Style.font01Color : "#b7c0ce"
+			function scCfxInk(c) {
+				if (!c) return "#090b12"
+				const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+				return lum > 0.44 ? "#090b12" : "#ffffff"
+			}
+			function scMatrixStyleLabel(styleId) {
+				const idx = matrixIds.indexOf(styleId)
+				return root.scT(idx >= 0 ? matrixLabels[idx] : "Stock")
+			}
 			// Lit buttons: light cyan with dark text (8.4:1, pressed 5.4:1; white on it was 2.1:1), the others dark with white text.
 			readonly property color selColor: "#00c3e3"
 			readonly property color selPressedColor: "#009bb5"
 			readonly property color selTextColor: "#0b1a1f"
 			onVisibleChanged: if (!visible && scCfxPopup.opened) scCfxPopup.close()
 			Component.onDestruction: if (scCfxPopup.opened) scCfxPopup.close()
+			function scTypeLabel(typeId) { return root.scCfxTypeLabels[Math.max(0, root.scCfxTypeIds.indexOf(typeId))] }
+			// The global style, or with Per Sweep FX the selected Sweep FX button's style.
+			function scSetStyle(id) {
+				if (perSweep) root.scCall(root.scCfxOverrideKey(selTypeId) + "=" + id)
+				else root.scCall("pioneerFx=" + id)
+			}
 			function scStepStyle(delta) {
 				const n = styleIds.length
-				const next = (curIdx + delta + n) % n
-				root.scCall("pioneerFx=" + styleIds[next] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
+				scSetStyle(styleIds[(curIdx + delta + n) % n])
 			}
 			// Top luminous accent lightbar when Color FX is engaged
 			Rectangle {
@@ -16520,7 +17921,7 @@ COLOR_FX_TILE = """
 						width: parent.width - 10
 						horizontalAlignment: Text.AlignHCenter
 						elide: Text.ElideRight
-						text: scColorFxTile.matrixOn ? root.scT("4-BTN") : (scColorFxTile.activeOn ? root.scT("On") : root.scT("Off"))
+						text: scColorFxTile.matrixOn ? root.scT("4-BTN") : (scColorFxTile.anyOn ? root.scT("On") : root.scT("Off"))
 						font.pixelSize: 11
 						font.bold: true
 						font.letterSpacing: 0.4
@@ -16578,94 +17979,48 @@ COLOR_FX_TILE = """
 						height: 48
 						radius: 9
 						clip: true
-						color: scColorFxTile.anyOn
-							? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, cfxPickTap.pressed ? 0.34 : 0.20)
-							: (cfxPickTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.06))
-						border {
-							width: scColorFxTile.anyOn ? 1.5 : 1
-							color: scColorFxTile.anyOn
-								? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.82)
-								: Qt.rgba(1, 1, 1, 0.12)
-						}
-						// Subtle vertical accent bar inside active picker
-						Rectangle {
-							x: 4
-							anchors.verticalCenter: parent.verticalCenter
-							width: 3
-							height: 26
-							radius: 1.5
-							visible: scColorFxTile.anyOn
-							color: scColorFxTile.activeCol
-						}
+						readonly property color ink: scColorFxTile.activeOn ? scColorFxTile.selTextColor : "#ffffff"
+						color: scColorFxTile.activeOn ? (cfxPickTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : (cfxPickTap.pressed ? "#5e6570" : "#353a42")
+						border { width: 1; color: scColorFxTile.activeOn ? "#7ef0ff" : "#5c6470" }
 						Column {
 							anchors.centerIn: parent
-							width: parent.width - 18
-							spacing: 2
-							Row {
-								anchors.horizontalCenter: parent.horizontalCenter
-								spacing: 5
-								Text {
-									width: Math.min(implicitWidth, cfxPicker.width - 32)
-									anchors.verticalCenter: parent.verticalCenter
-									horizontalAlignment: Text.AlignHCenter
-									elide: Text.ElideRight
-									text: scColorFxTile.matrixOn ? root.scT("4-Button") : root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
-									font.pixelSize: 15
-									font.bold: true
-									color: scColorFxTile.anyOn ? scColorFxTile.titleCol : scColorFxTile.mutedCol
-								}
-								Item {
-									width: 9
-									height: 5
-									clip: true
-									anchors.verticalCenter: parent.verticalCenter
-									Rectangle {
-										width: 6
-										height: 6
-										rotation: 45
-										color: scColorFxTile.anyOn ? scColorFxTile.activeCol : scColorFxTile.mutedCol
-										anchors.horizontalCenter: parent.horizontalCenter
-										y: -3.5
-									}
-								}
-							}
-							// 4-Button mode: live miniature F/E/W/N hardware LED indicators
+							width: parent.width - 10
+							spacing: 1
 							Row {
 								anchors.horizontalCenter: parent.horizontalCenter
 								spacing: 4
-								visible: scColorFxTile.matrixOn
-								Repeater {
-									model: 4
+								Text {
+									width: Math.min(implicitWidth, cfxPicker.width - 26)
+									horizontalAlignment: Text.AlignHCenter
+									elide: Text.ElideRight
+									text: (scColorFxTile.perSweep ? root.scT(scColorFxTile.scTypeLabel(scColorFxTile.selTypeId)) + ": " : "") + root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx])
+									font: Style.fontH4
+									color: cfxPicker.ink
+								}
+								Item {
+									width: 10
+									height: 6
+									clip: true
+									anchors.verticalCenter: parent.verticalCenter
 									Rectangle {
-										readonly property bool slotCustom: root.scColorFxSlotStyle(index) !== "stock"
-										width: 24
-										height: 13
-										radius: 4
-										color: slotCustom ? scColorFxTile.hwBtnAccents[index] : Qt.rgba(1, 1, 1, 0.10)
-										Text {
-											anchors.centerIn: parent
-											text: scColorFxTile.hwBtnShort[index]
-											font.pixelSize: 9
-											font.bold: true
-											color: slotCustom ? "#090b12" : Qt.rgba(1, 1, 1, 0.55)
-										}
+										width: 7
+										height: 7
+										rotation: 45
+										color: cfxPicker.ink
+										anchors.horizontalCenter: parent.horizontalCenter
+										y: -4
 									}
 								}
 							}
-							// Global / Off mode: crisp scope subtitle
 							Text {
-								anchors.horizontalCenter: parent.horizontalCenter
+								objectName: "ControlCenter_ColorFx_SlotReadout"
+								visible: scColorFxTile.curSlotIdx >= 0 && (scColorFxTile.perSweep || scColorFxTile.activeOn)
 								width: parent.width
-								horizontalAlignment: Text.AlignHCenter
 								elide: Text.ElideRight
-								visible: !scColorFxTile.matrixOn
-								text: scColorFxTile.activeOn
-									? root.scT(scColorFxTile.slotLabels[scColorFxTile.curSlotIdx]).toUpperCase()
-									: "SWEEP FX"
-								font.pixelSize: 10
-								font.bold: true
-								font.letterSpacing: 0.7
-								color: scColorFxTile.activeOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.44)
+								horizontalAlignment: Text.AlignHCenter
+								text: scColorFxTile.perSweep ? root.scT("Per Sweep FX") : root.scT("Sweep FX") + ": " + root.scT(scColorFxTile.slotLabels[Math.max(0, scColorFxTile.curSlotIdx)])
+								font.pixelSize: 12
+								color: cfxPicker.ink
 							}
 						}
 						MouseArea {
@@ -16703,7 +18058,9 @@ COLOR_FX_TILE = """
 				anchors.centerIn: parent
 				// On 800x480 the expanded 18-style list needs three rows, not five.
 				readonly property bool dense: compact && width >= 708
-				width: Math.min((parent && parent.width > 0 ? parent.width : 800) - 48, compact ? 752 : 640)
+				width: Math.min((parent && parent.width > 0 ? parent.width : 1280) - 48, 760)
+				property bool showMatrix: false
+				onClosed: showMatrix = false
 				readonly property bool compact: (parent && parent.height > 0 ? parent.height : 800) < 620
 				readonly property int btnH: dense ? 36 : compact ? 40 : 48
 				padding: compact ? 14 : 20
@@ -16734,53 +18091,45 @@ COLOR_FX_TILE = """
 					Item {
 						width: parent.width
 						height: 38
-						Row {
+						Text {
 							anchors.left: parent.left
+							anchors.right: cfxMatrixButton.left
+							anchors.rightMargin: 8
 							anchors.verticalCenter: parent.verticalCenter
-							spacing: 10
-							Rectangle {
-								anchors.verticalCenter: parent.verticalCenter
-								width: 10
-								height: 10
-								radius: 5
-								color: scColorFxTile.anyOn ? scColorFxTile.activeCol : Qt.rgba(1, 1, 1, 0.30)
-							}
+							elide: Text.ElideRight
+							text: "Color FX"
+							font: Style.fontH2
+							color: scColorFxTile.titleCol
+						}
+						Rectangle {
+							id: cfxMatrixButton
+							objectName: "ControlCenter_ColorFx_MatrixButton"
+							visible: scColorFxTile.hasMatrix
+							anchors.right: cfxResetBtn.left
+							anchors.rightMargin: 8
+							anchors.verticalCenter: parent.verticalCenter
+							width: visible ? 132 : 0
+							height: 34
+							radius: 10
+							color: cfxMatrixTap.pressed ? "#5e6570" : "#353a42"
+							border { width: 1; color: "#5c6470" }
 							Text {
-								anchors.verticalCenter: parent.verticalCenter
-								text: root.scT("Color FX Style")
-								font: Style.fontH2
-								color: scColorFxTile.titleCol
+								anchors.centerIn: parent
+								width: parent.width - 8
+								horizontalAlignment: Text.AlignHCenter
+								elide: Text.ElideRight
+								text: scCfxPopup.showMatrix ? root.scT("Sweep FX") : root.scT("4-BTN")
+								font: Style.fontH4
+								color: "#ffffff"
 							}
-							Rectangle {
-								anchors.verticalCenter: parent.verticalCenter
-								height: 24
-								width: Math.min(180, cfxStatusChipTxt.implicitWidth + 18)
-								radius: 12
-								color: scColorFxTile.anyOn
-									? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.20)
-									: Qt.rgba(1, 1, 1, 0.07)
-								border {
-									width: 1
-									color: scColorFxTile.anyOn
-										? Qt.rgba(scColorFxTile.activeCol.r, scColorFxTile.activeCol.g, scColorFxTile.activeCol.b, 0.65)
-										: Qt.rgba(1, 1, 1, 0.14)
-								}
-								Text {
-									id: cfxStatusChipTxt
-									anchors.centerIn: parent
-									width: parent.width - 12
-									horizontalAlignment: Text.AlignHCenter
-									elide: Text.ElideRight
-									text: scColorFxTile.matrixOn
-										? root.scT("4-BTN")
-										: (scColorFxTile.activeOn ? root.scT(scColorFxTile.styleLabels[scColorFxTile.curIdx]) : root.scT("Stock"))
-									font.pixelSize: 12
-									font.bold: true
-									color: scColorFxTile.anyOn ? scColorFxTile.activeCol : scColorFxTile.mutedCol
-								}
+							MouseArea {
+								id: cfxMatrixTap
+								anchors.fill: parent
+								onClicked: scCfxPopup.showMatrix = !scCfxPopup.showMatrix
 							}
 						}
 						Rectangle {
+							id: cfxResetBtn
 							objectName: "ControlCenter_ColorFx_Reset"
 							anchors.right: cfxCloseBtn.left
 							anchors.rightMargin: 8
@@ -16831,164 +18180,163 @@ COLOR_FX_TILE = """
 							}
 						}
 					}
-					// Card 1: Global Color FX Style + Target Button Strip
-					Rectangle {
+					Column {
 						width: parent.width
-						height: cfxGlobalCardCol.implicitHeight + 20
-						radius: 12
-						color: Qt.rgba(1, 1, 1, 0.035)
-						border { width: 1; color: Qt.rgba(1, 1, 1, 0.08) }
-						Column {
-							id: cfxGlobalCardCol
-							x: 10
-							y: 10
-							width: parent.width - 20
+						visible: !scCfxPopup.showMatrix
+						spacing: scCfxPopup.dense ? 5 : scCfxPopup.compact ? 8 : 12
+						Text {
+							width: parent.width
+							text: root.scT("Color FX Button")
+							font: Style.fontH4
+							color: "#b8c0cc"
+						}
+						Grid {
+							id: cfxSlotGrid
+							width: parent.width
+							columns: width >= 500 ? Math.ceil(scColorFxTile.slotIds.length / 2) : 3
 							spacing: 8
-							Grid {
-								id: cfxStyleGrid
-								width: parent.width
-								columns: 4
-								spacing: 6
-								Repeater {
-									model: scColorFxTile.styleIds.length
-									Rectangle {
-										objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-										width: Math.floor((cfxStyleGrid.width - (cfxStyleGrid.columns - 1) * cfxStyleGrid.spacing) / cfxStyleGrid.columns)
-										height: 36
-										radius: 9
-										readonly property bool chosen: !scColorFxTile.matrixOn && root.scPioneerFx === scColorFxTile.styleIds[index]
-										readonly property bool isOff: scColorFxTile.styleIds[index] === "off"
-										color: chosen
-											? (isOff ? Qt.rgba(1, 1, 1, 0.18) : scColorFxTile.accentCol)
-											: (cfxStyleTap.pressed ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.06))
-										border {
-											width: chosen ? 1.5 : 1
-											color: chosen
-												? (isOff ? Qt.rgba(1, 1, 1, 0.42) : Qt.rgba(1, 1, 1, 0.36))
-												: Qt.rgba(1, 1, 1, 0.10)
+							Repeater {
+								model: scColorFxTile.slotIds.length
+								Rectangle {
+									objectName: "ControlCenter_ColorFx_Slot_" + scColorFxTile.slotIds[index]
+									width: Math.floor((cfxSlotGrid.width - (cfxSlotGrid.columns - 1) * cfxSlotGrid.spacing) / cfxSlotGrid.columns)
+									height: scCfxPopup.btnH
+									radius: 8
+									readonly property bool chosen: root.scColorFxSlot === scColorFxTile.slotIds[index]
+									color: chosen ? (cfxSlotTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxSlotTap.pressed ? "#5e6570" : "#353a42"
+									border { width: 1; color: chosen ? "#7ef0ff" : "#5c6470" }
+									Text {
+										anchors.fill: parent
+										anchors.leftMargin: 4
+										anchors.rightMargin: 4
+										horizontalAlignment: Text.AlignHCenter
+										verticalAlignment: Text.AlignVCenter
+										elide: Text.ElideRight
+										text: root.scT(scColorFxTile.slotLabels[index])
+										font: Style.fontH4
+										color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
+									}
+									MouseArea {
+										id: cfxSlotTap
+										anchors.fill: parent
+										onClicked: root.scCall("colorFxSlot=" + scColorFxTile.slotIds[index])
+									}
+								}
+							}
+						}
+						Text {
+							objectName: "ControlCenter_ColorFx_SlotHint"
+							width: parent.width
+							visible: !scColorFxTile.perSweep
+							wrapMode: Text.WordWrap
+							text: root.scT("Color FX plays on the chosen Sweep FX button only; All = any button")
+							font.pixelSize: 13
+							color: "#8d96a4"
+						}
+						Text {
+							width: parent.width
+							visible: scColorFxTile.perSweep
+							text: root.scT("Sweep FX Button")
+							font: Style.fontH4
+							color: "#b8c0cc"
+						}
+						// Per Sweep FX: one button per Sweep FX type with what its filter knob plays; a tap selects it.
+						Grid {
+							id: cfxTypeGrid
+							objectName: "ControlCenter_ColorFx_Types"
+							width: parent.width
+							visible: scColorFxTile.perSweep
+							columns: width >= 500 ? root.scCfxTypeIds.length : 2
+							spacing: 8
+							Repeater {
+								model: root.scCfxTypeIds.length
+								Rectangle {
+									readonly property string typeId: root.scCfxTypeIds[index]
+									readonly property string value: root.scCfxOverride(typeId)
+									readonly property bool chosen: scColorFxTile.selTypeId === typeId
+									readonly property color ink: chosen ? scColorFxTile.selTextColor : "#ffffff"
+									objectName: "ControlCenter_ColorFx_Type_" + typeId
+									width: Math.floor((cfxTypeGrid.width - (cfxTypeGrid.columns - 1) * cfxTypeGrid.spacing) / cfxTypeGrid.columns)
+									height: scCfxPopup.btnH + 6
+									radius: 8
+									color: chosen ? (cfxTypeTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxTypeTap.pressed ? "#5e6570" : "#353a42"
+									border { width: chosen || value !== "off" ? 2 : 1; color: chosen ? "#7ef0ff" : value !== "off" ? "#00c3e3" : "#5c6470" }
+									Column {
+										anchors.centerIn: parent
+										width: parent.width - 8
+										Text {
+											width: parent.width
+											horizontalAlignment: Text.AlignHCenter
+											elide: Text.ElideRight
+											text: root.scT(root.scCfxTypeLabels[index]) + ":"
+											font.pixelSize: 13
+											color: parent.parent.ink
 										}
 										Text {
-											anchors.fill: parent
-											anchors.leftMargin: 6
-											anchors.rightMargin: 6
+											width: parent.width
 											horizontalAlignment: Text.AlignHCenter
-											verticalAlignment: Text.AlignVCenter
 											elide: Text.ElideRight
-											text: root.scT(scColorFxTile.styleLabels[index])
-											font.pixelSize: 14
-											font.bold: chosen
-											color: chosen ? (isOff ? scColorFxTile.titleCol : scColorFxTile.inkOnPrimary) : scColorFxTile.titleCol
-										}
-										MouseArea {
-											id: cfxStyleTap
-											anchors.fill: parent
-											onClicked: root.scCall("pioneerFx=" + scColorFxTile.styleIds[index] + (root.scColorFxMatrixActive ? "&colorFxSlots=stock,stock,stock,stock" : ""))
+											text: root.scT(root.scCfxStyleLabel(value))
+											font: Style.fontH4
+											color: parent.parent.ink
 										}
 									}
-								}
-							}
-							Rectangle {
-								width: parent.width
-								height: 1
-								color: Qt.rgba(1, 1, 1, 0.08)
-								visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
-							}
-							Item {
-								width: parent.width
-								height: 18
-								visible: scColorFxTile.activeOn && !scColorFxTile.matrixOn
-								Text {
-									anchors.left: parent.left
-									anchors.verticalCenter: parent.verticalCenter
-									width: parent.width
-									elide: Text.ElideRight
-									text: root.scT("Color FX Button")
-									font.pixelSize: 12
-									font.bold: true
-									color: scColorFxTile.mutedCol
-								}
-							}
-							Rectangle {
-								readonly property string typeId: root.scCfxTypeIds[index]
-								readonly property string value: root.scCfxOverride(typeId)
-								readonly property bool chosen: scColorFxTile.selTypeId === typeId
-								readonly property color ink: chosen ? scColorFxTile.selTextColor : "#ffffff"
-								objectName: "ControlCenter_ColorFx_Type_" + typeId
-								width: Math.floor((cfxTypeGrid.width - (cfxTypeGrid.columns - 1) * cfxTypeGrid.spacing) / cfxTypeGrid.columns)
-								height: scCfxPopup.btnH + 6
-								radius: 8
-								color: chosen ? (cfxTypeTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxTypeTap.pressed ? "#5e6570" : "#353a42"
-								border { width: chosen || value !== "off" ? 2 : 1; color: chosen ? "#7ef0ff" : value !== "off" ? "#00c3e3" : "#5c6470" }
-								Column {
-									anchors.centerIn: parent
-									width: parent.width - 8
-									Text {
-										width: parent.width
-										horizontalAlignment: Text.AlignHCenter
-										elide: Text.ElideRight
-										text: root.scT(root.scCfxTypeLabels[index]) + ":"
-										font.pixelSize: 13
-										color: parent.parent.ink
-									}
-									Text {
-										width: parent.width
-										horizontalAlignment: Text.AlignHCenter
-										elide: Text.ElideRight
-										text: root.scT(root.scCfxStyleLabel(value))
-										font: Style.fontH4
-										color: parent.parent.ink
+									MouseArea {
+										id: cfxTypeTap
+										anchors.fill: parent
+										onClicked: scColorFxTile.selType = typeId
 									}
 								}
-								MouseArea {
-									id: cfxTypeTap
-									anchors.fill: parent
-									onClicked: scColorFxTile.selType = typeId
+							}
+						}
+						Text {
+							width: parent.width
+							elide: Text.ElideRight
+							text: scColorFxTile.perSweep ? root.scT("Style for %1").replace("%1", root.scT(scColorFxTile.scTypeLabel(scColorFxTile.selTypeId))) : root.scT("Global Color FX Style")
+							font: Style.fontH4
+							color: "#b8c0cc"
+						}
+						// Show all 18 styles in three rows on a compact display.
+						Flow {
+							id: cfxStyleGrid
+							width: parent.width
+							readonly property int columns: scCfxPopup.dense && width >= 680 ? 6 : width >= 500 ? 4 : 3
+							spacing: scCfxPopup.dense ? 5 : 8
+							readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
+							Repeater {
+								model: scColorFxTile.styleIds.length
+								Rectangle {
+									objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
+									width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
+									height: scCfxPopup.btnH
+									radius: 10
+									readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
+									color: chosen ? (cfxStyleTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
+									border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
+									Text {
+										anchors.fill: parent
+										anchors.leftMargin: 6
+										anchors.rightMargin: 6
+										horizontalAlignment: Text.AlignHCenter
+										verticalAlignment: Text.AlignVCenter
+										elide: Text.ElideRight
+										text: root.scT(scColorFxTile.styleLabels[index])
+										font: scCfxPopup.dense ? Style.fontH4 : Style.fontH3
+										color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
+									}
+									MouseArea {
+										id: cfxStyleTap
+										anchors.fill: parent
+										onClicked: scColorFxTile.scSetStyle(scColorFxTile.styleIds[index])
+									}
 								}
 							}
 						}
 					}
-					Text {
-						width: parent.width
-						elide: Text.ElideRight
-						text: scColorFxTile.perSweep ? root.scT("Style for %1").replace("%1", root.scT(scColorFxTile.scTypeLabel(scColorFxTile.selTypeId))) : root.scT("Global Color FX Style")
-						font: Style.fontH4
-						color: "#b8c0cc"
-					}
-					// The global style, or with Per Sweep FX the selected button's style (Off + the six styles). Off takes two
-					// cells (wide) or the whole row (narrow) so the six effects form even rows of four+two / three+three.
-					Flow {
-						id: cfxStyleGrid
-						width: parent.width
-						readonly property int columns: scCfxPopup.dense && width >= 680 ? 6 : width >= 500 ? 4 : 3
-						spacing: scCfxPopup.dense ? 5 : 8
-						readonly property int cell: Math.floor((width - (columns - 1) * spacing) / columns)
-						Repeater {
-							model: scColorFxTile.styleIds.length
-							Rectangle {
-								objectName: "ControlCenter_ColorFx_Style_" + scColorFxTile.styleIds[index]
-								width: scCfxPopup.dense ? cfxStyleGrid.cell : index === 0 ? (cfxStyleGrid.columns === 4 ? cfxStyleGrid.cell * 2 + cfxStyleGrid.spacing : cfxStyleGrid.width) : cfxStyleGrid.cell
-								height: scCfxPopup.btnH
-								radius: 10
-								readonly property bool chosen: scColorFxTile.shownStyle === scColorFxTile.styleIds[index]
-								color: chosen ? (cfxStyleTap.pressed ? scColorFxTile.selPressedColor : scColorFxTile.selColor) : cfxStyleTap.pressed ? "#5e6570" : "#3a3f48"
-								border { width: 1; color: chosen ? "#7ef0ff" : "#666e7a" }
-								Text {
-									anchors.fill: parent
-									anchors.leftMargin: 6
-									anchors.rightMargin: 6
-									horizontalAlignment: Text.AlignHCenter
-									verticalAlignment: Text.AlignVCenter
-									elide: Text.ElideRight
-									text: root.scT(scColorFxTile.styleLabels[index])
-									font: scCfxPopup.dense ? Style.fontH4 : Style.fontH3
-									color: parent.chosen ? scColorFxTile.selTextColor : "#ffffff"
-								}
-							}
-						}
-					}
-					// Card 2: Per-Button 4-Slot DJM Matrix
+					// PRIME 4+ matrix: four physical buttons, three rows of six styles each.
 					Rectangle {
 						width: parent.width
+						visible: scCfxPopup.showMatrix
 						height: cfxMatrixCardCol.implicitHeight + 20
 						radius: 12
 						color: Qt.rgba(1, 1, 1, 0.035)
@@ -17006,7 +18354,7 @@ COLOR_FX_TILE = """
 									id: cfxMatrixTitle
 									anchors.left: parent.left
 									anchors.verticalCenter: parent.verticalCenter
-									text: root.scT("Per-Button Color FX")
+									text: root.scT("Per Sweep FX")
 									font.pixelSize: 13
 									font.bold: true
 									color: scColorFxTile.titleCol
@@ -17030,10 +18378,11 @@ COLOR_FX_TILE = """
 								width: parent.width
 								spacing: 6
 								Repeater {
-									model: 4
+									model: scColorFxTile.hasMatrix && scCfxPopup.showMatrix ? root.scCfxHardwareIds.length : 0
 									Row {
 										id: cfxMatrixRow
 										readonly property int btnIdx: index
+										readonly property int cellH: scCfxPopup.compact ? 22 : 36
 										readonly property string curStyle: root.scColorFxSlotStyle(btnIdx)
 										readonly property bool isCustom: curStyle !== "stock"
 										readonly property color btnAccent: scColorFxTile.hwBtnAccents[btnIdx]
@@ -17041,7 +18390,7 @@ COLOR_FX_TILE = """
 										spacing: 6
 										Rectangle {
 											width: 84
-											height: 58
+											height: cfxMatrixRow.cellH * 3 + 8
 											radius: 9
 											clip: true
 											color: cfxMatrixRow.isCustom
@@ -17097,7 +18446,7 @@ COLOR_FX_TILE = """
 													readonly property string styleId: scColorFxTile.matrixIds[index]
 													readonly property bool chosen: cfxMatrixRow.curStyle === styleId
 													width: Math.floor((cfxMatrixRow.width - 84 - 6 - 5 * 4) / 6)
-													height: 27
+													height: cfxMatrixRow.cellH
 													radius: 6
 													color: chosen
 														? (styleId === "stock" ? Qt.rgba(1, 1, 1, 0.18) : scColorFxTile.accentCol)
@@ -17123,7 +18472,10 @@ COLOR_FX_TILE = """
 													MouseArea {
 														id: cfxCellTap
 														anchors.fill: parent
-														onClicked: root.scColorFxSetSlot(cfxMatrixRow.btnIdx, styleId)
+														onClicked: {
+															scColorFxTile.selType = root.scCfxHardwareIds[cfxMatrixRow.btnIdx]
+															root.scColorFxSetSlot(cfxMatrixRow.btnIdx, styleId)
+														}
 													}
 												}
 											}
@@ -18930,6 +20282,7 @@ def shadow_targets(qrc: Path):
 
 def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False, lead_sep: bool = True, fill_width: bool = False, min_width_expr: str = "", fill_width_expr: str = "", badge: bool = False) -> str:
     """Bound the countdown after LEAD; only its cue name may elide."""
+    fill_line = f"    Layout.fillWidth: {fill_width_expr}\n" if fill_width_expr else ""
     sizing = ("    Layout.fillWidth: true\n    Layout.minimumWidth: 50\n    Layout.preferredWidth: 100"
               if fill_width else
               f"{fill_line}    Layout.minimumWidth: {min_width_expr or '112'}\n    Layout.preferredWidth: 112\n    Layout.maximumWidth: 112")
@@ -20662,7 +22015,1546 @@ DRAGGED_HISTORY_GUARD = (
 )
 
 
-def edits(dev: bool):
+
+
+# Restored PRIME 4+ UI settings/keyboard definitions lost during upstream sync.
+ABOUT_PROJECT_CARD = """
+\t\tRectangle {
+\t\t\tid: scAboutProjectCard
+\t\t\tobjectName: "EngineX_AboutProjectCard"
+\t\t\tLayout.fillWidth: true
+\t\t\tLayout.topMargin: 4
+\t\t\tLayout.bottomMargin: 12
+\t\t\tLayout.preferredHeight: scAboutProjectCol.implicitHeight + 28
+\t\t\timplicitHeight: scAboutProjectCol.implicitHeight + 28
+\t\t\tradius: 12
+\t\t\tcolor: Style.surface02Color
+\t\t\tborder.width: 1
+\t\t\tborder.color: Style.surface03Color
+
+\t\t\tRectangle {
+\t\t\t\tanchors.left: parent.left
+\t\t\t\tanchors.top: parent.top
+\t\t\t\tanchors.bottom: parent.bottom
+\t\t\t\tanchors.margins: 1
+\t\t\t\twidth: 4
+\t\t\t\tradius: 2
+\t\t\t\tcolor: Style.active01Color
+\t\t\t}
+
+\t\t\tColumnLayout {
+\t\t\t\tid: scAboutProjectCol
+\t\t\t\tanchors.left: parent.left
+\t\t\t\tanchors.right: parent.right
+\t\t\t\tanchors.top: parent.top
+\t\t\t\tanchors.leftMargin: 20
+\t\t\t\tanchors.rightMargin: 18
+\t\t\t\tanchors.topMargin: 14
+\t\t\t\tspacing: 8
+
+\t\t\t\tRowLayout {
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\tspacing: 10
+\t\t\t\t\tText {
+\t\t\t\t\t\tobjectName: "EngineX_AboutProjectTitle"
+\t\t\t\t\t\ttext: root.scT("EngineX OS · PRIME 4+ Edition")
+\t\t\t\t\t\tfont.pixelSize: 20
+\t\t\t\t\t\tfont.bold: true
+\t\t\t\t\t\tcolor: Style.active01Color
+\t\t\t\t\t\telide: Text.ElideRight
+\t\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\t}
+\t\t\t\t\tRectangle {
+\t\t\t\t\t\tradius: 6
+\t\t\t\t\t\tcolor: Style.surface03Color
+\t\t\t\t\t\timplicitWidth: scAboutRepoLbl.implicitWidth + 16
+\t\t\t\t\t\timplicitHeight: 26
+\t\t\t\t\t\tText {
+\t\t\t\t\t\t\tid: scAboutRepoLbl
+\t\t\t\t\t\t\tobjectName: "EngineX_AboutProjectRepo"
+\t\t\t\t\t\t\tanchors.centerIn: parent
+\t\t\t\t\t\t\ttext: "github.com/" + root.scUpdateRepo
+\t\t\t\t\t\t\tfont.pixelSize: 13
+\t\t\t\t\t\t\tcolor: Style.font01Color
+\t\t\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t\t\t}
+\t\t\t\t\t}
+\t\t\t\t}
+
+\t\t\t\tText {
+\t\t\t\t\tobjectName: "EngineX_AboutProjectIntro"
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\twrapMode: Text.WordWrap
+\t\t\t\t\tlineHeight: 1.25
+\t\t\t\t\tfont.pixelSize: 15
+\t\t\t\t\tcolor: Style.font02Color
+\t\t\t\t\ttext: root.scT("Independent open-source custom OS built specifically for Denon DJ PRIME 4+ (JC11S / RK3288), maintained at github.com/LaokeQwQ/EngineX-OS-Prime4Plus.")
+\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t}
+
+\t\t\t\tText {
+\t\t\t\t\tobjectName: "EngineX_AboutProjectHighlights"
+\t\t\t\t\tLayout.fillWidth: true
+\t\t\t\t\twrapMode: Text.WordWrap
+\t\t\t\t\tlineHeight: 1.32
+\t\t\t\t\tfont.pixelSize: 14
+\t\t\t\t\tcolor: Style.font01Color
+\t\t\t\t\ttext: "• " + root.scT("DreamSkin Glass UI & 60fps Boot Studio: full-bleed skins, smoked glass native UI & live Web editor (/skin-editor)")
+\t\t\t\t\t\t+ "\\n• " + root.scT("Chinese 26-Key Pinyin IME & Library Search: bottom-bar keyboard switcher, initials, fuzzy pinyin, frequency memory & native Pinyin search")
+\t\t\t\t\t\t+ "\\n• " + root.scT("Native Main / Booth / Zone Output EQ & Pro Audio: unlocked 10-band Output Equalizer DSP, 3-band Stems EQ & soft-clip master limiter")
+\t\t\t\t\t\t+ "\\n• " + root.scT("PRIME 4+ Hardware & Network Tuning: RK3288 audio-core isolation, fan & memory controls, StageLinQ bridge & BBR low-latency networking")
+\t\t\t\t\ttextFormat: Text.PlainText
+\t\t\t\t}
+\t\t\t}
+\t\t},
+"""
+
+FAN_MODE_ENTRY = """
+		EntryBase.ListEntry {
+			objectName: "EngineX_FanMode"
+			text: "Fan Mode"
+			readonly property var ids: ["auto", "cool", "quiet", "max"]
+			values: ["Auto", "Cool", "Quiet", root.scLang === "en" ? "Max" : root.scT("Full Speed")]
+			currentValue: values[Math.max(0, ids.indexOf(root.scFanMode))]
+			onSelected: function(index) { root.scCall("fanMode=" + ids[index]) }
+		},
+"""
+
+IME_ENTRIES = switch_entry("Fuzzy Pinyin", "scImeFuzzy", "imeFuzzy", '\t\t\tobjectName: "EngineX_ImeFuzzy"\n')
+
+KEYBOARD_QML_BODY = r"""Item {
+    id: kbRoot
+    objectName: "EngineXKeyboardRoot"
+    anchors.fill: parent
+
+    readonly property bool hasRoot: typeof root !== "undefined" && !!root
+    readonly property bool isQuitting: hasRoot && !!root.isQuitting
+    readonly property bool isPortraitView: typeof PlanckGUI !== "undefined" && PlanckGUI && PlanckGUI.views ? !!PlanckGUI.views.isPortrait : (height > width)
+    readonly property bool kbVisible: !!Qt.inputMethod.visible && !isQuitting
+    readonly property var activeInput: typeof InputContext !== "undefined" && InputContext ? InputContext.inputItem : null
+    readonly property bool isPasswordField: {
+        var it = activeInput
+        if (!it) return false
+        if (it.echoMode === TextInput.Password || it.echoMode === TextInput.PasswordEchoOnEdit) return true
+        var hints = it.inputMethodHints || 0
+        if ((hints & (Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText)) !== 0) return true
+        if (it.parent && typeof it.parent.showPassword === "boolean") return true
+        return false
+    }
+
+    property string localImeMode: "native"
+    property bool localFuzzy: true
+    readonly property string imeModePref: hasRoot && typeof root.scImeMode === "string"
+        ? (root.scImeMode === "zh" ? "zh" : "native")
+        : localImeMode
+    readonly property bool fuzzyOn: hasRoot && typeof root.scImeFuzzy === "boolean"
+        ? root.scImeFuzzy
+        : localFuzzy
+    readonly property bool useZh: imeModePref === "zh" && !isPasswordField
+
+    readonly property string imeBaseUrl: "http://127.0.0.1:8080"
+    readonly property int keyGap: isPortraitView ? 5 : 6
+
+    // Skin-harmonized colors (follow EngineOS.UI.Style 1.0 with safe fallbacks)
+    readonly property color skinAccent: typeof Style !== "undefined" && Style && Style.active01Color ? Style.active01Color : "#00b0ff"
+    readonly property color skinAccentBright: typeof Style !== "undefined" && Style && Style.active02Color ? Style.active02Color : "#4fc3f7"
+    readonly property color skinAccentDeep: typeof Style !== "undefined" && Style && Style.active03Color ? Style.active03Color : "#133447"
+    readonly property color skinAccentInk: typeof Style !== "undefined" && Style && Style.fontInverted02Color ? Style.fontInverted02Color : "#0d1117"
+    readonly property color skinPanelBg: typeof Style !== "undefined" && Style && Style.surface01Color ? Style.surface01Color : "#121519"
+    readonly property color skinKeyBg: typeof Style !== "undefined" && Style && Style.keyboardAlphanumericColor ? Style.keyboardAlphanumericColor : "#262b33"
+    readonly property color skinSpecialBg: typeof Style !== "undefined" && Style && Style.keyboardNonAlphanumericColor ? Style.keyboardNonAlphanumericColor : "#1d2229"
+    readonly property color skinDivider: typeof Style !== "undefined" && Style && Style.gridlinesColor ? Style.gridlinesColor : "#2d3540"
+    readonly property color skinText: typeof Style !== "undefined" && Style && Style.font02Color ? Style.font02Color : "#f2f5f8"
+    readonly property color skinTextMuted: typeof Style !== "undefined" && Style && Style.font01Color ? Style.font01Color : "#8e9aa8"
+
+    // Composing, prediction, and multi-segment user-phrase learning state
+    property string preeditRaw: ""
+    property string preeditDisplay: ""
+    property string correctedHint: ""
+    property var candidates: []
+    property var predictions: []
+    property string lastCommitted: ""
+    property string sessionText: ""
+    property string sessionPinyin: ""
+    property string sessionPrev: ""
+    property int sessionSegments: 0
+    property bool drawerOpen: false
+    property bool symbolMode: false
+    property bool symCjkPage: false
+    property bool enSubMode: false
+    property bool shiftOn: false
+
+    // Request pipelining state
+    property int candReqSeq: 0
+    property int predReqSeq: 0
+    property var candXhr: null
+    property var predXhr: null
+    property int bsRepeatTicks: 0
+
+    readonly property var displayList: preeditRaw.length > 0 ? candidates : predictions
+    readonly property bool showingPredictions: preeditRaw.length === 0 && predictions.length > 0
+    readonly property string correctionLabel: {
+        if (!correctedHint || correctedHint === preeditRaw) return ""
+        return correctedHint.indexOf("→") >= 0 ? correctedHint : (preeditRaw + " → " + correctedHint)
+    }
+
+    // Minimal offline fallback used ONLY if localhost stream-sync HTTP errors/restarts
+    readonly property var offlineFallbackDict: ({
+        "dy": ["电音", "抖音", "电影"],
+        "dianyin": ["电音", "电音节"],
+        "douyin": ["抖音", "抖音热歌"],
+        "dyrg": ["抖音热歌"],
+        "wq": ["舞曲"],
+        "wuqu": ["舞曲"],
+        "rg": ["热歌"],
+        "rege": ["热歌"],
+        "rs": ["热搜"],
+        "resou": ["热搜"],
+        "cz": ["车载", "车载舞曲", "车载串烧"],
+        "chezai": ["车载", "车载舞曲"],
+        "czwq": ["车载舞曲"],
+        "czcs": ["车载串烧"],
+        "yng": ["越南鼓"],
+        "yuenangu": ["越南鼓"],
+        "yxg": ["原乡鼓"],
+        "yuanxianggu": ["原乡鼓"],
+        "dj": ["独家", "大家"],
+        "dujia": ["独家", "独家版"],
+        "sf": ["司凤", "十分"],
+        "sifeng": ["司凤"],
+        "jb": ["劲爆", "劲爆舞曲"],
+        "jbwq": ["劲爆舞曲"],
+        "my": ["慢摇", "没有"],
+        "manyao": ["慢摇"],
+        "dg": ["弹鼓"],
+        "dangu": ["弹鼓"],
+        "zdy": ["重低音"],
+        "zhongdiyin": ["重低音"],
+        "nh": ["你好"],
+        "nihao": ["你好"],
+        "yy": ["音乐", "摇滚"],
+        "yinyue": ["音乐", "音乐节"],
+        "hy": ["混音"],
+        "hunyin": ["混音"],
+        "ss": ["搜索"],
+        "sousuo": ["搜索"],
+        "zjl": ["周杰伦"],
+        "zhoujielun": ["周杰伦"],
+        "qhc": ["青花瓷"],
+        "qinghuaci": ["青花瓷"],
+        "dz": ["电子", "电子音乐"],
+        "dianzi": ["电子", "电子音乐"],
+        "zg": ["中国"],
+        "zhongguo": ["中国"],
+        "xx": ["谢谢"],
+        "xiexie": ["谢谢"]
+    })
+
+    // Static key-row descriptors so normal typing never churns Repeater delegates
+    readonly property var alphaRows: [
+        [
+            { k: "q", kind: "letter", w: 1.0 },
+            { k: "w", kind: "letter", w: 1.0 },
+            { k: "e", kind: "letter", w: 1.0 },
+            { k: "r", kind: "letter", w: 1.0 },
+            { k: "t", kind: "letter", w: 1.0 },
+            { k: "y", kind: "letter", w: 1.0 },
+            { k: "u", kind: "letter", w: 1.0 },
+            { k: "i", kind: "letter", w: 1.0 },
+            { k: "o", kind: "letter", w: 1.0 },
+            { k: "p", kind: "letter", w: 1.0 },
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "", kind: "spacer", w: 0.35 },
+            { k: "a", kind: "letter", w: 1.0 },
+            { k: "s", kind: "letter", w: 1.0 },
+            { k: "d", kind: "letter", w: 1.0 },
+            { k: "f", kind: "letter", w: 1.0 },
+            { k: "g", kind: "letter", w: 1.0 },
+            { k: "h", kind: "letter", w: 1.0 },
+            { k: "j", kind: "letter", w: 1.0 },
+            { k: "k", kind: "letter", w: 1.0 },
+            { k: "l", kind: "letter", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.1 }
+        ],
+        [
+            { k: "中/英", kind: "special", act: "shiftOrLang", w: 1.45 },
+            { k: "z", kind: "letter", w: 1.0 },
+            { k: "x", kind: "letter", w: 1.0 },
+            { k: "c", kind: "letter", w: 1.0 },
+            { k: "v", kind: "letter", w: 1.0 },
+            { k: "b", kind: "letter", w: 1.0 },
+            { k: "n", kind: "letter", w: 1.0 },
+            { k: "m", kind: "letter", w: 1.0 },
+            { k: "'", kind: "special", act: "sep", w: 1.0 },
+            { k: "清空", kind: "special", act: "clear", w: 2.0 }
+        ],
+        [
+            { k: "123/符", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.35 },
+            { k: "空格", kind: "space", act: "space", w: 4.65 },
+            { k: "，", kind: "special", act: "comma", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.65 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
+        ]
+    ]
+
+    readonly property var symAsciiRows: [
+        [
+            { k: "1", kind: "sym", w: 1.0 },
+            { k: "2", kind: "sym", w: 1.0 },
+            { k: "3", kind: "sym", w: 1.0 },
+            { k: "4", kind: "sym", w: 1.0 },
+            { k: "5", kind: "sym", w: 1.0 },
+            { k: "6", kind: "sym", w: 1.0 },
+            { k: "7", kind: "sym", w: 1.0 },
+            { k: "8", kind: "sym", w: 1.0 },
+            { k: "9", kind: "sym", w: 1.0 },
+            { k: "0", kind: "sym", w: 1.0 },
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "-", kind: "sym", w: 1.0 },
+            { k: "_", kind: "sym", w: 1.0 },
+            { k: "/", kind: "sym", w: 1.0 },
+            { k: ".", kind: "sym", w: 1.0 },
+            { k: ",", kind: "sym", w: 1.0 },
+            { k: "?", kind: "sym", w: 1.0 },
+            { k: "!", kind: "sym", w: 1.0 },
+            { k: "(", kind: "sym", w: 1.0 },
+            { k: ")", kind: "sym", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.45 }
+        ],
+        [
+            { k: "中符", kind: "special", act: "symPage", w: 1.45 },
+            { k: "[", kind: "sym", w: 1.0 },
+            { k: "]", kind: "sym", w: 1.0 },
+            { k: "&", kind: "sym", w: 1.0 },
+            { k: "#", kind: "sym", w: 1.0 },
+            { k: "@", kind: "sym", w: 1.0 },
+            { k: "+", kind: "sym", w: 1.0 },
+            { k: ":", kind: "sym", w: 1.0 },
+            { k: "~", kind: "sym", w: 1.0 },
+            { k: "'", kind: "sym", w: 1.0 },
+            { k: "=", kind: "sym", w: 1.0 }
+        ],
+        [
+            { k: "返回", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.3 },
+            { k: "空格", kind: "space", act: "space", w: 3.85 },
+            { k: "，", kind: "sym", w: 0.95 },
+            { k: "。", kind: "sym", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.55 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
+        ]
+    ]
+
+    readonly property var symCjkRows: [
+        [
+            { k: "1", kind: "sym", w: 1.0 },
+            { k: "2", kind: "sym", w: 1.0 },
+            { k: "3", kind: "sym", w: 1.0 },
+            { k: "4", kind: "sym", w: 1.0 },
+            { k: "5", kind: "sym", w: 1.0 },
+            { k: "6", kind: "sym", w: 1.0 },
+            { k: "7", kind: "sym", w: 1.0 },
+            { k: "8", kind: "sym", w: 1.0 },
+            { k: "9", kind: "sym", w: 1.0 },
+            { k: "0", kind: "sym", w: 1.0 },
+            { k: "退格", kind: "special", act: "backspace", w: 1.45 }
+        ],
+        [
+            { k: "，", kind: "sym", w: 1.0 },
+            { k: "。", kind: "sym", w: 1.0 },
+            { k: "？", kind: "sym", w: 1.0 },
+            { k: "！", kind: "sym", w: 1.0 },
+            { k: "（", kind: "sym", w: 1.0 },
+            { k: "）", kind: "sym", w: 1.0 },
+            { k: "《", kind: "sym", w: 1.0 },
+            { k: "》", kind: "sym", w: 1.0 },
+            { k: "、", kind: "sym", w: 1.0 },
+            { k: "确定", kind: "primary", act: "enter", w: 2.45 }
+        ],
+        [
+            { k: "英符", kind: "special", act: "symPage", w: 1.45 },
+            { k: "【", kind: "sym", w: 1.0 },
+            { k: "】", kind: "sym", w: 1.0 },
+            { k: "“", kind: "sym", w: 1.0 },
+            { k: "”", kind: "sym", w: 1.0 },
+            { k: "：", kind: "sym", w: 1.0 },
+            { k: "；", kind: "sym", w: 1.0 },
+            { k: "—", kind: "sym", w: 1.0 },
+            { k: "…", kind: "sym", w: 1.0 },
+            { k: "·", kind: "sym", w: 1.0 },
+            { k: "￥", kind: "sym", w: 1.0 }
+        ],
+        [
+            { k: "返回", kind: "special", act: "symbols", w: 1.45 },
+            { k: "中/英", kind: "special", act: "toggleEn", w: 1.3 },
+            { k: "空格", kind: "space", act: "space", w: 3.85 },
+            { k: "-", kind: "sym", w: 0.95 },
+            { k: "/", kind: "sym", w: 0.95 },
+            { k: "原生", kind: "special", act: "native", w: 1.55 },
+            { k: "收起", kind: "special", act: "hide", w: 1.4 }
+        ]
+    ]
+
+    readonly property var activeRows: symbolMode ? (symCjkPage ? symCjkRows : symAsciiRows) : alphaRows
+
+    function abortXhr(x) {
+        if (!x) return
+        try { x.abort() } catch (e) {}
+    }
+
+    function candidateText(cand) {
+        if (!cand) return ""
+        return typeof cand === "string" ? cand : String(cand.text || "")
+    }
+
+    function clearPhraseSession() {
+        sessionText = ""
+        sessionPinyin = ""
+        sessionPrev = ""
+        sessionSegments = 0
+    }
+
+    function clearComposing(alsoPredictions) {
+        candReqSeq = candReqSeq + 1
+        abortXhr(candXhr)
+        candXhr = null
+        preeditRaw = ""
+        preeditDisplay = ""
+        correctedHint = ""
+        candidates = []
+        drawerOpen = false
+        clearPhraseSession()
+        if (alsoPredictions) {
+            predReqSeq = predReqSeq + 1
+            abortXhr(predXhr)
+            predXhr = null
+            predictions = []
+            lastCommitted = ""
+        }
+    }
+
+    function stopBackspaceHold() {
+        if (typeof backspaceHoldTimer !== "undefined" && backspaceHoldTimer) backspaceHoldTimer.stop()
+        if (typeof backspaceRepeatTimer !== "undefined" && backspaceRepeatTimer) backspaceRepeatTimer.stop()
+        bsRepeatTicks = 0
+    }
+
+    function resetSession() {
+        stopBackspaceHold()
+        clearComposing(true)
+        symbolMode = false
+        symCjkPage = false
+        enSubMode = false
+        shiftOn = false
+    }
+
+    function setImeMode(mode) {
+        var next = mode === "zh" ? "zh" : "native"
+        stopBackspaceHold()
+        clearComposing(true)
+        symbolMode = false
+        symCjkPage = false
+        localImeMode = next
+        if (hasRoot) {
+            root.scImeMode = next
+            if (typeof root.scCall === "function") {
+                root.scCall("imeMode=" + next)
+            }
+        }
+    }
+
+    function toggleFuzzy() {
+        var next = !fuzzyOn
+        localFuzzy = next
+        if (hasRoot) {
+            root.scImeFuzzy = next
+            if (typeof root.scCall === "function") {
+                root.scCall("imeFuzzy=" + (next ? "1" : "0"))
+            }
+        }
+        if (preeditRaw.length > 0) {
+            queryCandidates(preeditRaw)
+        }
+    }
+
+    function applyOfflineFallback(q) {
+        var key = String(q || "").toLowerCase().replace(/'+/g, "")
+        var out = []
+        var seen = {}
+        function pushWord(w, consumed) {
+            if (!w || seen[w]) return
+            seen[w] = true
+            out.push({ text: w, pinyin: key, consumed: consumed, kind: "fallback" })
+        }
+        var exact = offlineFallbackDict[key]
+        if (exact && exact.length) {
+            for (var i = 0; i < exact.length; ++i) pushWord(exact[i], q.length)
+        }
+        if (out.length < 6 && key.length >= 2) {
+            for (var k in offlineFallbackDict) {
+                if (k !== key && k.indexOf(key) === 0) {
+                    var arr = offlineFallbackDict[k]
+                    for (var j = 0; j < arr.length && out.length < 10; ++j) {
+                        pushWord(arr[j], q.length)
+                    }
+                }
+            }
+        }
+        if (out.length === 0 && q) {
+            pushWord(q, q.length)
+        }
+        preeditDisplay = q
+        correctedHint = ""
+        candidates = out
+        if (out.length <= 4) drawerOpen = false
+    }
+
+    function queryCandidates(raw) {
+        abortXhr(candXhr)
+        candXhr = null
+        var q = String(raw || "")
+        if (!q) {
+            clearComposing(false)
+            return
+        }
+        var seq = ++candReqSeq
+        var url = imeBaseUrl + "/v1/enginex/ime/candidates?q=" + encodeURIComponent(q)
+            + "&fuzzy=" + (fuzzyOn ? "1" : "0") + "&correct=1&limit=24"
+        var x = new XMLHttpRequest()
+        candXhr = x
+        x.open("GET", url)
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || seq !== kbRoot.candReqSeq) return
+            if (kbRoot.candXhr === x) kbRoot.candXhr = null
+            if (x.status === 200) {
+                try {
+                    var data = JSON.parse(x.responseText)
+                    if (data && typeof data === "object") {
+                        kbRoot.preeditDisplay = (typeof data.preedit === "string" && data.preedit) ? data.preedit : q
+                        kbRoot.correctedHint = (typeof data.corrected === "string") ? data.corrected : ""
+                        var list = Array.isArray(data.candidates) ? data.candidates : []
+                        kbRoot.candidates = list
+                        if (list.length <= 4) kbRoot.drawerOpen = false
+                        return
+                    }
+                } catch (e) {}
+            }
+            kbRoot.applyOfflineFallback(q)
+        }
+        x.send()
+    }
+
+    function queryPredictions(prevText) {
+        abortXhr(predXhr)
+        predXhr = null
+        var prev = String(prevText || "")
+        if (!prev) {
+            predictions = []
+            return
+        }
+        var seq = ++predReqSeq
+        var url = imeBaseUrl + "/v1/enginex/ime/predict?prev=" + encodeURIComponent(prev) + "&limit=16"
+        var x = new XMLHttpRequest()
+        predXhr = x
+        x.open("GET", url)
+        x.onreadystatechange = function() {
+            if (x.readyState !== 4 || seq !== kbRoot.predReqSeq) return
+            if (kbRoot.predXhr === x) kbRoot.predXhr = null
+            if (kbRoot.preeditRaw.length > 0) return
+            if (x.status === 200) {
+                try {
+                    var data = JSON.parse(x.responseText)
+                    if (data && Array.isArray(data.predictions)) {
+                        kbRoot.predictions = data.predictions
+                        if (data.predictions.length <= 4) kbRoot.drawerOpen = false
+                        return
+                    }
+                } catch (e) {}
+            }
+            kbRoot.predictions = []
+        }
+        x.send()
+    }
+
+    function postCommit(text, pinyin, prevText) {
+        if (!text) return
+        var url = imeBaseUrl + "/v1/enginex/ime/commit?text=" + encodeURIComponent(text)
+            + "&pinyin=" + encodeURIComponent(pinyin || "")
+            + "&prev=" + encodeURIComponent(prevText || "")
+        var x = new XMLHttpRequest()
+        x.open("POST", url)
+        x.send()
+    }
+
+    function commitLiteral(ch) {
+        if (!ch) return
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(ch)
+        }
+        lastCommitted = ""
+        predictions = []
+        drawerOpen = false
+    }
+
+    function commitRawPreedit() {
+        var raw = preeditRaw
+        if (!raw) return
+        clearComposing(true)
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(raw)
+        }
+    }
+
+    function commitCandidate(cand) {
+        var text = candidateText(cand)
+        if (!text) return
+        var py = (typeof cand === "object" && cand && cand.pinyin) ? String(cand.pinyin) : ""
+        var consumed = (typeof cand === "object" && cand && typeof cand.consumed === "number") ? cand.consumed : 0
+        var prev = lastCommitted
+        var wasComposing = preeditRaw.length > 0
+        var consumedSlice = (wasComposing && consumed > 0 && consumed <= preeditRaw.length)
+            ? preeditRaw.slice(0, consumed)
+            : preeditRaw
+        var segPy = (py || consumedSlice).replace(/'+/g, " ").trim()
+
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.commit(text)
+        }
+        postCommit(text, py || (wasComposing ? segPy : ""), prev)
+        lastCommitted = text
+        drawerOpen = false
+
+        if (wasComposing && consumed > 0 && consumed < preeditRaw.length) {
+            if (sessionSegments === 0) {
+                sessionPrev = prev
+            }
+            sessionText = sessionText + text
+            sessionPinyin = sessionPinyin ? (sessionPinyin + (segPy ? (" " + segPy) : "")) : segPy
+            sessionSegments = sessionSegments + 1
+
+            var rest = preeditRaw.slice(consumed)
+            while (rest.length > 0 && rest.charAt(0) === "'") rest = rest.slice(1)
+            preeditRaw = rest
+            if (rest.length > 0) {
+                predictions = []
+                queryCandidates(rest)
+                return
+            }
+        }
+
+        // If this finished a multi-segment partial-commit session, also teach the combined phrase
+        if (wasComposing && sessionSegments > 0) {
+            var combinedText = sessionText + text
+            var combinedPinyin = sessionPinyin ? (sessionPinyin + (segPy ? (" " + segPy) : "")) : segPy
+            if (combinedText.length > text.length) {
+                postCommit(combinedText, combinedPinyin, sessionPrev)
+            }
+        }
+
+        candReqSeq = candReqSeq + 1
+        abortXhr(candXhr)
+        candXhr = null
+        preeditRaw = ""
+        preeditDisplay = ""
+        correctedHint = ""
+        candidates = []
+        clearPhraseSession()
+        queryPredictions(text)
+    }
+
+    function handleLetterKey(ch) {
+        if (!ch) return
+        if (enSubMode) {
+            var out = shiftOn ? ch.toUpperCase() : ch.toLowerCase()
+            commitLiteral(out)
+            if (shiftOn) shiftOn = false
+            return
+        }
+        if (preeditRaw.length >= 48) return
+        predReqSeq = predReqSeq + 1
+        abortXhr(predXhr)
+        predXhr = null
+        predictions = []
+        drawerOpen = false
+        preeditRaw = preeditRaw + ch.toLowerCase()
+        queryCandidates(preeditRaw)
+    }
+
+    function handleSeparatorKey() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (preeditRaw.charAt(preeditRaw.length - 1) !== "'" && preeditRaw.length < 48) {
+                preeditRaw = preeditRaw + "'"
+                queryCandidates(preeditRaw)
+            }
+            return
+        }
+        commitLiteral("'")
+    }
+
+    function handleClearOrDash() {
+        if (preeditRaw.length > 0) {
+            clearComposing(false)
+            return
+        }
+        commitLiteral("-")
+    }
+
+    function handleBackspace() {
+        if (preeditRaw.length > 0) {
+            preeditRaw = preeditRaw.slice(0, -1)
+            if (preeditRaw.length > 0) {
+                queryCandidates(preeditRaw)
+            } else {
+                clearComposing(false)
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Backspace, "", Qt.NoModifier)
+        }
+    }
+
+    function startBackspaceHold() {
+        handleBackspace()
+        bsRepeatTicks = 0
+        backspaceHoldTimer.restart()
+    }
+
+    function handleEnter() {
+        if (preeditRaw.length > 0) {
+            if (!enSubMode && candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Return, "", Qt.NoModifier)
+        }
+    }
+
+    function handleSpace() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+            return
+        }
+        predictions = []
+        lastCommitted = ""
+        drawerOpen = false
+        if (typeof InputContext !== "undefined" && InputContext) {
+            InputContext.sendKeyClick(Qt.Key_Space, " ", Qt.NoModifier)
+        }
+    }
+
+    function handleComma() {
+        if (!enSubMode && preeditRaw.length > 0) {
+            if (candidates.length > 0) {
+                commitCandidate(candidates[0])
+            } else {
+                commitRawPreedit()
+            }
+        }
+        commitLiteral(enSubMode ? "," : "，")
+    }
+
+    function toggleEnSubMode() {
+        if (preeditRaw.length > 0) {
+            commitRawPreedit()
+        }
+        symbolMode = false
+        symCjkPage = false
+        enSubMode = !enSubMode
+        shiftOn = false
+        predictions = []
+        drawerOpen = false
+    }
+
+    function handleKeyAction(item) {
+        if (!item || item.kind === "spacer") return
+        if (item.kind === "letter") {
+            handleLetterKey(item.k)
+            return
+        }
+        if (item.kind === "sym") {
+            if (preeditRaw.length > 0) clearComposing(false)
+            commitLiteral(item.k)
+            return
+        }
+        var act = item.act || ""
+        if (act === "enter") handleEnter()
+        else if (act === "space") handleSpace()
+        else if (act === "sep") handleSeparatorKey()
+        else if (act === "clear") handleClearOrDash()
+        else if (act === "comma") handleComma()
+        else if (act === "shiftOrLang") {
+            if (enSubMode) shiftOn = !shiftOn
+            else toggleEnSubMode()
+        } else if (act === "toggleEn") {
+            toggleEnSubMode()
+        } else if (act === "symbols") {
+            if (preeditRaw.length > 0) clearComposing(false)
+            drawerOpen = false
+            symbolMode = !symbolMode
+            if (!symbolMode) symCjkPage = false
+        } else if (act === "symPage") {
+            symCjkPage = !symCjkPage
+        } else if (act === "native") {
+            setImeMode("native")
+        } else if (act === "hide") {
+            resetSession()
+            Qt.inputMethod.hide()
+        }
+    }
+
+    function keyLabel(item) {
+        if (!item) return ""
+        if (item.kind === "letter") {
+            return enSubMode ? (shiftOn ? item.k.toUpperCase() : item.k.toLowerCase()) : item.k.toUpperCase()
+        }
+        var act = item.act || ""
+        if (act === "space") {
+            if (!enSubMode && preeditRaw.length > 0 && candidates.length > 0) {
+                return "选首项 · " + candidateText(candidates[0])
+            }
+            return "空格"
+        }
+        if (act === "clear") return preeditRaw.length > 0 ? "清空" : "-"
+        if (act === "shiftOrLang") return enSubMode ? (shiftOn ? "大写" : "Shift") : "中/英"
+        if (act === "toggleEn") return enSubMode ? "英/中" : "中/英"
+        if (act === "comma") return enSubMode ? "," : "，"
+        return item.k || ""
+    }
+
+    function keyActive(item) {
+        if (!item) return false
+        var act = item.act || ""
+        if (act === "shiftOrLang") return enSubMode && shiftOn
+        if (act === "toggleEn") return enSubMode
+        if (act === "symPage") return symCjkPage
+        return false
+    }
+
+    onKbVisibleChanged: {
+        if (!kbVisible) resetSession()
+    }
+    onActiveInputChanged: {
+        resetSession()
+    }
+    onUseZhChanged: {
+        if (!useZh) resetSession()
+    }
+    onFuzzyOnChanged: {
+        if (useZh && preeditRaw.length > 0) queryCandidates(preeditRaw)
+    }
+    onDisplayListChanged: {
+        if (typeof candFlick !== "undefined" && candFlick) candFlick.contentX = 0
+    }
+    onDrawerOpenChanged: {
+        if (drawerOpen && typeof drawerFlick !== "undefined" && drawerFlick) drawerFlick.contentY = 0
+    }
+    Component.onDestruction: {
+        resetSession()
+    }
+
+    Timer {
+        id: backspaceHoldTimer
+        interval: 420
+        repeat: false
+        onTriggered: {
+            kbRoot.bsRepeatTicks = 0
+            backspaceRepeatTimer.start()
+        }
+    }
+
+    Timer {
+        id: backspaceRepeatTimer
+        interval: 75
+        repeat: true
+        onTriggered: {
+            kbRoot.bsRepeatTicks = kbRoot.bsRepeatTicks + 1
+            if (kbRoot.preeditRaw.length > 0 && kbRoot.bsRepeatTicks >= 8) {
+                kbRoot.clearComposing(false)
+                kbRoot.stopBackspaceHold()
+                return
+            }
+            kbRoot.handleBackspace()
+        }
+    }
+
+    // 1. Stock native Engine OS InputPanel kept instantiated at all times so InputContext stays bound
+    readonly property int nativeBottomBarH: !isPasswordField ? 44 : 0
+    InputPanel {
+        id: inputPanel
+        z: 1
+        readonly property bool isPortraitView: kbRoot.isPortraitView
+        y: kbRoot.kbVisible && !kbRoot.useZh ? Math.max(0, kbRoot.height - inputPanel.height - kbRoot.nativeBottomBarH) : kbRoot.height
+        anchors.left: parent.left
+        anchors.right: parent.right
+        opacity: kbRoot.kbVisible && !kbRoot.useZh ? 1.0 : 0.0
+        visible: opacity > 0.01 || (!kbRoot.useZh && kbRoot.kbVisible)
+        enabled: kbRoot.kbVisible && !kbRoot.useZh
+
+        Behavior on y {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        FontLoader {
+            source: (typeof root !== "undefined" && root && root.scKeyboardLayouts && root.scKeyboardLayouts.indexOf("he_IL") >= 0) ? "file:///data/enginex/ui/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" : ""
+        }
+        Component.onCompleted: {
+            VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"
+            VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]
+            VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"
+        }
+        Connections {
+            target: typeof root !== "undefined" ? root : null
+            function onScKeyboardLayoutChanged() { VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US" }
+            function onScKeyboardLayoutsChanged() {
+                VirtualKeyboardSettings.activeLocales = root.scKeyboardLayouts || ["en_US"]
+                if (root.scKeyboardLayouts.indexOf(root.scKeyboardLayout) < 0) VirtualKeyboardSettings.locale = "en_US"
+            }
+        }
+    }
+
+    // 2. Bottom IME Switcher Bar docked directly underneath native InputPanel (strictly hidden on password fields)
+    readonly property color skinKbdPanelBg: Qt.rgba(skinPanelBg.r, skinPanelBg.g, skinPanelBg.b, Math.max(skinPanelBg.a, 0.92))
+    Rectangle {
+        id: nativeBottomBar
+        objectName: "EngineX_ImeNativeBottomBar"
+        z: 3
+        anchors.left: parent.left
+        anchors.right: parent.right
+        y: inputPanel.y + inputPanel.height
+        height: kbRoot.nativeBottomBarH
+        color: kbRoot.skinKbdPanelBg
+        opacity: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField ? 1.0 : 0.0
+        visible: opacity > 0.01 || (kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField)
+        enabled: kbRoot.kbVisible && !kbRoot.useZh && !kbRoot.isPasswordField
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 160
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { mouse.accepted = true }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: kbRoot.skinDivider
+        }
+
+        Row {
+            anchors.centerIn: parent
+            spacing: 10
+
+            // Current Native indicator pill
+            Rectangle {
+                width: 96
+                height: 32
+                radius: 8
+                color: kbRoot.skinAccentDeep
+                border.width: 1
+                border.color: kbRoot.skinAccent
+                anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "EN 原生"
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: kbRoot.skinAccentBright
+                }
+            }
+
+            // 1-tap bottom switch to 26-key Chinese Pinyin IME
+            Rectangle {
+                id: nativeSwitchPill
+                objectName: "EngineX_ImeNativeSwitchPill"
+                width: 168
+                height: 32
+                radius: 8
+                color: nativeSwitchArea.pressed ? kbRoot.skinAccent : kbRoot.skinKeyBg
+                border.width: 1.5
+                border.color: kbRoot.skinAccent
+                anchors.verticalCenter: parent.verticalCenter
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Text {
+                        text: "拼"
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinAccent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        text: "切换中文拼音"
+                        font.pixelSize: 15
+                        font.bold: true
+                        color: nativeSwitchArea.pressed ? "#0d1117" : kbRoot.skinText
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+
+                MouseArea {
+                    id: nativeSwitchArea
+                    anchors.fill: parent
+                    onClicked: kbRoot.setImeMode("zh")
+                }
+            }
+        }
+
+        Text {
+            visible: !kbRoot.isPortraitView
+            anchors.right: parent.right
+            anchors.rightMargin: 16
+            anchors.verticalCenter: parent.verticalCenter
+            text: "原生键盘支持曲库拼音首字母检索"
+            font.pixelSize: 13
+            color: kbRoot.skinTextMuted
+        }
+    }
+
+    // 3. EngineX 26-Key Chinese Pinyin Keyboard Panel
+    Rectangle {
+        id: zhPanel
+        objectName: "EngineX_ZhPinyinPanel"
+        z: 2
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: Math.min(Math.round(kbRoot.height * 0.50), 400)
+        y: kbRoot.kbVisible && kbRoot.useZh ? kbRoot.height - zhPanel.height : kbRoot.height
+        opacity: kbRoot.kbVisible && kbRoot.useZh ? 1.0 : 0.0
+        visible: opacity > 0.01 || (kbRoot.kbVisible && kbRoot.useZh)
+        enabled: kbRoot.kbVisible && kbRoot.useZh
+        color: kbRoot.skinKbdPanelBg
+
+        Behavior on y {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        // Absorb stray touches in key gaps so focus stays in the active text input
+        MouseArea {
+            anchors.fill: parent
+            onPressed: function(mouse) { mouse.accepted = true }
+        }
+
+        // Top hairline
+        Rectangle {
+            id: topHairline
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 1
+            color: kbRoot.skinDivider
+        }
+
+        // Top Candidate & Composing Bar (~64px)
+        Item {
+            id: topBar
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topHairline.bottom
+            height: 64
+
+            // Left Preedit + Typo-Correction Chip (tap commits raw ASCII preedit)
+            Rectangle {
+                id: preeditChip
+                objectName: "EngineX_ImePreeditChip"
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: kbRoot.preeditRaw.length > 0
+                height: 48
+                width: visible ? Math.min(Math.round(topBar.width * 0.28), Math.max(76, Math.max(preeditText.implicitWidth, corrText.implicitWidth) + 22)) : 0
+                radius: 8
+                color: preeditArea.pressed ? kbRoot.skinAccent : kbRoot.skinSpecialBg
+                border.width: 1
+                border.color: kbRoot.skinAccent
+
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 1
+
+                    Text {
+                        id: preeditText
+                        width: parent.width
+                        elide: Text.ElideLeft
+                        text: kbRoot.preeditDisplay || kbRoot.preeditRaw
+                        font.pixelSize: kbRoot.correctionLabel ? 17 : 20
+                        font.bold: true
+                        color: preeditArea.pressed ? "#0d1117" : kbRoot.skinAccentBright
+                    }
+
+                    Text {
+                        id: corrText
+                        visible: kbRoot.correctionLabel.length > 0
+                        width: parent.width
+                        elide: Text.ElideRight
+                        text: kbRoot.correctionLabel
+                        font.pixelSize: 12
+                        font.bold: true
+                        color: preeditArea.pressed ? "#0d1117" : "#ffb74d"
+                    }
+                }
+
+                MouseArea {
+                    id: preeditArea
+                    anchors.fill: parent
+                    onClicked: kbRoot.commitRawPreedit()
+                }
+            }
+
+            // Left Prediction ("联想") Badge when preedit is empty and predictions are available
+            Rectangle {
+                id: predBadge
+                objectName: "EngineX_ImePredictBadge"
+                anchors.left: parent.left
+                anchors.leftMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                visible: kbRoot.showingPredictions
+                width: visible ? 58 : 0
+                height: 36
+                radius: 8
+                color: kbRoot.skinAccentDeep
+                border.width: 1
+                border.color: kbRoot.skinAccent
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "联想"
+                    font.pixelSize: 15
+                    font.bold: true
+                    color: kbRoot.skinAccentBright
+                }
+            }
+
+            // Right Quick Action Pills: Expand Drawer (▾) and Fuzzy (模糊); IME mode switching lives on the bottom row
+            Row {
+                id: topActions
+                anchors.right: parent.right
+                anchors.rightMargin: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
+
+                Rectangle {
+                    id: drawerToggleBtn
+                    objectName: "EngineX_ImeDrawerToggle"
+                    visible: kbRoot.displayList.length > 4
+                    width: 58
+                    height: 44
+                    radius: 8
+                    color: drawerBtnArea.pressed ? kbRoot.skinAccent : (kbRoot.drawerOpen ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
+                    border.width: 1
+                    border.color: kbRoot.drawerOpen ? kbRoot.skinAccent : kbRoot.skinDivider
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: kbRoot.drawerOpen ? "收起" : "更多"
+                        font.pixelSize: 16
+                        font.bold: true
+                        color: drawerBtnArea.pressed ? "#0d1117" : (kbRoot.drawerOpen ? kbRoot.skinAccentBright : kbRoot.skinText)
+                    }
+
+                    MouseArea {
+                        id: drawerBtnArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.drawerOpen = !kbRoot.drawerOpen
+                    }
+                }
+
+                Rectangle {
+                    id: fuzzyToggleBtn
+                    objectName: "EngineX_ImeFuzzyToggle"
+                    width: 64
+                    height: 44
+                    radius: 8
+                    color: fuzzyBtnArea.pressed ? kbRoot.skinAccent : (kbRoot.fuzzyOn ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
+                    border.width: 1
+                    border.color: kbRoot.fuzzyOn ? kbRoot.skinAccent : kbRoot.skinDivider
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 4
+                        Rectangle {
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? kbRoot.skinAccent : kbRoot.skinTextMuted)
+                        }
+                        Text {
+                            text: "模糊"
+                            font.pixelSize: 16
+                            font.bold: kbRoot.fuzzyOn
+                            color: fuzzyBtnArea.pressed ? "#0d1117" : (kbRoot.fuzzyOn ? kbRoot.skinAccentBright : kbRoot.skinTextMuted)
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+
+                    MouseArea {
+                        id: fuzzyBtnArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.toggleFuzzy()
+                    }
+                }
+            }
+
+            // Center Horizontally Scrollable Candidate / Prediction Strip
+            Flickable {
+                id: candFlick
+                objectName: "EngineX_ImeCandidateStrip"
+                anchors.left: preeditChip.visible ? preeditChip.right : (predBadge.visible ? predBadge.right : parent.left)
+                anchors.leftMargin: 8
+                anchors.right: topActions.left
+                anchors.rightMargin: 8
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                clip: true
+                contentWidth: candRow.implicitWidth
+                contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
+                boundsBehavior: Flickable.StopAtBounds
+
+                Row {
+                    id: candRow
+                    height: candFlick.height
+                    spacing: 6
+
+                    Repeater {
+                        model: kbRoot.displayList
+                        Rectangle {
+                            id: candPill
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 46
+                            width: Math.max(58, candLabel.implicitWidth + 28)
+                            radius: 8
+                            readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
+                            color: candArea.pressed ? kbRoot.skinAccent : (isPrimary ? kbRoot.skinAccentDeep : kbRoot.skinSpecialBg)
+                            border.width: isPrimary ? 1.5 : 1
+                            border.color: candArea.pressed ? kbRoot.skinAccentBright : (isPrimary ? kbRoot.skinAccent : kbRoot.skinDivider)
+
+                            Text {
+                                id: candLabel
+                                anchors.centerIn: parent
+                                text: kbRoot.candidateText(modelData)
+                                font.pixelSize: 22
+                                font.bold: candPill.isPrimary
+                                color: candArea.pressed ? "#0d1117" : (candPill.isPrimary ? kbRoot.skinAccentBright : kbRoot.skinText)
+                            }
+
+                            MouseArea {
+                                id: candArea
+                                anchors.fill: parent
+                                onClicked: kbRoot.commitCandidate(modelData)
+                            }
+                        }
+                    }
+                }
+
+                // Idle status hint when neither preedit nor predictions are active
+                Text {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: kbRoot.displayList.length === 0 && kbRoot.preeditRaw.length === 0
+                    text: kbRoot.symbolMode ? "数字 / 符号" : (kbRoot.enSubMode ? "英文直输 · EN" : "中文26键拼音 · 简拼 / 联想 / 纠错 / 模糊音")
+                    font.pixelSize: 16
+                    color: kbRoot.skinTextMuted
+                }
+            }
+        }
+
+        // Divider between candidate bar and key area
+        Rectangle {
+            id: barDivider
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: topBar.bottom
+            height: 1
+            color: kbRoot.skinDivider
+        }
+
+        // Main 4-Row Key Area
+        Item {
+            id: keyArea
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: barDivider.bottom
+            anchors.bottom: parent.bottom
+
+            readonly property int pad: 8
+            readonly property real innerH: Math.max(40, height - pad * 2)
+            readonly property real rowH: Math.max(36, (innerH - kbRoot.keyGap * 3) / 4)
+
+            Column {
+                anchors.fill: parent
+                anchors.margins: keyArea.pad
+                spacing: kbRoot.keyGap
+
+                Repeater {
+                    model: kbRoot.activeRows
+
+                    Item {
+                        id: rowWrap
+                        width: parent.width
+                        height: keyArea.rowH
+
+                        Row {
+                            id: keyRow
+                            anchors.fill: parent
+                            spacing: kbRoot.keyGap
+                            readonly property var keys: modelData
+                            readonly property real totalWeight: {
+                                var s = 0
+                                for (var i = 0; i < keys.length; ++i) s += (keys[i].w || 1)
+                                return s > 0 ? s : 1
+                            }
+                            readonly property real unitW: Math.max(12, (width - kbRoot.keyGap * Math.max(0, keys.length - 1)) / totalWeight)
+
+                            Repeater {
+                                model: keyRow.keys
+
+                                Item {
+                                    id: keyCell
+                                    width: Math.max(10, keyRow.unitW * (modelData.w || 1))
+                                    height: keyRow.height
+
+                                    Rectangle {
+                                        id: keyRect
+                                        objectName: modelData.act === "native" ? "EngineX_ImeBottomNativeBtn" : ""
+                                        anchors.fill: parent
+                                        visible: modelData.kind !== "spacer"
+                                        radius: 8
+                                        readonly property bool isPrimary: modelData.kind === "primary"
+                                        readonly property bool isSpecial: modelData.kind === "special"
+                                        readonly property bool isImeSwitch: modelData.act === "native"
+                                        readonly property bool isActive: kbRoot.keyActive(modelData)
+                                        color: keyMouse.pressed
+                                            ? (isPrimary ? kbRoot.skinAccentBright : kbRoot.skinAccent)
+                                            : (isPrimary ? kbRoot.skinAccent : (isActive ? kbRoot.skinAccentDeep : (isSpecial ? kbRoot.skinSpecialBg : kbRoot.skinKeyBg)))
+                                        border.width: isActive || isImeSwitch ? 1.5 : 1
+                                        border.color: keyMouse.pressed
+                                            ? kbRoot.skinAccentBright
+                                            : (isPrimary || isActive || isImeSwitch ? kbRoot.skinAccent : kbRoot.skinDivider)
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            width: parent.width - 8
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
+                                            text: kbRoot.keyLabel(modelData)
+                                            font.pixelSize: modelData.kind === "letter" || modelData.kind === "sym" ? 24 : (modelData.act === "space" ? 20 : 19)
+                                            font.bold: modelData.kind === "letter" || modelData.kind === "primary" || keyRect.isActive || keyRect.isImeSwitch
+                                            color: (keyMouse.pressed || keyRect.isPrimary) ? kbRoot.skinAccentInk : (keyRect.isActive || keyRect.isImeSwitch ? kbRoot.skinAccentBright : kbRoot.skinText)
+                                        }
+
+                                        MouseArea {
+                                            id: keyMouse
+                                            anchors.fill: parent
+                                            onPressed: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.startBackspaceHold()
+                                                }
+                                            }
+                                            onReleased: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.stopBackspaceHold()
+                                                }
+                                            }
+                                            onCanceled: {
+                                                if (modelData.act === "backspace") {
+                                                    kbRoot.stopBackspaceHold()
+                                                }
+                                            }
+                                            onClicked: {
+                                                if (modelData.act !== "backspace") {
+                                                    kbRoot.handleKeyAction(modelData)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Expandable 4-column Candidate Drawer Overlay over keyArea
+            Rectangle {
+                id: candidateDrawer
+                objectName: "EngineX_ImeCandidateDrawer"
+                z: 10
+                anchors.fill: parent
+                visible: kbRoot.drawerOpen && kbRoot.displayList.length > 0
+                color: kbRoot.skinPanelBg
+
+                MouseArea {
+                    anchors.fill: parent
+                    onPressed: function(mouse) { mouse.accepted = true }
+                }
+
+                Flickable {
+                    id: drawerFlick
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: drawerFooter.top
+                    anchors.margins: 8
+                    clip: true
+                    contentWidth: width
+                    contentHeight: drawerGrid.implicitHeight
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+
+                    Grid {
+                        id: drawerGrid
+                        width: drawerFlick.width
+                        columns: 4
+                        spacing: 8
+
+                        Repeater {
+                            model: kbRoot.drawerOpen ? kbRoot.displayList : []
+
+                            Rectangle {
+                                id: drawerCell
+                                width: Math.max(40, Math.floor((drawerGrid.width - drawerGrid.spacing * 3) / 4))
+                                height: 58
+                                radius: 8
+                                readonly property bool isPrimary: index === 0 && !kbRoot.showingPredictions
+                                color: drawerCellArea.pressed ? kbRoot.skinAccent : (isPrimary ? kbRoot.skinAccentDeep : kbRoot.skinKeyBg)
+                                border.width: isPrimary ? 1.5 : 1
+                                border.color: drawerCellArea.pressed ? kbRoot.skinAccentBright : (isPrimary ? kbRoot.skinAccent : kbRoot.skinDivider)
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    width: parent.width - 14
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    text: kbRoot.candidateText(modelData)
+                                    font.pixelSize: 22
+                                    font.bold: drawerCell.isPrimary
+                                    color: drawerCellArea.pressed ? "#0d1117" : (drawerCell.isPrimary ? kbRoot.skinAccentBright : kbRoot.skinText)
+                                }
+
+                                MouseArea {
+                                    id: drawerCellArea
+                                    anchors.fill: parent
+                                    onClicked: kbRoot.commitCandidate(modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: drawerFooter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 46
+                    color: kbRoot.skinSpecialBg
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        height: 1
+                        color: kbRoot.skinDivider
+                    }
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "收起候选"
+                        font.pixelSize: 17
+                        font.bold: true
+                        color: drawerCloseArea.pressed ? kbRoot.skinAccent : kbRoot.skinTextMuted
+                    }
+
+                    MouseArea {
+                        id: drawerCloseArea
+                        anchors.fill: parent
+                        onClicked: kbRoot.drawerOpen = false
+                    }
+                }
+            }
+        }
+    }
+}
+"""
+
+THEME_BOOT_ENTRIES = ("""
+		EntryBase.ListEntry {
+			objectName: "EngineX_UiTheme"
+			text: "UI Skin"
+			readonly property var ids: ["stock", "gothic-void", "cyber-booth", "aurora-nebula", "sakura-night", "custom"]
+			values: ["Stock", "Gothic Void", "Cyber Booth", "Aurora Nebula", "Sakura Midnight", "Custom"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scUiTheme))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scUiTheme) root.scCall("uiTheme=" + ids[index])
+			}
+		},
+		EntryBase.ListEntry {
+			objectName: "EngineX_BootAnim"
+			text: "Boot Animation"
+			readonly property var ids: ["stock", "cyber", "vinyl", "minimal", "custom"]
+			values: ["Stock", "Cyber Pulse", "Vinyl Spin", "Minimal Dark", "Custom"]
+			currentValue: values[Math.max(0, ids.indexOf(root.scBootAnim))]
+			onSelected: function(index) {
+				if (ids[index] !== root.scBootAnim) root.scCall("bootAnim=" + ids[index])
+			}
+		},
+""" + switch_entry("StageLinQ Bridge", "scStageLinqRelay", "stageLinqRelay", '\t\t\tobjectName: "EngineX_StageLinqRelay"\n'))
+
+def edits(dev: bool, *, board: str = "JC11S"):
+    prime_runtime_entries = (FAN_MODE_ENTRY + PERF_GC_ENTRIES + GITHUB_MIRROR_ENTRY) if board == "JC11S" else ""
     v = ROOT + "Views/"
     prefs = v + "ControlCenter/Tabs/Preferences/"
     # AZ04 keeps stock Stems UI only while "Official (Engine)" is selected; any
@@ -20874,10 +23766,13 @@ def edits(dev: bool):
             ("source: splashscreen.hasConfirmation && splashscreen.isReady",
              "source: (!scBootAnim.visible || scBootAnim.bgFailed) ? (splashscreen.hasConfirmation && splashscreen.isReady"),
             (": splashscreenLoader.source\n",
-             ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: !scBootAnim.visible || scBootAnim.opacity < 1\n"),
+             ": splashscreenLoader.source) : \"\"\n\t\t\tvisible: splashscreen.showStockSplash\n"),
             ("\t\t\tid: overlay\n", "\t\t\tid: overlay\n\t\t\tanchors.fill: parent\n"),
             ("\t\tImage {\n\t\t\tid: overlay\n",
              _splash_anim_qml() + "\n\t\tImage {\n\t\t\tid: overlay\n"),
+            ("        readonly property bool isReady: PlanckGUI.views.splashScreenController.viewModel.isReady\n",
+             "        readonly property bool isReady: PlanckGUI.views.splashScreenController.viewModel.isReady\n" + SPLASH_SCREEN_CUSTOM_PROPS),
+            ("        SequentialAnimation {\n", SPLASH_SCREEN_CUSTOM_LAYER + "        SequentialAnimation {\n"),
             *SPLASH_GOES, SPLASH_STAYS,
         ],
         v + "Common/Waveform/Waveform.qml": wave,
@@ -21126,33 +24021,42 @@ def edits(dev: bool):
         ],
         # EngineX on-screen keyboard layouts: the stock pack is en_US; enabled
         # keyboard Mods add locales through the runtime list.
-        ROOT + "Items/Keyboard.qml": [(
-            '    Component.onCompleted: {\n'
-            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
-            '    }\n',
-            '    FontLoader {\n'
-            '        source: (typeof root !== "undefined" && root && root.scKeyboardLayouts && root.scKeyboardLayouts.indexOf("he_IL") >= 0) ? "file:///data/enginex/ui/keyboard_layouts/he_IL/NotoSansHebrew-Regular.ttf" : ""\n'
-            '    }\n'
-            '    Component.onCompleted: {\n'
-            '        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? "EngineOSPortrait" : "EngineOS"\n'
-            '        VirtualKeyboardSettings.activeLocales = (typeof root !== "undefined" && root && root.scKeyboardLayouts) ? root.scKeyboardLayouts : ["en_US"]\n'
-            '        VirtualKeyboardSettings.locale = (typeof root !== "undefined" && root && root.scKeyboardLayout) ? root.scKeyboardLayout : "en_US"\n'
-            '    }\n'
-            '    Connections {\n'
-            '        target: typeof root !== "undefined" ? root : null\n'
-            '        function onScKeyboardLayoutChanged() {\n'
-            '            VirtualKeyboardSettings.locale = root.scKeyboardLayout || "en_US"\n'
-            '        }\n'
-            '        function onScKeyboardLayoutsChanged() {\n'
-            '            VirtualKeyboardSettings.activeLocales = root.scKeyboardLayouts || ["en_US"]\n'
-            '            if (root.scKeyboardLayouts.indexOf(root.scKeyboardLayout) < 0) VirtualKeyboardSettings.locale = "en_US"\n'
-            '        }\n'
-            '    }\n',
-        )],
+        ROOT + "Items/Keyboard.qml": [
+            ("import QtQuick 2.0\n", "import QtQuick 2.12\nimport EngineOS.UI.Style 1.0\n"),
+            (
+                "InputPanel {\n"
+                "    id: inputPanel\n"
+                "    readonly property bool isPortraitView: PlanckGUI.views.isPortrait\n"
+                "    y: Qt.inputMethod.visible ? parent.height - inputPanel.height : parent.height\n"
+                "    anchors.left: parent.left\n"
+                "    anchors.right: parent.right\n"
+                "\n"
+                "    opacity: Qt.inputMethod.visible && !root.isQuitting ? 1.0 : 0.0\n"
+                "\n"
+                "    Behavior on y {\n"
+                "        NumberAnimation {\n"
+                "            duration: 200\n"
+                "            easing.type: Easing.OutQuad\n"
+                "        }\n"
+                "    }\n"
+                "    Behavior on opacity {\n"
+                "        NumberAnimation {\n"
+                "            duration: 200\n"
+                "            easing.type: Easing.OutQuad\n"
+                "        }\n"
+                "    }\n"
+                "\n"
+                "    Component.onCompleted: {\n"
+                "        VirtualKeyboardSettings.styleName = inputPanel.isPortraitView ? \"EngineOSPortrait\" : \"EngineOS\"\n"
+                "    }\n"
+                "}\n",
+                KEYBOARD_QML_BODY,
+            ),
+        ],
         # The Device page: its own imports for the EngineX rows.
         prefs + "DeviceTabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + PERFORMANCE_MODE_ENTRY + LED_ENTRY + PROFILE_LOAD_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
+            ("		PlayerNumber { },\n", LANGUAGE_ENTRY + KEYBOARD_LAYOUT_ENTRY + IME_ENTRIES + THEME_BOOT_ENTRIES + PERFORMANCE_MODE_ENTRY + LED_ENTRY + prime_runtime_entries + PROFILE_LOAD_ENTRY + (POWER_ENTRY + SETTINGS_COPY_ENTRIES) + SD_HIGH_SPEED_ENTRIES + DEVICE_REMOTE_ACCESS_ENTRIES + "		PlayerNumber { },\n"),
             *([("        PlatterCalibration {},\n", "        PlatterCalibration {},\n" + JOG_INVERT_ENTRIES)]),
         ],
         prefs + "AboutTabContent.qml": [
@@ -21168,7 +24072,7 @@ def edits(dev: bool):
             ("Display", "TrackOverviewStyle", DISPLAY_ENTRIES),
         ]) + [
             ("Services", "SpotifyEnable", SERVICES_ENTRIES),
-            ("Playback", "KeySyncMode", (AUTO_MIX_ENTRIES + PLAYBACK_ENTRIES).replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', 1)),
+            ("Playback", "KeySyncMode", (AUTO_MIX_ENTRIES + playback_entries(board)).replace('\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', STEMS_EQ_DECKS_ENTRY + '\n\t\tEntryBase.ListEntry {\n\t\t\ttext: "Color FX Button"', 1)),
             ("Safety", "KeyAdjust", SAFETY_ENTRIES),
             ("Library", "CollectionBrowseBehavior", LIBRARY_ENTRIES),
         ]},
@@ -22198,47 +25102,6 @@ def edits(dev: bool):
         ' + (deckConfig.name ? "/Deck" + deckConfig.name : ""))\n'
         "    readonly property real rampDownTime: scRampDownTime && scRampDownTime.translator ? scRampDownTime.translator.value : 0\n",
     )]
-    # Instant Double as on two stock players (#336 forum list, r2 deck tests). Engine doubles at
-    # once when exactly one deck can be doubled and lists the decks otherwise, and it counts the
-    # 4-deck layout's silent copies: with a copy as the only one it loaded the copy, paused, onto
-    # the deck. A copy is known by its slot (the unit's role), never by its file: a copy of a track
-    # on this unit's own stick is that very file (id-1130). Each unit blocks its copy slots for the
-    # other unit's Instant Double (stock /Engine/Deck<n>/Track/InstantDoubleBlocked, set in
-    # scShadowHolds: Engine clears it at every load), so the other unit's Engine counts none of
-    # them and never doubles a deck from its own copy. Engine's own press and list stay. On the
-    # four player boards, in both layouts (2 Decks too since round 5, the maintainer: no drive picked
-    # first there either), the controller hands the press to the GUI (/GUI/Scripted/EngineXInstantDouble<n>,
-    # as EngineXCycleView), which presses Engine's Instant Double (the same /Engine/Deck<n>/InstantDouble/Sync
-    # as stock's) unless every deck Engine would count is a copy: then it shows the list without them, as
-    # stock shows when there is no deck to double. In the 4-deck layout the list lists all four of the
-    # unit's decks (stock lists VisibleDeckCount, 2 there, while Engine counts four), never shows a copy
-    # and takes a single remaining row at once. The press comes from the SYNC hold, LOAD's double press
-    # and the browse knob's double press (BrowseEncoder hands deckAction.instantDouble to
-    # ActionWithGridCueEdit, the only double action any module gives it); DeckAction and
-    # BrowseEncoder stay stock (#147, #157). Everywhere else scInstantDoubleAction returns stock's.
-    def id_action(how):
-        return (f"globalConfig.scInstantDoubleAction ? globalConfig.scInstantDoubleAction(deckConfig, deckAction.instantDouble, {how})"
-                " : deckAction.instantDouble")
-    out["ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml"] = [(
-        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n",
-        "    readonly property bool canLoadOrInstantDouble: trackSelectedInBrowseView || waveformIsForeground\n"
-        "    property var scInstantDoubleAt: ({})\n"
-        "    // how: 1 SYNC hold, 2 LOAD double press, 3 browse knob double press (for the debug log)\n"
-        "    function scInstantDoubleAction(deck, stock, how) {\n"
-        "        if ([\"JP07\", \"JP08\", \"JP13\", \"JP14\"].indexOf(Config.device.name) < 0) return stock\n"
-        "        return function () {\n"
-        "            const n = parseInt(deck.activeDeckIndex), now = Date.now()\n"
-        "            const p = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDouble\" + n)\n"
-        "            if (!p || !p.translator) return stock() // no GUI side: stock\n"
-        "            if (now - (scGlobalConfig.scInstantDoubleAt[n] || 0) < 1000) return // stock's guard\n"
-        "            scGlobalConfig.scInstantDoubleAt[n] = now\n"
-        "            const h = Planck.getProperty(\"/GUI/Scripted/EngineXInstantDoubleHow\")\n"
-        "            if (h && h.translator) h.translator.value = how / 4\n"
-        "            p.translator.state = false\n"
-        "            p.translator.state = true\n"
-        "        }\n"
-        "    }\n",
-    )]
     out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
         "            singleTarget: PropertyTarget {\n"
         "                path: `${deckConfig.activeDeckPath}${actionOutput.propertyName}`\n"
@@ -22251,132 +25114,10 @@ def edits(dev: bool):
         "                if (p && p.translator && p.translator.editable !== false) p.translator.state = true\n"
         "            }\n",
     ))
-    out["ControlSurfaceModules/ControlSurfaceModules/Sync.qml"].append((
-        "                    case Action.InstantDouble:\n                        return deckAction.instantDouble\n",
-        f"                    case Action.InstantDouble:\n                        return {id_action(1)}\n",
-    ))
-    out["ControlSurfaceModules/ControlSurfaceModules/Load.qml"] = [(
-        "            doubleAction: deckAction.instantDouble\n", f"            doubleAction: {id_action(2)}\n")]
-    out["ControlSurfaceModules/ControlSurfaceModules/private/ActionWithGridCueEdit.qml"] = [(
-        "import InputAssignment 0.1\n", "import InputAssignment 0.1\nimport QtQml 2.12\n"), (
-        "    singleEnabled: true\n    holdEnabled: true\n",
-        "    singleEnabled: true\n    holdEnabled: true\n"
-        "    Component.onCompleted: if (doubleAction && globalConfig.scInstantDoubleAction)\n"
-        "        doubleAction = globalConfig.scInstantDoubleAction(deckConfig, doubleAction, 3)\n",
-    )]
-    picker = ROOT + "Views/RemoteDeckPicker/"
-    # scRole: the unit's own decks in the 4-deck layout ("" otherwise, and every rule below is off).
-    out[picker + "LocalData.qml"] = [(
-        "    property bool isValid: isAnalyzed &&\n",
-        "    property bool scNoCopies: false\n"
-        "    property string scRole: \"\"\n"
-        "    readonly property bool scCopy: scRole !== \"\" && scRole.indexOf(String(deckIndex)) < 0\n"
-        "    property bool isValid: !(scNoCopies && scCopy) && isAnalyzed &&\n",
-    )]
-    # The other unit's copies: blocked by it (its Engine and ours read the stock flag), and its copy
-    # of a deck of ours sits in that deck's slot holding that deck's file, before the block too.
-    out[picker + "RemoteData.qml"] = [
-        ("    property bool isValid: {\n",
-         "    property bool scNoCopies: false\n"
-         "    property string scRole: \"\"\n"
-         "    property bool scBlocked: scBlockedRetriever.result ? scBlockedRetriever.result : false\n"
-         "    JsonRetriever {\n"
-         "        id: scBlockedRetriever\n"
-         "        path: \"/Engine/Deck%1/Track/InstantDoubleBlocked\".arg(deckIndex)\n"
-         "        type: \"state\"\n"
-         "        remoteUuid: remoteData.remoteUuid\n"
-         "    }\n"
-         "    readonly property bool scOurSlot: scRole !== \"\" && scRole.indexOf(String(deckIndex)) >= 0\n"
-         "    readonly property QObjProperty pScOurLoaded: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/SongLoaded\".arg(deckIndex)) : null\n"
-         "    readonly property QObjProperty pScOurPath: scOurSlot ? Planck.getProperty(\"/Engine/Deck%1/Track/TrackNetworkPath\".arg(deckIndex)) : null\n"
-         "    function scFile(p) {\n"
-         "        let f = String(p || \"\")\n"
-         "        f = f.slice(f.lastIndexOf(\"/\") + 1)\n"
-         "        try { f = decodeURIComponent(f) } catch (e) {}\n"
-         "        return f.normalize ? f.normalize(\"NFC\") : f\n"
-         "    }\n"
-         "    readonly property bool scMirror: !!(pScOurLoaded && pScOurLoaded.translator && pScOurLoaded.translator.state\n"
-         "        && pScOurPath && pScOurPath.translator) && scFile(trackNetworkPath) !== \"\" && scFile(trackNetworkPath) === scFile(pScOurPath.translator.string)\n"
-         "    readonly property bool scCopy: scRole !== \"\" && (scBlocked || scMirror)\n"
-         "    // The state the rule reads, not arrived yet (JsonRetriever.scRefill asks for it again).\n"
-         "    readonly property bool scUnfilled: [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]\n"
-         "        .some(r => !!r.pRemoteProperty && r.value === \"\")\n"
-         "    function scRefill() {\n"
-         "        for (const r of [isAnalyzedRetriever, trackNetworkPathRetriever, trackNameRetriever, scBlockedRetriever]) r.scRefill()\n"
-         "    }\n"
-         "    property bool isValid: {\n"),
-        ("        isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n",
-         "        !(scNoCopies && scCopy) && isAnalyzed && (trackDevice === localSourceDevice || streamingOK)\n"),
-    ]
-    no_copies = ("scNoCopies: selectionDialog.scRole !== \"\" && selectionDialog.context === RemoteDeckPickerContext.InstantDouble\n"
-                 "                    scRole: selectionDialog.scRole\n")
-    # The other unit's state for one path: stock registers each path once, and one registered while
-    # that unit was still starting (after a restart) never fills. Then its decks counted for neither the
-    # list nor Engine's own Instant Double, which reads the same state (id-1130 round 3). Register it
-    # again until it fills: Unregister, then Register, each cleared first (a repeated value is no change).
-    out[picker + "JsonRetriever.qml"] = [(
-        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n',
-        '        onTriggered: if (typeof getNecessaryProperty === "function") getNecessaryProperty()\n    }\n'
-        "\n"
-        "    property int scRefills: 0\n"
-        "    function scRefill() {\n"
-        "        const u = remoteUuid ? Planck.getProperty(\"/RemoteState/%1/Unregister\".arg(remoteUuid)) : null\n"
-        "        if (!pRemoteProperty || value !== \"\" || !path || !u || !u.translator\n"
-        "            || !pRemoteStateAdapterRegister || !pRemoteStateAdapterRegister.translator) return\n"
-        "        u.translator.string = \"\"\n"
-        "        u.translator.string = path\n"
-        "        pRemoteStateAdapterRegister.translator.string = \"\"\n"
-        "        pRemoteStateAdapterRegister.translator.string = path\n"
-        "        scRefills = scRefills + 1\n"
-        "    }\n"
-        "    Timer {\n"
-        "        interval: Math.min(30000, 1000 << Math.min(scRefills, 5))\n"
-        "        running: !!pRemoteProperty && value === \"\"\n"
-        "        repeat: true\n"
-        "        onTriggered: scRefill()\n"
-        "        onRunningChanged: if (!running) scRefills = 0\n"
-        "    }\n",
-    )]
-    out[picker + "RemoteDeckPickerDeck.qml"] = [(
-        "        pDeckInformation.translator.string = jsonMessage\n",
-        "        if (typeof selectionDialog !== \"undefined\" && selectionDialog && selectionDialog.scIdPicked) selectionDialog.scIdPicked(entry.itemData)\n"
-        "        pDeckInformation.translator.string = jsonMessage\n")]
-    out[picker + "RemoteDeckPicker.qml"] = [
-        ("import Embedded\n", "import Embedded\nimport Common\n"),
-        ('    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n',
-         '    decorator: "PLAYER %1: %2".arg(playerName).arg(sourceString)\n' + ID_PICKER),
-        ("        id: selection\n", "        id: selection\n        Component.onCompleted: selectionDialog.scSelection = selection\n"),
-        ("                    visualPositioningDelayer.restart()\n                }\n",
-         "                    visualPositioningDelayer.restart()\n                    scOnlyRow.restart()\n                }\n"),
-        ("        Timer {\n            id: globalIndexUpdateDelayer\n",
-         "        Timer {\n"
-         "            id: scOnlyRow\n"
-         "            interval: 150\n"
-         "            onTriggered: {\n"
-         "                if (!selectionDialog.shown || selectionDialog.context !== RemoteDeckPickerContext.InstantDouble) return\n"
-         "                var rows = []\n"
-         "                var players = getPlayers()\n"
-         "                for (var i = 0; i < players.length; ++i) {\n"
-         "                    if (typeof players[i].getDeck !== \"function\") continue\n"
-         "                    var count = players[i].deckCount !== undefined ? players[i].deckCount : 4\n"
-         "                    for (var d = 0; d < count; ++d) {\n"
-         "                        var deck = players[i].getDeck(d)\n"
-         "                        if (deck && deck.itemData && deck.itemData.isValid) rows.push(deck)\n"
-         "                    }\n"
-         "                }\n"
-         "                selectionDialog.scIdLog(\"list\", {deck: selectionDialog.targetDeck, rows: rows.length, take: rows.length === 1}, selectionDialog.scIdDecks(selectionDialog.targetDeck))\n"
-         "                if (rows.length === 1) rows[0].triggerSelection()\n"
-         "            }\n"
-         "        }\n\n"
-         "        Timer {\n            id: globalIndexUpdateDelayer\n"),
-        ("                    targetDeck: selectionDialog.targetDeck\n",
-         "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
-        ('                    remoteUuid: uuid ? uuid : ""\n',
-         '                    remoteUuid: uuid ? uuid : ""\n                    ' + no_copies),
-        # This unit's own Layer B is Deck 3 or 4 there, and Engine counts all four decks.
-        ("                deckCount: visibleDeckCount\n",
-         "                deckCount: selectionDialog.scRole !== \"\" ? 4 : visibleDeckCount\n"),
-    ]
+    # PRIME 4+ has four real decks. Do not ship player pickers or intercept its
+    # native Instant Double actions, even in dev packs. SYNC's single press is independent.
+    if board in ("JP07", "JP08", "JP13", "JP14"):
+        _player_instant_double(out)
     # #49: a swipe loads the role's own decks (1+3: left 1, right 3), not the stock
     # left/right layer deck. Only "Deck N" actions; Prepare List etc. stay stock.
     for side, right in (("left", "false"), ("right", "true")):
@@ -22737,6 +25478,41 @@ def edits(dev: bool):
         'icon.source: Qt.resolvedUrl(`Base/img/${modelData === "MaestroDMX" ? "settings" : modelData.toLowerCase()}.png`)',
     ))
     scaled[v + "MainView/Fx/DJFxSelectCarousel.qml"] = size
+    # PRIME 4+ hardware quick-cycle: SHIFT + Sweep FX button (Filter/Echo/Wash/Noise) cycles that button's
+    # EngineX Pioneer Color FX via /GUI/Scripted/EngineXCfxCycle; unshifted presses remain 100% stock.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/SweepFxSelect.qml"] = [(
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if (!assignmentEnabled || !value) {\n"
+        "                            return\n"
+        "                        }\n",
+        "                    function setValue(channel, value, assignmentEnabled) {\n"
+        "                        if (!assignmentEnabled || !value) {\n"
+        "                            return\n"
+        "                        }\n"
+        "                        if (typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.shift) {\n"
+        "                            let scSlot = -1\n"
+        "                            if (typeof SweepEffect !== \"undefined\") {\n"
+        "                                if (SweepEffect.DualFilter !== undefined && model.fxIndex === SweepEffect.DualFilter) scSlot = 0\n"
+        "                                else if (SweepEffect.DubEcho !== undefined && model.fxIndex === SweepEffect.DubEcho) scSlot = 1\n"
+        "                                else if (SweepEffect.Wash !== undefined && model.fxIndex === SweepEffect.Wash) scSlot = 2\n"
+        "                                else if (SweepEffect.NoiseSweep !== undefined && model.fxIndex === SweepEffect.NoiseSweep) scSlot = 3\n"
+        "                            }\n"
+        "                            if (scSlot < 0) {\n"
+        "                                if (model.fxIndex === 1) scSlot = 0\n"
+        "                                else if (model.fxIndex === 3) scSlot = 1\n"
+        "                                else if (model.fxIndex === 2) scSlot = 2\n"
+        "                                else if (model.fxIndex === 5) scSlot = 3\n"
+        "                            }\n"
+        "                            if (scSlot >= 0) {\n"
+        "                                const pCycle = Planck.getProperty(\"/GUI/Scripted/EngineXCfxCycle\")\n"
+        "                                if (pCycle && pCycle.translator) {\n"
+        "                                    pCycle.translator.value = (scSlot + 1) * 0.1 + 0.01\n"
+        "                                    return\n"
+        "                                }\n"
+        "                            }\n"
+        "                        }\n",
+    )]
+
     # Keep the stock carousel, entries, controls and native popup selection.
     # A touch tap latches it open; the hardware Selecting property is a
     # momentary hold on consoles with a physical Sweep FX button.
@@ -22805,10 +25581,14 @@ def edits(dev: bool):
         }
     }
 }'''
-    new_pads_layout = '''        // Mixstream-only controls are created only there: stock rebuilds Pads at every layer switch (#222).
+    # Hardware reason: only the four-pad Mixstreams use the extra Sweep button and on-screen bank.
+    mixstream_pads = board in ("NH08", "NH08S", "NH10")
+    pad_margin = "pads.scMixstream ? 4 : 16" if mixstream_pads else "16"
+    pad_spacing = "pads.scBeatJumpBank ? 3 : 0" if mixstream_pads else "0"
+    pad_sweep = '''        // Mixstream-only controls are created only there: stock rebuilds Pads at every layer switch (#222).
         Loader {
-            visible: pads.scMixstream
-            active: pads.scMixstream
+            visible: pads.scMixstream && Config.ui.hasSweepFxSelectionPopup && !pads.scKeyShiftOn
+            active: pads.scMixstream && Config.ui.hasSweepFxSelectionPopup && !pads.scKeyShiftOn
             Layout.preferredWidth: 44
             Layout.fillHeight: true
             Layout.leftMargin: isPadLayoutMirrored ? 0 : 16
@@ -22820,7 +25600,6 @@ def edits(dev: bool):
                 padding: 0
                 font.pixelSize: 18
                 text: "△"
-                enabled: Config.ui.hasSweepFxSelectionPopup
                 background: Rectangle {
                     color: parent.down ? Style.surface03Color : Style.surface02Color
                     radius: 4
@@ -22831,14 +25610,52 @@ def edits(dev: bool):
             }
         }
 
-        ColumnLayout {
+''' if mixstream_pads else ""
+    pad_bank = '''            RowLayout {
+                objectName: "MixstreamBeatJumpBank" + pads.deckIndex
+                visible: pads.scBeatJumpBank && pads.scBeatJumpTiles < 4 // #533: the tiles above are these four
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                spacing: 4
+                Repeater {
+                    model: pads.scBeatJumpBank ? [
+                        {label: "Jump −", action: "JumpBack"},
+                        {label: "Jump +", action: "JumpForward"},
+                        {label: "½", action: "BeatJumpHalve"},
+                        {label: "×2", action: "BeatJumpDouble"}
+                    ] : []
+                    delegate: Button {
+                        required property var modelData
+                        objectName: "Mixstream" + modelData.action + pads.deckIndex
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
+                        font.pixelSize: 13
+                        font.bold: true
+                        background: Rectangle {
+                            color: parent.down ? Style.surface03Color : Style.surface02Color
+                            radius: 4
+                            border.width: 1
+                            border.color: Style.surface03Color
+                        }
+                        text: typeof root !== "undefined" && root.scT ? root.scT(modelData.label) : modelData.label
+                        onClicked: pads.scJump(modelData.action)
+                    }
+                }
+            }
+''' if mixstream_pads else ""
+    pad_bank_props = '''    readonly property bool scMixstream: Config.audio.fx.hasNHFx && typeof root !== "undefined" && !!root && !!root.scMixstreamControls
+    readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && !!root.scBeatJumpPads
+''' if mixstream_pads else ""
+    new_pads_layout = pad_sweep + '''        ColumnLayout {
+            visible: !pads.scKeyShiftOn
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: padViewDeckModeSelect.showModeSelectUI && !isPadLayoutMirrored ? 0 : 16
             Layout.rightMargin: padViewDeckModeSelect.showModeSelectUI && isPadLayoutMirrored ? 0 : 16
-            Layout.topMargin: pads.scMixstream ? 4 : 16
-            Layout.bottomMargin: pads.scMixstream ? 4 : 16
-            spacing: pads.scBeatJumpBank ? 3 : 0
+            Layout.topMargin: ''' + pad_margin + '''
+            Layout.bottomMargin: ''' + pad_margin + '''
+            spacing: ''' + pad_spacing + '''
 
             Loader {
                 objectName: "Deck_BeatJump_Tiles"
@@ -22979,41 +25796,8 @@ def edits(dev: bool):
                 }
             }
 
-            RowLayout {
-                objectName: "MixstreamBeatJumpBank" + pads.deckIndex
-                visible: pads.scBeatJumpBank && pads.scBeatJumpTiles < 4 // #533: the tiles above are these four
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 4
-                Repeater {
-                    model: pads.scBeatJumpBank ? [
-                        {label: "Jump −", action: "JumpBack"},
-                        {label: "Jump +", action: "JumpForward"},
-                        {label: "½", action: "BeatJumpHalve"},
-                        {label: "×2", action: "BeatJumpDouble"}
-                    ] : []
-                    delegate: Button {
-                        required property var modelData
-                        objectName: "Mixstream" + modelData.action + pads.deckIndex
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        leftPadding: 4; rightPadding: 4; topPadding: 0; bottomPadding: 0
-                        font.pixelSize: 13
-                        font.bold: true
-                        background: Rectangle {
-                            color: parent.down ? Style.surface03Color : Style.surface02Color
-                            radius: 4
-                            border.width: 1
-                            border.color: Style.surface03Color
-                        }
-                        text: typeof root !== "undefined" && root.scT ? root.scT(modelData.label) : modelData.label
-                        onClicked: pads.scJump(modelData.action)
-                    }
-                }
-            }
-        }
-    }
-}'''
+''' + pad_bank + '''        }
+'''
     # #533: choosing a mode on the screen ends Beat Jump on that deck's pads, also the mode Engine already has.
     scaled[ROOT + "Items/Pads/PadModeSelectDialogue.qml"] = scaled[ROOT + "Items/Pads/PadModeSelectDialogue.qml"] + [(
         "                                    padModeSelect.padViewDeckModeSelect.padViewMode = model.identifier\n",
@@ -23072,14 +25856,11 @@ def edits(dev: bool):
         }
         return { text: "" }
     }
-    readonly property bool scMixstream: Config.audio.fx.hasNHFx
-    readonly property bool scBeatJumpBank: scMixstream && Config.audio.deck.hasBeatJump && typeof root !== "undefined" && !!root.scBeatJumpPads
-    function scJump(action) {
+''' + pad_bank_props + '''    function scJump(action) {
         const p = Planck.getProperty("/Engine/Deck" + deckIndex + "/Track/BeatJump/" + action)
         if (p && p.translator) p.translator.state = true
     }
 '''),
-        (old_pads_layout, new_pads_layout),
     ])
     # Pad LED Brightness on the hardware pads. The controller QML runs in its own engine
     # (no `root`), so its one GlobalAssignmentConfig reads ledBrightness from stream-sync
@@ -23158,7 +25939,7 @@ def edits(dev: bool):
         '        return m ? parseInt(m[1]) : 0\n'
         '    }\n'
         '    function scGetFineTempoEnabled() {\n'
-        '        if (scGlobalConfig.scFineTempoSupported === false) return false\n'
+        '        if (scGlobalConfig.scBeatJumpHardware || scGlobalConfig.scFineTempoSupported === false) return false\n'
         '        if (!scGlobalConfig.pFineTempoConfig || !scGlobalConfig.pFineTempoConfig.translator)\n'
         '            scGlobalConfig.pFineTempoConfig = Planck.getProperty("/GUI/Scripted/EngineXFineTempoConfig")\n'
         '        const t = scGlobalConfig.pFineTempoConfig && scGlobalConfig.pFineTempoConfig.translator\n'
@@ -23274,11 +26055,12 @@ def edits(dev: bool):
         '    // Beat Jump pad mode on every non-Mixstream board (Shift + LOOP): bit n is set while /Engine/Deck<n>/ is in it.\n'
         '    // Controller engine only: an Engine restart clears it; per deck: a Layer or 4-deck switch keeps it.\n'
         '    // The setting comes from /GUI/Scripted/EngineXBeatJumpPads (0 not published yet, 0.5 Off, 1 On; the 500 ms\n'
-        '    // timer reads it) or else the 10 s HTTP poll; it is Off by default.\n'
-        '    property var pBeatJumpPads: Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")\n'
+        '    // timer reads it) or else the 10 s HTTP poll; it is Off by default on every board.\n'
+        '    readonly property bool scBeatJumpHardware: ["NH08", "NH08S", "NH10"].indexOf(String(Config.device.name)) < 0\n'
+        '    property var pBeatJumpPads: scBeatJumpHardware ? Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads") : null\n'
         '    property real scBeatJumpPadsState: 0\n'
         '    property bool scBeatJumpPadsPolled: false\n'
-        '    readonly property bool scBeatJumpPads: scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled\n'
+        '    readonly property bool scBeatJumpPads: scBeatJumpHardware && (scBeatJumpPadsState > 0 ? scBeatJumpPadsState > 0.75 : scBeatJumpPadsPolled)\n'
         '    property int scBeatJumpDecks: 0\n'
         '    onScBeatJumpPadsChanged: if (!scBeatJumpPads) scBeatJumpDecks = 0\n'
         '    property var pKeyShiftPads: Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")\n'
@@ -23386,6 +26168,7 @@ def edits(dev: bool):
         '        if (next !== scBeatJumpDecks) scBeatJumpDecks = next\n'
         '    }\n'
         '    function scSyncBeatJumpPadsFromState() {\n'
+        '        if (!scGlobalConfig.scBeatJumpHardware) return // Mixstream uses its on-screen Beat Jump bank only\n'
         '        if (!scGlobalConfig.pBeatJumpPads || !scGlobalConfig.pBeatJumpPads.translator)\n'
         '            scGlobalConfig.pBeatJumpPads = Planck.getProperty("/GUI/Scripted/EngineXBeatJumpPads")\n'
         '        const t = scGlobalConfig.pBeatJumpPads && scGlobalConfig.pBeatJumpPads.translator\n'
@@ -23854,6 +26637,7 @@ def edits(dev: bool):
         '            scGlobalConfig.scSyncReverseJogFromState()\n'
         '            scGlobalConfig.scSyncPadBrightnessFromState()\n'
         '            scGlobalConfig.scSyncBeatJumpPadsFromState()\n'
+        '            scGlobalConfig.scSyncKeyShiftFromState()\n'
         '            scGlobalConfig.scSyncKnobsFromState()\n'
         '            scGlobalConfig.scSyncMixstreamFxFromState()\n'
         '            scGlobalConfig.scSyncPadModeSlotsFromState()\n'
@@ -23892,7 +26676,7 @@ def edits(dev: bool):
         '                            const sg = parseInt(j.syncGuardPct)\n'
         '                            if (!isNaN(sg) && [0, 10, 15, 20].indexOf(sg) >= 0) scGlobalConfig.scSyncGuardPct = sg\n'
         '                        }\n'
-        '                        if (Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4)\n'
+        '                        if (!scGlobalConfig.scBeatJumpHardware && Array.isArray(j.mixstreamFx) && j.mixstreamFx.length === 4 && j.mixstreamFx.every(x => scGlobalConfig.scMixstreamFxAll.indexOf(x) >= 0))\n'
         '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
         '                        if (Array.isArray(j.customPads) && j.customPads.length === 16 && !scGlobalConfig.pCustomPads.length)\n'
         '                            scGlobalConfig.scTakeCustomPads(j.customPads.map((job, i) => j.customPads[j.customPadsSplit ? i : i % 8]))\n'
@@ -23999,7 +26783,7 @@ def edits(dev: bool):
     scaled["ControlSurfaceModules/ControlSurfaceModules/PitchBend.qml"] = [
         ('    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n',
          '    readonly property bool isShiftAction: globalConfig.pitchBendActionIsNormal === globalConfig.shift\n'
-         '    readonly property bool scBeatJumpActive: typeof globalConfig !== "undefined" && globalConfig && !!globalConfig.scPitchBendBeatJump\n'
+         '    readonly property bool scBeatJumpActive: typeof globalConfig !== "undefined" && globalConfig && globalConfig.scBeatJumpHardware === false && !!globalConfig.scPitchBendBeatJump\n'
          '    property bool scShiftMinusDown: false\n'
          '    property bool scShiftPlusDown: false\n'
          '    property bool scFineChordConsumed: false\n'
@@ -24143,6 +26927,27 @@ def edits(dev: bool):
         ('            midiIndex: module.centreLedNote\n            path: deckConfig.activeDeckPath + "SpeedNeutral"\n',
          '            midiIndex: module.centreLedNote\n            path: deckConfig.activeDeckPath + "SpeedNeutral"\n'
          '            minimum: module.scCentreZoneLit ? maximum : 0\n'),
+    ]
+    # #286: allow Mixstream hardware FX buttons (slots 1-4) to select any stock Mixstream effect.
+    scaled["ControlSurfaceModules/ControlSurfaceModules/private/DJFxSelectButtons.qml"] = [
+        ('        Item {\n',
+         '        Item {\n'
+         '            readonly property bool scMixstreamSlot: typeof globalConfig !== "undefined" && !!globalConfig && globalConfig.scBeatJumpHardware === false && !!globalConfig.scMixstreamFx && index >= 0 && index < 4 && index < globalConfig.scMixstreamFx.length\n'
+         '            readonly property string scSlotFx: scMixstreamSlot ? globalConfig.scMixstreamFx[index] : model.fxName\n'
+         '            readonly property string scSlotFxEngine: scSlotFx === "Flanger (-)" ? "Flanger (\\u2013)" : scSlotFx\n'
+         '            readonly property string scSlotFxOutput: scMixstreamSlot ? scSlotFxEngine : model.fxName\n'),
+        ('                        for (const name of fxConfig.channelNames) {\n'
+         '                            fxConfig.channel[name].pFxType.translator.string = model.fxName\n'
+         '                        }\n',
+         '                        for (const name of fxConfig.channelNames) {\n'
+         '                            fxConfig.channel[name].pFxType.translator.string = scSlotFxOutput\n'
+         '                        }\n'
+         '                        if (scMixstreamSlot && typeof Planck !== "undefined" && Planck && Planck.getProperty) {\n'
+         '                            const pSlot = Planck.getProperty("/GUI/Scripted/EngineXMixstreamFxActiveSlot")\n'
+         '                            if (pSlot && pSlot.translator) pSlot.translator.value = (index + 1) / 8.0\n'
+         '                        }\n'),
+        ('                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === model.fxName\n',
+         '                readonly property bool assigned: fxConfig.channel[fxConfig.channelNames[0]].fxType === scSlotFxOutput\n'),
     ]
     # #152: unlock Shift + Cue (PFL) channel-strip mode toggle (EQ <-> Stems Level) on all
     # mixer boards, apply a C1-continuous logarithmic audio-taper curve on the cut half of
@@ -24798,22 +27603,26 @@ def edits(dev: bool):
                 '        }\n')
     scaled[bj + "Deck/DeckItem/BeatJump.qml"] = [
         ("import QtQuick.Layouts\n",
-         "import QtQuick.Layouts\nimport QtQuick.Controls.Basic\n"),
+         "import QtQuick.Layouts\nimport QtQuick.Controls 2.12\nimport QtQuick.Controls.Basic\n"),
         ("    required property BeatJumpViewInterface view\n",
          "    required property BeatJumpViewInterface view\n"
          "    property int deckIndex: 1\n"
          "    function scOpenBjPopup() {\n"
-         "        if (typeof root === \"undefined\" || !root) {\n"
+         "        const target = (typeof Overlay !== \"undefined\" && Overlay && Overlay.overlay)\n"
+         "            ? Overlay.overlay\n"
+         "            : ((typeof root !== \"undefined\" && root) ? root : null)\n"
+         "        if (!target) {\n"
          "            const p = Planck.getProperty(\"/Engine/Deck\" + beatJump.deckIndex + \"/Track/BeatJump/BeatJumpIndex\")\n"
          "            if (p && p.translator) p.translator.incValue(0, 1, 0, true)\n"
          "            return\n"
          "        }\n"
          "        if (scBjPopup.opened) { scBjPopup.close(); return }\n"
-         "        const pt = beatJumpText.mapToItem(root, beatJumpText.width / 2, beatJumpText.height)\n"
+         "        const anchor = typeof beatJump.mapToItem === \"function\" ? beatJump : beatJumpText\n"
+         "        const pt = anchor.mapToItem(target, (anchor.width || 0) / 2, anchor.height || 0)\n"
          "        const pw = scBjPopup.implicitWidth > 0 ? scBjPopup.implicitWidth : 138\n"
          "        const ph = scBjPopup.implicitHeight > 0 ? scBjPopup.implicitHeight : 60\n"
-         "        const rw = root.width > 0 ? root.width : 1280\n"
-         "        const rh = root.height > 0 ? root.height : 800\n"
+         "        const rw = target.width > 0 ? target.width : 1280\n"
+         "        const rh = target.height > 0 ? target.height : 800\n"
          "        const px = Math.max(8, Math.min(rw - pw - 8, Math.round(pt.x - pw / 2)))\n"
          "        const py = Math.max(8, Math.min(rh - ph - 8, Math.round(pt.y + 4)))\n"
          "        scBjPopup.x = px\n"
@@ -24943,7 +27752,10 @@ def edits(dev: bool):
          "        }\n"
          "    }\n"),
         ("        SequentialAnimation {\n            id: beatJumpImageAnimation\n",
-         bj_tap("JumpBack") + "\n        SequentialAnimation {\n            id: beatJumpImageAnimation\n"),
+         "        MouseArea {\n            anchors.fill: parent\n"
+         "            anchors.topMargin: -6\n            anchors.bottomMargin: -6\n"
+         "            onClicked: beatJump.scOpenBjPopup()\n        }\n"
+         "        SequentialAnimation {\n            id: beatJumpImageAnimation\n"),
         ("        SequentialAnimation {\n            id: beatJumpTextAnimation\n",
          '        MouseArea {\n            anchors.fill: parent\n'
          '            anchors.rightMargin: 14\n            anchors.topMargin: -6\n            anchors.bottomMargin: -6\n'
@@ -24980,6 +27792,101 @@ def edits(dev: bool):
          "\n    Item {\n        id: spacer2\n        Layout.fillWidth: true\n        visible: true\n"),
         ("        id: autoLoop\n", "        id: autoLoop\n        Layout.fillWidth: false\n        Layout.rightMargin: 4\n"),
         ("        id: beatJump\n", "        id: beatJump\n        Layout.fillWidth: false\n"),
+        ("    SoftTakeoverIndicators {\n",
+         "    Loader {\n"
+         "        objectName: \"EngineX_DeckBarActionLoader_\" + deckPerformanceDataContent.deckData.deckIndex\n"
+         "        Layout.fillWidth: false\n"
+         "        Layout.alignment: Qt.AlignVCenter\n"
+         "        Layout.leftMargin: 4\n"
+         "        Layout.rightMargin: 4\n"
+         "        active: Config.audio.fx.hasNHFx && !deckPerformanceDataContent.isRemoteDeck && typeof root !== \"undefined\" && !!root && root.scMixstreamControls && root.scDeckBarAction !== \"off\"\n"
+         "        visible: active\n"
+         "        sourceComponent: Item {\n"
+         "            readonly property int deckIdx: deckPerformanceDataContent.deckData.deckIndex\n"
+         "            readonly property var pSlip: Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/SlipMode\")\n"
+         "            readonly property bool slipOn: !!(pSlip && pSlip.translator && pSlip.translator.state)\n"
+         "            implicitWidth: root.scDeckBarAction === \"beatjump\" ? 80 : 56\n"
+         "            implicitHeight: 24\n"
+         "            Rectangle {\n"
+         "                objectName: \"EngineX_DeckBarSlip_\" + deckIdx\n"
+         "                anchors.fill: parent\n"
+         "                visible: root.scDeckBarAction === \"slip\"\n"
+         "                radius: 5\n"
+         "                color: slipOn ? Style.active01Color : (scSlipMa.pressed ? \"#2c3038\" : \"#14161a\")\n"
+         "                border.width: 1.5\n"
+         "                border.color: slipOn ? Style.active01Color : \"#f0f0f0\"\n"
+         "                Text {\n"
+         "                    anchors.centerIn: parent\n"
+         "                    text: \"SLIP\"\n"
+         "                    font.pixelSize: 12\n"
+         "                    font.bold: true\n"
+         "                    color: slipOn ? Style.surface01Color : \"#ffffff\"\n"
+         "                }\n"
+         "                MouseArea {\n"
+         "                    id: scSlipMa\n"
+         "                    anchors.fill: parent\n"
+         "                    onClicked: {\n"
+         "                        if (pSlip && pSlip.translator && pSlip.translator.editable !== false)\n"
+         "                            pSlip.translator.state = !pSlip.translator.state\n"
+         "                    }\n"
+         "                }\n"
+         "            }\n"
+         "            Row {\n"
+         "                anchors.fill: parent\n"
+         "                visible: root.scDeckBarAction === \"beatjump\"\n"
+         "                spacing: 4\n"
+         "                Rectangle {\n"
+         "                    objectName: \"EngineX_DeckBarBjHalve_\" + deckIdx\n"
+         "                    width: 38\n"
+         "                    height: 24\n"
+         "                    radius: 5\n"
+         "                    color: scBarBjHalveMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
+         "                    border.width: 1.5\n"
+         "                    border.color: \"#f0f0f0\"\n"
+         "                    Text {\n"
+         "                        anchors.centerIn: parent\n"
+         "                        text: \"\\u00d71/2\"\n"
+         "                        font.pixelSize: 11\n"
+         "                        font.bold: true\n"
+         "                        color: \"#ffffff\"\n"
+         "                    }\n"
+         "                    MouseArea {\n"
+         "                        id: scBarBjHalveMa\n"
+         "                        anchors.fill: parent\n"
+         "                        onClicked: {\n"
+         "                            const p = Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/BeatJump/BeatJumpHalve\")\n"
+         "                            if (p && p.translator) p.translator.state = true\n"
+         "                        }\n"
+         "                    }\n"
+         "                }\n"
+         "                Rectangle {\n"
+         "                    objectName: \"EngineX_DeckBarBjDouble_\" + deckIdx\n"
+         "                    width: 38\n"
+         "                    height: 24\n"
+         "                    radius: 5\n"
+         "                    color: scBarBjDoubleMa.pressed ? \"#2c3038\" : \"#14161a\"\n"
+         "                    border.width: 1.5\n"
+         "                    border.color: \"#f0f0f0\"\n"
+         "                    Text {\n"
+         "                        anchors.centerIn: parent\n"
+         "                        text: \"\\u00d72\"\n"
+         "                        font.pixelSize: 11\n"
+         "                        font.bold: true\n"
+         "                        color: \"#ffffff\"\n"
+         "                    }\n"
+         "                    MouseArea {\n"
+         "                        id: scBarBjDoubleMa\n"
+         "                        anchors.fill: parent\n"
+         "                        onClicked: {\n"
+         "                            const p = Planck.getProperty(\"/Engine/Deck\" + deckIdx + \"/Track/BeatJump/BeatJumpDouble\")\n"
+         "                            if (p && p.translator) p.translator.state = true\n"
+         "                        }\n"
+         "                    }\n"
+         "                }\n"
+         "            }\n"
+         "        }\n"
+         "    }\n\n"
+         "    SoftTakeoverIndicators {\n"),
     ]
     # Both controls have spacing:6; patch() deliberately requires a unique
     # anchor, so apply it together with the control-specific view line.
@@ -26380,10 +29287,8 @@ def edits(dev: bool):
          "    }\n"),
         ("        enabled: pads.padViewDeckModeSelect.showModeSelectUI\n",
          "        enabled: pads.visible && pads.padViewDeckModeSelect.showModeSelectUI\n"),
-        ("        GridLayout {\n            id: padsLayout\n",
-         "        GridLayout {\n            id: padsLayout\n            visible: !pads.scKeyShiftOn\n"),
-        ("                    scSlotIndex: index\n                }\n            }\n        }\n",
-         "                    scSlotIndex: index\n                }\n            }\n        }\n\n"
+        # These two panels share one RowLayout. Keep a single visible binding on the stock grid.
+        (old_pads_layout, new_pads_layout +
          "        ColumnLayout {\n"
          "            id: scKeyShiftPanel\n"
          "            objectName: \"EngineX_KeyShiftPanel_\" + pads.deckIndex\n"
@@ -26573,7 +29478,7 @@ def edits(dev: bool):
          "                    }\n"
          "                }\n"
          "            }\n"
-         "        }\n"),
+         "        }\n    }\n}"),
     ])
     scaled["Skins/EngineOS/UI/Controls/Pad.qml"] = [
         ("    id: pad\n",
@@ -27726,9 +30631,43 @@ def edits(dev: bool):
     # screens only, and that stays so for a local track's render: it is
     # added only while a streamed row's Stems are in Engine's queue (the
     # row may be in a list that is not open).
+    # #358: JP22SideScreen embeds BeatGridEditView directly at z: 2 above
+    # performanceView (which has no stock visible binding); hide it while editing.
+    out.setdefault("Skins/JP22SideScreen/Views/JP22SideScreenView.qml", []).append((
+        """        MainViewResponsiveWaveforms {
+            id: performanceView
+""",
+        """        MainViewResponsiveWaveforms {
+            id: performanceView
+            visible: !beatGridEditView.visible
+""",
+    ))
     out.setdefault(v + "EmbeddedView.qml", []).extend([(
+        """        visible: active && !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1
+""",
+        """        visible: active && !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
+        """        visible: !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !showLibraryView
+""",
+        """        visible: !parent.playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1 && !showLibraryView && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
+        """        visible: fxView.active && fxView.fxViewEnabled && parent.playerViewVisible
+""",
+        """        visible: fxView.active && fxView.fxViewEnabled && parent.playerViewVisible && !(beatGridEditView.item && beatGridEditView.item.visible)
+""",
+    ), (
         "showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens\n",
         'showBrowerViewStemsRenderIndicator: Config.device.hasSideScreens || (typeof root !== "undefined" && !!root && !!root.scStemStreamed)\n',
+    ), (
+        # The editor's loader exists even while closed. Match the loaded item's
+        # visibility, just like stock additionalOpenDialogs, not the loader's.
+        "        visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1\n"
+        "        control: PlanckGUI.views.performanceViewController\n",
+        "        visible: canToggleBrowseView && playerViewVisible && PlanckGUI.views.controlCenter.dragPosition !== 1"
+        " && !(beatGridEditView.item && beatGridEditView.item.visible)\n"
+        "        control: PlanckGUI.views.performanceViewController\n",
     ), (
         "import QtQuick 2.0\n",
         "import QtQuick 2.0\nimport QtQuick.Window 2.15\n",
@@ -28012,6 +30951,9 @@ def edits(dev: bool):
         ("    property string indicator\n", "    property string indicator\n" + FX_SELECTOR),
         ("    onSuppressPopupsChanged: djFxView && djFxView.onSuppressPopups(suppressPopups)\n",
          "    onSuppressPopupsChanged: { if (suppressPopups && djFx.scFxController) djFx.scFxController.scFxStopAutoCommit(); djFxView && djFxView.onSuppressPopups(suppressPopups) }\n"),
+        ("    Button {\n        Layout.minimumWidth: 160\n", FX_ASSIGN_BADGE + "    Button {\n        Layout.minimumWidth: 160\n"),
+        ("        enabled: djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable\n",
+         "        enabled: (djFxView && djFxView.selectParameter && djFxView.selectParameter.isTouchable) || Config.audio.fx.hasNHFx && root.scMixstreamControls\n"),
         ("model: djFxView ? djFxView.effectsNames : {}",
          "title: djFx.scMixFxOpen ? (typeof root !== \"undefined\" && root.scT ? root.scT(\"Beat FX\") : \"Beat FX\") : \"\"\n"
          "                bottomContentItem: djFx.scMixFxOpen ? scMixFxSlotBarComp : null\n"
@@ -28028,8 +30970,12 @@ def edits(dev: bool):
          "                    djFxView.selectionPopoutVisible &&\n"
          "                    !djFx.suppressPopups\n",
          "                visible: (Config.device.hasSideScreens || playerViewVisible) &&\n"
-         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scFxPopupOpen) &&\n"
+         "                    ((djFxView && djFxView.selectionPopoutVisible) || djFx.scFxPopupOpen || djFx.scMixFxOpen) &&\n"
          "                    !djFx.suppressPopups\n"),
+        ("                    djFxView.isSelecting = visible\n",
+         "                    if (djFxView && !djFx.scMixFxOpen) djFxView.isSelecting = visible\n"),
+        ("        onClicked: djFxView && djFxView.selecting()\n",
+         "        onClicked: { if (Config.audio.fx.hasNHFx && root.scMixstreamControls) djFx.scMixFxOpenPopup(); else if (djFxView) djFxView.selecting() }\n"),
         ("parameter: djFxView ? djFxView.selectParameter : null", "parameter: djFxView ? djFxView.selectParameter : null\n            text: djFx.scFxSelected >= 0 ? djFx.scFxNames[djFx.scFxSelected].replace(\" (PX)\", \"\") : (parameter ? parameter.valueText : \"\")"),
     ]
     out["ControlSurfaceModules/ControlSurfaceModules/DJFxSelect.qml"] = [

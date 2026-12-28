@@ -242,6 +242,7 @@ write_sandbox_prelude() {
     cat <<'PRELUDE'
 setup_sandbox_mounts() {
     local w=$1 stock_rootfs=$2 use_qemu=$3 qemu_arm=$4 qemu_binfmt=$5
+    local REPO=$6
     local r="$w/root"
     ip link set lo up 2>/dev/null || true
     mount --bind "$stock_rootfs" "$r"
@@ -294,6 +295,9 @@ DBUS
     mkdir -p "$r/proc/irq/41"
     printf 'f\n' > "$r/proc/irq/41/smp_affinity"
     printf '0-3\n' > "$r/proc/irq/41/smp_affinity_list"
+    . "$REPO/tools/az01-packer/deck-root.sh"
+    R="$r"
+    deck_root_readonly "$R"
 }
 PRELUDE
 }
@@ -346,11 +350,11 @@ PY
     fi
 
     unshare "${UNSHARE_ARGS[@]}" bash -s -- \
-        "$sbx" "$STOCK_ROOTFS" "$USE_QEMU" "$QEMU_ARM_BIN" "$QEMU_BINFMT_BIN" "$runner" <<INNER
+        "$sbx" "$STOCK_ROOTFS" "$USE_QEMU" "$QEMU_ARM_BIN" "$QEMU_BINFMT_BIN" "$runner" "$ROOT" <<INNER
 set -euo pipefail
 $(write_sandbox_prelude)
-SBX=\$1; STOCK=\$2; UQ=\$3; QA=\$4; QB=\$5; RUNNER=\$6
-setup_sandbox_mounts "\$SBX" "\$STOCK" "\$UQ" "\$QA" "\$QB"
+SBX=\$1; STOCK=\$2; UQ=\$3; QA=\$4; QB=\$5; RUNNER=\$6; DECKREPO=\$7
+setup_sandbox_mounts "\$SBX" "\$STOCK" "\$UQ" "\$QA" "\$QB" "\$DECKREPO"
 R="\$SBX/root"
 chroot "\$R" \${RUNNER:+\$RUNNER} /usr/bin/dbus-daemon --config-file=/tmp/dbus-sbx.conf --fork --nopidfile > "\$SBX/dbus.log" 2>&1 || true
 rc=0
@@ -454,11 +458,11 @@ if [ "$USE_QEMU" = "1" ] && [ "$HAS_BINFMT" = "0" ]; then
 fi
 
 unshare "${UNSHARE_ARGS[@]}" bash -s -- \
-    "$BOOT_SBX" "$STOCK_ROOTFS" "$USE_QEMU" "$QEMU_ARM_BIN" "$QEMU_BINFMT_BIN" "$RUNNER_OPT" "$BOOT_TIMEOUT" <<INNER
+    "$BOOT_SBX" "$STOCK_ROOTFS" "$USE_QEMU" "$QEMU_ARM_BIN" "$QEMU_BINFMT_BIN" "$RUNNER_OPT" "$BOOT_TIMEOUT" "$ROOT" <<INNER
 set -euo pipefail
 $(write_sandbox_prelude)
-SBX=\$1; STOCK=\$2; UQ=\$3; QA=\$4; QB=\$5; RUNNER=\$6; LIMIT=\$7
-setup_sandbox_mounts "\$SBX" "\$STOCK" "\$UQ" "\$QA" "\$QB"
+SBX=\$1; STOCK=\$2; UQ=\$3; QA=\$4; QB=\$5; RUNNER=\$6; LIMIT=\$7; DECKREPO=\$8
+setup_sandbox_mounts "\$SBX" "\$STOCK" "\$UQ" "\$QA" "\$QB" "\$DECKREPO"
 R="\$SBX/root"
 
 chroot "\$R" \${RUNNER:+\$RUNNER} /usr/bin/dbus-daemon --config-file=/tmp/dbus-sbx.conf --fork --nopidfile > "\$SBX/dbus.log" 2>&1 || true

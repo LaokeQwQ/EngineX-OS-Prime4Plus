@@ -325,7 +325,9 @@ def _extract_services_shadow_js() -> str:
         else:
             end = bp.SERVICES_MAIN.index("\n\t}", m.end()) + 3
         funcs.append(bp.SERVICES_MAIN[m.start() : end])
-    return "\n".join(funcs)
+    # QML resolves both bare calls and root.method(). Do not rely on Node -e
+    # leaking declarations into globalThis when the fixture uses a wrapper.
+    return "\n".join(funcs) + "\nfor (const fn of [" + ", ".join(names) + "]) if (!root[fn.name]) root[fn.name] = fn;\n"
 
 
 def _extract_prop_expr(qml: str, decl_prefix: str) -> str:
@@ -530,6 +532,7 @@ let now = 10000;
 Date.now = () => now;
 globalThis.root = globalThis;
 Object.assign(globalThis, {
+    scFourDeckRole: "", scPlayer: false, scPhaseMeterKept: {},
     scLineMask: 0, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [], scShareLive: false,
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},
@@ -595,6 +598,15 @@ d1("Track/LoopEnableState", { state: false });
 
 scShadowTick();
 assert.equal(posts.length, 1);
+assert.deepStrictEqual(scShadowMine, [1]);
+assert.strictEqual(scConsoleSendDecks(), scShadowMine, "steady sampler reuses its deck list");
+scLineMask = 1 << 1;
+assert.deepStrictEqual(scConsoleSendDecks(), [], "Line In suppresses the local deck");
+scTr("/Engine/Deck2/Track/SongLoaded").state = true;
+assert.deepStrictEqual(scConsoleSendDecks(), [2], "same deck count, different members");
+assert.deepStrictEqual(scShadowMine, [1], "resampling must not mutate the previous list");
+scTr("/Engine/Deck2/Track/SongLoaded").state = false;
+scLineMask = 0;
 posts.length = 0;
 
 // Resting deck cools to 200 ms without triggering any full post.
@@ -670,6 +682,57 @@ assert.equal(cleared.loopOut, 0);
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"sender test failed:\n{res.stderr}\n{res.stdout}")
 
+    def test_position_feed_reuses_per_deck_request_and_preserves_stop_and_reply_edges(self):
+        script = r'''
+const assert = require("assert");
+let now = 10000;
+Date.now = () => now;
+globalThis.root = globalThis;
+Object.assign(root, { scPausedShadowFollow: true, scShadowFeedPlaying: 0,
+    scShadowFeedSent: {}, scShadowFeedXhrs: {}, scShadowFeedAt: {} });
+const requests = [], posts = [];
+globalThis.XMLHttpRequest = class {
+    constructor() { requests.push(this); this.aborts = 0; }
+    open(method, url) { assert.strictEqual(method, "POST"); assert(url.endsWith("/shadow/position-feed")); this.readyState = 1; }
+    setRequestHeader() {}
+    send(body) { posts.push(JSON.parse(body)); }
+    abort() { ++this.aborts; this.finish(true); }
+    finish(line) {
+        this.status = 200; this.readyState = 4; this.responseText = JSON.stringify({line});
+        if (this.onreadystatechange) this.onreadystatechange();
+    }
+};
+''' + _extract_services_shadow_js() + r'''
+const at = {ready: true, sourcePlaying: true, sampleRate: 48000, feedMs: 1000, feedAt: now};
+const feed = d => scShadowFeed(d, {id: "a"}, at, 1);
+feed(1); feed(2);
+assert.strictEqual(requests.length, 2);
+now += 999; at.feedMs++;
+feed(1);
+assert.strictEqual(posts.length, 2, "coalesce in-flight position updates");
+now++; feed(1);
+assert.strictEqual(posts.length, 3, "retry a stalled request without losing a coalesced frame");
+const req = requests[0];
+assert.strictEqual(req.aborts, 1);
+assert.strictEqual(at.tell, undefined, "aborted reply ignored");
+req.finish(true);
+assert.strictEqual(at.tell, now, "upstream line acknowledgement reaches the copy");
+now++; at.feedMs++; feed(1);
+req.finish(false);
+assert.strictEqual(at.tell, 0);
+now++; at.feedMs++; feed(1);
+scShadowFeed(1, null, null, 0);
+assert.deepStrictEqual(posts[posts.length - 1], {deck: 1, active: false}, "stop preempts a pending frame");
+assert.strictEqual(at.tell, 0, "stopping does not reuse the last callback");
+assert.strictEqual(scShadowFeedPlaying, 1 << 2);
+feed(1);
+assert.strictEqual(posts[posts.length - 1].active, true, "a pending stop must not delay restart");
+assert.strictEqual(requests.length, 2, "reuse one request per deck");
+assert.strictEqual(requests[1].aborts, 0, "other decks are independent");
+'''
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"feed test failed:\n{res.stderr}\n{res.stdout}")
+
     def test_receiver_syncs_autoloop_index_and_exited_loop_never_fights_playback(self):
         js_funcs = _extract_services_shadow_js()
         script = r'''
@@ -681,6 +744,7 @@ const props = {};
 const forbiddenWrites = [];
 const feeds = [];
 Object.assign(globalThis, {
+    scFourDeckRole: "", scPlayer: false, scPhaseMeterKept: {},
     scLineMask: 0, scShadowDisplayOnly: false, scShadowEngineMask: 30, scShadowLineMask: 0,
     scShadowExpiryMs: 3000, scShadowAt: {}, scShadowDisplay: {}, scShadowEmptyArray: [], scShareLive: false,
     scShadowDisplayRequests: {}, scShadowDisplayText: {}, scShadowGridCache: {}, scShadowLiveCueCache: {},

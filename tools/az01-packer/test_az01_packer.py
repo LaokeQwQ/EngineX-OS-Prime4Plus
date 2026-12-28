@@ -1824,6 +1824,22 @@ class FilesystemTests(unittest.TestCase):
 class MissingMigrationHelperTests(unittest.TestCase):
     """A checkout without enginex-migration degrades the import to '' and every use must fail closed."""
 
+    def test_checked_migration_is_the_only_source_for_prepare_and_reset(self):
+        # The standalone CLI can load without a usable helper, but legacy callers
+        # must not fall through to a second, unchecked read of the source file.
+        self.assertEqual(az.load_legacy_shell(), az.LEGACY_SHELL)
+        self.assertEqual(az.load_migrate(), az.LEGACY_SHELL + '\nmigrate_data\n')
+        for script in az.PREPARE, az.ETC_RESET:
+            self.assertIn(az.load_migrate().encode(), script)
+            self.assertNotIn(b'@MIGRATE@', script)
+        self.assertIn(az.SETTINGS_SCHEMA.encode(), az.PREPARE)
+        for marker in (b'@SETTINGS_SCHEMA@', b'@FLOOR@', b'@RETIRED@'):
+            self.assertNotIn(marker, az.PREPARE)
+        with unittest.mock.patch.multiple(az, LEGACY_SHELL='', MIGRATE=''):
+            for loader in az.load_legacy_shell, az.load_migrate:
+                with self.assertRaisesRegex(az.SafetyError, 'missing migration helper'):
+                    loader()
+
     def test_etc_reset_refuses_empty_migration(self):
         with unittest.mock.patch.object(az, 'MIGRATE', ''):
             with self.assertRaises(az.SafetyError) as cm:

@@ -38,10 +38,14 @@
     X(LIMITER_MENU, "limiter-menu") \
     X(STEMS_EQ, "stems-eq") \
     X(OUTPUT_EQ, "output-eq") \
+    X(SWEEP_FX, "sweep-fx") \
     X(ZOOM30, "zoom30") \
     X(REC_STREAMING, "rec-streaming") \
+    X(AUX_INPUT, "aux-input") \
+    X(FOUR_DECK, "four-deck") \
     X(INSTANT_DOUBLE, "instant-double") \
     X(DSP_GUARDS, "dsp-guards") \
+    X(PHONO_OUT, "phono-out") \
     X(REVERB_TAIL, "reverb-tail") \
     X(JOG_NUDGE, "jog-nudge") \
     X(SRC_MODE, "src-mode") \
@@ -69,7 +73,8 @@
     X(MOD_SOUND, "mod-sound") \
     X(FLUSH_ZERO, "flush-zero") \
     X(ON_AIR, "on-air") \
-    X(LEAN_MIX, "lean-mix")
+    X(LEAN_MIX, "lean-mix") \
+    X(PINYIN_SEARCH, "pinyin-search")
 
 enum {
     HF_ALWAYS = 0,
@@ -87,10 +92,17 @@ static const char *const hf_names[HF_COUNT] = {
 #undef HF_NAME
 };
 
+/* All names, one comma between them and one trailing NUL. */
+#define HF_NAME_SIZE(id, name) + sizeof(name)
+enum { HF_NAMES_CAP = 0 ENGINEX_HOOK_FEATURES(HF_NAME_SIZE) };
+#undef HF_NAME_SIZE
+
 // Instruction tagging is checked before compilation; disabled instructions become NOPs.
 #define HF_CONFIG(feature, word) (hf_on(feature) ? (uint32_t)(word) : UINT32_C(0xe320f000))
 #define HF_CONFIG_COPY(feature, dst, src, size) do { if (hf_on(feature)) memcpy(dst, src, size); } while (0)
 #define HF_INTERPOSE(feature) _Static_assert((feature) >= HF_ALWAYS && (feature) < HF_COUNT, "missing hook feature");
+
+#define AZ04_EXEMPT(reason)
 
 #ifndef ENGINEX_HOOK_DISABLE
 #define ENGINEX_HOOK_DISABLE ""
@@ -271,6 +283,7 @@ static void hf_log(const char *text) {
 
 static uint64_t hf_with_needs(uint64_t mask) {
     if (mask & (UINT64_C(1) << HF_SSO)) mask |= UINT64_C(1) << HF_GATEWAY;
+    if (mask & (UINT64_C(1) << HF_DSP_GUARDS)) mask |= UINT64_C(1) << HF_PHONO_OUT;
     return mask;
 }
 
@@ -281,12 +294,15 @@ static uint64_t hf_disabled(void) {
     unsigned unknown = 0;
     uint64_t mask = hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL));
     int expected = 0;
-    if (!__atomic_compare_exchange_n(&hf_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return expected == 2 ? __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE) : mask;
+    if (!__atomic_compare_exchange_n(&hf_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        if (expected == 2) return __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE);
+        return mask | __atomic_load_n(&hf_mask, __ATOMIC_ACQUIRE);
+    }
     int pm = hf_read_perf_mode();
     __atomic_store_n(&hf_perf_mode, pm, __ATOMIC_RELEASE);
     mask = hf_with_needs(mask | hf_read(hf_path, &unknown) | hf_perf_mask(pm));
-    __atomic_store_n(&hf_mask, mask, __ATOMIC_RELEASE);
+    /* Merge with any bits hf_runtime_off() added while hf_state == 1 so none are lost. */
+    mask = __atomic_or_fetch(&hf_mask, mask, __ATOMIC_ACQ_REL);
     __atomic_store_n(&hf_state, 2, __ATOMIC_RELEASE);
     if (unknown) hf_log("engine-ui-hook: hook-disable.conf names an unknown feature; ignored\n");
     return mask;
@@ -364,8 +380,10 @@ static const char *hf_state_path = HOOK_FEATURES_STATE_PATH; /* tests point it e
  * of such a feature was Off at start, so the setting needs an Engine restart to take effect.
  * Written to a temporary file and renamed, so a reader never sees half of it. */
 static void hf_publish(void) {
-    char build_off[512], off[512], live[128], livetext[160], text[1300], tmp[256], dir[256];
-    hf_names_of(hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL)) | hf_unavailable, build_off, sizeof build_off);
+    char build_off[HF_NAMES_CAP], off[HF_NAMES_CAP], live[128], livetext[160];
+    char text[2 * HF_NAMES_CAP + sizeof livetext + 80], tmp[288], dir[256];
+    uint64_t unavail = __atomic_load_n(&hf_unavailable, __ATOMIC_ACQUIRE);
+    hf_names_of(hf_with_needs(hf_parse(ENGINEX_HOOK_DISABLE, sizeof ENGINEX_HOOK_DISABLE - 1, NULL)) | unavail, build_off, sizeof build_off);
     hf_names_of(hf_disabled(), off, sizeof off);
     hf_names_of(__atomic_load_n(&hf_live_mask, __ATOMIC_ACQUIRE) & ~hf_disabled(), live, sizeof live);
     snprintf(livetext, sizeof livetext, "%s%s%s", live[0] ? "live=" : "", live, live[0] ? "\n" : "");

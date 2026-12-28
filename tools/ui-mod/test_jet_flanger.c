@@ -178,18 +178,36 @@ static void test_bypass_and_flush(void) {
         for (unsigned n = 0; n < 8; ++n) { sc_pfx_instance_prepare(&fx); sc_pfx_process(&fx, l, r, BLOCK, unknown[u], 0.5f, 0.5f, 1.0f); }
         CHECK(!memcmp(l, d, sizeof l));
     }
-    /* The selector rejects SC_PFX_FILTER (Color FX only) and modes past SC_PFX_MAX_MODE,
-     * while accepting Jet Flanger (6) and the extended Beat FX (Crush=8..Pitch=11). */
+    /* PX 9/10 mean Low Cut Echo and Mobius Saw, NOT Color FX Echo and Noise.
+     * Exercise every wire mode through a live route and reject the unrelated
+     * Color FX IDs, even when low bits could alias a valid Beat FX mode. */
+    static const unsigned extended[] = {
+        SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
+    };
+    static int owner, effect;
     sc_pfx_select(0, SC_PFX_FLANGER);
     CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_FLANGER);
-    sc_pfx_select(0, SC_PFX_FILTER);
-    CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_FLANGER);
-    for (int m = SC_PFX_CRUSH; m <= SC_PFX_PITCH; ++m) {
-        sc_pfx_select(0, m);
-        CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == (unsigned)m);
+    CHECK(sc_pfx_bind(0, &owner, &effect));
+    unsigned gen = sc_pfx_routes[0].route & ~SC_PFX_MODE_MASK;
+    for (unsigned i = 0; i < sizeof extended / sizeof *extended; ++i) {
+        unsigned mode = sc_pfx_wire_mode(8u + i), playing = 0;
+        CHECK(mode == extended[i]);
+        sc_pfx_select(0, mode);
+        CHECK(sc_pfx_routes[0].route == (gen | mode));
+        struct sc_pfx_route *slot = sc_pfx_enter(&effect, &playing);
+        CHECK(slot == sc_pfx_routes && playing == mode);
+        if (slot) sc_pfx_leave(slot);
     }
-    sc_pfx_select(0, SC_PFX_MAX_MODE + 1);
-    CHECK((sc_pfx_routes[0].route & SC_PFX_MODE_MASK) == SC_PFX_PITCH);
+    static const unsigned non_beat[] = {
+        SC_PFX_FILTER, SC_PFX_ECHO, SC_PFX_NOISE, SC_PFX_REVERB,
+        SC_PFX_SWEEP, SC_PFX_GATE_COMP, SC_PFX_AUTO_TUNE, SC_PFX_MAX_MODE + 1, 32u
+    };
+    for (unsigned i = 0; i < sizeof non_beat / sizeof *non_beat; ++i) {
+        sc_pfx_select(0, non_beat[i]);
+        CHECK(sc_pfx_routes[0].route == (gen | SC_PFX_PITCH));
+        CHECK(!sc_pfx_arm(0, non_beat[i], 0, 0));
+        CHECK(sc_pfx_live(sc_pfx_routes) && sc_pfx_routes[0].route == (gen | SC_PFX_PITCH));
+    }
 }
 
 int main(void) {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,13 +40,8 @@ func trustedKeys() ([]ed25519.PublicKey, error) {
 	return keys, nil
 }
 
-func getBytes(ctx context.Context, o *options, url string, limit int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
+func getBytesCandidate(ctx context.Context, o *options, target string, idx, total int, limit int64) ([]byte, error) {
+	resp, err := doGitHubCandidateGET(ctx, o, target, idx, total, "")
 	if err != nil {
 		return nil, err
 	}
@@ -87,20 +81,38 @@ func signedSums(ctx context.Context, o *options, rel *release) (sums, sig []byte
 	if err != nil {
 		return nil, nil, err
 	}
-	if sums, err = getBytes(ctx, o, sumsURL, releasesig.MaxSumsSize); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", sumsFile, err)
+	sumsCands := githubCandidates(ctx, o, sumsURL)
+	sigCands := githubCandidates(ctx, o, sigURL)
+	// Verify each candidate pair together. If only one URL supports mirroring,
+	// reuse the other direct URL when falling back.
+	n := max(len(sumsCands), len(sigCands))
+	var lastErr error
+	for i := 0; i < n; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		candSums, serr := getBytesCandidate(ctx, o, sumsCands[min(i, len(sumsCands)-1)], i, n, releasesig.MaxSumsSize)
+		if serr != nil {
+			lastErr = fmt.Errorf("%s: %w", sumsFile, serr)
+			continue
+		}
+		candSig, gerr := getBytesCandidate(ctx, o, sigCands[min(i, len(sigCands)-1)], i, n, releasesig.MaxSigSize)
+		if gerr != nil {
+			lastErr = fmt.Errorf("%s: %w", sigFile, gerr)
+			continue
+		}
+		if err := releasesig.VerifySignature(candSums, candSig, keys); err != nil {
+			lastErr = fmt.Errorf("release %s 的签名无效，拒绝刷写 / the signature of release %s is not valid; nothing flashed", rel.Tag, rel.Tag)
+			continue
+		}
+		// File names carry no -rN revision: the signed tag entry ties the list to the release it is shown under.
+		if err := releasesig.VerifyTag(candSums, rel.Tag); err != nil {
+			lastErr = fmt.Errorf("签名清单不属于 release %s（可能是另一个版本被换了标签），拒绝刷写 / the signed list is not the one of release %s (another release under this tag?); nothing flashed", rel.Tag, rel.Tag)
+			continue
+		}
+		return candSums, candSig, nil
 	}
-	if sig, err = getBytes(ctx, o, sigURL, releasesig.MaxSigSize); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", sigFile, err)
-	}
-	if err := releasesig.VerifySignature(sums, sig, keys); err != nil {
-		return nil, nil, fmt.Errorf("release %s 的签名无效，拒绝刷写 / the signature of release %s is not valid; nothing flashed", rel.Tag, rel.Tag)
-	}
-	// File names carry no -rN revision: the signed tag entry ties the list to the release it is shown under.
-	if err := releasesig.VerifyTag(sums, rel.Tag); err != nil {
-		return nil, nil, fmt.Errorf("签名清单不属于 release %s（可能是另一个版本被换了标签），拒绝刷写 / the signed list is not the one of release %s (another release under this tag?); nothing flashed", rel.Tag, rel.Tag)
-	}
-	return sums, sig, nil
+	return nil, nil, lastErr
 }
 
 // signedDigest is the SHA-256 the verified sums give for the release file name. When GitHub also

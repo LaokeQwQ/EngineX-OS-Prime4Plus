@@ -289,9 +289,14 @@ static void test_install_refuses_unverified_engines(void) {
         if (build->shadow_capture_site) continue; // a verified site needs Engine's own image
         assert(!install_shadow_position_hooks((uintptr_t)image, 4096) && !shadow_feed);
     }
+    build = NULL;
+    for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
+        if (!strcmp(engine_builds[i].name, "5.4.0")) build = &engine_builds[i];
+    assert(build && build->shadow_position_fn == 0x4f72dc && build->shadow_capture_site == 0xab3574);
+    build = NULL;
     for (size_t i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
         if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) build = &engine_builds[i];
-    assert(build->shadow_position_fn == 0x5004f4 && build->shadow_capture_site == 0xab58cc);
+    assert(build && build->shadow_position_fn == 0x5004f4 && build->shadow_capture_site == 0xab58cc);
     puts("an Engine without a verified site keeps its own function: PASS");
 }
 

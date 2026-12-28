@@ -40,7 +40,7 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-//go:embed index.html audio/index.html audio/worker.js audio/preview.js audio/preview.wasm
+//go:embed index.html skin_editor.html dreamskins/*.jpg audio/index.html audio/worker.js audio/preview.js audio/preview.wasm
 var assets embed.FS
 
 func audioPreviewFS() fs.FS {
@@ -305,8 +305,9 @@ type Server struct {
 	streamOv   *streamOverviewQueue
 	streamOvWG sync.WaitGroup
 
-	updateMu    sync.Mutex
-	updateCache updateStatus
+	updateMu       sync.Mutex
+	updateCache    updateStatus
+	updateChecking chan struct{} // closed when the current release check completes; guarded by updateMu
 
 	// Owner logins ended in the console; the deck must not restore them.
 	cloudCfgMu          sync.Mutex      // leaf lock: serializes cloud-config.json read/modify/write only
@@ -525,19 +526,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 		return tier
 	}
 	s.reclaim = newMemReclaimer(s)
-	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
-		s.fan.start()
-	}
-	if isDeckStateDir(cfg.StateDir) {
-		s.reclaim.Start()
-		s.sched.start()
-	}
 	s.mux.HandleFunc("GET /api/thermal", s.handleThermalGet)
-	s.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
 	s.mux.HandleFunc("GET /api/system/health", s.handleThermalGet)
-	s.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
 	s.mux.HandleFunc("POST /api/system/reclaim", s.handleSystemReclaim)
-	s.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
 	s.mux.HandleFunc("GET /api/history", s.handleHistory)
@@ -770,6 +761,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.scrubStems() // a released file's credentials go before any request
 	s.stemsMu.Unlock()
 	s.tidal = newTidalGateway(s)
+	// ServeHTTP dispatches /v1/ to the loopback gateway, not the console mux.
+	s.tidal.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
+	s.tidal.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
+	s.tidal.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	s.RegisterIMERoutes()
 	s.RegisterThemeRoutes()
 	s.RegisterNetworkRoutes()
@@ -812,6 +807,14 @@ func New(cfg Config, jobs *Jobs) *Server {
 			jobs.p.Deemix.PreferMP3 = func() bool { return s.quality() == quality320k }
 		}
 		jobs.mu.Unlock()
+	}
+	// The reclaimer can touch both gateway caches on its first tick.
+	if isDeckStateDir(cfg.StateDir) || thermalSysRoot != "/sys" {
+		s.fan.start()
+	}
+	if isDeckStateDir(cfg.StateDir) {
+		s.reclaim.Start()
+		s.sched.start()
 	}
 	s.startBatchReplay()
 	// Serve can dispatch immediately: publish HTTPS only after the gateway,
@@ -1137,6 +1140,7 @@ func (s *Server) Close() {
 	prolinkMu.Unlock()
 	s.inputBoost.close()
 	s.closeBroadcast()
+	tunnelRoutesRegistered.Delete(s)
 	if m, ok := tunnelManagers.LoadAndDelete(s); ok {
 		m.(*TunnelManager).Stop() // its helper process does not outlive the server
 	}

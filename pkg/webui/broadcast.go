@@ -30,6 +30,15 @@ var (
 	usbAudioMu                sync.Mutex
 )
 
+// PRIME 4+ runs its helper from the installed data bundle. Other images use
+// the system helper. Never resolve either from a request, PATH or the state directory.
+func usbAudioHelperPath(board string) string {
+	if board == "PRIME4PLUS" {
+		return "/data/enginex/bundle/bin/enginex-usb-audio"
+	}
+	return "" // NewUSBAudioManager's legacy /usr/sbin default
+}
+
 // usbAudioManager returns the lazily initialized USBAudioManager for this server.
 func (s *Server) usbAudioManager() *broadcast.USBAudioManager {
 	if v, ok := usbAudioManagers.Load(s); ok {
@@ -43,7 +52,7 @@ func (s *Server) usbAudioManager() *broadcast.USBAudioManager {
 	}
 
 	configPath := filepath.Join(s.cfg.StateDir, "usb-audio.json")
-	mgr := broadcast.NewUSBAudioManager(configPath, "", "")
+	mgr := broadcast.NewUSBAudioManager(configPath, usbAudioHelperPath(s.board), "")
 	usbAudioManagers.Store(s, mgr)
 	return mgr
 }

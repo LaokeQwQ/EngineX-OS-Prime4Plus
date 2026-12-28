@@ -221,6 +221,19 @@ int main(void) {
     char audio[256];
     snprintf(audio, sizeof audio, "%s/peer-f012/Contents/L'ete.wav", dir);
     assert(sc_shadow_analysis_staged(audio));
+    {
+        const char *name = NULL;
+        int dirfd = -1;
+        assert(!sc_shadow_split_parent(NULL, &dirfd, &name));
+        assert(!sc_shadow_split_parent("name", &dirfd, &name));
+        assert(!sc_shadow_split_parent("peer/", &dirfd, &name));
+        assert(sc_shadow_split_parent(sidecar, &dirfd, &name));
+        assert(!strcmp(name, "L'ete.wav.analysis"));
+        assert((fcntl(dirfd, F_GETFD) & FD_CLOEXEC) != 0);
+        struct stat st;
+        assert(!fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && st.st_size == (off_t)sizeof payload - 1);
+        assert(!close(dirfd));
+    }
     snprintf(audio, sizeof audio, "%s/peer-f012/missing.wav", dir);
     assert(!sc_shadow_analysis_staged(audio));
     snprintf(audio, sizeof audio, "%s/peer-f012/Contents/../corrupt.wav", dir);

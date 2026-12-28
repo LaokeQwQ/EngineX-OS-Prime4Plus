@@ -14,7 +14,12 @@ PROC=${ENGINEX_PROC_ROOT:-/proc}
 export LC_ALL=C
 log() { printf 'enginex-perf: %s\n' "$*" >&2; }
 read_val() {
-    [ -r "$1" ] && IFS= read -r "$2" < "$1" 2>/dev/null && return 0
+    # Accept a final record without a newline (e.g. a mode written by Go).
+    _read_line=
+    if [ -r "$1" ] && { IFS= read -r _read_line < "$1" || [ -n "$_read_line" ]; } 2>/dev/null; then
+        eval "$2=\$_read_line"
+        return 0
+    fi
     eval "$2="
     return 1
 }
@@ -22,6 +27,14 @@ write_knob() {
     [ -e "$1" ] || return 0
     if [ -w "$1" ] && { printf '%s\n' "$2" > "$1"; } 2>/dev/null; then return 0; fi
     [ "${3:-}" = quiet ] || log "unavailable: $1"
+    return 0
+}
+write_lpm_battery() {
+    [ -e "$1" ] || return 0
+    if [ -w "$1" ]; then
+        if { printf '%s\n' med_power_with_dipm > "$1"; } 2>/dev/null; then return 0; fi
+        if { printf '%s\n' medium_power > "$1"; } 2>/dev/null; then return 0; fi
+    fi
     return 0
 }
 set_wifi_ps() {
@@ -43,6 +56,20 @@ set_wifi_ps() {
         fi
     done
 }
+usb_dev_keep_on() {
+    read_val "$1/idVendor" u_vid
+    case $u_vid in 152[dD]) return 0 ;; esac
+    read_val "$1/bDeviceClass" u_cls
+    case $u_cls in 01|02|03|08|ff|FF) return 0 ;; esac
+    read_val "$1/bInterfaceClass" u_icls
+    case $u_icls in 01|02|03|08|ff|FF) return 0 ;; esac
+    for u_icls_file in "$1"/*:*/bInterfaceClass; do
+        [ -r "$u_icls_file" ] || continue
+        read_val "$u_icls_file" u_icls
+        case $u_icls in 01|02|03|08|ff|FF) return 0 ;; esac
+    done
+    return 1
+}
 is_jmicron_sata() {
     _jm_d=$(readlink -f "$1/device" 2>/dev/null) || _jm_d="$1/device"
     _jm_i=0
@@ -62,41 +89,74 @@ is_jmicron_sata() {
 }
 if_changed=
 [ "${1:-}" = "--if-changed" ] && if_changed=1
+# Determine live power source: only units with a Battery supply enter battery mode,
+# either while actively Discharging or when external Mains/USB is offline and not Charging
+# (e.g. sbs-battery reporting "Not charging" at full charge while unplugged).
+has_battery=
+bat_discharging=
+bat_charging=
+has_ac=
+ac_online=
+for ps in "$SYS"/class/power_supply/*; do
+    [ -d "$ps" ] || continue
+    read_val "$ps/type" ps_type
+    case $ps_type in
+    Battery)
+        has_battery=1
+        read_val "$ps/status" ps_status
+        case $ps_status in
+        Discharging) bat_discharging=1 ;;
+        Charging) bat_charging=1 ;;
+        esac
+        ;;
+    Mains|USB)
+        has_ac=1
+        read_val "$ps/online" ps_online
+        [ "$ps_online" = 1 ] && ac_online=1
+        ;;
+    esac
+done
+battery=
+if [ -n "$has_battery" ]; then
+    if [ -n "$bat_discharging" ]; then
+        battery=1
+    elif [ -n "$has_ac" ] && [ -z "$ac_online" ] && [ -z "$bat_charging" ]; then
+        battery=1
+    fi
+fi
+mode=mains
+[ -n "$battery" ] && mode=battery
 
-# PRIME 4+ (JC11S) is mains-powered (AC-only); thermal state and perf_profile drive CPU/GPU knobs.
+# Read the two independent controls in one pass. Keep the short Gen-1 state
+# key unless a profile is configured; Gen-2 bundles already use the longer key.
+extended_profile=
+case $0 in */bundle/bin/*) extended_profile=1 ;; esac
 perf_profile=balanced
 auto_sched=1
+perf_mode=
 if [ -r "$boot_ui/settings.conf" ]; then
-    while IFS= read -r _pp_line || [ -n "$_pp_line" ]; do
-        case $_pp_line in
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in perf_profile=*|auto_sched=*|performance_mode=*) ;; *) continue ;; esac
+        value=${line#*=}
+        value=${value%%#*}
+        # Trim spaces/tabs/CR without spawning tr on each scheduler change.
+        value=${value#"${value%%[![:space:]]*}"}
+        value=${value%"${value##*[![:space:]]}"}
+        case $line in
             perf_profile=*)
-                _pp=${_pp_line#perf_profile=}
-                _pp=${_pp%%#*}
-                _pp=$(printf '%s' "$_pp" | tr -d ' \t\r')
-                case $_pp in
-                    balanced|performance|cool) perf_profile=$_pp ;;
-                esac ;;
+                extended_profile=1
+                case $value in balanced|performance|cool) perf_profile=$value ;; esac ;;
             auto_sched=*)
-                _as=${_pp_line#auto_sched=}
-                _as=${_as%%#*}
-                _as=$(printf '%s' "$_as" | tr -d ' \t\r')
-                case $_as in
+                extended_profile=1
+                case $value in
                     0|false|FALSE|False) auto_sched=0 ;;
                     1|true|TRUE|True) auto_sched=1 ;;
                 esac ;;
+            performance_mode=*) perf_mode=$value ;;
         esac
     done < "$boot_ui/settings.conf"
 fi
-
-# Read performance_mode= from settings.conf (with legacy minimal-club-mode fallback).
-perf_mode=
-if [ -r "$boot_ui/settings.conf" ]; then
-    while IFS= read -r _pl || [ -n "$_pl" ]; do
-        case $_pl in
-            performance_mode=*) perf_mode=${_pl#performance_mode=} ;;
-        esac
-    done < "$boot_ui/settings.conf"
-fi
+# Preserve the legacy minimal-club-mode fallback.
 if [ -z "$perf_mode" ]; then
     legacy_club=${ENGINEX_LEGACY_CLUB_PATH:-/data/enginex/mods-state/minimal-club-mode/paused.json}
     if [ -r "$legacy_club" ]; then
@@ -128,7 +188,7 @@ if [ -z "$sched_file" ] && [ -n "${ENGINEX_RUN_DIR:-}" ]; then
 elif [ -z "$sched_file" ] && [ "$SYS" = /sys ]; then
     sched_file=/run/enginex/sched-mode
 fi
-if [ "$auto_sched" = 1 ] && [ "$perf_profile" = balanced ] && [ -n "$sched_file" ] && [ -r "$sched_file" ]; then
+if [ -z "$battery" ] && [ "$auto_sched" = 1 ] && [ "$perf_profile" = balanced ] && [ -n "$sched_file" ] && [ -r "$sched_file" ]; then
     if read_val "$sched_file" _sm; then
         case $_sm in
             boost|active|idle|thermal) sched_mode=$_sm ;;
@@ -150,7 +210,7 @@ for zdir in "$SYS"/class/thermal/thermal_zone*; do
 done
 prev_thermal=cool
 case $prev_state in *:hot|*:hot:*) prev_thermal=hot ;; esac
-if [ "$hot" -gt 85000 ]; then
+if [ "$hot" -ge 85000 ]; then
     thermal=hot
 elif [ "$prev_thermal" = hot ] && [ "$hot" -gt 80000 ]; then
     thermal=hot
@@ -183,7 +243,8 @@ if [ "$cpu0_max" -gt 1608000 ]; then
     if [ -n "$is_plain_rk3288" ]; then
         prev_tcap=open
         case $prev_state in *:capped) prev_tcap=capped ;; esac
-        if [ -n "$battery" ] || [ "$perf_mode" != ultra ] || [ "$hot" -ge 80000 ]; then
+        if [ -n "$battery" ] || [ "$perf_mode" != ultra ] || [ "$hot" -ge 80000 ] ||
+           [ "$hot" -eq 0 ] || [ "$perf_profile" != balanced ] || [ "$sched_mode" = thermal ]; then
             turbo_cap=capped
         elif [ "$prev_tcap" = capped ] && [ "$hot" -gt 75000 ]; then
             turbo_cap=capped
@@ -193,32 +254,68 @@ if [ "$cpu0_max" -gt 1608000 ]; then
     fi
 fi
 
-# Minimal/Ultra use stock performance governor on mains when cool (<=80 C); fall back if warm/battery.
+# Minimal/Ultra restore the stock governor only on cool mains. Never override
+# an explicit dynamic profile, the thermal tier or a missing temperature sensor.
 perf_gov_cool=
-if [ -z "$battery" ] && [ "$hot" -le 80000 ] && { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
+if [ -z "$battery" ] && [ "$hot" -gt 0 ] && [ "$hot" -le 80000 ] &&
+   [ "$perf_profile" = balanced ] && [ "$sched_mode" != thermal ] &&
+   { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
     perf_gov_cool=1
 fi
-if [ "$perf_mode" = standard ] && [ "$turbo_cap" = none ]; then
-    profile="$mode:$thermal"
-else
-    profile="$mode:$thermal:$perf_mode:${perf_gov_cool:+perf}${perf_gov_cool:-dyn}:$turbo_cap"
+
+# Keep the existing Gen-2 state format, including the thermal suffix. Extra
+# upstream mode/governor fields must precede the Turbo hysteresis suffix.
+profile="$mode:$thermal"
+if [ -z "$battery" ] && [ -z "$perf_gov_cool" ] &&
+   { [ -n "$extended_profile" ] || [ "$sched_mode" != none ]; }; then
+    profile="$mode:$perf_profile:$sched_mode:$thermal"
 fi
-if [ -n "$if_changed" ] && [ -n "$state_file" ] && [ "$prev_state" = "$profile" ]; then
+if [ "$perf_mode" != standard ] || [ "$turbo_cap" != none ]; then
+    profile="$profile:$perf_mode:${perf_gov_cool:+perf}${perf_gov_cool:-dyn}:$turbo_cap"
+fi
+
+# Audio first (#237/#298). On battery use the stock 816 MHz OPP and short
+# boost hold regardless of deck workload or the selected mains profile.
+tier=$perf_profile
+[ "$tier" != balanced ] || tier=$sched_mode
+[ -z "$battery" ] || tier=battery
+[ -z "$perf_gov_cool" ] || tier=stock
+floor_changed=
+case $tier in
+    battery)
+        cpu_floor=816000 cpu_up=80 cpu_down=2 cpu_sr=50000 cpu_io_busy=0
+        gpu_floor=0 gpu_poll=80 ;;
+    performance|boost)
+        cpu_floor=1416000 cpu_up=35 cpu_down=15 cpu_sr=20000 cpu_io_busy=1
+        gpu_floor=400000000 gpu_poll=16
+        # The 82/79 C CPU hysteresis is independent of the 85/80 C GPU
+        # stage. Check the live floor even if the serialized key is unchanged.
+        read_val "$SYS/devices/system/cpu/cpu0/cpufreq/scaling_min_freq" cur_floor || cur_floor=
+        if [ "$hot" -ge 82000 ] || [ "$thermal" = hot ] || [ "$hot" -eq 0 ] ||
+           { [ "$hot" -gt 79000 ] && [ "$cur_floor" = 1200000 ]; }; then
+            cpu_floor=1200000
+        fi
+        if [ -n "$cur_floor" ] && [ "$cur_floor" != "$cpu_floor" ]; then
+            floor_changed=1
+        fi ;;
+    cool|thermal)
+        cpu_floor=816000 cpu_up=65 cpu_down=8 cpu_sr=50000 cpu_io_busy=0
+        gpu_floor=200000000 gpu_poll=80 ;;
+    active)
+        cpu_floor=1200000 cpu_up=45 cpu_down=12 cpu_sr=25000 cpu_io_busy=1
+        gpu_floor=300000000 gpu_poll=20 ;;
+    idle)
+        cpu_floor=1008000 cpu_up=55 cpu_down=8 cpu_sr=40000 cpu_io_busy=1
+        gpu_floor=200000000 gpu_poll=40 ;;
+    *)
+        cpu_floor=1200000 cpu_up=50 cpu_down=10 cpu_sr=30000 cpu_io_busy=1
+        gpu_floor=300000000 gpu_poll=20 ;;
+esac
+if [ "$thermal" = hot ]; then
+    gpu_floor=0
+fi
+if [ -n "$if_changed" ] && [ "$prev_state" = "$profile" ] && [ -z "$floor_changed" ]; then
     exit 0
-fi
-# Audio first. In Standard/Club on mains CPUs stay dynamic with a 1.2 GHz (1.10 V) floor; on
-# battery use 816 MHz (1.00 V stock RK3288 OPP, still safely above the 408 MHz xrun zone) and
-# relax ondemand boost hold so light playback avoids unnecessary high-voltage bursts.
-# In Minimal/Ultra on mains when cool (<=80 C), restore stock performance governor for zero
-# ramp latency while keeping thermal fallback >80 C (#237/#298).
-if [ -n "$battery" ]; then
-    cpu_floor=816000
-    cpu_up=80
-    cpu_down=2
-else
-    cpu_floor=1200000
-    cpu_up=50
-    cpu_down=10
 fi
 
 for cpu in 0 1 2 3; do
@@ -236,37 +333,59 @@ for cpu in 0 1 2 3; do
         write_knob "$dir/scaling_min_freq" "$cpu_floor"
     fi
 done
-# Ramp up early on mains and hold the raised clock for 10 samples. stream-sync is niced
-# and must not raise the clock.
+# stream-sync is niced and must not raise the clock.
 if [ -z "$perf_gov_cool" ]; then
-    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/up_threshold" "$cpu_up" quiet
-    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/sampling_down_factor" "$cpu_down" quiet
-    write_knob "$SYS/devices/system/cpu/cpufreq/ondemand/ignore_nice_load" 1 quiet
+    od_dir=$SYS/devices/system/cpu/cpufreq/ondemand
+    write_knob "$od_dir/up_threshold" "$cpu_up" quiet
+    write_knob "$od_dir/sampling_down_factor" "$cpu_down" quiet
+    write_knob "$od_dir/ignore_nice_load" 1 quiet
+    if read_val "$od_dir/sampling_rate_min" sr_min; then
+        case $sr_min in
+            ''|*[!0-9]*) ;;
+            *) [ "$cpu_sr" -ge "$sr_min" ] || cpu_sr=$sr_min ;;
+        esac
+    fi
+    write_knob "$od_dir/sampling_rate" "$cpu_sr" quiet
+    write_knob "$od_dir/io_is_busy" "$cpu_io_busy" quiet
 fi
-# The Mali GPU scales on demand from 300 MHz on mains (Standard/Club), or runs stock
-# performance when cool on mains in Minimal/Ultra. On battery or above 85 C (clearing at
-# <=80 C) it idles at its lowest clock. Engine's setup script sets it to performance at each
-# start, so engine.service runs this script afterwards.
-gpu_floor=300000000
-if [ -n "$battery" ] || [ "$thermal" = hot ]; then
-    gpu_floor=0
-fi
-write_knob "$od_dir/sampling_rate" "$cpu_sr" quiet
-write_knob "$od_dir/io_is_busy" "$cpu_io_busy" quiet
-# The Mali GPU scales on demand from its profile floor; above 85 C (clearing at <=80 C)
-# it idles at its lowest clock. Engine's setup script sets it to performance at each start,
-# so engine.service runs this script afterwards.
+# Engine's setup script resets the GPU governor on each start.
 for gpu in "$SYS"/class/devfreq/*ffa30000* "$SYS"/devices/platform/ffa30000.gpu/devfreq/*; do
     [ -d "$gpu" ] || continue
     if [ -n "$perf_gov_cool" ]; then
         write_knob "$gpu/governor" performance
     else
         write_knob "$gpu/governor" simple_ondemand
-        # The lowest available clock at or above the floor, else the highest.
-        min=$(tr ' ' '\n' < "$gpu/available_frequencies" 2>/dev/null | sort -n | awk -v f="$gpu_floor" '$1 ~ /^[0-9]+$/ { last = $1; if ($1 >= f) { print; done = 1; exit } } END { if (!done && last != "") print last }') || min=
-        case $min in ''|*[!0-9]*) ;; *) write_knob "$gpu/min_freq" "$min" ;; esac
+        write_knob "$gpu/polling_interval" "$gpu_poll" quiet
+        # Frequencies need not be sorted. Select the lowest clock at or
+        # above the floor (or highest available) in one pass, without forks.
+        read_val "$gpu/available_frequencies" clocks || continue
+        case $clocks in *[!0-9[:space:]]*) continue ;; esac
+        min= max=0
+        for freq in $clocks; do
+            [ "$freq" -gt 0 ] 2>/dev/null || continue
+            [ "$freq" -le "$max" ] || max=$freq
+            if [ "$freq" -ge "$gpu_floor" ] && { [ -z "$min" ] || [ "$freq" -lt "$min" ]; }; then
+                min=$freq
+            fi
+        done
+        [ "$max" -eq 0 ] || write_knob "$gpu/min_freq" "${min:-$max}"
     fi
 done
+
+save_profile() {
+    [ -n "$state_file" ] || return 0
+    [ -d "${state_file%/*}" ] || mkdir -p "${state_file%/*}" 2>/dev/null || :
+    printf '%s\n' "$profile" > "$state_file" 2>/dev/null || :
+}
+
+# A live tier/temperature transition needs only the clock changes above.
+# Do not walk USB/block devices, reapply sysctls or invoke iw every few
+# seconds. A forced run, first run or actual power-source change still
+# applies the complete set (including battery peripheral protection).
+if [ -n "$if_changed" ] && [ "${prev_state%%:*}" = "$mode" ]; then
+    save_profile
+    exit 0
+fi
 
 write_knob "$PROC/sys/vm/swappiness" 10
 write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
@@ -275,6 +394,11 @@ write_knob "$PROC/sys/vm/vfs_cache_pressure" 50
 # cannot accumulate 150-300 MiB of unflushed recording writeback in RAM.
 write_knob "$PROC/sys/vm/dirty_background_bytes" 51200
 write_knob "$PROC/sys/vm/dirty_bytes" 16777216
+# Preserve the ARMv7 lowmem reserve and trickle writeback without switching
+# dirty_bytes back to ratio-based limits.
+write_knob "$PROC/sys/vm/min_free_kbytes" 32768 quiet
+write_knob "$PROC/sys/vm/watermark_scale_factor" 100 quiet
+write_knob "$PROC/sys/vm/dirty_writeback_centisecs" 200 quiet
 write_knob "$PROC/sys/vm/dirty_expire_centisecs" 500
 write_knob "$PROC/sys/fs/file-max" 1048576
 write_knob "$PROC/sys/net/core/rmem_default" 262144 quiet
@@ -348,6 +472,8 @@ for dev_dir in "$SYS"/block/sd* "$SYS"/block/mmcblk*; do
         fi
     fi
     write_knob "$ra" "$ra_val" quiet
+    write_knob "$dev_dir/queue/add_random" 0 quiet
+    write_knob "$dev_dir/queue/rq_affinity" 2 quiet
     # Bound dirty writeback per removable USB/SD drive (strict_limit=1, max_ratio=15 -> ~2.4 MiB
     # of the 16 MiB global dirty cap) so recording to a slow FAT USB never builds a multi-minute
     # writeback wall that starves track loads, playlist m.db reads, or Stop Recording.
@@ -370,29 +496,57 @@ for scheduler in "$SYS"/block/*/queue/scheduler; do
     available=" $_sched "
     case $available in
         # Engine's SchedulerManager sets BFQ with strict guarantees; keep it.
-        *\[bfq\]*) ;;
+        *\[bfq\]*)
+            # Only disable idle slices on confirmed non-rotational storage.
+            queue=${scheduler%/*}
+            case $queue in
+                "$SYS"/block/sd*/queue|"$SYS"/block/mmcblk*/queue)
+                    if read_val "$queue/rotational" rotational && [ "$rotational" = 0 ]; then
+                        write_knob "$queue/iosched/low_latency" 1 quiet
+                        write_knob "$queue/iosched/slice_idle" 0 quiet
+                    fi ;;
+            esac ;;
         *[\ \[]mq-deadline[\ \]]*) write_knob "$scheduler" mq-deadline ;;
         *[\ \[]none[\ \]]*) write_knob "$scheduler" none ;;
     esac
 done
-# CF018/CF001/LC001: Keep PRIME 4+ JMicron USB-SATA, USB SSDs, audio/HID controllers
-# and Wi-Fi at full performance with autosuspend disabled.
-set_wifi_ps off
-write_knob "$SYS/module/usbcore/parameters/autosuspend" -1 quiet
-for lpm in "$SYS"/class/scsi_host/host*/link_power_management_policy; do
-    [ -e "$lpm" ] && write_knob "$lpm" max_performance quiet
-done
-for pm in "$SYS"/block/sd*/device/power/control "$SYS"/bus/usb/devices/*/power/control; do
-    [ -e "$pm" ] && write_knob "$pm" on quiet
-done
+# CF018/CF001/LC001: Keep PRIME 4 JMicron USB-SATA, USB SSDs, audio/HID controllers
+# and lighting Mod adapters from autosuspending on mains or battery; allow idle USB
+# hubs and lower-power SATA link states when running on battery. Keep Wi-Fi 802.11
+# power_save off on mains for full throughput/low latency, and on while discharging
+# on battery to preserve runtime.
+if [ -n "$battery" ]; then
+    set_wifi_ps on
+    write_knob "$SYS/module/usbcore/parameters/autosuspend" 2 quiet
+    for lpm in "$SYS"/class/scsi_host/host*/link_power_management_policy; do
+        write_lpm_battery "$lpm"
+    done
+    for pm in "$SYS"/block/sd*/device/power/control; do
+        [ -e "$pm" ] && write_knob "$pm" on quiet
+    done
+    for pm in "$SYS"/bus/usb/devices/*/power/control; do
+        [ -e "$pm" ] || continue
+        if usb_dev_keep_on "${pm%/power/control}"; then
+            write_knob "$pm" on quiet
+        else
+            write_knob "$pm" auto quiet
+        fi
+    done
+else
+    set_wifi_ps off
+    write_knob "$SYS/module/usbcore/parameters/autosuspend" -1 quiet
+    for lpm in "$SYS"/class/scsi_host/host*/link_power_management_policy; do
+        [ -e "$lpm" ] && write_knob "$lpm" max_performance quiet
+    done
+    for pm in "$SYS"/block/sd*/device/power/control "$SYS"/bus/usb/devices/*/power/control; do
+        [ -e "$pm" ] && write_knob "$pm" on quiet
+    done
+fi
 for dly in "$SYS"/block/sd*/device/power/autosuspend_delay_ms; do
     [ -e "$dly" ] && write_knob "$dly" -1 quiet
 done
 
-if [ -n "$state_file" ]; then
-    mkdir -p "${state_file%/*}" 2>/dev/null || :
-    printf '%s\n' "$profile" > "$state_file" 2>/dev/null || :
-fi
+save_profile
 
 # IRQs, IRQ threads, Engine's threads and the workqueue mask are left as stock sets them:
 # its setup script places the audio DMA IRQ and Engine pins one RT audio thread and one

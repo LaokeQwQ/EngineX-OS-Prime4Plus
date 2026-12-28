@@ -75,7 +75,7 @@ static inline uint32_t sc_lim_max_abs_bits(const float *l, const float *r, unsig
 #if defined(__ARM_NEON)
     const uint32x4_t abs_mask = vdupq_n_u32(0x7fffffffu);
     uint32x4_t vmax_u = vdupq_n_u32(0u);
-    for (; i + 4u <= frames; i += 4u) {
+    for (; frames - i >= 4u; i += 4u) {
         uint32x4_t al = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(l + i)), abs_mask);
         vmax_u = vmaxq_u32(vmax_u, al);
         if (r) {
@@ -247,7 +247,7 @@ static inline void sc_gain_planar(struct sc_gain *s, float *l, float *r, unsigne
     const uint32x4_t max_bits = vdupq_n_u32(0x7f61b1e6u); /* 3.0e38f */
     const uint32x4_t zero_u = vdupq_n_u32(0u);
     uint32x4_t vmax_u = zero_u;
-    for (; i + 4u <= frames; i += 4u) {
+    for (; frames - i >= 4u; i += 4u) {
         uint32x4_t al = vandq_u32(vreinterpretq_u32_f32(vld1q_f32(l + i)), abs_mask);
         al = vbslq_u32(vcleq_u32(al, max_bits), al, zero_u);
         vmax_u = vmaxq_u32(vmax_u, al);
@@ -292,7 +292,7 @@ static inline void sc_gain_planar(struct sc_gain *s, float *l, float *r, unsigne
     const float32x4_t vfour = vdupq_n_f32(4.0f);
     const float idx_init[4] = {1.0f, 2.0f, 3.0f, 4.0f};
     float32x4_t vi = vld1q_f32(idx_init);
-    for (; i + 4u <= frames; i += 4u) {
+    for (; frames - i >= 4u; i += 4u) {
         float32x4_t vg = vaddq_f32(vg0, vmulq_f32(vdiff, vmulq_f32(vi, vinv)));
         vst1q_f32(l + i, vmulq_f32(vld1q_f32(l + i), vg));
         if (r)

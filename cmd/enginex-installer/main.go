@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -58,7 +59,11 @@ var installerExecutable = os.Executable
 // options are the flags plus the seams the tests point at real local things.
 type options struct {
 	Bundle, Backup, Key, Password string
+	SSHHostKey                    string
 	Repo, API                     string
+	Mirror                        string   // auto, gh-proxy, or off
+	MirrorBase                    string   // optional GH-Proxy base override for tests (default https://gh-proxy.org/)
+	GeoIPURLs                     []string // optional GeoIP probe URLs for tests
 	Yes                           bool
 	Uninstall                     bool
 	RestoreStock                  bool
@@ -76,6 +81,14 @@ type options struct {
 	In                            io.Reader
 	ListUSB                       func(context.Context) string // host USB devices, one "vid:pid name" per line
 	hinted                        map[string]bool
+	sshHostKeyMu                  sync.Mutex
+	sshHostKeys                   map[string]string
+	mirrorMu                      sync.Mutex
+	chinaChecked                  bool
+	chinaCheckedAt                time.Time
+	chinaCacheTTL                 time.Duration
+	chinaDetected                 bool
+	chinaInflight                 chan struct{}
 	// release is the tag the signed list of the package fetched from GitHub (or kept from such a
 	// download) proves; empty for a file the user named. modeA checks it against the deck.
 	release string
@@ -83,10 +96,13 @@ type options struct {
 
 func (o *options) defaults() {
 	if o.Repo == "" {
-		o.Repo = "Cd1s/EngineX-OS"
+		o.Repo = defaultGitHubRepo
 	}
 	if o.API == "" {
 		o.API = "https://api.github.com"
+	}
+	if o.Mirror == "" {
+		o.Mirror = defaultMirrorMode
 	}
 	if o.HTTP == nil {
 		o.HTTP = &http.Client{Timeout: 10 * time.Minute}
@@ -153,6 +169,12 @@ func (o *options) say(zh, en string) {
 // firstGenGuide is shown at start-up and when no deck is found: the first-generation decks
 // are invisible to this tool in normal operation (#104, "flasher doesn't see Prime Go").
 const firstGenGuide = `==================================================================
+ EngineX OS Installer · Denon DJ PRIME 4+ (JC11S) Edition
+ [推荐 / Primary: Denon DJ PRIME 4+ (JC11S, Engine OS 5.4.0+)]
+  保持 PRIME 4+ 正常开机并与电脑在同一局域网，或进入 Firmware Update Mode 并连接 USB-B 线，
+  本工具将自动识别 PRIME 4+ 并完成一键安装 / 升级。
+  Keep PRIME 4+ powered on in the same LAN as this computer, or boot into Firmware Update Mode
+  and connect USB-B; this installer detects PRIME 4+ automatically for 1-click install/update.
  [一代机 / 1st-gen: SC5000 SC5000M SC6000 SC6000M PRIME GO PRIME 4 PRIME 2 Mixstream Pro]
   本工具在碟机正常开机时看不到一代机 / this tool cannot see a 1st-gen deck while it runs normally.
   方式 A（最简单，无需电脑）/ Option A (easiest, no computer):
@@ -541,9 +563,6 @@ func fetchBundle(ctx context.Context, o *options, prefix, dir string) (string, e
 	}
 	var rel release
 	err := getJSON(ctx, o, o.API+"/repos/"+o.Repo+"/releases/latest", &rel)
-	if err == nil && rel.Tag == "" && len(rel.Assets) == 0 {
-		err = errors.New("unexpected response (not a GitHub release)")
-	}
 	if err != nil {
 		if ctx.Err() == nil {
 			if local := localBundle(dir, prefix); local != "" {
@@ -665,19 +684,35 @@ func fetchImage(ctx context.Context, o *options, prefix string) (string, error) 
 	return "", fmt.Errorf("release %s has no %s update image", rel.Tag, prefix)
 }
 
-func getJSON(ctx context.Context, o *options, url string, v any) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
-	if err != nil {
-		return err
+// Decode each candidate into a fresh release: a broken mirror response must
+// neither suppress the direct retry nor leave partial metadata in the result.
+func getJSON(ctx context.Context, o *options, url string, out *release) error {
+	candidates := githubCandidates(ctx, o, url)
+	var lastErr error
+	for i, target := range candidates {
+		resp, err := doGitHubCandidateGET(ctx, o, target, i, len(candidates), "application/vnd.github+json")
+		if err == nil {
+			var cand release
+			if resp.StatusCode != http.StatusOK {
+				err = fmt.Errorf("HTTP %d", resp.StatusCode)
+			} else {
+				err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&cand)
+				if err == nil && strings.TrimSpace(cand.Tag) == "" {
+					err = errors.New("unexpected response (not a GitHub release)")
+				}
+			}
+			resp.Body.Close()
+			if err == nil {
+				*out = cand
+				return nil
+			}
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(v)
+	return lastErr
 }
 
 func download(ctx context.Context, o *options, url, wantSHA, dest string) error {
@@ -685,9 +720,26 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 }
 
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
-	req.Header.Set("User-Agent", "enginex-installer")
-	resp, err := o.HTTP.Do(req)
+	if wantSHA == "" {
+		return errors.New("download refused: missing SHA-256")
+	}
+	candidates := githubCandidates(ctx, o, url)
+	var lastErr error
+	for i, target := range candidates {
+		err := downloadOne(ctx, o, target, i, len(candidates), wantSHA, dest, limit)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
+	return lastErr
+}
+
+func downloadOne(ctx context.Context, o *options, targetURL string, idx, total int, wantSHA, dest string, limit int64) error {
+	resp, err := doGitHubCandidateGET(ctx, o, targetURL, idx, total, "")
 	if err != nil {
 		return err
 	}
@@ -712,9 +764,7 @@ func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, l
 	if n > limit {
 		return errors.New("download exceeds size limit")
 	}
-	if got := hex.EncodeToString(h.Sum(nil)); wantSHA == "" {
-		o.say("Release 没有提供 SHA-256，只校验包内 SHA256SUMS。", "The release gives no SHA-256; only the bundle's own SHA256SUMS is checked.")
-	} else if !strings.EqualFold(got, wantSHA) {
+	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, wantSHA) {
 		return fmt.Errorf("download SHA-256 mismatch: got %s, release says %s", got, wantSHA)
 	}
 	return os.Rename(part, dest)
@@ -777,6 +827,9 @@ func ownVersionPackage(o *options, prefix string) (string, error) {
 	base := prefix + "-" + installerVersion + "-EngineX-OS-"
 	var path string
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		name := entry.Name()
 		if !strings.HasPrefix(name, base) {
 			continue
@@ -822,6 +875,44 @@ func mtime(p string) time.Time {
 
 // ---- mode A: SSH ------------------------------------------------------------
 
+var errInstallerHostKey = errors.New("SSH host key verification failed")
+
+func (o *options) sshHostKeyCallback(ip string) ssh.HostKeyCallback {
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		if key == nil {
+			return fmt.Errorf("%w: server presented empty host key", errInstallerHostKey)
+		}
+		gotFP := ssh.FingerprintSHA256(key)
+		want := strings.TrimSpace(o.SSHHostKey)
+		if want != "" {
+			if !strings.HasPrefix(want, "SHA256:") {
+				rawHex := sha256.Sum256(key.Marshal())
+				gotHex := hex.EncodeToString(rawHex[:])
+				if subtle.ConstantTimeCompare([]byte(strings.ToLower(want)), []byte(gotHex)) == 1 {
+					return nil
+				}
+			}
+			if subtle.ConstantTimeCompare([]byte(want), []byte(gotFP)) != 1 {
+				return fmt.Errorf("%w: host key mismatch for %s (got %s, want %s)", errInstallerHostKey, ip, gotFP, want)
+			}
+			return nil
+		}
+		o.sshHostKeyMu.Lock()
+		defer o.sshHostKeyMu.Unlock()
+		if o.sshHostKeys == nil {
+			o.sshHostKeys = map[string]string{}
+		}
+		if prev, ok := o.sshHostKeys[ip]; ok {
+			if subtle.ConstantTimeCompare([]byte(prev), []byte(gotFP)) != 1 {
+				return fmt.Errorf("%w: host key changed mid-session for %s (was %s, now %s)", errInstallerHostKey, ip, prev, gotFP)
+			}
+			return nil
+		}
+		o.sshHostKeys[ip] = gotFP
+		return nil
+	}
+}
+
 func dialSSH(ctx context.Context, o *options, ip string) (*ssh.Client, error) {
 	var auth []ssh.AuthMethod
 	var signers []ssh.Signer
@@ -855,8 +946,7 @@ func dialSSH(ctx context.Context, o *options, ip string) (*ssh.Client, error) {
 		auth = append(auth, ssh.Password(p))
 	}
 	cfg := &ssh.ClientConfig{User: "root", Auth: auth, Timeout: 5 * time.Second,
-		// shortcut: decks are reflashed and get new host keys, and this is a LAN install; pin keys if this ever runs over a WAN.
-		HostKeyCallback: ssh.InsecureIgnoreHostKey()}
+		HostKeyCallback: o.sshHostKeyCallback(ip)}
 	addr := net.JoinHostPort(ip, strconv.Itoa(o.SSHPort))
 	conn, err := (&net.Dialer{Timeout: cfg.Timeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -975,6 +1065,11 @@ func modeA(ctx context.Context, o *options, d deck) error {
 	}
 	cl, err := dialSSH(ctx, o, d.IP)
 	if err != nil {
+		// An identity failure is not an offline deck. Never continue into
+		// the USB fallback after rejecting the selected host's key.
+		if errors.Is(err, errInstallerHostKey) {
+			return fmt.Errorf("%s: %w", label, err)
+		}
 		if o.RestoreStock {
 			return stockRescue()
 		}
@@ -1454,8 +1549,8 @@ func modeB(ctx context.Context, o *options, session *updateSession) error {
 	if boardCode(board) == "jc11s" {
 		imgPattern := fmt.Sprintf("%s-%s-EngineX-OS-*-Update.img", m.Prefix, b.Version)
 		o.say(
-			fmt.Sprintf("USB 写入完成（已写入 gen2-unlocked 解锁标记）；重启后的激活尚未验证。请在 Settings → About 确认显示 EngineX OS 并检查 EngineX 页面：激活成功后，今后升级无需电脑，可直接通过 U 盘或 Settings -> About / Update 刷入 %s。若仍为原厂 5.3.0，请保留日志并报告 #169；不要重复清空 data 或恢复出厂。", imgPattern),
-			fmt.Sprintf("USB write complete; activation after reboot is not verified. Confirm EngineX OS in Settings → About and open the EngineX page: once active, future updates can flash %s directly from a USB drive or on-deck Settings -> About / Update without a computer. If it still shows stock 5.3.0, keep this log and report #169; do not repeatedly erase data or factory-reset.", imgPattern),
+			fmt.Sprintf("USB 写入完成（已写入 gen2-unlocked 解锁标记）；重启后的激活尚未验证。请在 Settings → About 确认显示 EngineX OS 并检查 EngineX 页面：激活成功后，今后升级无需电脑，可直接通过 U 盘或 Settings -> About / Update 刷入 %s。若仍为原厂 Engine OS，请保留日志并报告 #169；不要重复清空 data 或恢复出厂。", imgPattern),
+			fmt.Sprintf("USB write complete; activation after reboot is not verified. Confirm EngineX OS in Settings → About and open the EngineX page: once active, future updates can flash %s directly from a USB drive or on-deck Settings -> About / Update without a computer. If it still shows stock Engine OS, keep this log and report #169; do not repeatedly erase data or factory-reset.", imgPattern),
 		)
 		return nil
 	}
@@ -1535,7 +1630,7 @@ func modeBGen1(ctx context.Context, o *options, session *updateSession, m model)
 	}
 	zh, en := "将解锁并刷写 "+m.Name+" 的 rootfs，可能损坏设备或数据，请先备份。", "Unlock and flash "+m.Name+" rootfs; device or data could be damaged. Back up first."
 	if o.RestoreStock {
-		zh, en = "将把 "+m.Name+" 恢复为官方 Engine OS 5.3.0，移除 EngineX。确认已备份，并保持 USB 和电源连接。", "Restore official Engine OS 5.3.0 on "+m.Name+" and remove EngineX. Confirm your backup; keep USB and power connected."
+		zh, en = "将把 "+m.Name+" 恢复为官方 Engine OS 5.4.0，移除 EngineX。确认已备份，并保持 USB 和电源连接。", "Restore official Engine OS 5.4.0 on "+m.Name+" and remove EngineX. Confirm your backup; keep USB and power connected."
 	}
 	if err := confirm(o, zh, en); err != nil {
 		return err
@@ -1720,6 +1815,11 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 func run(ctx context.Context, o *options) error {
 	ignoreSIGPIPE()
 	o.defaults()
+	mode, err := normalizeMirrorMode(o.Mirror)
+	if err != nil {
+		return err
+	}
+	o.Mirror = mode
 	if o.Detect {
 		return detectOnly(ctx, o)
 	}
@@ -1865,9 +1965,11 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.Backup, "userdata-backup", "", "mode B: a backup image of the deck's data partition to inject into (keeps the user's files; if omitted, a fresh partition is created)")
 	fs.StringVar(&o.Key, "key", "", "mode A: SSH private key (default ~/.ssh/id_*; password denon is also tried)")
 	fs.StringVar(&o.Password, "password", "", "mode A: SSH password for root")
-	fs.StringVar(&o.Repo, "repo", "Cd1s/EngineX-OS", "GitHub repository to download from")
+	fs.StringVar(&o.SSHHostKey, "ssh-host-key", "", "mode A: optional expected SSH host key SHA-256 fingerprint (default: session TOFU)")
+	fs.StringVar(&o.Repo, "repo", defaultGitHubRepo, "GitHub repository to download from")
+	fs.StringVar(&o.Mirror, "mirror", defaultMirrorMode, "GitHub download mirror mode: auto (China IP GH-Proxy acceleration + fallback), gh-proxy, or off")
 	fs.BoolVar(&o.Yes, "yes", false, "do not ask before flashing")
-	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.3.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
+	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.4.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
 	fs.BoolVar(&o.Detect, "detect", false, "list USB and LAN model evidence without opening USB, logging in or installing")
 	fs.BoolVar(&o.SetupBackend, "setup-backend", false, "set the backend address on a running deck (asks for its console code; no firmware write)")
 	fs.BoolVar(&o.Uninstall, "uninstall", false, "remove the EngineX data bundle from a 2nd-generation deck over SSH and return to stock")

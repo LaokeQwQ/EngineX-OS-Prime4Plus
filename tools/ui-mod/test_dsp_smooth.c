@@ -1113,20 +1113,24 @@ static void test_pioneer_fx(void)
     }
 }
 
-/* Concurrent AutoGate registration: 8 threads claim distinct slots without clobbering each other. */
-struct autogate_thr_arg {
-    unsigned char gate[0x300];
-    pthread_barrier_t *bar;
-};
-static void *autogate_worker(void *p)
+/* Color FX Button = Per Sweep FX (color_fx_slot=per_sweep, pioneer_fx_<type>=, color_fx_route.h). */
+
+/* The routing before Per Sweep FX, kept verbatim as the reference: with any Color FX Button but per_sweep the
+ * new routing must give the same answer for every style, slot, Sweep FX type and per-button word. */
+static int old_cfx_parse_slot(const char *s)
 {
-    struct autogate_thr_arg *a = (struct autogate_thr_arg *)p;
-    set_phase(a->gate, 0.75f);
-    pthread_barrier_wait(a->bar);
-    sc_dsp_autogate_pre_process(a->gate, 128);
-    return NULL;
+    if (!s) return CFX_SLOT_ALL;
+    while (*s == ' ' || *s == '\t') ++s;
+    size_t n = strcspn(s, " \t\r\n");
+    if (n == 4 && !memcmp(s, "echo", 4)) return CFX_SLOT_ECHO;
+    if (n == 4 && !memcmp(s, "wash", 4)) return CFX_SLOT_WASH;
+    if (n == 5 && !memcmp(s, "noise", 5)) return CFX_SLOT_NOISE;
+    if (n == 6 && !memcmp(s, "filter", 6)) return CFX_SLOT_FILTER;
+    if (n == 6 && !memcmp(s, "reverb", 6)) return CFX_SLOT_REVERB;
+    if (n == 3 && !memcmp(s, "all", 3)) return CFX_SLOT_ALL;
+    return CFX_SLOT_ALL;
 }
-static void test_autogate_threads(void)
+static int old_cfx_slot_matches(int slot, int type)
 {
     if (type == CFX_TYPE_NONE) return 0;
     if (type == CFX_TYPE_UNKNOWN) return 1;
@@ -1275,11 +1279,15 @@ static void cfx_sim_block(struct cfx_sim *c, float *l, float *r, unsigned frames
             (void)sc_pfx_process(&c->dsp, l, r, frames, c->dsp.mode, 0.85f, 0.5f, 0.0f);
             if (c->dsp.wet == 0.0f && !c->dsp.fade) sc_pfx_instance_reset(&c->dsp);
         }
+        return;
     }
+    float param = (style == SC_PFX_FILTER || style == SC_PFX_DUB_ECHO || style == SC_PFX_SPACE) ? 0.5f : 0.72f + 0.24f * 0.7f;
+    (void)sc_pfx_process(&c->dsp, l, r, frames, style, 0.85f, param, 1.0f);
 }
 
-/* Flanger makeup must never latch +Inf/NaN into m->wet when a finite huge sample overflows x*x. */
-static void test_flanger_makeup_nan_latch(void)
+static struct cfx_sim cfx_ch[3];
+
+static void test_color_fx_two_channels(void)
 {
     /* Per Sweep FX, channel 1 on Filter, channel 2 on Dub Echo, at the same time: filter=filter, echo=dub_echo
      * (the global Spiral is ignored). */
@@ -1308,17 +1316,14 @@ static void test_flanger_makeup_nan_latch(void)
         }
         for (unsigned k = 0; k < 3; k++) sc_pfx_instance_prepare(&cfx_ch[k].dsp);
     }
-    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet));
-    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].dry));
-    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].gain));
-    /* Normal dipped audio afterwards must still converge makeup gain (not permanently frozen at 1.0). */
-    for (int k = 0; k < 1500; k++) flanger_block(&fx, l, r, B, 0.6f, &t);
-    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet) && sc_dsp_state()->makeup[0].wet > 0.0f);
-    CHECK(sc_dsp_state()->makeup[0].gain > 1.55f && sc_dsp_state()->makeup[0].gain <= SC_DSP_MAKEUP_MAX);
+    CHECK(cfx_ch[0].dsp.mode == SC_PFX_FILTER && cfx_ch[1].dsp.mode == SC_PFX_DUB_ECHO);
+    CHECK(same_as_alone);                 /* channel 1 does not leak into channel 2 */
+    CHECK(energy2 > 0 && diff12 > 0.05 * energy2); /* and the two channels really play different styles */
 }
 
-/* Cached SC_PFX_FILTER coefficients stay accurate across stationary knobs, sweeps, and LPF<->HPF flips. */
-static void test_pioneer_filter_cache(void)
+/* Per Sweep FX: a channel's Sweep FX button changes while its knob is turned: the style it plays follows, with the
+ * bank crossfade and ring-down of a style change, and no click. Filter -> Echo -> Wash -> Noise(off) -> Filter -> None. */
+static void test_color_fx_type_switch(void)
 {
     unsigned w = 0;
     w = cfx_override_line(w, "pioneer_fx_filter=filter\n");
@@ -1344,6 +1349,156 @@ static void test_pioneer_filter_cache(void)
                 if (a > max_peak) max_peak = a;
                 if (t > N || i > 0) { float st = fabsf(l[i] - prev); if (st > max_step) max_step = st; }
                 prev = l[i];
+            }
+            sc_pfx_instance_prepare(&c->dsp); /* the worker, between blocks */
+        }
+        if (style) CHECK(c->dsp.mode == style); /* the new button's style took over */
+    }
+    CHECK(!c->dsp.current);                 /* back on None: bank handed back */
+    CHECK(max_peak <= 1.0f);
+    /* the sine alone moves 0.018 per sample; without the bank crossfade a switch jumps by about 0.22 */
+    CHECK(max_step < 0.05f);
+    if (max_step >= 0.05f) fprintf(stderr, "type switch max step %.4f\n", max_step);
+}
+
+/* Concurrent AutoGate registration: 8 threads claim distinct slots without clobbering each other. */
+struct autogate_thr_arg {
+    unsigned char gate[0x300];
+    pthread_barrier_t *bar;
+};
+static void *autogate_worker(void *p)
+{
+    struct autogate_thr_arg *a = (struct autogate_thr_arg *)p;
+    set_phase(a->gate, 0.75f);
+    pthread_barrier_wait(a->bar);
+    sc_dsp_autogate_pre_process(a->gate, 128);
+    return NULL;
+}
+static void test_autogate_threads(void)
+{
+    static struct autogate_thr_arg args[SC_DSP_AUTOGATE_SLOTS];
+    pthread_t th[SC_DSP_AUTOGATE_SLOTS];
+    pthread_barrier_t bar;
+    for (int round = 0; round < 16; round++) {
+        memset(sc_dsp_state(), 0, sizeof *sc_dsp_state());
+        CHECK(pthread_barrier_init(&bar, NULL, SC_DSP_AUTOGATE_SLOTS) == 0);
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
+            args[i].bar = &bar;
+            CHECK(pthread_create(&th[i], NULL, autogate_worker, &args[i]) == 0);
+        }
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++)
+            CHECK(pthread_join(th[i], NULL) == 0);
+        CHECK(pthread_barrier_destroy(&bar) == 0);
+        /* Every single instance must keep its phase on first sight and be tracked in a unique slot. */
+        sc_dsp_fx_mark_transition(NULL, SC_DSP_FX_TRANSITION_SWITCH);
+        for (int i = 0; i < SC_DSP_AUTOGATE_SLOTS; i++) {
+            CHECK(phase_of(args[i].gate) == 0.75f);
+            sc_dsp_autogate_pre_process(args[i].gate, 128);
+            CHECK(phase_of(args[i].gate) == 0.0f);
+        }
+    }
+}
+
+/* Flanger makeup must never latch +Inf/NaN into m->wet when a finite huge sample overflows x*x. */
+static void test_flanger_makeup_nan_latch(void)
+{
+    enum { B = 128 };
+    static float l[B], r[B];
+    float *buf[2] = {l, r};
+    static char fx;
+    uint32_t t = 0;
+    memset(sc_dsp_state(), 0, sizeof *sc_dsp_state());
+    /* Inject a finite extreme block (1e20f -> x*x == +Inf in sc_dsp_block_energy). */
+    for (uint32_t i = 0; i < B; i++) l[i] = r[i] = 1.0e20f;
+    sc_dsp_makeup_apply(&fx, buf, B, 0.05f);
+    for (uint32_t i = 0; i < B; i++) {
+        CHECK(sc_dsp_finite_f32(l[i]) && fabsf(l[i]) <= SC_DSP_SWEEP_SAMPLE_LIMIT);
+        CHECK(sc_dsp_finite_f32(r[i]) && fabsf(r[i]) <= SC_DSP_SWEEP_SAMPLE_LIMIT);
+    }
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet));
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].dry));
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].gain));
+    /* Bad energy must not update the detector or bypass the audio ceiling. */
+    l[0] = 2.0f * SC_DSP_SWEEP_SAMPLE_LIMIT;
+    r[B - 1] = -l[0];
+    sc_dsp_makeup_apply(&fx, buf, B, -1.0f);
+    CHECK(l[0] == SC_DSP_SWEEP_SAMPLE_LIMIT && r[B - 1] == -SC_DSP_SWEEP_SAMPLE_LIMIT);
+    CHECK(sc_dsp_state()->makeup[0].dry == 0.0f && sc_dsp_state()->makeup[0].wet == 0.0f);
+    /* Normal dipped audio afterwards must still converge makeup gain (not permanently frozen at 1.0). */
+    for (int k = 0; k < 1500; k++) flanger_block(&fx, l, r, B, 0.6f, &t);
+    CHECK(sc_dsp_finite_f32(sc_dsp_state()->makeup[0].wet) && sc_dsp_state()->makeup[0].wet > 0.0f);
+    CHECK(sc_dsp_state()->makeup[0].gain > 1.55f && sc_dsp_state()->makeup[0].gain <= SC_DSP_MAKEUP_MAX);
+}
+
+/* Cached SC_PFX_FILTER coefficients stay accurate across stationary knobs, sweeps, and LPF<->HPF flips. */
+static void test_pioneer_filter_cache(void)
+{
+    static struct sc_pioneer_fx fx;
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1;
+    fx.parameter = fx.param_ahead = 0.5f;
+    /* LPF (time = 0.1) passes 100 Hz, attenuates 8 kHz. */
+    fx.time = fx.time_ahead = 0.1f;
+    double low_e = 0.0, high_e = 0.0;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 100.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) low_e += (double)l * l;
+    }
+    memset(&fx, 0, sizeof fx);
+    fx.controlled = 1; fx.parameter = fx.param_ahead = 0.5f; fx.time = fx.time_ahead = 0.1f;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 8000.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) high_e += (double)l * l;
+    }
+    CHECK(low_e > high_e * 20.0);
+    /* The next coefficient block follows an LPF -> HPF flip on the same instance. */
+    fx.time = fx.time_ahead = 0.9f;
+    double hp_low_e = 0.0, hp_high_e = 0.0;
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 100.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) hp_low_e += (double)l * l;
+    }
+    for (unsigned n = 0; n < 4096; n++) {
+        float l = 0.3f * sinf(6.2831853f * 8000.0f * (float)n / 48000.0f), r = l;
+        sc_pioneer_fx_planar(&fx, &l, &r, 1, SC_PFX_FILTER);
+        if (n >= 1024) hp_high_e += (double)l * l;
+    }
+    CHECK(hp_high_e > hp_low_e * 20.0);
+}
+
+/* Crush, Low Cut Echo, Mobius Saw, and Pitch parsing, audio character, NaN immunity, and mono safety. */
+static void test_pioneer_extended_fx(void)
+{
+    CHECK(sc_cfx_style_parse("jet") == SC_PFX_FLANGER);
+    CHECK(sc_cfx_style_parse("crush") == SC_PFX_CRUSH);
+    CHECK(sc_cfx_style_parse("low_cut_echo") == SC_PFX_LOW_CUT_ECHO);
+    CHECK(sc_cfx_style_parse("mobius_saw") == SC_PFX_MOBIUS_SAW);
+    CHECK(sc_cfx_style_parse("pitch") == SC_PFX_PITCH);
+    CHECK(sc_cfx_style_parse("flanger") == SC_PFX_OFF);
+
+    static struct sc_pioneer_fx fx;
+    static const int ext_modes[] = { SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO, SC_PFX_MOBIUS_SAW, SC_PFX_PITCH };
+    for (unsigned mi = 0; mi < 4; ++mi) {
+        int mode = ext_modes[mi];
+        memset(&fx, 0, sizeof fx);
+        fx.controlled = 1;
+        fx.time = 0.8f;
+        fx.parameter = 0.6f;
+        float bl[256], br[256];
+        double energy = 0.0;
+        for (int b = 0; b < 16; ++b) {
+            for (int i = 0; i < 256; ++i) {
+                float s = 0.4f * sinf(6.2831853f * 440.0f * (float)(b * 256 + i) / 48000.0f);
+                bl[i] = s; br[i] = -s;
+            }
+            sc_pioneer_fx_planar(&fx, bl, br, 256, mode);
+            for (int i = 0; i < 256; ++i) {
+                CHECK(isfinite(bl[i]) && isfinite(br[i]));
+                CHECK(fabsf(bl[i]) <= 4.0f && fabsf(br[i]) <= 4.0f);
+                energy += (double)(bl[i] * bl[i] + br[i] * br[i]);
             }
         }
         CHECK(energy > 0.5);
@@ -1390,7 +1545,7 @@ static void test_pioneer_filter_cache(void)
     unsigned zc_down = 0, zc_up = 0;
     for (int up = 0; up < 2; ++up) {
         memset(&fx, 0, sizeof fx);
-        fx.controlled = 1; fx.time = up ? 1.0f : 0.0f; fx.parameter = 0.5f;
+        fx.controlled = 1; fx.time = up ? 1.0f : 0.0f; fx.parameter = fx.param_ahead = 0.5f;
         float prev = 0.0f;
         for (unsigned n = 0; n < 24000; ++n) {
             float l = 0.5f * sinf(6.2831853f * 440.0f * (float)n / 48000.0f), r = l;
@@ -1428,6 +1583,9 @@ int main(void)
     test_pioneer_filter_cache();
     test_pioneer_extended_fx();
     test_slip_roll_seam();
+    test_color_fx_route();
+    test_color_fx_two_channels();
+    test_color_fx_type_switch();
     if (failures) {
         fprintf(stderr, "%d check(s) failed\n", failures);
         return EXIT_FAILURE;

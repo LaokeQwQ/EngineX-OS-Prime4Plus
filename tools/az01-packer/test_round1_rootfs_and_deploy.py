@@ -181,11 +181,19 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
                 self.assertEqual((gpu / 'min_freq').read_text().strip(), str(gpu_min))
                 self.assertEqual((root / 'state').read_text().strip(), state)
 
+            # Deliberately unordered OPPs: choose the lowest supported clock
+            # at/above the floor, without spawning tr | sort | awk.
+            (gpu / 'available_frequencies').write_text('600000000 100000000 400000000 200000000 300000000\n')
             # 1. Default balanced (and invalid values fall back to balanced).
             (ui_dir / 'settings.conf').write_text('perf_profile=bogus\n')
             run_tune()
             check(1200000, 50, 10, 300000000, 'mains:balanced:none:cool')
 
+            # A same-source transition is clock-only. The first run applied
+            # the full profile; unrelated sysctls must not be rewritten.
+            vm = proc_root / 'sys/vm/swappiness'
+            vm.parent.mkdir(parents=True, exist_ok=True)
+            vm.write_text('77\n')
             # 2. Switch to cool via --if-changed.
             (ui_dir / 'settings.conf').write_text('perf_profile=cool\n')
             run_tune('--if-changed')
@@ -228,6 +236,37 @@ class Round1RootfsAndDeployTests(unittest.TestCase):
             (ui_dir / 'settings.conf').write_text('perf_profile=balanced\nauto_sched=0\n')
             run_tune('--if-changed')
             check(1200000, 50, 10, 300000000, 'mains:balanced:none:cool')
+            self.assertEqual(vm.read_text(), '77\n')
+
+            # 8. Governor, manual profile and hot tier outrank each other
+            # explicitly. Disabled or overridden auto tiers may not leak in.
+            (root / 'sched-mode').write_text('boost\n')
+            (ui_dir / 'settings.conf').write_text('performance_mode=ultra\nperf_profile=  cool   # manual\n')
+            run_tune('--if-changed')
+            check(816000, 65, 8, 200000000, 'mains:cool:none:cool:ultra:dyn:none')
+            (ui_dir / 'settings.conf').write_text('performance_mode=ultra\nperf_profile=balanced\n')
+            run_tune('--if-changed')
+            self.assertEqual((gpu / 'governor').read_text().strip(), 'performance')
+            (root / 'sched-mode').write_text('thermal\n')
+            run_tune('--if-changed')
+            check(816000, 65, 8, 200000000, 'mains:balanced:thermal:cool:ultra:dyn:none')
+
+            # 9. Unplugging must still run full tuning and suppress Ultra
+            # and boost; plugging back in reapplies the mains profile.
+            ps = sys_root / 'class/power_supply/bat'
+            ps.mkdir(parents=True)
+            (ps / 'type').write_text('Battery\n')
+            (ps / 'status').write_text('Discharging\n')
+            (root / 'sched-mode').write_text('boost\n')
+            run_tune('--if-changed')
+            check(816000, 80, 2, 100000000, 'battery:cool:ultra:dyn:none')
+            self.assertEqual(vm.read_text(), '10\n')
+            vm.write_text('77\n')
+            (ps / 'status').write_text('Charging\n')
+            (ui_dir / 'settings.conf').write_text('perf_profile=balanced\nauto_sched=1\n')
+            run_tune('--if-changed')
+            check(1416000, 35, 15, 400000000, 'mains:balanced:boost:cool')
+            self.assertEqual(vm.read_text(), '10\n')
 
     def _sdhs_setup(self, root: Path):
         for sub in ('sys/class/mmc_host/mmc1/device', 'sys/bus/mmc/devices/mmc1:aaaa/block/mmcblk1',
@@ -830,7 +869,7 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
                 f'watch_sys="{sys_root}"\n'
                 f'{fn_sys}\n{fn_therm}\n'
                 'st=""\n'
-                'for t in 70000 82000 83000 80000 86000 81000 80000 78000 83000 79000; do\n'
+                'for t in 70000 81999 82000 83000 80000 84999 85000 86000 81000 80000 78000 83000 79000; do\n'
                 f'  printf "%s\\n" "$t" > "{z1}/temp"\n'
                 '  read_thermal_state_var st "$st"\n'
                 '  printf "%s:%s " "$t" "$st"\n'
@@ -840,7 +879,7 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(
                 r.stdout.strip(),
-                '70000:cool 82000:cool 83000:warm 80000:warm 86000:hot 81000:hot 80000:warm 78000:cool 83000:warm 79000:cool',
+                '70000:cool 81999:cool 82000:warm 83000:warm 80000:warm 84999:warm 85000:hot 86000:hot 81000:hot 80000:warm 78000:cool 83000:warm 79000:cool',
             )
 
             # 2. Live engine-ui-guard watch + real enginex-perf-tune in performance mode:
@@ -997,7 +1036,8 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             # VM, FS, and network sysctl knobs.
             for rel in (
                 'sys/vm/swappiness', 'sys/vm/vfs_cache_pressure', 'sys/vm/dirty_background_ratio',
-                'sys/vm/dirty_ratio', 'sys/vm/min_free_kbytes', 'sys/vm/watermark_scale_factor',
+                'sys/vm/dirty_ratio', 'sys/vm/dirty_bytes', 'sys/vm/dirty_background_bytes',
+                'sys/vm/min_free_kbytes', 'sys/vm/watermark_scale_factor',
                 'sys/vm/dirty_writeback_centisecs', 'sys/vm/dirty_expire_centisecs', 'sys/fs/file-max',
                 'sys/net/core/rmem_max', 'sys/net/core/wmem_max', 'sys/net/core/netdev_max_backlog',
                 'sys/net/core/optmem_max', 'sys/net/core/default_qdisc',
@@ -1062,8 +1102,11 @@ sh "$repo/deploy/relay-host/install.sh" "$tmp/relay" >/dev/null
             expected_proc = {
                 'sys/vm/swappiness': '10',
                 'sys/vm/vfs_cache_pressure': '50',
-                'sys/vm/dirty_background_ratio': '5',
-                'sys/vm/dirty_ratio': '15',
+                # A ratio write would silently turn off the upstream byte caps.
+                'sys/vm/dirty_background_ratio': '99',
+                'sys/vm/dirty_ratio': '99',
+                'sys/vm/dirty_background_bytes': '51200',
+                'sys/vm/dirty_bytes': '16777216',
                 'sys/vm/min_free_kbytes': '32768',
                 'sys/vm/watermark_scale_factor': '100',
                 'sys/vm/dirty_writeback_centisecs': '200',

@@ -111,6 +111,14 @@ static float *out[8], *pair[2] = {buffers[0], buffers[1]};
 static unsigned char sender_self[128], owner[0x400], handler[64], event[64];
 static unsigned long long clock_ns = 1;
 static unsigned phase;
+/* The qemu-arm CI lane checks the same paths and forbidden calls. Its guest
+ * clock includes the emulator and JIT, so only wall-clock limits require a
+ * native runner. Never infer emulation from the target architecture alone. */
+#if defined(__arm__) && defined(ENGINEX_RT_EMULATED) && ENGINEX_RT_EMULATED
+enum { RT_NATIVE_TIMING = 0 };
+#else
+enum { RT_NATIVE_TIMING = 1 };
+#endif
 static int trip; /* selftest: make one banned call inside an audio block */
 /* BH-O55-6: a ChannelDJFx whose effects the FX event hooks can name (their mapping walks them). */
 static _Alignas(16) unsigned char fx_channel[0x400], fx_lane[0x40], fx_effect[3][0x400], fx_handler[64], fx_event[64];
@@ -139,11 +147,7 @@ static void fx_channel_init(void) {
 static int px_owner, px_effect; /* #195: an FX unit whose selector plays the Jet Flanger */
 static int px_effect2;          /* #502: the carrier of `owner`, the event hooks' bound object */
 #endif
-#if UINTPTR_MAX == UINT64_MAX
-static struct { char head0[0x40]; const char *type_ptr; size_t type_len; char head1[0x10]; void *node, *spare; } cfx_control;
-#else
-static struct { char head0[0x20]; const char *type_ptr; uint32_t type_len; char head1[0x10]; void *node, *spare; } cfx_control;
-#endif
+static struct { char head[sizeof(void *) == 8 ? 0x60 : 0x38]; void *node, *spare; } cfx_control; /* a SweepFxControl and its two nodes */
 static char cfx_nodes[2];
 static float cfx_peak;
 static unsigned char ls_rt_sas[0x400];
@@ -894,7 +898,9 @@ static void audio_block(int channels, int frames) {
     hook_dub_echo(owner, pair, pair, (uint32_t)frames);
     hook_wash(owner, pair, pair, (uint32_t)frames);
     hook_flanger(owner, pair, pair, (uint32_t)frames);
+#if !defined(__aarch64__)
     hook_flanger(&px_effect, pair, (float *const *)2, (uint32_t)frames);
+#endif
     hook_cfx_process(cfx_nodes, 2, pair, 2, pair, frames, NULL, NULL);
     hook_cfx_process(cfx_nodes + 1, 2, pair, 2, pair, frames, NULL, NULL);
     rt_live_deck(frames);
@@ -1039,12 +1045,18 @@ int main(int argc, char **argv) {
     dsp_originals[DSP_MASTER] = (void *)fake_master;
     fx_channel_init();
     /* A MemberFunctionHandler bound to `owner` (dsp_bound_owner), and a finite event for every hook. */
-    uint32_t bound = (uint32_t)(uintptr_t)owner;
-    memcpy(handler + 0x0c, &bound, sizeof bound);
+    void *bound = owner;
+    memcpy(handler + (sizeof(void *) == 8 ? 24 : 0x0c), &bound, sizeof bound);
     const double one = 1.0;
     const float half = 0.5f;
+#if defined(__aarch64__)
+    memcpy(event + 0x10, &one, sizeof one);
+    memcpy(event + 0x18, &half, sizeof half);
+    memcpy(event + 0x30, &half, sizeof half);
+#else
     memcpy(event + 0x08, &one, sizeof one);
     memcpy(event + 0x20, &half, sizeof half);
+#endif
     hook_test_clock = fake_clock;
     bt_send_orig = fake_sender;
     am_feed = &rt_am_feed;
@@ -1065,6 +1077,9 @@ int main(int argc, char **argv) {
     }
     assert(sc_tap_memory(&live_tap));
     live_tap.on = 1;
+    static struct sc_tap4_shm rt_tap4;
+    rt_tap4.armed = 1;
+    live_tap4 = &rt_tap4;
     hook_test_engine = 1;
     static char product_path[] = "/tmp/enginex-test-rt-product";
     FILE *product = fopen(product_path, "w");
@@ -1093,8 +1108,8 @@ int main(int argc, char **argv) {
     jog_nudge_max_mode = SC_JOG_MAX_150;
     alsa_pcm_record_dac(&rt_alsa_pcm, "hw:0", 96000u, 4u, SC_PHONO_FMT_S32_LE, 32u, 3, 1);
     for (int i = 0; i < MAX_FRAMES * 4; i++)
-        rt_alsa_buf[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
-    assert(sc_pfx_routes_init());
+        rt_phono_pcm[i] = ((int32_t)(0.4f * wave[(unsigned)i & (WAVE - 1)] * 2147483647.5)) | 1;
+#if !defined(__aarch64__)
     fx_selector_supported = 1;
     sc_pfx_select(0, SC_PFX_FLANGER);
     assert(sc_pfx_bind(0, &px_owner, &px_effect));
@@ -1107,6 +1122,7 @@ int main(int argc, char **argv) {
     hook_fx_switch(NULL, event);
     assert(__atomic_load_n(&sc_pfx_routes[0].native_override, __ATOMIC_ACQUIRE) == 1);
     sc_pfx_instance_prepare(&sc_pfx_routes[0].dsp); /* the worker's part as well */
+#endif
     cfx_value_original = (void *)fake_cfx_value;
     cfx_process_original = (void *)fake_cfx_process;
     cfx_control.node = cfx_nodes; cfx_control.spare = cfx_nodes + 1;
@@ -1158,9 +1174,9 @@ int main(int argc, char **argv) {
 #endif
 
     static const int sizes[] = {64, 225, 256, MAX_FRAMES};
-    enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 2, BLOCKS = 700, PASSES = 4 };
+    enum { SIZES = sizeof sizes / sizeof *sizes, LAYOUTS = 3, BLOCKS = 700, PASSES = 4 };
     static unsigned long long best[SIZES][LAYOUTS][BLOCKS];
-    unsigned misses = 0, blocks = 0;
+    unsigned misses = 0, blocks = 0, bt_rates_seen = 0;
     unsigned long long worst = 0, worst_budget = 1;
     event_calls = 0;
     /* Pass 0 makes the state resident, as Engine's locked memory is on a deck; the others are timed. */
@@ -1171,8 +1187,9 @@ int main(int argc, char **argv) {
     __atomic_store_n(&tg_level, 0, __ATOMIC_RELAXED);
     for (int pass = 0; pass < PASSES; pass++)
         for (unsigned n = 0; n < SIZES; n++)
-            for (int layout = 0; layout < LAYOUTS; layout++) { /* 4 outputs, 8 outputs (PRIME 4+ Master/Booth/Zone/Cue) */
-                int frames = sizes[n], channels = layout == 1 ? 8 : 4;
+            for (int layout = 0; layout < LAYOUTS; layout++) { /* a player, a player in the four-deck layout, eight outputs */
+                int frames = sizes[n], channels = layout == 2 ? 8 : 4;
+                four_deck_pad_on = layout == 1;
                 unsigned long long budget = (unsigned long long)frames * 1000000000ull / 96000ull;
                 for (unsigned block = 0; block < BLOCKS; block++) { /* over 1 s at 48 kHz: the Bluetooth rate is measured */
                     static const float tg_gains[] = {0.5f, 0.8f, 1.2f, 1.0f};
@@ -1181,6 +1198,11 @@ int main(int argc, char **argv) {
                     __atomic_store_n(&tg_player_target_bits[block & 3u], tg_bits, __ATOMIC_RELAXED);
                     __atomic_store_n(&tg_level, (block & 1u) ? 0 : SC_TG_OFF, __ATOMIC_RELAXED);
                     __atomic_store_n(&pfx_time_ms, block / 48 % 2 ? 10u : 0u, __ATOMIC_RELEASE);
+                    __atomic_store_n(&phono_mode[0], (int)((block / 32) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
+                    __atomic_store_n(&phono_mode[1], (int)(((block / 64) + 2u) % SC_PHONO_MODE_COUNT), __ATOMIC_RELAXED);
+                    static const unsigned rates[] = {44100, 16000, 32000};
+                    unsigned rate = rates[block / 64 % 3];
+                    __atomic_store_n(&stream_rate, rate, __ATOMIC_RELAXED);
                     __atomic_add_fetch(&bt_encodes, 1, __ATOMIC_RELEASE); /* the speaker's encoder ran */
                     clock_ns += (unsigned long long)frames * 1000000000ull / 48000ull;
                     phase += (unsigned)frames;
@@ -1219,6 +1241,7 @@ int main(int argc, char **argv) {
                     unsigned long long start = now_ns();
                     audio_block(channels, frames);
                     unsigned long long elapsed = now_ns() - start, *least = &best[n][layout][block];
+                    if (bt_rate == rate) bt_rates_seen |= 1u << (block / 64 % 3);
                     if (cfx_channels[0].dsp.wet > cfx_peak) cfx_peak = cfx_channels[0].dsp.wet;
                     if (cfxn[0].g > cfx_peak) cfx_peak = cfxn[0].g;
                     if (pass && (pass == 1 || elapsed < *least)) *least = elapsed;
@@ -1309,7 +1332,7 @@ int main(int argc, char **argv) {
             if (rc_best[block] > rc_budget) rc_misses++;
             if (rc_best[block] > rc_worst) rc_worst = rc_best[block];
         }
-        assert(rc_misses == 0);
+        if (RT_NATIVE_TIMING) assert(rc_misses == 0);
         assert(cfx_channels[0].dsp.current && cfx_channels[0].dsp.mode == SC_PFX_SPACE && cfx_channels[0].dsp.wet > 0.5f); /* it really played */
         assert(cfx_channels[0].dsp.rate == 0 && cfx_channels[0].dsp.rate_use == 0 && cfx_channels[0].dsp.duck == 0.0f);
         printf("rt-callback classic Color FX rate changes: blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu\n", (unsigned)RC_BLOCKS, rc_misses, rc_worst, rc_budget);
@@ -1354,7 +1377,7 @@ int main(int argc, char **argv) {
             if (rc_best[block] > rc_budget) rc_misses++;
             if (rc_best[block] > rc_worst) rc_worst = rc_best[block];
         }
-        assert(rc_misses == 0);
+        if (RT_NATIVE_TIMING) assert(rc_misses == 0);
         assert(cfxn[0].live && cfxn[0].bank[cfxn[0].live - 1].effect == CFX_SPACE);
         assert(cfxn[0].bank[cfxn[0].live - 1].rate == 44100u);
         assert(!cfx_channels[0].dsp.current);
@@ -1388,11 +1411,11 @@ int main(int argc, char **argv) {
             }
             printf("rt-callback key lock on four records, %d channels each: %llu ns of a block of %llu ns (%.2f %%), without the filter %llu ns\n", channels, best_ns, FRAMES * 1000000000ull / 44100ull,
                    100.0 * (double)best_ns / (FRAMES * 1e9 / 44100.0), engine_ns);
-            assert(best_ns * 12 < FRAMES * 1000000000ull / 44100ull); /* a unit's core is 3.2 times slower: a quarter of a block there at the most */
+            if (RT_NATIVE_TIMING) assert(best_ns * 12 < FRAMES * 1000000000ull / 44100ull); /* a unit's core is 3.2 times slower: a quarter of a block there at the most */
         }
         dvs_keys = 0;
     }
     printf("rt-callback blocks=%u misses=%u worst_ns=%llu of budget_ns=%llu banned=%u %s\n", blocks, misses, worst, worst_budget, banned, banned_name);
     if (trip) return banned && !strcmp(banned_name, "usleep") ? EXIT_SUCCESS : EXIT_FAILURE;
-    return banned || misses ? EXIT_FAILURE : EXIT_SUCCESS;
+    return banned || (RT_NATIVE_TIMING && misses) ? EXIT_FAILURE : EXIT_SUCCESS;
 }

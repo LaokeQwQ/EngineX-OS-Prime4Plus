@@ -139,6 +139,25 @@ static int sc_shadow_regrid_path(const char *path, char *out, size_t cap, const 
     return (size_t)snprintf(out, cap, "%s%s", path, suffix) < cap;
 }
 
+static int sc_shadow_split_parent(const char *path, int *dirfd_out, const char **name_out) {
+    if (!path || !dirfd_out || !name_out) return 0;
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path || !slash[1]) return 0;
+    size_t dlen = (size_t)(slash - path);
+    char dir[640];
+    if (dlen >= sizeof dir) return 0;
+    memcpy(dir, path, dlen);
+    dir[dlen] = '\0';
+    int fd;
+    do {
+        fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return 0;
+    *dirfd_out = fd;
+    *name_out = slash + 1;
+    return 1;
+}
+
 // The source Engine's RGB overview of the copy's track, as Engine stores it (pkg/webui writeShadowRGB).
 #define SC_SHADOW_RGB ".rgbz"
 #define SC_SHADOW_RGB_MAX (1 << 20)
@@ -261,17 +280,15 @@ static int sc_shadow_regrid_arm(const char *path) {
     if (!sc_shadow_regrid_path(path, src, sizeof src, ".perf.regrid") ||
         !sc_shadow_regrid_path(path, dst, sizeof dst, ".perf.regrid.run")) return 0;
     if (!sc_shadow_perf_valid(path)) return 0;
-    int src_dir = -1, dst_dir = -1;
-    const char *src_name = NULL, *dst_name = NULL;
-    if (!sc_shadow_split_parent(src, &src_dir, &src_name)) return 0;
-    if (!sc_shadow_split_parent(dst, &dst_dir, &dst_name)) {
-        close(src_dir);
-        return 0;
-    }
-    int ok = !fstatat(src_dir, src_name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
-             !renameat(src_dir, src_name, dst_dir, dst_name);
-    close(dst_dir);
-    close(src_dir);
+    int dirfd = -1;
+    const char *name = NULL;
+    if (!sc_shadow_split_parent(src, &dirfd, &name)) return 0;
+    // The two names differ only by suffix. Pin the directory once so the
+    // source and destination still refer to the same parent after a move.
+    const char *run = dst + (name - src);
+    int ok = !fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) &&
+             !renameat(dirfd, name, dirfd, run);
+    close(dirfd);
     return ok;
 }
 
@@ -371,7 +388,10 @@ static void sc_shadow_filled_put(long long id, const char *db, const char *path,
 }
 
 static unsigned char *sc_shadow_read(const char *path, size_t max, size_t *size) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd;
+    do {
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0) return NULL;
     struct stat st;
     unsigned char *b = NULL;
@@ -380,6 +400,7 @@ static unsigned char *sc_shadow_read(const char *path, size_t max, size_t *size)
         *size = (size_t)st.st_size;
         while (at < *size) {
             ssize_t got = read(fd, b + at, *size - at);
+            if (got < 0 && errno == EINTR) continue;
             if (got <= 0) break;
             at += (size_t)got;
         }

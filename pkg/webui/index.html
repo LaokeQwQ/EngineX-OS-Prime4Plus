@@ -82,6 +82,20 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 @media(min-width:1000px){.card .rooth{display:none}.fold .sub[data-i18n]:not([id]){display:block}.only .ex{cursor:default}.only .ex::after{display:none}}
 @media(max-height:560px) and (min-width:1000px){.phoneqr{display:none}}
 @media(prefers-reduced-motion:no-preference){.rdy .rib div,.rdy .fan div{transition:border-width .28s cubic-bezier(.3,.8,.3,1),border-radius .28s cubic-bezier(.3,.8,.3,1)}}@media(prefers-reduced-motion:reduce){*,::before,::after{transition:none!important}}
+/* PRIME 4+ cards use the console's active stripe and day/night palette. */
+.health-strip,.net-pills{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;font-variant-numeric:tabular-nums}
+.pill.badge{padding:6px 12px;border:1px solid var(--edge);border-radius:99px;background:var(--s);font-size:14px}.pill.badge.warn{background:var(--c2);color:var(--ink);border-color:transparent}.pill.badge.warn .dot{background:currentColor}
+#themeCard,#netDiagCard{display:grid;gap:3px;border-radius:18px 18px 40px 18px;overflow:hidden}
+.cfx-wrap{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px}.cfx-head,.range-row,.crop-head,.crop-foot{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.range-row input[type=range]{flex:1 1 115px;min-width:0}.range-row output{font:14px var(--mono)}
+.skin-grid,.color-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(140px,100%),1fr));gap:8px}
+.skin-btn,.color-cell{display:flex;padding:10px;border-radius:12px;background:var(--s2);gap:8px;min-width:0}.skin-btn{flex-direction:column;justify-content:space-between;border:2px solid transparent}.skin-btn.on{border-color:var(--a)}.skin-btn.art{color:#fff;min-height:84px;background-size:cover;background-position:center;text-shadow:0 1px 3px #000}
+.swatches{display:flex;gap:5px}.swatches i{width:16px;height:16px;border-radius:4px;border:1px solid var(--edge)}
+#themeStudioBox summary{min-height:44px;cursor:pointer;font-weight:600;padding:12px 0}.color-cell{align-items:center;justify-content:space-between}.color-cell label{font-size:14px;overflow-wrap:anywhere}.color-cell input[type=color]{flex:none;width:44px;height:44px;padding:2px;cursor:pointer}
+.media-thumb{display:block;width:216px;max-width:100%;aspect-ratio:16/10;border-radius:12px;border:1px solid var(--edge);object-fit:cover}
+#wpCropModal{max-width:760px}.crop-box{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}.crop-head>div{flex:1 1 145px}
+.crop-stage{position:relative;width:100%;aspect-ratio:16/10;border-radius:10px;overflow:hidden;background:#05070c;border:1.5px solid var(--a);cursor:grab;touch-action:none;user-select:none}.crop-stage:active{cursor:grabbing}.crop-stage canvas{display:block;width:100%;height:100%}
+.crop-grid{position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(to right,rgba(255,255,255,.22) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.22) 1px,transparent 1px);background-size:33.333% 33.333%;background-position:33.333% 33.333%;opacity:.55}
 </style>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
 <symbol id="arch" viewBox="0 0 100 104"><g stroke-width="7.4"><path d="M4 104V50a46 46 0 0 1 92 0v54" style="stroke:var(--r1)"/><path d="M13.2 104V50a36.8 36.8 0 0 1 73.6 0v54" style="stroke:var(--r2)"/><path d="M22.4 104V50a27.6 27.6 0 0 1 55.2 0v54" style="stroke:var(--r3);stroke-dasharray:var(--da,none)"/></g></symbol>
@@ -273,7 +287,11 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <select data-chips="two" id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select><small id="perfNote" style="margin:10px 4px 0"></small></section>
  <label class="find"><svg class="i" aria-hidden="true"><use href='#i-find'/></svg><input id="find" type="search" data-i18n-ph="nFind" data-i18n-aria="nFind" autocomplete="off"></label>
  <small id="foundNone" data-i18n="nNothing" style="margin:0 6px 12px" hidden></small>
- <div class="grp" id="groups"><button class="to" type="button" data-go="s-deck.sound"><span><b data-i18n="nSound"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.fx"><span><b data-i18n="nFx"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.stems"><span><b data-i18n="padStems"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.dvs"><span><b data-i18n="nDvs"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.hands"><span><b data-i18n="nHands"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.screen"><span><b data-i18n="nScreen"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.drives"><span><b data-i18n="nDrives"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.share"><span><b data-i18n="nShare"></b><small></small></span></button></div>
+ <div class="grp" id="groups"><button class="to" type="button" data-go="s-deck.sound"><span><b data-i18n="nSound"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.fx"><span><b data-i18n="nFx"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.stems"><span><b data-i18n="padStems"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.dvs"><span><b data-i18n="nDvs"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.hands"><span><b data-i18n="nHands"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.screen"><span><b data-i18n="nScreen"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.drives"><span><b data-i18n="nDrives"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.share"><span><b data-i18n="nShare"></b><small></small></span></button>
+  <button class="to" type="button" data-go="s-deck.thermal"><span><b data-i18n="thermalTitle"></b><small></small></span></button>
+  <button class="to" type="button" data-go="s-deck.theme"><span><b data-i18n="themeTitle"></b><small></small></span></button>
+  <button class="to" type="button" data-go="s-deck.network"><span><b data-i18n="netTitle"></b><small></small></span></button>
+ </div>
  <div class="grp" style="margin-top:16px"><button class="to" type="button" data-go="s-deck.copy"><span><b data-i18n="nCopy"></b></span></button><button class="to" type="button" data-go="s-help"><span><b data-i18n="nSystem"></b><small data-i18n="hfTitle"></small></span></button></div>
  <small id="uiState"></small>
 </div>
@@ -358,6 +376,8 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tDeckBarAction"></b><span class="sub" data-i18n="sDeckBarAction"></span></div><select id="deckBarAction" data-i18n-aria="tDeckBarAction"><option value="slip" data-i18n="deckBarSlip"></option><option value="beatjump" data-i18n="deckBarBeatJump"></option><option value="off" data-i18n="deckBarOff"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tRollHideTriplets"></b><span class="sub" data-i18n="sRollHideTriplets"></span></div><label class="sw"><input type="checkbox" data-toggle="rollHideTriplets"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tKeyShiftPads"></b><span class="sub" data-i18n="sKeyShiftPads"></span></div><label class="sw"><input type="checkbox" data-toggle="keyShiftPads"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tKeyShiftCue"></b><span class="sub" data-i18n="sKeyShiftCue"></span></div><select id="keyShiftCue" data-i18n-aria="tKeyShiftCue"><option value="0" data-i18n="keyShiftCueOff"></option><option value="1">Cue 1</option><option value="2">Cue 2</option><option value="3">Cue 3</option><option value="4">Cue 4</option><option value="5">Cue 5</option><option value="6">Cue 6</option><option value="7">Cue 7</option><option value="8">Cue 8</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot3"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
@@ -368,6 +388,8 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
  <div class="pg" data-pg="screen" data-t="nScreen"><h2 class="pt" data-i18n="nScreen"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="keyboardLayout"></b><span class="sub" data-i18n="keyboardLayoutSub"></span></div><div class="seg" data-seg="keyboardLayout"></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tImeMode"></b><span class="sub" data-i18n="sImeMode"></span></div><div class="seg" data-seg="imeMode"><button data-v="native" data-i18n="imeModeNative"></button><button data-v="zh" data-i18n="imeModeZh"></button></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tImeFuzzy"></b><span class="sub" data-i18n="sImeFuzzy"></span></div><label class="sw"><input type="checkbox" data-toggle="imeFuzzy"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tTapWaveformPreview"></b><span class="sub" data-i18n="sTapWaveformPreview"></span></div><label class="sw"><input type="checkbox" data-toggle="tapWaveformToPreview"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tTrackArrows"></b><span class="sub" data-i18n="sTrackArrows"></span></div><label class="sw"><input type="checkbox" data-toggle="trackArrows"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tSoundSwitchQuickAccess"></b><span class="sub" data-i18n="sSoundSwitchQuickAccess"></span></div><label class="sw"><input type="checkbox" data-toggle="soundSwitchQuickAccess"><span></span></label></div>
@@ -391,12 +413,22 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tStagelinqTimeout"></b><span class="sub" data-i18n="sStagelinqTimeout"></span></div><select id="stagelinqTimeout" data-i18n-aria="tStagelinqTimeout"><option value="5">5 s</option><option value="10">10 s</option><option value="15">15 s</option><option value="20">20 s</option><option value="30">30 s</option></select></div>
  </div><small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="copy" data-t="nCopy"><h2 class="pt" data-i18n="nCopy"></h2><p class="slab" data-i18n="nCopyHow"></p></div>
- <div class="grp" id="elseBox"></div>
+ <div class="pg" data-pg="thermal" data-t="thermalTitle"><h2 class="pt" data-i18n="thermalTitle"></h2>
+<div class="health-strip" id="healthStrip" hidden>
+ <span class="pill badge" id="sataBadge" hidden><span class="dot"></span><span id="sataBadgeTxt"></span></span>
+ <span class="pill badge" id="thermalBadge" hidden><span class="dot"></span><span id="thermalBadgeTxt"></span></span>
+ <span class="pill badge" id="ramBadge" hidden><span class="dot"></span><span id="ramBadgeTxt"></span></span>
+ <span class="pill badge" id="xrunBadge" hidden><span class="dot"></span><span id="xrunBadgeTxt"></span></span>
 </div>
-<div class="grid">
-<div class="col">
+ <div class="set">
+  <div class="setting"><div class="txt"><b data-i18n="tFanMode"></b><span class="sub" data-i18n="sFanMode"></span></div><select id="fanMode" data-i18n-aria="tFanMode"><option value="auto" data-i18n="fanAuto"></option><option value="cool" data-i18n="fanCool"></option><option value="quiet" data-i18n="fanQuiet"></option><option value="max" data-i18n="fanMax"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tPerfProfile"></b><span class="sub" data-i18n="sPerfProfile"></span></div><select id="perfProfile" data-i18n-aria="tPerfProfile"><option value="balanced" data-i18n="perfBalanced"></option><option value="performance" data-i18n="perfPerformance"></option><option value="cool" data-i18n="perfCool"></option></select></div>
+  <div class="setting"><div class="txt"><b data-i18n="tAutoSched"></b><span class="sub" data-i18n="sAutoSched"></span><span class="sub" id="schedStatusVal"></span></div><label class="sw"><input type="checkbox" data-toggle="autoSched"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tAutoGc"></b><span class="sub" data-i18n="sAutoGc"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGc"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tReclaimRam"></b><span class="sub" data-i18n="sReclaimRam"></span><span class="sub" id="memHealthVal"></span></div><button class="btn" id="reclaimBtn" type="button" data-i18n="reclaimBtn"></button></div>
+ </div></div>
+ <div class="pg" data-pg="theme" data-t="themeTitle"><h2 class="pt" data-i18n="themeTitle"></h2>
  <section class="card" id="themeCard">
-  <h3><span data-i18n="themeTitle"></span></h3>
   <div class="setting cfx-wrap">
    <div class="txt"><b data-i18n="themeSkin"></b><span class="sub" data-i18n="themeSkinSub"></span></div>
    <div class="skin-grid" id="skinGrid"></div>
@@ -404,7 +436,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
     <a class="btn primary" id="openSkinEditorBtn" href="/skin-editor" target="_blank" rel="noopener" data-i18n="themeOpenEditor"></a>
    </div>
    <details id="themeStudioBox" style="margin-top:6px">
-    <summary style="cursor:pointer;color:var(--accent);font-size:13.5px;font-weight:600" data-i18n="themeStudioToggle"></summary>
+    <summary style="cursor:pointer;color:var(--tx);font-size:15px;font-weight:600" data-i18n="themeStudioToggle"></summary>
     <div class="color-grid">
      <div class="color-cell"><label for="colBase" data-i18n="themeColBase"></label><input type="color" id="colBase" data-color-key="base01Color" value="#050608"></div>
      <div class="color-cell"><label for="colSurface" data-i18n="themeColSurface"></label><input type="color" id="colSurface" data-color-key="surface01Color" value="#0c0e13"></div>
@@ -426,7 +458,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting cfx-wrap">
    <div class="txt"><b data-i18n="themeWpTitle"></b><span class="sub" data-i18n="themeWpSub"></span><span class="sub" id="wpState"></span></div>
    <img id="wpPreview" class="media-thumb" data-i18n-alt="themeWpAlt" hidden>
-   <div class="range-row"><label for="wpOpacity" class="sub" data-i18n="themeWpOpacity" style="white-space:nowrap"></label><input id="wpOpacity" type="range" min="0" max="90" step="5" value="45" data-i18n-aria="themeWpOpacity"><output id="wpOpacityVal">45%</output></div>
+   <div class="range-row"><label for="wpOpacity" class="sub" data-i18n="themeWpOpacity" style="white-space:nowrap"></label><input id="wpOpacity" type="range" min="0" max="90" step="1" value="72" data-i18n-aria="themeWpOpacity"><output id="wpOpacityVal">72%</output></div>
    <div class="bar">
     <label class="btn" for="wpFile"><span data-i18n="themeWpUpload"></span><input id="wpFile" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden></label>
     <button class="btn" id="wpRemoveBtn" type="button" data-i18n="themeRemove" disabled></button>
@@ -451,10 +483,9 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    </div>
   </div>
  </section>
-</div>
-<div class="col">
+ </div>
+ <div class="pg" data-pg="network" data-t="netTitle"><h2 class="pt" data-i18n="netTitle"></h2>
  <section class="card" id="netDiagCard">
-  <h3><span data-i18n="netTitle"></span></h3>
   <div class="setting cfx-wrap">
    <div class="txt"><b data-i18n="netTcpLabel"></b></div>
    <div class="net-pills">
@@ -466,7 +497,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    <div class="txt"><b data-i18n="netIfacesTitle"></b></div>
    <div id="netIfaces" class="rows"></div>
   </div>
-  <div class="setting"><div class="txt"><b data-i18n="tStageLinqRelay"></b><span class="sub" data-i18n="sStageLinqRelay"></span></div><label class="sw"><input type="checkbox" data-toggle="stageLinqRelay"><span></span></label></div>
+  <div class="setting"><div class="txt"><b data-i18n="tStageLinqRelay"></b><span class="sub" data-i18n="sStageLinqRelay"></span></div><label class="sw"><input type="checkbox" data-toggle="stageLinqRelay" data-i18n-aria="tStageLinqRelay"><span></span></label></div>
   <div class="setting cfx-wrap">
    <div class="txt"><b data-i18n="netSlPeersTitle"></b><span class="sub" id="netSlState"></span></div>
    <div id="netSlPeers" class="rows"></div>
@@ -477,7 +508,8 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    </div>
   </div>
  </section>
-</div>
+ </div>
+ <div class="grp" id="elseBox"></div>
 </div>
 </section>
 
@@ -551,7 +583,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
  <div class="set"><div class="setting"><div class="txt"><b>EngineX OS</b><span class="sub" id="version"></span></div></div><div class="setting"><div class="txt"><b data-i18n="verboseLog"></b><span class="sub" data-i18n="verboseLogSub"></span></div><label class="sw"><input type="checkbox" data-toggle="verboseLog" data-i18n-aria="verboseLog"><span></span></label></div>
  <div class="setting"><div class="txt"><b data-i18n="queueIdle"></b><span class="sub" id="guardTech"></span></div></div>
  <div class="setting"><div class="txt"><b data-i18n="audioXruns"></b><span class="sub" data-i18n="audioXrunsSub"></span><span class="sub" id="audioXrunsVal"></span></div><button class="btn" id="refreshXruns" type="button" data-i18n="refreshXruns"></button></div></div>
- <div class="grp" style="margin-top:16px"><button class="to" type="button" data-go="s-help.backup"><span><b data-i18n="bkTitle"></b><small data-i18n="bkShort"></small></span></button><button class="to" type="button" data-go="s-help.features"><span><b data-i18n="hfTitle"></b><small id="hfShort"></small></span></button><button class="to" type="button" id="gen2Link" data-go="s-help.gen2" hidden><span><b data-i18n="gen2Title"></b></span></button></div>
+ <div class="grp" style="margin-top:16px"><button class="to" type="button" data-go="s-help.updates"><span><b data-i18n="fwTitle"></b><small id="githubRepo"></small></span></button><button class="to" type="button" data-go="s-help.backup"><span><b data-i18n="bkTitle"></b><small data-i18n="bkShort"></small></span></button><button class="to" type="button" data-go="s-help.features"><span><b data-i18n="hfTitle"></b><small id="hfShort"></small></span></button><button class="to" type="button" id="gen2Link" data-go="s-help.gen2" hidden><span><b data-i18n="gen2Title"></b></span></button></div>
 </div>
 <div class="pgs">
  <div class="pg" data-pg="features" data-def="wide" data-t="hfTitle"><h2 class="pt" data-i18n="hfTitle"></h2>
@@ -561,6 +593,14 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <section class="card slab" id="bkCard"><small class="lead" data-i18n="bkHint"></small><div class="bar"><a class="btn primary wide" id="bkSave" href="/api/settings-file" download data-i18n="bkSave"></a></div>
   <div class="bar"><button class="btn wide" id="bkPick" type="button" data-i18n="bkPick"></button><input id="bkFile" type="file" accept=".json,application/json" data-i18n-aria="bkPick" hidden></div>
   <small id="bkState" role="status" style="font-size:16px;font-weight:600;color:var(--tx);margin-top:14px;white-space:pre-line" hidden></small><div class="bar"><button class="btn primary" id="bkLoad" type="button" data-i18n="bkLoad" hidden></button><button class="btn" id="bkUndo" type="button" data-i18n="bkUndo" hidden></button></div></section>
+ </div>
+ <div class="pg" data-pg="updates" data-t="fwTitle"><h2 class="pt" data-i18n="fwTitle"></h2>
+  <div class="set">
+   <div class="setting"><div class="txt"><b data-i18n="fwRepo"></b><span class="sub" id="fwSource"></span></div></div>
+  <div class="setting"><div class="txt"><b data-i18n="tGhMirror"></b><span class="sub" data-i18n="sGhMirror"></span></div><select id="githubMirror" data-chips="two" data-i18n-aria="tGhMirror"><option value="auto" data-i18n="ghMirrorAuto"></option><option value="gh-proxy">GH-Proxy (gh-proxy.org)</option><option value="off" data-i18n="ghMirrorOff"></option></select></div>
+  </div>
+  <div class="bar"><button class="btn primary" id="checkUpdate" type="button" data-i18n="fwCheck"></button><a class="btn" id="releaseLink" target="_blank" rel="noopener noreferrer" data-i18n="fwRelease" hidden></a></div>
+  <small id="updateState" role="status" class="lead end" data-i18n="fwHint"></small>
  </div>
  <div class="pg" data-pg="gen2" data-t="gen2Title"><h2 class="pt" data-i18n="gen2Title"></h2>
   <section class="card slab" id="gen2Card" hidden><small id="gen2State" role="status" style="font-size:16px;font-weight:600;color:var(--tx);margin-bottom:8px"></small><small data-i18n="gen2Hint"></small><div class="bar"><button class="btn primary" id="gen2Unlock" data-i18n="gen2Unlock"></button><button class="btn" id="gen2Uninstall" data-i18n="gen2Uninstall"></button></div></section>
@@ -572,6 +612,20 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 <div id="notice" role="status"></div>
 <dialog id="perfDlg" class="pm" aria-labelledby="perfDlgTitle"><div><h3 id="perfDlgTitle"></h3><p id="perfDlgBody"></p><label id="perfDlgRestartRow"><input type="checkbox" class="ck" id="perfDlgRestart" checked><span data-i18n="perfRestartNow"></span></label><div class="bar"><button class="btn" id="perfDlgNo" data-i18n="perfCancel"></button><button class="btn primary" id="perfDlgYes"></button></div></div></dialog>
 <dialog id="askDlg" aria-labelledby="askT"><div><h3 id="askT"></h3><p id="askP"></p><div class="bar"><button class="btn" id="askNo" type="button"></button><button class="btn primary" id="askYes" type="button"></button></div></div></dialog>
+<dialog id="wpCropModal" aria-labelledby="wpCropTitle">
+ <div class="crop-box">
+  <div class="crop-head">
+   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b id="wpCropTitle" data-i18n="wpCropTitle"></b><span class="pill" id="wpCropDim">1280×800 · 16:10</span></div>
+   <button class="btn" id="wpCropClose" type="button" data-i18n-aria="wpCropCancel">×</button>
+  </div>
+  <div class="crop-stage" id="wpCropStage"><canvas id="wpCropCanvas" width="1280" height="800"></canvas><div class="crop-grid"></div></div>
+  <div class="range-row"><label for="wpCropZoom" class="sub" data-i18n="wpCropZoom" style="white-space:nowrap"></label><input id="wpCropZoom" type="range" min="100" max="300" step="1" value="100"><output id="wpCropZoomVal">100%</output><button class="btn" id="wpCropReset" type="button" data-i18n="wpCropReset"></button></div>
+  <div class="crop-foot">
+   <small data-i18n="wpCropHint"></small>
+   <div style="display:flex;gap:8px"><button class="btn" id="wpCropCancel" type="button" data-i18n="wpCropCancel"></button><button class="btn primary" id="wpCropConfirm" type="button" data-i18n="wpCropConfirm"></button></div>
+  </div>
+ </div>
+</dialog>
 <dialog id="langDlg" aria-labelledby="langT"><div><h3 id="langT" data-i18n="nLanguage"></h3><h4 data-i18n="nThisPage"></h4><div class="langs" role="group" data-i18n-aria="nThisPage"><button data-lang="en">English</button><button data-lang="zh-Hans">简体中文</button><button data-lang="zh-Hant">繁體中文</button><button data-lang="es">Español</button></div><h4 data-i18n="deckLang"></h4><div class="chips two" id="deckLangs"></div><h4 data-i18n="nLight"></h4><div class="chips" role="group" id="lights" data-i18n-aria="nLight"><button class="chip" type="button" data-set-light="night" data-i18n="nNight"></button><button class="chip" type="button" data-set-light="day" data-i18n="nDay"></button><button class="chip" type="button" data-set-light="auto" data-i18n="nAuto"></button></div><div class="bar"><button class="btn wide" id="langDone" type="button" data-i18n="nDone"></button></div></div></dialog>
 <script>
 try{sessionStorage.removeItem('signedIn')}catch(e){} // the note of the sign-in page (consoleLoginScript in server.go): here we are
@@ -583,6 +637,147 @@ let lists=null,lastAir=null,waits=false,seenSessions=false,seenDrives=false;
 const confirm=(m,yes,no)=>typeof HTMLDialogElement==='function'?askSheet(m,yes,no):window.confirm(m);
 // Every visible string: [English, 简体中文, 繁體中文, Español].
 const T={
+thermalTitle:['Cooling & scheduling','散热与调度','散熱與調度','Refrigeración y rendimiento'],
+xrunBadge:['{0} xruns','{0} 次欠载','{0} 次欠載','{0} xruns'],
+sataFree:['SATA SSD · {0} GB free','SATA 固态 · 剩余 {0} GB','SATA 固態 · 剩餘 {0} GB','SSD SATA · {0} GB libres'],
+thermalBadge:['CPU {0}° / GPU {1}° · Fan {2}%','CPU {0}° / GPU {1}° · 风扇 {2}%','CPU {0}° / GPU {1}° · 風扇 {2}%','CPU {0}° / GPU {1}° · Vent. {2}%'],
+thermalSensorErr:['Temp sensor error · Fan {0}%','温度传感器异常 · 风扇 {0}%','溫度感測器異常 · 風扇 {0}%','Error sensor temp. · Vent. {0}%'],
+ramBadge:['RAM {0}% · {1} MB free','内存 {0}% · 剩余 {1} MB','記憶體 {0}% · 剩餘 {1} MB','RAM {0}% · {1} MB libres'],
+tFanMode:['Fan Mode','风扇模式','風扇模式','Modo de ventilador'],
+sFanMode:['PRIME 4+ PWM fan curve (hardware thermal protection above 85/90 °C always stays active)','PRIME 4+ PWM 风扇策略（高于 85/90 °C 时始终强制开启散热保护）','PRIME 4+ PWM 風扇策略（高於 85/90 °C 時始終強制開啟散熱保護）','Curva del ventilador PWM de PRIME 4+ (la protección térmica por encima de 85/90 °C sigue siempre activa)'],
+fanAuto:['Auto','默认自动','預設自動','Automático'],
+fanCool:['Cool','低温优先','低溫優先','Frío'],
+fanQuiet:['Quiet','静音优先','靜音優先','Silencioso'],
+fanMax:['Max','全速散热','全速散熱','Máximo'],
+tPerfProfile:['Performance Profile','性能调度','效能調度','Perfil de rendimiento'],
+sPerfProfile:['CPU/GPU governor profile on PRIME 4+; applies right away without interrupting audio','PRIME 4+ CPU/GPU 调度策略，立即生效且不中断音频','PRIME 4+ CPU/GPU 調度策略，立即生效且不中斷音訊','Perfil de gobernador CPU/GPU en PRIME 4+; se aplica al instante sin interrumpir el audio'],
+perfBalanced:['Balanced','均衡','均衡','Equilibrado'],
+perfPerformance:['Performance','高性能','高效能','Rendimiento'],
+perfCool:['Cool','低温','低溫','Frío'],
+tAutoSched:['Auto Dynamic Scheduling','自动动态调度','自動動態調度','Programación dinámica automática'],
+sAutoSched:['Dynamically scales CPU/GPU responsiveness and throttles background tasks during live playback','混音时自动限制后台资源占比并按负载与温度实时调节 CPU/GPU 调度等级','混音時自動限制背景資源佔比並依負載與溫度即時調整 CPU/GPU 調度等級','Ajusta dinámicamente CPU/GPU y limita tareas en segundo plano durante la reproducción'],
+schedStatusSummary:['Active tier: {0} · BG quota {1}%','当前调度：{0} · 后台限额 {1}%','目前調度：{0} · 背景限額 {1}%','Nivel activo: {0} · Cuota 2º plano {1}%'],
+tAutoGc:['Auto Memory GC','自动内存回收','自動記憶體回收','Limpieza automática de RAM'],
+sAutoGc:['Playback-safe automatic Go heap & glibc memory reclamation when idle or under memory pressure','空闲或内存紧张时以音频安全方式自动回收 Go 堆与 Engine 闲置内存','閒置或記憶體吃緊時以音訊安全方式自動回收 Go 堆疊與 Engine 閒置記憶體','Recuperación automática de memoria Go y glibc segura para la reproducción en reposo o bajo presión'],
+tReclaimRam:['Memory Cleanup','内存清理','記憶體清理','Limpieza de memoria'],
+sReclaimRam:['Reclaims unused caches and signals Engine heap trim (page cache drops only when all decks are stopped)','立即回收闲置缓存并通知 Engine 释放堆碎片（仅在所有碟机暂停时清理系统页缓存）','立即回收閒置快取並通知 Engine 釋放堆疊碎片（僅在所有碟機暫停時清理系統頁快取）','Libera cachés sin uso y solicita recortar el heap de Engine (la caché de páginas solo se vacía con todos los decks parados)'],
+reclaimBtn:['Reclaim RAM','立即释放内存','立即釋放記憶體','Liberar RAM'],
+memHealthSummary:['{0} MB free of {1} MB ({2}% used) · Go heap {3} MB','可用 {0} MB / 共 {1} MB（已用 {2}%）· Go 堆 {3} MB','可用 {0} MB / 共 {1} MB（已用 {2}%）· Go 堆疊 {3} MB','{0} MB libres de {1} MB ({2}% usado) · Heap Go {3} MB'],
+reclaimDone:['Memory reclaimed: +{0} MB · {1} MB free','已释放内存：+{0} MB · 当前剩余 {1} MB','已釋放記憶體：+{0} MB · 目前剩餘 {1} MB','Memoria liberada: +{0} MB · {1} MB libres'],
+reclaimDonePlaying:['Memory reclaimed (playback-safe): {0} MB free ({1} deck(s) playing)','已安全释放内存（播放保护中）：当前剩余 {0} MB（{1} 路正在播放）','已安全釋放記憶體（播放保護中）：目前剩餘 {0} MB（{1} 路正在播放）','Memoria liberada (seguro en reproducción): {0} MB libres ({1} deck(s) en marcha)'],
+tKeyShiftPads:['Shift + HOT CUE: Key Shift','Shift + HOT CUE 键位变调','Shift + HOT CUE 鍵位變調','Shift + HOT CUE: Key Shift'],
+sKeyShiftPads:['Shift + HOT CUE toggles Pioneer-style Key Shift across pads 1–8; press again or tap HOT CUE to exit (applies right away)','按下 Shift + HOT CUE 开关先锋风格 1–8 打击垫变调，再按或点 HOT CUE 退出（立即生效）','按下 Shift + HOT CUE 開關先鋒風格 1–8 打擊墊變調，再按或點 HOT CUE 退出（立即生效）','Shift + HOT CUE activa el modo Pioneer Key Shift en los pads 1–8; pulsa de nuevo o HOT CUE para salir (al instante)'],
+tKeyShiftCue:['Key Shift Designated Hot Cue','Key Shift 指定触发 Hot Cue','Key Shift 指定觸發 Hot Cue','Hot Cue designado de Key Shift'],
+sKeyShiftCue:['Hot Cue jumped simultaneously when pressing Key Shift pads (also editable directly on the deck screen)','踩下 Key Shift 打击垫时同步跳转并触发指定 Hot Cue（也可在设备屏幕上直接切换）','按下 Key Shift 打擊墊時同步跳轉並觸發指定 Hot Cue（也可在裝置螢幕上直接切換）','Hot Cue al que salta al pulsar pads de Key Shift (también editable en pantalla)'],
+keyShiftCueOff:['Off (Key Only)','关闭（仅变调不跳转）','關閉（僅變調不跳轉）','Desactivado (solo tono)'],
+tImeMode:['Keyboard input method','屏幕键盘输入法','螢幕鍵盤輸入法','Método de entrada del teclado'],
+sImeMode:['Switch between the stock Engine OS keyboard and the 26-key Chinese Pinyin IME (initials, fuzzy pinyin, typo correction and word memory)','在原厂 Engine OS 键盘与 26 键中文拼音输入法间切换（支持简拼、模糊音、智能纠错与常用词记忆）','在原廠 Engine OS 鍵盤與 26 鍵中文拼音輸入法間切換（支援簡拼、模糊音、智慧糾錯與常用詞記憶）','Cambia entre el teclado original de Engine OS y el IME chino Pinyin de 26 teclas (iniciales, pinyin difuso, corrección y memoria)'],
+imeModeNative:['Native','原生键盘','原生鍵盤','Original'],
+imeModeZh:['Chinese Pinyin','中文拼音','中文拼音','Pinyin chino'],
+tImeFuzzy:['Fuzzy Pinyin','拼音模糊音','拼音模糊音','Pinyin difuso'],
+sImeFuzzy:['Match common Mandarin sound pairs (zh/z, ch/c, sh/s, n/l, f/h, r/l, in/ing, en/eng, an/ang) in the keyboard IME and track search','在键盘输入法与曲库拼音搜索中启用常见模糊音（zh/z、ch/c、sh/s、n/l、f/h、r/l、in/ing、en/eng、an/ang）','在鍵盤輸入法與曲庫拼音搜尋中啟用常見模糊音（zh/z、ch/c、sh/s、n/l、f/h、r/l、in/ing、en/eng、an/ang）','Admite pares fonéticos frecuentes (zh/z, ch/c, sh/s, n/l, f/h, r/l, in/ing, en/eng, an/ang) en el teclado IME y la búsqueda de pistas'],
+hfd_output_eq:['Unlocks native 10-band Main / Booth / Zone Output Equalizer DSP and UI.','解锁高端机型原生 10 段 Main / Booth / Zone 输出均衡器 DSP 与界面。','解鎖高階機型原生 10 段 Main / Booth / Zone 輸出等化器 DSP 與介面。','Desbloquea el ecualizador de salida nativo de 10 bandas para Main / Booth / Zone (DSP e interfaz).'],
+hfd_pinyin_search:['Chinese Pinyin track search (initials, full, polyphone, fuzzy) inside Engine\'s native SQLite LIKE search.','在 Engine 原生 SQLite 搜索中启用中文拼音检索（首字母简拼、全拼、多音字、模糊音）。','在 Engine 原生 SQLite 搜尋中啟用中文拼音檢索（首字母簡拼、全拼、多音字、模糊音）。','Búsqueda de pistas en pinyin chino (iniciales, completo, polífonos y difuso) en el LIKE nativo de SQLite de Engine.'],
+themeTitle:['DreamSkin & Boot Animation Studio','梦幻皮肤与开机动画工作台','夢幻皮膚與開機動畫工作台','Estudio DreamSkin y animación de arranque'],
+themeSkin:['DreamSkin UI Theme','梦幻皮肤（全屏画布 + 半透明磨砂）','夢幻皮膚（全螢幕畫布 + 半透明磨砂）','Tema DreamSkin'],
+themeSkinSub:['Continuous full-bleed artwork with translucent smoked-glass native UI.','全屏连续插画背景搭配半透明暗色磨砂原生界面，实时生效。','全螢幕連續插畫背景搭配半透明暗色磨砂原生介面，即時生效。','Arte de pantalla completa continuo con interfaz nativa de cristal ahumado.'],
+skinStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+skinGothicVoid:['Gothic Void','虚空圣殿','虛空聖殿','Vacío Gótico'],
+skinCyberBooth:['Cyber Booth','赛博夜城','賽博夜城','Cabina Ciber'],
+skinAuroraNebula:['Aurora Nebula','极光星海','極光星海','Nebulosa Aurora'],
+skinSakuraNight:['Sakura Midnight','夜樱微光','夜櫻微光','Sakura Nocturno'],
+skinCustom:['DreamSkin Studio','梦幻皮肤工坊','夢幻皮膚工坊','Estudio DreamSkin'],
+themeOpenEditor:['Open DreamSkin Studio','打开 DreamSkin 皮肤编辑器','開啟 DreamSkin 皮膚編輯器','Abrir estudio DreamSkin'],
+themeStudioToggle:['Quick Color Studio','快捷配色调整','快捷配色調整','Ajuste rápido de colores'],
+themeColBase:['Base','主背景','主背景','Base'],
+themeColSurface:['Surface','面板表面','面板表面','Superficie'],
+themeColAccent:['Accent','主强调色','主強調色','Acento'],
+themeColFocus:['Focus','焦点高亮','焦點高亮','Foco'],
+themeColText:['Primary Text','主文字','主文字','Texto principal'],
+themeColLoop:['Loop Active','循环激活','循環啟用','Bucle activo'],
+themeColStems:['Stems Active','Stems 激活','Stems 啟用','Stems activo'],
+themeColGrid:['Gridlines','网格线','網格線','Líneas de cuadrícula'],
+themeSaveColors:['Save Colors','保存配色','儲存配色','Guardar colores'],
+themeExportJson:['Export Skin JSON','导出皮肤 JSON','匯出皮膚 JSON','Exportar JSON'],
+themeImportJson:['Import Skin JSON','导入皮肤 JSON','匯入皮膚 JSON','Importar JSON'],
+themeResetColors:['Reset','重置','重設','Restablecer'],
+themeColorsSaved:['Custom skin colors saved.','自定义配色已保存。','自訂配色已儲存。','Colores personalizados guardados.'],
+themeColorsReset:['Custom colors reset.','自定义配色已重置。','自訂配色已重設。','Colores personalizados restablecidos.'],
+themeImportOk:['Skin JSON imported.','皮肤 JSON 已导入。','皮膚 JSON 已匯入。','JSON del tema importado.'],
+themeImportBad:['Invalid skin JSON file.','皮肤 JSON 文件格式无效。','皮膚 JSON 檔案格式無效。','Archivo JSON de tema no válido.'],
+themeWpTitle:['Background Wallpaper','自定义背景壁纸','自訂背景桌布','Fondo de pantalla'],
+themeWpSub:['Built-in theme baseline: 1280×800 (16:10). Uploads open an interactive 16:10 cropper for zero black bars (PNG / JPG / WebP, max 8 MB).','内置主题基准尺寸 1280×800（16:10），上传后支持自由拖拽/缩放剪裁，满屏无黑边（PNG / JPG / WebP，最大 8 MB）。','內建主題基準尺寸 1280×800（16:10），上傳後支援自由拖曳/縮放剪裁，滿螢幕無黑邊（PNG / JPG / WebP，最大 8 MB）。','Base integrada 1280×800 (16:10). Al subir se abre el recortador interactivo 16:10 sin bordes negros (PNG / JPG / WebP, máx. 8 MB).'],
+themeWpUpload:['Upload Wallpaper','上传壁纸','上傳桌布','Subir fondo'],
+themeWpOpacity:['Wallpaper Opacity','壁纸透明度','桌布透明度','Opacidad del fondo'],
+themeWpAlt:['Wallpaper preview','壁纸预览','桌布預覽','Vista previa del fondo'],
+themeWpSaved:['Wallpaper uploaded.','壁纸已上传。','桌布已上傳。','Fondo subido.'],
+themeWpRemoved:['Wallpaper removed.','壁纸已移除。','桌布已移除。','Fondo eliminado.'],
+themeWpNone:['No wallpaper uploaded','未上传壁纸','未上傳桌布','Sin fondo subido'],
+themeWpTooBig:['Wallpaper exceeds 8 MB limit.','壁纸大小超过 8 MB 限制。','桌布大小超過 8 MB 限制。','El fondo supera el límite de 8 MB.'],
+wpCropTitle:['Crop to PRIME 4+ Baseline (1280×800)','剪裁为 PRIME 4+ 基准尺寸 (1280×800)','剪裁為 PRIME 4+ 基準尺寸 (1280×800)','Recortar a base PRIME 4+ (1280×800)'],
+wpCropZoom:['Zoom','缩放','縮放','Zoom'],
+wpCropReset:['Reset','重置','重設','Restablecer'],
+wpCropHint:['Drag to pan, scroll or slide to zoom. Exports 1280×800 (16:10) with zero black bars.','拖动平移画面，滚轮或滑块缩放；按 1280×800（16:10）无黑边输出。','拖動平移畫面，滾輪或滑桿縮放；按 1280×800（16:10）無黑邊輸出。','Arrastra para mover y haz zoom; exporta 1280×800 (16:10) sin bordes negros.'],
+wpCropCancel:['Cancel','取消','取消','Cancelar'],
+wpCropConfirm:['Crop & Upload (1280×800)','确认剪裁并上传','確認剪裁並上傳','Recortar y subir'],
+wpCropErr:['Could not decode image file.','无法解码所选图片，请更换 PNG/JPG/WebP。','無法解碼所選圖片，請更換 PNG/JPG/WebP。','No se pudo decodificar la imagen.'],
+themeBootTitle:['Boot Animation','开机动画','開機動畫','Animación de arranque'],
+themeBootSub:['Plays while Engine starts. Custom upload supports GIF / WebP / PNG / JPG (max 12 MB).','在 Engine 启动期间播放。自定义上传支持 GIF / WebP / PNG / JPG（最大 12 MB）。','在 Engine 啟動期間播放。自訂上傳支援 GIF / WebP / PNG / JPG（最大 12 MB）。','Se muestra al iniciar Engine. La subida personalizada admite GIF / WebP / PNG / JPG (máx. 12 MB).'],
+bootStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+bootCyber:['Cyber Pulse','赛博脉冲','賽博脈衝','Pulso Ciber'],
+bootVinyl:['Vinyl Spin','黑胶唱盘','黑膠唱盤','Giro Vinilo'],
+bootMinimal:['Minimal Dark','极简暗夜','極簡暗夜','Minimal Oscuro'],
+bootCustom:['Custom Upload','自定义动画 / 图片','自訂動畫 / 圖片','Personalizado'],
+themeBsUpload:['Upload Boot Media','上传开机动画/图','上傳開機動畫/圖','Subir animación'],
+themeBsPreviewBtn:['Preview on Deck','在碟机上预览','在碟機上預覽','Previsualizar en deck'],
+themeBsPreviewSent:['Boot animation preview triggered on deck (4.5s).','已在碟机屏幕实时触发开机动画预览（4.5 秒）。','已在碟機螢幕即時觸發開機動畫預覽（4.5 秒）。','Vista previa de arranque activada en el deck (4,5 s).'],
+themeBsAlt:['Boot splash preview','开机画面预览','開機畫面預覽','Vista previa de arranque'],
+themeBsSaved:['Boot media uploaded and activated.','开机动画/图片已上传并设为自定义。','開機動畫/圖片已上傳並設為自訂。','Animación de arranque subida y activada.'],
+themeBsRemoved:['Custom boot media removed.','已移除自定义开机动画/图片。','已移除自訂開機動畫/圖片。','Animación personalizada eliminada.'],
+themeBsNone:['No custom boot media uploaded','未上传自定义开机动画/图片','未上傳自訂開機動畫/圖片','Sin animación personalizada subida'],
+themeBsTooBig:['Boot media exceeds 12 MB limit.','开机文件大小超过 12 MB 限制。','開機檔案大小超過 12 MB 限制。','El archivo supera el límite de 12 MB.'],
+themeRemove:['Remove','移除','移除','Eliminar'],
+themeUploading:['Uploading {0}...','正在上传 {0}…','正在上傳 {0}…','Subiendo {0}...'],
+netTitle:['StageLinQ & Network Diagnostics','StageLinQ 与网络诊断','StageLinQ 與網路診斷','StageLinQ y diagnóstico de red'],
+netTcpLabel:['TCP Congestion & Bufferbloat','TCP 拥塞控制与低缓冲','TCP 壅塞控制與低緩衝','Congestión TCP y baja latencia'],
+netBbrOn:['BBR congestion control is active with fair-queue pacing.','BBR 拥塞控制已启用，并配合公平队列平滑发包。','BBR 壅塞控制已啟用，並搭配公平佇列平滑發包。','El control de congestión BBR está activo con pacing de cola justa.'],
+netBbrStockHint:['Signed stock 5.4.0 kernel ships tcp_cubic only; BBR auto-enables on kernels with tcp_bbr, while low-bufferbloat fq_codel + tcp_notsent_lowat is active.','原厂签名 5.4.0 内核仅内置 tcp_cubic；如内核含 tcp_bbr 会自动切换 BBR，当前已启用低延迟 fq_codel 与 tcp_notsent_lowat 优化。','原廠簽名 5.4.0 核心僅內建 tcp_cubic；若核心含 tcp_bbr 會自動切換 BBR，目前已啟用低延遲 fq_codel 與 tcp_notsent_lowat 最佳化。','El kernel firmado 5.4.0 solo incluye tcp_cubic; BBR se activa automáticamente si hay tcp_bbr, mientras fq_codel + tcp_notsent_lowat reduce la latencia.'],
+netBbrReadyHint:['Kernel supports BBR; click Optimize Network Now to activate it.','当前内核支持 BBR；点击“立即优化网络”即可启用。','目前核心支援 BBR；點擊「立即最佳化網路」即可啟用。','El kernel admite BBR; pulsa Optimizar red ahora para activarlo.'],
+netIfacesTitle:['Active Interfaces','活动网络接口','作用中網路介面','Interfaces activas'],
+netIfacesEmpty:['No network interfaces reported','未检测到网络接口','未偵測到網路介面','No se detectaron interfaces de red'],
+netLinkUp:['UP','在线','上線','ACTIVA'],
+netLinkDown:['DOWN','离线','離線','INACTIVA'],
+netCarrier:['Carrier','链路连通','鏈路連通','Portadora'],
+netNoCarrier:['No link','无链路','無鏈路','Sin enlace'],
+netWifiPsOff:['Wi-Fi PS off','Wi-Fi 省电已关','Wi-Fi 省電已關','Ahorro Wi-Fi desactivado'],
+netWifiPsOn:['Wi-Fi PS on','Wi-Fi 省电已开','Wi-Fi 省電已開','Ahorro Wi-Fi activado'],
+tStageLinqRelay:['StageLinQ Cross-Interface Bridge','StageLinQ 跨网口发现桥接','StageLinQ 跨網口探索橋接','Puente StageLinQ entre interfaces'],
+sStageLinqRelay:['Safely forwards StageLinQ discovery between Ethernet and Wi-Fi subnets with loop protection.','在有线网口与 Wi-Fi 子网之间安全转发 StageLinQ 发现广播（内置防环路去重）。','在有線網口與 Wi-Fi 子網路之間安全轉發 StageLinQ 探索廣播（內建防迴圈去重）。','Reenvía con seguridad el descubrimiento StageLinQ entre Ethernet y Wi-Fi con protección contra bucles.'],
+netSlPeersTitle:['Live StageLinQ Peers','实时 StageLinQ 设备','即時 StageLinQ 裝置','Dispositivos StageLinQ en vivo'],
+netSlListening:['Listening on UDP 51337','正在监听 UDP 51337','正在監聽 UDP 51337','Escuchando en UDP 51337'],
+netSlIdle:['Listener inactive','监听未启动','監聽未啟動','Escucha inactiva'],
+netSlRelayed:['Relayed: {0}','已桥接转发：{0}','已橋接轉發：{0}','Reenviados: {0}'],
+netSlSelf:['This Deck','本机','本機','Este deck'],
+netSlEmpty:['No StageLinQ peers seen in the last 15 s. Tap Ping StageLinQ to probe lighting/VJ apps.','最近 15 秒未收到 StageLinQ 广播。点击“探测 StageLinQ”可唤醒灯光或 VJ 软件。','最近 15 秒未收到 StageLinQ 廣播。點擊「探測 StageLinQ」可喚醒燈光或 VJ 軟體。','Sin dispositivos StageLinQ en los últimos 15 s. Pulsa Probar StageLinQ para detectar apps de luces/VJ.'],
+netPingBtn:['Ping StageLinQ','探测 StageLinQ','探測 StageLinQ','Probar StageLinQ'],
+netOptBtn:['Optimize Network Now','立即优化网络','立即最佳化網路','Optimizar red ahora'],
+netRefreshBtn:['Refresh','刷新','重新整理','Actualizar'],
+netPingDone:['StageLinQ discovery ping sent on {0} interface(s).','已向 {0} 个网络接口发送 StageLinQ 探测广播。','已向 {0} 個網路介面發送 StageLinQ 探測廣播。','Sonda StageLinQ enviada en {0} interfaz(ces).'],
+netOptDone:['Network tuning and route guards applied.','网络参数与双网口路由保护已重新应用。','網路參數與雙網口路由保護已重新套用。','Ajustes de red y protección de rutas aplicados.'],
+netUnavailable:['Network diagnostics unavailable.','网络诊断暂不可用。','網路診斷暫不可用。','Diagnóstico de red no disponible.'],
+fwTitle:['Firmware updates','固件更新','韌體更新','Actualizaciones de firmware'],
+fwRepo:['Update source','更新来源','更新來源','Origen de las actualizaciones'],
+fwCheck:['Check for updates','检查更新','檢查更新','Buscar actualizaciones'],
+fwHint:['Checking does not install an update.','检查不会自动安装更新。','檢查不會自動安裝更新。','La consulta no instala actualizaciones.'],
+fwRelease:['Release notes','版本说明','版本說明','Notas de la versión'],
+fwBusy:['Checking…','检查中…','檢查中…','Buscando…'],
+fwAvailable:['Installed: {0} · Available: {1}','当前：{0} · 可更新至：{1}','目前：{0} · 可更新至：{1}','Instalada: {0} · Disponible: {1}'],
+fwCurrent:['Installed: {0} · Latest release: {1}','当前：{0} · 最新发布：{1}','目前：{0} · 最新發佈：{1}','Instalada: {0} · Última versión: {1}'],
+fwFailed:['Could not check for updates.','无法检查更新。','無法檢查更新。','No se pudieron buscar actualizaciones.'],
+tGhMirror:['GitHub Mirror','GitHub 下载加速','GitHub 下載加速','Espejo de GitHub'],
+sGhMirror:['Choose how to download releases from GitHub.','选择从 GitHub 下载固件的方式。','選擇從 GitHub 下載韌體的方式。','Elige cómo descargar las versiones desde GitHub.'],
+ghMirrorAuto:['Auto (CN Proxy)','自动（国内加速）','自動（中國大陸加速）','Automático (proxy CN)'],
+ghMirrorOff:['Direct (GitHub)','直连 GitHub','直連 GitHub','Directo (GitHub)'],
 spotifySource:['Spotify audio source','Spotify 音源','Spotify 音源','Fuente de audio de Spotify'],
 spotifySourceHint:['Auto tries services in order; a choice uses only that service.','自动按顺序尝试服务；指定后只使用该服务。','自動依序嘗試服務；指定後只使用該服務。','Automático prueba servicios en orden; elegir uno usa solo ese servicio.'],
 spotifyAuto:['Auto','自动','自動','Automático'],
@@ -1021,7 +1216,8 @@ padRoll:['Roll','Roll','Roll','Roll'],
 padSlicer:['Slicer','Slicer','Slicer','Slicer'],
 padFixed:['Slicer Loop','Slicer Loop','Slicer Loop','Slicer Loop'],
 padSampler:['Sampler','Sampler','Sampler','Sampler'],
-padStems:['Stems','Stems','Stems','Stems'],
+padStems:['Stems','分轨','分軌','Stems'],
+padStemsMode:['Stems','Stems','Stems','Stems'],
 padBeatJump:['Beat Jump','Beat Jump','Beat Jump','Beat Jump'],
 padCustom:['Custom','自定义','自訂','Personalizado'],
 tCustomPads:['Pads in Custom','自定义模式的打击垫','自訂模式的打擊墊','Pads en Personalizado'],
@@ -1343,7 +1539,7 @@ hfd_sqlite_tuning:['Faster access to Engine’s libraries.','更快地读取 Eng
 hfd_telemetry_block:['Engine’s usage statistics and crash reports are not sent; the statistics stay in memory only.','不发送 Engine 的使用统计和崩溃报告；统计只留在内存中。','不傳送 Engine 的使用統計和當機報告；統計只留在記憶體中。','No se envían estadísticas de uso ni informes de fallos de Engine; las estadísticas solo quedan en la memoria.'],
 hfd_vendor_update_block:['No inMusic firmware update offers.','不显示 inMusic 固件更新提示。','不顯示 inMusic 韌體更新提示。','Sin ofertas de actualización de firmware de inMusic.'],
 hfd_shadow_paused_follow:['Shadow decks follow the other player on the screen only, instead of playing along silently; less work for the deck. Off: the shadow deck plays along, muted, as before.','影子碟机只在画面上跟随另一台碟机，不再静音同步播放，碟机负担更小。关闭：影子碟机照旧静音播放。','影子碟機只在畫面上跟隨另一台碟機，不再靜音同步播放，碟機負擔更小。關閉：影子碟機照舊靜音播放。','Los decks sombra solo siguen al otro reproductor en la pantalla, sin reproducir la copia en silencio; menos trabajo para el deck. Desactivado: el deck sombra se reproduce en silencio, como antes.'],
-hfd_shadow_paused_follow:['Shadow decks follow the other player on the screen only, instead of playing along silently; less work for the deck. Off: the shadow deck plays along, muted, as before.','影子碟机只在画面上跟随另一台碟机，不再静音同步播放，碟机负担更小。关闭：影子碟机照旧静音播放。','影子碟機只在畫面上跟隨另一台碟機，不再靜音同步播放，碟機負擔更小。關閉：影子碟機照舊靜音播放。','Los decks sombra solo siguen al otro reproductor en la pantalla, sin reproducir la copia en silencio; menos trabajo para el deck. Desactivado: el deck sombra se reproduce en silencio, como antes.'],hfd_ui_packs:['EngineX controls on the deck. Off: stock interface, EngineX menus and Remote Load are gone.','碟机上的 EngineX 界面。关闭后为原厂界面，EngineX 菜单和远程加载不可用。','碟機上的 EngineX 介面。關閉後為原廠介面，EngineX 選單和遠端載入無法使用。','Interfaz de EngineX en el deck. Desactivado: interfaz original, sin menús de EngineX ni Remote Load.'],
+hfd_ui_packs:['EngineX interface on PRIME 4+. Off: stock interface, EngineX menus and Remote Load are gone.','本机上的 EngineX 界面。关闭后为原厂界面，EngineX 菜单和远程加载不可用。','本機上的 EngineX 介面。關閉後為原廠介面，EngineX 選單和遠端載入無法使用。','Interfaz de EngineX en PRIME 4+. Desactivado: interfaz original, sin menús de EngineX ni Remote Load.'],
 gen2Title:['Gen-2 .img Flash Unlock','二代机底层 .img 刷机解锁','二代機底層 .img 刷機解鎖','Desbloqueo de flasheo .img en 2.ª generación'],
 gen2Hint:['Lets this second-generation deck install EngineX updates (*-Update.img) from its own update screen or from a USB stick. The deck’s own firmware is not changed, and a Factory Reset keeps EngineX OS.','让这台二代机从自己的更新界面或 U 盘安装 EngineX 更新（*-Update.img）。碟机自身的固件不会改变，恢复出厂设置后 EngineX OS 仍会保留。','讓這台二代機從自己的更新畫面或隨身碟安裝 EngineX 更新（*-Update.img）。碟機本身的韌體不會改變，恢復原廠設定後 EngineX OS 仍會保留。','Permite que este deck de segunda generación instale las actualizaciones de EngineX (*-Update.img) desde su propia pantalla de actualización o desde una memoria USB. El firmware propio del deck no cambia, y el restablecimiento de fábrica conserva EngineX OS.'],
 gen2Unlock:['Unlock','一键解锁','一鍵解鎖','Desbloquear'],
@@ -1621,7 +1817,7 @@ function applyLang(){document.documentElement.lang={en:'en','zh-Hans':'zh-CN','z
  for(const e of document.querySelectorAll('[data-i18n-aria]'))e.setAttribute('aria-label',t(e.dataset.i18nAria));
  for(const e of document.querySelectorAll('[data-i18n-alt]'))e.alt=t(e.dataset.i18nAlt);
  for(const b of document.querySelectorAll('[data-lang]'))b.classList.toggle('on',b.dataset.lang===lang);dress()}
-function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastRkb)renderRKBSwitch(lastRkb);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastStemsData){renderStemsFiles();renderStemsWarn()}if(lastPin)pinShow(lastPin);if(bkSaid)bkShow(...bkSaid);if(!skipFetch)loadCards([showRelay,showTunnel,showSpotify,showCloudConfig,showAppleMusic,showBpm,showNAS,showBroadcast,showTailscale,showSSH,showHF,showGen2])}
+function setLang(l,save,skipFetch){if(!LANGS.includes(l))return;lang=l;if(save)localStorage.setItem('enginex-console-lang',l);applyLang();if(lastUI)showUI(lastUI);renderSessions();renderDrives();renderTracklists();if(redrawList)redrawList();if(lastMods)renderMods(lastMods);if(lastRkb)renderRKBSwitch(lastRkb);if(lastJobs)renderJobs(lastJobs,true);if(lastXruns)renderXruns(lastXruns);if(lastThermal)renderThermal(lastThermal);if(lastTheme)renderTheme(lastTheme,true);if(lastNet)renderNetwork(lastNet);renderUpdate(lastUpdate);if(lastStemsData){renderStemsFiles();renderStemsWarn()}if(lastPin)pinShow(lastPin);if(bkSaid)bkShow(...bkSaid);if(!skipFetch)loadCards([showRelay,showTunnel,showSpotify,showCloudConfig,showAppleMusic,showBpm,showNAS,showBroadcast,showTailscale,showSSH,showHF,showGen2])}
 for(const b of document.querySelectorAll('[data-lang]'))b.onclick=()=>setLang(b.dataset.lang,true);
 async function showNAS(){const v=await api('nas');$('nasProtocol').value=v.protocol||'webdav';const u=v.url?new URL(v.url):null;$('nasHost').value=u?u.protocol+'//'+u.hostname:'';$('nasPort').value=u?.port||'';$('nasPath').value=u?decodeURIComponent(u.pathname):'';$('nasUser').value=v.username||'';$('nasPassword').value='';$('nasPassword').placeholder=t('nasPassword')+((v.hasPassword||v.hasToken)?' ●●●':'');$('nasState').textContent=t(v.enabled?'nasSaved':'nasOff')}
 async function saveNAS(){const protocol=$('nasProtocol').value,host=$('nasHost').value.trim(),u=(()=>{try{return host&&new URL(host.includes('://')?host:(protocol==='smb'?'smb://':'http://')+host)}catch{}})();if(!u)throw Error(t('nasHostNeeded'));u.port=$('nasPort').value;u.pathname=$('nasPath').value.trim();const b={protocol,url:u.href,username:$('nasUser').value.trim(),enabled:true};if($('nasPassword').value)b[protocol==='plex'?'token':'password']=$('nasPassword').value;try{await post('nas',b)}finally{$('nasPassword').value=''}await showNAS()}
@@ -1646,7 +1842,15 @@ async function clearCloudOne(){await post('cloud/config',{clearOneDrive:true});$
 async function saveCloudGoogle(){const b={googleDriveClientId:$('cloudGId').value.trim(),googleDriveRedirectUri:$('cloudGRedirect').value.trim()};if($('cloudGSecret').value)b.googleDriveClientSecret=$('cloudGSecret').value.trim();try{await post('cloud/config',b)}finally{$('cloudGSecret').value=''}await showCloudConfig();showUI(await api('ui'));await refreshSessions();notice(t('nSaved'));go('s-music')}
 async function clearCloudGoogle(){await post('cloud/config',{clearGoogleDrive:true});$('cloudGId').value=$('cloudGSecret').value=$('cloudGRedirect').value='';await showCloudConfig();showUI(await api('ui'));await refreshSessions()}
 let amPollTimer=null,amWasSignedIn=null;
-async function showAppleMusic(){const v=await api('applemusic');setVal('amUrl',v.helperUrl||'');setVal('amLoginUrl',v.helperLoginUrl||'');$('amState').textContent=v.configured?(t(v.online?'amOnline':'amOffline')+' · '+t(v.signedIn?'amReady':v.loginState==='2fa'?'am2FA':v.loginState==='logging-in'?'amBusy':'amSignedOut')):t('amNotConfigured');$('amToken').placeholder=t('amToken')+(v.tokenSet?' ●●●':'');$('amSignIn').hidden=!(v.configured&&v.online&&!v.signedIn);$('amLoginForm').hidden=v.loginState==='2fa';$('am2FAForm').hidden=v.loginState!=='2fa';$('amHelperLink').hidden=!(v.configured&&v.online);if(v.configured){$('amHelperOpen').href=v.loginPageUrl;if(!$('amHelperQR').getAttribute('src'))$('amHelperQR').src='/api/applemusic/helper-qr?'+Date.now()}if(v.signedIn&&amWasSignedIn===false){$('amHelperQRBox').open=false;refreshSessions().catch(()=>{})}amWasSignedIn=!!v.signedIn;clearTimeout(amPollTimer);if(v.configured&&v.online&&(!v.signedIn||v.loginState==='logging-in'||$('amHelperQRBox').open))amPollTimer=setTimeout(()=>showAppleMusic().catch(()=>{}),2500)}
+function safeHref(u){
+ try{const p=new URL(String(u||''));return (p.protocol==='https:'||p.protocol==='http:')&&!p.username&&!p.password?p.href:''}catch{return ''}
+}
+function webLink(id,url){
+ const e=$(id),u=safeHref(url);e.hidden=!u;
+ if(u)e.href=u;else e.removeAttribute('href');
+ return u
+}
+async function showAppleMusic(){const v=await api('applemusic');setVal('amUrl',v.helperUrl||'');setVal('amLoginUrl',v.helperLoginUrl||'');$('amState').textContent=v.configured?(t(v.online?'amOnline':'amOffline')+' · '+t(v.signedIn?'amReady':v.loginState==='2fa'?'am2FA':v.loginState==='logging-in'?'amBusy':'amSignedOut')):t('amNotConfigured');$('amToken').placeholder=t('amToken')+(v.tokenSet?' ●●●':'');$('amSignIn').hidden=!(v.configured&&v.online&&!v.signedIn);$('amLoginForm').hidden=v.loginState==='2fa';$('am2FAForm').hidden=v.loginState!=='2fa';$('amHelperLink').hidden=!webLink('amHelperOpen',v.configured&&v.online&&v.loginPageUrl);if(v.configured){if(!$('amHelperQR').getAttribute('src'))$('amHelperQR').src='/api/applemusic/helper-qr?'+Date.now()}if(v.signedIn&&amWasSignedIn===false){$('amHelperQRBox').open=false;refreshSessions().catch(()=>{})}amWasSignedIn=!!v.signedIn;clearTimeout(amPollTimer);if(v.configured&&v.online&&(!v.signedIn||v.loginState==='logging-in'||$('amHelperQRBox').open))amPollTimer=setTimeout(()=>showAppleMusic().catch(()=>{}),2500)}
 $('amHelperQRBox').ontoggle=()=>{if($('amHelperQRBox').open){clearTimeout(amPollTimer);amPollTimer=setTimeout(()=>showAppleMusic().catch(()=>{}),2500)}};
 async function saveAppleMusic(){await api('applemusic',{method:'POST',body:JSON.stringify({helperUrl:$('amUrl').value.trim(),helperLoginUrl:$('amLoginUrl').value.trim(),helperToken:$('amToken').value,clearToken:$('amClearToken').checked})});$('amToken').value='';$('amClearToken').checked=false;$('amHelperQR').removeAttribute('src');await showAppleMusic();notice(t('nSaved'))}
 async function showInstantStems(){const row=$('instantStemsRow');if(row&&row.hidden)return;const sub=$('instantStemsSub'),hint=$('instantStemsHint');try{const v=await api('stems/live/status');const el=$('instantStems');el.checked=!!v.enabled;el.disabled=!v.externalComputeOnline&&!v.enabled;if(!v.externalComputeOnline){if(hint){hint.textContent=t('sInstantStemsNeedExt');hint.hidden=false;if(sub)sub.hidden=true}else if(sub){sub.textContent=t('sInstantStemsNeedExt');sub.hidden=false}}else if(v.enabled){const ready=Object.values(v.decks||{}).filter(d=>d&&d.active&&Array.isArray(d.readyRanges)&&d.readyRanges.length).length;if(sub){sub.textContent=t('sInstantStemsActive',v.backend||'neural',v.endpoint||v.target||'-',ready);sub.hidden=false}if(hint)hint.hidden=true}else{if(sub){sub.textContent=t('sInstantStemsReady',v.backend||'neural',v.endpoint||v.target||'-');sub.hidden=false}if(hint)hint.hidden=true}}catch(e){if(sub){sub.textContent=t('sInstantStemsErr');sub.hidden=false}if(hint)hint.hidden=true}}
@@ -1753,7 +1957,7 @@ async function beginLogin(id){
  loginSession=id;clearInterval(qrTimer);
  $('cloudUserCode').textContent=q.userCode||'';
  if(['netease','googledrive','onedrive'].includes(session?.provider))qrTimer=setInterval(()=>checkLogin().catch(e=>notice(srvText(e.message))).finally(look),2500);
- $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr?'+Date.now();$('auth').href=q.url;
+ $('login').style.display='block';$('qr').src='/api/sessions/'+id+'/qr?'+Date.now();webLink('auth',q.url);
  $('check').hidden=session?.provider!=='netease';$('again').hidden=true;$('login').classList.remove('gone');$('loginStatus').textContent=t('scanPhone');
 }
 const consoleLogin=['netease','spotify','googledrive','onedrive'],names={soundcloud:'SoundCloud',beatport:'Beatport',applemusic:'Apple Music'};
@@ -1825,8 +2029,9 @@ async function showBt(){lastBt=await api('bluetooth');renderBt()}
 $('btOut').onchange=()=>action(async()=>{lastBt=await post('bluetooth',{assignLayer:$('btOut').value});renderBt()});
 // The four FX slots offer all 26 Engine Beat FX (names as Engine spells them); the four pad-mode slots offer the pad modes.
 const MIXSTREAM_FX=['Echo','Echo Out','Swell Verb','Delay','Flanger','Phaser','Hold Echo','Ping Pong','Recycler','Roll','Stutter Out','Riser','Pitch Down','Scale Down','Reverb','LFO Verb','Reverb Drop','Reverse Verb','Reverb Rise','Flanger (-)','Flex Gate','BeatBreak','LFO Filter','Backspin','Brake','Crush'];
-const PAD_MODES=[['Default','padDefault'],['CUES','padCues'],['LOOPS','padLoops'],['AUTO','padAuto'],['ROLL','padRoll'],['SLICER','padSlicer'],['FIXED','padFixed'],['SAMPLER','padSampler'],['STEMS','padStems'],['BEAT_JUMP','padBeatJump'],['CUSTOM','padCustom']];
+const PAD_MODES=[['Default','padDefault'],['CUES','padCues'],['LOOPS','padLoops'],['AUTO','padAuto'],['ROLL','padRoll'],['SLICER','padSlicer'],['FIXED','padFixed'],['SAMPLER','padSampler'],['STEMS','padStemsMode'],['BEAT_JUMP','padBeatJump'],['CUSTOM','padCustom']];
 for(let i=1;i<=4;i++){
+ for(const n of MIXSTREAM_FX){const o=document.createElement('option');o.value=o.textContent=n;$('mixstreamFx'+i).append(o)}
  for(const [v,k] of PAD_MODES){const o=document.createElement('option');o.value=v;o.dataset.i18n=k;o.textContent=t(k);$('padModeSlot'+i).append(o)}
 }
 // #573, the pad mode Custom: a job for each pad. v.customPads has pads 1-8 of the left deck and then of the right one, which counts with
@@ -1911,6 +2116,12 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  setVal('stemsHome',v.stemsHome==='enginex'?'enginex':'library');setVal('stemsComputers',v.stemsComputers==='all'?'all':'one');
  setVal('rbLibraryView',v.rbLibraryView||'folders');
  setVal('performanceMode',v.performanceMode||'standard');
+ setVal('fanMode',v.fanMode||'auto');
+ setVal('perfProfile',v.perfProfile||'balanced');
+ setVal('keyShiftCue',String(v.keyShiftCue??1));
+ setVal('githubMirror',v.githubMirror||'auto');
+ if(lastUpdate&&v.githubRepo!==lastUpdate.source)renderUpdate(null);
+ setText('githubRepo',v.githubRepo||'');setText('fwSource',v.githubRepo||'—');
  {const lv={club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode];for(const e of document.querySelectorAll('[data-paused]')){e.hidden=!lv;e.textContent=lv?t('perfPaused',t(lv)):''}}
  setVal('analyzer',v.analyzer==='beatgridx'?'beatgridx':'engine');
  const ownAnalysis=v.analyzer==='beatgridx';$('analyzeEngineNote').hidden=ownAnalysis;for(const id of ['analyzeBtn','analyzePlaylistBtn'])$(id).disabled=!ownAnalysis;
@@ -1991,10 +2202,13 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  sdEl.closest('.setting').hidden=caps.sdHighSpeed===false;
  tg('driveProtect').closest('.setting').hidden=off.includes('drive-protect');
  why(sdEl,v.sdHighSpeedPending?t('sdHighSpeedPending'):'');
+ const sltEl=$('stagelinqTimeout');
+ sltEl.closest('.setting').hidden=!caps.stagelinqTimeout||off.includes('stagelinq-timeout');
+ if(document.activeElement!==sltEl)sltEl.value=String(v.stagelinqTimeout||5);
  if(document.activeElement!==$('rbxShare'))$('rbxShare').value=v.rekordboxShare||'';
  why(tg('prolinkShare'),v.prolinkShare&&!v.prolinkExportActive?t('waitRbUsb'):'');
  renderKeyboardLayouts(v);
- const segs={quality:v.quality,lang:v.language,keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
+ const segs={quality:v.quality,lang:v.language,imeMode:v.imeMode||'native',keyboardLayout:v.keyboardLayout||'en_US',fxTimeMode:v.fxTimeMode||'beats'};
  for(const g of document.querySelectorAll('[data-seg]')){
   const value=segs[g.dataset.seg];
   if(g.matches('select'))g.value=value;
@@ -2014,8 +2228,10 @@ for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
  // Hide Roll Triplets is read by EngineX when Engine starts. Safe mode runs stock Engine without EngineX, so a restart
  // there cannot apply it: save only, and say so under the switch.
  const want=e.checked,hook=e.dataset.toggle==='rollHideTriplets',safe=hook&&!!(lastUI&&lastUI.safeMode);
- const restart=!safe&&(e.dataset.toggle==='verboseLog'||hook);if(restart&&!await confirm(t('restartAsk'),'perfRestart')){e.checked=!want;return}e.checked=want;e.disabled=true;try{why(e);const v=await post('ui?'+e.dataset.toggle+'='+(want?1:0)+(restart?'&restart=1':''));showUI(v);if(safe)why(e,t('safeModeApply'));else if(restart&&v.settingsUnsaved)why(e,t('storageFullNoRestart'));else if(restart)restarted(true)}catch(err){e.checked=!want;why(e,srvText(err.message))}finally{e.disabled=false;look()}};
+ const restart=!safe&&(e.dataset.toggle==='verboseLog'||hook);if(restart&&!await confirm(t('restartAsk'),'perfRestart')){e.checked=!want;return}e.checked=want;e.disabled=true;try{why(e);const v=await post('ui?'+e.dataset.toggle+'='+(want?1:0)+(restart?'&restart=1':''));showUI(v);if(e.dataset.toggle==='stageLinqRelay')showNetwork().catch(()=>{});if(e.dataset.toggle==='autoSched')showThermal().catch(()=>{});if(safe)why(e,t('safeModeApply'));else if(restart&&v.settingsUnsaved)why(e,t('storageFullNoRestart'));else if(restart)restarted(true)}catch(err){e.checked=!want;why(e,srvText(err.message))}finally{e.disabled=false;look()}};
 $('readOnlyMedia').onchange=()=>{return action(async()=>{const el=$('readOnlyMedia'),prev=(lastUI&&lastUI.readOnlyMedia)||'normal',next=el.value;if(next==='always'&&prev!=='always'&&!await confirm(t('sReadOnlyMedia'))){el.value=prev;return}try{showUI(await post('ui?readOnlyMedia='+encodeURIComponent(next)))}catch(err){el.value=prev;throw err}})};
+$('keyShiftCue').onchange=()=>action(async()=>showUI(await post('ui?keyShiftCue='+encodeURIComponent($('keyShiftCue').value))));
+$('githubMirror').onchange=()=>action(async()=>showUI(await post('ui?githubMirror='+encodeURIComponent($('githubMirror').value))));
 $('profileLoadMode').onchange=()=>action(async()=>showUI(await post('ui?profileLoadMode='+encodeURIComponent($('profileLoadMode').value))));
 $('stagelinqTimeout').onchange=()=>action(async()=>{let q='stagelinqTimeout='+$('stagelinqTimeout').value;if(await confirm(t('restartAsk'),'perfRestart','perfLater'))q+='&restart=1';showUI(await post('ui?'+q));restarted(/restart=1/.test(q))});
 for(let i=1;i<=4;i++){const el=$('mixstreamFx'+i);el.onchange=()=>action(async()=>showUI(await post('ui?mixstreamFx'+i+'='+encodeURIComponent(el.value))))}
@@ -2037,7 +2253,8 @@ for(const g of document.querySelectorAll('[data-seg]')){
   if(g.matches('select'))g.onchange=send;else for(const b of g.querySelectorAll('button'))b.onclick=()=>{g.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');send()};
  }
 const kinds={internal:'kInternal',hd:'kHd',sd:'kSd',usb:'kUsb',drive:'kDrive'},gb=n=>(n/2**30).toFixed(1),DROP_RESERVE=256*1024*1024,DROP_EXTS=['.mp3','.flac','.wav','.aiff','.aif','.m4a','.aac','.ogg','.opus'];
-function renderDrives(){for(const id of ['dropDrive','rbWbDrive','tkDrive']){const sel=$(id);if(!sel)continue;const keep=sel.value;const list=id==='rbWbDrive'?lastDrives.filter(d=>d.kind!=='internal'):lastDrives;sel.replaceChildren();for(const d of list){const o=document.createElement('option');o.value=d.name;o.textContent=[t(kinds[d.kind]||'kDrive'),d.kind==='internal'?'':d.name,t('free',gb(d.free))].filter(Boolean).join(' · ');sel.append(o)}if(id==='tkDrive'){const o=document.createElement('option');o.value='@nas';o.textContent=t('tkNAS');sel.append(o)}else if(!list.length){const o=document.createElement('option');o.value='';o.textContent=t('noDrive');o.disabled=true;o.selected=true;sel.append(o)}if(list.some(d=>d.name===keep)||(id==='tkDrive'&&keep==='@nas'))sel.value=keep}showStore();renderQueue()}
+function syncHealthStrip(){const hs=$('healthStrip');if(!hs)return;hs.hidden=[...hs.querySelectorAll('.badge')].every(e=>e.hidden)}
+function renderDrives(){for(const id of ['dropDrive','rbWbDrive','tkDrive']){const sel=$(id);if(!sel)continue;const keep=sel.value;const list=id==='rbWbDrive'?lastDrives.filter(d=>d.kind!=='internal'):lastDrives;sel.replaceChildren();for(const d of list){const o=document.createElement('option');o.value=d.name;o.textContent=[t(kinds[d.kind]||'kDrive'),d.kind==='internal'?'':d.name,t('free',gb(d.free))].filter(Boolean).join(' · ');sel.append(o)}if(id==='tkDrive'){const o=document.createElement('option');o.value='@nas';o.textContent=t('tkNAS');sel.append(o)}else if(!list.length){const o=document.createElement('option');o.value='';o.textContent=t('noDrive');o.disabled=true;o.selected=true;sel.append(o)}if(list.some(d=>d.name===keep)||(id==='tkDrive'&&keep==='@nas'))sel.value=keep}const ssd=lastDrives.find(d=>d.kind==='hd'&&d.total>0),sb=$('sataBadge');if(sb){if(ssd){const used=1-ssd.free/ssd.total;sb.hidden=false;sb.classList.toggle('warn',used>.9);sb.classList.toggle('ok',used<=.9);$('sataBadgeTxt').textContent=t('sataFree',gb(ssd.free));sb.title=ssd.name+' · '+t('ofTotal',gb(ssd.free),gb(ssd.total))}else sb.hidden=true}syncHealthStrip();showStore();renderQueue()}
 // #505: the edits that wait for a drive's next insertion, how many of which kind, and why the last one left them.
 function renderQueue(){const ds=lastDrives.filter(d=>d.queued),box=$('queueRows');$('queueCard').hidden=!ds.length;box.replaceChildren(...ds.map(d=>{const q=d.queued,name=d.kind==='internal'?t('kInternal'):d.name,row=document.createElement('div'),sp=document.createElement('span'),b=document.createElement('b'),sm=document.createElement('small'),x=document.createElement('button');row.className='row';b.textContent=t('qCount',name,q.total);const kinds=[['traktor','qTraktor'],['hotCues','qCues'],['trackMetadata','qMeta'],['beatGrids','qGrid'],['relocate','qMove']].filter(([k])=>q[k]).map(([k,s])=>t(s,q[k])).join(', '),kw='qWhy_'+String(q.why||'').replace(/-/g,'_'),why=q.why&&T[kw]?t(kw,q.applied||0):'',next=['unreadable','no-track'].includes(q.why)?'':t(d.kind==='internal'?'qNextDeck':'qNext');sm.textContent=[kinds?kinds+'.':'',why,next].filter(Boolean).join(' ');sp.append(b,sm);x.className='btn';x.textContent=t('qDiscard');x.setAttribute('aria-label',t('qDiscard')+': '+name);x.onclick=()=>action(async()=>{if(!await confirm(t('qDiscardAsk',name,q.total),'qDiscard'))return;const r=await post('library/queue/discard?drive='+encodeURIComponent(d.name));notice(t('qDiscarded',r.discarded));await showDrives()});row.append(sp,x);return row}))}
 function showStore(){const d=lastDrives.find(v=>v.name===$('dropDrive').value),bar=$('dropStore');if(!d||!d.total){bar.hidden=true;$('dropStoreText').textContent='';return}const used=Math.min(1,Math.max(0,1-d.free/d.total));bar.hidden=false;bar.classList.toggle('full',used>.9);bar.firstChild.style.width=Math.round(used*100)+'%';$('dropStoreText').textContent=t('ofTotal',gb(d.free),gb(d.total))}
@@ -2067,7 +2284,7 @@ $('relApply').onclick=()=>action(async()=>{if(!await confirm(t('relConfirm',relP
 let lastTs={};
 const tsBody=x=>({loginServer:$('tsServer').value.trim(),hostname:$('tsName').value.trim(),forward:{ssh:$('tsSsh').checked,webui:$('tsWeb').checked},...x});
 function tsText(v){if(!v.supported)return t('tsUnsupported');if(!v.installed)return t('tsNotInstalled');if(!v.running)return t('tsStopped');if(v.state==='Running')return t('tsOnline',v.deviceName,(v.ips||[]).join(', '));if(v.state==='NeedsLogin')return t('tsNeedsLogin');return v.state}
-function tsShow(v){lastTs=v;$('tsState').textContent=v.serveError?t('tsServeError',v.serveError):tsText(v);setVal('tsServer',v.loginServer||'');setVal('tsName',v.hostname||'');$('tsSsh').checked=!!v.forward?.ssh;$('tsWeb').checked=!!v.forward?.webui;$('tsInstall').hidden=v.installed||!v.supported;$('tsToggle').hidden=!v.installed;$('tsToggle').textContent=t(v.enabled?'tsTurnOff':'tsTurnOn');$('tsLogin').hidden=!v.enabled;$('tsLogout').hidden=!v.enabled;$('tsLink').hidden=!v.authUrl;if(v.authUrl)$('tsLink').href=v.authUrl}
+function tsShow(v){lastTs=v;$('tsState').textContent=v.serveError?t('tsServeError',v.serveError):tsText(v);setVal('tsServer',v.loginServer||'');setVal('tsName',v.hostname||'');$('tsSsh').checked=!!v.forward?.ssh;$('tsWeb').checked=!!v.forward?.webui;$('tsInstall').hidden=v.installed||!v.supported;$('tsToggle').hidden=!v.installed;$('tsToggle').textContent=t(v.enabled?'tsTurnOff':'tsTurnOn');$('tsLogin').hidden=!v.enabled;$('tsLogout').hidden=!v.enabled;webLink('tsLink',v.authUrl)}
 async function showGen2(){const v=await api('unlock-gen2');$('gen2Card').hidden=$('gen2Link').hidden=v.generation!==2;$('gen2State').textContent=t(v.unlocked?'gen2On':'gen2Off');$('gen2Unlock').hidden=!!v.unlocked}
 // A feature's first statement, short enough for a row.
 function firstPart(s){s=s.replace(/^(Service|\u670d\u52a1|\u670d\u52d9|Servicio)[:：]\s*/,'').replace(/[,，]?\s*(i\.e\.|\u5373)\s.*$/,'');const m=/^([\s\S]{10,96}?)(?:[.。;；:：](?=\s|$|[^\x00-\x7f])|\s\()/.exec(s),h=m?m[1]:s.length>92?s.slice(0,86).replace(/\s\S*$/,'')+'…':s;return h.charAt(0).toUpperCase()+h.slice(1)}
@@ -2108,7 +2325,7 @@ $('pinRemove').onclick=()=>action(async()=>pinShow(await post('signin',{pin:''})
 $('signOutOthers').onclick=()=>action(async()=>pinShow(await post('signin',{signOutOthers:true})));
 $('cfToggle').onclick=()=>action(async()=>{const b={enabled:!lastCf.enabled};const tok=$('cfToken').value.trim();if(tok)b.token=tok;cfShow(await post('tunnel',b));$('cfToken').value=''});
 $('cfSaveToken').onclick=()=>action(async()=>{cfShow(await post('tunnel',{enabled:true,token:$('cfToken').value.trim()}));$('cfToken').value=''});
-$('cfCopy').onclick=()=>{const u=lastCf.publicUrl,said=()=>notice(t('cfCopied'));if(!u)return;if(navigator.clipboard){navigator.clipboard.writeText(u).then(said).catch(()=>{});return}
+$('cfCopy').onclick=()=>{const u=safeHref(lastCf.publicUrl),said=()=>notice(t('cfCopied'));if(!u)return;if(navigator.clipboard){navigator.clipboard.writeText(u).then(said).catch(()=>{});return}
  // Without https a browser has no clipboard; it copies what is selected.
  const f=document.createElement('textarea');f.value=u;f.style.cssText='position:fixed;top:0;opacity:0';document.body.append(f);f.select();f.setSelectionRange(0,u.length);if(document.execCommand('copy'))said();f.remove()};
 
@@ -2168,14 +2385,229 @@ async function modUpload(f){if(!f)return;if(!/\.(tar\.gz|tgz)$/i.test(f.name)){n
 $('modFile').onchange=e=>{const f=e.target.files[0];e.target.value='';action(()=>modUpload(f))};
 $('modDrop').ondragover=e=>{e.preventDefault();$('modDrop').classList.add('over')};$('modDrop').ondragleave=()=>$('modDrop').classList.remove('over');
 $('modDrop').ondrop=e=>{e.preventDefault();$('modDrop').classList.remove('over');const f=e.dataTransfer.files[0];action(()=>modUpload(f))};
-let lastXruns=null;
-function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)return;const pcm=(v.pcm||[]).map(p=>p.card+'/'+p.device+'/'+p.substream+':'+p.state).join(', ');el.textContent=t('xrunSummary',v.xruns||0,v.ebadfdRecoveries||0,v.rateHz||0)+' · '+t(v.hookActive?'xrunActive':'xrunInactive')+(pcm?' · '+pcm:'')}
+let lastXruns=null,lastThermal=null;
+function renderXruns(v){lastXruns=v;const el=$('audioXrunsVal');if(!el||!v)return;const pcm=(v.pcm||[]).map(p=>p.card+'/'+p.device+'/'+p.substream+':'+p.state).join(', ');el.textContent=t('xrunSummary',v.xruns||0,v.ebadfdRecoveries||0,v.rateHz||0)+' · '+t(v.hookActive?'xrunActive':'xrunInactive')+(pcm?' · '+pcm:'');const xb=$('xrunBadge');if(xb){const n=v.xruns||0;xb.hidden=false;xb.classList.toggle('ok',n===0);xb.classList.toggle('warn',n>0);$('xrunBadgeTxt').textContent=t('xrunBadge',n);xb.title=el.textContent}syncHealthStrip()}
 async function showXruns(){renderXruns(await api('audio-xruns'))}
-function renderThermal(v){lastThermal=v;if(!v)return;const fmRow=$('fanMode')?.closest('.setting');if(fmRow)fmRow.hidden=!v.available;const tb=$('thermalBadge');if(tb){if(v.available){tb.hidden=false;if(v.tempValid===false){tb.classList.add('warn');tb.classList.remove('ok');$('thermalBadgeTxt').textContent=t('thermalSensorErr',v.fanPercent||0)}else{const cpu=Math.round(v.cpuTempC||0),gpu=Math.round(v.gpuTempC||0),hot=Math.max(cpu,gpu)>=80;tb.classList.toggle('warn',hot);tb.classList.toggle('ok',!hot);$('thermalBadgeTxt').textContent=t('thermalBadge',cpu,gpu,v.fanPercent||0)}}else tb.hidden=true}const rb=$('ramBadge');if(rb){if(v.memTotalMB>0){const low=(v.memAvailMB||0)<256||(v.memUsedPct||0)>=85;rb.hidden=false;rb.classList.toggle('warn',low);rb.classList.toggle('ok',!low);$('ramBadgeTxt').textContent=t('ramBadge',v.memUsedPct||0,v.memAvailMB||0)}else rb.hidden=true}const mh=$('memHealthVal');if(mh&&v.memTotalMB>0)mh.textContent=t('memHealthSummary',v.memAvailMB||0,v.memTotalMB||0,v.memUsedPct||0,v.goHeapMB||0);const sv=$('schedStatusVal');if(sv&&v.schedTier)sv.textContent=t('schedStatusSummary',v.schedTier,v.sliceQuotaPct||75);syncHealthStrip()}
+function renderThermal(v){lastThermal=v;if(!v)return;const fmRow=$('fanMode')?.closest('.setting');if(fmRow)fmRow.hidden=!v.available;const tb=$('thermalBadge');if(tb){if(v.available){tb.hidden=false;if(v.tempValid===false){tb.classList.add('warn');tb.classList.remove('ok');$('thermalBadgeTxt').textContent=t('thermalSensorErr',v.fanPercent||0)}else{const cpu=Math.round(v.cpuTempC||0),gpu=Math.round(v.gpuTempC||0),hot=Math.max(cpu,gpu)>=80;tb.classList.toggle('warn',hot);tb.classList.toggle('ok',!hot);$('thermalBadgeTxt').textContent=t('thermalBadge',cpu,gpu,v.fanPercent||0)}}else tb.hidden=true}const rb=$('ramBadge');if(rb){if(v.memTotalMB>0){const low=(v.memAvailMB||0)<256||(v.memUsedPct||0)>=85;rb.hidden=false;rb.classList.toggle('warn',low);rb.classList.toggle('ok',!low);$('ramBadgeTxt').textContent=t('ramBadge',v.memUsedPct||0,v.memAvailMB||0)}else rb.hidden=true}const mh=$('memHealthVal');if(mh)mh.textContent=v.memTotalMB>0?t('memHealthSummary',v.memAvailMB||0,v.memTotalMB||0,v.memUsedPct||0,v.goHeapMB||0):'';const sv=$('schedStatusVal');if(sv)sv.textContent=v.schedTier?t('schedStatusSummary',v.schedTier,v.sliceQuotaPct||75):'';syncHealthStrip()}
 async function showThermal(){renderThermal(await api('thermal'))}
 $('fanMode').onchange=()=>action(async()=>{showUI(await post('ui?fanMode='+encodeURIComponent($('fanMode').value)));await showThermal().catch(()=>{})});
 $('perfProfile').onchange=()=>action(async()=>{showUI(await post('ui?perfProfile='+encodeURIComponent($('perfProfile').value)));await showThermal().catch(()=>{})});
 $('reclaimBtn').onclick=()=>action(async()=>{const b=$('reclaimBtn');b.disabled=true;try{const r=await post('system/reclaim');notice(r.playingDecks>0?t('reclaimDonePlaying',r.memAvailMB||0,r.playingDecks):t('reclaimDone',r.reclaimedMB||0,r.memAvailMB||0));await showThermal().catch(()=>{})}finally{b.disabled=false}});
+// The repository is reported by the deck, not an editable URL. A manual
+// check reads release metadata; installation stays on the deck.
+let lastUpdate=null;
+function renderUpdate(v){
+ lastUpdate=v;
+ const busy=$('checkUpdate').disabled;
+ webLink('releaseLink',v&&!v.error&&v.releaseUrl);
+ setText('updateState',busy?t('fwBusy'):!v?t('fwHint'):v.error?t('fwFailed')+' '+srvText(v.error):
+  t(v.updateAvailable?'fwAvailable':'fwCurrent',v.currentVersion||'—',v.latestVersion||'—'))
+}
+$('checkUpdate').onclick=()=>action(async()=>{
+ const b=$('checkUpdate'),source=lastUI?.githubRepo;
+ if(b.disabled)return;
+ b.disabled=true;renderUpdate(null);
+ let result;
+ try{result=await api('update')}
+ catch(e){result={error:e.message}}
+ finally{b.disabled=false}
+ if(source===lastUI?.githubRepo)renderUpdate({...result,source});else renderUpdate(null)
+});
+let lastTheme=null,lastNet=null;
+const SKIN_KEYS={stock:'skinStock','gothic-void':'skinGothicVoid','cyber-booth':'skinCyberBooth','aurora-nebula':'skinAuroraNebula','sakura-night':'skinSakuraNight',custom:'skinCustom'};
+const SKIN_DEFAULT_COLORS={base01Color:'#00000000',surface01Color:'#7c08090e',active01Color:'#f5b841',focus01Color:'#b338280e',font02Color:'#fffaf0',loopActiveColor:'#9ef5b841',stemsEnabledColor:'#ffb74d',gridlinesColor:'#66807458'};
+function syncThemeColorPickers(ct){const cols=(ct&&ct.colors)||{};for(const inp of document.querySelectorAll('[data-color-key]')){const k=inp.dataset.colorKey;let v=cols[k]||SKIN_DEFAULT_COLORS[k]||'#111111';if(/^#[0-9a-f]{8}$/i.test(v))v='#'+v.slice(3);if(/^#[0-9a-f]{6}$/i.test(v)&&document.activeElement!==inp)inp.value=v.toLowerCase()}}
+function renderTheme(v,keepColors=false){lastTheme=v;if(!v)return;
+ const grid=$('skinGrid');grid.replaceChildren();
+ const presets=Array.isArray(v.presets)&&v.presets.length?v.presets:[{id:'stock',swatches:['#0a0a0a','#282f47','#00e871','#2b84ef']}];
+ for(const p of presets){
+  const b=document.createElement('button');b.type='button';b.className='skin-btn'+(v.uiTheme===p.id?' on':'');b.dataset.skin=p.id;
+  const art=/^\/api\/theme\/preset-art\/[a-z0-9-]+$/.test(p.artUrl)?p.artUrl:
+   p.id==='custom'&&v.wallpaper?.present?'/api/theme/wallpaper?rev='+encodeURIComponent(v.themeRev||0):'';
+  if(art){b.classList.add('art');b.style.backgroundImage='linear-gradient(180deg,rgba(8,10,16,.46),rgba(8,10,16,.84)),url('+art+')'}
+  b.setAttribute('aria-pressed',String(v.uiTheme===p.id));
+  const nm=document.createElement('b');nm.textContent=SKIN_KEYS[p.id]?t(SKIN_KEYS[p.id]):(p.name||p.id);
+  const sw=document.createElement('div');sw.className='swatches';
+  const swList=p.id==='custom'&&v.customTheme&&v.customTheme.colors&&Object.keys(v.customTheme.colors).length?[v.customTheme.colors.surface01Color||'#08090e',v.customTheme.colors.focus01Color||'#38280e',v.customTheme.colors.active01Color||'#f5b841',v.customTheme.colors.stemsEnabledColor||'#ffb74d']:(p.swatches||[]);
+  for(const c of swList.slice(0,4)){const dot=document.createElement('i');dot.style.backgroundColor=/^#[0-9a-f]{8}$/i.test(c)?('#'+c.slice(3)):c;sw.append(dot)}
+  b.append(nm,sw);
+  b.onclick=()=>action(async()=>{const res=await post('theme',{uiTheme:p.id});renderTheme(res);if(p.id==='custom')$('themeStudioBox').open=true});
+  grid.append(b);
+ }
+ if(v.uiTheme==='custom')$('themeStudioBox').open=true;
+ if(!keepColors)syncThemeColorPickers(v.customTheme);
+ setVal('bootAnim',v.bootAnim||'stock');
+ const wp=v.wallpaper||{};const op=typeof wp.opacity==='number'?wp.opacity:72;
+ setVal('wpOpacity',String(op));$('wpOpacity').oninput();
+ $('wpRemoveBtn').disabled=!wp.present;
+ $('wpState').textContent=wp.present?(wp.file+' · '+fmtBytes(wp.size)):t('themeWpNone');
+ if(wp.present){$('wpPreview').src='/api/theme/wallpaper?rev='+(v.themeRev||0);$('wpPreview').hidden=false}else{$('wpPreview').hidden=true;$('wpPreview').removeAttribute('src')}
+ const bs=v.bootSplash||{};
+ $('bsRemoveBtn').disabled=!bs.present;
+ $('bsState').textContent=bs.present?(bs.file+' · '+fmtBytes(bs.size)):t('themeBsNone');
+ if(bs.present){$('bsPreview').src='/api/theme/boot-splash?rev='+(v.themeRev||0);$('bsPreview').hidden=false}else{$('bsPreview').hidden=true;$('bsPreview').removeAttribute('src')}
+}
+async function showTheme(){
+ const before=lastTheme,v=await api('theme');
+ if(lastTheme===before)renderTheme(v)
+}
+async function uploadThemeAsset(endpoint,file,maxBytes,tooBigKey,doneKey,stateEl){
+ if(!file)return;
+ if(file.size>maxBytes)throw Error(t(tooBigKey));
+ stateEl.textContent=t('themeUploading',file.name);
+ const fd=new FormData();fd.append('file',file,file.name);
+ try{
+  const r=await deckFetch('/api/'+endpoint,{method:'POST',body:fd});
+  const v=await r.json().catch(()=>null);
+  if(!r.ok)throw Error(refused(r,v)||'HTTP '+r.status);
+  if(!v)throw Error(t('deckDown'));
+  renderTheme(v);notice(t(doneKey))
+ }catch(e){if(lastTheme)renderTheme(lastTheme,true);else stateEl.textContent='';throw e}
+}
+$('themeSaveColors').onclick=()=>action(async()=>{
+ const colors={};for(const inp of document.querySelectorAll('[data-color-key]'))colors[inp.dataset.colorKey]=inp.value;
+ if(colors.base01Color&&colors.base01Color.length===7){colors.opaqueBase01Color='#aa'+colors.base01Color.slice(1);colors.surfaceCast01Color='#aa'+colors.base01Color.slice(1)}
+ if(colors.loopActiveColor&&colors.loopActiveColor.length===7)colors.loopActiveColor='#8d'+colors.loopActiveColor.slice(1);
+ if(colors.gridlinesColor&&colors.gridlinesColor.length===7)colors.gridlinesColor='#66'+colors.gridlinesColor.slice(1);
+ const res=await post('theme',{uiTheme:'custom',colors});renderTheme(res);notice(t('themeColorsSaved'));
+});
+$('themeResetColors').onclick=()=>action(async()=>{const res=await post('theme',{resetColors:true,wallpaperOpacity:72});renderTheme(res);notice(t('themeColorsReset'))});
+$('themeExportJson').onclick=()=>{
+ const ct=(lastTheme&&lastTheme.customTheme)||{};
+ const colors={...(ct.colors||{})};
+ for(const inp of document.querySelectorAll('[data-color-key]'))if(!colors[inp.dataset.colorKey]||colors[inp.dataset.colorKey].slice(-6).toLowerCase()!==inp.value.slice(1))colors[inp.dataset.colorKey]=inp.value;
+ const payload={name:ct.name||'Custom',colors,wallpaperOpacity:Number($('wpOpacity').value)};
+ const blob=new Blob([JSON.stringify(payload,null,2)+'\n'],{type:'application/json'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='enginex-skin.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+$('themeImportFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;action(async()=>{
+ if(f.size>64*1024)throw Error(t('themeImportBad'));
+ let parsed;try{parsed=JSON.parse(await f.text())}catch{throw Error(t('themeImportBad'))}
+ if(!parsed||typeof parsed!=='object'||!parsed.colors||typeof parsed.colors!=='object'||Array.isArray(parsed.colors))throw Error(t('themeImportBad'));
+ const body={uiTheme:'custom',colors:parsed.colors,replaceColors:true};
+ if(typeof parsed.name==='string'&&parsed.name.trim())body.name=parsed.name.trim();
+ if(typeof parsed.wallpaperOpacity==='number')body.wallpaperOpacity=Math.min(90,Math.max(0,Math.round(parsed.wallpaperOpacity)));
+ const res=await post('theme',body);renderTheme(res);$('themeStudioBox').open=true;notice(t('themeImportOk'));
+})};
+$('wpOpacity').oninput=()=>{fillRange($('wpOpacity'));$('wpOpacityVal').textContent=$('wpOpacity').value+'%'};
+$('wpOpacity').onchange=()=>action(async()=>{const res=await post('theme',{wallpaperOpacity:Number($('wpOpacity').value)});renderTheme(res)});
+const wpCrop={open:false,img:null,objUrl:'',fileName:'wallpaper',nw:0,nh:0,baseScale:1,zoom:1,ox:0,oy:0,cb:null,drag:false,sx:0,sy:0,oox:0,ooy:0};
+function wpCropClamp(){if(!wpCrop.img)return;const dw=wpCrop.nw*wpCrop.baseScale*wpCrop.zoom,dh=wpCrop.nh*wpCrop.baseScale*wpCrop.zoom;wpCrop.ox=Math.min(0,Math.max(1280-dw,wpCrop.ox));wpCrop.oy=Math.min(0,Math.max(800-dh,wpCrop.oy))}
+function wpCropDraw(){const cv=$('wpCropCanvas');if(!cv||!wpCrop.img)return;const ctx=cv.getContext('2d');ctx.fillStyle='#05070c';ctx.fillRect(0,0,1280,800);wpCropClamp();const dw=wpCrop.nw*wpCrop.baseScale*wpCrop.zoom,dh=wpCrop.nh*wpCrop.baseScale*wpCrop.zoom;ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.drawImage(wpCrop.img,wpCrop.ox,wpCrop.oy,dw,dh);const zp=Math.round(wpCrop.zoom*100);$('wpCropZoom').value=zp;fillRange($('wpCropZoom'));$('wpCropZoomVal').textContent=zp+'%'}
+function wpCropSetZoom(nz,ax,ay){const z=Math.max(1,Math.min(3,nz)),x=ax===undefined?640:ax,y=ay===undefined?400:ay,r=z/wpCrop.zoom;wpCrop.ox=x-(x-wpCrop.ox)*r;wpCrop.oy=y-(y-wpCrop.oy)*r;wpCrop.zoom=z;wpCropDraw()}
+function wpCropReset(){if(!wpCrop.img)return;wpCrop.zoom=1;const dw=wpCrop.nw*wpCrop.baseScale,dh=wpCrop.nh*wpCrop.baseScale;wpCrop.ox=(1280-dw)/2;wpCrop.oy=(800-dh)/2;wpCropDraw()}
+function wpCropClose(){
+ wpCrop.open=false;wpCrop.img=null;wpCrop.cb=null;wpCrop.drag=false;
+ if(wpCrop.objUrl){URL.revokeObjectURL(wpCrop.objUrl);wpCrop.objUrl=''}
+ const d=$('wpCropModal');if(d.open)closeSheet(d)
+}
+function openWpCropModal(file,cb){
+ if(!file)return;
+ wpCropClose();
+ const img=new Image(),u=URL.createObjectURL(file);wpCrop.objUrl=u;
+ img.onerror=()=>{if(wpCrop.objUrl!==u)return;wpCropClose();notice(t('wpCropErr'))};
+ img.onload=()=>{
+  if(wpCrop.objUrl!==u)return;
+  const nw=img.naturalWidth,nh=img.naturalHeight;
+  if(!nw||!nh){img.onerror();return}
+  Object.assign(wpCrop,{img,nw,nh,baseScale:Math.max(1280/nw,800/nh),fileName:(file.name||'wallpaper').replace(/\.[^.]+$/,'')||'wallpaper',cb,open:true});
+  setText('wpCropDim',nw+'×'+nh+' → 1280×800');$('wpCropConfirm').disabled=false;
+  openSheet($('wpCropModal'));wpCropReset()
+ };
+ img.src=u
+}
+{
+ const st=$('wpCropStage'),dlg=$('wpCropModal');
+ st.addEventListener('pointerdown',e=>{
+  if(!wpCrop.open)return;
+  Object.assign(wpCrop,{drag:true,sx:e.clientX,sy:e.clientY,oox:wpCrop.ox,ooy:wpCrop.oy});
+  st.setPointerCapture(e.pointerId)
+ });
+ st.addEventListener('pointermove',e=>{
+  if(!wpCrop.drag)return;
+  const r=st.getBoundingClientRect();
+  wpCrop.ox=wpCrop.oox+(e.clientX-wpCrop.sx)*(1280/Math.max(1,r.width));
+  wpCrop.oy=wpCrop.ooy+(e.clientY-wpCrop.sy)*(800/Math.max(1,r.height));
+  wpCropDraw()
+ });
+ const stop=()=>{wpCrop.drag=false};
+ st.addEventListener('pointerup',stop);st.addEventListener('pointercancel',stop);st.addEventListener('lostpointercapture',stop);
+ st.addEventListener('wheel',e=>{
+  if(!wpCrop.open)return;
+  e.preventDefault();const r=st.getBoundingClientRect();
+  wpCropSetZoom(wpCrop.zoom*(e.deltaY<0?1.08:0.92),(e.clientX-r.left)*1280/Math.max(1,r.width),(e.clientY-r.top)*800/Math.max(1,r.height))
+ },{passive:false});
+ $('wpCropZoom').oninput=()=>wpCropSetZoom(Number($('wpCropZoom').value)/100);
+ $('wpCropReset').onclick=wpCropReset;$('wpCropClose').onclick=wpCropClose;$('wpCropCancel').onclick=wpCropClose;
+ dlg.onclick=e=>{if(e.target===dlg)wpCropClose()};
+ dlg.onclose=()=>{if(!dlg.open&&wpCrop.open)wpCropClose()};
+ dlg.oncancel=wpCropClose;
+ $('wpCropConfirm').onclick=()=>{
+  if(!wpCrop.open||!wpCrop.img||$('wpCropConfirm').disabled)return;
+  const cb=wpCrop.cb,nm=wpCrop.fileName+'-1280x800.jpg',url=wpCrop.objUrl;
+  $('wpCropConfirm').disabled=true;
+  $('wpCropCanvas').toBlob(b=>{
+   if(!dlg.open||url!==wpCrop.objUrl)return;
+   $('wpCropConfirm').disabled=false;
+   if(!b){wpCropClose();notice(t('wpCropErr'));return}
+   const f=new File([b],nm,{type:'image/jpeg'});wpCropClose();cb(f)
+  },'image/jpeg',0.92)
+ }
+}
+$('wpFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(f.size>8*1024*1024){notice(t('themeWpTooBig'));return}openWpCropModal(f,cropped=>action(()=>uploadThemeAsset('theme/wallpaper',cropped,8*1024*1024,'themeWpTooBig','themeWpSaved',$('wpState'))))};
+$('wpRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/wallpaper',{method:'DELETE'});renderTheme(res);notice(t('themeWpRemoved'))});
+$('bootAnim').onchange=()=>action(async()=>{const res=await post('theme',{bootAnim:$('bootAnim').value});renderTheme(res)});
+$('bsFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;if(f.size>12*1024*1024){notice(t('themeBsTooBig'));return}const isStatic=f.type==='image/png'||f.type==='image/jpeg'||/\.(png|jpe?g)$/i.test(f.name||'');if(isStatic){openWpCropModal(f,cropped=>action(()=>uploadThemeAsset('theme/boot-splash',cropped,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState'))))}else{action(()=>uploadThemeAsset('theme/boot-splash',f,12*1024*1024,'themeBsTooBig','themeBsSaved',$('bsState')))}};
+$('bsRemoveBtn').onclick=()=>action(async()=>{const res=await api('theme/boot-splash',{method:'DELETE'});renderTheme(res);notice(t('themeBsRemoved'))});
+$('bsPreviewDeckBtn').onclick=()=>action(async()=>{await post('theme/preview-boot');notice(t('themeBsPreviewSent'))});
+
+function renderNetwork(v){lastNet=v;if(!v)return;
+ const pill=$('netTcpPill'),val=$('netTcpVal'),hint=$('netBbrHint');
+ const cc=(v.tcpCongestion||'—').toUpperCase();
+ const qd=v.defaultQdisc||'-';
+ const lowat=v.tcpNotsentLowat!==undefined?v.tcpNotsentLowat:'-';
+ val.textContent=cc+' · '+qd+' · lowat '+lowat;
+ pill.classList.toggle('ok',!!v.bbrActive||qd==='fq_codel'||qd==='fq');
+ pill.classList.toggle('warn',!v.bbrActive&&qd!=='fq_codel'&&qd!=='fq');
+ hint.textContent=v.bbrActive?t('netBbrOn'):v.bbrAvailable?t('netBbrReadyHint'):t('netBbrStockHint');
+ const ifBox=$('netIfaces');ifBox.replaceChildren();
+ const ifaces=Array.isArray(v.interfaces)?v.interfaces:[];
+ if(!ifaces.length){const em=document.createElement('small');em.textContent=t('netIfacesEmpty');ifBox.append(em)}
+ for(const n of ifaces){
+  const r=document.createElement('div');r.className='row';
+  const sp=document.createElement('span');
+  const title=document.createElement('b');title.textContent=(n.name||'?')+' · '+t(n.up?'netLinkUp':'netLinkDown')+(n.ipv4?' · '+n.ipv4:'');
+  const sub=document.createElement('small');
+  const parts=[t(n.carrier?'netCarrier':'netNoCarrier')];
+  if(n.speedMbps>0)parts.push(n.speedMbps+' Mbps');
+  parts.push('ARP '+(n.arpAnnounce??'-')+'/'+(n.arpIgnore??'-'));
+  parts.push('rp_filter='+(n.rpFilter??'-'));
+  if(typeof n.wifiPowerSave==='boolean')parts.push(t(n.wifiPowerSave?'netWifiPsOn':'netWifiPsOff'));
+  sub.textContent=parts.join(' · ');
+  sp.append(title,sub);r.append(sp);ifBox.append(r);
+ }
+ const sl=v.stageLinq||{};
+ const slParts=[t(sl.listening?'netSlListening':'netSlIdle')];
+ if(sl.relayEnabled||sl.relayedPackets>0)slParts.push(t('netSlRelayed',sl.relayedPackets||0));
+ $('netSlState').textContent=slParts.join(' · ');
+ const peerBox=$('netSlPeers');peerBox.replaceChildren();
+ const peers=Array.isArray(sl.peers)?sl.peers:[];
+ if(!peers.length){const em=document.createElement('small');em.textContent=t('netSlEmpty');peerBox.append(em)}
+ for(const p of peers){
+  const r=document.createElement('div');r.className='row';
+  const sp=document.createElement('span');
+  const title=document.createElement('b');title.textContent=p.deviceName||p.software||p.ip||'?';
+  if(p.self){const tag=document.createElement('i');tag.className='tag';tag.style.fontStyle='normal';tag.textContent=t('netSlSelf');title.append(tag)}
+  const sub=document.createElement('small');
+  const meta=[p.software,p.version,p.ip?(p.port?p.ip+':'+p.port:p.ip):'',p.ageSec!==undefined?p.ageSec+'s':''].filter(Boolean);
+  sub.textContent=meta.join(' · ');
+  sp.append(title,sub);r.append(sp);peerBox.append(r);
+ }
+}
+async function showNetwork(){try{renderNetwork(await api('network/status'))}catch(e){$('netBbrHint').textContent=t('netUnavailable');throw e}}
+$('netPingBtn').onclick=()=>action(async()=>{const r=await post('network/stagelinq/ping');notice(t('netPingDone',r.sentInterfaces||0));setTimeout(()=>showNetwork().catch(()=>{}),400)});
+$('netOptBtn').onclick=()=>action(async()=>{const b=$('netOptBtn');b.disabled=true;try{renderNetwork(await post('network/optimize'));notice(t('netOptDone'))}finally{b.disabled=false}});
+$('netRefreshBtn').onclick=()=>action(showNetwork);
 $('refreshXruns').onclick=()=>action(showXruns);
 let lastRkb=null,rkbBusy=false;
 function renderRKBSwitch(v){lastRkb=v;const row=$('rkbSwitchRow'),btn=$('rkbToggle'),st=$('rkbState'),bm=$('rkbBootMode');if(!row||!btn||!st)return;const show=!!(v&&(v.modEnabled||v.active));row.hidden=!show;if(!show)return;const nm=v.name||'RKB System';st.textContent=v.active?t('rkbActive',nm):v.installed?t('rkbReady',nm):(v.validationError||t('rkbMissing'));if(bm){bm.hidden=!v.modEnabled;bm.disabled=rkbBusy||!!v.active;setVal('rkbBootMode',v.bootMode||'enginex')}btn.disabled=rkbBusy||(!v.active&&!v.installed);btn.textContent=rkbBusy?t('rkbSwitching'):t(v.active?'rkbStop':'rkbStart');btn.classList.toggle('primary',!v.active)}
@@ -2328,6 +2760,20 @@ function stripes(a){const w=wide.matches,dead=i=>PAUSES(lastUI)&&[0,3,4].include
 function pageTitle(){const s=document.querySelector('.pg.on');return svcOf()?(inList?$('heading').textContent:provName(page)):page&&s&&s.dataset.t?t(s.dataset.t):area==='s-help'?t('nHelp'):t(AREA_T[Math.max(0,AREAS.indexOf(area))])}
 function svcOf(){return area==='s-music'&&SERVICES.includes(page)?page:''}
 function headline(){const s=pageTitle(),h=$('bandT');h.textContent=s;h.className=s.length>(lang[0]==='z'?15:27)?'lg':'';$('svcT').textContent=svcOf()?s:'';document.title=(area?s+' · ':'')+'EngineX OS'}
+let diagTimer=0,diagRead=0;
+async function refreshDeckPage(){
+ clearTimeout(diagTimer);
+ const read=++diagRead;
+ if(document.hidden||area!=='s-deck')return;
+ const cards={thermal:[showThermal,showXruns],network:[showNetwork],theme:[showTheme]}[page];
+ if(!Array.isArray(cards))return;
+ for(const show of cards){
+  try{await show();look()}catch(e){if(read===diagRead)notice(srvText(e.message))}
+  if(read!==diagRead||document.hidden)return
+ }
+ if(page!=='theme')diagTimer=setTimeout(refreshDeckPage,15000)
+}
+document.addEventListener('visibilitychange',refreshDeckPage);
 // The address names the place: #s-files, #s-files.stems, #s-music.spotify, #s-music.spotify.list. Back works as everywhere.
 function route(){let h=['','',''];try{h=decodeURIComponent(location.hash.slice(1)).split('.')}catch(e){}
  const w=wide.matches,from=area+'.'+page+'.'+inList;let a=h[0],p=h[1]||'';if(a!=='s-help'&&!AREAS.includes(a)){a=w?'s-music':'';p=''}
@@ -2342,6 +2788,7 @@ function route(){let h=['','',''];try{h=decodeURIComponent(location.hash.slice(1
  if(svcOf()!==was){hintOn='';if(svcOf()&&!opening){$('rows').replaceChildren();redrawList=lists=null}}
  if(area==='s-remote'&&from.indexOf('s-remote')<0&&started&&lastAir&&lastAir.enabled&&!noMixer(lastAir)){airLeft=20;showBroadcast().catch(()=>{})}
  if(at==='s-remote.reach'&&from.indexOf(at)<0)showPin().catch(()=>{});
+ if(from!==area+'.'+page+'.'+inList)refreshDeckPage();
  opening=false;if(wasList&&!inList&&svcOf()===was){if(lists){redrawList=lists;lists()}else{$('rows').replaceChildren();redrawList=null}}
  stripes(i);finding('');look();headline();
  const to=area+'.'+page+'.'+inList;if(started&&to!==from){spots[from]=spotY;scrollTo(0,backTo(from,to)?spots[to]||0:0);const f=h[1]==='queue'&&document.querySelector('.job.bad');if(f)f.scrollIntoView({block:'center'});const e=w?cur&&cur.querySelector('.pt'):$('bandT');if(e&&a){e.tabIndex=-1;e.focus({preventScroll:true})}}}

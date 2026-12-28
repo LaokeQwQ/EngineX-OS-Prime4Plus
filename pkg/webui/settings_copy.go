@@ -18,9 +18,11 @@ var copyUIBools = []string{
 	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
 	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
 	"autoMix", "autoMixSync", "autoMixReturn",
+	"keyShiftPads", "autoGc", "autoSched",
 }
 
 var copyUIEnums = map[string][]string{
+	"fanMode": uiFanModes, "perfProfile": uiPerfProfiles, "githubMirror": uiGitHubMirrors,
 	"language": uiLanguages, "keyboardLayout": []string{"en_US", "ru_RU", "he_IL"}, "waveform": uiWaveforms, "shadowMode": uiShadowModes,
 	"quality":        uiQualities,
 	"spotifySource":  uiSpotifySources,
@@ -43,9 +45,11 @@ var copyUILists = map[string]struct {
 	"mixstreamFx":  {len(uiMixstreamFxDefaults), uiMixstreamFxChoices},
 	"padModeSlots": {len(uiPadModeSlotDefaults), uiPadModeSlotChoices},
 	"customPads":   {len(uiCustomPadDefaults), uiCustomPadJobs},
+	"colorFxSlots": {len(uiColorFxSlotStyleDefaults), uiColorFxSlotStyles},
 }
 
 var copyUINumbers = map[string]func(float64) bool{
+	"keyShiftCue":    func(n float64) bool { return n == float64(int(n)) && n >= 0 && n <= 8 },
 	"playhead":       validPlayhead,
 	"bpmDecimals":    func(n float64) bool { return n == 1 || n == 2 },
 	"syncGuardPct":   func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiSyncGuardPcts, int(n)) },
@@ -105,8 +109,10 @@ func copyUIForOthers(v uiSettings) map[string]json.RawMessage {
 // copyUIForBoard is that for the settings of a unit of the model board.
 func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	all := copyUIExport(v)
+	// Accept the old four-slot matrix for imports and Undo, but send only the current per-sweep settings.
+	delete(all, "colorFxSlots")
 	for key := range all {
-		if board != "" && !copyUISupported(key, board) { // a model that cannot be told sends all
+		if (board != "" || copyUIPrime4PlusOnly(key)) && !copyUISupported(key, board) {
 			delete(all, key)
 		}
 	}
@@ -164,7 +170,19 @@ func copyWaveform(ui map[string]json.RawMessage) (style, older string) {
 	return style, olderWaveform(style)
 }
 
+// Fork-only controls must not travel from an unidentified source or take effect on another model.
+func copyUIPrime4PlusOnly(key string) bool {
+	switch key {
+	case "fanMode", "perfProfile", "autoGc", "autoSched", "githubMirror", "keyShiftPads", "keyShiftCue", "colorFxSlots":
+		return true
+	}
+	return false
+}
+
 func copyUISupported(key, board string) bool {
+	if copyUIPrime4PlusOnly(key) {
+		return board == "PRIME4PLUS"
+	}
 	c := boardCapabilities(board)
 	switch key {
 	case "upfaderEcho":
@@ -289,6 +307,15 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 		return current, nil, err
 	}
 	result.PairedView = false
+	if board == "PRIME4PLUS" {
+		// Only a per-sweep choice in this copy outranks an old four-button matrix;
+		// the destination might already have per-sweep selected.
+		explicitSweep := values["colorFxSlot"] != nil && result.ColorFxSlot == "per_sweep"
+		if values["colorFxSlots"] != nil && !explicitSweep && !slices.Equal(result.ColorFxSlots, uiColorFxSlotStyleDefaults) {
+			result.setLegacyColorFxSlots(result.ColorFxSlots)
+		}
+		result.ColorFxSlots = result.legacyColorFxSlots()
+	}
 	sort.Strings(skipped)
 	return result, skipped, nil
 }

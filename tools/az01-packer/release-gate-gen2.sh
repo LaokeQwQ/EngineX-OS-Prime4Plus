@@ -1,7 +1,8 @@
 #!/bin/bash
 # EngineX OS release gate for the second generation (Gen-2). Build host only, as root, never on a deck:
 #   bash tools/az01-packer/release-gate-gen2.sh <previous release .img> <new .img> <new version> [work dir]
-# e.g. SCLIVE4-5.4.0.2-EngineX-OS-Denon-SC-LIVE-4-JP21-Update.img SCLIVE4-5.4.0.3-...-JP21-Update.img 5.4.0.3
+# For PRIME 4+ use PRIME4PLUS-<version>-EngineX-OS-Denon-PRIME-4-Plus-JC11S-Update.img.
+# For a reroll pass GATE_RELEASE_TAG=v<version>-rN in addition to the numeric <new version>.
 #
 # The first-generation gate (release-gate.sh) unpacks the images' own rootfs. A Gen-2 deck keeps the official
 # read-only rootfs: its *-Update.img is a 128-byte header and a /data bundle (build-data-bundle.py) that
@@ -192,12 +193,12 @@ PY
 # same file (Engine's screen sends the playhead about a minute after the start), and a save that had read the file before us takes our line away
 # or brings it back. So look again until it stays as we want it.
 ask_repo() { # <settings.conf> [suffix of the mock repository]
-    local want=${2:+github_repo=Cd1s/EngineX-OS-$2} n
+    local want=${2:+github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-$2} n
     for n in 1 2 3 4 5 6; do
-        sed -i '\#^github_repo=Cd1s/EngineX-OS-#d' "$1"
+        sed -i '\#^github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-#d' "$1"
         [ -z "$want" ] || echo "$want" >> "$1"
         sleep 0.5
-        [ "$(grep '^github_repo=Cd1s/EngineX-OS-' "$1" || :)" != "$want" ] || return 0
+        [ "$(grep '^github_repo=LaokeQwQ/EngineX-OS-Prime4Plus-' "$1" || :)" != "$want" ] || return 0
     done
     return 1
 }
@@ -365,7 +366,8 @@ SH
         check "old: install.sh of $OLDV installs the bundle on a blank /data" in_root /bin/sh "/tmp/old-install/$(ls "$R/tmp/old-install")/install.sh"
         rm -rf "$R/tmp/old-install"
         check "old: version $OLDV installed" grep -qx "$OLDV" "$D/version.txt"
-        printf 'lang=%s\n' "$LANG_PACK" > "$D/ui/settings.conf"
+        # The isolated network serves only GitHub; keep the updater on its mock, including after a refusal.
+        printf 'lang=%s\ngithub_mirror=off\n' "$LANG_PACK" > "$D/ui/settings.conf"
         # User data the update must keep: an SSH key, a setting, a state file, a track on /data.
         printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEngineXGateKeyOnlyNotARealKey000000 gate-key\n' > "$D/authorized_keys"
         mkdir -p "$D/state" "$W/datamnt/Music"
@@ -542,7 +544,7 @@ SH
     asset=$(cat "$W/mock/asset-$name")
     curl -sf http://127.0.0.1:8080/v1/enginex/update > "$W/$name-update.json" || :
     check "$name: /v1/enginex/update offers $tag over $cur" json "$W/$name-update.json" \
-        "j.get('currentVersion') == '$cur' and j.get('latestVersion') == '$tag' and j.get('updateAvailable') is True and j.get('downloadUrl') == 'https://github.com/Cd1s/EngineX-OS/releases/download/$tag/$asset'"
+        "j.get('repo') == 'LaokeQwQ/EngineX-OS-Prime4Plus' and j.get('currentVersion') == '$cur' and j.get('latestVersion') == '$tag' and j.get('updateAvailable') is True and j.get('downloadUrl') == 'https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/$tag/$asset'"
     check "$name: Engine still running before the update" bash -c "! grep -aqE 'Crash with|SOFT RESET' '$log'"
     if [ "$name" = new ]; then
         # Releases the deck must refuse, each a mock release of its own (#239), and a tampered image.
@@ -763,7 +765,7 @@ inner() {
     trap "kill $! 2>/dev/null" EXIT
     seed_realistic_data
     wait_for 30 curl -sf --cacert "$W/tls/ca.pem" --resolve api.github.com:443:127.0.0.1 \
-        https://api.github.com/repos/Cd1s/EngineX-OS/releases/latest -o /dev/null || { fail "TLS GitHub mock"; return; }
+        https://api.github.com/repos/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest -o /dev/null || { fail "TLS GitHub mock"; return; }
 
     check "stock: the base is official Engine $BASE ($(sed -n 's/^VERSION=//p' "$W/stock/etc/os-release" | tr -d '"'))" test -x "$W/stock/usr/Engine/Engine"
     check "stock: the stock Engine is ELF machine $ELF_MACHINE" bash -c "readelf -h '$W/stock/usr/Engine/Engine' | grep -q '$ELF_NAME'"
@@ -913,7 +915,7 @@ else
 fi
 IMG_SHA=$(sha256sum "$NEW_IMG" | cut -d' ' -f1)
 export SIGN_BODY IMG_SHA
-asset_json() { printf '{"name":"%s","browser_download_url":"https://github.com/Cd1s/EngineX-OS/releases/download/%s/%s"}' "$2" "$1" "$2"; }
+asset_json() { printf '{"name":"%s","browser_download_url":"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/download/%s/%s"}' "$2" "$1" "$2"; }
 release() { # <file> <tag> <asset name> <image file> [unsigned|<key file>] [edit] [<tag the list is for>]: GitHub's releases/latest answer
     local d=$W/mock/assets/$2 assets key=${5:-$W/signing/release.key} listtag=${7:-$2}
     mkdir -p "$d"
@@ -927,7 +929,7 @@ release() { # <file> <tag> <asset name> <image file> [unsigned|<key file>] [edit
         [ "${6:-}" != edit ] || printf '%s  %s\n' "$(printf x | sha256sum | cut -d' ' -f1)" extra-file.bin >> "$d/SHA256SUMS.txt"
         assets="$assets,$(asset_json "$2" SHA256SUMS.txt),$(asset_json "$2" SHA256SUMS.txt.sig),$(asset_json "$2" RELEASE-TAG.txt)"
     fi
-    printf '{"tag_name":"%s","html_url":"https://github.com/Cd1s/EngineX-OS/releases/tag/%s","assets":[%s]}\n' "$2" "$2" "$assets" > "$1"
+    printf '{"tag_name":"%s","html_url":"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/%s","assets":[%s]}\n' "$2" "$2" "$assets" > "$1"
 }
 release "$W/mock/release-old.json" "$RELTAG" "$NEW_NAME" "$NEW_IMG"
 echo "$NEW_NAME" > "$W/mock/asset-old"
@@ -946,25 +948,39 @@ release "$W/mock/release-edited.json" "v$NEXTV-edited" "$NEXT_NAME" "$NEW_IMG" "
 release "$W/mock/release-tampered.json" "v$NEXTV-tampered" "$NEXT_NAME" "$W/mock/corrupt-Update.img"
 release "$W/mock/release-r3.json" "v$NEXTV-r3" "$NEXT_NAME" "$NEW_IMG" "$W/signing/release.key" signed "v$NEXTV-r1"
 cat > "$W/mock/server.py" <<'PY'
-import http.server, os, re, ssl, sys
+import http.server, json, os, re, ssl, sys
 root = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def reply(self, body):
-        if self.path.endswith('/releases/latest'):
-            m = re.match(r'/repos/Cd1s/EngineX-OS(?:-([A-Za-z0-9]+))?/releases/latest', self.path)
-            sfx = m.group(1) if m else None
-            name = 'release.json' if sfx is None else 'release-old.json' if sfx == 'installed' else 'release-%s.json' % sfx
-            if not os.path.isfile(os.path.join(root, name)):
-                return self.send_error(404)
-            data = open(os.path.join(root, name), 'rb').read()
+        # A catch-all here would hide a regression to a different default repository.
+        repo = 'LaokeQwQ/EngineX-OS-Prime4Plus'
+        request = self.path.split('?', 1)[0]
+        suffix = r'(-(?:installed|unsigned|badsig|edited|tampered|r3))?'
+        base = re.escape(repo) + suffix + '/releases/'
+        api = re.fullmatch('/repos/' + base + 'latest', request)
+        download = re.fullmatch('/' + base + r'download/([^/]+)/([^/]+)', request)
+        if not api and not download:
+            return self.send_error(404)
+        sfx = (api or download).group(1) or ''
+        name = 'release-old.json' if sfx == '-installed' else f'release{sfx}.json'
+        if not os.path.isfile(os.path.join(root, name)):
+            return self.send_error(404)
+        with open(os.path.join(root, name), 'rb') as f:
+            release = json.load(f)
+        if api:
+            # The updater verifies that the metadata and every asset belong to
+            # the requested repository before it checks the signed manifest.
+            data = json.dumps(release).replace(f'https://github.com/{repo}/releases/',
+                                               f'https://github.com/{repo}{sfx}/releases/').encode()
             self.send_response(200); self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(data))); self.end_headers()
             if body: self.wfile.write(data)
             return
-        tail = self.path.split('?')[0].partition('/releases/download/')[2]
-        tag, _, fname = tail.partition('/')
-        path = os.path.join(root, 'assets', os.path.basename(tag), os.path.basename(fname))
-        if not tail or not os.path.isfile(path):
+        tag, fname = download.group(2, 3)
+        if tag != release['tag_name'] or not any(a['name'] == fname for a in release['assets']):
+            return self.send_error(404)
+        path = os.path.join(root, 'assets', tag, fname)
+        if not os.path.isfile(path):
             return self.send_error(404)
         self.send_response(200); self.send_header('Content-Type', 'application/octet-stream')
         self.send_header('Content-Length', str(os.path.getsize(path))); self.end_headers()

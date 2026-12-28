@@ -36,7 +36,7 @@ static void test_config(void) {
 static void test_impulses(void) {
     const unsigned values[] = {10, 500, 4000};
     for (unsigned v = 0; v < 3; ++v) {
-        fresh(); unsigned delay = values[v] * 48, first = UINT32_MAX;
+        fresh(); unsigned delay = values[v] * 96, first = UINT32_MAX;
         for (unsigned i = 0; i <= delay + 100; ++i) {
             float l = 0, r = 0;
             sc_ms_mix(&state, i == 0 ? 0.5f : 0, 0, &l, &r, 4, values[v], 0.5f, 0);
@@ -44,7 +44,7 @@ static void test_impulses(void) {
             assert(r == 0 && isfinite(l));
         }
         assert(first == delay);
-        printf("Dub Echo impulse %u ms @ 48 kHz = %u frames PASS\n", values[v], first);
+        printf("Dub Echo impulse %u ms = %u frames PASS\n", values[v], first);
     }
     /* Runtime rate scaling: 44.1 kHz FX bus and 96 kHz ALSA (-> 48 kHz FX bus). */
     fresh();
@@ -58,12 +58,13 @@ static void test_impulses(void) {
     assert(first44 == 500u * 441u / 10u);
     assert(sc_ms_fx_rate(96000u) == 48000u && sc_ms_fx_rate(88200u) == 44100u);
     printf("Dub Echo impulse 500 ms @ 44.1 kHz = %u frames PASS\n", first44);
-    /* Low Cut Echo (mode 9) also obeys exact millisecond delay timing. */
+    /* Low Cut Echo (mode 16) also obeys exact millisecond delay timing. */
     fresh();
+    sc_ms_set_rate(&state, 48000u);
     unsigned first_lce = UINT32_MAX;
     for (unsigned i = 0; i <= 500u * 48u + 100u; ++i) {
         float l = 0, r = 0;
-        sc_ms_mix(&state, i == 0 ? 0.5f : 0, 0, &l, &r, 9, 500u, 0.5f, 0);
+        sc_ms_mix(&state, i == 0 ? 0.5f : 0, 0, &l, &r, SC_MS_LOW_CUT_ECHO, 500u, 0.5f, 0);
         if (fabsf(l) > 1e-5f && first_lce == UINT32_MAX) first_lce = i;
         assert(r == 0 && isfinite(l));
     }
@@ -75,11 +76,11 @@ static void test_off_and_neighbours(void) {
     static float ring[2 * SC_MS_RING]; /* `state` only points at it: OFF writes neither */
     for (unsigned i = 0; i < 2 * SC_MS_RING; ++i) ring[i] = state.l[i] = (float)(i % 977) * 1e-3f;
 #define UNTOUCHED() (!memcmp(&before, &state, sizeof state) && !memcmp(ring, state.l, sizeof ring))
-    for (unsigned mode = 0; mode <= 6; ++mode) { /* 6: #195 Jet Flanger, no millisecond mode */
+    for (unsigned mode = 0; mode <= 17; ++mode) { /* all Color/Beat FX IDs */
         float l = 0.125f, r = -0.25f;
         sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 0, 0.5f, 0);
         assert(l == 0.125f && r == -0.25f && UNTOUCHED());
-        if (mode == 0 || mode == 3 || mode >= 5) {
+        if (mode != 1 && mode != 2 && mode != 4 && mode != SC_MS_LOW_CUT_ECHO) {
             sc_ms_mix(&state, 0.1f, -0.2f, &l, &r, (int)mode, 4000, 0.5f, 0);
             assert(l == 0.125f && r == -0.25f && UNTOUCHED());
         }
@@ -88,11 +89,36 @@ static void test_off_and_neighbours(void) {
 #undef UNTOUCHED
 }
 static void test_clicks_and_golden(void) {
-    static const int ms_modes[] = {1, 2, 4, 9};
+    for (int mode = 1; mode <= 4; ++mode) {
+        if (mode == 3) continue;
+        assert(sc_ms_effect(mode));
+        fresh(); float previous = 0, maximum = 0;
+        uint64_t hash = UINT64_C(14695981039346656037);
+        for (unsigned i = 0; i < 8 * 96000; ++i) {
+            float dry = 0.2f * sinf((float)(i % 96000) * (2.0f * 3.14159265358979323846f * 997.0f / 96000.0f));
+            float l = dry, r = -dry;
+            unsigned ms = i < 96000 ? 0 : (i < 3 * 96000 ? 10 : (i < 5 * 96000 ? 4000 : (i < 7 * 96000 ? 500 : 0)));
+            sc_ms_mix(&state, dry, -dry, &l, &r, mode, ms, 0.5f, 1);
+            float step = fabsf(l - previous); if (step > maximum) maximum = step;
+            assert(isfinite(l) && isfinite(r) && fabsf(l) <= 4 && fabsf(r) <= 4);
+            previous = l;
+            uint32_t bits; memcpy(&bits, &l, 4); hash ^= bits; hash *= UINT64_C(1099511628211);
+        }
+        assert(maximum < 0.08f && state.blend == 0.0f);
+#if defined(__aarch64__) && !defined(PRINT_GOLDEN)
+        /* Native -O1 baseline; repeated under both sanitizer builds. */
+        const uint64_t expected[] = {UINT64_C(0xec2b2409104335dd), UINT64_C(0x0596e7ce26519651), 0, UINT64_C(0x2a1b7a897011823f)};
+        assert(hash == expected[mode - 1]);
+#endif
+        printf("mode=%d OFF/10/4000/500/OFF max-step=%.6f (<0.08) golden=%016llx PASS\n", mode, maximum, (unsigned long long)hash);
+    }
+}
+static void test_bus_clicks(void) {
+    static const int ms_modes[] = {1, 2, 4, SC_MS_LOW_CUT_ECHO};
     for (unsigned mi = 0; mi < sizeof ms_modes / sizeof *ms_modes; ++mi) {
         int mode = ms_modes[mi];
         assert(sc_ms_effect(mode));
-        fresh(); float previous = 0, maximum = 0;
+        fresh(); sc_ms_set_rate(&state, 48000u); float previous = 0, maximum = 0;
         uint64_t hash = UINT64_C(14695981039346656037);
         for (unsigned i = 0; i < 8 * 48000; ++i) {
             float dry = 0.2f * sinf((float)(i % 48000) * (2.0f * 3.14159265358979323846f * 997.0f / 48000.0f));
@@ -135,6 +161,6 @@ static void test_nonfinite(void) {
     puts("nonfinite input and maximum integer clamp PASS");
 }
 int main(void) {
-    test_config(); test_impulses(); test_off_and_neighbours(); test_clicks_and_golden(); test_thread_handoff(); test_nonfinite();
+    test_config(); test_impulses(); test_off_and_neighbours(); test_clicks_and_golden(); test_bus_clicks(); test_thread_handoff(); test_nonfinite();
     puts("test_fx_ms PASS"); return 0;
 }

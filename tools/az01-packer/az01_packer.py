@@ -574,21 +574,15 @@ LEGACY_SHELL = _load_migration_shell()
 MIGRATE = (LEGACY_SHELL + '\nmigrate_data\n') if LEGACY_SHELL else ''
 
 
-MIGRATION_SOURCE = _migration_source()
-_LEGACY_SHELL_CACHE = None
-
-
 def load_legacy_shell():
-    global _LEGACY_SHELL_CACHE
-    if _LEGACY_SHELL_CACHE is None:
-        src = MIGRATION_SOURCE if MIGRATION_SOURCE.is_file() else _migration_source()
-        require(src.is_file(), f'missing migration helper: {src}')
-        _LEGACY_SHELL_CACHE = src.read_text()
-    return _LEGACY_SHELL_CACHE
+    # Legacy callers must use the same syntax-checked helper as the image path.
+    require(LEGACY_SHELL, f'missing migration helper: {MIGRATION_SOURCE}')
+    return LEGACY_SHELL
 
 
 def load_migrate():
-    return load_legacy_shell() + '\nmigrate_data\n'
+    require(MIGRATE, f'missing migration helper: {MIGRATION_SOURCE}')
+    return MIGRATE
 
 
 _PREPARE_TEMPLATE = b'''#!/bin/sh
@@ -771,6 +765,7 @@ install_ui() {
     # Only a new version or an explicit console reset leaves stock fallback.
     # Repacking the same release must not silently re-enable a broken hook.
     if [ "$(cat "$ui/.pack-version" 2>/dev/null)" != "$version" ]; then
+        rm -rf "$ui/mods-overlay"
         rm -f "$ui/safe-mode" "$ui/mods-quarantined" "$ui/boot-count" "$ui/boot-token" "$ui/boot-ready" \
             "$ui/last-crash" "$ui/boot-failures" "$ui/boot-window" "$ui/boot-progress" "$ui/boot-stage" "$ui/boot-report-latest"
     fi
@@ -952,7 +947,7 @@ SETTINGS_SCHEMA = r'''migrate_settings_schema() { # <ui dir>
     { printf '2\n' > "$ss_ui/.settings-schema.new" && mv -f "$ss_ui/.settings-schema.new" "$ss_ui/.settings-schema"; } 2>/dev/null ||
         { rm -f "$ss_ui/.settings-schema.new"; return 1; }
 }'''
-PREPARE = (PREPARE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
+PREPARE = (_PREPARE_TEMPLATE.replace(b'@RETIRED@', RETIRED_RELEASE_KEY).replace(b'@MIGRATE@', MIGRATE.encode())
            .replace(b'@SETTINGS_SCHEMA@', SETTINGS_SCHEMA.encode())
            .replace(b'@FLOOR@', str(DATA_FLOOR_KIB).encode())) if MIGRATE else b''
 
@@ -993,8 +988,7 @@ def etc_reset(epoch='engine-5.0.4', managed=()):
     for name in managed:
         require(re.fullmatch(r'[A-Za-z0-9._@+-]+(/[A-Za-z0-9._@+-]+)*', name) and '..' not in name.split('/'),
                 'unsafe /etc path for reset: ' + name)
-    require(MIGRATE, f'missing migration helper: {MIGRATION_SOURCE}')
-    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', MIGRATE).replace('@EPOCH@', epoch)
+    return (ETC_RESET_TEMPLATE.replace('@MIGRATE@', load_migrate()).replace('@EPOCH@', epoch)
             .replace('@MANAGED@', ''.join(' ' + n for n in sorted(managed))).encode())
 
 
@@ -1110,8 +1104,7 @@ def offline_debloat(fs, script):
             before[path] = data
         script_path = Path(tmp) / 'enginex-debloat'
         script_path.write_bytes(script)
-        require(LEGACY_SHELL, f'missing migration helper: {MIGRATION_SOURCE}')
-        (Path(tmp) / 'enginex-migration').write_text(LEGACY_SHELL)
+        (Path(tmp) / 'enginex-migration').write_text(load_legacy_shell())
         p = subprocess.run(['sh', str(script_path), '--root', str(root)], capture_output=True, text=True)
         require(p.returncode == 0, 'enginex-debloat --root failed: ' + (p.stdout + p.stderr)[-800:])
         for source in sorted(root.rglob('*')):

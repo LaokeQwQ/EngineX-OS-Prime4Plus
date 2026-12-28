@@ -34,6 +34,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -44,7 +46,9 @@ jobs:
       - name: Install verification toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil
+          # Host-only setting on the disposable runner for ThreadSanitizer.
+          sudo sysctl -q -w vm.mmap_rnd_bits=28
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -57,6 +61,24 @@ jobs:
             gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross
 
+      - name: Rebuild the shipped armhf libraries with the pinned compiler
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/prime-libs"
+          OUT="$RUNNER_TEMP/prime-libs/libengine-ui-hook.so" sh tools/ui-mod/build.sh
+          OUT="$RUNNER_TEMP/prime-libs/libedisksd-hook.so" sh tools/edisksd-hook/build.sh
+          (cd "$RUNNER_TEMP/prime-libs" && sha256sum *.so > SHA256SUMS)
+
+      - name: Keep reproducible library builds for byte-for-byte comparison
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prime-libs-${{ github.sha }}
+          path: ${{ runner.temp }}/prime-libs/
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Static checks, ARMv7 build & shellcheck
         run: |
           set -eu
@@ -64,7 +86,7 @@ jobs:
           go vet ./...
           GOOS=linux GOARCH=arm GOARM=7 go build -o /dev/null ./cmd/enginex-suite
           cmp -s rootfs-overlay/etc/enginex/libengine-ui-hook.so rootfs-overlay/usr/local/lib/enginex/libengine-ui-hook.so
-          python3 tools/ui-mod/check_hook_features.py
+          python3 tools/ui-mod/check_hook_features.py --target-arch armhf
           shellcheck \
             tools/az01-packer/build-prime4plus.sh \
             tools/az01-packer/check-release-manifest.sh \
@@ -102,19 +124,15 @@ jobs:
           "$TMPB/test_color_fx_hook_tsan"
           gcc -O2 -Wall -Wextra tools/edisksd-hook/test_edisksd_hook.c -o "$TMPB/test_edisksd_hook" -ldl
           "$TMPB/test_edisksd_hook"
-          W="-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=pthread_mutex_lock"
-          W="$W,--wrap=pthread_cond_wait,--wrap=read,--wrap=write,--wrap=close,--wrap=usleep"
-          W="$W,--wrap=nanosleep,--wrap=poll,--wrap=fwrite,--wrap=fputs,--wrap=puts,--wrap=fprintf"
-          W="$W,--wrap=vfprintf,--wrap=printf,--wrap=fopen,--wrap=readlink,--wrap=dlsym"
-          gcc -std=gnu11 -O2 -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c $W -ldl -lpthread -lm -o "$TMPB/rt-callback"
-          "$TMPB/rt-callback"
-          "$TMPB/rt-callback" selftest
+          W=$(python3 -c 'from tools.dev.suites import c_environment; print(c_environment()["RT_WRAPS"])')
+          # QEMU cannot measure deadlines. It still has to run all 8,400 blocks,
+          # report zero forbidden calls, pass its own assertions and self-test.
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -mcpu=cortex-a17 -mfpu=neon-vfpv4 -mfloat-abi=hard \
-            -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c $W -ldl -lpthread -lm -o "$TMPB/rt-callback-armhf"
-          # Under qemu-arm software emulation, wall-clock misses reflect JIT overhead; strictly verify banned=0 and selftest.
-          arm_rt_out=$(qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" || true)
-          echo "$arm_rt_out"
-          printf '%s\n' "$arm_rt_out" | grep -q 'blocks=5600 .*banned=0 '
+            -DENGINEX_RT_EMULATED=1 -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c "$W" \
+            -ldl -lpthread -lm -o "$TMPB/rt-callback-armhf"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" > "$TMPB/rt.log"
+          cat "$TMPB/rt.log"
+          grep -Eq '^rt-callback blocks=8400 .*banned=0([[:space:]]|$)' "$TMPB/rt.log"
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/rt-callback-armhf" selftest
 
       - name: Python unit & packer tests
@@ -146,16 +164,48 @@ jobs:
           TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/bridge
           TMPDIR=/dev/shm/go-test go test -count=1 -timeout 8m ./pkg/dbhealer
 
+  native-arm:
+    name: Native ARM timing and browse-cache regression
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Measure real-time callback deadlines natively
+        run: |
+          set -eu
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc-14 libsqlite3-dev
+          W=$(python3 -c 'from tools.dev.suites import c_environment; print(c_environment()["RT_WRAPS"])')
+          gcc-14 -std=gnu11 -O2 -U_FORTIFY_SOURCE tools/ui-mod/test_rt_callback.c "$W" \
+            -ldl -lpthread -lm -o "$RUNNER_TEMP/rt-callback"
+          "$RUNNER_TEMP/rt-callback"
+          "$RUNNER_TEMP/rt-callback" selftest
+      - name: Browse races, allocations and latency (ARM64 host, not device timings)
+        run: |
+          set -eu
+          go test -race -run '^TestBrowse' -count=3 ./pkg/webui
+          go test -run '^$' -bench '^BenchmarkBrowse(Disk|Warm)' -benchmem -count=3 ./pkg/webui
+
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
-    needs: verify
+    needs: [verify, native-arm]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 100
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -165,21 +215,26 @@ jobs:
 
       - name: Resolve version & release tag
         id: meta
+        env:
+          REQUESTED_TAG: ${{ inputs.release_tag }}
+          REQUESTED_FS: ${{ inputs.build_fs_helpers }}
         run: |
           set -eu
           VERSION=$(tr -d ' \t\r\n' < rootfs-overlay/etc/enginex/version.txt)
-          TAG=""
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            TAG="${{ inputs.release_tag }}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v${VERSION}"
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]]
+          TAG="v$VERSION"
+          BUILD_FS=true
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            TAG="${REQUESTED_TAG:-$TAG}"
+            BUILD_FS="${REQUESTED_FS:-true}"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
           fi
-          BUILD_FS="${{ inputs.build_fs_helpers }}"
-          if [ -z "$BUILD_FS" ]; then
-            BUILD_FS="true"
+          if [[ "$TAG" != "v$VERSION" && ! "$TAG" =~ ^v${VERSION//./\\.}-r[1-9][0-9]*$ ]]; then
+            echo 'Release tag must match version.txt, optionally followed by -rN' >&2
+            exit 1
           fi
+          [[ "$BUILD_FS" == true || "$BUILD_FS" == false ]]
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "build_fs_helpers=${BUILD_FS}" >> "$GITHUB_OUTPUT"
@@ -268,11 +323,17 @@ jobs:
           path: ~/.cache/enginex-prime4plus-5.4.0
           key: prime4plus-5.4.0-fw-qrc-d125ea57-v1
 
-      - name: Cache FFmpeg 4.4.3 headers (for enginex-aacenc)
+      - name: Cache FFmpeg headers for the armhf helpers
         uses: actions/cache@v4
         with:
           path: ~/.cache/enginex-ffmpeg-headers
-          key: enginex-ffmpeg-4.4.3-${{ hashFiles('tools/aacenc/build.sh') }}
+          key: enginex-ffmpeg-4.4.3-${{ hashFiles('tools/aacenc/build.sh', 'tools/avdec/build.sh', 'tools/bootvid/build.sh') }}
+
+      - name: Cache static H.264 decoder for start-up video
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/enginex-bootvid-ffmpeg
+          key: prime-bootvid-armhf-${{ hashFiles('tools/bootvid/build.sh') }}
 
       - name: Cache armhf apfs-fuse helper
         if: steps.meta.outputs.build_fs_helpers == 'true'
@@ -340,7 +401,10 @@ jobs:
           TOP=$(echo "$TMPV"/PRIME4PLUS-*-EngineX-OS-Data-Bundle)
           test -x "$TOP/bin/enginex-suite"
           test -x "$TOP/bin/enginex-usb-audio"
-          test -x "$TOP/bin/enginex-aacenc"
+          for name in enginex-aacenc enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus; do
+            test -x "$TOP/bin/$name"
+            arm-linux-gnueabihf-readelf -h "$TOP/bin/$name" | grep -Eq 'Machine: +ARM$'
+          done
           if [ "${{ steps.meta.outputs.build_fs_helpers }}" = "true" ]; then
             test -x "$TOP/bin/lklfuse"
             test -x "$TOP/bin/apfs-fuse"
@@ -358,19 +422,15 @@ jobs:
             --bundle "$BUNDLE"
 
       - name: Sign & verify release manifest (SHA256SUMS.txt.sig)
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         env:
           ENGINEX_RELEASE_KEY_PEM: ${{ secrets.ENGINEX_RELEASE_KEY }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          IS_RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push' }}
         run: |
           set -eu
-          if [ -z "${ENGINEX_RELEASE_KEY_PEM}" ]; then
-            if [ "${IS_RELEASE_TAG}" = "true" ]; then
-              echo "ERROR: ENGINEX_RELEASE_KEY secret is required to publish a signed release tag" >&2
-              exit 1
-            fi
-            echo "Skipping manifest signing (ENGINEX_RELEASE_KEY secret not available in this context)"
-            exit 0
+          if [ -z "$ENGINEX_RELEASE_KEY_PEM" ]; then
+            echo "ERROR: ENGINEX_RELEASE_KEY is required for a signed release" >&2
+            exit 1
           fi
           KEY_DIR=$(mktemp -d)
           chmod 700 "$KEY_DIR"
@@ -396,19 +456,28 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  publish:
+    name: Publish the verified PRIME 4+ artifacts
+    needs: build-prime4plus
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: enginex-os-prime4plus-${{ github.ref_name }}
+          path: out/prime4plus
       - name: Publish GitHub Release on version tag
-        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -eu
-          test -f out/prime4plus/SHA256SUMS.txt.sig
-          TAG="${RELEASE_TAG}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/prime4plus/* --clobber
-          else
-            gh release create "$TAG" out/prime4plus/* \
-              --title "EngineX OS ${TAG} — Denon DJ PRIME 4+" \
-              --generate-notes
-          fi
+          test -s out/prime4plus/SHA256SUMS.txt.sig
+          test "$(cat out/prime4plus/RELEASE-TAG.txt)" = "$TAG"
+          (cd out/prime4plus && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" out/prime4plus/* --verify-tag \
+            --title "EngineX OS $TAG — Denon DJ PRIME 4+" \
+            --generate-notes

@@ -24,8 +24,8 @@ static ssize_t posix_pipe_write(int fd, const void *buf, size_t n);
 #include "live_tap.h"
 #undef write
 static ssize_t posix_pipe_write(int fd, const void *buf, size_t n) {
-    if (interrupt_once) {
-        interrupt_once = 0;
+    if (interrupt_once > 0) {
+        --interrupt_once;
         errno = EINTR;
         return -1;
     }
@@ -227,15 +227,16 @@ int main(void) {
     float l8[512], r8buf[512];
     for (int i = 0; i < 512; i++) { l8[i] = 0.25f; r8buf[i] = -0.25f; }
     sc_tap_push(&t8, l8, r8buf, 512);
-    inject_eintr = 3;
+    interrupt_once = 3;
     uint32_t w8 = sc_tap_drain_once(&t8, path);
-    assert(inject_eintr == 0);
+    assert(interrupt_once == 0);
     assert(t8.on == 1 && t8.fd >= 0);
     assert(w8 >= 510);
     unsigned char got8[2048];
     ssize_t n8 = read(r8, got8, sizeof got8);
     assert(n8 == (ssize_t)(w8 * 4));
     sc_tap_off(&t8);
+    free(t8.l);
     close(r8);
     puts("EINTR retry on write: tap stayed on and delivered frames");
 

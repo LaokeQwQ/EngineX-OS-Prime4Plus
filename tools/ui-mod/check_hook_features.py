@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fail the build when a native edit, instruction, patch call or wrapper lacks a feature."""
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -24,8 +25,10 @@ def elements(text):
         yield text[start:].strip()
 
 
-def check(source, batch_allowlist=None):
+def check(source, batch_allowlist=None, target_arch="armhf"):
     errors = []
+    if target_arch not in ("armhf", "aarch64", "all"):
+        raise ValueError(f"unsupported target architecture: {target_arch}")
     if batch_allowlist is None:
         batch_allowlist = AZ04_BATCH_ALLOWLIST
     def fail(pos, message):
@@ -45,8 +48,8 @@ def check(source, batch_allowlist=None):
                 fail(call.start(), 'only the central dispatchers may forward a feature variable')
         if arg not in ('int feature', 'feature') and not re.fullmatch(r'HF_[A-Z_0-9]+', arg):
             fail(call.start(), 'native patch call needs an explicit HF_* argument')
-    start = source.index('static void prepare_config(')
-    end = source.index('\nstatic void prepare_stems_feature', start)
+    start = source.index('A32_ONLY static void prepare_config(')
+    end = source.index('\nA32_ONLY static void prepare_stems_feature', start)
     config = uncomment(source[start:end])
     for array in re.finditer(r'(?:const )?uint32_t (\w+)\[\] = \{(.*?)\};', config, re.S):
         for word in elements(array[2]):
@@ -79,6 +82,7 @@ def check(source, batch_allowlist=None):
             fail(ctor.start(), f'constructor {ctor[1]} needs HF_INTERPOSE')
     # An added writable-text path must use the feature-tagged primitive, not a new installer.
     fn_header = re.compile(r'^[^\n;{}]*\b(\w+)\([^;{}]*?\)\s*\{', re.M)
+    functions = []
     for fn in fn_header.finditer(clean):
         if fn[1] in ('if', 'for', 'while', 'switch'):
             continue
@@ -89,11 +93,16 @@ def check(source, batch_allowlist=None):
             depth += (clean[end] == '{') - (clean[end] == '}')
             end += 1
         body = clean[opening:end]
+        functions.append((fn[1], fn.start(), opening, end, body))
         if 'mprotect(' in body and fn[1] not in ('rx_code', 'try_patch_bytes', 'patch_pointer', 'apply_engine_edits', 'oa_install'):
             fail(fn.start(), f'{fn[1]} must use a tagged patch primitive')
         if fn[1] == 'oa_install' and re.search(r'mprotect\((?!stub,)', body):
             fail(fn.start(), 'OfflineAnalyzer text writes must use a tagged patch primitive')
-    errors.extend(check_az04_parity(source, clean, functions, batch_allowlist))
+    # The AZ04 parity/descriptors are an AArch64 contract. PRIME 4+ builds ship
+    # armhf only, so keep the generic hook-tag checks but do not require the AZ04
+    # engine table or AArch64 counterparts in that target.
+    if target_arch != "armhf":
+        errors.extend(check_az04_parity(source, clean, functions, batch_allowlist))
     return errors
 
 
@@ -776,8 +785,15 @@ def _check_az04_build_descriptors(nocomment, nocomment_lines, clean_lines, offse
 
 
 if __name__ == '__main__':
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).with_name('engine_ui_hook.c')
-    errors = check(path.read_text())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        '--target-arch', choices=('armhf', 'aarch64', 'all'), default='armhf',
+        help='architecture contract to validate (default: armhf / PRIME 4+)',
+    )
+    parser.add_argument('source', nargs='?', type=Path)
+    args = parser.parse_args()
+    path = args.source or Path(__file__).with_name('engine_ui_hook.c')
+    errors = check(path.read_text(), target_arch=args.target_arch)
     if errors:
         print('\n'.join(f'{path}:{e}' for e in errors), file=sys.stderr)
         sys.exit(1)

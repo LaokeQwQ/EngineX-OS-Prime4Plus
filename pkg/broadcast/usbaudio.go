@@ -2,6 +2,7 @@ package broadcast
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // USBDAC represents an external USB audio device.
@@ -140,10 +143,31 @@ type USBAudioManager struct {
 	cfg        USBAudioConfig
 }
 
+const defaultUSBAudioScript = "/usr/sbin/enginex-usb-audio"
+
+// A bundle update can replace the helper while the manager stays alive.
+// Recheck it on each Apply; a bad install must not be reported as success.
+func checkUSBAudioScript(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return errors.New("expected an absolute, clean USB audio helper path")
+	}
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	mode := st.Mode()
+	owner, ok := st.Sys().(*syscall.Stat_t)
+	if !mode.IsRegular() || mode&0111 == 0 || mode&0022 != 0 || !ok ||
+		(owner.Uid != 0 && owner.Uid != uint32(os.Geteuid())) {
+		return fmt.Errorf("untrusted or non-executable USB audio helper: %s", path)
+	}
+	return nil
+}
+
 // NewUSBAudioManager creates a new USBAudioManager.
 func NewUSBAudioManager(configPath, scriptPath, cardsPath string) *USBAudioManager {
 	if scriptPath == "" {
-		scriptPath = "/usr/sbin/enginex-usb-audio"
+		scriptPath = defaultUSBAudioScript
 	}
 	if cardsPath == "" {
 		cardsPath = "/proc/asound/cards"
@@ -196,7 +220,7 @@ func (m *USBAudioManager) DetectDACs() ([]USBDAC, error) {
 // ErrInvalidUSBAudioConfig marks a configuration Apply refuses (the caller's mistake, not the deck's).
 var ErrInvalidUSBAudioConfig = errors.New("invalid USB audio configuration")
 
-// Apply validates configuration, writes to disk, and invokes /usr/sbin/enginex-usb-audio. It reports a
+// Apply validates configuration, writes to disk, and invokes the installed USB audio helper. It reports a
 // configuration that could not be saved or a helper run that failed (BH-GF3-6: both were dropped and
 // the Web UI showed success); every step is still attempted.
 func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
@@ -235,33 +259,42 @@ func (m *USBAudioManager) Apply(cfg USBAudioConfig) error {
 			errs = append(errs, fmt.Errorf("saving the USB audio settings: %w", err))
 		}
 	}
+	if err := checkUSBAudioScript(m.scriptPath); err != nil {
+		// Hosts without the optional legacy helper still support saving settings.
+		// An explicitly selected bundle helper is required.
+		if m.scriptPath != defaultUSBAudioScript || !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+		return errors.Join(errs...)
+	}
 	run := func(args ...string) {
-		if out, err := exec.Command(m.scriptPath, args...).CombinedOutput(); err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, m.scriptPath, args...)
+		cmd.WaitDelay = time.Second
+		if out, err := cmd.CombinedOutput(); err != nil {
 			errs = append(errs, fmt.Errorf("%s %s: %w: %s", filepath.Base(m.scriptPath), strings.Join(args, " "), err, strings.TrimSpace(string(out))))
 		}
 	}
 
-	// Invoke script if present and executable
-	if st, err := os.Stat(m.scriptPath); err == nil && st.Mode()&0111 != 0 {
-		if cfg.GadgetUAC2 {
-			run("enable-uac2", strconv.Itoa(cfg.SampleRate)) // the rate the gadget offers the computer
-		} else {
-			run("disable-uac2")
-		}
+	if cfg.GadgetUAC2 {
+		run("enable-uac2", strconv.Itoa(cfg.SampleRate)) // the rate the gadget offers the computer
+	} else {
+		run("disable-uac2")
+	}
 
-		if cfg.HostDACMode == "external" {
-			target := cfg.HostDACCard
-			if target == "auto" {
-				if dacs, _ := DetectUSBDACs(m.cardsPath); len(dacs) > 0 {
-					target = dacs[0].Device
-				}
+	if cfg.HostDACMode == "external" {
+		target := cfg.HostDACCard
+		if target == "auto" {
+			if dacs, _ := DetectUSBDACs(m.cardsPath); len(dacs) > 0 {
+				target = dacs[0].Device
 			}
-			if target != "" && target != "auto" {
-				run("route-dac", target)
-			}
-		} else {
-			run("route-dac", "default")
 		}
+		if target != "" && target != "auto" {
+			run("route-dac", target)
+		}
+	} else {
+		run("route-dac", "default")
 	}
 
 	return errors.Join(errs...)

@@ -10,12 +10,13 @@
 #   --release-tag <TAG>   Release tag v<V> or v<V>-rN (default: v<V>)
 #   --fw-img <path>       Official PRIME4PLUS-5.4.0-Update.img (else downloaded & verified)
 #   --qrc-dir <dir>       Extracted 5.4.0 QRC directory (else extracted via qemu-arm + qrc_dump.so)
+#   --history <path>      Optional page-history.tar.xz for older Mods (default: PAGE_HISTORY)
 #   --out <dir>           Output directory (must not exist; default: ./out/prime4plus-<V>)
 #   --skip-installers     Skip building the 4 EngineX-Installer-<V>-* host archives
 #   --apfs-fuse <path>    Static ARMv7 apfs-fuse binary to bundle into bundle/bin/apfs-fuse
 #   --lklfuse <path>      Static-libfuse ARMv7 lklfuse binary to bundle into bundle/bin/lklfuse
 #   --build-fs-helpers    Build missing armhf lklfuse and apfs-fuse helpers from pinned sources
-#   --fsck-hfsplus <path> Static ARMv7 fsck.hfsplus binary to bundle into bundle/bin/fsck.hfsplus
+#   --fsck-hfsplus <path> Static ARMv7 fsck.hfsplus (else built from pinned hfsprogs sources)
 #   --aacenc <path>       ARMv7 enginex-aacenc binary (else built via tools/aacenc/build.sh if headers available)
 #   --require-aacenc      Fail instead of warning if enginex-aacenc cannot be built
 #   -h, --help            Show this help
@@ -30,7 +31,7 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 
 usage() {
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^#   -h,/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -46,6 +47,7 @@ VERSION=""
 RELEASE_TAG_OPT=""
 FW_IMG=""
 QRC_DIR=""
+PAGE_HISTORY=${PAGE_HISTORY:-}
 OUT=""
 SKIP_INSTALLERS=0
 APFS_FUSE=""
@@ -61,6 +63,7 @@ while [ "$#" -gt 0 ]; do
         --release-tag) [ "$#" -ge 2 ] || die "--release-tag requires a value"; RELEASE_TAG_OPT=$2; shift 2 ;;
         --fw-img) [ "$#" -ge 2 ] || die "--fw-img requires a path"; FW_IMG=$2; shift 2 ;;
         --qrc-dir) [ "$#" -ge 2 ] || die "--qrc-dir requires a path"; QRC_DIR=$2; shift 2 ;;
+        --history) [ "$#" -ge 2 ] || die "--history requires a path"; PAGE_HISTORY=$2; shift 2 ;;
         --out) [ "$#" -ge 2 ] || die "--out requires a path"; OUT=$2; shift 2 ;;
         --skip-installers) SKIP_INSTALLERS=1; shift ;;
         --apfs-fuse) [ "$#" -ge 2 ] || die "--apfs-fuse requires a path"; APFS_FUSE=$2; shift 2 ;;
@@ -98,6 +101,7 @@ resolve_path() {
 
 [ -z "$FW_IMG" ] || { [ -f "$FW_IMG" ] || die "missing --fw-img: $FW_IMG"; FW_IMG=$(resolve_path "$FW_IMG"); }
 [ -z "$QRC_DIR" ] || { [ -d "$QRC_DIR" ] || die "missing --qrc-dir: $QRC_DIR"; QRC_DIR=$(cd "$QRC_DIR" && pwd -P); }
+[ -z "$PAGE_HISTORY" ] || { [ -f "$PAGE_HISTORY" ] || die "missing --history: $PAGE_HISTORY"; PAGE_HISTORY=$(resolve_path "$PAGE_HISTORY"); }
 [ -z "$APFS_FUSE" ] || { [ -f "$APFS_FUSE" ] || die "missing --apfs-fuse: $APFS_FUSE"; APFS_FUSE=$(resolve_path "$APFS_FUSE"); }
 [ -z "$LKLFUSE" ] || { [ -f "$LKLFUSE" ] || die "missing --lklfuse: $LKLFUSE"; LKLFUSE=$(resolve_path "$LKLFUSE"); }
 [ -z "$FSCK_HFSPLUS" ] || { [ -f "$FSCK_HFSPLUS" ] || die "missing --fsck-hfsplus: $FSCK_HFSPLUS"; FSCK_HFSPLUS=$(resolve_path "$FSCK_HFSPLUS"); }
@@ -268,8 +272,9 @@ with img_path.open('rb') as f:
         raise SystemExit('splash record SHA-256 mismatch inside AZ0x container')
     out_path.write_bytes(blob)
 PY
-    python3 -I tools/splash/splash_tool.py render --preset enginex --stock "$WORK/stock-splash.bin" --version "$VERSION" \
-        --png "$WORK/splash.png" >/dev/null
+    python3 -I tools/splash/splash_tool.py render --preset enginex-logo --stock "$WORK/stock-splash.bin" --version "$VERSION" \
+        --png "$WORK/splash.png" --version-png "$WORK/splash-version.png" \
+        --prologue-version-png "$WORK/splash-prologue-version.png" >/dev/null
     SPLASH_PNG="$WORK/splash.png"
 fi
 
@@ -283,6 +288,12 @@ mkdir -p "$WORK/hooks32"
 log "Building armhf Cortex-A17 NEON libengine-ui-hook.so and libedisksd-hook.so..."
 OUT="$WORK/hooks32/libengine-ui-hook.so" sh tools/ui-mod/build.sh
 OUT="$WORK/hooks32/libedisksd-hook.so" sh tools/edisksd-hook/build.sh
+
+if [ -z "$FSCK_HFSPLUS" ]; then
+    log "Building static armhf fsck.hfsplus..."
+    BUILD_ROOT="$WORK/hfs-build" OUTPUT_ROOT="$WORK/hfs-out" bash kernel-modules/build_modules.sh tools >/dev/null
+    FSCK_HFSPLUS="$WORK/hfs-out/sbin/fsck.hfsplus"
+fi
 
 if [ "$BUILD_FS_HELPERS" -eq 1 ]; then
     if [ -z "$LKLFUSE" ]; then
@@ -314,13 +325,25 @@ if [ -z "$AACENC" ]; then
     fi
 fi
 
+log "Building armhf streaming decoder, DVS decoder and static start-up player..."
+OUT="$WORK/hooks32/enginex-avdec" sh tools/avdec/build.sh
+OUT="$WORK/hooks32/enginex-dvsd" sh tools/dvs/build.sh
+OUT="$WORK/hooks32/enginex-bootvid" sh tools/bootvid/build.sh
+
 # 5. Build PRIME 4+ 5.4.0 UI packs.
 log "Building PRIME 4+ 5.4.0 UI packs..."
+set -- --release --qrc "$QRC_DIR" --out "$WORK/packs"
 if [ -n "$SPLASH_PNG" ]; then
-    python3 tools/ui-mod/build_packs.py --release --qrc "$QRC_DIR" --splash "$SPLASH_PNG" --out "$WORK/packs" >/dev/null
-else
-    python3 tools/ui-mod/build_packs.py --release --qrc "$QRC_DIR" --out "$WORK/packs" >/dev/null
+    set -- "$@" --splash "$SPLASH_PNG" --splash-version "$WORK/splash-version.png" \
+        --splash-prologue-version "$WORK/splash-prologue-version.png"
 fi
+# The archive contains previously released pages and lives on the build host, not in git.
+if [ -n "$PAGE_HISTORY" ]; then
+    set -- "$@" --history "$PAGE_HISTORY"
+else
+    log "No page history supplied; older Mods cannot rebase their changes onto newer pages."
+fi
+python3 tools/ui-mod/build_packs.py "$@" >/dev/null
 
 # 6. Assemble PRIME4PLUS Data Bundle (.tar.gz) & Update.img.
 log "Packaging PRIME4PLUS-$VERSION data bundle and Update.img..."
@@ -330,12 +353,15 @@ set -- "$VERSION" \
     --suite "$WORK/enginex-suite" \
     --hook "$WORK/hooks32/libengine-ui-hook.so" \
     --edisksd-hook "$WORK/hooks32/libedisksd-hook.so" \
+    --fsck-hfsplus "$FSCK_HFSPLUS" \
+    --avdec "$WORK/hooks32/enginex-avdec" \
+    --dvsd "$WORK/hooks32/enginex-dvsd" \
+    --bootvid "$WORK/hooks32/enginex-bootvid" \
     --usb-audio "$ROOT/rootfs-overlay/usr/sbin/enginex-usb-audio" \
     --ui-packs "$WORK/packs.tar.gz" \
     --out "$WORK/bundle-$MODEL_PREFIX"
 [ -z "$APFS_FUSE" ] || set -- "$@" --apfs-fuse "$APFS_FUSE"
 [ -z "$LKLFUSE" ] || set -- "$@" --lklfuse "$LKLFUSE" --require-lklfuse
-[ -z "$FSCK_HFSPLUS" ] || set -- "$@" --fsck-hfsplus "$FSCK_HFSPLUS"
 [ -z "$AACENC" ] || set -- "$@" --aacenc "$AACENC"
 python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null
 
@@ -366,14 +392,6 @@ fi
 
 # 9. Self-check all generated outputs.
 log "Self-checking PRIME 4+ artifacts..."
-verify_armhf_elf "$WORK/enginex-suite" "enginex-suite"
-verify_armhf_elf "$WORK/hooks32/libengine-ui-hook.so" "libengine-ui-hook.so"
-verify_armhf_elf "$WORK/hooks32/libedisksd-hook.so" "libedisksd-hook.so"
-[ -z "$AACENC" ] || verify_armhf_elf "$AACENC" "enginex-aacenc"
-[ -z "$APFS_FUSE" ] || verify_armhf_elf "$APFS_FUSE" "apfs-fuse"
-[ -z "$LKLFUSE" ] || verify_armhf_elf "$LKLFUSE" "lklfuse"
-[ -z "$FSCK_HFSPLUS" ] || verify_armhf_elf "$FSCK_HFSPLUS" "fsck.hfsplus"
-
 python3 -I - "$OUT/$IMG_NAME" "$OUT/$BUNDLE_NAME" "$MODEL_PREFIX" "$VERSION" <<'PY'
 import hashlib, sys
 from pathlib import Path
@@ -406,10 +424,22 @@ TOP_DIR="$WORK/verify-bundle/${MODEL_PREFIX}-${VERSION}-EngineX-OS-Data-Bundle"
 (cd "$TOP_DIR" && sha256sum -c SHA256SUMS >/dev/null) || die "inner bundle SHA256SUMS check failed"
 [ "$(tr -d '\r\n' < "$TOP_DIR/model")" = "$MODEL_PREFIX" ] || die "bundle model marker mismatch"
 [ -x "$TOP_DIR/bin/enginex-usb-audio" ] || die "missing executable bin/enginex-usb-audio in bundle"
-verify_armhf_elf "$TOP_DIR/bin/enginex-suite" "bundle/bin/enginex-suite"
+[ "$(cat "$TOP_DIR/release-tag")" = "$TAG" ] || die "bundle release tag mismatch"
+set -- enginex-suite enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus
+[ -z "$AACENC" ] || set -- "$@" enginex-aacenc
+[ -z "$APFS_FUSE" ] || set -- "$@" apfs-fuse
+[ -z "$LKLFUSE" ] || set -- "$@" lklfuse
+for helper do
+    [ -x "$TOP_DIR/bin/$helper" ] || die "missing executable bin/$helper in bundle"
+    verify_armhf_elf "$TOP_DIR/bin/$helper" "bundle/bin/$helper"
+done
 verify_armhf_elf "$TOP_DIR/lib/libengine-ui-hook.so" "bundle/lib/libengine-ui-hook.so"
 verify_armhf_elf "$TOP_DIR/lib/libedisksd-hook.so" "bundle/lib/libedisksd-hook.so"
 (cd "$OUT" && sha256sum -c SHA256SUMS.txt >/dev/null) || die "outer SHA256SUMS.txt check failed"
+
+if [ "$SKIP_INSTALLERS" -eq 0 ]; then
+    sh tools/az01-packer/check-release-manifest.sh --prime4plus "$OUT"
+fi
 
 log "PRIME 4+ build complete in $OUT:"
 ls -lh "$OUT"

@@ -82,7 +82,6 @@ MIGRATION = "rootfs-overlay/usr/libexec/enginex-migration"
 NOT_RUN = {
     "tests/test_issue311_firstboot.sh": "needs the assets of an old release (ISSUE311_RELEASE_ASSETS)",
     "kernel-modules/test_hfsplusx_qemu.sh": "boots a kernel in an emulator",
-    "prototypes/apfs-shadow-ext4/test_reader.py": "needs the disk images made on a Mac",
     "prototypes/hfs-lkl/test_lklfuse_qemu.sh": "boots a kernel in an emulator",
     "sim/nspawn-boot/test_boot.sh": "boots a whole release image",
     "tools/apfs-shadow/test_mount.sh": "needs the disk images made on a Mac",
@@ -124,6 +123,7 @@ RUN_BY = {
     "tools/ui-mod/test_rekordbox_stage.c": "tools/az01-packer/test_rekordbox_stage.py",
     "tools/ui-mod/test_rekordbox_unwind.c": "tools/ui-mod/test_rekordbox_unwind.sh",
     "tools/ui-mod/test_stems_encode.c": "tools/ui-mod/test_stems_encode.sh",
+    "tools/ui-mod/test_pinyin_like.c": ".github/workflows/build-prime4plus.yml",
     "tools/pre-echo-lab/test_pre_echo.c": "tools/pre-echo-lab/run-tests.sh",
     "tools/pre-echo-lab/test_rt_pre_echo.c": "tools/pre-echo-lab/run-tests.sh",
 }

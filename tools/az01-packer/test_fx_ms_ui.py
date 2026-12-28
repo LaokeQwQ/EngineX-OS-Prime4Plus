@@ -100,15 +100,33 @@ assert.equal(scFxTimeMode,'beats'); assert.equal(scFxTimeMs,500);
         self.assertIn('out.setdefault(ROOT + "Views/MainView/Fx/DJFxSpinner.qml", []).extend', text)
 
     def test_playback_fx_visibility_and_hidden_means_off(self):
-        entries = {}
-        for block in re.split(r"EntryBase\.(?:ListEntry|SwitchEntry) \{", bp.PLAYBACK_ENTRIES)[1:]:
-            name = re.search(r'text:\s*"([^"]+)"', block).group(1)
-            vis = re.search(r'visible:\s*([^\n]+)', block)
-            entries[name] = vis.group(1).strip() if vis else "true"
+        def row_visibility(source):
+            entries = {}
+            for block in re.split(r"EntryBase\.(?:ListEntry|SwitchEntry) \{", source)[1:]:
+                name = re.search(r'text:\s*"([^"]+)"', block).group(1)
+                vis = re.search(r'visible:\s*([^\n]+)', block)
+                if name in ("Layer A Output", "Layer B Output", "Color FX Button", "Global Color FX Style"):
+                    self.assertNotIn(name, entries)
+                entries[name] = vis.group(1).strip() if vis else "true"
+            return entries
+
+        entries = row_visibility(bp.playback_entries("JC11S"))
+        layers = ("Layer A Output", "Layer B Output")
+        for board in ("JC11S", "JC11", "JC16", "JP11", "JP11S", "NH08", "JP21", "JP24", "RMZ2"):
+            rows = row_visibility(bp.playback_entries(board))
+            for key in layers:
+                self.assertNotIn(key, rows, board)
+        layer_defs = []
+        for board in ("JP07", "JP08", "JP13", "JP14"):
+            rows = row_visibility(bp.playback_entries(board))
+            layer_defs.append(f"playerLayers[{board!r}] = {{}};")
+            for key in layers:
+                self.assertIn(key, rows, board)
+                layer_defs.append(f"playerLayers[{board!r}][{key!r}] = () => Boolean({rows[key]});")
         props = {}
         for line in bp.SERVICES_MAIN.splitlines():
             m = re.match(r"\s*readonly property \w+ (sc\w+):\s*(.+)$", line)
-            if m and m.group(1) in ("scBoard", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scHasPxDelay", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
+            if m and m.group(1) in ("scBoard", "scPlayer", "scIsPlayerBoard", "scConsoleLineBoard", "scHasMixer", "scHasStemsEq", "scHasPxDelay", "scTransitionFxView", "scHasHardwareFaderFxButtons"):
                 props[m.group(1)] = m.group(2).strip()
         m_tile = re.search(r"readonly property bool scHasStockTransitionTile:\s*([\s\S]*?:\s*false)", bp.SERVICES_MAIN)
         props["scHasStockTransitionTile"] = " ".join(m_tile.group(1).split())
@@ -182,6 +200,8 @@ Object.defineProperty(root, 'scStemsEqMode', {{
 {helpers}
 const visible = {{}};
 {entry_defs}
+const playerLayers = {{}};
+{chr(10).join(layer_defs)}
 
 function resetUnit(board, opts = {{}}) {{
     const isPlayerBoard = ['JP07', 'JP08', 'JP13', 'JP14'].includes(board);
@@ -196,7 +216,9 @@ function resetUnit(board, opts = {{}}) {{
     transitionFx.enabled = false;
     scStemsEqApplied = false;
     stemsEqVal = false;
-    scPlayer = false;
+    delete visible['Layer A Output'];
+    delete visible['Layer B Output'];
+    if (playerLayers[board]) Object.assign(visible, playerLayers[board]);
     scUpfaderEcho = false;
     scPioneerFx = 'off';
     scFxTimeMode = 'beats';
@@ -224,7 +246,72 @@ assert.equal(transitionFx.enabled, true, 'JC11S Fader Echo active');
 assert.equal(visible['Stems EQ Mode'](), true, 'JC11S Stems EQ shown');
 for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 1, 'JC11S Stems EQ state');
 assert.equal(scStemsEqMode, true);
-for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, 'late scPlayer resets Stems EQ to Off');
+scApply({{player: true}});
+assert.equal(scIsPlayerBoard, false, 'an imported player flag cannot turn a JC11S into a standalone player');
+assert.equal(scHasMixer, true);
+assert.equal(scStemsEqMode, true);
+
+// 1. Standalone players (SC5000/SC5000M/SC6000/SC6000M, including 4-deck isPlayer=false):
+for (const board of ['JP07', 'JP08', 'JP13', 'JP14']) {{
+    resetUnit(board, {{isPlayer: false, hasStemsLevel: true}});
+    scApply({{
+        player: true, fxSelectorAvailable: false,
+        upfaderEcho: true, stemsEqMode: true,
+        pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 250,
+    }});
+    assert.equal(visible['Master Soft Clipper'](), true, board);
+    assert.equal(visible['Auto-Gain'](), true, board);
+    assert.equal(visible['Hi-Fi Output'], undefined, board + ' #172 Hi-Fi Output row is gone (5.4.0 resamples natively)');
+    assert.equal(visible['Layer A Output'](), true, board + ' Layer A Output shown');
+    assert.equal(visible['Layer B Output'](), true, board + ' Layer B Output shown');
+    scFeaturesOff = ['phono-out'];
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when phono-out off');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when phono-out off');
+    scFeaturesOff = ['dsp-guards'];
+    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden when dsp-guards off');
+    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden when dsp-guards off');
+    assert.equal(visible['Master Soft Clipper'](), false, board + ' Master Soft Clipper hidden when dsp-guards off');
+    scFeaturesOff = [];
+    assert.equal(visible['Master Soft Clipper'](), true, board + ' Master Soft Clipper stays shown');
+    assert.equal(visible['Fader Echo'](), false, board + ' Fader Echo hidden');
+    assert.equal(visible['Stems EQ Mode'](), false, board + ' Stems EQ hidden');
+    assert.equal(visible['Global Color FX Style'](), false, board + ' Color FX Style hidden (players have no filter knob; no hook marker)');
+    assert.equal(visible['PX Delay Time Mode'](), false, board + ' PX Delay Time Mode hidden when Color FX Off');
+    assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay Time (ms) hidden when Color FX Off');
+    // Hidden entries keep stored values and behave as Off:
+    assert.equal(scUpfaderEcho, true);
+    assert.equal(transitionFx.enabled, false, board + ' hidden Fader Echo stays Off');
+    assert.equal(scStemsEqMode, true);
+    for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, board + ' hidden Stems EQ stays Off');
+    assert.equal(scFxTimeMode, 'ms');
+    assert.equal(scFxTimeMs, 250);
+
+    // Non-delay styles (Slip Roll, Space) also keep PX Delay entries hidden:
+    for (const style of ['slip_roll', 'space']) {{
+        scPioneerFx = style;
+        assert.equal(visible['PX Delay Time Mode'](), false, board + ' ' + style);
+        assert.equal(visible['PX Delay Time (ms)'](), false, board + ' ' + style + ' ms');
+        assert.equal(scFxTimeMode, 'ms');
+        assert.equal(scFxTimeMs, 250);
+    }}
+    // A delay style stored before this rule does not bring the PX Delay rows back on a player:
+    for (const style of ['spiral', 'pitch_echo', 'dub_echo']) {{
+        scPioneerFx = style;
+        assert.equal(visible['PX Delay Time Mode'](), false, board + ' ' + style);
+        assert.equal(visible['PX Delay Time (ms)'](), false, board + ' ' + style + ' ms');
+    }}
+}}
+
+// Late player detection after settings.conf parsed stems_eq_mode=1 resets ChannelStrip/Mode to Off:
+resetUnit('', {{isPlayer: false, hasStemsLevel: true}});
+scParseSettingsConf('stems_eq_mode=1\\n');
+for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 1, 'Stems EQ was applied before player detection');
+Config.device.name = 'JP07';
+assert.equal(scIsPlayerBoard, true);
+assert.equal(scHasMixer, false);
+onHasStemsEqChanged();
+assert.equal(scStemsEqMode, true);
+for (let ch = 1; ch <= 4; ch++) assert.equal(stripModes[ch].index, 0, 'late player detection resets Stems EQ to Off');
 
 // 2. Mixer consoles without native PX selector (PRIME 2, PRIME GO, Mixstream, SC LIVE 4, PRIME 4+, AZ04).
 // Color FX Style follows the hook's channel-knob marker only: the armhf all-in-ones (5.3.0 and Gen-2) have it, AZ04 does not.
@@ -236,8 +323,11 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
         pioneerFx: 'off', fxTimeMode: 'ms', fxTimeMs: 364,
     }});
     assert.equal(visible['Fader Echo'](), false, board + ' duplicate Fader Echo hidden when TransitionFx or Fader FX buttons present');
-    assert.equal(visible['Layer A Output'](), false, board + ' Layer A Output hidden on consoles');
-    assert.equal(visible['Layer B Output'](), false, board + ' Layer B Output hidden on consoles');
+    for (const name of ['Layer A Output', 'Layer B Output']) {{
+        assert.equal(visible[name], undefined, board + ' does not generate ' + name);
+        // Even a player layout running under a mixer configuration must hide the row.
+        for (const rows of Object.values(playerLayers)) assert.equal(rows[name](), false, board + ' hides ' + name);
+    }}
     // PRIME 4 G2 and SYSTEM ONE have Fader FX buttons: a saved Fader Echo armed the effect at every start with the button dark.
     const ownKeys = ['JP24', 'RMZ2'].includes(board);
     assert.equal(transitionFx.enabled, !ownKeys, board + (ownKeys ? ' Fader FX start off, as in stock' : ' Fader Echo active'));
@@ -265,68 +355,87 @@ for (const [board, hasStems, colorFx] of [['JC16', true, true], ['JP11', true, t
     assert.equal(visible['PX Delay Time (ms)'](), false, board + ' PX Delay ms hidden on dub_echo');
 }}
 
-// Fallback console without stock TransitionFx tile or hardware Fader FX buttons keeps Fader Echo row:
-resetUnit('JC11S', {{hasTransitionFx: false, hasHardwareFaderFxButtons: false}});
-assert.equal(visible['Fader Echo'](), true, 'fallback mixer without TransitionFx shows Fader Echo');
-scFeaturesOff = ['dsp-guards'];
-assert.equal(visible['Fader Echo'](), false, 'fallback mixer hides Fader Echo when dsp-guards off');
-scFeaturesOff = [];
+for (const mixer of ['JC16', 'JC11S']) {{
+    // Fallback console without stock TransitionFx tile or hardware Fader FX buttons keeps Fader Echo row:
+    resetUnit(mixer, {{hasTransitionFx: false, hasHardwareFaderFxButtons: false}});
+    assert.equal(visible['Fader Echo'](), true, 'fallback mixer without TransitionFx shows Fader Echo');
+    scFeaturesOff = ['dsp-guards'];
+    assert.equal(visible['Fader Echo'](), false, 'fallback mixer hides Fader Echo when dsp-guards off');
+    scFeaturesOff = [];
 
-// #258: stock UI and WebUI enabled linkage preserve every saved trigger source.
-const echoCalls = [];
-root.scCall = q => echoCalls.push(q);
-for (const source of [0, 1, 2]) {{
-    resetUnit('JC11S');
-    transitionFx.triggerSource = source;
-    scApply({{upfaderEcho: true}});
-    assert.equal(transitionFx.enabled, true);
-    assert.equal(transitionFx.triggerSource, source, 'WebUI keeps trigger source');
-    for (const enabled of [false, true]) {{
-        transitionFx.enabled = enabled;
-        onEnabledChanged();
-        assert.equal(scUpfaderEcho, enabled);
-        assert.equal(transitionFx.triggerSource, source, 'stock UI keeps trigger source');
-        const count = echoCalls.length;
-        onEnabledChanged();
-        assert.equal(echoCalls.length, count, 'unchanged enabled state does not write');
+    // #258: stock UI and WebUI enabled linkage preserve every saved trigger source.
+    const echoCalls = [];
+    root.scCall = q => echoCalls.push(q);
+    for (const source of [0, 1, 2]) {{
+        resetUnit(mixer);
+        transitionFx.triggerSource = source;
+        scApply({{upfaderEcho: true}});
+        assert.equal(transitionFx.enabled, true);
+        assert.equal(transitionFx.triggerSource, source, 'WebUI keeps trigger source');
+        for (const enabled of [false, true]) {{
+            transitionFx.enabled = enabled;
+            onEnabledChanged();
+            assert.equal(scUpfaderEcho, enabled);
+            assert.equal(transitionFx.triggerSource, source, 'stock UI keeps trigger source');
+            const count = echoCalls.length;
+            onEnabledChanged();
+            assert.equal(echoCalls.length, count, 'unchanged enabled state does not write');
+        }}
+        scApply({{upfaderEcho: false}});
+        assert.equal(transitionFx.enabled, false);
+        assert.equal(transitionFx.triggerSource, source);
     }}
-    scApply({{upfaderEcho: false}});
-    assert.equal(transitionFx.enabled, false);
-    assert.equal(transitionFx.triggerSource, source);
+    assert.deepEqual(echoCalls, Array(3).fill(['upfaderEcho=0', 'upfaderEcho=1']).flat());
+
 }}
-assert.deepEqual(echoCalls, Array(3).fill(['upfaderEcho=0', 'upfaderEcho=1']).flat());
 
-// 2. PRIME 4+ (JC11S) with native PX Beat FX selector + Color FX active:
-resetUnit('JC11S', {{isPlayer: false, hasStemsLevel: true, hasDJFx: true}});
-scApply({{
-    player: false, fxSelectorAvailable: true,
-    upfaderEcho: false, stemsEqMode: false,
-    pioneerFx: 'off', fxTimeMode: 'beats', fxTimeMs: 500,
-}});
-assert.equal(visible['Fader Echo'](), false, 'JC11S duplicate Fader Echo hidden');
-assert.equal(visible['Stems EQ Mode'](), true, 'JC11S Stems EQ shown');
-assert.equal(visible['Color FX Style'](), false, 'JC11S Color FX Style hidden without the channel-knob marker');
-scApply({{colorFxAvailable: true}});
-assert.equal(visible['Color FX Style'](), true, 'JC11S Color FX Style shown with the channel-knob marker, next to PX');
-assert.equal(visible['PX Delay Time Mode'](), true, 'JC11S PX Delay Time Mode shown');
-assert.equal(visible['PX Delay Time (ms)'](), false, 'JC11S PX Delay Time (ms) hidden when beats');
-scFxMsApply('ms', 663);
-assert.equal(visible['PX Delay Time (ms)'](), true, 'JC11S PX Delay Time (ms) shown when ms');
+for (const mixer of ['JC11', 'JC11S']) {{
+    // 3. PRIME 4 / 4+ with native PX Beat FX selector + Color FX active:
+    resetUnit(mixer, {{isPlayer: false, hasStemsLevel: true, hasDJFx: true}});
+    scApply({{
+        player: false, fxSelectorAvailable: true,
+        upfaderEcho: false, stemsEqMode: false,
+        pioneerFx: 'off', fxTimeMode: 'beats', fxTimeMs: 500,
+    }});
+    assert.equal(visible['Fader Echo'](), false, mixer + ' duplicate Fader Echo hidden');
+    assert.equal(visible['Stems EQ Mode'](), true, mixer + ' Stems EQ shown');
+    const colorRows = ['Color FX Button', 'Global Color FX Style'];
+    for (const name of colorRows) assert.equal(visible[name](), false, mixer + ' ' + name + ' hidden without the channel-knob marker');
+    scApply({{colorFxAvailable: true}});
+    for (const name of colorRows) assert.equal(visible[name](), true, mixer + ' ' + name + ' shown with the channel-knob marker, next to PX');
+    scFeaturesOff = ['dsp-guards'];
+    for (const name of colorRows) assert.equal(visible[name](), false, mixer + ' ' + name + ' hidden with dsp-guards off');
+    scFeaturesOff = [];
+    assert.equal(visible['PX Delay Time Mode'](), true, mixer + ' PX Delay Time Mode shown');
+    assert.equal(visible['PX Delay Time (ms)'](), false, mixer + ' PX Delay Time (ms) hidden when beats');
+    scFxMsApply('ms', 663);
+    assert.equal(visible['PX Delay Time (ms)'](), true, mixer + ' PX Delay Time (ms) shown when ms');
 
-// #303: default off does not touch Engine; an enabled preference applies once.
-resetUnit('JC11S', {{hasStemsLevel: false}});
-const faderWrites = [];
-let reversed = false;
-root.scCrossfaderReverse = {{get state() {{ return reversed; }}, set state(v) {{ reversed = v; faderWrites.push(['reverse', v]); }}}};
-root.scCrossfaderPosition = {{get unnormalized() {{ return 38; }}, set unnormalized(v) {{ faderWrites.push(['position', v]); }}}};
-scUiLoaded = false;
-scApply({{crossfaderReverse: false}});
-assert.deepEqual(faderWrites, []);
-scUiLoaded = false;
-scApply({{crossfaderReverse: true}});
-reversed = false;
-scApply({{crossfaderReverse: true}});
-assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
+}}
+
+// Safety fallback: master bypassed without selector flags hides all three:
+resetUnit('JP07', {{isPlayer: true, hasStemsLevel: false, hasDJFx: false, hasNHFx: false}});
+scApply({{player: true, fxSelectorAvailable: true, pioneerFx: 'spiral', fxTimeMode: 'ms', fxTimeMs: 500}});
+assert.equal(visible['Global Color FX Style'](), false);
+assert.equal(visible['PX Delay Time Mode'](), false);
+assert.equal(visible['PX Delay Time (ms)'](), false);
+
+for (const mixer of ['JP11S', 'JC11S']) {{
+    // #303: default off does not touch Engine; an enabled preference applies once.
+    resetUnit(mixer, {{hasStemsLevel: false}});
+    const faderWrites = [];
+    let reversed = false;
+    root.scCrossfaderReverse = {{get state() {{ return reversed; }}, set state(v) {{ reversed = v; faderWrites.push(['reverse', v]); }}}};
+    root.scCrossfaderPosition = {{get unnormalized() {{ return 38; }}, set unnormalized(v) {{ faderWrites.push(['position', v]); }}}};
+    scUiLoaded = false;
+    scApply({{crossfaderReverse: false}});
+    assert.deepEqual(faderWrites, []);
+    scUiLoaded = false;
+    scApply({{crossfaderReverse: true}});
+    reversed = false;
+    scApply({{crossfaderReverse: true}});
+    assert.deepEqual(faderWrites, [['reverse', true], ['position', 38]]);
+}}
 """
         result = subprocess.run(["node", "-e", script], text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)

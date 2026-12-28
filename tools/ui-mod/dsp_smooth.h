@@ -29,7 +29,11 @@ enum {
 #define SC_DSP_AUTOGATE_SLOTS 8
 #define SC_DSP_CHAIN_SLOTS 32
 #define SC_DSP_CHAIN_STALE_GENERATIONS 8
+#if defined(__aarch64__)
+#define SC_DSP_AUTOGATE_PHASE_OFFSET 0x260 /* AZ04 (64-bit) Effects::AutoGate: x0+0x258, float at +8 */
+#else
 #define SC_DSP_AUTOGATE_PHASE_OFFSET 0x1e8
+#endif
 /* Emergency ceiling, retaining 18 dB of headroom above normalized full scale.
  * This is an output guard, not a limiter or a reset of vendor feedback state. */
 #define SC_DSP_SWEEP_SAMPLE_LIMIT 8.0f
@@ -135,7 +139,7 @@ static inline void sc_dsp_sweep_fx_post_process(void *sweep_self,
             continue;
         uint32_t i = 0;
 #if defined(__ARM_NEON)
-        for (; i + 4u <= frames; i += 4u) {
+        for (; frames - i >= 4u; i += 4u) {
             float32x4_t vf = vld1q_f32(samples + i);
             uint32x4_t vu = vreinterpretq_u32_f32(vf);
             uint32x4_t out_of_range = vcgtq_u32(vandq_u32(vu, abs_mask), lim_bits);
@@ -407,7 +411,7 @@ static inline uint32_t sc_dsp_sanitize_master_planar(float *const *out, int out_
             continue;
         int i = 0;
 #if defined(__ARM_NEON)
-        for (; i + 4 <= frames; i += 4) {
+        for (; frames - i >= 4; i += 4) {
             uint32x4_t vu = vreinterpretq_u32_f32(vld1q_f32(buf + i));
             uint32x4_t is_bad = vceqq_u32(vandq_u32(vu, exp_mask), exp_mask);
             uint32x2_t or2 = vorr_u32(vget_low_u32(is_bad), vget_high_u32(is_bad));
@@ -442,7 +446,7 @@ static inline float sc_dsp_block_energy(float *const *buf, uint32_t frames)
     for (int ch = 0; ch < 2; ch++) {
         const float *s = buf[ch];
         uint32_t i = 0;
-        for (; i + 4u <= frames; i += 4u) {
+        for (; frames - i >= 4u; i += 4u) {
             float32x4_t vf = vld1q_f32(s + i);
             uint32x4_t is_bad = vceqq_u32(vandq_u32(vreinterpretq_u32_f32(vf), exp_mask), exp_mask);
             float32x4_t safe = vbslq_f32(is_bad, vzero, vf);
@@ -464,7 +468,7 @@ static inline float sc_dsp_block_energy(float *const *buf, uint32_t frames)
             if (sc_dsp_finite_f32(buf[ch][i]))
                 sum += buf[ch][i] * buf[ch][i];
 #endif
-    return sum / (float)(2u * frames);
+    return sum / (2.0f * (float)frames);
 }
 
 /* Engine's Flanger mixes 0.7 x dry with its delay line in place, so engaging it
@@ -480,7 +484,7 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
 {
     struct sc_dsp_state *s = sc_dsp_state();
     struct sc_dsp_makeup *m = NULL;
-    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy) || dry_energy < 0.0f)
+    if (!self || !buf || !buf[0] || !buf[1] || !frames || !sc_dsp_finite_f32(dry_energy))
         return;
     for (int i = 0; i < SC_DSP_MAKEUP_SLOTS && !m; i++)
         if (__atomic_load_n(&s->makeup[i].self, __ATOMIC_ACQUIRE) == self)
@@ -514,9 +518,6 @@ static inline void sc_dsp_makeup_apply(void *self, float *const *buf, uint32_t f
         __atomic_store_n(&m->self, self, __ATOMIC_RELEASE); /* publish last */
     }
     {
-        float wet_energy = sc_dsp_block_energy(buf, frames);
-        if (!sc_dsp_finite_f32(wet_energy) || wet_energy < 0.0f)
-            wet_energy = m->wet; /* never latch +Inf/NaN from extreme finite samples */
         float a = (float)frames / SC_DSP_MAKEUP_TAU_FRAMES;
         if (a > 1.0f) a = 1.0f;
         /* Squaring even a finite sample can overflow. Ignore that pair of
@@ -569,7 +570,7 @@ static inline void sc_dsp_fader_smooth_block(const float *buf_from,
         return;
     if (!sc_dsp_finite_f64(w_start) || !sc_dsp_finite_f64(w_end) || w_start < 0.0 || w_start >= 1.0 || w_end <= w_start)
         return;
-    const uint32_t num_frames = (float_count + 1u) / 2u;
+    const uint32_t num_frames = float_count / 2u + (float_count & 1u);
     const double inv_frames = 1.0 / (double)num_frames;
     for (uint32_t i = 0; i < float_count; i++) {
         const double t = (double)(i / 2u + 1u) * inv_frames;

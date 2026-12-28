@@ -59,7 +59,7 @@ class Base540OnlyTest(unittest.TestCase):
         main = dict(bp.edits(False))[bp.ROOT + "EmbeddedMain.qml"]
         self.assertFalse(any("Hifi" in new for _, new in main))
         # Its neighbours on the PRIME 4+ Playback page stay (SC5000/6000 Layer A/B Phono outputs are pruned).
-        for row in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Style"):
+        for row in ("Master Soft Clipper", "Auto-Gain", "Fader Echo", "Color FX Button"):
             self.assertIn(f'text: "{row}"', bp.PLAYBACK_ENTRIES)
         for pruned in ("Layer A Output", "Layer B Output"):
             self.assertNotIn(f'text: "{pruned}"', bp.PLAYBACK_ENTRIES)

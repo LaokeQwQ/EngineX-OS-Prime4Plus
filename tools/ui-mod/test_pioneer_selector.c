@@ -71,14 +71,16 @@ static double render(int mode, float time, float param, float wet) {
     return signature;
 }
 
+static const int beat_modes[] = {
+    SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
+    SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
+    SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
+};
+#define BEAT_MODES (sizeof beat_modes / sizeof *beat_modes)
+
 static void test_modes(void) {
     const float values[] = {0, 0.3f, 1};
-    static const int beat_modes[] = {
-        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
-        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
-        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
-    };
-    for (unsigned mi = 0; mi < sizeof beat_modes / sizeof *beat_modes; ++mi) {
+    for (unsigned mi = 0; mi < BEAT_MODES; ++mi) {
         int mode = beat_modes[mi];
         for (unsigned t = 0; t < 3; ++t)
             for (unsigned p = 0; p < 3; ++p)
@@ -173,20 +175,16 @@ static void test_roll_time_increase(void) {
 
 static void *independent(void *arg) {
     struct sc_pfx_instance *s = arg;
-    static const int beat_modes[] = {
-        SC_PFX_SPIRAL, SC_PFX_PITCH_ECHO, SC_PFX_SLIP_ROLL, SC_PFX_DUB_ECHO,
-        SC_PFX_SPACE, SC_PFX_FLANGER, SC_PFX_CRUSH, SC_PFX_LOW_CUT_ECHO,
-        SC_PFX_MOBIUS_SAW, SC_PFX_PITCH
-    };
     for (unsigned n = 0; n < 1000; ++n) {
         float l[64] = {0.1f}, r[64] = {0.2f};
-        prepared_process(s, l, r, 64, beat_modes[n % 10], 0.5f, 0.5f, 0.5f);
+        prepared_process(s, l, r, 64, beat_modes[n % BEAT_MODES], 0.5f, 0.5f, 0.5f);
     }
     return NULL;
 }
 
 static void test_wet_zero_fade(void) {
-    for (int mode = 1; mode <= SC_PFX_FLANGER; ++mode) {
+    for (unsigned mi = 0; mi < BEAT_MODES; ++mi) {
+        int mode = beat_modes[mi];
         fresh_instance(&fx[0]);
         float previous = 0;
         for (unsigned n = 0; n < 120000; n += 128) {
@@ -362,7 +360,7 @@ static void check_only_route(unsigned keep, unsigned mode, void *owner, void *ef
     for (unsigned i = 0; i < SC_PFX_UNITS; ++i) {
         unsigned bound = __atomic_load_n(&sc_pfx_routes[i].bound, __ATOMIC_ACQUIRE);
         if (bound) {
-            CHECK(i == keep && (bound & 7) == mode);
+            CHECK(i == keep && (bound & SC_PFX_MODE_MASK) == mode);
             ++seen;
         }
     }
@@ -561,7 +559,7 @@ static void *tm_handler(int o) { return &tm_handler_mem[o][tm.ver[o]]; }
 static void *tm_buffers(int o) { return &tm_buf_mem[o][tm.ver[o]][0]; }
 static int tm_live(struct sc_pfx_route *r) {
     unsigned route = TM_LOAD(r->route), bound = TM_LOAD(r->bound);
-    return (route & 7) && bound && !((bound ^ route) & ~7u);
+    return (route & SC_PFX_MODE_MASK) && bound && !((bound ^ route) & ~SC_PFX_MODE_MASK);
 }
 
 /* Test doubles of px_carrier, px_is_carrier, px_stock_mix and px_inputs. */
@@ -1164,13 +1162,12 @@ static void test_concurrent_routes(void) {
     sc_pfx_forget_owner(&concurrent_owner);
 }
 
-static struct sc_pfx_ms fx_ms;
 static void test_dub_echo_ms_preserves_dry(void) {
     static const float wets[] = {0.0f, 0.5f, 1.0f};
     for (unsigned wi = 0; wi < 3; ++wi) {
         fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx_ms);
+        sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x12345678u;
         double dot = 0.0, norm = 0.0, out_e = 0.0;
         for (unsigned n = 0; n < 25600; ++n) {
@@ -1195,7 +1192,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
     for (unsigned pi = 0; pi < 2; ++pi) {
         fresh_instance(&fx[0]);
         fx[0].time_ms = 500;
-        sc_ms_prepare(&fx_ms);
+        sc_ms_prepare(&fx[0].ms);
         unsigned rng = 0x9e3779b9u;
         double dot = 0.0, norm = 0.0, diff_e = 0.0;
         for (unsigned n = 0; n < 144000; ++n) {
@@ -1219,7 +1216,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
 
     fresh_instance(&fx[0]);
     fx[0].time_ms = 0;
-    sc_ms_prepare(&fx_ms);
+    sc_ms_prepare(&fx[0].ms);
     unsigned rng = 0x55aa33ccu;
     float prev = 0.0f, max_step = 0.0f;
     double dot = 0.0, norm = 0.0;
@@ -1249,7 +1246,7 @@ static void test_dub_echo_ms_preserves_dry(void) {
             norm += (double)dl * dl;
         }
     }
-    CHECK(fx_ms.blend == 0.0f && (dot / norm) > 0.60);
+    CHECK(fx[0].ms.blend == 0.0f && (dot / norm) > 0.60);
     puts("test_dub_echo_ms_preserves_dry PASS");
 }
 

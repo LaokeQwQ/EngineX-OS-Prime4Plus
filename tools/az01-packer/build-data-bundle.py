@@ -395,7 +395,7 @@ EDIT_TIDAL = r'''edit_tidal() (
 )'''
 
 
-BOOT_ACTIVATE = r'''#!/bin/sh
+_BOOT_ACTIVATE = r'''#!/bin/sh
 # One-shot boot activator for SC LIVE 4 (inmusic,jp21) and read-only root decks (#61).
 set -eu
 @LEGACY_SHELL@
@@ -598,12 +598,28 @@ restore_gen2_timezone() {
                         if (in_sec && !wrote) { print "TZEnvVar=" tz; wrote = 1 }
                         in_sec = 0; print; next
                     }
-                }
-            ' "$conf" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
-            # BusyBox awk says 0 for output it could not write: every line of the original, or the copy is not used
-            [ "$(wc -l < "$tmp")" -ge "$(wc -l < "$conf")" ] || { rm -f "$tmp"; return 0; }
-        else
-            printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+                    in_sec && /^TZEnvVar[[:space:]]*=/ {
+                        if (!wrote) { print "TZEnvVar=" tz; wrote = 1 }
+                        next
+                    }
+                    { print }
+                    END {
+                        if (!seen_sec) {
+                            if (NR > 0) print ""
+                            print "[TimeDateSettings]"
+                            print "TZEnvVar=" tz
+                        } else if (!wrote) {
+                            print "TZEnvVar=" tz
+                        }
+                    }
+                ' "$conf"
+            else
+                printf '[TimeDateSettings]\nTZEnvVar=%s\n' "$tz"
+            fi
+        }
+        if ! { render_conf > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
+            rm -f "$tmp" 2>/dev/null || :
+            return 0
         fi
         want_bytes=$(render_conf 2>/dev/null | wc -c | tr -d '[:space:]')
         got_bytes=$(wc -c < "$tmp" 2>/dev/null | tr -d '[:space:]')
@@ -885,7 +901,6 @@ Environment=QML_DISABLE_DISK_CACHE=1
 EnvironmentFile=-/data/enginex/ui-scale.env
 ExecStartPre=/bin/mkdir -p -m 0700 /tmp/enginex-engine-home
 ExecStartPre=-/bin/mkdir -p -m 0700 /data/enginex/cache/engine
-ExecStartPre=-$bin_dir/enginex-sd-highspeed boot
 ExecStartPre=-$bundle_dir/boot-activate.sh --restore-tz
 ExecStartPre=-$bin_dir/engine-ui-guard pre
 ExecStartPre=-$bundle_dir/boot-activate.sh --convert-mounted
@@ -934,16 +949,13 @@ if [ -x "$bin_dir/engine-ui-guard" ] && [ -f /usr/Engine/Scripts/engine ]; then
     fi
 fi
 
-# PRIME 4 G2 and SYSTEM ONE have eight cores and a kernel that enforces AllowedCPUs. Everything of ours stays on core 3 by its own CPUAffinity; only
-# enginex-dvsd leaves it for the four fast cores, because Engine's sound output is on core 3 (#506, tools/dvs/dvs_cores.h).
-background_cpus=3
-[ "$(cat "${ENGINEX_CPU_PRESENT:-/sys/devices/system/cpu/present}" 2>/dev/null)" != 0-7 ] || background_cpus=3-7
+@CPU_SETUP@
 cat <<EOF > /run/systemd/system/enginex-background.slice
 [Unit]
-Description=EngineX background work on CPU2
+Description=EngineX background work
 
 [Slice]
-AllowedCPUs=$background_cpus
+@SLICE_CPUS@
 CPUWeight=10
 IOWeight=10
 MemoryHigh=160M
@@ -961,7 +973,7 @@ Environment="ENGINEX_ENGINE_GUARDIAN=$bin_dir/engine-guardian"
 Environment="ENGINEX_PERF_TUNE=$bin_dir/enginex-perf-tune"
 Restart=on-failure
 RestartSec=1
-CPUAffinity=2
+@SERVICE_CPU@
 CPUSchedulingPolicy=other
 Nice=10
 IOSchedulingClass=best-effort
@@ -979,7 +991,7 @@ After=local-fs.target
 Type=oneshot
 ExecStart=$bin_dir/enginex-perf-tune
 Environment="ENGINEX_UI_DIR=$dest/ui"
-CPUAffinity=2
+@SERVICE_CPU@
 Nice=10
 EOF
 fi
@@ -996,7 +1008,7 @@ Type=oneshot
 ExecStart=-$bin_dir/enginex-sd-highspeed boot
 Environment="ENGINEX_UI_DIR=$dest/ui"
 Environment="ENGINEX_RUN_ROOT=/run/enginex"
-CPUAffinity=2
+@SERVICE_CPU@
 Nice=10
 TimeoutStartSec=15
 EOF
@@ -1171,11 +1183,11 @@ Type=simple
 Environment=GOMEMLIMIT=48MiB
 Environment=GOGC=50
 EnvironmentFile=-/data/enginex/cloud.env
-ExecStart=$bin_dir/stream-sync --listen :8080 --cpu 3
+ExecStart=$bin_dir/stream-sync --listen :8080 @STREAM_CPU@
 Restart=always
 RestartSec=3
 Slice=enginex-background.slice
-CPUAffinity=2
+@SERVICE_CPU@
 Nice=19
 IOSchedulingClass=idle
 OOMScoreAdjust=800
@@ -1234,7 +1246,7 @@ if [ -d /run/systemd/system ]; then
     mkdir -p "${ssh_dropin%/*}" && cat <<'EOF' > /run/systemd/system/sshd.service.d/50-enginex-background.conf || :
 [Service]
 Slice=enginex-background.slice
-CPUAffinity=2
+@SERVICE_CPU@
 CPUWeight=10
 IOWeight=10
 Nice=19
@@ -1302,7 +1314,7 @@ else
             stream-sync|rb-bridge|enginex-deemixd|"$legacy_deemix") kill "$suite_pid" 2>/dev/null || : ;;
         esac
     done
-    [ -x "$bin_dir/stream-sync" ] && GOMEMLIMIT=48MiB GOGC=50 "$bin_dir/stream-sync" --listen :8080 --cpu 2 >/dev/null 2>&1 &
+    [ -x "$bin_dir/stream-sync" ] && GOMEMLIMIT=48MiB GOGC=50 "$bin_dir/stream-sync" --listen :8080 @STREAM_CPU@ >/dev/null 2>&1 &
 fi
 '''
 
@@ -1812,9 +1824,34 @@ echo "EngineX OS $version removed from $dest"
 
 
 # Every standalone bundle script carries the same migration readers.
-BOOT_ACTIVATE = BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL).replace('@SSH_HOST_KEY@', SSH_HOST_KEY)
+_BOOT_ACTIVATE = _BOOT_ACTIVATE.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS).replace('@EDIT_TIDAL@', EDIT_TIDAL).replace('@SSH_HOST_KEY@', SSH_HOST_KEY)
 INSTALL = INSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@SPACE_HELPERS@', SPACE_HELPERS)
 UNINSTALL = UNINSTALL.replace('@LEGACY_SHELL@', LEGACY_SHELL).replace('@EDIT_TIDAL@', EDIT_TIDAL)
+
+
+def _boot_activate(prefix):
+    # JC11S pins I2S DMA to CPU 3, and USB, GPU and Ethernet to CPU 1. Keep
+    # every mask (including the non-systemd stream-sync fallback) on CPU 2.
+    if prefix == 'PRIME4PLUS':
+        setup, allowed, affinity, stream = '', 'AllowedCPUs=2', 'CPUAffinity=2', '--cpu 2'
+    else:
+        setup = r"""# PRIME 4 G2 and SYSTEM ONE have eight cores and a kernel that enforces AllowedCPUs. Everything of ours stays on core 3 by its own CPUAffinity; only
+# enginex-dvsd leaves it for the four fast cores, because Engine's sound output is on core 3 (#506, tools/dvs/dvs_cores.h).
+background_cpus=3
+[ "$(cat "${ENGINEX_CPU_PRESENT:-/sys/devices/system/cpu/present}" 2>/dev/null)" != 0-7 ] || background_cpus=3-7"""
+        allowed, affinity, stream = 'AllowedCPUs=$background_cpus', 'CPUAffinity=3', '--cpu 3'
+    rules = Path(__file__).resolve().parents[2] / 'rootfs-overlay/etc/udev/rules.d'
+    block = (rules / '66-enginex-block-tune.rules').read_text().rstrip('\n') + '\n'
+    sd = (rules / '61-enginex-sd-highspeed.rules').read_text().rstrip('\n') + '\n'
+    return (_BOOT_ACTIVATE.replace('@CPU_SETUP@', setup).replace('@SLICE_CPUS@', allowed)
+            .replace('@SERVICE_CPU@', affinity).replace('@STREAM_CPU@', stream)
+            .replace('@SETTINGS_SCHEMA@', SETTINGS_SCHEMA)
+            .replace('@BLOCK_TUNE_UDEV@', block).replace('@SD_HIGHSPEED_UDEV@', sd))
+
+
+# Standalone systemd fixtures also use the default Gen-2 script.
+BOOT_ACTIVATE = _boot_activate('SCLIVE4')
+
 
 def fail(msg):
     raise SystemExit(f'build-data-bundle: {msg}')
@@ -2042,7 +2079,7 @@ def is_static_elf(data):
                for i in range(phnum))
 
 
-def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, dvsd=None, bootvid=None, boot_clip=None):
+def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=None, release_tag=None, fsck_hfsplus=None, lklfuse=None, require_lklfuse=False, no_edisksd_hook=False, aacenc=None, avdec=None, apfs_fuse=None, apfs_shadow=None, dvsd=None, bootvid=None, boot_clip=None, usb_audio=None):
     """no_edisksd_hook leaves the mount hook out: sticks are never converted or healed at mount.
     apfs_fuse: static apfs-fuse for read-only APFS sticks (armhf; AZ04 kernels have no FUSE); the edisksd hook
     runs it from bin/apfs-fuse (default: next to --hook, if present).
@@ -2051,6 +2088,8 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         fail('--edisksd-hook and --no-edisksd-hook exclude each other')
     if prefix not in PREFIXES:
         fail(f'prefix must be one of {PREFIXES}, got {prefix!r}')
+    if usb_audio is not None and prefix != 'PRIME4PLUS':
+        fail('--usb-audio is only supported for PRIME4PLUS')
     if not VERSION_RE.match(version):
         fail(f'version must be 3 to 5 dot-separated numbers, got {version!r}')
     release_tag = release_tag or f'v{version}'
@@ -2142,21 +2181,23 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         files[f'bin/{applet}'] = (WRAPPER.format(applet).encode(), 0o755)
     repo_root = Path(__file__).resolve().parents[2]
     files['bin/enginex-migration'] = (LEGACY_SHELL.encode(), 0o755)
-    files['bin/engine-ui-guard'] = ((Path(__file__).resolve().parents[2] /
-                                  'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
-    files['bin/enginex-sd-highspeed'] = ((Path(__file__).resolve().parents[2] /
-                                          'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
-    files['bin/enginex-perf-tune'] = ((Path(__file__).resolve().parents[2] /
-                                       'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
+    files['bin/engine-ui-guard'] = ((repo_root / 'rootfs-overlay/etc/enginex/engine-ui-guard').read_bytes(), 0o755)
+    files['bin/enginex-sd-highspeed'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-sd-highspeed').read_bytes(), 0o755)
+    files['bin/enginex-perf-tune'] = ((repo_root / 'rootfs-overlay/usr/local/bin/enginex-perf-tune').read_bytes(), 0o755)
+    if prefix == 'PRIME4PLUS':
+        script = Path(usb_audio) if usb_audio is not None else repo_root / 'rootfs-overlay/usr/sbin/enginex-usb-audio'
+        if not script.is_file() or not script.stat().st_size:
+            fail(f'missing or empty enginex-usb-audio script: {script}')
+        files['bin/enginex-usb-audio'] = (script.read_bytes(), 0o755)
     files['ui-packs.tar'] = (ui_packs_tar(ui_packs, prefix=prefix, boot_clip=boot_clip), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)
     # The release this bundle belongs to (v<version>, or v<version>-rN for a same-version
     # re-release): stream-sync compares a release's tag with it, see installedRelease.
     files['release-tag'] = (f'{release_tag}\n'.encode(), 0o644)
-    ntp_dropin = (Path(__file__).resolve().parents[2] / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text()
-    files['boot-activate.sh'] = (BOOT_ACTIVATE.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
-                                 .replace('@SETTINGS_SCHEMA@', SETTINGS_SCHEMA).replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
+    ntp_dropin = (repo_root / 'rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf').read_text().rstrip('\n') + '\n'
+    files['boot-activate.sh'] = (_boot_activate(prefix).replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT)
+                                 .replace('@TIMESYNCD_DROPIN@', ntp_dropin).encode(), 0o755)
     files['99-enginex.conf'] = (ALSA_CONF.encode(), 0o644)
     files['alsa-dir'] = (f'{alsa_dir(prefix)}\n'.encode(), 0o644)
     files['install.sh'] = (INSTALL.replace('@SWAP_UNDO@', SWAP_UNDO).replace('@MIGRATE_IF_DEFAULT@', MIGRATE_IF_DEFAULT).encode(), 0o755)
@@ -2213,6 +2254,7 @@ def main(argv=None):
     p.add_argument('--lklfuse', type=Path, help='static-libfuse lklfuse for armhf Gen-2 (default: next to --hook, if present)')
     p.add_argument('--require-lklfuse', action='store_true', help='fail if lklfuse is missing for armhf Gen-2 models')
     p.add_argument('--apfs-fuse', type=Path, help='static apfs-fuse for read-only APFS sticks (default: next to --hook, if present)')
+    p.add_argument('--usb-audio', type=Path, help='PRIME4PLUS USB audio script (default: rootfs-overlay/usr/sbin/enginex-usb-audio)')
     p.add_argument('--dvsd', type=Path, help='standalone GPL-3.0 enginex-dvsd timecode decoder (default: next to --hook, if present)')
     p.add_argument('--apfs-shadow', type=Path, help='static arm64 apfs-shadow for AZ04 read-only APFS (opt-in; default: next to --hook, if present)')
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
@@ -2226,7 +2268,7 @@ def main(argv=None):
     p.add_argument('--prefix', default='SCLIVE4', choices=PREFIXES, help='model prefix in the file name')
     p.add_argument('--release-tag', help='tag of the release, default v<version>; v<version>-rN for a same-version re-release')
     a = p.parse_args(argv)
-    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.dvsd, a.bootvid, a.boot_clip), sys.stdout, indent=2)
+    json.dump(build(a.version, a.suite, a.hook, a.ui_packs, a.out, a.prefix, a.edisksd_hook, a.release_tag, a.fsck_hfsplus, a.lklfuse, a.require_lklfuse, a.no_edisksd_hook, a.aacenc, a.avdec, a.apfs_fuse, a.apfs_shadow, a.dvsd, a.bootvid, a.boot_clip, usb_audio=a.usb_audio), sys.stdout, indent=2)
     print()
 
 

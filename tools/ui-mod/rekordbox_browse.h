@@ -120,7 +120,6 @@ static uint64_t sc_rbb_prep_epoch = 1;
 static int sc_rbb_use_prep_epoch;
 static pthread_mutex_t sc_rbb_mu = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sc_rbb_gen_seq;
-static uint64_t sc_rbb_tbl_epoch = 1;
 static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
 static struct sc_rbb_cache_entry *sc_rbb_cache; /* SC_RBB_CACHE_CAP (0.8 MB), taken for the first overview; under sc_rbb_mu */
@@ -689,7 +688,6 @@ static int sc_rbb_ensure_drive_ex(const char *mount, int force) {
         d->idx_ino = (int64_t)st.st_ino;
         memcpy(d->art_root, art_root, sizeof d->art_root);
         sc_rbb_recompute_active_locked();
-        __atomic_add_fetch(&sc_rbb_tbl_epoch, 1ULL, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&sc_rbb_mu);
         return slot;
     }
@@ -1641,7 +1639,6 @@ struct sc_rbb_stmt_meta {
     size_t sql_len;
     uint64_t sql_hash;
     uint64_t prep_epoch;
-    uint64_t tbl_epoch;
     int col_count;
     int relevant;
     int drive_slot;
@@ -1778,7 +1775,6 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     int n = sc_rbb_sq.col_count(stmt);
     int use_prep = __atomic_load_n(&sc_rbb_use_prep_epoch, __ATOMIC_RELAXED);
     uint64_t cur_prep = use_prep ? __atomic_load_n(&sc_rbb_prep_epoch, __ATOMIC_ACQUIRE) : 0;
-    uint64_t cur_tbl = __atomic_load_n(&sc_rbb_tbl_epoch, __ATOMIC_ACQUIRE);
     size_t sql_len = 0;
     uint64_t sql_hash = 0;
     int hashed = 0;
@@ -1829,7 +1825,6 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.sql_len = sql_len;
     m.sql_hash = sql_hash;
     m.prep_epoch = cur_prep;
-    m.tbl_epoch = cur_tbl;
     m.col_count = n;
     m.drive_slot = -1;
     // Sample before lookup so a racing publication cannot validate an old

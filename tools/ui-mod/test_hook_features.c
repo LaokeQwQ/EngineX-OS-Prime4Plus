@@ -66,7 +66,13 @@ static void test_masks(void) {
     use_conf("sso");
     assert(!hf_on(HF_SSO) && !hf_on(HF_GATEWAY));
     use_conf("dsp-guards");
-    assert(!hf_on(HF_DSP_GUARDS));
+    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_PHONO_OUT));
+    // A concurrent runtime disable must also be visible before the first
+    // configuration read completes, including to features that depend on it.
+    use_conf(NULL);
+    __atomic_store_n(&hf_state, 1, __ATOMIC_RELEASE);
+    hf_runtime_off(HF_DSP_GUARDS);
+    assert(!hf_on(HF_DSP_GUARDS) && !hf_on(HF_PHONO_OUT));
     use_conf("");
     // A commented file longer than 4 KiB: the last name still counts (it once read 4 KiB only).
     static char big[20000];
@@ -136,9 +142,9 @@ static void test_reverb_tail_switch(void) {
             assert(e->feature == HF_REVERB_TAIL);
             sites++;
         }
-    assert(sites == 1); // 5.4.0-sclive4 (PRIME 4+)
+    assert(sites == 2); // 5.4.0 and 5.4.0-sclive4
     assert(!strcmp(hf_names[HF_REVERB_TAIL], "reverb-tail"));
-    puts("the longer Reverb tail (#207) has its own switch on PRIME 4+: PASS");
+    puts("the longer Reverb tail (#207) has its own switch on every build: PASS");
 }
 
 // #360: the start order of Engine Link's clock stream belongs to link-tcp, one site on every build.
@@ -174,9 +180,9 @@ static void test_instant_double_switch(void) {
     for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
         for (unsigned i = 0; i < engine_builds[b].edit_count; i++)
             if (engine_builds[b].edits[i].feature == HF_INSTANT_DOUBLE) sites++;
-    assert(sites == 2); // 2 sites on 5.4.0-sclive4 (PRIME 4+)
+    assert(sites == 4); // 2 each on 5.4.0 and 5.4.0-sclive4
     assert(!strcmp(hf_names[HF_INSTANT_DOUBLE], "instant-double"));
-    puts("InstantDouble remote TrackLength fix (#336 S17) has its own switch on PRIME 4+: PASS");
+    puts("InstantDouble remote TrackLength fix (#336 S17) has its own switch on every armhf build: PASS");
 }
 
 static uint32_t noop_master_cb(void *host, void *ctx, int ic, const float *const *in, int oc, float *const *out, int frames) {
@@ -185,6 +191,13 @@ static uint32_t noop_master_cb(void *host, void *ctx, int ic, const float *const
 }
 
 static void test_legacy_hifi_setting_ignored(void) {
+    write_file(board, "JP07");
+    assert(player_board() == 1);
+    write_file(board, "JP14");
+    assert(player_board() == 1);
+    write_file(board, "JP21");
+    assert(player_board() == 0);
+
     float l[512], r[512], ref[512];
     float *outs[2] = {l, r};
     for (int i = 0; i < 512; i++) ref[i] = l[i] = r[i] = (i % 3 == 0) ? 0.25f : -0.125f;
@@ -197,6 +210,7 @@ static void test_legacy_hifi_setting_ignored(void) {
 
     // 5.4.0 uses Engine's native 32-tap Kaiser Sinc resampler; legacy hifi_output=1 from
     // upgraded settings.conf must be silently ignored and leave master audio bit-identical.
+    write_file(board, "JP07");
     use_conf("");
     write_file(settings, "hifi_output=1\n");
     lim_poll_once();
@@ -205,10 +219,46 @@ static void test_legacy_hifi_setting_ignored(void) {
     assert(memcmp(r, ref, sizeof r) == 0);
 
     unlink(settings);
+    write_file(board, "JP21");
     lim_poll_once();
     four_deck_settings = saved_settings;
     dsp_originals[DSP_MASTER] = saved_orig;
     puts("legacy hifi_output=1 in settings.conf is silently ignored on 5.4.0: PASS");
+}
+
+static void test_phono_out_switch(void) {
+    assert(!strcmp(hf_names[HF_PHONO_OUT], "phono-out"));
+    const char *saved_settings = four_deck_settings;
+    char settings[sizeof dir + 32];
+    snprintf(settings, sizeof settings, "%s/phono-settings.conf", dir);
+    four_deck_settings = settings;
+
+    write_file(board, "JP21");
+    use_conf("");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+
+    write_file(board, "JP07");
+    use_conf("phono-out");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_LINE);
+
+    use_conf("");
+    write_file(settings, "phono_a=5mv\nphono_b=2mv\n");
+    lim_poll_once();
+    assert(__atomic_load_n(&phono_mode[0], __ATOMIC_RELAXED) == SC_PHONO_5MV);
+    assert(__atomic_load_n(&phono_mode[1], __ATOMIC_RELAXED) == SC_PHONO_2MV);
+
+    unlink(settings);
+    write_file(board, "JP21");
+    lim_poll_once();
+    four_deck_settings = saved_settings;
+    memset(&phono_state, 0, sizeof phono_state);
+    puts("PHONO output respects phono-out switch and Gen-1 player board gate: PASS");
 }
 
 // Addendum #1 (#37): Pad LED Brightness C hook fixes:
@@ -497,7 +547,6 @@ static void test_fx_selector_ntp_jumps_and_wall_stepped(void) {
     snprintf(px_q, sizeof px_q, "%s/fx-selector.request", dir);
     snprintf(px_a, sizeof px_a, "%s/fx-selector.ack", dir);
 
-    assert(sc_pfx_routes_init());
     cfx_ready_path = cfx_r;
     px_ready_path = px_r;
     px_req_path = px_q;
@@ -723,6 +772,13 @@ static void test_p4p_sata_sqlite_mmap(void) {
     puts("PRIME 4+ internal 2.5\" SATA bay SQLite mmap_size allowlist + USB reject: PASS");
 }
 
+static const struct engine_build *test_sclive_build(void) {
+    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++)
+        if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) return &engine_builds[i];
+    assert(0 && "missing PRIME 4+ build");
+    return NULL;
+}
+
 static const uint32_t *config_code(size_t page) {
     // prepare_config reads only the two literal words at config_r2 / config_r3.
     size_t span = ((size_t)build->config_r3 + 8 + page - 1) / page * page;
@@ -736,9 +792,10 @@ static const uint32_t *config_code(size_t page) {
 static void test_config_lines(void) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     const struct engine_build *saved = build;
-    build = &engine_builds[0];
+    build = test_sclive_build();
     assert(!strcmp(build->name, "5.4.0-sclive4"));
     const uint32_t nop = 0xe320f000;
+    aux_ready = 0;
     use_conf(NULL);
     const uint32_t *code = config_code(page);
     assert(code[1] != nop && code[2] != nop && code[3] != nop && code[4] != nop); // stems, bluetooth
@@ -755,8 +812,26 @@ static void test_config_lines(void) {
     assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
     for (unsigned i = 26; i <= 29; i++) assert(code[i] == nop); // Touch FX remains stock when sweep-fx is off
     assert(code[30] == 0xe59f2004 && code[32] == 0xe59ff004); // displaced loads and return remain
+    write_file(board, "JC11S");
+    // Feature trampoline unlocks Stems and OutputEQ independently via hook-disable.conf.
+    use_conf(NULL);
+    prepare_stems_feature(0x10000u, page);
+    const uint32_t *fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0x10000u + build->output_eq_object);
+    use_conf("output-eq");
+    prepare_stems_feature(0x10000u, page);
+    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0x10000u + build->feature_object && fcode[13] == 0u);
+    use_conf("stems");
+    prepare_stems_feature(0x10000u, page);
+    fcode = (const uint32_t *)(uintptr_t)stems_feature_jump[1];
+    assert(fcode && fcode[12] == 0u && fcode[13] == 0x10000u + build->output_eq_object);
+    use_conf("stems output-eq");
+    prepare_stems_feature(0x10000u, page);
+    assert(stems_feature_jump[0] == 0u && stems_feature_jump[1] == 0u);
     use_conf(NULL);
     build = saved;
+    write_file(board, "JP21");
     puts("getConfig & Feature trampoline (Stems + OutputEQ) keep Engine's values for switched-off features: PASS");
 }
 
@@ -799,6 +874,8 @@ static void test_publish(void) {
     read_state(text, sizeof text);
     snprintf(want, sizeof want, "pid=%d\nbuild=zoom30\noff=zoom30\non=shadow-paused-follow\n", (int)getpid());
     assert(!strcmp(text, want));
+    // A feature this Engine has no verified site for is off like one the build left out,
+    // and the hook does not say it follows: the UI pack then lets the shadow deck play.
     hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
     assert(!hf_on(HF_SHADOW_PAUSED_FOLLOW) && hf_on(HF_STEMS));
     hf_publish();
@@ -807,6 +884,8 @@ static void test_publish(void) {
     assert(!strcmp(text, want));
     use_conf(NULL);
     assert(hf_on(HF_SHADOW_PAUSED_FOLLOW));
+    // Installed, but Engine has not done its part yet (the 64-bit Engine's PlanckGUI is
+    // learnt at run time): not under on= until it has, then published at once.
     hf_await(HF_SHADOW_PAUSED_FOLLOW);
     hf_publish();
     read_state(text, sizeof text);
@@ -820,6 +899,25 @@ static void test_publish(void) {
     hf_proven(HF_SHADOW_PAUSED_FOLLOW); // only the first time publishes
     assert(access(state, F_OK) != 0);
     puts("the running Engine's feature state is published whole for stream-sync: PASS");
+}
+
+// All feature names no longer fit the old 512-byte state fields. A truncated
+// list would silently advertise some disabled features to the web console.
+static void test_publish_all_features(void) {
+    char names[HF_NAMES_CAP], text[2 * HF_NAMES_CAP + 128], want[sizeof text];
+    hf_names_of(UINT64_MAX, names, sizeof names);
+    assert(strlen(names) + 1 == sizeof names);
+    use_conf(names);
+    for (int f = 1; f < HF_COUNT; f++) {
+        assert(!hf_on(f));
+        hf_runtime_off(f);
+    }
+    hf_state_path = state;
+    hf_publish();
+    read_state(text, sizeof text);
+    snprintf(want, sizeof want, "pid=%d\nbuild=%s\noff=%s\n", (int)getpid(), names, names);
+    assert(!strcmp(text, want));
+    use_conf(NULL);
 }
 
 static void test_ui_poll_without_dsp(void) {
@@ -889,13 +987,177 @@ static void test_perf_modes(void) {
     puts("performance mode hook gating (Standard/Club/Minimal/Ultra + legacy migration): PASS");
 }
 
+struct hf_race_arg {
+    pthread_barrier_t *bar;
+    int role;
+};
+static void *hf_race_worker(void *p) {
+    struct hf_race_arg *a = (struct hf_race_arg *)p;
+    pthread_barrier_wait(a->bar);
+    if (a->role == 0) {
+        for (int i = 0; i < 40; i++) (void)hf_disabled();
+    } else if (a->role == 1) {
+        hf_runtime_off(HF_SHADOW_PAUSED_FOLLOW);
+        hf_publish();
+    } else {
+        for (int i = 0; i < 8; i++) hf_publish();
+    }
+    return NULL;
+}
+
+static void test_concurrent_runtime_off_and_publish(void) {
+    hf_state_path = state;
+    write_file(conf, "stems\n");
+    hf_path = conf;
+    for (int iter = 0; iter < 16; iter++) {
+        hf_reload();
+        pthread_barrier_t bar;
+        assert(pthread_barrier_init(&bar, NULL, 4) == 0);
+        struct hf_race_arg args[4] = {{&bar, 0}, {&bar, 1}, {&bar, 2}, {&bar, 2}};
+        pthread_t th[4];
+        for (int i = 0; i < 4; i++) assert(pthread_create(&th[i], NULL, hf_race_worker, &args[i]) == 0);
+        for (int i = 0; i < 4; i++) assert(pthread_join(th[i], NULL) == 0);
+        assert(pthread_barrier_destroy(&bar) == 0);
+        /* Neither hook-disable.conf nor hf_runtime_off() may be lost across races. */
+        assert(!hf_on(HF_STEMS));
+        assert(!hf_on(HF_ZOOM30));
+        assert(!hf_on(HF_SHADOW_PAUSED_FOLLOW));
+        assert(hf_on(HF_GATEWAY));
+        hf_publish();
+        char text[256];
+        read_state(text, sizeof text);
+        assert(strstr(text, "build=zoom30,shadow-paused-follow\n") != NULL);
+        assert(strstr(text, "off=stems,zoom30,shadow-paused-follow\n") != NULL);
+    }
+    /* No leftover PID/TID temp files remain in dir. */
+    DIR *d = opendir(dir);
+    assert(d);
+    for (struct dirent *e; (e = readdir(d)) != NULL;)
+        assert(strstr(e->d_name, ".tmp.") == NULL);
+    closedir(d);
+    use_conf(NULL);
+    puts("concurrent hf_disabled/hf_runtime_off/hf_publish loses no bits or tmp files: PASS");
+}
+
+static int fake_like_reg_count;
+static int fake_like_narg_mask;
+static int fake_like_exec_count;
+static int fake_create_fn_v2(void *db, const char *name, int narg, int rep, void *app,
+                             void (*xfunc)(void *, int, void **),
+                             void (*xstep)(void *, int, void **),
+                             void (*xfinal)(void *),
+                             void (*xdestroy)(void *)) {
+    assert(db != NULL && !strcmp(name, "like") && rep == 0x801 && app == NULL);
+    assert(xfunc == sc_sqlite_like_func && !xstep && !xfinal && !xdestroy);
+    assert(narg == 2 || narg == 3);
+    fake_like_reg_count++;
+    fake_like_narg_mask |= (1 << narg);
+    return 0;
+}
+static int fake_like_exec(void *db, const char *sql, int (*cb)(void *, int, char **, char **), void *arg, char **err) {
+    (void)db; (void)sql; (void)cb; (void)arg; (void)err;
+    fake_like_exec_count++;
+    return 0;
+}
+
+static void test_pinyin_search_switch(void) {
+    assert(!strcmp(hf_names[HF_PINYIN_SEARCH], "pinyin-search"));
+    const struct engine_build *b = test_sclive_build();
+    assert(!strcmp(b->name, "5.4.0-sclive4"));
+
+    size_t span = (size_t)b->sqlite_api + 0x1000u;
+    uchar *img = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    assert(img != MAP_FAILED);
+
+    static const uint32_t prologues[6][3] = {
+        {0xe5900000u, 0xe1a03fc1u, 0xe1a02001u}, /* [82]  result_int */
+        {0xe5900000u, 0xe1d031b0u, 0xe3130a09u}, /* [84]  result_null */
+        {0xe1d021b0u, 0xe1a03000u, 0xe3120002u}, /* [103] value_bytes */
+        {0xe3500000u, 0x0a000008u, 0xe1d021b0u}, /* [109] value_text */
+        {0xe1d021b0u, 0xe59f3010u, 0xe202203fu}, /* [113] value_type */
+        {0xe52de004u, 0xe24dd024u, 0xe59dc028u}, /* [162] create_function_v2 */
+    };
+    static const int slots[6] = {82, 84, 103, 109, 113, 162};
+    uint32_t *api = (uint32_t *)(img + b->sqlite_api);
+    for (int i = 0; i < 6; i++) {
+        uintptr_t off = 0x1000u + (uintptr_t)i * 0x40u;
+        memcpy(img + off, prologues[i], sizeof prologues[i]);
+        api[slots[i]] = (uint32_t)((uintptr_t)img + off);
+    }
+
+    int saved_ready = __atomic_load_n(&pinyin_like_ready, __ATOMIC_RELAXED);
+    sqlite_create_fn_v2_fn saved_create = sqlite_create_function_v2_fn;
+    sqlite_exec_fn saved_exec = sqlite_exec_original;
+    struct sc_pinyin_sqlite_api saved_api = pinyin_sqlite_api;
+
+    /* 1. Disabled via hook-disable.conf -> stays off */
+    __atomic_store_n(&pinyin_like_ready, 0, __ATOMIC_RELEASE);
+    use_conf("pinyin-search");
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
+
+    /* 2. Corrupted prologue -> fails closed */
+    use_conf(NULL);
+    img[0x1000] ^= 1u;
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 0);
+    img[0x1000] ^= 1u;
+
+    /* 3. Exact 6 verified prologues -> enabled */
+    init_pinyin_like_api((uintptr_t)img, b, api);
+    assert(__atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) == 1);
+    assert((uintptr_t)sqlite_create_function_v2_fn == (uintptr_t)api[162]);
+    assert((uintptr_t)pinyin_sqlite_api.result_int == (uintptr_t)api[82]);
+    assert((uintptr_t)pinyin_sqlite_api.result_null == (uintptr_t)api[84]);
+    assert((uintptr_t)pinyin_sqlite_api.value_bytes == (uintptr_t)api[103]);
+    assert((uintptr_t)pinyin_sqlite_api.value_text == (uintptr_t)api[109]);
+    assert((uintptr_t)pinyin_sqlite_api.value_type == (uintptr_t)api[113]);
+
+    /* 4. tune_database registers like/2 and like/3 on :memory: and disk DBs even with sqlite-tuning OFF */
+    sqlite_create_function_v2_fn = fake_create_fn_v2;
+    sqlite_exec_original = fake_like_exec;
+    void *fake_db = (void *)(uintptr_t)0xdeadbeefu;
+
+    use_conf("sqlite-tuning");
+    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
+    tune_database(0, ":memory:", &fake_db);
+    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
+
+    fake_like_reg_count = 0; fake_like_narg_mask = 0; fake_like_exec_count = 0;
+    tune_database(0, "/media/USB/Engine Library/Database2/m.db", &fake_db);
+    assert(fake_like_reg_count == 2 && fake_like_narg_mask == ((1 << 2) | (1 << 3)) && fake_like_exec_count == 0);
+
+    /* 5. Failed open or NULL db skips registration */
+    fake_like_reg_count = 0;
+    tune_database(1, ":memory:", &fake_db);
+    tune_database(0, ":memory:", NULL);
+    assert(fake_like_reg_count == 0);
+
+    /* 6. pinyin-search disabled skips registration */
+    use_conf("pinyin-search");
+    fake_like_reg_count = 0;
+    tune_database(0, ":memory:", &fake_db);
+    assert(fake_like_reg_count == 0);
+
+    use_conf(NULL);
+    __atomic_store_n(&pinyin_like_ready, saved_ready, __ATOMIC_RELEASE);
+    sqlite_create_function_v2_fn = saved_create;
+    sqlite_exec_original = saved_exec;
+    pinyin_sqlite_api = saved_api;
+    munmap(img, span);
+    puts("pinyin-search switch, 6-slot ARM prologue verification, and :memory:/disk DB registration: PASS");
+}
+
 int main(void) {
     assert(mkdtemp(dir));
     snprintf(conf, sizeof conf, "%s/hook-disable.conf", dir);
     snprintf(board, sizeof board, "%s/product-code", dir);
     snprintf(state, sizeof state, "%s/hook-features", dir);
-    write_file(board, "JC11S");
+    write_file(board, "JP21");
     product_code_path = board;
+    // Only test_non_rt_malloc_trim enables the heartbeat/trim paths, under dir.
+    audio_activity_path = NULL;
+    trim_request_path = NULL;
     test_parse();
     test_masks();
     test_perf_modes();
@@ -905,6 +1167,8 @@ int main(void) {
     test_instant_double_switch();
     test_link_clock_switch();
     test_legacy_hifi_setting_ignored();
+    test_phono_out_switch();
+    write_file(board, "JC11S");
     test_led_brightness_fixes();
     test_non_rt_malloc_trim();
     test_fx_selector_ntp_jumps_and_wall_stepped();
@@ -912,6 +1176,7 @@ int main(void) {
     test_pinyin_search_switch();
     test_runtime_hooks();
     test_publish();
+    test_publish_all_features();
     test_concurrent_runtime_off_and_publish();
     test_ui_poll_without_dsp();
     unlink(state);

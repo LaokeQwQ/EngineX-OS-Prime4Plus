@@ -7,11 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,16 +22,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/internal/release"
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
-	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 // EngineX checks its own GitHub repository for releases; the UI pack hides
 // Engine's Denon firmware check, whose updates would replace the whole mod.
 
 const (
-	defaultGitHubRepo = "Cd1s/EngineX-OS"
+	defaultGitHubRepo = "LaokeQwQ/EngineX-OS-Prime4Plus"
 	// releaseTagName holds the tag of the release a build belongs to, e.g. v5.3.0.4-r2.
 	// build-release.sh puts it in the image and build-data-bundle.py in the bundle.
 	releaseTagName   = "release-tag"
@@ -60,6 +61,8 @@ var (
 	imageVersionFile      = migration.ImageDir + "/version.txt"
 	bundleCustomDir       = realDeckCustomDir
 	legacyBundleCustomDir = realLegacyCustomDir
+	az01UpdateTimeout     = 10 * time.Minute
+	bundleInstallTimeout  = 5 * time.Minute
 )
 
 func isDeckDataDir(dir string) bool {
@@ -81,6 +84,7 @@ type updateStatus struct {
 	Progress    float64 `json:"progress,omitempty"`
 	Error       string  `json:"error,omitempty"`
 	checked     time.Time
+	mirror      string // invalidate a cached check when the user changes routes
 }
 
 func currentVersion(path string) string {
@@ -92,25 +96,50 @@ func currentVersion(path string) string {
 
 // update answers GET /v1/enginex/update with the newest release of the repo.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
-	s.uiMu.Lock()
-	repo := s.loadUI().GitHubRepo
-	s.uiMu.Unlock()
-	s.updateMu.Lock()
-	defer s.updateMu.Unlock()
-	if !s.updateCache.Updating {
-		if v := s.updateCache; v.Repo != repo || time.Since(v.checked) > updateCacheFor {
-			// Detached: a deck page closing mid-check must not cache "unreachable" (#13).
-			s.updateCache = s.checkRelease(context.WithoutCancel(r.Context()), repo)
+	apply := r.URL.Path == "/v1/enginex/update" && r.URL.Query().Get("apply") == "1"
+	for {
+		s.uiMu.Lock()
+		ui := s.loadUI()
+		s.uiMu.Unlock()
+		s.updateMu.Lock()
+		v := s.updateCache
+		if v.Updating || (v.Repo == ui.GitHubRepo && v.mirror == ui.GitHubMirror && time.Since(v.checked) <= updateCacheFor) {
+			if apply && !v.Updating && v.UpdateAvailable && v.DownloadURL != "" {
+				v.Updating, v.Progress, v.Error = true, 0.05, ""
+				s.updateCache = v
+				go s.applyOnlineUpdate(v.DownloadURL, v.Latest)
+			}
+			s.updateMu.Unlock()
+			respond(w, v)
+			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/v1/enginex/update") && r.URL.Query().Get("apply") == "1" &&
-			s.updateCache.UpdateAvailable && s.updateCache.DownloadURL != "" {
-			s.updateCache.Updating = true
-			s.updateCache.Progress = 0.05
-			s.updateCache.Error = ""
-			go s.applyOnlineUpdate(s.updateCache.DownloadURL, s.updateCache.Latest)
+
+		// The panel and the deck may poll simultaneously. Only one request
+		// fetches a release; neither network I/O nor the mirror settings
+		// lookup holds updateMu. Re-check the settings before applying.
+		if checking := s.updateChecking; checking != nil {
+			s.updateMu.Unlock()
+			select {
+			case <-checking:
+				continue
+			case <-r.Context().Done():
+				return
+			}
 		}
+		s.updateChecking = make(chan struct{})
+		s.updateMu.Unlock()
+
+		// A deck page closing mid-check must not cache "unreachable" (#13).
+		fresh := s.checkRelease(context.WithoutCancel(r.Context()), ui.GitHubRepo)
+		fresh.mirror = ui.GitHubMirror
+		s.updateMu.Lock()
+		if !s.updateCache.Updating {
+			s.updateCache = fresh
+		}
+		close(s.updateChecking)
+		s.updateChecking = nil
+		s.updateMu.Unlock()
 	}
-	respond(w, s.updateCache)
 }
 
 func hasValidAZ01Image(path string) bool {
@@ -189,101 +218,136 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		_ = os.Remove(staged + ".url")
 		_ = os.Remove(staged) // not this release's image: it only holds space the download may need
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
-		req, err := http.NewRequestWithContext(ctx, "GET", downloadURL, nil)
-		if err != nil {
-			cancel()
-			s.setUpdateProgress(0, "update download failed", true)
-			return
-		}
-		req.Header.Set("User-Agent", "EngineX-OS")
 		hc := s.cfg.HTTP
 		if hc == nil {
 			hc = &http.Client{Timeout: 20 * time.Minute}
-		}
-		resp, err := hc.Do(req)
-		if err != nil || resp.StatusCode != http.StatusOK {
-			if resp != nil {
-				resp.Body.Close()
-			}
-			cancel()
-			s.setUpdateProgress(0, "update download failed", true)
-			return
 		}
 		// Second-generation images carry a bundle that is unpacked and staged next to the download.
 		var unpack int64
 		if dataBundleBoards[imagePrefix(deviceCompatible())] {
 			unpack = bundleInstallPeak
 		}
-		limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
-		if nospace != "" {
-			resp.Body.Close()
-			cancel()
-			s.setUpdateProgress(0, nospace, true)
-			return
-		}
-		out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
-		if err != nil {
-			resp.Body.Close()
-			cancel()
-			s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
-			return
-		}
-		total := resp.ContentLength
-		var written int64
-		sum := sha256.New()
-		buf := make([]byte, 256*1024)
-		for {
-			n, rerr := resp.Body.Read(buf)
-			if n > 0 {
-				written += int64(n)
-				if written > limit {
-					out.Close()
+		candidates := s.githubCandidateURLs(ctx, downloadURL)
+		downloaded := false
+		lastMsg := "update download failed"
+		for i, cand := range candidates {
+			hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+			resp, err := githubDoCandidateGET(ctx, hc, downloadURL, cand.url, i, len(candidates), nil)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				if resp != nil {
 					resp.Body.Close()
-					cancel()
-					_ = os.Remove(part)
-					tooBig := "update download too large"
-					if limit < updateMaxDownload {
-						tooBig = msgUpdateNoSpace // more than the room left for it
-					}
-					s.setUpdateProgress(0, tooBig, true)
-					return
 				}
-				sum.Write(buf[:n])
-				if _, werr := out.Write(buf[:n]); werr != nil {
-					out.Close()
-					resp.Body.Close()
-					cancel()
-					_ = os.Remove(part)
-					s.setUpdateProgress(0, "disk write failed", true)
-					return
+				lastMsg = "update download failed"
+				if hasFallback {
+					continue
 				}
-				if total > 0 {
-					p := 0.05 + 0.88*(float64(written)/float64(total))
-					if p > 0.93 {
-						p = 0.93
-					}
-					s.setUpdateProgress(p, "", false)
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
-			if rerr != nil {
-				out.Close()
-				resp.Body.Close()
 				cancel()
-				_ = os.Remove(part)
-				s.setUpdateProgress(0, "download interrupted", true)
+				s.setUpdateProgress(0, lastMsg, true)
 				return
 			}
+			limit, nospace := downloadBudget(filepath.Dir(staged), resp.ContentLength, unpack, updateMaxDownload)
+			if nospace != "" {
+				resp.Body.Close()
+				cancel()
+				s.setUpdateProgress(0, nospace, true)
+				return
+			}
+			out, err := os.OpenFile(part, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+			if err != nil {
+				resp.Body.Close()
+				cancel()
+				s.setUpdateProgress(0, "cannot write /data/az01-update.img", true)
+				return
+			}
+			total := resp.ContentLength
+			var written int64
+			sum := sha256.New()
+			buf := make([]byte, 256*1024)
+			retry := false
+			for {
+				n, rerr := resp.Body.Read(buf)
+				if n > 0 {
+					written += int64(n)
+					if written > limit {
+						out.Close()
+						resp.Body.Close()
+						_ = os.Remove(part)
+						if limit < updateMaxDownload {
+							cancel()
+							s.setUpdateProgress(0, msgUpdateNoSpace, true) // more than the room left for it
+							return
+						}
+						lastMsg = "update download too large"
+						if hasFallback {
+							retry = true
+							break
+						}
+						cancel()
+						s.setUpdateProgress(0, lastMsg, true)
+						return
+					}
+					sum.Write(buf[:n])
+					if _, werr := out.Write(buf[:n]); werr != nil {
+						out.Close()
+						resp.Body.Close()
+						cancel()
+						_ = os.Remove(part)
+						s.setUpdateProgress(0, "disk write failed", true)
+						return
+					}
+					if total > 0 {
+						p := 0.05 + 0.88*(float64(written)/float64(total))
+						if p > 0.93 {
+							p = 0.93
+						}
+						s.setUpdateProgress(p, "", false)
+					}
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(part)
+					lastMsg = "download interrupted"
+					if hasFallback {
+						retry = true
+						break
+					}
+					cancel()
+					s.setUpdateProgress(0, lastMsg, true)
+					return
+				}
+			}
+			if retry {
+				continue
+			}
+			syncErr := out.Sync()
+			closeErr := out.Close()
+			resp.Body.Close()
+			if syncErr != nil || closeErr != nil {
+				_ = os.Remove(part)
+				cancel()
+				s.setUpdateProgress(0, "disk write failed", true)
+				return
+			}
+			if hex.EncodeToString(sum.Sum(nil)) != want {
+				_ = os.Remove(part)
+				lastMsg = msgUpdateMismatch
+				if hasFallback {
+					continue
+				}
+				cancel()
+				s.setUpdateProgress(0, msgUpdateMismatch, true)
+				return
+			}
+			downloaded = true
+			break
 		}
-		_ = out.Sync()
-		out.Close()
-		resp.Body.Close()
 		cancel()
-		if hex.EncodeToString(sum.Sum(nil)) != want {
-			_ = os.Remove(part)
-			s.setUpdateProgress(0, msgUpdateMismatch, true)
+		if !downloaded {
+			s.setUpdateProgress(0, lastMsg, true)
 			return
 		}
 		if s.tryApplyGen2Image(part) {
@@ -301,7 +365,9 @@ func (s *Server) applyOnlineUpdate(downloadURL, tag string) {
 		s.setUpdateProgress(0, err.Error(), true)
 		return
 	}
-	cmd := exec.Command(az01UpdateBin, "--file", staged)
+	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), az01UpdateTimeout)
+	defer cmdCancel()
+	cmd := exec.CommandContext(cmdCtx, az01UpdateBin, "--file", staged)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg == "" {
@@ -410,6 +476,291 @@ func (s *Server) installedReRelease(version string) string {
 	return ""
 }
 
+var githubWebBase = "https://github.com"
+
+type githubReleaseAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"browser_download_url"`
+}
+
+type githubReleaseResp struct {
+	Tag        string               `json:"tag_name"`
+	URL        string               `json:"html_url"`
+	Draft      bool                 `json:"draft"`
+	Prerelease bool                 `json:"prerelease"`
+	Assets     []githubReleaseAsset `json:"assets"`
+}
+
+// API mirrors are a transport, not a source of download destinations.
+// Require the advertised release and asset names to refer to the same
+// GitHub repository and tag. The payload must still pass signedAssetDigest.
+func (r githubReleaseResp) matchesGitHubRelease(repo string) bool {
+	if r.Tag == "" || strings.ContainsAny(r.Tag, "/\\") || r.Tag == "." || r.Tag == ".." {
+		return false
+	}
+	base := "https://github.com/" + repo + "/releases/"
+	if r.URL != "" && !strings.EqualFold(r.URL, base+"tag/"+url.PathEscape(r.Tag)) {
+		return false
+	}
+	for _, a := range r.Assets {
+		if a.Name == "" || strings.ContainsAny(a.Name, "/\\") || a.Name == "." || a.Name == ".." {
+			return false
+		}
+		u, err := url.Parse(a.URL)
+		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") || u.User != nil ||
+			u.RawQuery != "" || u.Fragment != "" || !strings.EqualFold(u.Path, "/"+repo+"/releases/download/"+r.Tag+"/"+a.Name) ||
+			!strings.HasSuffix(u.Path, "/"+r.Tag+"/"+a.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r githubReleaseResp) hasSignedUpdateImage(prefix string) bool {
+	if prefix == "" {
+		return false
+	}
+	var hasImg, hasSums, hasSig bool
+	for _, a := range r.Assets {
+		if strings.HasPrefix(a.Name, prefix+"-") && strings.HasSuffix(a.Name, "-Update.img") && strings.HasPrefix(a.URL, "https://") {
+			hasImg = true
+		}
+		if a.Name == releasesig.SumsAssetName {
+			hasSums = true
+		}
+		if a.Name == releasesig.SigAssetName {
+			hasSig = true
+		}
+	}
+	return hasImg && hasSums && hasSig
+}
+
+func (s *Server) fetchJSONCandidates(ctx context.Context, hc *http.Client, rawURL string, h http.Header, decode func(io.Reader) bool) (lastStatus int, sawInvalidBody, sawTransportErr, ok bool) {
+	candidates := s.githubCandidateURLs(ctx, rawURL)
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), h)
+		if err != nil {
+			lastStatus = 0
+			sawTransportErr = true
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastStatus = resp.StatusCode
+			resp.Body.Close()
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		decodedOK := decode(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if !decodedOK {
+			sawInvalidBody = true
+			lastStatus = 0
+			if hasFallback {
+				continue
+			}
+			return lastStatus, sawInvalidBody, sawTransportErr, false
+		}
+		return http.StatusOK, false, false, true
+	}
+	return lastStatus, sawInvalidBody, sawTransportErr, false
+}
+
+var releaseHrefRE = regexp.MustCompile(`href="([^"]+)"`)
+
+func extractReleaseTagFromPath(urlPath string) string {
+	const marker = "/releases/tag/"
+	idx := strings.Index(urlPath, marker)
+	if idx < 0 {
+		return ""
+	}
+	tag := urlPath[idx+len(marker):]
+	if q := strings.IndexAny(tag, "?#/\"'<> \t\r\n"); q >= 0 {
+		tag = tag[:q]
+	}
+	if decoded, err := url.PathUnescape(tag); err == nil {
+		tag = decoded
+	}
+	return strings.TrimSpace(tag)
+}
+
+func (s *Server) fetchWebExpandedAssets(ctx context.Context, hc *http.Client, repo, tag string) ([]githubReleaseAsset, bool) {
+	webBase := strings.TrimRight(githubWebBase, "/")
+	rawAssetsURL := webBase + "/" + repo + "/releases/expanded_assets/" + url.PathEscape(tag)
+	cands := s.githubCandidateURLs(ctx, rawAssetsURL)
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawAssetsURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			return nil, false
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if rerr != nil || status != http.StatusOK {
+			if hasFallback {
+				continue
+			}
+			return nil, false
+		}
+		needle := "/" + repo + "/releases/download/"
+		seen := make(map[string]bool)
+		var out []githubReleaseAsset
+		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
+			href := string(m[1])
+			idx := strings.Index(href, needle)
+			if idx < 0 {
+				continue
+			}
+			rest := href[idx+len(needle):]
+			parts := strings.SplitN(rest, "/", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			if releaseTag, err := url.PathUnescape(parts[0]); err != nil || releaseTag != tag {
+				continue
+			}
+			name := parts[1]
+			if q := strings.IndexAny(name, "?#"); q >= 0 {
+				name = name[:q]
+			}
+			if decoded, derr := url.PathUnescape(name); derr == nil {
+				name = decoded
+			}
+			if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || seen[name] {
+				continue
+			}
+			seen[name] = true
+			out = append(out, githubReleaseAsset{
+				Name: name,
+				URL:  webBase + needle + url.PathEscape(tag) + "/" + url.PathEscape(name),
+			})
+		}
+		if len(out) > 0 || !hasFallback {
+			return out, true
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) checkReleaseWebFallback(ctx context.Context, hc *http.Client, repo, prefix string) (githubReleaseResp, bool) {
+	webBase := strings.TrimRight(githubWebBase, "/")
+	if !strings.HasPrefix(webBase, "https://") {
+		return githubReleaseResp{}, false
+	}
+	latestWebURL := webBase + "/" + repo + "/releases/latest"
+	cands := s.githubCandidateURLs(ctx, latestWebURL)
+	var latestTag string
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, latestWebURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		finalPath := ""
+		if resp.Request != nil && resp.Request.URL != nil {
+			finalPath = resp.Request.URL.Path
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status == http.StatusOK {
+			latestTag = extractReleaseTagFromPath(finalPath)
+			if latestTag == "" {
+				latestTag = extractReleaseTagFromPath(string(body))
+			}
+			if latestTag != "" {
+				break
+			}
+		}
+		if !hasFallback {
+			break
+		}
+	}
+	if latestTag != "" {
+		if assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, latestTag); ok {
+			rel := githubReleaseResp{
+				Tag:    latestTag,
+				URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(latestTag),
+				Assets: assets,
+			}
+			if prefix == "" || rel.hasSignedUpdateImage(prefix) {
+				return rel, true
+			}
+		}
+	}
+	if prefix == "" {
+		return githubReleaseResp{}, false
+	}
+	// If latest web tag had no assets, inspect recent release tags on the HTML releases page.
+	listWebURL := webBase + "/" + repo + "/releases"
+	cands = s.githubCandidateURLs(ctx, listWebURL)
+	var tags []string
+	for i, cand := range cands {
+		hasFallback := i < len(cands)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, listWebURL, cand.url, i, len(cands), nil)
+		if err != nil {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		status := resp.StatusCode
+		resp.Body.Close()
+		if status != http.StatusOK {
+			if hasFallback {
+				continue
+			}
+			break
+		}
+		needle := "/" + repo + "/releases/tag/"
+		for _, m := range releaseHrefRE.FindAllSubmatch(body, -1) {
+			href := string(m[1])
+			if !strings.Contains(href, needle) {
+				continue
+			}
+			t := extractReleaseTagFromPath(href)
+			if t != "" && !slices.Contains(tags, t) {
+				tags = append(tags, t)
+				if len(tags) >= 8 {
+					break
+				}
+			}
+		}
+		break
+	}
+	for _, t := range tags {
+		if t == latestTag {
+			continue
+		}
+		assets, ok := s.fetchWebExpandedAssets(ctx, hc, repo, t)
+		if !ok {
+			continue
+		}
+		cand := githubReleaseResp{
+			Tag:    t,
+			URL:    webBase + "/" + repo + "/releases/tag/" + url.PathEscape(t),
+			Assets: assets,
+		}
+		if cand.hasSignedUpdateImage(prefix) {
+			return cand, true
+		}
+	}
+	return githubReleaseResp{}, false
+}
+
 func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	current := s.installedVersion()
 	v := updateStatus{Repo: repo, Current: current, checked: time.Now()}
@@ -419,34 +770,83 @@ func (s *Server) checkRelease(ctx context.Context, repo string) updateStatus {
 	if base == "" {
 		base = "https://api.github.com"
 	}
-	var rel struct {
-		Tag    string `json:"tag_name"`
-		URL    string `json:"html_url"`
-		Assets []struct {
-			Name string `json:"name"`
-			URL  string `json:"browser_download_url"`
-		} `json:"assets"`
+	rawURL := base + "/repos/" + repo + "/releases/latest"
+	h := http.Header{"Accept": {"application/vnd.github+json"}}
+	hc := s.cfg.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 10 * time.Second}
 	}
-	h := http.Header{"Accept": {"application/vnd.github+json"}, "User-Agent": {"EngineX-OS"}}
-	if err := providers.JSON(ctx, s.cfg.HTTP, "GET", base+"/repos/"+repo+"/releases/latest", nil, h, &rel); err != nil {
-		// GitHub answers 404 both for no release yet and for a private repository.
-		v.Error = "no release found (no releases yet, or the repository is private)"
-		if !strings.Contains(err.Error(), "HTTP 404") {
-			v.Error = "GitHub unreachable"
+	prefix := imagePrefix(deviceCompatible())
+
+	var rel githubReleaseResp
+	var missingTag bool
+	lastStatus, sawInvalidBody, sawTransportErr, decoded := s.fetchJSONCandidates(ctx, hc, rawURL, h, func(body io.Reader) bool {
+		var cand githubReleaseResp
+		if json.NewDecoder(body).Decode(&cand) != nil {
+			return false
+		}
+		// Missing tags are a failed attempt, not proof the deck is current.
+		if strings.TrimSpace(cand.Tag) == "" {
+			missingTag = true
+			return false
+		}
+		if cand.Draft || cand.Prerelease || (s.cfg.GitHubURL == "" && !cand.matchesGitHubRelease(repo)) {
+			return false
+		}
+		rel = cand
+		return true
+	})
+	webAllowed := s.cfg.GitHubURL == "" || (githubWebBase != "https://github.com" && strings.HasPrefix(githubWebBase, "https://"))
+	rateLimited := lastStatus == http.StatusForbidden || lastStatus == http.StatusTooManyRequests
+	if !decoded && webAllowed && (rateLimited || (sawTransportErr && !sawInvalidBody && prefix != "")) {
+		if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok {
+			rel = webRel
+			decoded = true
+		}
+	}
+	if !decoded {
+		v.Error = "GitHub unreachable"
+		if lastStatus == http.StatusNotFound {
+			v.Error = "no release found (no releases yet, or the repository is private)"
+		} else if missingTag && lastStatus == 0 {
+			v.Error = "missing release tag"
 		}
 		v.checked = time.Now().Add(time.Minute - updateCacheFor) // retry failures after a minute
 		return v
 	}
-	// A successful JSON response without a tag is not evidence that
-	// the installed version is current. Retry it like other failures.
-	if strings.TrimSpace(rel.Tag) == "" {
-		v.Error = "missing release tag"
-		v.checked = time.Now().Add(time.Minute - updateCacheFor)
-		return v
+
+	// If /releases/latest points to an asset-less release (e.g. a tag whose asset build failed),
+	// fall back to recent signed releases that actually ship this model's *-Update.img.
+	if prefix != "" && (!dataBundleBoards[prefix] || !s.isGen2Locked()) && len(rel.Assets) == 0 {
+		var list []githubReleaseResp
+		listURL := base + "/repos/" + repo + "/releases?per_page=10"
+		if listStatus, listInvalid, listTransportErr, ok := s.fetchJSONCandidates(ctx, hc, listURL, h, func(body io.Reader) bool {
+			var items []githubReleaseResp
+			if json.NewDecoder(body).Decode(&items) != nil {
+				return false
+			}
+			list = items
+			return true
+		}); ok {
+			for _, cand := range list {
+				if cand.Draft || cand.Prerelease || strings.TrimSpace(cand.Tag) == "" {
+					continue
+				}
+				if (s.cfg.GitHubURL != "" || cand.matchesGitHubRelease(repo)) && cand.hasSignedUpdateImage(prefix) {
+					rel = cand
+					break
+				}
+			}
+		} else if webAllowed && (listStatus == http.StatusForbidden || listStatus == http.StatusTooManyRequests || (listTransportErr && !listInvalid)) {
+			if webRel, ok := s.checkReleaseWebFallback(ctx, hc, repo, prefix); ok && len(webRel.Assets) > 0 {
+				rel = webRel
+			}
+		}
 	}
+
 	v.Latest, v.URL = rel.Tag, rel.URL
 	v.UpdateAvailable = releasesig.NewerVersion(rel.Tag, s.installedRelease())
-	if prefix := imagePrefix(deviceCompatible()); prefix != "" {
+	if prefix != "" {
 		// All models use <PREFIX>-<version>-...Update.img; Gen-2 images carry the /data bundle.
 		find := func(suffix string) string {
 			for _, a := range rel.Assets {
@@ -704,7 +1104,9 @@ func (s *Server) installDataBundleReader(r io.Reader, work string) {
 		fail("bundle downgrade is no longer supported; upgrade to the latest EngineX OS")
 		return
 	}
-	cmd := exec.Command("sh", filepath.Join(top, "install.sh"))
+	cmdCtx, cmdCancel := context.WithTimeout(context.Background(), bundleInstallTimeout)
+	defer cmdCancel()
+	cmd := exec.CommandContext(cmdCtx, "sh", filepath.Join(top, "install.sh"))
 	cmd.Env = os.Environ()
 	if !isDeckDataDir(customDir) { // sandbox / test: no /data to write the runtime dir or ALSA file to
 		// Tests install outside the deck's /data.
@@ -770,67 +1172,112 @@ var (
 
 // downloadBundle fetches url into dest, at most bundleMaxDown bytes, and checks that its
 // SHA-256 is want (from the signed SHA256SUMS.txt); it returns an error message or "".
-func (s *Server) downloadBundle(url, dest, want string) string {
+func (s *Server) downloadBundle(rawURL, dest, want string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return "update download failed"
-	}
-	req.Header.Set("User-Agent", "EngineX-OS")
 	hc := s.cfg.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 10 * time.Minute}
 	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "update download failed"
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "update download failed"
-	}
-	// The unpacked bundle and the install's staged copy need room next to the download.
-	limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
-	if nospace != "" {
-		return nospace
-	}
-	out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "disk write failed"
-	}
-	defer out.Close()
-	var written int64
-	sum := sha256.New()
-	buf := make([]byte, 128*1024)
-	for {
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			written += int64(n)
-			if written > limit {
-				if limit < bundleMaxDown {
-					return msgUpdateNoSpace
+	candidates := s.githubCandidateURLs(ctx, rawURL)
+	lastMsg := "update download failed"
+	for i, cand := range candidates {
+		hasFallback := i < len(candidates)-1 && ctx.Err() == nil
+		resp, err := githubDoCandidateGET(ctx, hc, rawURL, cand.url, i, len(candidates), nil)
+		if err != nil {
+			lastMsg = "update download failed"
+			if hasFallback {
+				continue
+			}
+			return lastMsg
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			lastMsg = "update download failed"
+			if hasFallback {
+				continue
+			}
+			return lastMsg
+		}
+		// The unpacked bundle and the install's staged copy need room next to the download.
+		limit, nospace := downloadBudget(filepath.Dir(dest), resp.ContentLength, bundleInstallPeak, bundleMaxDown)
+		if nospace != "" {
+			resp.Body.Close()
+			return nospace
+		}
+		out, err := os.OpenFile(dest, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			resp.Body.Close()
+			return "disk write failed"
+		}
+		var written int64
+		sum := sha256.New()
+		buf := make([]byte, 128*1024)
+		retry := false
+		for {
+			n, rerr := resp.Body.Read(buf)
+			if n > 0 {
+				written += int64(n)
+				if written > limit {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(dest)
+					if limit < bundleMaxDown {
+						return msgUpdateNoSpace
+					}
+					lastMsg = "update download too large"
+					if hasFallback {
+						retry = true
+						break
+					}
+					return lastMsg
 				}
-				return "update download too large"
+				sum.Write(buf[:n])
+				if _, werr := out.Write(buf[:n]); werr != nil {
+					out.Close()
+					resp.Body.Close()
+					_ = os.Remove(dest)
+					return "disk write failed"
+				}
+				if total := resp.ContentLength; total > 0 {
+					s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
+				}
 			}
-			sum.Write(buf[:n])
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				return "disk write failed"
+			if rerr == io.EOF {
+				closeErr := out.Close()
+				resp.Body.Close()
+				if closeErr != nil {
+					_ = os.Remove(dest)
+					return "disk write failed"
+				}
+				if hex.EncodeToString(sum.Sum(nil)) != want {
+					_ = os.Remove(dest)
+					lastMsg = msgUpdateMismatch
+					if hasFallback {
+						retry = true
+						break
+					}
+					return msgUpdateMismatch
+				}
+				return ""
 			}
-			if total := resp.ContentLength; total > 0 {
-				s.setUpdateProgress(0.05+0.80*float64(written)/float64(total), "", false)
+			if rerr != nil {
+				out.Close()
+				resp.Body.Close()
+				_ = os.Remove(dest)
+				lastMsg = "download interrupted"
+				if hasFallback {
+					retry = true
+					break
+				}
+				return lastMsg
 			}
 		}
-		if rerr == io.EOF {
-			if hex.EncodeToString(sum.Sum(nil)) != want {
-				return msgUpdateMismatch
-			}
-			return ""
-		}
-		if rerr != nil {
-			return "download interrupted"
+		if retry {
+			continue
 		}
 	}
+	return lastMsg
 }
 
 // unpackBundle extracts a bundle into dir, refusing anything but plain files
@@ -877,7 +1324,15 @@ func unpackBundleReader(r io.Reader, dir string) (string, error) {
 		} else if parts[0] != top {
 			return "", bad
 		}
-		dest := filepath.Join(dir, filepath.FromSlash(name))
+		if strings.Contains(name, "..") || strings.Contains(name, "\\") {
+			return "", bad
+		}
+		dirClean := filepath.Clean(dir)
+		dest := filepath.Clean(filepath.Join(dirClean, filepath.FromSlash(name)))
+		rel, rErr := filepath.Rel(dirClean, dest)
+		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || !strings.HasPrefix(dest, dirClean+string(filepath.Separator)) {
+			return "", bad
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := os.MkdirAll(dest, 0o755); err != nil {
