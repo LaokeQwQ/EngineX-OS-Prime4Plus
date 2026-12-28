@@ -31565,6 +31565,8 @@ def legacy_qml_fixes(*, board: str = "JC11S"):
         # and breadcrumb stack grabbed focus mid-transition and the encoder lost it.
         v + "BrowseView/Components/TrackList.qml": [
             (
+                # The list-top patch already owns onMovementStarted (scMoves).
+                # Keep it outside both sides of the viewport throttle patch.
                 "            function setViewPortIndex() {\n"
                 "                if (!trackList.collectionController.setViewPortIndex) {\n"
                 "                    return\n"
@@ -31587,9 +31589,6 @@ def legacy_qml_fixes(*, board: str = "JC11S"):
                 "                if (scrollBar.forceHide && Math.abs(contentY - lastContentY) > 32) {\n"
                 "                    scrollBar.forceHide = false\n"
                 "                }\n"
-                "            }\n\n"
-                "            onMovementStarted: {\n"
-                "                lastContentY = contentY\n"
                 "            }\n",
                 "            property int scLastVpIdx: -1\n"
                 "            property double scLastVpAt: 0\n\n"
@@ -31623,9 +31622,6 @@ def legacy_qml_fixes(*, board: str = "JC11S"):
                 "                if (scrollBar.forceHide && Math.abs(contentY - lastContentY) > 32) {\n"
                 "                    scrollBar.forceHide = false\n"
                 "                }\n"
-                "            }\n\n"
-                "            onMovementStarted: {\n"
-                "                lastContentY = contentY\n"
                 "            }\n\n"
                 "            onMovementEnded: {\n"
                 "                setViewPortIndex(true)\n"
