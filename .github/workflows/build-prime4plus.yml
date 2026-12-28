@@ -190,7 +190,7 @@ jobs:
           sudo apt-get install -qy --no-install-recommends libsqlite3-dev sqlite3 nodejs python3-pil
           # Host-only setting on the disposable runner for ThreadSanitizer.
           sudo sysctl -q -w vm.mmap_rnd_bits=28
-      - name: Go race & full package tests
+      - name: Go race, provider and installer tests
         env:
           # Long t.TempDir test names need a short prefix for sockaddr_un.
           TMPDIR: /tmp
@@ -202,6 +202,12 @@ jobs:
             ./pkg/analyzer ./pkg/broadcast ./pkg/compat ./pkg/deemixclient ./pkg/djay \
             ./pkg/enginedb ./pkg/mods ./pkg/pinyin ./pkg/prolink ./pkg/providers ./pkg/rbstate \
             ./pkg/rekordbox ./pkg/resourceguard ./pkg/wifi
+      - name: Relay and Web UI regression tests
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: /tmp
+        run: |
+          set -eu
           go test -count=1 ./cmd/enginex-relay
           go test -race -count=1 -run 'TestRelay' ./cmd/enginex-relay
           # The drop-volume tests mount a tiny tmpfs. Build as the runner,

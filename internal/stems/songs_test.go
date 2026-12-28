@@ -37,6 +37,7 @@ func init() {
 
 // songBench is a computer's service with the stand-in program.
 type songBench struct {
+	server *httptest.Server
 	*Backend
 	computer SongComputer
 	log      *syncLog
@@ -54,6 +55,7 @@ func newSongBench(t *testing.T, slots int) *songBench {
 		Worker: []string{exe}}
 	b.OfferSongs([]string{exe})
 	srv := httptest.NewServer(b.Backend)
+	b.server = srv
 	t.Cleanup(func() { srv.CloseClientConnections(); srv.Close(); b.Close() })
 	c, ok := LookAtSongComputer(context.Background(), srv.URL, 5*time.Second)
 	if !ok {
@@ -121,6 +123,10 @@ func TestWholeSongComesBack(t *testing.T) {
 	if _, _, err := askSong(context.Background(), b.computer, "seconds=8", 100); err != nil {
 		t.Error("the second song:", err)
 	}
+	// The last response byte can reach Make before the handler's deferred
+	// byte accounting runs. Wait for HTTP handlers, not for Backend.Close:
+	// the worker must still be retained and reusable at this point.
+	b.server.Close()
 	if n := len(b.songs.all); n != 1 {
 		t.Errorf("%d programs for two songs, one after the other", n)
 	}
@@ -670,6 +676,7 @@ func TestSongsFromManyUnitsAtOnce(t *testing.T) {
 		}
 	}
 	wg.Wait()
+	b.server.Close() // finish handlers before inspecting their deferred accounting
 	if made.Load() < 10 {
 		t.Errorf("%d of 12 made", made.Load())
 	}

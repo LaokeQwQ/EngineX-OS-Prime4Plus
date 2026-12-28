@@ -85,6 +85,11 @@ func statNlink(info os.FileInfo) uint64 {
 // insert or starve base heal. A var only for the tests with a smaller library.
 var cleanPathProbeCap = 500 * time.Millisecond
 
+// On fast media, the time budget alone can still walk tens of thousands
+// of missing paths during insertion. Limit unproductive lookups as well.
+// Literal hits and explicit, deadline-free maintenance don't pay this cap.
+const cleanPathMissBudget = 4096
+
 const (
 	pathScanPageSize       = 2048
 	ownerScanPageSize      = 2048
@@ -1401,10 +1406,37 @@ func (idx *pathOwnershipIndex) markConflicted(resolvedRel string, candID fileIde
 	}
 }
 
+// Check the schema once per write batch, never while scanning playable paths.
+// Older libraries lack some columns and retain their original path-only update.
+func hasTrackAvailability(ctx context.Context, tx *sql.Tx) bool {
+	cols, err := columns(ctx, tx, "Track")
+	return err == nil && cols["isavailable"] != "" && cols["filebytes"] != "" && cols["streamingsource"] != "" && cols["uri"] != ""
+}
+
+// Only a repaired, independently verified local path may revive a track.
+// Recheck eligibility and size in the same UPDATE; no second write, and
+// the caller still preserves the original lastEditTime on a filename change.
+func updateRepairedTrack(tx *sql.Tx, restore bool, id int64, oldPath, newPath string, name *string, size int64) error {
+	query := `UPDATE Track SET path=?`
+	args := []any{newPath}
+	if name != nil {
+		query += `, filename=?`
+		args = append(args, *name)
+	}
+	if restore && size > 0 {
+		query += `, isAvailable=CASE WHEN isAvailable=0 AND ` + eligibleLocalTrackWhere +
+			` AND (COALESCE(fileBytes,0)<=0 OR fileBytes=?) THEN 1 ELSE isAvailable END`
+		args = append(args, size)
+	}
+	_, err := tx.Exec(query+` WHERE id=? AND path=?`, append(args, id, oldPath)...)
+	return err
+}
+
 type pendingTrackPathUpdate struct {
-	row     trackPathRow
-	newPath string
-	newName string
+	fileSize int64
+	row      trackPathRow
+	newPath  string
+	newName  string
 }
 
 func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrackPathUpdate, r *Report) (committed int, lastUncommittedID int64, err error) {
@@ -1414,6 +1446,7 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 	if ctx.Err() != nil {
 		return 0, batch[0].row.id, nil
 	}
+	restore := hasTrackAvailability(ctx, tx)
 	batchFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
@@ -1421,7 +1454,7 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 			break
 		}
 		if upd.row.filename == upd.newName {
-			_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			err = updateRepairedTrack(tx, restore, upd.row.id, upd.row.path, upd.newPath, nil, upd.fileSize)
 		} else {
 			var lastEditType string
 			var lastEditTime any
@@ -1434,7 +1467,7 @@ func commitTrackPathBatchTx(ctx context.Context, tx *sql.Tx, batch []pendingTrac
 				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 					lastEditTime = []byte{}
 				}
-				if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path); err == nil {
+				if err = updateRepairedTrack(tx, restore, upd.row.id, upd.row.path, upd.newPath, &upd.newName, upd.fileSize); err == nil {
 					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
 				}
 			}
@@ -1469,6 +1502,7 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 	if err != nil {
 		return 0, batch[0].row.id, err
 	}
+	restore := hasTrackAvailability(ctx, tx)
 	batchFixed := 0
 	for i, upd := range batch {
 		if ctx.Err() != nil {
@@ -1476,7 +1510,7 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 			break
 		}
 		if upd.row.filename == upd.newName {
-			_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, upd.newPath, upd.row.id, upd.row.path)
+			err = updateRepairedTrack(tx, restore, upd.row.id, upd.row.path, upd.newPath, nil, upd.fileSize)
 		} else {
 			var lastEditType string
 			var lastEditTime any
@@ -1489,7 +1523,7 @@ func commitTrackPathBatch(ctx context.Context, db *sql.DB, outerTx *sql.Tx, batc
 				} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 					lastEditTime = []byte{}
 				}
-				if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, upd.newPath, upd.newName, upd.row.id, upd.row.path); err == nil {
+				if err = updateRepairedTrack(tx, restore, upd.row.id, upd.row.path, upd.newPath, &upd.newName, upd.fileSize); err == nil {
 					_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, upd.row.id)
 				}
 			}
@@ -1678,6 +1712,7 @@ func runTrackPathSweep(
 	var activeCheckDur time.Duration
 	lastRepairSweepElapsed := time.Duration(0)
 	sweptRepairs := 0
+	misses := 0
 	batch := make([]pendingTrackPathUpdate, 0, 64)
 
 	cleanSweepElapsed := func(now time.Time) time.Duration {
@@ -1696,7 +1731,7 @@ func runTrackPathSweep(
 		now := time.Now()
 		cleanElapsed := cleanSweepElapsed(now)
 		if sweptRepairs == 0 && r.PathsNormalized == 0 {
-			return cleanElapsed >= cleanPathProbeCap
+			return misses >= cleanPathMissBudget || cleanElapsed >= cleanPathProbeCap
 		}
 		// Keep a fast-repair mount well under db.go's 1 s base-heal deferral
 		// threshold when only clean rows remain after a small batch of fixes,
@@ -1781,9 +1816,10 @@ func runTrackPathSweep(
 							ownershipBeforeResumeCommitHook()
 						}
 						batch = append(batch, pendingTrackPathUpdate{
-							row:     row,
-							newPath: newPath,
-							newName: path.Base(newPath),
+							row:      row,
+							newPath:  newPath,
+							newName:  path.Base(newPath),
+							fileSize: candStat.Size(),
 						})
 						sweptRepairs++
 						lastRepairSweepElapsed = cleanSweepElapsed(time.Now())
@@ -1994,6 +2030,7 @@ func runTrackPathSweep(
 				return -1, lastSafeID, nil, false, ferr
 			}
 			if !ok {
+				misses++
 				if len(batch) == 0 {
 					lastSafeID = sr.id
 				}
@@ -2030,9 +2067,10 @@ func runTrackPathSweep(
 			}
 
 			batch = append(batch, pendingTrackPathUpdate{
-				row:     row,
-				newPath: newPath,
-				newName: path.Base(newPath),
+				row:      row,
+				newPath:  newPath,
+				newName:  path.Base(newPath),
+				fileSize: candStat.Size(),
 			})
 			sweptRepairs++
 			lastRepairSweepElapsed = cleanSweepElapsed(time.Now())

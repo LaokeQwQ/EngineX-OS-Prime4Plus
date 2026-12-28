@@ -4552,11 +4552,14 @@ static unsigned trim_call_count;
 /* RT-safe lock-free audio activity probe: ZERO syscalls/locks/allocs/libm.
  * Runs on already-sanitized finite master output buffers and exits on first active sample. */
 static inline void sc_audio_activity_probe(float *const *out, int out_channels, int frames) {
-    if (!__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED))
-        __atomic_store_n(&sc_master_audio_observed, 1, __ATOMIC_RELAXED);
     if (!out || out_channels <= 0 || frames <= 0) return;
     int ch_lim = out_channels < 16 ? out_channels : 16;
-    for (int ch = 0; ch < ch_lim; ++ch) {
+    int ch = 0;
+    while (ch < ch_lim && !out[ch]) ++ch;
+    if (ch == ch_lim) return;
+    if (!__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED))
+        __atomic_store_n(&sc_master_audio_observed, 1, __ATOMIC_RELAXED);
+    for (; ch < ch_lim; ++ch) {
         const float *buf = out[ch];
         if (!buf) continue;
         for (int i = 0; i < frames; ++i) {
@@ -4582,7 +4585,9 @@ static int audio_activity_update(uint64_t now_ms) {
 }
 
 static int audio_activity_publish_at(uint64_t now_ms, int busy) {
-    if (!__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED)) return 0;
+    /* Consume a real callback on the polling thread. A stopped callback
+     * must not keep renewing a stale busy=0 heartbeat indefinitely. */
+    if (!__atomic_exchange_n(&sc_master_audio_observed, 0, __ATOMIC_RELAXED)) return 0;
     const char *apath = audio_activity_path ? audio_activity_path : "";
     if (!apath[0]) return 0;
     int path_changed = strcmp(audio_activity_last_path, apath) != 0;

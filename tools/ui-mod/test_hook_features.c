@@ -443,6 +443,12 @@ static void test_non_rt_malloc_trim(void) {
     trim_prev_valid = 0;
     __atomic_store_n(&trim_call_count, 0u, __ATOMIC_RELEASE);
 
+    // A missing output or an empty callback is not evidence of silence.
+    float *empty[2] = {NULL, NULL};
+    sc_audio_activity_probe(NULL, 2, 64);
+    sc_audio_activity_probe(empty, 2, 64);
+    sc_audio_activity_probe(empty, 2, 0);
+    assert(__atomic_load_n(&sc_master_audio_observed, __ATOMIC_RELAXED) == 0);
     // Before hook_master_output has ever been observed, audio-activity is NOT published (fail-closed).
     assert(audio_activity_publish_at(1000ULL, 0) == 0);
     assert(access(apath, F_OK) != 0);
@@ -461,8 +467,15 @@ static void test_non_rt_malloc_trim(void) {
     read_text_file(apath, abuf, sizeof abuf);
     assert(strcmp(abuf, "busy=0\n") == 0);
     // Heartbeat throttled until +4000ms when state is unchanged.
+    hook_master_output(NULL, NULL, 0, NULL, 2, souts, 64);
     assert(audio_activity_publish_at(4999ULL, 0) == 0);
+    hook_master_output(NULL, NULL, 0, NULL, 2, souts, 64);
     assert(audio_activity_publish_at(5000ULL, 0) == 1);
+    // No more callbacks: even after the normal heartbeat period the file
+    // must age out so memory reclaim and the SD switch don't assume idle.
+    assert(audio_activity_publish_at(9000ULL, 0) == 0);
+    assert(audio_activity_publish_at(30000ULL, 0) == 0);
+    assert(audio_activity_pub_mono_ms == 5000ULL);
 
     // No trim-request file yet at t=1000ms -> sets baseline, no trim.
     assert(trim_check_at(1000ULL, 1) == 0);
@@ -500,6 +513,11 @@ static void test_non_rt_malloc_trim(void) {
     assert(__atomic_load_n(&trim_call_count, __ATOMIC_RELAXED) == 2u);
     // At t=337000ms (5000ms since last audio active) -> idle! Publishes busy=0 and runs periodic auto_gc!
     assert(audio_activity_update(337000ULL) == 0);
+    assert(audio_activity_publish_at(337000ULL, 0) == 0);
+    read_text_file(apath, abuf, sizeof abuf);
+    assert(strcmp(abuf, "busy=1\n") == 0);
+    sl[10] = 0.0f;
+    hook_master_output(NULL, NULL, 0, NULL, 2, souts, 64);
     assert(audio_activity_publish_at(337000ULL, 0) == 1);
     read_text_file(apath, abuf, sizeof abuf);
     assert(strcmp(abuf, "busy=0\n") == 0);

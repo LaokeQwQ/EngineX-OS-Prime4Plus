@@ -259,3 +259,28 @@ func TestS18MissingRowsWithoutCandidateHonorIdleProbeCap(t *testing.T) {
 		}
 	})
 }
+
+func TestMissingPathProbeYieldsByWorkEvenOnFastStorage(t *testing.T) {
+	// Remove wall-clock speed from the test. All rows are unresolved,
+	// so the first pass must yield by the miss budget and the next resume.
+	previous := cleanPathProbeCap
+	cleanPathProbeCap = time.Hour
+	t.Cleanup(func() { cleanPathProbeCap = previous })
+	root, uuid := seedMissingNoCandidateMount(t, cleanPathMissBudget+512, 8, func(int) bool { return true })
+	for pass := 1; pass <= 2; pass++ {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		r, err := HealMountDataOnlyContext(ctx, root, 0)
+		cancel()
+		if err != nil || !r.Healthy || r.PathsNormalized != 0 {
+			t.Fatalf("pass %d: %+v %v", pass, r, err)
+		}
+		if pass == 1 {
+			cur := readCleanProbeCursor(root, uuid)
+			if cur.lastID < cleanPathMissBudget || cur.lastID >= cleanPathMissBudget+64 || r.ReanalysisPending != 0 {
+				t.Fatalf("first pass did not yield: id=%d pending=%d", cur.lastID, r.ReanalysisPending)
+			}
+		} else if _, err := os.Stat(cleanProbeCursorPath(root)); !os.IsNotExist(err) {
+			t.Fatalf("second pass did not finish remaining rows: %v", err)
+		}
+	}
+}

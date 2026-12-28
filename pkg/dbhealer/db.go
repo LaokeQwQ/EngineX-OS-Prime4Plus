@@ -2524,6 +2524,27 @@ func pidHoldsAnyFile(pid string, wants []fileDevIno, found *atomic.Bool) bool {
 	return false
 }
 
+// NFC's fast path checks directory spellings. Before changing availability,
+// also rule out symlink parents, non-files and stale directory entries.
+func nfcRepairSize(mount, full string) int64 {
+	mount = filepath.Clean(mount)
+	rel, err := filepath.Rel(mount, full)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return -1
+	}
+	for dir := filepath.Dir(full); dir != mount; dir = filepath.Dir(dir) {
+		st, err := os.Lstat(dir)
+		if err != nil || !st.IsDir() || dir == filepath.Dir(dir) {
+			return -1
+		}
+	}
+	st, err := os.Lstat(full)
+	if err != nil || !st.Mode().IsRegular() {
+		return -1
+	}
+	return st.Size()
+}
+
 type trackPathCandidate struct {
 	id      int64
 	path    string
@@ -3315,6 +3336,7 @@ func normalizeTrackPathsBatch(
 		next := start
 		batchFixed := 0
 		batchLastID := lastCompletedID
+		restore := hasTrackAvailability(ctx, tx)
 		batchRewritten := make([]trackPathCandidate, 0, end-start)
 		for _, candidate := range candidates[start:end] {
 			if ctx.Err() != nil {
@@ -3338,10 +3360,14 @@ func normalizeTrackPathsBatch(
 			if !listFiles(filepath.Dir(newFile))[filepath.Base(newFile)] {
 				continue
 			}
+			size := int64(-1)
+			if restore {
+				size = nfcRepairSize(mount, newFile)
+			}
 			oldFilename := filepath.Base(candidate.path)
 			newFilename := filepath.Base(candidate.nfcPath)
 			if oldFilename == newFilename {
-				_, err = tx.Exec(`UPDATE Track SET path=? WHERE id=? AND path=?`, candidate.nfcPath, candidate.id, candidate.path)
+				err = updateRepairedTrack(tx, restore, candidate.id, candidate.path, candidate.nfcPath, nil, size)
 			} else {
 				var lastEditType string
 				var lastEditTime any
@@ -3351,7 +3377,7 @@ func normalizeTrackPathsBatch(
 					} else if b, ok := lastEditTime.([]byte); ok && lastEditType == "blob" && b == nil {
 						lastEditTime = []byte{}
 					}
-					if _, err = tx.Exec(`UPDATE Track SET path=?, filename=? WHERE id=? AND path=?`, candidate.nfcPath, newFilename, candidate.id, candidate.path); err == nil {
+					if err = updateRepairedTrack(tx, restore, candidate.id, candidate.path, candidate.nfcPath, &newFilename, size); err == nil {
 						_, err = tx.Exec(`UPDATE Track SET lastEditTime=? WHERE id=?`, lastEditTime, candidate.id)
 					}
 				}
