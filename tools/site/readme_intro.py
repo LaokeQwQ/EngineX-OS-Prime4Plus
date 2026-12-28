@@ -77,10 +77,18 @@ class Intro:
         return [f"<sub>{before}{self.t(f['caption'])}</sub>", ""] if f.get("caption") and f.get("video") in self.d["recordings"] else []
 
     # ---- the blocks of a README ----
+    def edition(self):
+        p, t = self.d["prime4plus_edition"], self.t
+        repo = "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus"
+        return [f"### {t(p['title'])}", "",
+                f"**[{t(p['downloads'])}]({repo}/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [{t(p['report'])}]({repo}/issues)", "",
+                t(p["warning"]), ""]
+
     def readme(self):
         d, t, w = self.d, self.t, self.w
         langs = (("README.md", "English", "e"), ("README.zh-CN.md", "简体中文", "s"), ("README.zh-TW.md", "繁體中文", "t"))
         o = ['<div align="center">', f'<img src="./{d["banner"]}" alt="EngineX OS {self.v}" width="100%">', "",
+             *self.edition(), f"<sub>{t(d['prime4plus_edition']['upstream'])}</sub>", "",
              " · ".join(f"**{n}**" if k == self.lang else f"[{n}](./{f})" for f, n, k in langs), "",
              f"### {self.plain(d['tagline'])}", "",
              f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})", "",
@@ -134,11 +142,13 @@ class Intro:
     def install(self):
         i, t = self.d["install"], self.t
         dot = "." if self.lang == "e" else "。"
-        return "\n".join(['<a id="install"></a>', "", f"## {t(i['title'])}", ""] + [f"{n}. **{t(s['t'])}{dot}** {t(s['d'])}" for n, s in enumerate(i["steps"], 1)])
+        more = t(self.d["prime4plus_edition"]["more"])
+        return "\n".join(['<a id="install"></a>', "", f"## {t(i['title'])}", "", *self.edition(),
+                          f"<details><summary>{more}</summary>", ""] + [f"{n}. **{t(s['t'])}{dot}** {t(s['d'])}" for n, s in enumerate(i["steps"], 1)])
 
     def support(self):
         i, s, t = self.d["install"], self.d["support"], self.t
-        return "\n".join([f"### {t(i['back_title'])}", "", t(i["back"]), "", f"## {t(s['title'])}", "", t(s["text"]), "",
+        return "\n".join(["</details>", "", f"### {t(i['back_title'])}", "", t(i["back"]), "", f"## {t(s['title'])}", "", t(s["text"]), "",
                           f"[{t(s['issues'])}](https://github.com/Cd1s/EngineX-OS/issues) · [{t(s['talk'])}](https://github.com/Cd1s/EngineX-OS/discussions) · [{t(self.d['guide_link'])}]({self.url('#faq')})"])
 
     def give(self):

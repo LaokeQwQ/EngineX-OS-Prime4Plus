@@ -2,6 +2,14 @@
 <div align="center">
 <img src="./docs/assets/hero-banner.png" alt="EngineX OS 5.4.0.5" width="100%">
 
+### PRIME 4+ edition · JC11S only
+
+**[Download the signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [Report an issue with this edition](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/issues)
+
+Not for PRIME 4 or PRIME 4 G2. Back up your music and library first: initial installation may erase internal storage.
+
+<sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition.</sub>
+
 **English** · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md)
 
 ### Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you already own.
@@ -657,6 +665,14 @@ Full changelog and release assets: [GitHub Releases](https://github.com/Cd1s/Eng
 
 ## Install in three steps
 
+### PRIME 4+ edition · JC11S only
+
+**[Download the signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [Report an issue with this edition](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/issues)
+
+Not for PRIME 4 or PRIME 4 G2. Back up your music and library first: initial installation may erase internal storage.
+
+<details><summary>Upstream instructions and downloads (not the PRIME 4+ edition)</summary>
+
 1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer.
 2. **Put it on the unit.** First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up.
 3. **Update on the screen from then on.** Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept.
@@ -700,6 +716,8 @@ Once unlocked with `EngineX-Installer`, update from a USB stick below or tap **S
 - **Rane SYSTEM ONE**: [`SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
 
 <!-- intro:begin support -->
+</details>
+
 ### Going back to the official system
 
 Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder.
@@ -710,13 +728,6 @@ If something does not work, open an issue on GitHub with your model and version 
 
 [Report a problem](https://github.com/Cd1s/EngineX-OS/issues) · [Talk about your model](https://github.com/Cd1s/EngineX-OS/discussions) · [Read the guide](https://enginexdj.com/?lang=e#faq)
 <!-- intro:end support -->
-
-<a id="recovery"></a>
-
-## 安全模式与恢复原厂
-
-- **自动安全模式回退**：内置 `engine-ui-guard` 开机守护，若连续三次启动异常、超时或 `/data` 空间耗尽（ENOSPC），下一次开机将自动以**纯净原厂 Engine OS**启动，同时恢复原厂风扇温控与 NTP 配置，确保演出不断音。
-- **恢复原厂固件**：可随时在 Web 控制台/安装器选择卸载，或直接刷入官方 Denon DJ `PRIME4PLUS-5.4.0-Update.img` 完整还原原厂系统。
 
 <!-- intro:begin give -->
 <a id="sponsor"></a>

@@ -10,6 +10,14 @@
  * "caption" stands under the clip, not under the screenshot. */
 window.ENGINEX_INTRO = {
   "banner": "docs/assets/hero-banner.png",
+  "prime4plus_edition": {
+    "title": {"s": "PRIME 4+ 专版 · 仅适用于 JC11S", "t": "PRIME 4+ 專版 · 僅適用於 JC11S", "e": "PRIME 4+ edition · JC11S only"},
+    "downloads": {"s": "下载本仓库的签名版本", "t": "下載本儲存庫的簽署版本", "e": "Download the signed PRIME 4+ release"},
+    "warning": {"s": "请勿用于 PRIME 4 或 PRIME 4 G2。首次安装可能清空内置存储，操作前请备份音乐与曲库。", "t": "請勿用於 PRIME 4 或 PRIME 4 G2。首次安裝可能清空內建儲存空間，操作前請備份音樂與曲庫。", "e": "Not for PRIME 4 or PRIME 4 G2. Back up your music and library first: initial installation may erase internal storage."},
+    "upstream": {"s": "下方是上游的多机型说明，并非本专版的支持机型列表。", "t": "下方為上游的多機型說明，並非本專版的支援機型清單。", "e": "The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition."},
+    "more": {"s": "上游通用安装说明与下载（非本专版）", "t": "上游通用安裝說明與下載（非本專版）", "e": "Upstream instructions and downloads (not the PRIME 4+ edition)"},
+    "report": {"s": "反馈专版问题", "t": "回報專版問題", "e": "Report an issue with this edition"}
+  },
   "recordings": {
     "fourdecks": {"w": 1280, "h": 800, "sound": true},
     "startup": {"w": 1280, "h": 800, "sound": false},

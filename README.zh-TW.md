@@ -2,6 +2,14 @@
 <div align="center">
 <img src="./docs/assets/hero-banner.png" alt="EngineX OS 5.4.0.5" width="100%">
 
+### PRIME 4+ 專版 · 僅適用於 JC11S
+
+**[下載本儲存庫的簽署版本](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [回報專版問題](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/issues)
+
+請勿用於 PRIME 4 或 PRIME 4 G2。首次安裝可能清空內建儲存空間，操作前請備份音樂與曲庫。
+
+<sub>下方為上游的多機型說明，並非本專版的支援機型清單。</sub>
+
 [English](./README.md) · [简体中文](./README.zh-CN.md) · **繁體中文**
 
 ### 用你手上的設備，玩轉時間碼唱盤、Stems 分軌、串流和 rekordbox 隨身碟。
@@ -657,6 +665,14 @@ r3 之後的小修正。已經是 5.4.0.5 的播放機也在 `設定 → 關於 
 
 ## 三步安裝
 
+### PRIME 4+ 專版 · 僅適用於 JC11S
+
+**[下載本儲存庫的簽署版本](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [回報專版問題](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/issues)
+
+請勿用於 PRIME 4 或 PRIME 4 G2。首次安裝可能清空內建儲存空間，操作前請備份音樂與曲庫。
+
+<details><summary>上游通用安裝說明與下載（非本專版）</summary>
+
 1. **下載適合你機型的檔案。** 每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 安裝器。
 2. **寫入設備。** 一代機：複製到隨身碟，開啟 `設定 → 關於 / 更新 → 韌體更新模式 → 選項 → USB/SD`。二代機：先升級到官方 Engine OS 5.4.0，拔掉隨身碟和 SD 卡，再連接電腦執行安裝器，它會解鎖並寫入。第一次解鎖會清空內建儲存空間，請先備份。
 3. **以後在螢幕上升級。** 連上網路，點 `設定 → 關於 / 更新 → 更新`。音樂、曲庫和設定都會保留。
@@ -700,6 +716,8 @@ r3 之後的小修正。已經是 5.4.0.5 的播放機也在 `設定 → 關於 
 - **Rane SYSTEM ONE**：[`SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img`](https://github.com/Cd1s/EngineX-OS/releases/latest/download/SYSTEMONE-5.4.0.5-EngineX-OS-Rane-SYSTEM-ONE-RMZ2-Update.img)
 
 <!-- intro:begin support -->
+</details>
+
 ### 換回官方系統
 
 二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：執行安裝器資料夾裡的 `Restore-Official-Firmware`。

@@ -47,6 +47,26 @@ class ReleaseVersionStringsTest(unittest.TestCase):
         self.assertEqual(link_sets[0], link_sets[1])
         self.assertEqual(link_sets[0], link_sets[2])
 
+    def test_prime4plus_install_points_to_this_edition_before_upstream_files(self):
+        # Upstream filenames overlap ours, but the publishers are different.
+        # Keep the multi-model catalog for reference, not as the primary download.
+        latest = "https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest"
+        for name in READMES:
+            with self.subTest(name=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                top, install = text.split('<a id="install"></a>', 1)
+                self.assertIn(latest, top[:1200])
+                self.assertIn("JC11S", top[:1200])
+                for guide in ("PRIME4PLUS.zh-CN.md", "README.en.md"):
+                    self.assertIn("](./" + guide + ")", top[:1200])
+                    self.assertTrue((REPO_ROOT / guide).is_file())
+                own, upstream = install.split("<details>", 1)
+                self.assertIn(latest, own)
+                self.assertIn("JC11S", own)
+                self.assertNotIn("releases/latest/download/", own)
+                catalog, _ = upstream.split("</details>", 1)
+                self.assertEqual(catalog.count("Cd1s/EngineX-OS/releases/latest/download/"), 20)
+
     def test_website_version_matches(self):
         cjs = (REPO_ROOT / "docs/site/content.js").read_text(encoding="utf-8")
         self.assertIn(f'const V = "{self.version}";', cjs)
