@@ -1233,8 +1233,10 @@ int main(void) {
         mkdir_p(ndb);
         write_file_all(nmdb, "x", 1);
 
-        /* Keep at least one other drive active so sc_rbb_is_browse_thread() runs inspect_stmt. */
+        /* A pooled browse worker can inspect a local drive (screen=0), unlike the screen thread. */
         assert(prctl(PR_SET_NAME, "Thread (pooled)", 0, 0, 0) == 0);
+        sc_rbb_bump_thr_epoch();
+        assert(sc_rbb_reader_thread() == SC_RBB_THREAD_LIST);
         char sql_buf[128] = "SELECT id, isAnalyzed FROM Track WHERE id = ?";
         struct fake_stmt st = {
             .sql = sql_buf,
@@ -1248,7 +1250,7 @@ int main(void) {
         };
         /* Before .rb-bridge-browse exists on LATE_STICK: caches relevant == 0 for &st. */
         assert(sc_rbb_column_int_hook(&st, 1) == 0);
-        assert(sc_rbb_inspect_stmt(&st) == NULL);
+        assert(sc_rbb_inspect_stmt(&st, 0) == NULL);
 
         /* Now .rb-bridge-browse appears and Engine re-opens m.db (stick swap / late bridge):
          * the shared drive generation advances and invalidates the stale negative cache entry for the exact same &st. */
@@ -1259,7 +1261,7 @@ int main(void) {
         assert(!unlink(nidx));
         sc_rbb_note_path(nmdb);
         assert(sc_rbb_column_int_hook(&st, 1) == 0);
-        assert(sc_rbb_inspect_stmt(&st) == NULL);
+        assert(sc_rbb_inspect_stmt(&st, 0) == NULL);
         write_file_all(nidx, late_idx, strlen(late_idx));
         sc_rbb_note_path(nmdb);
         assert(sc_rbb_column_int_hook(&st, 1) == 1);

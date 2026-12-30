@@ -80,7 +80,8 @@ assert.equal(scComment, 'Warmup');
 scOpenMetadata('Comment', scComment); scCommitMetadata(scEditField, 'draft');
 request.finish(200, {genre: 'Disco', comment: 'saved', label: 'D', pending: true});
 assert.deepEqual([scGenre, scComment, scLabel], ['Disco', 'saved', 'D']);
-assert.equal(scMetadataStatus, 'Queued until the drive is inserted');
+// A is an external drive; a pending write is committed at eject (#606).
+assert.equal(scMetadataStatus, 'Saved to the drive at Eject');
 // The next song (same id on another drive) is loaded before the reply: its details stay.
 for (const status of [200, 500]) {
     scDeckTrackUri.translator.string = 'file:///media/A/first.wav';
