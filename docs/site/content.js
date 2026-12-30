@@ -1185,6 +1185,11 @@
           "開啟網頁主控台 **碟機 → 唱盤（DVS）**：那裡顯示正在使用的輸入、電平、識別出的唱片，以及某個輸入無法使用的原因。沒有電平時，先檢查 PHONO / AUX 開關和接線；PRIME 系列請確認通道沒有設為 LINE。",
           "Open **Deck → Turntables (DVS)** in the Web Console: it shows the input in use, its level, the record it recognised, and why an input can't be used. If there is no level, check the PHONO / AUX switch and the cables first, and on the PRIME models that the channel is not set to LINE."
         ) },
+        { k: "p", x: L(
+          "**PRIME 4 和 PRIME 4+：显示“未使用任何输入”时**：开机时如果插着其他 USB 声卡或 MIDI 设备（例如 SoundSwitch Control One），它可能比机身自带的声卡先就绪，DVS 就听不到唱盘。请拔掉这个设备再开机，等画面出来后再插上；此时应显示“输入就绪”。普通播放不受影响。",
+          "**PRIME 4 與 PRIME 4+：顯示「未使用任何輸入」時**：開機時如果插著其他 USB 音效卡或 MIDI 裝置（例如 SoundSwitch Control One），它可能比機身內建的音效卡先就緒，DVS 就聽不到唱盤。請拔掉這個裝置再開機，等畫面出現後再插上；此時應顯示「輸入就緒」。一般播放不受影響。",
+          "**PRIME 4 and PRIME 4+, when it says \"No input in use\"**: another USB sound or MIDI device, a SoundSwitch Control One for example, that is plugged in at power-on can be ready before the unit's own sound card, and then DVS does not hear the turntables. Switch the unit on with that device unplugged and plug it in once the screen is up; the page then says \"Input ready\". Ordinary playing is not affected."
+        ) },
       ],
     },
 
